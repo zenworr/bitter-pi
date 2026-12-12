@@ -25,6 +25,8 @@ export const NOTIFICATION_HOLD_MS = 200;
 export class CompletionOutbox {
     send;
     parentRunning;
+    active;
+    canWake;
     items = [];
     timer;
     disposed = false;
@@ -32,18 +34,20 @@ export class CompletionOutbox {
     /** Delivers one message as a steer that triggers a turn when the parent is idle. */
     send, 
     /** Whether the parent has a run in flight, so a `turn_end` is coming. */
-    parentRunning) {
+    parentRunning, active = () => true, canWake = () => true) {
         this.send = send;
         this.parentRunning = parentRunning;
+        this.active = active;
+        this.canWake = canWake;
     }
-    /** A newer completion of the same agent (a resume) replaces its pending one. */
+    /** A newer completion replaces its pending one only at the same dispatch point. */
     add(item) {
         // Work stopped at session_shutdown settles after dispose; sending its
         // notice would start a turn on the session being torn down.
         if (this.disposed)
             return;
         for (const id of item.ids)
-            this.cancel(id);
+            this.cancel(id, item.anchor?.(id) ?? null);
         this.items.push(item);
         if (!this.parentRunning())
             this.arm();
@@ -56,14 +60,27 @@ export class CompletionOutbox {
         if (stopReason !== "aborted" && stopReason !== "error")
             this.flush();
     }
+    /** Maintenance must preserve parked items, even after their agents are evicted. */
+    hasPending() {
+        return this.items.length > 0;
+    }
+    /** Only unread members: a group can have been partially delivered or consumed. */
+    pendingRuns(id) {
+        return this.items.flatMap(item => item.ids.includes(id) ? item.runs?.filter(run => run.id === id) ?? [] : []);
+    }
     /** Whether a notification naming `id` is waiting to be sent. */
     has(id) {
-        return this.items.some(item => item.ids.includes(id));
+        return this.items.some(item => item.ids.includes(id) && this.active(item.anchor?.(id) ?? null));
     }
     /** The agent's result was read: it must not also be notified. */
-    cancel(id) {
-        for (const item of this.items)
-            item.ids = item.ids.filter(i => i !== id);
+    cancel(id, anchor) {
+        for (const item of this.items) {
+            if (!item.ids.includes(id))
+                continue;
+            const origin = item.anchor?.(id) ?? null;
+            if (anchor === undefined ? this.active(origin) : origin === anchor)
+                item.ids = item.ids.filter(i => i !== id);
+        }
         this.items = this.items.filter(item => item.ids.length > 0);
     }
     /**
@@ -85,7 +102,12 @@ export class CompletionOutbox {
     arm() {
         this.timer ??= setTimeout(() => {
             this.timer = undefined;
-            this.flush();
+            // During /tree summarization the old leaf is still current, but Pi can
+            // switch it under a new run. A veto or cancellation emits no session_tree.
+            if (this.items.length && !this.parentRunning() && !this.canWake())
+                this.arm();
+            else
+                this.flush();
         }, NOTIFICATION_HOLD_MS);
     }
     /**
@@ -97,9 +119,17 @@ export class CompletionOutbox {
         if (this.timer)
             clearTimeout(this.timer);
         this.timer = undefined;
-        const items = this.items;
-        this.items = [];
-        const messages = items.map(item => item.build(item.ids));
+        // A branch switch can happen even during the idle hold. Leave unrelated
+        // results parked until session_tree re-arms delivery on their branch.
+        const messages = [];
+        for (const item of this.items) {
+            const ids = item.ids.filter(id => this.active(item.anchor?.(id) ?? null));
+            if (!ids.length)
+                continue;
+            messages.push(item.build(ids));
+            item.ids = item.ids.filter(id => !ids.includes(id));
+        }
+        this.items = this.items.filter(item => item.ids.length > 0);
         return messages.length > 0 ? combine(messages) : undefined;
     }
     flush() {

@@ -66,6 +66,7 @@ export const FEATURES = [
   "workflow-result",
   "workflow-args",
   "workflow-logs",
+  "delivery-pending",
 ] as const;
 
 /** Minimal AgentManager interface needed by the spawn/stop/consume RPCs. */
@@ -125,6 +126,8 @@ export interface RpcDeps {
   getCtx: () => unknown | undefined;  // returns current ExtensionContext
   manager: SpawnCapable;
   workflows: WorkflowReader;
+  /** Any undelivered completion on any branch, independent of live records. */
+  deliveryPending(): boolean;
 }
 
 export interface RpcHandle {
@@ -330,7 +333,10 @@ export function registerRpcHandlers(deps: RpcDeps): RpcHandle {
 
   const unsubList = handleRpc(events, "subagents:rpc:list", () => {
     const now = Date.now();
-    return { agents: manager.listAgents().map(record => snapshot(record, now)) };
+    return {
+      agents: manager.listAgents().map(record => snapshot(record, now)),
+      ...(deps.deliveryPending() ? { deliveryPending: true } : {}),
+    };
   });
 
   // Workflow-run snapshots, for a consumer that missed `workflow_started` or

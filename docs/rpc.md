@@ -114,6 +114,7 @@ Every failure reaches the caller as `{ success: false, error }`, where `error` i
 | `settleTimeoutMs must be a number of milliseconds` | stop handler — `settleTimeoutMs` is set but is not a finite number. Checked before the abort, so nothing is stopped |
 | `Agent is not running` | stop handler. The agent exists, has finished, and nothing below it is still running |
 | `Agent not found or still running` | consume handler |
+| `Multiple pending runs for "<id>". Use /tree to return to the originating branch.` | consume cannot distinguish parked runs |
 | `Steer message must be a non-empty string` | steer handler — `message` missing, not a string, or whitespace |
 | `Agent not found` / `Agent is owned by another agent or workflow` / `Agent is not running` | steer handler — same lookup, ownership guard and settled check as stop |
 
@@ -240,11 +241,13 @@ It takes an id only, enforces the same top-level ownership guard as stop, and an
 
 ## Reading agent state
 
-`subagents:rpc:get` `{ requestId, agentId }` replies `{ agent }`. `subagents:rpc:list` `{ requestId }` replies `{ agents }`. Both return the [agent fields](../README.md#agent-fields) the lifecycle events carry, built by the same `toSubagentInfo` (`src/subagent-info.ts`). Use them when your extension loaded after the events it needed had already fired. Detect them with `features.includes("get")` / `"list"` on the `ping` reply.
+`subagents:rpc:get` `{ requestId, agentId }` replies `{ agent }`. `subagents:rpc:list` `{ requestId }` replies `{ agents, deliveryPending?: true }`. Both return the [agent fields](../README.md#agent-fields) the lifecycle events carry, built by the same `toSubagentInfo` (`src/subagent-info.ts`). Use them when your extension loaded after the events it needed had already fired. Detect them with `features.includes("get")` / `"list"` on the `ping` reply.
 
 `list` returns every agent the manager holds, in any status, nested and workflow agents included. Filter on `status`, `parentAgentId` and `workflowId` yourself.
 
-A record stays readable until the manager removes it: 10 minutes after the agent finishes (`cleanup` in `src/agent-manager.ts`; a nested agent's waits for its parent's record to go), or sooner, at a session start or switch, if its result was consumed (`clearCompleted(true)` keeps records whose result was not read). After that, `get` returns `Agent not found`, and only a top-level agent's saved `subagents:record` session entry remains.
+Before moving, restarting or reloading a session, check `list`'s top-level `deliveryPending` as well as running work. It is true while any agent or workflow completion awaits delivery, including group holds, other branches and evicted agents. It disappears after delivery or explicit consumption. Per-entry `notificationPending` only describes the current branch.
+
+A record stays readable until the manager removes it: 10 minutes after the agent finishes (`cleanup` in `src/agent-manager.ts`; a nested agent's waits for its parent's record to go), or sooner, at a session start or switch, if its result was consumed (`clearCompleted(true)` keeps records whose result was not read). After that, `get` returns `Agent not found`. If the current branch has no saved record, `get_subagent_result` or `consume` can still acknowledge one parked completion by exact agent ID (not a handle). Only the tool returns the result. If several runs match, neither consumes anything; return to the originating branch with `/tree`.
 
 Both add two fields the events do not have. Both are computed when you ask, not stored on the record.
 
@@ -328,6 +331,8 @@ pi.events.emit("subagents:rpc:workflow_list", { requestId });
 // reply data: { workflows: WorkflowInfo[] }  — summaries only, no agents[] or result
 ```
 
+`workflow_list` and `workflow_get` include `notificationPending: true` while a settled workflow's completion is waiting in the current branch's outbox. The field is absent after delivery, on unrelated branches, and on lifecycle events. Check it before reloading even when the status is terminal; delivery does not change `version`.
+
 `workflow_get` on an unknown id replies `{ success: false, error: "Workflow not found" }`. Both are reads with no ownership check — a run is top-level. `WorkflowAgentInfo` is a fixed public subset of the internal entry: the churn-prone fields the dialog uses (`lastProgressAt`, `promptPreview`, `attempt`, …) and the runtime's internal `wf-agent-N` handle are not exposed, and `model` is the effective model once the child's session reports one. Its `recordId` is the join back to that child's own agent-lifecycle events (their `id`), so an observer can pair the per-agent snapshot with the live `subagents:usage` / `completed` stream. Detect the surface with `features.includes("workflow-events")` / `"workflow-get"` / `"workflow-list"` / `"workflow-result"` / `"workflow-args"` / `"workflow-logs"` on the `ping` reply. A new log line bumps `version`, so a poller can skip a reply whose `version` it has already rendered. A settled run stays in `list` and `get` for the rest of the session — runs are evicted only at session shutdown, unlike agent records, which are swept about ten minutes after they finish.
 
 ## The manager registry
@@ -360,6 +365,7 @@ Everything added since kept version `2`, because each addition left existing cal
 | `stop-settles` | The stop reply waits for the work to stop, returns `{ settled }`, and accepts `settleTimeoutMs` |
 | `settling` | `get` / `list` set `settling`, and sending stop again while something still runs waits again |
 | `notification-pending` | `get` / `list` set `notificationPending` |
+| `delivery-pending` | `list` reports session-wide `deliveryPending` |
 | `workflow-events` | `subagents:workflow_started` / `subagents:workflow_settled` fire for `SubagentWorkflow` runs |
 | `workflow-get`, `workflow-list` | `subagents:rpc:workflow_get` and `subagents:rpc:workflow_list` exist |
 | `workflow-result` | `subagents:workflow_settled` and `workflow_get` carry the script's return value as `result` |

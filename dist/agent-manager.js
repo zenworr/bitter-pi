@@ -1051,7 +1051,7 @@ export class AgentManager {
         // was given up on can leave its session busy with a tool call — pi would
         // reject the prompt, and the record would lose the stopped run's result to
         // that error. Refuse both before touching anything.
-        if (record.stopping || record.session.isStreaming)
+        if (record.stopping || this.abandoned.has(id) || record.session.isStreaming)
             return undefined;
         // Background resume: settle asynchronously and notify on completion exactly
         // like a background spawn, returning immediately with the record still
@@ -1234,17 +1234,19 @@ export class AgentManager {
         record.startedAt = Date.now();
         if (occupiesPoolSlot(record))
             this.runningBackground++;
-        this.onStart?.(record);
         // Fresh abort controller so /agents stop and steering target THIS run rather
         // than the previous one's settled controller.
         const abortController = new AbortController();
         record.abortController = abortController;
+        this.onStart?.(record);
         // Optional, and NOT what the Agent tool passes for a detached resume: a
         // parent signal aborts on the parent's own interrupt (user Esc), which is
         // right for a foreground run whose result the caller is awaiting, and wrong
         // for a detached one — background spawns omit it for exactly this reason.
         let detachParentSignal;
-        if (parentSignal) {
+        if (parentSignal?.aborted)
+            this.abort(id);
+        else if (parentSignal) {
             const onParentAbort = () => this.abort(id);
             parentSignal.addEventListener("abort", onParentAbort, { once: true });
             detachParentSignal = () => parentSignal.removeEventListener("abort", onParentAbort);
@@ -1459,12 +1461,15 @@ export class AgentManager {
         }
         if (record.status !== "running")
             return false;
-        record.abortController?.abort();
         record.status = "stopped";
         record.completedAt = Date.now();
         // No promise yet means a worktree copy, which startAgent discards on its own.
         if (record.promise)
             record.stopping = true;
+        record.abortController?.abort();
+        // A descendant can be waiting on an idle activation while its parent
+        // takes seconds to unwind. Revoke the whole tree before returning.
+        this.abortOwnedChildren(id);
         return true;
     }
     /** Dispose a record's session and remove it from the map. */
@@ -1584,16 +1589,11 @@ export class AgentManager {
             }
         }
         this.dequeue(() => true);
-        // Abort running agents
-        for (const record of this.agents.values()) {
-            if (record.status === "running") {
-                record.abortController?.abort();
-                record.status = "stopped";
-                record.completedAt = Date.now();
-                count++;
-            }
-        }
-        return count;
+        // Snapshot the count before aborting: stopping a parent stops its children too.
+        const running = [...this.agents.values()].filter(r => r.status === "running");
+        for (const record of running)
+            this.abort(record.id);
+        return count + running.length;
     }
     /**
      * Resolve once `id`'s run and the runs of every agent it owns, directly or
@@ -1692,9 +1692,8 @@ export class AgentManager {
     async dispose(pi) {
         clearInterval(this.cleanupInterval);
         this.startTurns.close();
-        // Clear queue — via dequeue, so anyone blocked in spawnAndWait is woken
-        // rather than left awaiting a gate nothing will ever resolve.
-        this.dequeue(() => true);
+        // Revoke active runs too, even if the caller skipped abortAll before disposal.
+        this.abortAll();
         const sessions = [...this.agents.values()].map(record => record.session);
         this.agents.clear();
         this.startups.clear();

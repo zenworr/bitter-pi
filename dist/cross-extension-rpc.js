@@ -48,6 +48,7 @@ export const FEATURES = [
     "workflow-result",
     "workflow-args",
     "workflow-logs",
+    "delivery-pending",
 ];
 /**
  * Wire a single RPC handler: listen on `channel`, run `fn(params)`,
@@ -224,7 +225,10 @@ export function registerRpcHandlers(deps) {
     });
     const unsubList = handleRpc(events, "subagents:rpc:list", () => {
         const now = Date.now();
-        return { agents: manager.listAgents().map(record => snapshot(record, now)) };
+        return {
+            agents: manager.listAgents().map(record => snapshot(record, now)),
+            ...(deps.deliveryPending() ? { deliveryPending: true } : {}),
+        };
     });
     // Workflow-run snapshots, for a consumer that missed `workflow_started` or
     // wants the live per-agent detail — pulled rather than pushed, at whatever

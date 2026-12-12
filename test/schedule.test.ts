@@ -257,7 +257,104 @@ describe("SubagentScheduler — fire path", () => {
     rmSync(tmp, { recursive: true, force: true });
   });
 
-  it("interval jobs fire repeatedly via setInterval", () => {
+  const input = { name: "timer", description: "tick", subagent_type: "general-purpose", prompt: "tick" };
+  const month = 30 * 86_400_000;
+
+  it.each(["0s", "+0d", "100000000d", "+100000000d", `${"9".repeat(400)}h`])(
+    "rejects invalid duration %s before persisting",
+    schedule => {
+      expect(() => scheduler.addJob({ ...input, schedule })).toThrow(/Invalid schedule/);
+      expect(scheduler.list()).toEqual([]);
+    },
+  );
+
+  it("rejects invalid interval updates without disturbing the current timer", () => {
+    const job = scheduler.addJob({ ...input, schedule: "1s" });
+    for (const intervalMs of [0, -1, 0.5, NaN, Infinity, Number.MAX_SAFE_INTEGER, undefined]) {
+      expect(() => scheduler.updateJob(job.id, { intervalMs })).toThrow(/interval/i);
+    }
+    expect(store.get(job.id)?.intervalMs).toBe(1000);
+    vi.advanceTimersByTime(1000);
+    expect(manager.spawn).toHaveBeenCalledTimes(1);
+  });
+
+  it("restores long intervals and one-shots at their deadlines, without overflow or drift", () => {
+    const start = Date.now();
+    const recurring = scheduler.addJob({ ...input, schedule: "30d" });
+    const once = scheduler.addJob({ ...input, name: "once", schedule: "+30d" });
+    vi.advanceTimersByTime(1);
+    expect(manager.spawn).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(10_000);
+    scheduler.stop();
+    scheduler.start(pi, ctx, manager, new ScheduleStore(join(tmp, "s.json")));
+    expect(scheduler.getNextRun(recurring.id)).toBe(new Date(start + month).toISOString());
+    vi.advanceTimersByTime(month - 10_002);
+    expect(manager.spawn).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(manager.spawn).toHaveBeenCalledTimes(2);
+    expect(scheduler.getNextRun(once.id)).toBeUndefined();
+    vi.advanceTimersByTime(month);
+    expect(manager.spawn).toHaveBeenCalledTimes(3);
+    expect(scheduler.getNextRun(recurring.id)).toBe(new Date(start + 3 * month).toISOString());
+  });
+
+  it("restores the next tick rather than starting a fresh interval at completion", async () => {
+    const job = scheduler.addJob({ ...input, schedule: "30d" });
+    vi.advanceTimersByTime(1);
+    expect(manager.spawn).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(month + 999);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(store.get(job.id)?.lastStatus).toBe("success");
+    scheduler.start(pi, ctx, manager, new ScheduleStore(join(tmp, "s.json")));
+    vi.advanceTimersByTime(month - 1000);
+    expect(manager.spawn).toHaveBeenCalledTimes(2);
+    expect(vi.getTimerCount()).toBe(1);
+  });
+
+  it("validating a cron schedule does not leave a timer after stop", () => {
+    scheduler.addJob({ ...input, schedule: "0 0 9 * * 1" });
+    scheduler.stop();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("cancels the current chunk on removal, disable and stop", () => {
+    const once = scheduler.addJob({ ...input, schedule: "+60d" });
+    const recurring = scheduler.addJob({ ...input, name: "repeat", schedule: "30d" });
+    scheduler.addJob({ ...input, name: "other", schedule: "30d" });
+    vi.advanceTimersByTime(1);
+    expect(manager.spawn).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(2_147_483_647);
+    scheduler.removeJob(once.id);
+    scheduler.updateJob(recurring.id, { enabled: false });
+    expect(vi.getTimerCount()).toBe(1);
+    scheduler.stop();
+    expect(vi.getTimerCount()).toBe(0);
+    vi.advanceTimersByTime(2 * month);
+    expect(manager.spawn).not.toHaveBeenCalled();
+  });
+
+  it("skips missed ticks, and stopping from a fired listener leaves no timer", () => {
+    const job = scheduler.addJob({ ...input, schedule: "1s" });
+    vi.setSystemTime(Date.now() + month);
+    vi.advanceTimersByTime(1_999);
+    expect(manager.spawn).toHaveBeenCalledTimes(1);
+    expect(Date.parse(scheduler.getNextRun(job.id)!)).toBe(Date.now() + 1);
+    pi.events.emit.mockImplementationOnce(() => scheduler.stop());
+    vi.advanceTimersByTime(1);
+    expect(manager.spawn).toHaveBeenCalledTimes(2);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("disables invalid persisted intervals instead of arming a rapid timer", () => {
+    const job = scheduler.addJob({ ...input, schedule: "30d" });
+    scheduler.stop();
+    store.update(job.id, { intervalMs: -1 });
+    scheduler.start(pi, ctx, manager, store);
+    expect(store.get(job.id)).toMatchObject({ enabled: false, lastStatus: "error" });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("interval jobs fire repeatedly", () => {
     scheduler.addJob({
       name: "every-10s", description: "tick", schedule: "10s",
       subagent_type: "general-purpose", prompt: "tick",

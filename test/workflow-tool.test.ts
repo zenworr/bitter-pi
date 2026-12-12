@@ -1097,6 +1097,45 @@ describe("SubagentWorkflow tool — script vs scriptPath vs name", () => {
     expect(String(line)).toContain("from-inline");
   });
 
+  it("holds a detached workflow result for the branch that called the tool", async () => {
+    let leaf = "alpha";
+    const context = workflowCtx();
+    Object.assign(context.sessionManager, { getLeafId: () => leaf, getEntry: () => ({ parentId: null }) });
+    await booted.lifecycle.get("session_start")({}, context);
+    try {
+      const started = await tools.get("SubagentWorkflow").execute("tc-tree", { script: inlineScript }, undefined, undefined, context);
+      const workflowId = started.details.taskId;
+      const snapshots = async (requestId: string) => {
+        const read = async (channel: string) => {
+          const [, handler] = booted.pi.events.on.mock.calls.find(([name]: [string]) => name === channel)!;
+          await handler({ requestId, workflowId });
+          return booted.pi.events.emit.mock.calls.find(([name]: [string]) => name === `${channel}:reply:${requestId}`)![1].data;
+        };
+        const list = await read("subagents:rpc:list");
+        if (requestId === "delivered") expect(list).toEqual({ agents: [] });
+        else expect(list).toEqual({ agents: [], deliveryPending: true });
+        const { workflows } = await read("subagents:rpc:workflow_list");
+        const { workflow } = await read("subagents:rpc:workflow_get");
+        return [workflows[0], workflow];
+      };
+      leaf = "beta";
+      booted.lifecycle.get("session_tree")({}, context);
+      await vi.waitFor(() => expect(booted.pi.events.emit).toHaveBeenCalledWith("subagents:workflow_settled", expect.anything()));
+      await flush();
+      booted.lifecycle.get("turn_end")({ message: { role: "assistant", stopReason: "stop" } });
+      expect(booted.pi.sendMessage).not.toHaveBeenCalled();
+      for (const run of await snapshots("off-branch")) expect(run).not.toHaveProperty("notificationPending");
+      leaf = "alpha";
+      booted.lifecycle.get("session_tree")({}, context);
+      for (const run of await snapshots("held")) expect(run).toMatchObject({ id: workflowId, status: "completed", notificationPending: true });
+      await vi.waitFor(() => expect(booted.pi.sendMessage).toHaveBeenCalledOnce());
+      for (const run of await snapshots("delivered")) expect(run).not.toHaveProperty("notificationPending");
+      expect(booted.pi.sendMessage.mock.calls[0][0].customType).toBe("subagent-notification");
+    } finally {
+      await booted.lifecycle.get("session_shutdown")({ reason: "quit" }, context);
+    }
+  });
+
   it("actually runs the script in the background and notifies through the agent channel", async () => {
     const script = `${inlineScript}log("scanned 3 files");\nreturn "done here";\n`;
     const result = await tools.get("SubagentWorkflow").execute("tc-run", { script }, undefined, undefined, workflowCtx());
@@ -1485,9 +1524,8 @@ describe("--subagents-workflow-file", () => {
     expect(booted.pi.appendEntry).not.toHaveBeenCalledWith(WORKFLOW_ENTRY_TYPE, expect.anything());
   });
 
-  /** The quiet `workflow-result` message the interactive flag path sent, once it has. */
   const flagResult = (booted: ReturnType<typeof makePi>) =>
-    booted.pi.sendMessage.mock.calls.find((c: any[]) => c[0]?.customType === "workflow-result");
+    booted.lifecycle.get("before_agent_start")?.({})?.message;
 
   it("renders the finished run as a session entry and hands the result to the next turn", async () => {
     const path = join(hermetic.dir, "flow.js");
@@ -1495,8 +1533,11 @@ describe("--subagents-workflow-file", () => {
     const booted = makePi({ [WORKFLOW_FILE_FLAG]: path });
     subagentsExtension(booted.pi);
 
-    await booted.lifecycle.get("session_start")?.({}, uiCtx());
-    await vi.waitFor(() => expect(flagResult(booted)).toBeTruthy(), { timeout: 10_000 });
+    let leaf = "alpha";
+    const context = uiCtx();
+    Object.assign(context.sessionManager, { getLeafId: () => leaf, getEntry: () => ({ parentId: null }) });
+    await booted.lifecycle.get("session_start")?.({}, context);
+    await vi.waitFor(() => expect(booted.pi.appendEntry).toHaveBeenCalledWith(WORKFLOW_ENTRY_TYPE, expect.anything()), { timeout: 10_000 });
 
     const [, data] = booted.pi.appendEntry.mock.calls.find((c: any[]) => c[0] === WORKFLOW_ENTRY_TYPE)!;
     expect(data).toMatchObject({ name: "from-file", status: "completed" });
@@ -1506,9 +1547,14 @@ describe("--subagents-workflow-file", () => {
     // Interactive: a user-launched startup workflow is context for the user's
     // next turn, not an unprompted one — delivered quietly, never through the
     // outbox that would wake an idle session.
-    const [message, options] = flagResult(booted)!;
-    expect(message.display).toBe(false);
-    expect(options).toMatchObject({ deliverAs: "nextTurn" });
+    leaf = "beta";
+    booted.lifecycle.get("session_tree")({}, context);
+    expect(flagResult(booted)).toBeUndefined();
+    leaf = "alpha";
+    booted.lifecycle.get("session_tree")({}, context);
+    const message = flagResult(booted);
+    expect(message).toMatchObject({ customType: "workflow-result", display: false });
+    expect(flagResult(booted)).toBeUndefined();
     expect(String(message.content)).toContain("<result>all clear</result>");
     expect(booted.pi.sendMessage.mock.calls.some((c: any[]) => c[0]?.customType === "subagent-notification")).toBe(false);
   });

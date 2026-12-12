@@ -47,7 +47,7 @@ describe("cross-extension RPC", () => {
       list: vi.fn().mockReturnValue([]),
     };
     ctx = { session: true };
-    deps = { events, pi: { events }, getCtx: () => ctx, manager, workflows };
+    deps = { events, pi: { events }, getCtx: () => ctx, manager, workflows, deliveryPending: () => false };
   });
 
   // --- ping ---
@@ -68,7 +68,7 @@ describe("cross-extension RPC", () => {
     it("pins the feature list", () => {
       expect([...FEATURES]).toEqual([
         "consume", "steer", "get", "list", "owned-lifecycle", "stop-settles", "settling", "notification-pending",
-        "workflow-events", "workflow-get", "workflow-list", "workflow-result", "workflow-args", "workflow-logs",
+        "workflow-events", "workflow-get", "workflow-list", "workflow-result", "workflow-args", "workflow-logs", "delivery-pending",
       ]);
     });
 

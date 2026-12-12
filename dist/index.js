@@ -23,6 +23,7 @@ import { getAgentConversation, getDefaultMaxTurns, getGraceTurns, getRememberAge
 import { formatAgentTypeList, getAgentConfig, getAvailableTypes, getConfig, getFallbackSubagent, getModelLabelFromConfig, getToolDescriptionMode, isDefaultsDisabled, NO_FALLBACK, registerAgents, resolveSpawnType, resolveType, setDefaultsDisabled, setFallbackSubagent, setToolDescriptionMode } from "./agent-types.js";
 import { getCacheRetention, setCacheRetention } from "./cache-retention.js";
 import { inChildSessionContext } from "./child-context.js";
+import { CompletionBranches } from "./completion-branches.js";
 import { CompletionOutbox, NOTIFICATION_HOLD_MS } from "./completion-outbox.js";
 import { registerRpcHandlers } from "./cross-extension-rpc.js";
 import { loadCustomAgents } from "./custom-agents.js";
@@ -376,12 +377,24 @@ export default function (pi) {
     // pending as one message at the parent's next boundary (see
     // completion-outbox.ts). Each is built when the agent finishes, and reading
     // the result (get_subagent_result, rpc consume) cancels it before it is sent.
+    const branches = new CompletionBranches(() => currentCtx);
+    function saveRecord(record, anchor) {
+        const data = agentRecordEntryData(record);
+        branches.run(record).saved = data;
+        branches.append(anchor, () => pi.appendEntry(AGENT_RECORD_ENTRY_TYPE, data));
+    }
     const outbox = new CompletionOutbox((message) => pi.sendMessage({
         customType: "subagent-notification",
         content: message.content,
         display: true,
         details: message.details,
-    }, { deliverAs: "steer", triggerTurn: true }), () => currentCtx?.signal !== undefined);
+    }, { deliverAs: "steer", triggerTurn: true }), () => currentCtx?.signal !== undefined, anchor => branches.active(anchor), () => currentCtx?.isIdle?.() !== false);
+    // Terminal events precede enqueueing. Hold the run (not its reusable agent
+    // id) across that gap and any group wait, until consumption or handoff.
+    const awaitingOutbox = new Set();
+    function workflowDelivery(id) {
+        return outbox.has(id) ? { notificationPending: true } : {};
+    }
     // A queued result wait must observe completion before its held notification
     // can fire, so successful waits can still suppress that redundant nudge.
     const QUEUE_WAIT_POLL_MS = Math.floor(NOTIFICATION_HOLD_MS / 4);
@@ -397,21 +410,29 @@ export default function (pi) {
                 content: formatTaskNotification(record, 500, showCost) + footer,
                 details: buildNotificationDetails(record, 500, agentActivity.get(record.id)),
             };
-            outbox.add({ ids: [record.id], build: () => message });
+            const run = branches.run(record);
+            outbox.add({ ids: [record.id], runs: [run], anchor: () => run.anchor, build: () => message });
         }
         catch { /* ignore stale completion side-effect errors */ }
+        awaitingOutbox.delete(branches.run(record));
         widget.update();
     }
     // ---- Group join manager (`group` join mode only) ----
     const groupJoin = new GroupJoinManager((records, partial) => {
-        for (const r of records) {
-            agentActivity.delete(r.id);
-            widget.markFinished(r.id);
-            fleet.onAgentFinished(r.id);
-        }
-        const members = records.filter(r => !r.resultConsumed).flatMap(r => {
+        const members = records.flatMap(snapshot => {
+            const run = branches.run(snapshot);
+            awaitingOutbox.delete(run);
+            const r = { ...snapshot, id: run.id };
+            const live = manager.getRecord(r.id);
+            if (!live || branches.run(live) === run) {
+                agentActivity.delete(r.id);
+                widget.markFinished(r.id);
+                fleet.onAgentFinished(r.id);
+            }
+            if (run.consumed || r.resultConsumed)
+                return [];
             try {
-                return [{ id: r.id, text: formatTaskNotification(r, 300, showCost), details: buildNotificationDetails(r, 300, agentActivity.get(r.id)) }];
+                return [{ id: r.id, run, text: formatTaskNotification(r, 300, showCost), details: buildNotificationDetails(r, 300) }];
             }
             catch {
                 return []; /* as in sendIndividualNudge */
@@ -420,6 +441,8 @@ export default function (pi) {
         if (members.length > 0) {
             outbox.add({
                 ids: members.map(m => m.id),
+                runs: members.map(m => m.run),
+                anchor: id => members.find(m => m.id === id)?.run.anchor ?? null,
                 build: (ids) => {
                     const unread = members.filter(m => ids.includes(m.id));
                     const notifications = unread.map(m => m.text).join('\n\n');
@@ -427,7 +450,7 @@ export default function (pi) {
                         ? `${unread.length} agent(s) finished (partial — others still running)`
                         : `${unread.length} agent(s) finished`;
                     const [first, ...rest] = unread;
-                    const details = first.details;
+                    const details = { ...first.details };
                     if (rest.length > 0)
                         details.others = rest.map(m => m.details);
                     return {
@@ -439,12 +462,27 @@ export default function (pi) {
         }
         widget.update();
     }, 30_000);
+    // Anchor at dispatch, not at onStart: queued runs and worktree setup can
+    // cross /tree. All spawns, including the scheduler and foreground handoffs,
+    // pass through this synchronous boundary.
+    class SessionAgentManager extends AgentManager {
+        spawn(...args) {
+            const anchor = branches.anchor(args[1]);
+            const id = super.spawn(...args);
+            const record = this.getRecord(id);
+            if (record && isTopLevelAgent(record))
+                branches.start(record, anchor);
+            return id;
+        }
+    }
     // Background completion: route through group join or send individual nudge
-    const manager = new AgentManager((record) => {
+    const manager = new SessionAgentManager((record) => {
         // The lifecycle events cover every agent, owned ones included: they carry
         // `parentAgentId` / `workflowId`, so a listener that wants only the
         // session's own agents filters on those (#442).
         const isError = record.status === "error" || record.status === "stopped" || record.status === "aborted";
+        if (isTopLevelAgent(record) && !record.resultConsumed)
+            awaitingOutbox.add(branches.run(record));
         pi.events.emit(isError ? "subagents:failed" : "subagents:completed", toSubagentInfo(record));
         // Everything below is for the session's own agents only. Owned children —
         // nested, or a workflow's — report to the model through their owner: the
@@ -454,7 +492,7 @@ export default function (pi) {
             return;
         // Persist the final record: get_subagent_result answers from it once the
         // live record is gone, and other extensions reconstruct history from it.
-        pi.appendEntry(AGENT_RECORD_ENTRY_TYPE, agentRecordEntryData(record));
+        saveRecord(record, branches.run(record).anchor);
         // Skip notification if result was already consumed via get_subagent_result
         if (record.resultConsumed) {
             agentActivity.delete(record.id);
@@ -465,16 +503,16 @@ export default function (pi) {
         }
         // A `group` spawn whose turn has not ended yet: its group is registered at
         // that turn's end, which picks this completion up retroactively.
-        if (turnGroupSpawns.includes(record.id)) {
+        const run = branches.run(record);
+        if (turnGroupSpawns.has(run.key)) {
+            turnGroupSpawns.set(run.key, branches.snapshot(record));
             widget.update();
             return;
         }
-        const result = groupJoin.onAgentComplete(record);
-        if (result === 'pass') {
+        if (groupJoin.isGrouped(run.key))
+            groupJoin.onAgentComplete(branches.groupMember(record));
+        else
             sendIndividualNudge(record);
-        }
-        // 'held' → do nothing, group will fire later
-        // 'delivered' → group callback already fired
         widget.update();
     }, undefined, (record) => {
         if (!isTopLevelAgent(record)) {
@@ -662,11 +700,11 @@ export default function (pi) {
      * is gone. The record lasts as long as the session file, so it states when
      * the run finished: a days-old result must not read as current (#436).
      */
-    const formatSavedAgentRecord = (saved) => `Agent: ${saved.id}\n` +
+    const formatSavedAgentRecord = (saved, parked = false) => `Agent: ${saved.id}\n` +
         `Type: ${getDisplayName(saved.type)} | Status: ${saved.status}${getStatusNote(saved)} | Duration: ${formatDuration(saved.startedAt, saved.completedAt)}\n` +
         (saved.completedAt ? `Finished: ${new Date(saved.completedAt).toISOString().slice(0, 16)}Z (${formatAge(saved.completedAt)} ago)\n` : "") +
         `Description: ${saved.description}\n` +
-        `(From the session's saved record: the live record has been cleaned up, so its stats and conversation are gone.)\n\n` +
+        `(From ${parked ? "a parked completion" : "the session's saved record"}: the live record has been cleaned up, so its stats and conversation are gone.)\n\n` +
         (saved.status === "error" ? `Error: ${saved.error}${partialOutputSuffix(saved)}` : saved.result?.trim() || "No output.");
     const registryEntry = {
         waitForAll: () => manager.waitForAll(),
@@ -742,6 +780,7 @@ export default function (pi) {
                 events: pi.events,
                 pi,
                 getCtx: () => currentCtx,
+                deliveryPending: () => outbox.hasPending() || awaitingOutbox.size > 0 || flagResult !== undefined,
                 manager: {
                     spawn: spawnTopLevel,
                     awaitStartup: (id) => manager.awaitStartup(id),
@@ -750,14 +789,21 @@ export default function (pi) {
                     isNotificationPending: (id) => {
                         const record = manager.getRecord(id);
                         // Owned agents are never notified, and a read result never will be.
-                        if (!record || !isTopLevelAgent(record) || record.resultConsumed)
+                        if (!record || !isTopLevelAgent(record))
+                            return false;
+                        // A resume on another branch may have been read while this
+                        // branch still has its own earlier notification in the outbox.
+                        if (outbox.has(id))
+                            return true;
+                        if (record.resultConsumed)
                             return false;
                         if (record.status === "running" || record.status === "queued")
                             return false;
                         // The three places a settled agent's completion waits: the outbox,
                         // a `group` holding it for its siblings, and a `group` spawn whose
                         // turn has not ended yet (see the manager's onComplete).
-                        return outbox.has(id) || groupJoin.isHolding(id) || turnGroupSpawns.includes(id);
+                        const run = branches.run(record);
+                        return branches.active(run.anchor) && (groupJoin.isHolding(run.key) || turnGroupSpawns.has(run.key));
                     },
                     // Unguarded on purpose: the stop handler now runs the top-level check
                     // itself off `getRecord`, and reports the refusal instead of the
@@ -770,12 +816,22 @@ export default function (pi) {
                         // Same guard as get_subagent_result: a running agent has no result
                         // to consume, and its notification is still the caller's only
                         // signal that it finished.
-                        if (!record || record.parentAgentId)
+                        if (!record) {
+                            if (findAgentRecordEntry(ctx, id, true))
+                                return false;
+                            const parked = parkedRun(id);
+                            if (typeof parked === "string")
+                                throw new Error(parked);
+                            if (!parked)
+                                return false;
+                            consumeRun(parked);
+                            return true;
+                        }
+                        if (record.parentAgentId)
                             return false;
                         if (record.status === "running" || record.status === "queued" || record.stopping)
                             return false;
-                        record.resultConsumed = true;
-                        outbox.cancel(record.id);
+                        consumeResult(record);
                         return true;
                     },
                     steer: (id, message) => manager.steer(id, message),
@@ -786,9 +842,9 @@ export default function (pi) {
                 workflows: {
                     get: (id) => {
                         const task = workflowTasks.get(id);
-                        return task ? toWorkflowDetail(task) : undefined;
+                        return task ? { ...toWorkflowDetail(task), ...workflowDelivery(id) } : undefined;
                     },
-                    list: () => [...workflowTasks.values()].map(task => toWorkflowInfo(task)),
+                    list: () => [...workflowTasks.values()].map(task => ({ ...toWorkflowInfo(task), ...workflowDelivery(task.id) })),
                 },
             });
             // Broadcast readiness so extensions loaded alongside us can discover us.
@@ -988,7 +1044,8 @@ export default function (pi) {
             // Not awaited: the clone runs a full model turn, and prompt() is blocked
             // until this hook returns. The user gets their prompt back immediately
             // and the agent appears in the widget when it starts.
-            void runMentionClone({ ctx, type, message: mention.message, agentTool: registeredAgentTool })
+            const mentionCtx = branches.mentionContext(ctx);
+            void runMentionClone({ ctx: mentionCtx, type, message: mention.message, agentTool: registeredAgentTool })
                 .then(async (result) => {
                 if (result.spawned)
                     return;
@@ -996,7 +1053,7 @@ export default function (pi) {
                 // agent the direct way rather than leaving the user with a toast and
                 // nothing running.
                 try {
-                    const id = startMentioned(ctx, type, mention.message);
+                    const id = startMentioned(mentionCtx, type, mention.message);
                     // Same reason as the direct path below: the agent may still be
                     // starting, and a failure there must reach this catch.
                     await manager.awaitStartup(id);
@@ -1025,7 +1082,12 @@ export default function (pi) {
         return { action: "handled" };
     });
     // `/tree` changes the branch, and with it the saved agents.
-    pi.on("session_tree", (_event, ctx) => reserveSavedNames(ctx));
+    pi.on("session_tree", (_event, ctx) => {
+        branches.onTree();
+        reserveSavedNames(ctx);
+        if (!ctx.signal)
+            outbox.onAgentEnd();
+    });
     pi.on("session_before_switch", () => {
         manager.clearCompleted(true);
         scheduler.stop();
@@ -1258,37 +1320,37 @@ export default function (pi) {
     // the batch boundary: every `Agent` call of the batch has returned by then,
     // so a spawn whose startup failed has already thrown and was never recorded,
     // and a slow worktree copy cannot split the batch.
-    let turnGroupSpawns = [];
+    const turnGroupSpawns = new Map();
     let turnGroupCounter = 0;
     /** Record a `group`-mode spawn made inside a parent turn. */
     function joinTurnGroup(id, joinMode) {
         // Outside a parent turn (an `@handle` mention) no turn end is coming, and a
         // group of one is delivered exactly like a single completion.
-        if (joinMode === 'group' && currentCtx?.signal !== undefined)
-            turnGroupSpawns.push(id);
+        if (joinMode !== 'group' || currentCtx?.signal === undefined)
+            return;
+        const record = manager.getRecord(id);
+        if (record)
+            turnGroupSpawns.set(branches.run(record).key, record);
     }
     /** Register the ending turn's `group` spawns, two or more, as one group. */
     function registerTurnGroup() {
-        const ids = turnGroupSpawns;
-        turnGroupSpawns = [];
+        const records = [...turnGroupSpawns.values()].filter(r => !r.resultConsumed && !branches.run(r).consumed);
+        turnGroupSpawns.clear();
         // One spawn is no group: it reports like any single completion.
-        if (ids.length < 2) {
-            const record = ids.length === 1 ? manager.getRecord(ids[0]) : undefined;
-            if (record?.completedAt != null && !record.resultConsumed)
+        if (records.length < 2) {
+            const [record] = records;
+            if (record?.completedAt != null)
                 sendIndividualNudge(record);
             return;
         }
         const groupId = `turn-${++turnGroupCounter}`;
-        groupJoin.registerGroup(groupId, ids);
+        groupJoin.registerGroup(groupId, records.map(record => branches.run(record).key));
         // Members that finished before their turn ended had their completion
         // deferred (see the manager's onComplete); feed them in now.
-        for (const id of ids) {
-            const record = manager.getRecord(id);
-            if (!record)
-                continue;
+        for (const record of records) {
             record.groupId = groupId;
             if (record.completedAt != null && !record.resultConsumed) {
-                groupJoin.onAgentComplete(record);
+                groupJoin.onAgentComplete(branches.groupMember(record));
             }
         }
     }
@@ -1342,6 +1404,7 @@ export default function (pi) {
         // resume must behave the same. Passing it would abort this agent when
         // the parent turn is interrupted (user Esc), while agents started with
         // run_in_background in that same turn keep going.
+        const anchor = branches.anchor(ctx);
         const record = await manager.resume(id, prompt, undefined, {
             isBackground: true,
             maxTurns: opts.maxTurns,
@@ -1362,6 +1425,7 @@ export default function (pi) {
         });
         if (!record)
             return undefined;
+        branches.start(record, anchor);
         // Only a resume from an Agent call belongs to that call's turn.
         if (opts.toolCallId !== undefined)
             joinTurnGroup(id, joinMode);
@@ -2160,6 +2224,7 @@ Terse command-style prompts produce shallow, generic work.
                 fleet.ensureTimer();
                 fleet.update();
                 let record;
+                const anchor = branches.anchor(ctx);
                 try {
                     record = await manager.resume(params.resume, params.prompt, signal, {
                         maxTurns: resumeMaxTurns,
@@ -2179,7 +2244,8 @@ Terse command-style prompts produce shallow, generic work.
                 // A foreground resume settles inline, never through the completion
                 // callback, so persist its outcome here: get_subagent_result must find
                 // this run's result, not the earlier run's, once the live record is gone.
-                pi.appendEntry(AGENT_RECORD_ENTRY_TYPE, agentRecordEntryData(record));
+                branches.start(record, anchor);
+                saveRecord(record, anchor);
                 // A failed resume surfaces the error, plus any partial output THIS
                 // resume produced (never the previous turn's answer, #144).
                 if (record.status === "error") {
@@ -2588,6 +2654,7 @@ Terse command-style prompts produce shallow, generic work.
         catch (err) {
             failWorkflowTask(task, err instanceof Error ? err.message : String(err));
         }
+        awaitingOutbox.add(task.id);
         announce("subagents:workflow_settled", () => ({ ...toWorkflowInfo(task), ...workflowResult(task) }));
     }
     /**
@@ -2608,7 +2675,8 @@ Terse command-style prompts produce shallow, generic work.
      * agent uses — the completion outbox, which delivers at the parent's next
      * boundary — rendered by the existing `subagent-notification` renderer.
      */
-    function notifyWorkflowFinished(task) {
+    function notifyWorkflowFinished(task, anchor) {
+        awaitingOutbox.delete(task.id);
         redrawWorkflowSurfaces(task);
         const result = workflowResultText(task);
         const message = {
@@ -2626,7 +2694,7 @@ Terse command-style prompts produce shallow, generic work.
                 resultPreview: result.length > 500 ? `${result.slice(0, 500)}…` : result,
             },
         };
-        outbox.add({ ids: [task.id], build: () => message });
+        outbox.add({ ids: [task.id], anchor: () => anchor, build: () => message });
     }
     // Defined unconditionally, registered only when the feature is on — the same
     // shape the Agent tool uses. Keeping the definition out of the `if` means the
@@ -2761,7 +2829,8 @@ Terse command-style prompts produce shallow, generic work.
             fleet.update();
             // Background, like Claude Code: the id comes back now and the run keeps
             // going without the tool call.
-            trackWorkflowRun(runWorkflowTask(ctx, task).then(() => notifyWorkflowFinished(task)), true);
+            const anchor = branches.anchor(ctx);
+            trackWorkflowRun(runWorkflowTask(ctx, task).then(() => notifyWorkflowFinished(task, anchor)), true);
             return {
                 content: [{
                         type: "text",
@@ -2921,6 +2990,7 @@ Terse command-style prompts produce shallow, generic work.
         // it notifies the model through the same outbox a background SubagentWorkflow
         // uses, so the model can react — under `-p` the headless drain keeps the run
         // open until then.
+        const anchor = branches.anchor(ctx);
         trackWorkflowRun(runWorkflowTask(ctx, task).then(() => {
             // Stopped by session_shutdown: the session is gone, so there is no card
             // to save and no model to tell.
@@ -2931,7 +3001,8 @@ Terse command-style prompts produce shallow, generic work.
             // stale `pi`, which throws on append (#309); each delivery below is
             // guarded too, so the whole settle is stale-safe.
             try {
-                pi.appendEntry(WORKFLOW_ENTRY_TYPE, workflowEntryData(task));
+                const data = workflowEntryData(task);
+                branches.append(anchor, () => pi.appendEntry(WORKFLOW_ENTRY_TYPE, data));
             }
             catch (err) {
                 console.warn(`[pi-subagents] Workflow ${meta.name} finished, but its result card could not be saved: ` +
@@ -2940,7 +3011,7 @@ Terse command-style prompts produce shallow, generic work.
             if (isHeadless(ctx)) {
                 // -p / JSON: no user turn follows, so the drain delivers this — route it
                 // through the outbox the drain consumes.
-                notifyWorkflowFinished(task);
+                notifyWorkflowFinished(task, anchor);
             }
             else {
                 // Interactive: a user-launched startup workflow is not a reply to
@@ -2948,13 +3019,20 @@ Terse command-style prompts produce shallow, generic work.
                 // turn rather than waking an idle session (#341 needs the outbox only
                 // under -p; the SubagentWorkflow tool, being model-initiated, still does).
                 redrawWorkflowSurfaces(task);
-                try {
-                    pi.sendMessage({ customType: "workflow-result", content: formatWorkflowNotification(task), display: false }, { deliverAs: "nextTurn" });
-                }
-                catch { /* stale pi */ }
+                // Pi's nextTurn queue is not branch-aware. Wait until the actual turn.
+                awaitingOutbox.delete(task.id);
+                flagResult = { anchor, content: formatWorkflowNotification(task) };
             }
         }), isHeadless(ctx));
     }
+    let flagResult;
+    pi.on("before_agent_start", () => {
+        if (!flagResult || !branches.active(flagResult.anchor))
+            return;
+        const { content } = flagResult;
+        flagResult = undefined;
+        return { message: { customType: "workflow-result", content, display: false } };
+    });
     // ---- get_subagent_result tool ----
     /** Longest `timeout_ms` a wait accepts: an hour, well inside Node's 32-bit timer range. */
     const WAIT_TIMEOUT_MAX_MS = 3_600_000;
@@ -3001,8 +3079,30 @@ Terse command-style prompts produce shallow, generic work.
         if (record.status === "running" || record.status === "queued" || record.stopping)
             return;
         record.resultConsumed = true;
-        outbox.cancel(record.id);
+        consumeRun(branches.run(record));
     };
+    function consumeRun(run) {
+        run.consumed = true;
+        awaitingOutbox.delete(run);
+        outbox.cancel(run.id, run.anchor);
+    }
+    function pendingRuns(id) {
+        const runs = outbox.pendingRuns(id);
+        for (const run of awaitingOutbox) {
+            if (typeof run !== "string" && run.id === id)
+                runs.push(run);
+        }
+        return runs;
+    }
+    // Last resort for an evicted agent with no entry on this branch. Never
+    // match a handle, or guess which of several resumed runs the caller meant.
+    function parkedRun(id) {
+        const runs = pendingRuns(id);
+        if (runs.length > 1)
+            return `Multiple pending runs for "${id}". Use /tree to return to the originating branch.`;
+        const [run] = runs;
+        return run?.saved && !branches.active(run.anchor) ? run : undefined;
+    }
     /** One line per top-level agent, for `get_subagent_result` without an `agent_id`. */
     const formatAgentList = () => {
         const agents = manager.listAgents().filter(isTopLevelAgent);
@@ -3070,7 +3170,8 @@ Terse command-style prompts produce shallow, generic work.
                 // Evicted, or lost to a reload: answer from the record the current
                 // branch saved, by its id or by its handle or alias. Not through a
                 // tombstone, which can be from another branch (`/tree`).
-                return { ref, saved: findAgentRecordEntry(ctx, ref, true) };
+                const saved = findAgentRecordEntry(ctx, ref, true);
+                return saved ? { ref, saved } : { ref, parked: parkedRun(ref) };
             });
             // An id and a handle can name the same agent.
             const entries = [...new Map(resolved.map(e => [e.record?.id ?? e.saved?.id ?? e.ref, e])).values()];
@@ -3080,14 +3181,24 @@ Terse command-style prompts produce shallow, generic work.
             // result not read yet, so a repeated call moves on to the next agent.
             const unsettled = (r) => r.status === "running" || r.status === "queued" || r.stopping === true;
             const mode = params.wait === "any" ? "any" : "all";
-            const unreadAlready = entries.some(e => e.record && !unsettled(e.record) && !e.record.resultConsumed);
+            const unreadAlready = entries.some(e => typeof e.parked === "object" || (e.record && !unsettled(e.record) && !e.record.resultConsumed));
             const timedOut = params.wait && !(mode === "any" && unreadAlready)
                 ? await waitForRecords(entries.flatMap(e => e.record && unsettled(e.record) ? [{ record: e.record, startup: () => manager.awaitStartup(e.record.id) }] : []), mode, signal, params.timeout_ms, QUEUE_WAIT_POLL_MS)
                 : false;
-            const reports = entries.map(({ ref, record, saved }) => {
+            const reports = entries.map(({ ref, record, saved, parked }) => {
                 if (saved) {
-                    outbox.cancel(saved.id);
+                    const pending = pendingRuns(saved.id).find(run => run.saved === saved);
+                    if (pending)
+                        consumeRun(pending);
                     return formatSavedAgentRecord(saved);
+                }
+                if (typeof parked === "string")
+                    return parked;
+                // Waiting for siblings can change the pending runs. Never substitute
+                // a different run of the same agent or acknowledge it by mistake.
+                if (parked?.saved && parkedRun(ref) === parked) {
+                    consumeRun(parked);
+                    return formatSavedAgentRecord(parked.saved, true);
                 }
                 if (!record)
                     return `Agent not found: "${ref}". It may have been cleaned up.`;

@@ -21,6 +21,7 @@
  *   is pending and returns it as an entry that continues the run.
  */
 
+import type { Anchor, CompletionRun } from "./completion-branches.js";
 import type { NotificationDetails } from "./types.js";
 
 /** How long an idle parent's notification is held before it is sent. */
@@ -38,6 +39,8 @@ export interface OutboxMessage {
  */
 export interface OutboxItem {
   ids: string[];
+  runs?: CompletionRun[];
+  anchor?(id: string): Anchor;
   build(ids: readonly string[]): OutboxMessage;
 }
 
@@ -51,14 +54,16 @@ export class CompletionOutbox {
     private send: (message: OutboxMessage) => void,
     /** Whether the parent has a run in flight, so a `turn_end` is coming. */
     private parentRunning: () => boolean,
+    private active: (anchor: Anchor) => boolean = () => true,
+    private canWake: () => boolean = () => true,
   ) {}
 
-  /** A newer completion of the same agent (a resume) replaces its pending one. */
+  /** A newer completion replaces its pending one only at the same dispatch point. */
   add(item: OutboxItem): void {
     // Work stopped at session_shutdown settles after dispose; sending its
     // notice would start a turn on the session being torn down.
     if (this.disposed) return;
-    for (const id of item.ids) this.cancel(id);
+    for (const id of item.ids) this.cancel(id, item.anchor?.(id) ?? null);
     this.items.push(item);
     if (!this.parentRunning()) this.arm();
   }
@@ -71,14 +76,28 @@ export class CompletionOutbox {
     if (stopReason !== "aborted" && stopReason !== "error") this.flush();
   }
 
+  /** Maintenance must preserve parked items, even after their agents are evicted. */
+  hasPending(): boolean {
+    return this.items.length > 0;
+  }
+
+  /** Only unread members: a group can have been partially delivered or consumed. */
+  pendingRuns(id: string): CompletionRun[] {
+    return this.items.flatMap(item => item.ids.includes(id) ? item.runs?.filter(run => run.id === id) ?? [] : []);
+  }
+
   /** Whether a notification naming `id` is waiting to be sent. */
   has(id: string): boolean {
-    return this.items.some(item => item.ids.includes(id));
+    return this.items.some(item => item.ids.includes(id) && this.active(item.anchor?.(id) ?? null));
   }
 
   /** The agent's result was read: it must not also be notified. */
-  cancel(id: string): void {
-    for (const item of this.items) item.ids = item.ids.filter(i => i !== id);
+  cancel(id: string, anchor?: Anchor): void {
+    for (const item of this.items) {
+      if (!item.ids.includes(id)) continue;
+      const origin = item.anchor?.(id) ?? null;
+      if (anchor === undefined ? this.active(origin) : origin === anchor) item.ids = item.ids.filter(i => i !== id);
+    }
     this.items = this.items.filter(item => item.ids.length > 0);
   }
 
@@ -101,7 +120,10 @@ export class CompletionOutbox {
   private arm(): void {
     this.timer ??= setTimeout(() => {
       this.timer = undefined;
-      this.flush();
+      // During /tree summarization the old leaf is still current, but Pi can
+      // switch it under a new run. A veto or cancellation emits no session_tree.
+      if (this.items.length && !this.parentRunning() && !this.canWake()) this.arm();
+      else this.flush();
     }, NOTIFICATION_HOLD_MS);
   }
 
@@ -113,9 +135,16 @@ export class CompletionOutbox {
   take(): OutboxMessage | undefined {
     if (this.timer) clearTimeout(this.timer);
     this.timer = undefined;
-    const items = this.items;
-    this.items = [];
-    const messages = items.map(item => item.build(item.ids));
+    // A branch switch can happen even during the idle hold. Leave unrelated
+    // results parked until session_tree re-arms delivery on their branch.
+    const messages: OutboxMessage[] = [];
+    for (const item of this.items) {
+      const ids = item.ids.filter(id => this.active(item.anchor?.(id) ?? null));
+      if (!ids.length) continue;
+      messages.push(item.build(ids));
+      item.ids = item.ids.filter(id => !ids.includes(id));
+    }
+    this.items = this.items.filter(item => item.ids.length > 0);
     return messages.length > 0 ? combine(messages) : undefined;
   }
 

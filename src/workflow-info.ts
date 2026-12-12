@@ -29,6 +29,8 @@ export interface WorkflowInfo {
   id: string;
   name: string;
   status: WorkflowRunStatus;
+  /** RPC only: a completion is queued for the current branch. */
+  notificationPending?: true;
   startedAt: number;
   /** Until the run settles, the time elapsed so far; excludes paused time. */
   durationMs: number;

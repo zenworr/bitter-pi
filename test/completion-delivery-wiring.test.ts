@@ -87,6 +87,306 @@ const turnEnd = (b: BootedPi, stopReason = "toolUse") =>
 
 const sentContents = (b: BootedPi): string[] => b.pi.sendMessage.mock.calls.map((c: any[]) => c[0].content);
 
+describe("completion ownership across /tree", () => {
+  async function tree(settings: Record<string, unknown> = {}) {
+    const b = await boot(settings);
+    let leaf = "alpha";
+    const entries = [
+      { id: "pivot", parentId: null }, { id: "alpha", parentId: "pivot" },
+      { id: "later", parentId: "alpha" }, { id: "beta", parentId: "pivot" },
+    ];
+    Object.assign(b.parentCtx.sessionManager, {
+      getLeafId: () => leaf,
+      getEntry: (id: string) => entries.find(e => e.id === id),
+      getBranch: () => entries.filter(e => e.id === "pivot" || e.id === leaf || (leaf === "later" && e.id === "alpha")),
+    });
+    const go = (id: string) => {
+      leaf = id;
+      b.lifecycle.get("session_tree")({}, b.parentCtx);
+    };
+    const saved = () => b.pi.appendEntry.mock.calls.filter(([kind]: string[]) => kind === "subagents:record").map(([, data]: [string, { result: string }]) => data.result);
+    const [, list] = b.pi.events.on.mock.calls.find(([channel]: string[]) => channel === "subagents:rpc:list");
+    const snapshot = async () => {
+      await list({ requestId: "snapshot" });
+      return b.pi.events.emit.mock.calls.at(-1)[1].data;
+    };
+    return { ...b, go, saved, snapshot };
+  }
+
+  it("keeps results and persisted records with the dispatch branch, without blocking active siblings", async () => {
+    vi.useFakeTimers();
+    const runs = controllableRuns();
+    const b = await tree();
+    await spawn(b, b.parentCtx, "alpha");
+    turnEnd(b);
+    b.go("beta");
+    const beta = spawn(b, b.parentCtx, "beta");
+    await vi.advanceTimersByTimeAsync(0);
+    await beta;
+    runs.settle("alpha");
+    runs.settle("beta");
+    await vi.advanceTimersByTimeAsync(0);
+    turnEnd(b);
+    expect(b.saved()).toEqual(["beta done"]);
+    expect(sentContents(b)).toEqual([expect.stringContaining("beta done")]);
+    expect(sentContents(b)[0]).not.toContain("alpha done");
+    b.parent.running = false;
+    b.go("later");
+    await vi.advanceTimersByTimeAsync(500);
+    b.go("alpha");
+    await vi.advanceTimersByTimeAsync(500);
+    expect(b.saved()).toEqual(["beta done", "alpha done"]);
+    expect(sentContents(b)).toEqual([expect.stringContaining("beta done"), expect.stringContaining("alpha done")]);
+  });
+
+  it("rechecks an already held idle nudge, and only reports pending work to RPC on its branch", async () => {
+    vi.useFakeTimers();
+    const runs = controllableRuns();
+    const b = await tree();
+    b.parent.running = false;
+    const id = agentIdOf(await spawn(b, b.parentCtx, "alpha"));
+    runs.settle("alpha");
+    await vi.advanceTimersByTimeAsync(10);
+    const [, get] = b.pi.events.on.mock.calls.find(([channel]: string[]) => channel === "subagents:rpc:get");
+    async function pending() {
+      await get({ requestId: "pending", agentId: id });
+      return JSON.stringify(b.pi.events.emit.mock.calls.at(-1)).includes('"notificationPending":true');
+    }
+    expect(await pending()).toBe(true);
+    b.go("beta");
+    expect(await pending()).toBe(false);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(sentContents(b)).toEqual([]);
+    b.go("alpha");
+    expect(await pending()).toBe(true);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(sentContents(b)).toEqual([expect.stringContaining("alpha done")]);
+  });
+
+  it.each(["async", "group"])("protects parked %s completions even after their live records expire", async defaultJoinMode => {
+    vi.useFakeTimers();
+    const runs = controllableRuns();
+    const b = await tree({ defaultJoinMode });
+    await spawn(b, b.parentCtx, "alpha");
+    if (defaultJoinMode === "async") turnEnd(b);
+    b.parent.running = false;
+    b.go("beta");
+    runs.settle("alpha");
+    await vi.advanceTimersByTimeAsync(500);
+    const parked = await b.snapshot();
+    expect(parked.deliveryPending).toBe(true);
+    expect(parked.agents[0]).not.toHaveProperty("notificationPending");
+    await vi.advanceTimersByTimeAsync(11 * 60_000);
+    expect(await b.snapshot()).toEqual({ agents: [], deliveryPending: true });
+    if (defaultJoinMode === "group") turnEnd(b);
+    b.go("later");
+    await vi.advanceTimersByTimeAsync(500);
+    expect(sentContents(b)).toEqual([expect.stringContaining("alpha done")]);
+    expect(await b.snapshot()).toEqual({ agents: [] });
+  });
+
+  it.each(["read", "consume"])("allows an exact-id %s of an evicted parked run without injecting its result", async action => {
+    vi.useFakeTimers();
+    const runs = controllableRuns();
+    const b = await tree();
+    const prompt = "private".repeat(100);
+    const id = agentIdOf(await spawn(b, b.parentCtx, prompt, { name: "secret-alias" }));
+    turnEnd(b);
+    b.parent.running = false;
+    b.go("beta");
+    runs.settle(prompt);
+    await vi.advanceTimersByTimeAsync(11 * 60_000);
+    expect(await b.snapshot()).toEqual({ agents: [], deliveryPending: true });
+    const read = async (agent_id?: string) => (await b.tools.get("get_subagent_result").execute(
+      "read", { agent_id }, undefined, undefined, b.parentCtx,
+    )).content[0].text;
+    expect(await read()).not.toContain("private");
+    expect(await read("secret-alias")).toContain("Agent not found");
+    expect((await b.snapshot()).deliveryPending).toBe(true);
+    if (action === "read") {
+      expect(await read(id)).toContain(prompt + " done");
+    } else {
+      const [, consume] = b.pi.events.on.mock.calls.find(([channel]: string[]) => channel === "subagents:rpc:consume");
+      await consume({ requestId: "ack", agentId: id });
+      expect(b.pi.events.emit).toHaveBeenCalledWith("subagents:rpc:consume:reply:ack", { success: true });
+    }
+    expect(await b.snapshot()).toEqual({ agents: [] });
+    expect(await read(id)).toContain("Agent not found");
+    expect(b.saved()).toEqual([]);
+    b.go("later");
+    await vi.advanceTimersByTimeAsync(500);
+    expect(b.saved()).toEqual([prompt + " done"]);
+    expect(sentContents(b)).toEqual([]);
+  });
+
+  it("prefers an earlier saved run on this branch without consuming its parked resume", async () => {
+    vi.useFakeTimers();
+    const runs = controllableRuns();
+    const b = await tree();
+    const id = agentIdOf(await spawn(b, b.parentCtx, "alpha"));
+    runs.settle("alpha");
+    await vi.advanceTimersByTimeAsync(0);
+    turnEnd(b);
+    const [, data] = b.pi.appendEntry.mock.calls.find(([kind]: string[]) => kind === "subagents:record");
+    b.go("beta");
+    await spawn(b, b.parentCtx, "again", { resume: id });
+    turnEnd(b);
+    b.go("alpha");
+    b.parentCtx.sessionManager.getBranch = () => [{ type: "custom", customType: "subagents:record", data }];
+    runs.settle("again");
+    await vi.advanceTimersByTimeAsync(11 * 60_000);
+    const read = await b.tools.get("get_subagent_result").execute("read", { agent_id: id }, undefined, undefined, b.parentCtx);
+    expect(read.content[0].text).toContain("alpha done");
+    expect(read.content[0].text).not.toContain("again done");
+    const [, consume] = b.pi.events.on.mock.calls.find(([channel]: string[]) => channel === "subagents:rpc:consume");
+    await consume({ requestId: "ack", agentId: id });
+    expect(b.pi.events.emit).toHaveBeenCalledWith("subagents:rpc:consume:reply:ack", expect.objectContaining({ success: false }));
+    expect(await b.snapshot()).toEqual({ agents: [], deliveryPending: true });
+    b.go("beta");
+    turnEnd(b);
+    expect(sentContents(b)[1]).toContain("again done");
+  });
+
+  it("refuses an ambiguous id instead of reading or consuming another branch's run", async () => {
+    vi.useFakeTimers();
+    const runs = controllableRuns();
+    const b = await tree();
+    const id = agentIdOf(await spawn(b, b.parentCtx, "alpha"));
+    turnEnd(b);
+    b.go("beta");
+    runs.settle("alpha");
+    await vi.advanceTimersByTimeAsync(0);
+    await spawn(b, b.parentCtx, "again", { resume: id });
+    turnEnd(b);
+    b.parent.running = false;
+    b.go("pivot");
+    runs.settle("again");
+    await vi.advanceTimersByTimeAsync(11 * 60_000);
+    const read = await b.tools.get("get_subagent_result").execute("read", { agent_id: id }, undefined, undefined, b.parentCtx);
+    expect(read.content[0].text).toContain("/tree");
+    expect(read.content[0].text).not.toContain("done");
+    const [, consume] = b.pi.events.on.mock.calls.find(([channel]: string[]) => channel === "subagents:rpc:consume");
+    await consume({ requestId: "ack", agentId: id });
+    expect(b.pi.events.emit).toHaveBeenCalledWith("subagents:rpc:consume:reply:ack", { success: false, error: expect.stringContaining("/tree") });
+    expect(b.saved()).toEqual([]);
+    b.go("alpha");
+    await vi.advanceTimersByTimeAsync(500);
+    expect(sentContents(b)).toEqual([expect.stringContaining("alpha done")]);
+    expect((await b.snapshot()).deliveryPending).toBe(true);
+    b.go("beta");
+    await vi.advanceTimersByTimeAsync(500);
+    expect(sentContents(b)[1]).toContain("again done");
+    expect(await b.snapshot()).toEqual({ agents: [] });
+  });
+
+  it("reports a pending handoff even to a listener querying list inside the completion event", async () => {
+    vi.useFakeTimers();
+    const runs = controllableRuns();
+    const b = await tree();
+    await spawn(b, b.parentCtx, "alpha");
+    const [, list] = b.pi.events.on.mock.calls.find(([channel]: string[]) => channel === "subagents:rpc:list");
+    b.pi.events.emit.mockImplementation((channel: string) => {
+      if (channel === "subagents:completed") void list({ requestId: "immediate" });
+    });
+    runs.settle("alpha");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(b.pi.events.emit).toHaveBeenCalledWith("subagents:rpc:list:reply:immediate", {
+      success: true, data: { agents: expect.any(Array), deliveryPending: true },
+    });
+    turnEnd(b);
+    expect(await b.snapshot()).not.toHaveProperty("deliveryPending");
+  });
+
+  it("protects both group holds and clears them on explicit consumption", async () => {
+    vi.useFakeTimers();
+    const runs = controllableRuns();
+    const b = await tree({ defaultJoinMode: "group" });
+    const id = agentIdOf(await spawn(b, b.parentCtx, "alpha"));
+    const second = spawn(b, b.parentCtx, "sibling");
+    await vi.advanceTimersByTimeAsync(0);
+    await second;
+    expect(await b.snapshot()).not.toHaveProperty("deliveryPending");
+    runs.settle("alpha");
+    await vi.advanceTimersByTimeAsync(0);
+    expect((await b.snapshot()).deliveryPending).toBe(true);
+    turnEnd(b);
+    b.go("beta");
+    expect((await b.snapshot()).deliveryPending).toBe(true);
+    const [, consume] = b.pi.events.on.mock.calls.find(([channel]: string[]) => channel === "subagents:rpc:consume");
+    await consume({ requestId: "read", agentId: id });
+    expect(await b.snapshot()).not.toHaveProperty("deliveryPending");
+    runs.settle("sibling");
+    await vi.advanceTimersByTimeAsync(0);
+    expect((await b.snapshot()).deliveryPending).toBe(true);
+    b.go("alpha");
+    turnEnd(b);
+    expect(sentContents(b)[0]).not.toContain("alpha done");
+    expect(await b.snapshot()).not.toHaveProperty("deliveryPending");
+  });
+
+  it("does not wake the old leaf while /tree is preparing, including a veto with no session_tree", async () => {
+    vi.useFakeTimers();
+    const runs = controllableRuns();
+    const b = await tree();
+    b.parent.running = false;
+    await spawn(b, b.parentCtx, "alpha");
+    b.parentCtx.isIdle = () => false;
+    runs.settle("alpha");
+    await vi.advanceTimersByTimeAsync(500);
+    expect(sentContents(b)).toEqual([]);
+    b.parentCtx.isIdle = () => true;
+    await vi.advanceTimersByTimeAsync(500);
+    expect(sentContents(b)).toEqual([expect.stringContaining("alpha done")]);
+  });
+
+  it("allows explicit live retrieval off-branch without later notifying again", async () => {
+    vi.useFakeTimers();
+    const runs = controllableRuns();
+    const b = await tree();
+    const id = agentIdOf(await spawn(b, b.parentCtx, "alpha"));
+    b.go("beta");
+    runs.settle("alpha");
+    await vi.advanceTimersByTimeAsync(0);
+    expect((await b.snapshot()).deliveryPending).toBe(true);
+    const result = await b.tools.get("get_subagent_result").execute("read", { agent_id: id }, undefined, undefined, b.parentCtx);
+    expect(await b.snapshot()).not.toHaveProperty("deliveryPending");
+    expect(result.content[0].text).toContain("alpha done");
+    expect(b.saved()).toEqual([]);
+    b.go("alpha");
+    turnEnd(b);
+    expect(b.saved()).toEqual(["alpha done"]);
+    expect(sentContents(b)).toEqual([]);
+  });
+
+  it("does not mix a held group with a resume of its member on a sibling branch", async () => {
+    vi.useFakeTimers();
+    const runs = controllableRuns();
+    const b = await tree({ defaultJoinMode: "group" });
+    const id = agentIdOf(await spawn(b, b.parentCtx, "alpha"));
+    const sibling = spawn(b, b.parentCtx, "sibling");
+    await vi.advanceTimersByTimeAsync(0);
+    await sibling;
+    turnEnd(b);
+    b.go("beta");
+    runs.settle("alpha");
+    await vi.advanceTimersByTimeAsync(0);
+    await spawn(b, b.parentCtx, "again", { resume: id });
+    turnEnd(b);
+    runs.settle("again");
+    runs.settle("sibling");
+    await vi.advanceTimersByTimeAsync(0);
+    turnEnd(b);
+    expect(b.saved()).toEqual(["again done"]);
+    expect(sentContents(b)).toEqual([expect.stringContaining("again done")]);
+    expect(sentContents(b)[0]).not.toContain("sibling done");
+    b.go("later");
+    turnEnd(b);
+    expect(sentContents(b)[1]).toContain("alpha done");
+    expect(sentContents(b)[1]).toContain("sibling done");
+    expect(sentContents(b)[1]).not.toContain("again done");
+  });
+});
+
 describe("completion delivery to a running parent", () => {
   it("holds a completion until the parent's turn ends, then steers it in", async () => {
     vi.useFakeTimers();

@@ -28,6 +28,11 @@ Pi loads `dist/index.js` on startup and reload. The Git package includes the Jav
 
 ## Fixed
 
+- With pi-background 0.4.2 or newer, watches keep a worker running. Stopping or finishing the worker cancels its remaining jobs and wakes. An explicit resume starts fresh.
+- A failed overflow recovery reports an error, not the last progress message as a successful answer. Slash-prefixed tasks no longer silently run extension commands.
+- After `/tree`, completions wait for their originating branch. Return there or read the result before reloading. The `list` RPC reports pending deliveries across branches.
+- Long schedules wait until their deadline instead of firing immediately.
+
 - **A stopped run cannot stay `running` forever** (upstream [#318](https://github.com/tintinweb/pi-subagents/issues/318)). Every stop gives up on the run after 5 seconds and settles it with the output so far. This covers a tool that ignores its abort signal and a `session_start` that never returns.
   - The run keeps its worktree, and the result names the path.
   - The session cannot be resumed until the tool call returns. Until then, neither the agent nor its parents are removed from memory. A reload ends this protection.

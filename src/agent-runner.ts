@@ -394,7 +394,17 @@ export function installExtensionToolScope(
 }
 
 /** Set once the child's tool scope is installed; until then the gate admits everything. */
-type NestedCallGate = { allows?: (name: string) => boolean };
+type NestedCallGate = { allows?: (name: string) => boolean; events?: ExtensionAPI["events"] };
+
+// A child-only handshake before session_start. A retained session is resumable,
+// not an autonomous agent: only a live runner may submit an idle activation.
+type Activation = Parameters<AgentSession["sendCustomMessage"]>[0];
+interface ChildBackground {
+  open(): void;
+  close(): void;
+  poll(): { message: Activation } | { changed: Promise<void> } | undefined;
+}
+const backgrounds = new WeakMap<AgentSession, ChildBackground>();
 
 /**
  * Inline extension that applies the subagent's tool scope to calls a tool makes
@@ -414,6 +424,7 @@ function scopeGateExtension(gate: NestedCallGate): InlineExtension {
     name: SCOPE_GATE_NAME,
     hidden: true,
     factory: (ext) => {
+      gate.events = ext.events;
       ext.on("message_end", async ({ message }) => {
         if (message.role === "assistant" || message.role === "toolResult") await childCompletions.wait();
       });
@@ -652,8 +663,8 @@ export interface RunResult {
   unboundSession?: boolean;
   /**
    * A failure message for the run's FINAL assistant turn, when that turn failed:
-   * a provider error (stopReason "error"), or a "length" stop that produced no
-   * text (a silent max-token death). pi resolves an exhausted-retries failure
+   * a provider error or abort, a missing tool result, or a "length" stop with
+   * no text (a silent max-token death). pi resolves an exhausted-retries failure
    * normally instead of rejecting, so without this the manager would report such
    * a run as completed — with an empty result, or worse, an earlier turn's text
    * presented as the answer (#144). Undefined for a clean stop, or a "length"
@@ -675,77 +686,66 @@ export interface RunResult {
 }
 
 /**
- * Subscribe to a session and collect the last assistant message text.
- * Returns an object with a `getText()` getter and an `unsubscribe` function.
+ * Pi can omit an overflow or retry attempt from session.messages BEFORE it
+ * knows whether recovery will work. Keep this invocation's message_end
+ * outcome until an actual later assistant response supersedes it. The same
+ * boundary keeps a resume from returning its predecessor's text (#144).
  */
-function collectResponseText(session: AgentSession) {
+function collectOutcome(session: AgentSession) {
+  let cursor = session.messages.length;
+  let observed = false;
+  let progress = "";
   let text = "";
-  const unsubscribe = session.subscribe((event: AgentSessionEvent) => {
-    // message_start also fires for user and toolResult messages — resetting on
-    // those would wipe assistant text already collected. Reset only when a new
-    // ASSISTANT message begins, so getText() is the last assistant message's text.
-    if (event.type === "message_start" && event.message.role === "assistant") {
-      text = "";
-    }
-    if (event.type === "message_update" && event.assistantMessageEvent.type === "text_delta") {
-      text += event.assistantMessageEvent.delta;
-    }
-  });
-  return { getText: () => text, unsubscribe };
-}
+  let failure: string | undefined;
+  const pending = new Set<string>();
 
-/**
- * Get the last non-empty assistant text produced during THIS invocation.
- * `startIndex` is the message count captured before the prompt, so the walk-back
- * never crosses into a previous turn: on a resume whose new turn failed empty,
- * this returns "" instead of the prior turn's answer (#144). Defaults to 0 (a
- * fresh spawn, where the whole history belongs to this run).
- */
-function getLastAssistantText(session: AgentSession, startIndex = 0): string {
-  for (let i = session.messages.length - 1; i >= startIndex; i--) {
-    const msg = session.messages[i];
-    if (msg.role !== "assistant") continue;
-    const text = extractText(msg.content).trim();
-    if (text) return text;
+  function accept(message: AgentSession["messages"][number], streamed = "") {
+    if (message.role === "toolResult") {
+      if (!observed && !message.toolCallId && pending.size === 1) pending.clear();
+      else if (!pending.delete(message.toolCallId)) return;
+      if (pending.size === 0) failure = undefined;
+      return;
+    }
+    if (message.role !== "assistant") return;
+    // Only successful turns contribute fallback text. Keep a failed attempt's
+    // partial output for the caller, but never promote it to a retry's answer.
+    if (!failure && text) progress = text;
+    const answer = extractText(message.content ?? []).trim();
+    text = answer || streamed.trim() || progress;
+    pending.clear();
+    failure = undefined;
+    if (message.stopReason === "error") {
+      failure = message.errorMessage?.trim() || "provider error with no output";
+    } else if (message.stopReason === "aborted") {
+      // Manager stops and hard limits take precedence over a provider abort.
+      failure = message.errorMessage?.trim() || "provider aborted the response";
+    } else if (message.stopReason === "length" && !answer) {
+      failure = "run hit the output token limit before producing any text";
+    } else if (message.stopReason === "toolUse") {
+      for (const block of message.content) if (block.type === "toolCall") pending.add(block.id);
+      failure = "run ended after a tool call, before the tool returned a result";
+    }
   }
-  return "";
-}
 
-/**
- * Error message of THIS invocation's final assistant message, when that turn
- * failed. Three failure shapes, all keyed off how the final turn STOPPED:
- *   - stopReason "toolUse" on the very last message: the run ended before the
- *     tool returned a result (#355).
- *   - stopReason "error": a provider failure pi resolved instead of rejecting
- *     (any text; partial output is surfaced separately).
- *   - stopReason "length" with NO text: a silent max-token death — the run hit
- *     the output-token ceiling before writing anything, which would otherwise
- *     land as a "completed" run with an empty result (the #144 symptom).
- * Everything else completes: a clean "stop" final, and — crucially — a
- * "length" stop that DID produce text (a legitimate truncated-but-useful answer).
- * "aborted" is handled by the manager's abort flag / "stopped" guard, not here.
- * Bounded by `startIndex` (like the text fallback) so a resume that produced no
- * assistant message of its own never inherits a PRIOR turn's stop reason.
- */
-function finalTurnError(session: AgentSession, startIndex = 0): string | undefined {
-  const last = session.messages.at(-1);
-  // pi appends the tool results before a run ends, so a run that ends on its
-  // own tool call stopped before the tool returned (#355).
-  if (session.messages.length > startIndex && last?.role === "assistant" && last.stopReason === "toolUse") {
-    return "run ended after a tool call, before the tool returned a result";
-  }
-  for (let i = session.messages.length - 1; i >= startIndex; i--) {
-    const msg = session.messages[i];
-    if (msg.role !== "assistant") continue;
-    if (msg.stopReason === "error") {
-      return (msg as { errorMessage?: string }).errorMessage?.trim() || "provider error with no output";
-    }
-    if (msg.stopReason === "length" && !extractText(msg.content).trim()) {
-      return "run hit the output token limit before producing any text";
-    }
-    return undefined;
-  }
-  return undefined;
+  return {
+    observe(event: AgentSessionEvent, streamed: string) {
+      if (event.type === "message_end") {
+        observed = true;
+        accept(event.message, streamed);
+      } else if (event.type === "agent_settled" && event.aborted) {
+        observed = true;
+        pending.clear();
+        failure ??= "agent run was aborted";
+      }
+    },
+    final() {
+      // Sessions without message events: inspect only this prompt's suffix.
+      if (!observed) {
+        while (cursor < session.messages.length) accept(session.messages[cursor++]);
+      }
+      return { text, failure };
+    },
+  };
 }
 
 /** The agent whose own nested children a run drains, and the manager that holds them. */
@@ -771,19 +771,24 @@ export interface ChildDrain {
 async function drainChildren(
   session: AgentSession,
   drain: ChildDrain | undefined,
-  run: { aborted: boolean },
-  signal: AbortSignal | undefined,
-  startIndex: number,
+  run: { aborted: boolean; outcome(): { failure?: string } },
+  stopped: AbortSignal,
   since: number,
   /** Prompts the session; false when the run was given up on first. */
   prompt: Prompt,
-  /** Resolves when the run is stopped: no prompt is active while it waits, so nothing else ends the wait. */
-  stopped: Promise<void>,
 ): Promise<void> {
-  if (!drain) return;
-  while (!run.aborted && signal?.aborted !== true && finalTurnError(session, startIndex) === undefined) {
-    const unread = drain.manager.settledChildren(drain.parentAgentId)
-      .filter(r => !r.resultConsumed && r.startedAt >= since);
+  const background = backgrounds.get(session);
+  if (!drain && !background) return;
+  while (!run.aborted && !stopped.aborted && run.outcome().failure === undefined) {
+    const wake = background?.poll();
+    if (wake && "message" in wake) {
+      // No await between checking stop and handing off to Pi. This is a
+      // tracked prompt, with the original abort, turn limits and accounting.
+      if (!(await prompt(wake.message))) return;
+      continue;
+    }
+    const unread = drain?.manager.settledChildren(drain.parentAgentId)
+      .filter(r => !r.resultConsumed && r.startedAt >= since) ?? [];
     if (unread.length > 0) {
       for (const r of unread) r.resultConsumed = true;
       if (!(await prompt(formatChildCompletions(unread)))) return;
@@ -797,6 +802,10 @@ async function drainChildren(
       if (!(await prompt(session.clearQueue().steering.join("\n\n"), { expandPromptTemplates: false }))) return;
       continue;
     }
+    if (!drain && !wake) return;
+    // Background's timers are unref'd so an ordinary Pi process can exit.
+    // A headless host awaiting this particular run must stay alive instead.
+    const keepAlive = wake ? setInterval(() => {}, MAX_TIMER_MS) : undefined;
     let unsubscribe = () => {};
     const steered = new Promise<void>(resolve => {
       unsubscribe = session.subscribe(event => {
@@ -804,11 +813,17 @@ async function drainChildren(
       });
     });
     try {
-      const childPending = drain.manager.waitForChild(drain.parentAgentId);
-      if (!(await abortable(Promise.race([childPending, steered.then(() => true), stopped.then(() => false)]), signal))) return;
+      const childPending = drain?.manager.waitForChild(drain.parentAgentId) ?? Promise.resolve(false);
+      const waits = [steered.then(() => true)];
+      if (wake) {
+        const changed = wake.changed.then(() => true);
+        waits.push(changed, childPending.then(pending => pending || changed));
+      } else waits.push(childPending);
+      if (!(await abortable(Promise.race(waits), stopped))) return;
     } catch {
       return; // stopped while waiting: the settle path stops the children
     } finally {
+      clearInterval(keepAlive);
       unsubscribe();
     }
   }
@@ -830,11 +845,16 @@ type RunObserverOptions = Pick<RunOptions, "onTurnEnd" | "onTextDelta" | "onTool
  * like the first one (#368).
  */
 function observeRun(session: AgentSession, options: RunObserverOptions, stopper: Stopper) {
+  const outcome = collectOutcome(session);
   let turnCount = 0;
   let currentMessageText = "";
   const timers: ReturnType<typeof setTimeout>[] = [];
   const after = (ms: number, fn: () => void) => { timers.push(setTimeout(fn, ms).unref()); };
   const run = {
+    outcome() {
+      const final = outcome.final();
+      return { ...final, text: currentMessageText.trim() || final.text };
+    },
     steered: false,
     aborted: false,
     /** The first limit to fire; a later one does not relabel the run. */
@@ -858,6 +878,7 @@ function observeRun(session: AgentSession, options: RunObserverOptions, stopper:
     });
   }
   const unsubscribe = session.subscribe((event: AgentSessionEvent) => {
+    outcome.observe(event, currentMessageText);
     if (event.type === "turn_end") {
       turnCount++;
       options.onTurnEnd?.(turnCount);
@@ -871,7 +892,7 @@ function observeRun(session: AgentSession, options: RunObserverOptions, stopper:
         }
       }
     }
-    if (event.type === "message_start") {
+    if (event.type === "message_start" && event.message.role === "assistant") {
       currentMessageText = "";
     }
     if (event.type === "message_update" && event.assistantMessageEvent.type === "text_delta") {
@@ -885,6 +906,7 @@ function observeRun(session: AgentSession, options: RunObserverOptions, stopper:
       options.onToolActivity?.({ type: "end", toolName: event.toolName });
     }
     if (event.type === "message_end" && event.message.role === "assistant") {
+      currentMessageText = "";
       const u = (event.message as any).usage;
       if (u) options.onAssistantUsage?.({
         input: u.input ?? 0,
@@ -920,20 +942,26 @@ function createStopper() {
   let timer: ReturnType<typeof setTimeout> | undefined;
   let giveUp = () => {};
   const gaveUp = new Promise<typeof GAVE_UP>(resolve => { giveUp = () => resolve(GAVE_UP); });
-  let markStopped = () => {};
-  const stopped = new Promise<void>(resolve => { markStopped = resolve; });
+  const stopped = new AbortController();
   return {
     stop(): void {
+      if (stopped.signal.aborted) return;
+      stopped.abort();
+      if (session) backgrounds.get(session)?.close();
       void session?.abort();
-      markStopped();
       timer ??= setTimeout(giveUp, STOP_SETTLE_TIMEOUT_MS).unref();
     },
-    /** Resolves at the first `stop()`. */
-    stopped,
-    attach(s: AgentSession): void { session = s; },
+    stopped: stopped.signal,
+    attach(s: AgentSession): void {
+      session = s;
+      if (!stopped.signal.aborted) backgrounds.get(s)?.open();
+    },
     /** `work`'s value, or GAVE_UP when the run is given up on first. */
     within<T>(work: Promise<T>): Promise<T | typeof GAVE_UP> { return Promise.race([work, gaveUp]); },
-    dispose(): void { clearTimeout(timer); },
+    dispose(): void {
+      if (session && !stopped.signal.aborted) backgrounds.get(session)?.close();
+      clearTimeout(timer);
+    },
   };
 }
 type Stopper = ReturnType<typeof createStopper>;
@@ -943,15 +971,45 @@ const stoppedDuringStartup = () => new Error("stopped before its session finishe
 /** Resolves when `work` ends, either way. */
 const ended = (work: Promise<unknown>): Promise<void> => work.then(() => {}, () => {});
 
-type Prompt = (text: string, options?: Parameters<AgentSession["prompt"]>[1]) => Promise<boolean>;
+// Pi may still reach provider dispatch with an already-aborted signal when
+// stop lands in before_agent_start. Guard only this activation, including
+// async context hooks. Do not wrap streamFunction: Pi keys auth by identity.
+async function activate(session: AgentSession, message: Activation, stopped: AbortSignal): Promise<void> {
+  const agent = session.agent;
+  const transform = agent.transformContext;
+  const guarded: NonNullable<typeof transform> = async (messages, signal) => {
+    stopped.throwIfAborted();
+    const result = transform ? await transform(messages, signal) : messages;
+    stopped.throwIfAborted();
+    signal?.throwIfAborted();
+    return result;
+  };
+  agent.transformContext = guarded;
+  try {
+    await session.sendCustomMessage(message, { triggerTurn: true });
+  } finally {
+    if (agent.transformContext === guarded) agent.transformContext = transform;
+  }
+}
+
+type Prompt = (text: string | Activation, options?: Parameters<AgentSession["prompt"]>[1]) => Promise<boolean>;
 
 /**
  * `session.prompt` for one run. False when the run is given up on first; the
  * prompt it gave up on then goes to `onGaveUp`, as a promise of its end.
  */
 function prompter(session: AgentSession, stopper: Stopper, onGaveUp: (prompting: Promise<void>) => void): Prompt {
-  return async (...args) => {
-    const prompting = session.prompt(...args);
+  return async (text, options) => {
+    // A task is not a request to execute a child extension command. Pi uses
+    // the same switch for commands and skill expansion, so disable it only
+    // for a registered command (Pi splits the command name at the first space).
+    if (typeof text === "string" && text.startsWith("/") && options?.expandPromptTemplates !== false
+      && session.extensionRunner.getCommand(text.slice(1).split(" ", 1)[0])) {
+      options = { ...options, expandPromptTemplates: false };
+    }
+    const prompting = typeof text !== "string"
+      ? activate(session, text, stopper.stopped)
+      : options ? session.prompt(text, options) : session.prompt(text);
     if (await stopper.within(prompting) !== GAVE_UP) return true;
     onGaveUp(ended(prompting));
     return false;
@@ -1536,6 +1594,9 @@ async function startAndRunAgent(
     throw stoppedDuringStartup();
   }
   const { session, modelFallbackMessage } = created;
+  nestedCallGate.events?.emit("pi-background:child:v1", {
+    attach: (background: ChildBackground) => backgrounds.set(session, background),
+  });
   stopper.attach(session);
   // Pi could not use the model the reopened conversation recorded and fell back
   // to its default. Warned the way pi warns at its own session start, and the
@@ -1592,8 +1653,6 @@ async function startAndRunAgent(
 
   const run = observeRun(session, { ...options, maxTurns: resolveEffectiveMaxTurns(type, options.maxTurns) }, stopper);
 
-  const collector = collectResponseText(session);
-
   // Build the effective prompt: optionally prepend parent context. Only for a
   // fresh conversation — a reopened one already holds its history, and a live
   // resume never re-sends the parent's either.
@@ -1605,9 +1664,6 @@ async function startAndRunAgent(
     }
   }
 
-  // Boundary for the history fallback: only assistant text produced from here
-  // on counts as this run's output (a fresh session, so usually 0).
-  const startLen = session.messages.length;
   let structuredRetried = false;
   let abandoned: Promise<void> | undefined;
   const promptWithin = prompter(session, stopper, prompting => { abandoned = prompting; });
@@ -1617,15 +1673,15 @@ async function startAndRunAgent(
     // parent is already gone is not prompted at all.
     if (options.signal?.aborted !== true) await promptWithin(effectivePrompt);
 
-    // Background children this agent started report before it does — and
-    // before the structured retry, so a structured agent still ends on its
-    // capture. Only an agent with nested tools can own any.
-    await drainChildren(
+    // Drain both nested children and Background watches before returning
+    // an answer, including any started by a structured-output retry.
+    const drain = () => drainChildren(
       session,
       nestedTools && nestedRuntime ? { manager: nestedRuntime.manager, parentAgentId: nestedRuntime.parentAgentId } : undefined,
-      run, options.signal, startLen, 0, // a fresh agent: every child is this run's
-      promptWithin, stopper.stopped,
+      run, stopper.stopped, 0, // a fresh agent: every child is this run's
+      promptWithin,
     );
+    await drain();
 
     // One more prompt when a schema was asked for and nothing usable came back
     // — the model answered in prose, or only ever called the tool invalidly.
@@ -1633,16 +1689,15 @@ async function startAndRunAgent(
     // the abort forwarding are still live: torn down first, a retry would be
     // unkillable.
     if (structuredCapture !== undefined && structuredCapture.json === undefined
-      && !run.aborted && options.signal?.aborted !== true) {
+      && !run.aborted && options.signal?.aborted !== true && run.outcome().failure === undefined) {
       structuredRetried = true;
-      await promptWithin(structuredRetryPrompt(structuredCapture));
+      if (await promptWithin(structuredRetryPrompt(structuredCapture))) await drain();
     }
   } finally {
     run.unsubscribe();
-    collector.unsubscribe();
   }
 
-  const responseText = collector.getText().trim() || getLastAssistantText(session, startLen);
+  const { text: responseText, failure } = run.outcome();
   // A child asked for structured output that never gave any has failed, however
   // articulate its prose was. Reported through `failure` so it travels the same
   // path as a provider error rather than arriving as a successful empty answer.
@@ -1658,7 +1713,7 @@ async function startAndRunAgent(
     steered: run.steered,
     limit: run.limit,
     ...(abandoned ? { abandoned } : {}),
-    failure: finalTurnError(session, startLen) ?? structuredFailure,
+    failure: failure ?? structuredFailure,
     ...(structuredCapture?.json !== undefined ? { structuredJson: structuredCapture.json } : {}),
     ...(structuredRetried ? { structuredRetried } : {}),
   };
@@ -1680,12 +1735,7 @@ export async function resumeAgent(
     children?: ChildDrain;
   },
 ): Promise<{ text: string; failure?: string } & Pick<RunResult, "aborted" | "steered" | "limit" | "abandoned">> {
-  // Boundary for the history fallback: the session already holds prior turns,
-  // so only assistant text produced by THIS resume prompt counts as its output
-  // — a failed resume must not surface the previous turn's answer (#144).
-  const startLen = session.messages.length;
   const startedAt = Date.now();
-  const collector = collectResponseText(session);
   const stopper = createStopper();
   stopper.attach(session);
   const run = observeRun(session, { ...options, maxTurns: resolveEffectiveMaxTurns(options.type, options.maxTurns) }, stopper);
@@ -1696,17 +1746,15 @@ export async function resumeAgent(
   try {
     // Already aborted: not prompted, as in `runAgent`.
     if (options.signal?.aborted !== true) await promptWithin(prompt);
-    await drainChildren(session, options.children, run, options.signal, startLen, startedAt, promptWithin, stopper.stopped);
+    await drainChildren(session, options.children, run, stopper.stopped, startedAt, promptWithin);
   } finally {
-    collector.unsubscribe();
     run.unsubscribe();
     cleanupAbort();
     stopper.dispose();
   }
 
   return {
-    text: collector.getText().trim() || getLastAssistantText(session, startLen),
-    failure: finalTurnError(session, startLen),
+    ...run.outcome(),
     aborted: run.aborted,
     steered: run.steered,
     limit: run.limit,

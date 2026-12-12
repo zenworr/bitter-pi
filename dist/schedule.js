@@ -2,7 +2,7 @@
  * schedule.ts — `SubagentScheduler`: timer-driven dispatcher of scheduled subagents.
  *
  * Mirrors the engine shape of pi-cron-schedule/src/scheduler.ts:
- *   - two-Map split (jobs = croner Cron, intervals = setInterval/setTimeout)
+ *   - two-Map split (jobs = croner Cron, timers = chained setTimeout)
  *   - addJob/removeJob/updateJob/scheduleJob/unscheduleJob/executeJob
  *   - static parsers for cron / "+10m" / "5m" / ISO formats
  *
@@ -19,15 +19,21 @@ import { nanoid } from "nanoid";
 import { normalizeMaxTurns } from "./agent-runner.js";
 import { resolveSpawnType } from "./agent-types.js";
 import { resolveModel } from "./model-resolver.js";
+// Node clamps larger delays to 1 ms, not to the maximum supported delay.
+const MAX_TIMEOUT_MS = 2_147_483_647;
+function validDuration(ms) {
+    return ms !== undefined && Number.isSafeInteger(ms) && ms > 0 && Number.isFinite(new Date(Date.now() + ms).getTime());
+}
 export class SubagentScheduler {
     jobs = new Map();
-    intervals = new Map();
+    timers = new Map();
     store;
     pi;
     ctx;
     manager;
     /** Start the scheduler: bind to a session's store and arm enabled jobs. */
     start(pi, ctx, manager, store) {
+        this.stop();
         this.pi = pi;
         this.ctx = ctx;
         this.manager = manager;
@@ -42,9 +48,9 @@ export class SubagentScheduler {
         for (const cron of this.jobs.values())
             cron.stop();
         this.jobs.clear();
-        for (const t of this.intervals.values())
-            clearTimeout(t);
-        this.intervals.clear();
+        for (const timer of this.timers.values())
+            clearTimeout(timer.handle);
+        this.timers.clear();
         this.store = undefined;
         this.pi = undefined;
         this.ctx = undefined;
@@ -108,7 +114,14 @@ export class SubagentScheduler {
     /** Toggle / mutate a job. Re-arms based on the new `enabled` state. */
     updateJob(id, patch) {
         const store = this.requireStore();
-        const updated = store.update(id, patch);
+        const current = store.get(id);
+        if (!current)
+            return undefined;
+        const candidate = { ...current, ...patch };
+        if (candidate.scheduleType === "interval" && !validDuration(candidate.intervalMs)) {
+            throw new Error("Invalid schedule interval.");
+        }
+        const updated = store.update(id, candidate.intervalMs !== current.intervalMs ? { ...patch, nextRun: undefined } : patch);
         if (!updated)
             return undefined;
         this.unscheduleJob(id);
@@ -122,19 +135,8 @@ export class SubagentScheduler {
         const cron = this.jobs.get(jobId);
         if (cron)
             return cron.nextRun()?.toISOString();
-        const job = this.store?.get(jobId);
-        if (!job?.enabled)
-            return undefined;
-        if (job.scheduleType === "once")
-            return job.schedule;
-        if (job.scheduleType === "interval" && job.intervalMs) {
-            // Before the first fire there's no `lastRun`, so fall back to "now" —
-            // accurate at create time (setInterval was just armed) and within
-            // intervalMs of correct in any pre-first-fire view.
-            const base = job.lastRun ? new Date(job.lastRun).getTime() : Date.now();
-            return new Date(base + job.intervalMs).toISOString();
-        }
-        return undefined;
+        const timer = this.timers.get(jobId);
+        return timer && new Date(timer.deadline).toISOString();
     }
     // ── Scheduling primitives ────────────────────────────────────────────
     scheduleJob(job) {
@@ -142,28 +144,25 @@ export class SubagentScheduler {
         if (!store)
             return;
         try {
-            if (job.scheduleType === "interval" && job.intervalMs) {
-                const t = setInterval(() => this.executeJob(job.id), job.intervalMs);
-                this.intervals.set(job.id, t);
+            if (job.scheduleType === "interval") {
+                const ms = job.intervalMs;
+                if (!validDuration(ms)) {
+                    store.update(job.id, { enabled: false, lastStatus: "error" });
+                    throw new Error("Invalid schedule interval.");
+                }
+                // Resume an outstanding period, but skip missed runs while Pi was offline.
+                const now = Date.now();
+                const base = Date.parse(job.lastRun ?? job.createdAt);
+                const due = job.nextRun ? Date.parse(job.nextRun) : base + ms;
+                this.armTimer(job.id, due > now && due <= now + ms ? due : now + ms, ms);
             }
             else if (job.scheduleType === "once") {
-                const target = new Date(job.schedule).getTime();
-                const delay = target - Date.now();
-                if (delay > 0) {
-                    const t = setTimeout(() => {
-                        this.executeJob(job.id);
-                        // Auto-disable one-shots after they fire (mirrors pi-cron-schedule)
-                        const updated = this.persist(job.id, { enabled: false });
-                        if (updated)
-                            this.emit({ type: "updated", job: updated });
-                    }, delay);
-                    this.intervals.set(job.id, t);
-                }
-                else {
-                    // Past timestamp — disable, mark error, never fire
+                const target = Date.parse(job.schedule);
+                if (!(target > Date.now())) {
                     store.update(job.id, { enabled: false, lastStatus: "error" });
-                    this.emit({ type: "error", jobId: job.id, error: `Scheduled time ${job.schedule} is in the past` });
+                    throw new Error(`Scheduled time ${job.schedule} is invalid or in the past`);
                 }
+                this.armTimer(job.id, target);
             }
             else {
                 const cron = new Cron(job.schedule, () => this.executeJob(job.id));
@@ -174,17 +173,40 @@ export class SubagentScheduler {
             this.emit({ type: "error", jobId: job.id, error: err instanceof Error ? err.message : String(err) });
         }
     }
+    armTimer(id, deadline, intervalMs) {
+        const delay = Math.min(MAX_TIMEOUT_MS, Math.max(1, deadline - Date.now()));
+        const handle = setTimeout(() => {
+            this.timers.delete(id);
+            const now = Date.now();
+            if (now < deadline) {
+                this.armTimer(id, deadline, intervalMs);
+                return;
+            }
+            // Arm before dispatch so a synchronous stop/remove in a fired listener
+            // cancels the next tick. Never replay a backlog after a delayed callback.
+            if (intervalMs && validDuration(intervalMs))
+                this.armTimer(id, now + intervalMs, intervalMs);
+            const store = this.store;
+            this.executeJob(id);
+            if (this.store !== store || this.timers.has(id))
+                return;
+            // One-shot, or an interval whose next deadline is beyond the Date range.
+            const updated = this.persist(id, { enabled: false });
+            if (updated)
+                this.emit({ type: "updated", job: updated });
+        }, delay);
+        this.timers.set(id, { handle, deadline });
+    }
     unscheduleJob(id) {
         const cron = this.jobs.get(id);
         if (cron) {
             cron.stop();
             this.jobs.delete(id);
         }
-        const t = this.intervals.get(id);
-        if (t) {
-            clearTimeout(t);
-            clearInterval(t);
-            this.intervals.delete(id);
+        const timer = this.timers.get(id);
+        if (timer) {
+            clearTimeout(timer.handle);
+            this.timers.delete(id);
         }
     }
     /**
@@ -202,7 +224,7 @@ export class SubagentScheduler {
         const job = store.get(id);
         if (!job?.enabled)
             return;
-        this.persist(id, { lastStatus: "running" });
+        this.persist(id, { lastStatus: "running", nextRun: this.getNextRun(id) });
         // Resolve model at fire time — registry contents may have changed since the
         // job was created (auth added/removed). Fall back silently to spawn-default
         // if resolution fails; the spawn path handles undefined model gracefully.
@@ -256,6 +278,8 @@ export class SubagentScheduler {
         }
         this.emit({ type: "fired", jobId: id, agentId, name: job.name });
         const finalize = (status) => {
+            if (store !== this.store)
+                return;
             const next = this.getNextRun(id);
             const current = store.get(id);
             this.persist(id, {
@@ -320,7 +344,7 @@ export class SubagentScheduler {
             return { type: "interval", intervalMs: ivl, normalized: trimmed };
         // ISO timestamp — one-shot. Reject past timestamps upfront so we never
         // create a dead-on-arrival record (scheduleJob's safety net still catches
-        // micro-races from `+0s`-style relatives).
+        // timestamps that expire while the job is being saved).
         if (/^\d{4}-\d{2}-\d{2}T/.test(trimmed)) {
             const d = new Date(trimmed);
             if (!Number.isNaN(d.getTime())) {
@@ -347,7 +371,7 @@ export class SubagentScheduler {
         }
         try {
             // Croner validates by construction.
-            new Cron(expr, () => { });
+            new Cron(expr);
             return { valid: true };
         }
         catch (e) {
@@ -356,17 +380,17 @@ export class SubagentScheduler {
     }
     /** "+10s"/"+5m"/"+1h"/"+2d" → ISO timestamp. */
     static parseRelativeTime(s) {
-        const m = s.match(/^\+(\d+)(s|m|h|d)$/);
-        if (!m)
+        if (!s.startsWith("+"))
             return null;
-        const ms = parseInt(m[1], 10) * { s: 1000, m: 60_000, h: 3_600_000, d: 86_400_000 }[m[2]];
-        return new Date(Date.now() + ms).toISOString();
+        const ms = SubagentScheduler.parseInterval(s.slice(1));
+        return ms === null ? null : new Date(Date.now() + ms).toISOString();
     }
     /** "10s"/"5m"/"1h"/"2d" → milliseconds. */
     static parseInterval(s) {
         const m = s.match(/^(\d+)(s|m|h|d)$/);
         if (!m)
             return null;
-        return parseInt(m[1], 10) * { s: 1000, m: 60_000, h: 3_600_000, d: 86_400_000 }[m[2]];
+        const ms = Number(m[1]) * { s: 1000, m: 60_000, h: 3_600_000, d: 86_400_000 }[m[2]];
+        return validDuration(ms) ? ms : null;
     }
 }
