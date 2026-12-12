@@ -47,6 +47,55 @@ export function controller(pi) {
   let scheduledChecks = [],
     queuedProjects = [],
     closing = false;
+  // A subagent's session outlives its tracked run (for explicit resume).
+  // In that session only, hand idle activations to the run instead of Pi's
+  // fire-and-forget sendMessage: even an already prepared wake dies on stop.
+  let child = false,
+    running = false,
+    activation,
+    waiter;
+  pi.events.on("pi-background:child:v1", ({ attach }) => {
+    if (child || ctx || typeof attach !== "function") return;
+    child = true;
+    attach({
+      open() {
+        running = true;
+      },
+      poll() {
+        if (!running) return;
+        const error = ready().find((w) => w.deliveryError)?.deliveryError;
+        if (error) throw Error(error);
+        if (activation) {
+          const message = activation;
+          activation = undefined;
+          return { message };
+        }
+        // A watch requests another turn. A job alone does not.
+        if (!active("watch").length) return;
+        // One drain per child. A steer or nested result can win the race;
+        // retire its old wait before installing the next one.
+        waiter?.resolve();
+        waiter = Promise.withResolvers();
+        return { changed: waiter.promise };
+      },
+      close() {
+        if (!running) return;
+        running = false;
+        generation = randomUUID();
+        activation = undefined;
+        notices.reset();
+        for (const w of active("watch")) {
+          if (w.state === "waiting") warming--;
+          w.state = "cancelled";
+          w.endedAt = Date.now();
+          stopWait(w);
+        }
+        for (const j of jobs) j.stop?.("cancelled");
+        prune("watch");
+        changed();
+      },
+    });
+  });
   const jobs = new Set();
   const files = outputFiles();
   const all = () => [...records.values()];
@@ -89,6 +138,15 @@ export function controller(pi) {
   }
   function changed() {
     dirty = true;
+    // Do not repeatedly re-arm the runner's child/steer race on unrelated
+    // job progress. Wake it only when poll() can return something new.
+    if (
+      waiter &&
+      (activation || !active("watch").length || ready().some((w) => w.deliveryError))
+    ) {
+      waiter.resolve();
+      waiter = undefined;
+    }
     if (!scheduled) {
       revision++;
       scheduled = true;
@@ -154,7 +212,16 @@ export function controller(pi) {
     changed();
   }
   const notices = delivery(
-    pi,
+    {
+      on: (...args) => pi.on(...args),
+      sendMessage(message, options) {
+        if (!child) return pi.sendMessage(message, options);
+        if (running) {
+          activation = message;
+          changed();
+        }
+      },
+    },
     () => ctx,
     ready,
     take,
@@ -343,6 +410,8 @@ export function controller(pi) {
       m.note = d.note;
       m.evidence = undefined;
       if (d.tool) {
+        // A validated nonmatch during inspection breaks the streak just like a scheduled poll.
+        if (d.observedNonMatch) m.lastHit = undefined;
         w.params = { args: d.args, filter: d.filter };
         w.probe = d.tool;
         m.probe = { tool: d.tool, args: d.args, filter: d.filter };
@@ -416,7 +485,12 @@ export function controller(pi) {
     }, ms);
   }
   function assertOwner(c) {
-    if (closing || !ctx || c.sessionManager.getSessionId() !== sessionId)
+    if (
+      closing ||
+      !ctx ||
+      (child && !running) ||
+      c.sessionManager.getSessionId() !== sessionId
+    )
       fail("unavailable: inactive session");
   }
   async function start(p, c, signal) {
@@ -569,6 +643,7 @@ export function controller(pi) {
   }
   async function reset(shutdown) {
     closing = true;
+    activation = undefined;
     generation = randomUUID();
     notices.reset();
     for (const x of records.values()) if (x.kind === "watch") stopWait(x);

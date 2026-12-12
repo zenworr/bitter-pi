@@ -25,6 +25,7 @@ for (const mode of [
   "busy-pair",
   "reject-draft",
   "idle-job",
+  "cancel-tree",
   "managed-exit",
   "cleanup",
   "mcp",
@@ -193,7 +194,7 @@ for (const mode of [
             ? `return await tools.background_watch({tool:'mcp__inbox__history',args:{},intervalSeconds:1,filter:'.structuredContent.messages[]|select(.author=="Alex")|.text'})`
             : mode === "managed-exit"
               ? `const {id}=await tools.background_run({command:'while ! test -f gate; do sleep .02; done; exit 1'}); return await tools.background_watch({jobId:id,intent:'Wake if the failure needs attention'})`
-              : ["idle-job", "stale-token"].includes(mode)
+              : ["idle-job", "cancel-tree", "stale-token"].includes(mode)
                 ? `return await tools.background_run({command:"while ! test -f gate; do sleep .02; done; printf fixture-job-value; exit 23",wakeOnExit:true})`
                 : `const name=(await searchTools('ticket-reader')).find(t=>t.name==='ticket_reader').name; const ids=[]; for (const v of ['blue-evidence','green-evidence']) ids.push((await tools.background_watch({tool:v==='blue-evidence'?'ticket-reader':name,args:{v},filter:'.'})).id); return ids`;
       const msg = {
@@ -294,7 +295,7 @@ for (const mode of [
         });
         return;
       }
-      if (mode === "idle-job" || mode === "stale-token") {
+      if (["idle-job", "cancel-tree", "stale-token"].includes(mode)) {
         await prompt;
         assert.equal(calls, 3); // includes one pre-settle cleanup reminder
         assert.equal(first, true);
@@ -304,7 +305,25 @@ for (const mode of [
             oldLeafId: "a",
             newLeafId: "b",
           });
-        writeFileSync(join(cwd, "gate"), "ok");
+        if (mode === "cancel-tree") {
+          let ready = false;
+          gatePi.events.on("pi-background:status:changed:v1", (s) => {
+            if (s.counts.readyNotices) ready = true;
+          });
+          gatePi.on("session_before_tree", async () => {
+            writeFileSync(join(cwd, "gate"), "ok");
+            await until(() => ready);
+            // Let the initial notice timer fire while tree navigation owns Pi.
+            await delay(50);
+            return { cancel: true };
+          });
+          const result = await session.navigateTree(manager.getBranch()[0].id, {
+            summarize: true,
+          });
+          assert.equal(result.cancelled, true);
+          assert.equal(ready, true);
+          assert.equal(calls, 3);
+        } else writeFileSync(join(cwd, "gate"), "ok");
         if (mode === "stale-token") {
           await delay(200);
           assert.equal(calls, 3);

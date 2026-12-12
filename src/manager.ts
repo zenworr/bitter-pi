@@ -334,6 +334,8 @@ export async function evaluate({
           };
         else {
           signal.throwIfAborted();
+          // A failed or oversized reinspection must not validate an older baseline.
+          observations.delete(key(d.tool, d.args));
           try {
             const out = await c.executeTool(d.tool, d.args, { signal });
             signal.throwIfAborted();
@@ -412,6 +414,8 @@ export async function evaluate({
             (await project(d.filter, observations.get(k), signal))
           )
             throw Error("Probe already matches");
+          // Only the evaluator can establish this, never the model response.
+          d.observedNonMatch = observed;
         } else if (!Number.isSafeInteger(d.afterSeconds) || d.afterSeconds < 1)
           throw Error("Invalid manager recheck");
       }

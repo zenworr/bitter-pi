@@ -1,0 +1,125 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { setTimeout as delay } from "node:timers/promises";
+import { controller } from "../src/controller.ts";
+
+function child(t, patch) {
+  const handlers = new Map(),
+    sent = [];
+  const pi = {
+    on(k, fn) {
+      handlers.set(k, fn);
+      return () => handlers.delete(k);
+    },
+    sendMessage: (message) => sent.push(message),
+    events: { on: (k, fn) => handlers.set(k, fn), emit() {} },
+  };
+  const ctx = {
+    cwd: process.cwd(),
+    sessionManager: { getSessionId: () => "child" },
+    isIdle: () => true,
+    hasPendingMessages: () => false,
+    compact: ({ onComplete }) => onComplete(),
+    ...patch,
+  };
+  const bg = controller(pi);
+  let owner;
+  handlers.get("pi-background:child:v1")({ attach: (o) => (owner = o) });
+  owner.open();
+  handlers.get("session_start")({}, ctx);
+  t.after(() => handlers.get("session_shutdown")());
+  return { owner, ctx, bg, handlers, sent };
+}
+
+async function until(fn) {
+  for (let i = 0; i < 500; i++) {
+    const value = fn();
+    if (value) return value;
+    await delay(10);
+  }
+  assert.fail("Timed out");
+}
+
+test("an idle child wake is delivered only through the tracked runner", async (t) => {
+  const { bg, ctx, owner, handlers, sent } = child(t);
+  const { watchId } = await bg.start({ command: "echo proof", wakeOnExit: true }, ctx);
+  const changed = owner.poll().changed;
+  const message = await until(() => owner.poll()?.message);
+  await changed;
+  assert.deepEqual(sent, []);
+  const result = handlers.get("before_agent_start")({ messageType: "custom", message });
+  assert.match(result.message.content, /proof/);
+  assert.equal(bg.read({ id: watchId }).state, "submitted");
+  assert.equal(owner.poll(), undefined);
+  owner.close();
+  await assert.rejects(bg.start({ command: "true" }, ctx), /inactive session/);
+  owner.open();
+  assert.equal(owner.poll(), undefined);
+  await bg.start({ command: "true", wakeOnExit: true }, ctx);
+  assert.ok(await until(() => owner.poll()?.message));
+  assert.deepEqual(sent, []);
+});
+
+test("stop during compaction revokes the wake, even across a resume", async (t) => {
+  let release;
+  const { bg, ctx, owner, sent } = child(t, { compact: ({ onComplete }) => { release = onComplete; } });
+  const { watchId } = await bg.start({ command: "true", wakeOnExit: true }, ctx);
+  await until(() => release);
+  owner.close();
+  owner.open();
+  release();
+  await delay(40);
+  assert.equal(bg.read({ id: watchId }).state, "cancelled");
+  assert.equal(owner.poll(), undefined);
+  assert.deepEqual(sent, []);
+});
+
+test("a held wake fails the run rather than waiting forever for a human retry", async (t) => {
+  const { bg, ctx, owner, sent } = child(t, {
+    compact: ({ onError }) => onError(Error("compaction failed")),
+  });
+  const { watchId } = await bg.start({ command: "true", wakeOnExit: true }, ctx);
+  await until(() => bg.read({ id: watchId }).error);
+  assert.throws(() => owner.poll(), /Compaction failed/);
+  owner.close();
+  assert.deepEqual(sent, []);
+});
+
+test("stop invalidates prepared activations and cancels jobs without a wake", async (t) => {
+  const { bg, ctx, owner, sent, handlers } = child(t);
+  const { id } = await bg.start({ command: "sleep 15" }, ctx);
+  assert.equal(owner.poll(), undefined);
+  const { watchId } = await bg.start({ command: "true", wakeOnExit: true }, ctx);
+  const message = await until(() => owner.poll()?.message);
+  owner.close();
+  owner.open();
+  assert.equal(handlers.get("before_agent_start")({ messageType: "custom", message }), undefined);
+  await until(() => bg.read({ id }).state === "finished");
+  assert.equal(bg.read({ id }).reason, "cancelled");
+  assert.equal(bg.read({ id: watchId }).state, "cancelled");
+  assert.equal(owner.poll(), undefined);
+  assert.deepEqual(sent, []);
+});
+
+test("a stop interrupts an in-flight check and invalidates a concurrent job start", async (t) => {
+  let signal, release;
+  const { bg, ctx, owner, sent } = child(t, {
+    tools: [{ name: "inspect" }],
+    executeTool: (_tool, _args, options) => {
+      signal = options.signal;
+      return new Promise((resolve) => { release = resolve; });
+    },
+  });
+  const watch = await bg.watch({ tool: "inspect", filter: "." }, ctx);
+  await until(() => signal);
+  const start = bg.start({ command: "true", wakeOnExit: true }, ctx);
+  owner.close();
+  assert.equal(signal.aborted, true);
+  owner.open();
+  release({ result: { structuredContent: true } });
+  await assert.rejects(start, /session changed/);
+  await until(() => bg.snapshot().quiescence === "idle");
+  assert.equal(bg.read(watch).state, "cancelled");
+  assert.equal(owner.poll(), undefined);
+  assert.deepEqual(sent, []);
+});

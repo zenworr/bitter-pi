@@ -116,6 +116,40 @@ test("compaction failure or cancellation keeps results pending without retry; ex
     await wait(() => f.sent.length);
   }
 });
+test("idle rechecks respect drafts, holds, cancellation and reset", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const f = fixture(t);
+  const tick = () => t.mock.timers.tick(1000);
+  f.setIdle(false);
+  f.add();
+  tick();
+  f.setDraft("draft");
+  f.setIdle(true);
+  tick();
+  assert.equal(f.attempts.length, 0);
+  f.setDraft("");
+  tick();
+  assert.equal(f.attempts.length, 1);
+  f.attempts[0].onError(Error("Compaction cancelled"));
+  tick();
+  tick();
+  assert.equal(f.attempts.length, 1);
+  f.setIdle(false);
+  f.d.retry();
+  tick();
+  f.items.length = 0; // Cancelled during the idle wait.
+  f.setIdle(true);
+  tick();
+  assert.equal(f.attempts.length, 1);
+  f.setIdle(false);
+  f.add();
+  tick();
+  f.d.reset();
+  f.setIdle(true);
+  tick();
+  assert.equal(f.attempts.length, 1);
+  assert.equal(f.sent.length, 0);
+});
 test("input preflight and draft take priority; busy result and cleanup use a single continuation", async (t) => {
   const f = fixture(t);
   f.setDraft("draft");
@@ -258,6 +292,7 @@ test("managed probes use no model on unchanged polls, then investigate once; no 
               tool: "read_status",
               args: {},
               filter: ".state",
+              observedNonMatch: true, // A model cannot assert its own baseline.
               note: "check",
             }),
           },
@@ -303,6 +338,67 @@ test("managed probes use no model on unchanged polls, then investigate once; no 
       effort: "bogus",
     }),
   );
+});
+test("a verified running retry between identical failure polls permits a new evaluation", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "bg-retry"));
+  const old = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = dir;
+  t.after(async () => {
+    if (old === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = old;
+    await rm(dir, { recursive: true, force: true });
+  });
+  await writeFile(
+    join(dir, "background-manager.json"),
+    JSON.stringify({ provider: "fixture", model: "small", effort: "high" }),
+  );
+  const pi = hooks(),
+    c = controller(pi),
+    reader = { tool: "status", args: {} },
+    rearm = {
+      action: "rearm",
+      ...reader,
+      filter: 'select(.state == "failed")',
+      note: "wait for failure",
+    },
+    decisions = [
+      rearm,
+      { action: "inspect", ...reader },
+      rearm,
+      { action: "wake", note: "retry failed" },
+    ];
+  let requests = 0,
+    reads = 0;
+  const ctx = {
+    sessionManager: { getSessionId: () => "retry" },
+    isIdle: () => false,
+    tools: [{ name: "status" }],
+    executeTool: async () => ({
+      result: {
+        structuredContent: { state: ++reads === 2 ? "running" : "failed" },
+      },
+    }),
+    modelRegistry: {
+      find: () => model,
+      streamSimple: () => ({
+        result: async () => ({
+          stopReason: "stop",
+          content: [{ type: "text", text: JSON.stringify(decisions[requests++]) }],
+        }),
+      }),
+    },
+  };
+  pi.emit("session_start", {}, ctx);
+  t.after(() => pi.emit("session_shutdown", {}, ctx));
+  const watch = await c.watch(
+    { intent: "Monitor retries", intervalSeconds: 1 },
+    ctx,
+  );
+  await wait(() => c.read(watch).state === "ready" || reads > 3);
+  assert.equal(c.read(watch).outcome, "escalated");
+  assert.equal(c.read(watch).evidence, "retry failed");
+  assert.equal(requests, 4);
+  assert.equal(reads, 3);
 });
 test("manager cannot dispatch background controls through Code Mode", async () => {
   let calls = 0,

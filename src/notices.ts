@@ -273,8 +273,10 @@ export function delivery(
     } catch {
       return;
     }
-    if (!idle || inputPending || dialogs) return;
-    if (ctx.ui?.getEditorText?.()) {
+    if (inputPending || dialogs) return;
+    // Cancelled /tree summaries clear busy without session_tree or agent_settled.
+    // Recheck only while a notice is ready; reset clears this shared timer.
+    if (!idle || ctx.ui?.getEditorText?.()) {
       later(500);
       return;
     }
