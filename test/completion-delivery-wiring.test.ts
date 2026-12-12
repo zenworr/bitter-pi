@@ -286,7 +286,9 @@ describe("`group` join mode — one notification per turn's batch", () => {
     vi.useFakeTimers();
     const runs = controllableRuns();
     const b = await boot({ defaultJoinMode: "group" });
-    await Promise.all([spawn(b, b.parentCtx, "one"), spawn(b, b.parentCtx, "two")]);
+    const calls = Promise.all([spawn(b, b.parentCtx, "one"), spawn(b, b.parentCtx, "two")]);
+    await vi.advanceTimersByTimeAsync(0); // admit the second launch on its setImmediate
+    await calls;
     runs.settle("one");
     runs.settle("two");
     await vi.advanceTimersByTimeAsync(1_000);
@@ -302,7 +304,9 @@ describe("`group` join mode — one notification per turn's batch", () => {
     vi.useFakeTimers();
     const runs = controllableRuns();
     const b = await boot({ defaultJoinMode: "group" });
-    const [first] = await Promise.all([spawn(b, b.parentCtx, "read-early"), spawn(b, b.parentCtx, "unread")]);
+    const calls = Promise.all([spawn(b, b.parentCtx, "read-early"), spawn(b, b.parentCtx, "unread")]);
+    await vi.advanceTimersByTimeAsync(0);
+    const [first] = await calls;
     turnEnd(b);
     runs.settle("read-early");
     runs.settle("unread");

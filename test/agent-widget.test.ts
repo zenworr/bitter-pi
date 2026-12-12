@@ -1,7 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import type { AgentManager } from "../src/agent-manager.js";
 import { renderRunningAgentStatus } from "../src/index.js";
 import type { WidgetMode } from "../src/types.js";
-import { type AgentActivity, AgentWidget, fgPreservingNestedStyles, formatCost, formatSessionTokens } from "../src/ui/agent-widget.js";
+import { type AgentActivity, AgentWidget, describeActivity, fgPreservingNestedStyles, formatCost, formatSessionTokens, type UICtx } from "../src/ui/agent-widget.js";
 
 describe("formatSessionTokens", () => {
   const theme = { fg: (c: string, s: string) => `<${c}>${s}</${c}>`, bold: (s: string) => s };
@@ -51,6 +52,27 @@ describe("renderRunningAgentStatus", () => {
       "⠋ thinking: xhigh · 4 tool uses",
       "  ⎿  thinking…",
     ]);
+  });
+});
+
+describe("describeActivity", () => {
+  const noTools = new Map<string, string>();
+  const prefix = "a".repeat(60);
+
+  it.each([
+    [" \t\r\n\u00a0\n   first useful line   \r\n" + "streamed text\n".repeat(4096), "first useful line"],
+    ["\r\n \t\u00a0", "thinking…"],
+    [`${prefix}\r\nsecond line`, prefix],
+    [`${prefix}${" ".repeat(4096)}\nsecond line`, prefix],
+    [`${prefix}x\nsecond line`, `${prefix}…`],
+    [`${prefix.slice(0, -1)}  ${" ".repeat(4096)}x\nsecond line`, `${prefix.slice(0, -1)} …`],
+  ])("previews the first nonblank line without picking up later lines", (response, expected) => {
+    expect(describeActivity(noTools, response)).toBe(expected);
+  });
+
+  it("keeps showing active tools instead of streamed text", () => {
+    expect(describeActivity(new Map([["read_1", "read"], ["read_2", "read"]]), "some output"))
+      .toBe("reading 2 files…");
   });
 });
 
@@ -455,6 +477,45 @@ describe("AgentWidget overflow accounting", () => {
       // them — in particular the queued summary must not be counted as an agent.
       expect(total, where).toBeLessThanOrEqual(counts.running + counts.finished);
     }
+  });
+
+  it("only reads session stats and streamed text for the visible workers in a 64-agent fan-out", () => {
+    const running = Array.from({ length: 64 }, (_, i) => record(`run${i}`, "running"));
+    const agents = [
+      ...running.map(a => ({ ...a, lifetimeUsage: { ...a.lifetimeUsage, input: 100 } })),
+      record("q0", "queued"),
+      record("q1", "queued"),
+      record("fin0", "completed"),
+      record("fin1", "completed"),
+    ];
+    const streamed = `${"a".repeat(60)} more characters\n${"another streamed line\n".repeat(1500)}`;
+    const readText = vi.fn(() => streamed);
+    const getSessionStats = vi.fn(() => ({
+      tokens: { input: 100, output: 0, cacheWrite: 0 },
+      contextUsage: { percent: 42 },
+    }));
+    const activity = new Map<string, AgentActivity>(running.map(a => [a.id, {
+      activeTools: new Map(),
+      toolUses: 0,
+      turnCount: 1,
+      session: { getSessionStats },
+      get responseText() { return readText(); },
+    }]));
+    const getActivity = vi.spyOn(activity, "get");
+    const widget = new AgentWidget({ listAgents: () => agents } as unknown as AgentManager, activity);
+    let factory: Parameters<UICtx["setWidget"]>[1];
+    widget.setUICtx({ setStatus: () => {}, setWidget: (_key, content) => { factory = content; } });
+    widget.update();
+    const lines = factory?.({ terminal: { columns: 200 }, requestRender: () => {} }, theme).render() ?? [];
+
+    expect(lines).toHaveLength(12);
+    expect(lines[8]).toContain(`${"a".repeat(60)}…`);
+    expect(lines[9]).toBe("├─ ◦ 2 queued");
+    expect(lines[10]).toContain("fin0 description");
+    expect(lines[11]).toBe("└─ +61 more (60 running, 1 finished)");
+    expect(readText).toHaveBeenCalledTimes(4);
+    expect(getSessionStats).toHaveBeenCalledTimes(4);
+    expect(getActivity.mock.calls.flat().sort()).toEqual(["fin0", "run0", "run1", "run2", "run3"]);
   });
 
   it("keeps the queued summary visible when the running agents fill the widget", () => {

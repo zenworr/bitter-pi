@@ -4,7 +4,11 @@ on:
   push:
     branches: [master, pi-package]
   pull_request:
-    branches: [master]
+    branches: [master, pi-package]
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   build:

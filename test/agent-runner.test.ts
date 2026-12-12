@@ -166,6 +166,7 @@ import {
 } from "../src/agent-runner.js";
 import { setCacheRetention } from "../src/cache-retention.js";
 import { detectEnv } from "../src/env.js";
+import { FairTurnQueue } from "../src/fair-turn-queue.js";
 import { compileJsonSchema } from "../src/workflow/json-schema.js";
 
 /** The most recent session built by `createSession` — read by `lastToolsPassed()`. */
@@ -259,6 +260,20 @@ describe("agent-runner final output capture", () => {
     const result = await runAgent(ctx, "Explore", "Say LOCKED", { pi });
 
     expect(result.responseText).toBe("LOCKED");
+  });
+
+  it("never constructs a session after a waiting launch was stopped or disposed", async () => {
+    const turns = new FairTurnQueue();
+    turns.wait();
+    const signal = new AbortController();
+    const pending = runAgent(ctx, "Explore", "not started", { pi, startTurns: turns, signal: signal.signal });
+    const disposed = runAgent(ctx, "Explore", "disposed", { pi, startTurns: turns });
+    await Promise.resolve();
+    signal.abort();
+    turns.close();
+    await expect(pending).rejects.toThrow("stopped before its session");
+    await expect(disposed).rejects.toThrow("stopped before its session");
+    expect(createAgentSession).not.toHaveBeenCalled();
   });
 
   it("binds extensions before prompting", async () => {
@@ -2957,6 +2972,37 @@ describe("agent-runner zero-tool spawns", () => {
     createAgentSession.mockResolvedValue({ session });
   }
   const run = (extra: Partial<RunOptions> = {}) => runAgent(ctx, "Explore", "go", { pi, ...extra });
+
+  it("does not walk extension paths to validate an ordinary worker with known built-ins", async () => {
+    setup({ builtinToolNames: ["read"] }, true);
+    const path = vi.fn(() => "/plugins/alpha/src/index.ts");
+    loaderExtensionsRef.current.extensions.push({ get path() { return path(); }, tools: new Map() });
+    await run();
+    expect(path).not.toHaveBeenCalled();
+  });
+
+  it.each(["assistant", "toolResult"])("yields between concurrent %s completions without changing messages", async (role) => {
+    type End = (event: { message: { role: string } }) => Promise<void> | void;
+    const handlers: End[] = [];
+    for (let i = 0; i < 4; i++) {
+      setup({ builtinToolNames: ["read"] }, true);
+      await run();
+      const factories = lastLoaderOpts().extensionFactories as { name: string; factory: (api: unknown) => void }[];
+      const gate = factories.find(f => f.name === "pi-subagents-scope");
+      gate?.factory({ on: (event: string, handler: End) => { if (event === "message_end") handlers.push(handler); } });
+    }
+    expect(handlers).toHaveLength(4);
+    const order: number[] = [];
+    const message = Object.freeze({ role });
+    const all = handlers.map(async (handler, i) => {
+      expect(await handler({ message })).toBeUndefined();
+      order.push(i);
+    });
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(order.length).toBeLessThan(handlers.length);
+    await Promise.all(all);
+    expect(order).toEqual([0, 1, 2, 3]);
+  });
 
   it("refuses when every entry is unknown and extensions are off", async () => {
     setup({ builtinToolNames: ["Foo", "Bar"] });

@@ -26,6 +26,7 @@ import { inChildSessionContext } from "./child-context.js";
 import { CompletionOutbox, NOTIFICATION_HOLD_MS } from "./completion-outbox.js";
 import { registerRpcHandlers } from "./cross-extension-rpc.js";
 import { loadCustomAgents } from "./custom-agents.js";
+import { FairTurnQueue } from "./fair-turn-queue.js";
 import { GroupJoinManager } from "./group-join.js";
 import { isolationParam, resolveAgentInvocationConfig, resolveJoinMode } from "./invocation-config.js";
 import { describeMention, handleBase, isReservedHandle, parseMention, resolveHandleToType, stripAgentPrefix } from "./mention.js";
@@ -325,6 +326,7 @@ export default function (pi) {
         const userAgents = loadCustomAgents(process.cwd(), strict);
         registerAgents(userAgents);
     };
+    const interactiveStarts = new FairTurnQueue();
     // Initial load — the only strict one. A bad edit mid-session must not kill the
     // session on the next unrelated spawn, so every later reload keeps warning.
     reloadCustomAgents(strictAgentFiles);
@@ -1039,6 +1041,7 @@ export default function (pi) {
                 `Example: pi -p --${WORKFLOW_FILE_FLAG}=x.js "Report the result."\n`);
         }
         sessionEnded = true;
+        interactiveStarts.close();
         rpcHandle?.unsubSpawn();
         rpcHandle?.unsubStop();
         rpcHandle?.unsubPing();
@@ -1820,6 +1823,15 @@ Terse command-style prompts produce shallow, generic work.
         },
         // ---- Execute ----
         execute: async (toolCallId, toolParams, signal, onUpdate, ctx) => {
+            // Even before the manager sees a spawn, each call synchronously reloads
+            // agent definitions and prepares its transcript. Give the TUI time to
+            // process input between calls in the same model response.
+            if (ctx.mode === "tui" && !toolParams.resume && !toolParams.schedule) {
+                const ready = interactiveStarts.wait(signal ? AbortSignal.any([signal]) : undefined);
+                if (ready !== true && (!(await ready) || sessionEnded || signal?.aborted)) {
+                    throw new Error("Agent launch cancelled before startup.");
+                }
+            }
             let callParams = toolParams;
             if (toolParams.resume !== undefined) {
                 const resume = resolveResumeId(ctx, toolParams.resume);

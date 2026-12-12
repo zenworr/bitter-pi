@@ -69,6 +69,27 @@ function bootAgentTool() {
 }
 
 describe("one Agent call, one sweep of the agent directories", () => {
+  it("yields between interactive calls and never starts a cancelled or stale launch", async () => {
+    hermetic = hermeticDir({});
+    const { pi, tools, lifecycle } = makePi();
+    subagentsExtension(pi);
+    const context = ctx();
+    const launch = (id: string, signal?: AbortSignal) => tools.get("Agent").execute(
+      id, { subagent_type: "general-purpose", description: id, prompt: "p", run_in_background: true }, signal, undefined, context,
+    );
+    const controller = new AbortController();
+    loads = 0;
+    await launch("first");
+    const cancelled = expect(launch("cancelled", controller.signal)).rejects.toThrow("cancelled before startup");
+    const stale = expect(launch("stale")).rejects.toThrow("cancelled before startup");
+    controller.abort();
+    await lifecycle.get("session_shutdown")({ reason: "reload" }, context);
+    await Promise.all([cancelled, stale]);
+    await flush();
+    expect(loads).toBe(1);
+    expect(runAgent).toHaveBeenCalledTimes(1);
+  });
+
   it("reloads agent files at most once per background spawn", async () => {
     const agent = bootAgentTool();
     loads = 0; // activation legitimately loads once; this counts the call only

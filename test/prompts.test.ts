@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { getAgentConfig, registerAgents } from "../src/agent-types.js";
-import { buildAgentPrompt, inheritableParentPrompt } from "../src/prompts.js";
+import { buildAgentPrompt, inheritableParentPrompt, withoutModelAndCwdSections } from "../src/prompts.js";
 import type { AgentConfig, EnvInfo } from "../src/types.js";
 
 const env: EnvInfo = {
@@ -505,6 +505,22 @@ describe("inheritableParentPrompt", () => {
   it("drops the skills, cwd and extension sections", () => {
     const rendered = `${preamble}\n\n${skills}\n\n<cwd>\n/work\n</cwd>\n\n<extension_instructions>\nX\n</extension_instructions>`;
     expect(inheritableParentPrompt(rendered, "/work")).toBe(preamble);
+  });
+
+  it("leaves Pi 1.10's model announcement to the child without leaking parent skills", () => {
+    const model = "<model>\nYou are powered by the model Main (id: main, provider: test).\n</model>";
+    const tail = "\n\n<cwd>\n/work\n</cwd>\n\n<extra>\nKeep this.\n</extra>";
+    const rendered = [preamble, skills, model].join("\n\n") + tail;
+    expect(inheritableParentPrompt(rendered, "/work")).toBe(preamble);
+    expect(inheritableParentPrompt(preamble + "\n\n" + model + tail, "/work")).toBe(preamble);
+    expect(withoutModelAndCwdSections(rendered, "/work")).toBe(preamble + "\n\n" + skills + "\n\n<extra>\nKeep this.\n</extra>");
+  });
+
+  it("preserves custom model text and leaves a forced prompt opaque", () => {
+    const custom = preamble + "\n\n<model>\nProject model rules.\n</model>";
+    expect(inheritableParentPrompt(custom + "\n\n<cwd>\n/work\n</cwd>", "/work")).toBe(custom);
+    const forced = preamble + "\n\n<model>\nYou are powered by the model Main (provider: test).\n</model>";
+    expect(withoutModelAndCwdSections(forced, "/work")).toBe(forced);
   });
 
   it("drops the cwd section when there are no skills", () => {

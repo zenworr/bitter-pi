@@ -13,6 +13,7 @@ import { buildParentContext, extractText } from "./context.js";
 import { deniedToolNames } from "./custom-agents.js";
 import { DEFAULT_AGENTS } from "./default-agents.js";
 import { detectEnv } from "./env.js";
+import { FairTurnQueue } from "./fair-turn-queue.js";
 import { buildMemoryBlock, buildReadOnlyMemoryBlock } from "./memory.js";
 import { createNestedSubagentTools, formatChildCompletions, getMaxSubagentDepth } from "./nested-tools.js";
 import { buildAgentPrompt, inheritableParentPrompt } from "./prompts.js";
@@ -350,11 +351,18 @@ export function installExtensionToolScope(session, ctx) {
  * it is in scope.
  */
 const SCOPE_GATE_NAME = "pi-subagents-scope";
+// Child loops share Pi's UI thread. Space out simultaneous transitions to tools
+// and the next model call, not token deltas or the work itself.
+const childCompletions = new FairTurnQueue();
 function scopeGateExtension(gate) {
     return {
         name: SCOPE_GATE_NAME,
         hidden: true,
         factory: (ext) => {
+            ext.on("message_end", async ({ message }) => {
+                if (message.role === "assistant" || message.role === "toolResult")
+                    await childCompletions.wait();
+            });
             ext.on("tool_call", (event) => gate.allows?.(event.toolName) === false
                 ? { block: true, reason: `Tool "${event.toolName}" is not available to this subagent.` }
                 : undefined);
@@ -759,11 +767,21 @@ async function startAndRunAgent(stopper, ctx, type, prompt, options) {
     // Filesystem work happens in effectiveCwd; config discovery in configCwd.
     // They differ only for SpawnOptions.cwd spawns (config stays with the parent).
     const configCwd = options.configCwd ?? effectiveCwd;
+    // Capture the same tool policy as the agent definition, before another
+    // spawn can reload the definitions while this one is waiting.
+    let toolNames = getToolNamesForType(type);
     const env = await stopper.within(detectEnv(options.pi, effectiveCwd));
     if (env === GAVE_UP)
         throw stoppedDuringStartup();
+    // All callers already have a record, a pool slot and an abort controller.
+    // Yield between competing setups, never for the lifetime of a worker.
+    if (options.startTurns) {
+        const ready = await options.startTurns.wait(options.signal);
+        if (!ready || options.signal?.aborted || options.startTurns.closed)
+            throw stoppedDuringStartup();
+    }
     // Get parent system prompt for append-mode agents, without the sections the
-    // child session renders itself (skills, cwd, extension sections).
+    // child session renders itself (skills, model, cwd, extension sections).
     const parentSystemPrompt = inheritableParentPrompt(ctx.getSystemPrompt(), ctx.cwd);
     // Build prompt extras (memory, skill preloading)
     const extras = {};
@@ -787,7 +805,6 @@ async function startAndRunAgent(stopper, ctx, type, prompt, options) {
             extras.skillBlocks = loaded;
         }
     }
-    let toolNames = getToolNamesForType(type);
     // The definition's deny list plus this spawn's. Built once: the memory check
     // below and the tool scoping after it must agree on what is denied.
     const deniedNames = [...(agentConfig?.disallowedTools ?? []), ...(deniedToolNames(options.disallowedTools) ?? [])];
@@ -1080,11 +1097,14 @@ async function startAndRunAgent(stopper, ctx, type, prompt, options) {
     // no tool it can only narrate calls it cannot make. Extension tools register after
     // spawn (MCP once its servers connect), so they count as possible whenever an
     // extension they could come from loaded, or any `mcp__` entry can reach a bridge.
-    const loadedNames = new Set(loader
-        .getExtensions()
-        .extensions.filter((e) => e.path !== `<inline:${SCOPE_GATE_NAME}>`)
-        .flatMap((e) => extensionCanonicalNames(e.path)));
     const unrecognized = agentConfig?.builtinToolNames?.filter((n) => !BUILTIN_TOOL_NAMES.includes(n)) ?? [];
+    // Resolving package aliases walks the filesystem. Only a possible zero-tool
+    // refusal needs this second check, never the default worker with known tools.
+    const loadedNames = new Set(unrecognized.length || extNames.size
+        ? loader.getExtensions().extensions
+            .filter((e) => e.path !== `<inline:${SCOPE_GATE_NAME}>`)
+            .flatMap((e) => extensionCanonicalNames(e.path))
+        : []);
     const unmatched = [...extNames].filter((n) => !loadedNames.has(n));
     // `extensions: false` and `isolated` load nothing, so `loadedNames` is empty then.
     const extensionToolsPossible = loadedNames.size > 0 &&

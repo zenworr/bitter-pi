@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { detectEnv } from "../src/env.js";
 
 /** Minimal mock of pi.exec() that shells out via child_process. */
@@ -26,6 +26,23 @@ function mockPi(): ExtensionAPI {
 }
 
 describe("detectEnv", () => {
+  it("shares concurrent Git probes only within the same extension and cwd", async () => {
+    const pi = mockPi();
+    const other = mockPi();
+    const exec = vi.spyOn(pi, "exec").mockResolvedValue({ code: 0, stdout: "true", stderr: "", killed: false });
+    const second = vi.spyOn(other, "exec").mockRejectedValue(new Error("unavailable"));
+    const same = Array.from({ length: 64 }, () => detectEnv(pi, "/repo"));
+    const [changed, unavailable] = await Promise.all([detectEnv(pi, "/worktree"), detectEnv(other, "/repo")]);
+    expect((await Promise.all(same)).every(env => env.isGitRepo)).toBe(true);
+    expect(changed.isGitRepo).toBe(true);
+    expect(unavailable.isGitRepo).toBe(false);
+    expect(exec).toHaveBeenCalledTimes(4);
+    second.mockResolvedValue({ code: 0, stdout: "true", stderr: "", killed: false });
+    expect((await detectEnv(other, "/repo")).isGitRepo).toBe(true);
+    exec.mockRejectedValue(new Error("removed"));
+    expect((await detectEnv(pi, "/repo")).isGitRepo).toBe(false);
+  });
+
   it("detects git repo in current project", async () => {
     const env = await detectEnv(mockPi(), process.cwd());
     expect(env.isGitRepo).toBe(true);

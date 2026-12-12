@@ -158,13 +158,6 @@ export function buildInvocationTags(invocation) {
         tags,
     };
 }
-/** Truncate text to a single line, max `len` chars. */
-function truncateLine(text, len = 60) {
-    const line = text.split("\n").find(l => l.trim())?.trim() ?? "";
-    if (line.length <= len)
-        return line;
-    return line.slice(0, len) + "…";
-}
 /** Build a human-readable activity string from currently-running tools or response text. */
 export function describeActivity(activeTools, responseText) {
     if (activeTools.size > 0) {
@@ -184,11 +177,24 @@ export function describeActivity(activeTools, responseText) {
         }
         return parts.join(", ") + "…";
     }
-    // No tools active — show truncated response text if available
-    if (responseText && responseText.trim().length > 0) {
-        return truncateLine(responseText);
-    }
-    return "thinking…";
+    // Work only on the first nonblank line, not all the streamed text.
+    if (!responseText)
+        return "thinking…";
+    const start = responseText.search(/\S/);
+    if (start < 0)
+        return "thinking…";
+    const end = start + 60;
+    const preview = responseText.slice(start, end);
+    const newline = preview.indexOf("\n");
+    if (newline >= 0)
+        return preview.slice(0, newline).trimEnd();
+    if (end >= responseText.length)
+        return preview.trimEnd();
+    // A whitespace-only suffix before the first newline doesn't need an ellipsis.
+    const next = /[\n\S]/g;
+    next.lastIndex = end;
+    const suffix = next.exec(responseText)?.[0];
+    return suffix && suffix !== "\n" ? `${preview}…` : preview.trimEnd();
 }
 // ---- Widget manager ----
 export class AgentWidget {
@@ -249,12 +255,10 @@ export class AgentWidget {
      *   - `all`: every agent.
      */
     widgetAgents() {
-        const all = this.manager.listAgents().filter(isTopLevelAgent);
-        switch (this.mode()) {
-            case "off": return [];
-            case "background": return all.filter(a => a.isBackground !== false);
-            default: return all;
-        }
+        const mode = this.mode();
+        if (mode === "off")
+            return [];
+        return this.manager.listAgents().filter(a => isTopLevelAgent(a) && (mode !== "background" || a.isBackground !== false));
     }
     /** Set the UI context (grabbed from first tool execution). */
     setUICtx(ctx) {
@@ -358,10 +362,10 @@ export class AgentWidget {
     renderWidget(tui, theme) {
         const allAgents = this.widgetAgents();
         const running = allAgents.filter(a => a.status === "running");
-        const queued = allAgents.filter(a => a.status === "queued");
+        const queuedCount = allAgents.filter(a => a.status === "queued").length;
         const finished = allAgents.filter(a => a.status !== "running" && a.status !== "queued" && a.completedAt
             && this.shouldShowFinished(a.id, a.status));
-        const hasActive = running.length > 0 || queued.length > 0;
+        const hasActive = running.length > 0 || queuedCount > 0;
         const hasFinished = finished.length > 0;
         // Nothing to show — return empty (widget will be unregistered by update())
         if (!hasActive && !hasFinished)
@@ -371,17 +375,28 @@ export class AgentWidget {
         const headingColor = hasActive ? "accent" : "dim";
         const headingIcon = hasActive ? "●" : "○";
         const frame = SPINNER[this.widgetFrame % SPINNER.length];
-        // Build sections separately for overflow-aware assembly.
-        // Each running agent = 2 lines (header + activity), finished = 1 line, queued = 1 line.
-        const finishedLines = [];
-        for (const a of finished) {
-            finishedLines.push(truncate(theme.fg("dim", "├─") + " " + this.renderFinishedLine(a, theme)));
-        }
-        const runningLines = []; // each entry is [header, activity]
-        for (const a of running) {
+        const queuedLine = queuedCount > 0
+            ? truncate(theme.fg("dim", "├─") + ` ${theme.fg("muted", "◦")} ${theme.fg("dim", `${queuedCount} queued`)}`)
+            : undefined;
+        // Choose the visible rows before consulting live sessions or formatting text.
+        // Overflow reserves a footer and the queued summary, then gives the rest to
+        // running pairs first and finished rows second. The queued summary never
+        // contributes to the hidden count, which is denominated in agents.
+        const queuedRows = queuedLine ? 1 : 0;
+        const maxBody = MAX_WIDGET_LINES - 1; // heading takes 1 line
+        const overflow = finished.length + running.length * 2 + queuedRows > maxBody;
+        const budget = maxBody - queuedRows - (overflow ? 1 : 0);
+        const visibleRunning = Math.min(running.length, Math.floor(budget / 2));
+        const visibleFinished = Math.min(finished.length, budget - visibleRunning * 2);
+        const finishedLines = finished.slice(0, visibleFinished)
+            .map(a => truncate(theme.fg("dim", "├─") + " " + this.renderFinishedLine(a, theme)));
+        const runningLines = [];
+        const now = Date.now();
+        for (let i = 0; i < visibleRunning; i++) {
+            const a = running[i];
             const modeLabel = getPromptModeLabel(a.type);
             const modeTag = modeLabel ? ` ${theme.fg("dim", `(${modeLabel})`)}` : "";
-            const elapsed = formatMs(Date.now() - a.startedAt);
+            const elapsed = formatMs(now - a.startedAt);
             const bg = this.agentActivity.get(a.id);
             const toolUses = bg?.toolUses ?? a.toolUses;
             // Spend comes from the record, never from the activity tracker: the record
@@ -389,8 +404,7 @@ export class AgentWidget {
             // folds a hidden child's spend into. Reading the tracker while an agent
             // runs and the record once it stops made the figure jump at completion.
             const tokens = getLifetimeTotal(a.lifetimeUsage);
-            const contextPercent = getSessionContextPercent(bg?.session);
-            const tokenText = tokens > 0 ? formatSessionTokens(tokens, contextPercent, theme, a.compactionCount) : "";
+            const tokenText = tokens > 0 ? formatSessionTokens(tokens, getSessionContextPercent(bg?.session), theme, a.compactionCount) : "";
             const costText = this.showCost() ? formatCost(getLifetimeCost(a.lifetimeUsage)) : "";
             const parts = [];
             if (this.showModel()) {
@@ -415,23 +429,12 @@ export class AgentWidget {
             parts.push(elapsed);
             const statsText = parts.join(" · ");
             const activity = bg ? describeActivity(bg.activeTools, bg.responseText) : "thinking…";
-            runningLines.push([
-                truncate(theme.fg("dim", "├─") + ` ${theme.fg("accent", frame)} ${renderAgentName(a.type, theme, { bold: true })}${modeTag}  ${theme.fg("muted", a.description)} ${theme.fg("dim", "·")} ${fgPreservingNestedStyles(theme, "dim", statsText)}`),
-                truncate(theme.fg("dim", "│  ") + theme.fg("dim", `  ⎿  ${activity}`)),
-            ]);
+            runningLines.push(truncate(theme.fg("dim", "├─") + ` ${theme.fg("accent", frame)} ${renderAgentName(a.type, theme, { bold: true })}${modeTag}  ${theme.fg("muted", a.description)} ${theme.fg("dim", "·")} ${fgPreservingNestedStyles(theme, "dim", statsText)}`), truncate(theme.fg("dim", "│  ") + theme.fg("dim", `  ⎿  ${activity}`)));
         }
-        const queuedLine = queued.length > 0
-            ? truncate(theme.fg("dim", "├─") + ` ${theme.fg("muted", "◦")} ${theme.fg("dim", `${queued.length} queued`)}`)
-            : undefined;
-        // Assemble with overflow cap (heading + overflow indicator = 2 reserved lines).
-        const maxBody = MAX_WIDGET_LINES - 1; // heading takes 1 line
-        const totalBody = finishedLines.length + runningLines.length * 2 + (queuedLine ? 1 : 0);
         const lines = [truncate(theme.fg(headingColor, headingIcon) + " " + theme.fg(headingColor, "Agents"))];
-        if (totalBody <= maxBody) {
+        if (!overflow) {
             // Everything fits — add all lines and fix up connectors for the last item.
-            lines.push(...finishedLines);
-            for (const pair of runningLines)
-                lines.push(...pair);
+            lines.push(...finishedLines, ...runningLines);
             if (queuedLine)
                 lines.push(queuedLine);
             // Fix last connector: swap ├─ → └─ and │ → space for activity lines.
@@ -450,47 +453,12 @@ export class AgentWidget {
             }
         }
         else {
-            // Overflow — prioritize: running > queued > finished.
-            // Reserve 1 line for overflow indicator.
-            let budget = maxBody - 1;
-            let hiddenRunning = 0;
-            let hiddenFinished = 0;
-            // Reserve the queued line's row up front. It is a single summary of N
-            // waiting agents, so it cannot be folded into the "+N more" count (which
-            // is denominated in agents) without either under-reporting it as 1 or
-            // inflating the total with agents that were never getting their own rows.
-            // Reserving costs at most one running agent — which IS counted below —
-            // and makes the drop unreachable. It matters most exactly when it used to
-            // vanish: the pool is saturated and the queue is what the user needs to see.
-            const queuedReserve = queuedLine ? 1 : 0;
-            budget -= queuedReserve;
-            // 1. Running agents (2 lines each)
-            for (const pair of runningLines) {
-                if (budget >= 2) {
-                    lines.push(...pair);
-                    budget -= 2;
-                }
-                else {
-                    hiddenRunning++;
-                }
-            }
-            // 2. Queued line (always fits — its row was reserved above)
-            if (queuedLine) {
-                budget += queuedReserve;
+            lines.push(...runningLines);
+            if (queuedLine)
                 lines.push(queuedLine);
-                budget--;
-            }
-            // 3. Finished agents
-            for (const fl of finishedLines) {
-                if (budget >= 1) {
-                    lines.push(fl);
-                    budget--;
-                }
-                else {
-                    hiddenFinished++;
-                }
-            }
-            // Overflow summary
+            lines.push(...finishedLines);
+            const hiddenRunning = running.length - visibleRunning;
+            const hiddenFinished = finished.length - visibleFinished;
             const overflowParts = [];
             if (hiddenRunning > 0)
                 overflowParts.push(`${hiddenRunning} running`);

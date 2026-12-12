@@ -45,6 +45,12 @@ Pi loads `dist/index.js` on startup and reload. The Git package includes the Jav
 
 ## Performance
 
+- **Pi 1.10 prompt inheritance.** Children render their own model once. The new model section no longer causes the parent’s skills to be duplicated or reappear when disabled.
+
+- **Parallel launches leave time for input.** Pi yields between competing interactive requests and worker initializations. Workers share only an in-flight Git probe in the same directory. Their sessions, extensions and tools remain independent.
+- **Worker turns share the UI thread.** Extension-enabled workers yield between simultaneous message completions, not between streamed tokens. Neither change limits how many agents can run.
+- **The agent widget formats visible rows only.** Hidden workers still contribute to counts. Activity previews no longer split a whole streamed reply to display its first line.
+
 - **The conversation viewer keeps the rows of finished messages.** Upstream builds every row of the transcript on each frame and on each scroll key. A frame over 501 messages takes 0.5 ms, down from 2.3 ms.
 - **The widget timer stops when no agent is active.** Finished rows no longer keep an 80 ms redraw clock running.
 - **Context usage is read once per session change**, keyed by the session leaf and the model.
@@ -56,4 +62,4 @@ Pi loads `dist/index.js` on startup and reload. The Git package includes the Jav
 - **The suite runs against an empty home directory.** The developer's own agents and settings do not reach the tests.
 - **CI runs on `pi-package`, and the current-Pi job blocks.** Pi installs this branch directly and runs it on the current Pi.
 - **Development dependencies:** vitest 4.1.12 and an override of undici to 8.12.2 under the pinned `pi-coding-agent` 1.1.0. They clear 4 of the 6 advisories of a development install.
-- **A scheduled job merges upstream `master`.** It pushes only when the full check passes, including the `test/perf` guards and the current Pi. When the merge conflicts, rebase the fork's commits onto upstream `master` by hand.
+- **Sync upstream** tests clean merges from `master` every six hours, including performance guards, floor Pi and current Pi. The write job reproduces the tested tree without running merged code and triggers CI on the published revision. Conflicts and workflow changes need review; the installed branch does not advance on failure.

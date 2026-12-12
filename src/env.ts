@@ -5,7 +5,21 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { EnvInfo } from "./types.js";
 
-export async function detectEnv(pi: ExtensionAPI, cwd: string): Promise<EnvInfo> {
+// Share only concurrent probes in the same host and directory. A later spawn
+// must see a checkout, worktree change, or recovery after a failed Git call.
+const probes = new WeakMap<ExtensionAPI, Map<string, Promise<EnvInfo>>>();
+
+export function detectEnv(pi: ExtensionAPI, cwd: string): Promise<EnvInfo> {
+  const pending = probes.get(pi) ?? new Map<string, Promise<EnvInfo>>();
+  const current = pending.get(cwd);
+  if (current) return current;
+  probes.set(pi, pending);
+  const result = probeEnv(pi, cwd).finally(() => pending.delete(cwd));
+  pending.set(cwd, result);
+  return result;
+}
+
+async function probeEnv(pi: ExtensionAPI, cwd: string): Promise<EnvInfo> {
   let isGitRepo = false;
   let branch = "";
 

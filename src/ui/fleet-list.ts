@@ -115,15 +115,17 @@ export function formatProgressBar(done: number, total: number, cells = PROGRESS_
 
 /**
  * Place `right` flush to `width`, truncating `left` first so the stats survive.
- * The final clamp guarantees the line never exceeds `width` (which would wrap and
- * desync pi's line-diff → flicker) even on a terminal too narrow for the stats.
+ * The width budget avoids re-truncating the whole styled row when both sides
+ * and the gap fit. Measure the clipped left side after stripping ANSI, since
+ * a grapheme (e.g. a joined emoji) may span more than one styled segment.
  */
 function rightAlign(left: string, right: string, width: number): string {
-  const rightW = visibleWidth(right);
-  const maxLeft = Math.max(0, width - rightW - 1);
+  const maxLeft = width - visibleWidth(right) - 1;
+  if (maxLeft < 0) return truncateToWidth(` ${right}`, width);
   const leftClamped = truncateToWidth(left, maxLeft);
-  const gap = Math.max(1, width - visibleWidth(leftClamped) - rightW);
-  return truncateToWidth(leftClamped + " ".repeat(gap) + right, width);
+  const gap = maxLeft - visibleWidth(leftClamped) + 1;
+  if (gap < 1) return truncateToWidth(`${leftClamped} ${right}`, width);
+  return `${leftClamped}${" ".repeat(gap)}${right}`;
 }
 
 export class FleetList {
@@ -268,9 +270,9 @@ export class FleetList {
     // it is the thing the user opens to see what its children did. Read off the
     // roster for the same reason activation does: two counts of "is there
     // anything here" drifted apart once before.
-    const hasRows = this.enabled && this.roster().length > 1;
+    const roster = this.enabled ? this.roster() : [];
 
-    if (!hasRows) {
+    if (roster.length <= 1) {
       if (this.widgetRegistered) {
         this.ui.setWidget(FLEET_KEY, undefined);
         this.widgetRegistered = false;
@@ -283,7 +285,7 @@ export class FleetList {
       return;
     }
 
-    this.clampSelection();
+    this.clampSelection(roster);
     this.ensureTimer(); // keep stats ticking whenever the list is shown (e.g. after a re-enable)
 
     if (!this.widgetRegistered) {
@@ -389,8 +391,7 @@ export class FleetList {
    * click since then is a deliberate move and wins. A row that is gone leaves
    * the cursor at its position, clamped, so the next row takes the slot.
    */
-  private clampSelection(): void {
-    const roster = this.roster();
+  private clampSelection(roster: FleetEntry[]): void {
     if (this.selectedKey !== undefined && this.selectedIndex === this.selectedKeyIndex) {
       const idx = roster.findIndex(entry => entryKey(entry) === this.selectedKey);
       if (idx >= 0) this.selectedIndex = idx;
@@ -447,10 +448,10 @@ export class FleetList {
 
     // Active — arrows navigate, Enter opens, Esc / Up-past-top exits. Resolve
     // first: the roster may have changed since the last tick's update().
-    this.clampSelection();
+    const roster = this.roster();
+    this.clampSelection(roster);
     if (matchesKey(data, "down")) {
-      const max = this.roster().length - 1;
-      this.selectedIndex = Math.min(max, this.selectedIndex + 1);
+      this.selectedIndex = Math.min(roster.length - 1, this.selectedIndex + 1);
       this.update();
       return { consume: true };
     }
@@ -461,7 +462,7 @@ export class FleetList {
       return { consume: true };
     }
     if (matchesKey(data, "escape")) { this.deactivate(); return { consume: true }; }
-    if (matchesKey(data, Key.enter)) { this.openSelected(); return { consume: true }; }
+    if (matchesKey(data, Key.enter)) { this.openEntry(roster[this.selectedIndex]); return { consume: true }; }
 
     // Any other key cancels navigation and flows to the editor.
     this.deactivate();
@@ -493,7 +494,7 @@ export class FleetList {
     if (event.type === "click") {
       this.hoverIndex = undefined;
       this.selectedIndex = index;
-      this.openSelected();
+      this.openEntry(this.roster()[index]);
       return { handled: true };
     }
     return undefined;
@@ -521,8 +522,7 @@ export class FleetList {
     this.update();
   }
 
-  private openSelected(): void {
-    const entry = this.roster()[this.selectedIndex];
+  private openEntry(entry: FleetEntry | undefined): void {
     if (!entry || entry.kind === "main") {
       // `main` = return to the prompt; the native transcript is already shown.
       this.deactivate();

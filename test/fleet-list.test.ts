@@ -352,6 +352,18 @@ describe("FleetList navigation", () => {
     expect(h.render()).toEqual([]);
   });
 
+  it("uses one roster snapshot per refresh even with 64 agents", () => {
+    const h = harness(Array.from({ length: 64 }, (_, i) => makeRecord({ id: `agent-${i}` })));
+    try {
+      const listAgents = vi.spyOn(h.manager, "listAgents");
+      h.fleet.update();
+      expect(listAgents.mock.calls.length).toBeLessThanOrEqual(1);
+      expect(h.render().join("\n")).toContain("↓ 59 more");
+    } finally {
+      h.fleet.dispose();
+    }
+  });
+
   it("re-arms the refresh timer when the list is re-shown (toggle off→on)", () => {
     vi.useFakeTimers();
     try {
@@ -506,12 +518,17 @@ describe("FleetList rendering", () => {
 
   it("never emits a line wider than the terminal (guards wrap-induced flicker)", () => {
     const agents = Array.from({ length: 8 }, (_, i) =>
-      makeRecord({ id: `a${i}`, description: `a very long agent description number ${i} that keeps going` }));
+      makeRecord({ id: `a${i}`, description: `漢字👩\u001b[33m‍💻 é\u001b[39m\t very long agent description ${i} that keeps going` }));
     const h = harness(agents);
-    for (const w of [4, 8, 12, 20, 40, 80, 200]) {
+    for (const w of [0, 1, 4, 8, 12, 20, 40, 80, 200]) {
       for (const line of h.render(w)) {
         expect(visibleWidth(line)).toBeLessThanOrEqual(w);
       }
+    }
+    const rendered = h.render(100);
+    for (const line of rendered.slice(3, 8)) {
+      expect(visibleWidth(line)).toBe(100);
+      expect(plain(line)).toMatch(/↓ 13\.1k tokens$/);
     }
   });
 

@@ -3,8 +3,8 @@
  * parent session (#459).
  *
  * The clone gets the parent's rendered prompt as its preamble, and pi then
- * renders the clone's own `cwd` section after it. `runMentionClone` removes the
- * parent's copy by matching pi's rendering of that section. Nothing here writes
+ * renders the clone's own `model` (since Pi 1.10) and `cwd` sections after it.
+ * `runMentionClone` removes the parent's copies. Nothing here writes
  * that rendering by hand: the parent is a real session (context file, inline
  * extension), and every assertion compares against the system-message sections
  * pi itself sends to the model. If pi changes how it renders `cwd`, the match
@@ -151,6 +151,7 @@ describe("mention clone system prompt against a real parent session", () => {
       sessionManager: SessionManager.inMemory(cwd),
       settingsManager: SettingsManager.inMemory({ compaction: { enabled: false }, retry: { enabled: false } }),
     });
+    const basePrompt = session.systemPrompt;
     try {
       await session.bindExtensions({});
       if (shape === "idle") await mention(idleCtx!);
@@ -159,7 +160,7 @@ describe("mention clone system prompt against a real parent session", () => {
       session.dispose();
     }
     expect(cloneRequest?.sections).toBeDefined();
-    return { parent: parentRequest, clone: cloneRequest!, parentPromptAtMention };
+    return { parent: parentRequest, clone: cloneRequest!, parentPromptAtMention, basePrompt };
   }
 
   const rendered = (message: SystemMessage) => Object.values(message.sections ?? {}).join("\n\n");
@@ -186,10 +187,12 @@ describe("mention clone system prompt against a real parent session", () => {
     for (const text of Object.values(parentSections)) expect(count(clonePrompt, text)).toBe(1);
   });
 
-  it("mid-turn with a forced prompt, the clone gets that prompt whole plus its own cwd", async () => {
-    const { parent, clone } = await run("forced");
+  it("mid-turn with a forced prompt, the clone gets that prompt whole plus Pi's own sections", async () => {
+    const { parent, clone, basePrompt } = await run("forced");
     expect(parent?.content).toBe(FORCED);
-    expect(Object.keys(clone.sections ?? {})).toEqual(["preamble", "cwd"]);
+    const hasModel = basePrompt.includes("\n\n<model>\n");
+    expect(Object.keys(clone.sections ?? {})).toEqual(hasModel ? ["preamble", "model", "cwd"] : ["preamble", "cwd"]);
+    if (hasModel) expect(clone.sections?.model).toContain("faux-1");
     expect(clone.sections?.preamble).toBe(FORCED);
   });
 });

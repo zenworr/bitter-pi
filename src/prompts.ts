@@ -152,17 +152,15 @@ ${envBlock}`;
  *
  * Pi renders a prompt as the preamble followed by tagged sections in a fixed order:
  * `tools`, `rules`, `docs` (default preamble only), `addendum`, `project_context`,
- * `skills`, `cwd`, then the sections extensions add during a turn. The child session renders its own `skills` (from its `skills:`
- * setting), its own `cwd` and its own extension sections after the inherited text.
+ * `skills`, `model` (Pi 1.10+), `cwd`, then the sections extensions add during a turn.
+ * The child renders its own skills, model, cwd and extension sections.
  * Inheriting the parent's copies too listed them twice, showed the parent's skills to
  * children configured with `skills: false` or a preload list, and left copies that
  * section-editing extensions in the child cannot reach. It also made the result depend
  * on timing: `getSystemPrompt()` includes the extension sections only while the
  * parent's turn runs.
  *
- * Returns the text before the `skills` section, or before the `cwd` section when there
- * are no skills. A prompt without the `cwd` section (for example, a forced prompt) is
- * returned unchanged.
+ * A prompt without the matching `cwd` (for example, a forced prompt) is opaque.
  *
  * @param rendered  The parent's `ctx.getSystemPrompt()`.
  * @param cwd  The cwd the parent's prompt was rendered with.
@@ -170,15 +168,18 @@ ${envBlock}`;
 export function inheritableParentPrompt(rendered: string, cwd: string): string {
   const cwdAt = rendered.lastIndexOf(cwdSection(cwd));
   if (cwdAt < 0) return rendered;
-  const head = rendered.slice(0, cwdAt);
+  const head = rendered.slice(0, cwdAt).replace(MODEL_SECTION, "");
   if (!head.endsWith("\n</skills>")) return head;
   const skillsAt = head.lastIndexOf("\n\n<skills>\n");
   return skillsAt < 0 ? head : head.slice(0, skillsAt);
 }
 
+// Only the host-generated line immediately before cwd. Leave other <model>
+// text (e.g. examples or project instructions) in the inherited prefix.
+const MODEL_SECTION = /\n\n<model>\nYou are powered by the model [^\n]+\n<\/model>$/;
+
 /**
- * The parent's rendered system prompt without its `cwd` section, for a session that
- * renders its own `cwd` after the prompt it is given and adds nothing else.
+ * A mention clone renders its own model and cwd, but not its own skills.
  *
  * Everything else is kept, including sections after `cwd` (extension sections present
  * while the parent's turn runs). A prompt without the section (for example, a forced
@@ -187,10 +188,10 @@ export function inheritableParentPrompt(rendered: string, cwd: string): string {
  * @param rendered  The parent's `ctx.getSystemPrompt()`.
  * @param cwd  The cwd the parent's prompt was rendered with.
  */
-export function withoutCwdSection(rendered: string, cwd: string): string {
+export function withoutModelAndCwdSections(rendered: string, cwd: string): string {
   const section = cwdSection(cwd);
   const at = rendered.lastIndexOf(section);
-  return at < 0 ? rendered : rendered.slice(0, at) + rendered.slice(at + section.length);
+  return at < 0 ? rendered : rendered.slice(0, at).replace(MODEL_SECTION, "") + rendered.slice(at + section.length);
 }
 
 /** The `cwd` section as pi renders it after the preceding section. */

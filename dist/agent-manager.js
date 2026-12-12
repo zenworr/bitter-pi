@@ -22,6 +22,7 @@ import { isAbsolute } from "node:path";
 import { worktreeLost } from "./agent-record-entry.js";
 import { resumeAgent, runAgent } from "./agent-runner.js";
 import { getAgentConfig } from "./agent-types.js";
+import { FairTurnQueue } from "./fair-turn-queue.js";
 import { assignHandle, handleBase } from "./mention.js";
 import { describeModel } from "./model-resolver.js";
 import { addUsage } from "./usage.js";
@@ -169,6 +170,7 @@ async function shutdownChildSession(session) {
 }
 export class AgentManager {
     agents = new Map();
+    startTurns = new FairTurnQueue();
     cleanupInterval;
     onComplete;
     onStart;
@@ -624,6 +626,7 @@ export class AgentManager {
         const detach = () => this.detachParentAbort(record);
         const promise = runAgent(ctx, type, prompt, {
             pi,
+            startTurns: this.startTurns,
             agentId: id,
             model: options.model,
             maxTurns: options.maxTurns,
@@ -1688,6 +1691,7 @@ export class AgentManager {
      */
     async dispose(pi) {
         clearInterval(this.cleanupInterval);
+        this.startTurns.close();
         // Clear queue — via dequeue, so anyone blocked in spawnAndWait is woken
         // rather than left awaiting a gate nothing will ever resolve.
         this.dequeue(() => true);
