@@ -1,0 +1,35 @@
+{
+  "name": "pi-native-compaction",
+  "version": "0.1.0",
+  "description": "Provider-native compaction and branch-local recall for Pi",
+  "type": "module",
+  "license": "MIT",
+  "repository": "github:zenworr/pi-native-compaction",
+  "keywords": [
+    "pi-package"
+  ],
+  "files": [
+    "src"
+  ],
+  "pi": {
+    "extensions": [
+      "./src/index.ts"
+    ]
+  },
+  "scripts": {
+    "check": "tsc --noEmit",
+    "test": "node --test test/*.test.mjs"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-ai": ">=1.10.0",
+    "@earendil-works/pi-coding-agent": ">=1.10.0",
+    "typebox": "^1"
+  },
+  "devDependencies": {
+    "@earendil-works/pi-ai": "1.10.0",
+    "@earendil-works/pi-coding-agent": "1.10.0",
+    "@types/node": "24.13.3",
+    "typebox": "1.3.27",
+    "typescript": "5.9.3"
+  }
+}
