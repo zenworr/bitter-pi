@@ -9,7 +9,8 @@ import { Input, Markdown, matchesKey, ScrollView, stripTerminalSequences, trunca
 import { renderAgentName } from "../agent-color.js";
 import { extractText } from "../context.js";
 import { getLifetimeCost, getLifetimeTotal, getSessionContextPercent } from "../usage.js";
-import { buildInvocationTags, describeActivity, fgPreservingNestedStyles, formatCost, formatDuration, formatSessionTokens, getPromptModeLabel } from "./agent-widget.js";
+import { formatElapsed } from "../workflow/progress.js";
+import { buildInvocationTags, describeActivity, fgPreservingNestedStyles, formatCost, formatSessionTokens, getPromptModeLabel } from "./agent-widget.js";
 import { createViewerKeys } from "./viewer-keys.js";
 /**
  * Whether pi's global theme is initialized.
@@ -501,7 +502,9 @@ export class ConversationViewer {
                 : this.record.status === "error"
                     ? th.fg("error", "✗")
                     : th.fg("dim", "○");
-        const duration = formatDuration(this.record.startedAt, this.record.completedAt);
+        const elapsed = formatElapsed((this.record.completedAt ?? Date.now()) - this.record.startedAt);
+        // The header shows status only as an icon, so a live clock says so in words.
+        const duration = this.record.completedAt ? elapsed : `${elapsed} (running)`;
         const headerParts = [duration];
         const toolUses = this.activity?.toolUses ?? this.record.toolUses;
         if (toolUses > 0)

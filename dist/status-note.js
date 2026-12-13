@@ -14,12 +14,14 @@
  *
  * `stopped` (a human aborted it) is deliberately distinct from `aborted` (the
  * turn or time limit was hit) — the parent should treat human intervention
- * differently from a budget cutoff. A stop the parent made itself with
+ * differently from a budget cutoff. A session shutdown or a stop the parent made itself with
  * `stop_subagent` is not a human intervention, so it says so.
  */
 export function getStatusNote(record) {
     switch (record.status) {
         case "stopped":
+            if (record.stopReason === "session_end")
+                return " (stopped when the previous session ended, before completion — output is partial; the task was NOT finished)";
             return record.stoppedByCaller
                 ? " (stopped by you with stop_subagent before completion — output is partial; the task was NOT finished)"
                 : " (STOPPED BY THE USER before completion — output is partial; the task was NOT finished)";
@@ -68,6 +70,8 @@ export function getStatusNote(record) {
 export function getForegroundOutcomeNote(record) {
     switch (record.status) {
         case "stopped":
+            if (record.stopReason === "session_end")
+                return " (stopped when the previous session ended — everything the agent produced is above; the task is unfinished)";
             return record.stoppedByCaller
                 ? " (stopped by you with stop_subagent — everything the agent produced is above; the task is unfinished)"
                 : " (STOPPED BY THE USER — everything the agent produced is above; the task is unfinished)";

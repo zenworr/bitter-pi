@@ -22,7 +22,7 @@ import { statSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import type { Model } from "@earendil-works/pi-ai";
 import type { AgentSession, ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { worktreeLost } from "./agent-record-entry.js";
+import { type AgentRecordEntryData, worktreeLost } from "./agent-record-entry.js";
 import { resumeAgent, runAgent, type ToolActivity } from "./agent-runner.js";
 import { getAgentConfig } from "./agent-types.js";
 import { FairTurnQueue } from "./fair-turn-queue.js";
@@ -405,6 +405,15 @@ export class AgentManager {
   private cleanupInterval: ReturnType<typeof setInterval>;
   private onComplete?: OnAgentComplete;
   private onStart?: OnAgentStart;
+  /**
+   * The record changed in a way a later session must see if this process dies
+   * before the run settles: it entered the queue, left it by being stopped
+   * (which sends no completion), or its session exists and `record.sessionFile`
+   * is known — after session creation for a spawn, at start for a resume,
+   * which reuses its session, and when a foreground run that has its session is
+   * handed to the background.
+   */
+  private onCheckpoint?: OnAgentStart;
   private onCompact?: OnAgentCompact;
   private onUsage?: OnAgentUsage;
   private onSteered?: OnAgentSteered;
@@ -474,9 +483,11 @@ export class AgentManager {
     onCompact?: OnAgentCompact,
     onUsage?: OnAgentUsage,
     onSteered?: OnAgentSteered,
+    onCheckpoint?: OnAgentStart,
   ) {
     this.onComplete = onComplete;
     this.onStart = onStart;
+    this.onCheckpoint = onCheckpoint;
     this.onCompact = onCompact;
     this.onUsage = onUsage;
     this.onSteered = onSteered;
@@ -683,6 +694,7 @@ export class AgentManager {
         start: () => this.launch(id, record, args, pool),
         release: () => release(),
       });
+      this.onCheckpoint?.(record);
       options.onQueued?.(id, this.queue.filter(e => e.pool === pool).length - 1);
       return id;
     }
@@ -991,6 +1003,7 @@ export class AgentManager {
           record.pendingSteers = undefined;
         }
         options.onSessionCreated?.(session);
+        this.onCheckpoint?.(record);
       },
     })
       .then(async ({ responseText, session, aborted, steered, limit, abandoned, unboundSession, failure, structuredJson, structuredRetried }) => {
@@ -1317,6 +1330,9 @@ export class AgentManager {
     record.blocking = false;
     record.isBackground = true;
     record.resultConsumed = false;
+    // Now a background run, so it gets the record a background spawn writes at
+    // session creation. Without a session yet, that creation still lies ahead.
+    if (record.session) this.onCheckpoint?.(record);
     // A freed foreground slot may have unblocked a queued blocking spawn.
     this.drainQueue();
     return true;
@@ -1336,8 +1352,11 @@ export class AgentManager {
     // A stopped run still settling owns the record until it does, and one that
     // was given up on can leave its session busy with a tool call — pi would
     // reject the prompt, and the record would lose the stopped run's result to
-    // that error. Refuse both before touching anything.
+    // that error. A run waiting on background children is idle but still
+    // owns its controller and pool slot. Refuse re-entry in either mode.
     if (record.stopping || this.abandoned.has(id) || record.session.isStreaming) return undefined;
+    if (record.status === "running" || record.status === "queued") return undefined;
+    record.stopReason = undefined;
 
     // Background resume: settle asynchronously and notify on completion exactly
     // like a background spawn, returning immediately with the record still
@@ -1346,17 +1365,6 @@ export class AgentManager {
     // returned before its background branch, and resume() only ever awaited
     // inline), so a resumed agent always blocked the caller until it finished.
     if (options?.isBackground) {
-      // Never re-enter a run that is still in flight. Detaching means the caller
-      // gets control back while the record stays "running", so nothing stops the
-      // model from resuming the same agent again. Starting a second run would
-      // overwrite record.abortController — orphaning the live run beyond the
-      // reach of `/agents` stop and abortAll() — double-count the pool slot, and
-      // then reject from session.prompt() with "Agent is already processing",
-      // whose settle path would abort the LIVE run's children and report a
-      // failure for a run that is still going. Refuse instead, leaving the
-      // record untouched; the caller decides whether to wait or steer.
-      if (record.status === "running" || record.status === "queued") return undefined;
-
       record.isBackground = true;
       record.resultConsumed = false;
       record.result = undefined;
@@ -1388,17 +1396,18 @@ export class AgentManager {
           },
           release: () => {},
         });
+        this.onCheckpoint?.(record);
       } else {
         start();
       }
       return record;
     }
 
-    // As above. An agent that waits for its background children is running
-    // with an idle session, so `isStreaming` does not catch it.
-    if (record.status === "running" || record.status === "queued") return undefined;
-
-    // Foreground resume: run inline and return the settled record.
+    // Foreground resume: run inline and return the settled record. It runs in
+    // the foreground whatever the earlier run did, so its saved record does not
+    // read as a background agent's (a lost one would be reported). It holds no
+    // pool slot and is not `blocking`, so no pool count reads it here and ctrl+b
+    // cannot hand it off.
     record.isBackground = false;
     record.status = "running";
     record.startedAt = Date.now();
@@ -1534,6 +1543,7 @@ export class AgentManager {
     const abortController = new AbortController();
     record.abortController = abortController;
     this.onStart?.(record);
+    this.onCheckpoint?.(record);
     // Optional, and NOT what the Agent tool passes for a detached resume: a
     // parent signal aborts on the parent's own interrupt (user Esc), which is
     // right for a foreground run whose result the caller is awaiting, and wrong
@@ -1658,8 +1668,8 @@ export class AgentManager {
    * its holder and the reopened agent gets a fresh one.
    *
    * `id` is the agent being reopened, when it keeps its own: its tombstone is
-   * the one holding the name, legitimately. The `@handle` path keeps no id and
-   * reopens exactly the tombstone that holds the name, so it skips that check.
+   * the one holding the name, legitimately. Every reopen passes it, `@handle`
+   * included, so one conversation keeps one id.
    */
   private reclaimable(name: string | undefined, id: string | undefined): string | undefined {
     if (name === undefined) return undefined;
@@ -1735,10 +1745,13 @@ export class AgentManager {
     // Remove from queue if queued. No decrement — the slot was never taken —
     // and no onComplete, matching what a queued background abort has always
     // done; a blocking caller learns of the stop from its own tool result.
+    // The checkpoint saves the stop instead, or the record saved when it was
+    // queued would read as lost.
     if (record.status === "queued") {
       this.dequeue(q => q.id === id);
       record.status = "stopped";
       record.completedAt = Date.now();
+      this.onCheckpoint?.(record);
       return true;
     }
 
@@ -1798,8 +1811,48 @@ export class AgentManager {
   /** Hold an evicted agent's names. Also called with the agents the parent session saved before a reload. */
   restoreTombstone(entry: AgentTombstone): void {
     this.tombstones.set(entry.handle, entry);
-    // Bound the memory a long session can accumulate. Oldest first, since the
-    // agent someone still wants to reach is the one they used most recently.
+    this.capTombstones();
+  }
+
+  /**
+   * Re-learn the names this session's saved agents held, from their
+   * `subagents:record` entries. Tombstones live in memory, so a reload or a
+   * restart starts without them, and `clearCompleted` drops them at every
+   * session boundary; this runs right after it, on the session now open. So
+   * `@explore` reaches the agent this session called that, its names stay
+   * reserved, and a reload changes neither. Claude Code likewise rebuilds its
+   * agent-name registry from the transcript when a session is resumed.
+   *
+   * An agent live in this process keeps its record instead. One without a
+   * handle or a session file has nothing to be reached by or to reopen. When
+   * two agents held the same name, the newer one keeps it.
+   */
+  restoreTombstones(entries: readonly AgentRecordEntryData[]): void {
+    const restorable = entries
+      .filter((entry) => entry.handle !== undefined && entry.sessionFile !== undefined && !this.agents.has(entry.id))
+      .map((entry) => ({ entry, at: entry.completedAt ?? entry.startedAt }))
+      .sort((a, b) => a.at - b.at);
+    for (const { entry, at } of restorable) {
+      const handle = entry.handle as string;
+      this.tombstones.set(handle, {
+        handle,
+        alias: entry.alias,
+        id: entry.id,
+        type: entry.type,
+        description: entry.description,
+        sessionFile: entry.sessionFile as string,
+        completedAt: at,
+        worktreeLost: entry.worktreeLost,
+      });
+    }
+    this.capTombstones();
+  }
+
+  /**
+   * Bound the memory a long session can accumulate. Oldest first, since the
+   * agent someone still wants to reach is the one they used most recently.
+   */
+  private capTombstones(): void {
     while (this.tombstones.size > MAX_TOMBSTONES) {
       const oldest = [...this.tombstones.values()].reduce((a, b) => (a.completedAt <= b.completedAt ? a : b));
       this.tombstones.delete(oldest.handle);
@@ -1846,7 +1899,8 @@ export class AgentManager {
     // results the LLM has yet to read — it does not make the sweep partial in
     // the sense that matters here. A new session means new handles, or
     // `@explore` would silently reach an agent the user never started. Claude
-    // Code resets its registry on `/clear` for the same reason.
+    // Code resets its registry on `/clear` for the same reason. The session
+    // now open gets its own agents' names back from `restoreTombstones`.
     this.tombstones.clear();
   }
 
@@ -1857,8 +1911,8 @@ export class AgentManager {
     );
   }
 
-  /** Abort all running and queued agents immediately. */
-  abortAll(): number {
+  /** Abort all running and queued agents immediately; `reason` is stamped on each as `stopReason`. */
+  abortAll(reason?: AgentRecord["stopReason"]): number {
     let count = 0;
     // Clear queued agents first
     for (const queued of this.queue) {
@@ -1866,12 +1920,14 @@ export class AgentManager {
       if (record) {
         record.status = "stopped";
         record.completedAt = Date.now();
+        record.stopReason = reason;
         count++;
       }
     }
     this.dequeue(() => true);
     // Snapshot the count before aborting: stopping a parent stops its children too.
     const running = [...this.agents.values()].filter(r => r.status === "running");
+    for (const record of running) record.stopReason = reason;
     for (const record of running) this.abort(record.id);
     return count + running.length;
   }

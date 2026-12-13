@@ -10,6 +10,7 @@ import { isTopLevelAgent } from "../agent-manager.js";
 import { getConfig } from "../agent-types.js";
 import { limitName } from "../status-note.js";
 import { getLifetimeCost, getLifetimeTotal, getSessionContextPercent } from "../usage.js";
+import { formatElapsed } from "../workflow/progress.js";
 // ---- Constants ----
 /** Maximum number of rendered lines before overflow collapse kicks in. */
 const MAX_WIDGET_LINES = 12;
@@ -97,7 +98,7 @@ export function formatSessionTokens(tokens, percent, theme, compactions = 0) {
 export function formatTurns(turnCount, maxTurns) {
     return maxTurns != null ? `↻${turnCount}≤${maxTurns}` : `↻${turnCount}`;
 }
-/** Format milliseconds as human-readable duration. */
+/** `763.0s`: a duration in text the model reads. Screens use `formatElapsed`. */
 export function formatMs(ms) {
     return `${(ms / 1000).toFixed(1)}s`;
 }
@@ -111,7 +112,7 @@ export function formatAge(timestamp, now = Date.now()) {
     const hours = Math.floor(minutes / 60);
     return hours < 24 ? `${hours}h` : `${Math.floor(hours / 24)}d`;
 }
-/** Format duration from start/completed timestamps. */
+/** `763.0s`, or `763.0s (running)`: a run's duration in text the model reads. */
 export function formatDuration(startedAt, completedAt) {
     if (completedAt)
         return formatMs(completedAt - startedAt);
@@ -314,7 +315,7 @@ export class AgentWidget {
     /** Render a finished agent line. */
     renderFinishedLine(a, theme) {
         const modeLabel = getPromptModeLabel(a.type);
-        const duration = formatMs((a.completedAt ?? Date.now()) - a.startedAt);
+        const duration = formatElapsed((a.completedAt ?? Date.now()) - a.startedAt);
         let icon;
         let statusText;
         if (a.status === "completed") {
@@ -396,7 +397,7 @@ export class AgentWidget {
             const a = running[i];
             const modeLabel = getPromptModeLabel(a.type);
             const modeTag = modeLabel ? ` ${theme.fg("dim", `(${modeLabel})`)}` : "";
-            const elapsed = formatMs(now - a.startedAt);
+            const elapsed = formatElapsed(now - a.startedAt);
             const bg = this.agentActivity.get(a.id);
             const toolUses = bg?.toolUses ?? a.toolUses;
             // Spend comes from the record, never from the activity tracker: the record

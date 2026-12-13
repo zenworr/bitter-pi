@@ -13,14 +13,14 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
-import { type AgentSession, defineTool, type ExtensionAPI, type ExtensionCommandContext, type ExtensionContext, getAgentDir } from "@earendil-works/pi-coding-agent";
+import { type AgentSession, type BeforeAgentStartEventResult, defineTool, type ExtensionAPI, type ExtensionCommandContext, type ExtensionContext, getAgentDir } from "@earendil-works/pi-coding-agent";
 import { Container, isKeyRelease, matchesKey, type ScrollViewScrollbar, type SettingItem, Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { abortable, waitForRecords } from "./abortable.js";
 import { hasAgentBadge, renderAgentName } from "./agent-color.js";
 import { AgentManager, isTopLevelAgent } from "./agent-manager.js";
-import { AGENT_RECORD_ENTRY_TYPE, type AgentRecordEntryData, agentRecordEntryData, findAgentRecordEntry, reopenableAgents, reopenTarget } from "./agent-record-entry.js";
-import { getAgentConversation, getDefaultMaxTurns, getGraceTurns, getRememberAgents, normalizeMaxTurns, resolveEffectiveMaxTurns, SUBAGENT_TOOL_NAMES, setDefaultMaxTurns, setGraceTurns, setRememberAgents, steerAgent } from "./agent-runner.js";
+import { AGENT_RECORD_ENTRY_TYPE, type AgentRecordEntryData, agentRecordEntryData, findAgentRecordEntry, findLostAgentEntries, latestAgentRecordEntries, NOTIFICATION_MESSAGE_TYPE, reopenableAgents, reopenTarget, savedEntryAsNow } from "./agent-record-entry.js";
+import { getAgentConversation, getDefaultMaxTurns, getGraceTurns, getRememberAgents, getSessionLayout, normalizeMaxTurns, resolveEffectiveMaxTurns, SUBAGENT_TOOL_NAMES, setDefaultMaxTurns, setGraceTurns, setRememberAgents, setSessionLayout, steerAgent } from "./agent-runner.js";
 import { formatAgentTypeList, getAgentConfig, getAvailableTypes, getConfig, getFallbackSubagent, getModelLabelFromConfig, getToolDescriptionMode, isDefaultsDisabled, NO_FALLBACK, registerAgents, resolveSpawnType, resolveType, setDefaultsDisabled, setFallbackSubagent, setToolDescriptionMode } from "./agent-types.js";
 import { getCacheRetention, setCacheRetention } from "./cache-retention.js";
 import { inChildSessionContext } from "./child-context.js";
@@ -58,8 +58,8 @@ import {
   type WorkflowToolExposureMode,
 } from "./settings.js";
 import { getForegroundOutcomeNote, getStatusNote, limitName, partialOutputSuffix } from "./status-note.js";
-import { toSubagentInfo } from "./subagent-info.js";
-import { type AgentInvocation, type AgentMentionMode, type AgentRecord, type CacheRetentionSetting, type JoinMode, type NotificationDetails, type RunLimit, type SubagentType, THINKING_LEVELS, type ViewerMarkdownMode, type WidgetMode } from "./types.js";
+import { savedSubagentInfo, toSubagentInfo } from "./subagent-info.js";
+import { type AgentInvocation, type AgentMentionMode, type AgentRecord, type CacheRetentionSetting, type JoinMode, type NotificationDetails, type RunLimit, type SessionLayout, type SubagentType, THINKING_LEVELS, type ViewerMarkdownMode, type WidgetMode } from "./types.js";
 import { createMentionProvider, mentionRoster, type TypeInfo } from "./ui/agent-mention.js";
 import {
   type AgentActivity,
@@ -89,23 +89,23 @@ import { WorkflowCardRedraws } from "./ui/workflow-card-redraw.js";
 import { openWorkflowFromFleet, type WorkflowMenuDeps } from "./ui/workflow-menu.js";
 import { getLifetimeCost, getLifetimeTotal, getSessionContextPercent, type LifetimeUsage, PendingUsagePool, toReportedUsage } from "./usage.js";
 import { decideWorkflowCollision, FOREIGN_WORKFLOW_TOOL_NAMES } from "./workflow/collisions.js";
-import { WORKFLOW_ENTRY_TYPE, type WorkflowEntryData, workflowEntryData } from "./workflow/entry.js";
+import { findLostWorkflowRuns, latestWorkflowRunEntries, WORKFLOW_ENTRY_TYPE, WORKFLOW_RUN_ENTRY_TYPE, type WorkflowEntryData, type WorkflowRunEntryData, workflowEntryData, workflowRunEntryData } from "./workflow/entry.js";
 import { createWorkflowHost } from "./workflow/host.js";
 import { appendJournal, readJournal, type WorkflowJournalEntry } from "./workflow/journal.js";
 import { extractMeta, type WorkflowMeta, workflowCallName } from "./workflow/meta.js";
-import { elapsedMs } from "./workflow/progress.js";
+import { elapsedMs, formatElapsed } from "./workflow/progress.js";
 import { runWorkflow } from "./workflow/runtime.js";
 import { resolveWorkflowScript } from "./workflow/saved.js";
-import { completeWorkflowTask, createWorkflowTask, failWorkflowTask, formatWorkflowNotification, resolveResumeTarget, updateWorkflowProgressBatch, type WorkflowTask, workflowResultText, workflowRunId } from "./workflow/task.js";
+import { completeWorkflowTask, createWorkflowTask, failWorkflowTask, formatWorkflowNotification, resolveResumeTarget, savedRunResumable, updateWorkflowProgressBatch, type WorkflowTask, workflowResultText, workflowRunId } from "./workflow/task.js";
 import { workflowToolDescription } from "./workflow/tool-description.js";
-import { toWorkflowDetail, toWorkflowInfo, workflowArgs, workflowResult } from "./workflow-info.js";
+import { savedWorkflowDetail, toWorkflowDetail, toWorkflowInfo, workflowArgs, workflowResult } from "./workflow-info.js";
 import { isWorktreeIsolationEnabled, setWorktreeIsolationEnabled } from "./worktree.js";
 import { escapeXml } from "./xml.js";
 
 // ---- Shared helpers ----
 
 /** Tool execute return value for a text response. */
-function textResult(msg: string, details?: AgentDetails) {
+function textResult(msg: string, details?: AgentDetails | { agents: AgentDetails[] }) {
   return { content: [{ type: "text" as const, text: msg }], details: details as any };
 }
 
@@ -123,6 +123,9 @@ export function renderRunningAgentStatus(
 
 /** How long a foreground `Agent` call runs before its row offers ctrl+b. */
 const BACKGROUND_HINT_DELAY_MS = 2000;
+
+/** Above this many lost agents, one summary replaces the per-agent notices (Claude Code's cap). */
+const LOST_AGENT_NOTICE_LIMIT = 20;
 
 /** Format an agent's lifetime token total, or "" when zero. */
 function formatLifetimeTokens(o: { lifetimeUsage: LifetimeUsage }): string {
@@ -181,7 +184,7 @@ function createActivityTracker(maxTurns?: number, onStreamUpdate?: () => void) {
 }
 
 /** Human-readable status label for agent completion. */
-function getStatusLabel(record: AgentRecord): string {
+function getStatusLabel(record: Pick<AgentRecord, "status" | "limit" | "error">): string {
   switch (record.status) {
     case "error": return `Error: ${record.error ?? "unknown"}`;
     case "aborted": return `Aborted (${limitName(record)} exceeded)`;
@@ -246,6 +249,22 @@ function buildDetails(
     agentId: record.id,
     error: record.error,
     ...overrides,
+  };
+}
+
+/** AgentDetails for a run answered from its saved record, which keeps no usage stats. */
+function savedRecordDetails(saved: AgentRecordEntryData): AgentDetails {
+  return {
+    displayName: getDisplayName(saved.type),
+    description: saved.description,
+    subagentType: saved.type,
+    toolUses: 0,
+    tokens: "",
+    durationMs: (saved.completedAt ?? saved.startedAt) - saved.startedAt,
+    status: saved.status,
+    limit: saved.limit,
+    agentId: saved.id,
+    error: saved.error,
   };
 }
 
@@ -318,7 +337,7 @@ export default function (pi: ExtensionAPI) {
           const costText = formatCost(d.totalCost ?? 0);
           if (costText) parts.push(costText);
         }
-        if (d.durationMs > 0) parts.push(formatMs(d.durationMs));
+        if (d.durationMs > 0) parts.push(formatElapsed(d.durationMs));
         if (parts.length) {
           line += "\n  " + parts.map(p => theme.fg("dim", p)).join(" " + theme.fg("dim", "·") + " ");
         }
@@ -543,10 +562,18 @@ export default function (pi: ExtensionAPI) {
   // Anchor at dispatch, not at onStart: queued runs and worktree setup can
   // cross /tree. All spawns, including the scheduler and foreground handoffs,
   // pass through this synchronous boundary.
+  // A queued spawn or a detached resume can checkpoint synchronously, before
+  // the manager returns the record for branches.start().
+  let dispatchAnchor: Anchor | undefined;
+  function dispatchAt<T>(anchor: Anchor, dispatch: () => T): T {
+    const previous = dispatchAnchor;
+    dispatchAnchor = anchor;
+    try { return dispatch(); } finally { dispatchAnchor = previous; }
+  }
   class SessionAgentManager extends AgentManager {
     override spawn(...args: Parameters<AgentManager["spawn"]>): string {
       const anchor = branches.anchor(args[1]);
-      const id = super.spawn(...args);
+      const id = dispatchAt(anchor, () => super.spawn(...args));
       const record = this.getRecord(id);
       if (record && isTopLevelAgent(record)) branches.start(record, anchor);
       return id;
@@ -663,6 +690,21 @@ export default function (pi: ExtensionAPI) {
     });
   }, (record, message) => {
     pi.events.emit("subagents:steered", { ...toSubagentInfo(record), message });
+  }, (record) => {
+    // A `queued` or `running` record, so an agent the process loses before it
+    // settles still leaves something behind: the next session reports it and
+    // resume can reopen it (findLostAgentEntries). The settle record supersedes
+    // it. Written when the agent is queued, again once the session file is
+    // known, since that is what makes it reopenable, and when a queued agent is
+    // stopped, which sends no completion.
+    if (!record.isBackground || !isTopLevelAgent(record)) return;
+    const anchor = dispatchAnchor === undefined ? branches.run(record).anchor : dispatchAnchor;
+    const data = agentRecordEntryData(record);
+    branches.append(anchor, () => {
+      try {
+        pi.appendEntry<AgentRecordEntryData>(AGENT_RECORD_ENTRY_TYPE, data);
+      } catch { /* stale `pi` after a session replacement */ }
+    });
   });
 
   // Expose manager via Symbol.for() global registry for cross-package access.
@@ -770,21 +812,169 @@ export default function (pi: ExtensionAPI) {
 
   /** The names of the agents the current branch saved stay taken: after a reload the manager starts without them. */
   const reserveSavedNames = (ctx: ExtensionContext): void => {
-    for (const entry of reopenableAgents(ctx)) manager.restoreTombstone(entry);
+    for (const entry of reopenableAgents(ctx)) {
+      if (!manager.getRecord(entry.id)) manager.restoreTombstone(entry);
+    }
   };
 
   /**
    * get_subagent_result's answer from a persisted record, once the live record
    * is gone. The record lasts as long as the session file, so it states when
    * the run finished: a days-old result must not read as current (#436).
+   * Takes the entry as {@link savedEntryAsNow} returns it.
    */
-  const formatSavedAgentRecord = (saved: AgentRecordEntryData, parked = false): string =>
-    `Agent: ${saved.id}\n` +
-    `Type: ${getDisplayName(saved.type)} | Status: ${saved.status}${getStatusNote(saved)} | Duration: ${formatDuration(saved.startedAt, saved.completedAt)}\n` +
+  const formatSavedAgentRecord = (saved: AgentRecordEntryData, parked = false): string => {
+    return `Agent: ${saved.id}\n` +
+    `Type: ${getDisplayName(saved.type)} | Status: ${saved.status}${getStatusNote(saved)} | Duration: ${saved.completedAt ? formatDuration(saved.startedAt, saved.completedAt) : "unknown"}\n` +
     (saved.completedAt ? `Finished: ${new Date(saved.completedAt).toISOString().slice(0, 16)}Z (${formatAge(saved.completedAt)} ago)\n` : "") +
     `Description: ${saved.description}\n` +
     `(From ${parked ? "a parked completion" : "the session's saved record"}: the live record has been cleaned up, so its stats and conversation are gone.)\n\n` +
     (saved.status === "error" ? `Error: ${saved.error}${partialOutputSuffix(saved)}` : saved.result?.trim() || "No output.");
+  };
+
+  /**
+   * The notice telling the model about the background agents and workflow runs
+   * the previous session lost, as Claude Code does when a session is resumed:
+   * one `stopped` task notification each, or one summary per kind above
+   * {@link LOST_AGENT_NOTICE_LIMIT}, all in one message. `before_agent_start`
+   * sends it with the next user turn rather than waking the session. Once in
+   * the session, the notice itself is what keeps a later session quiet
+   * (`unnotifiedLatestEntries`). Nothing is resumed here: the notice says how,
+   * and the model decides.
+   */
+  const lostWorkNotice = (ctx: ExtensionContext): BeforeAgentStartEventResult | undefined => {
+    const branch = ctx.sessionManager.getBranch();
+    const lostAgents = findLostAgentEntries(branch, (id) => manager.getRecord(id) !== undefined);
+    // With workflows off there is no SubagentWorkflow to resume with. The runs
+    // get no notice, so they are reported once workflows are back on.
+    const lostRuns = isWorkflowsEnabled() ? findLostWorkflowRuns(branch, (runId) => workflowTasks.has(runId)) : [];
+    if (lostAgents.length === 0 && lostRuns.length === 0) return undefined;
+    const stopped = getStatusLabel({ status: "stopped" });
+    const lostDetails = (id: string, description: string, headline: string, text: string, outputFile?: string): NotificationDetails => ({
+      id,
+      description,
+      status: "stopped",
+      outputFile,
+      toolUses: 0,
+      turnCount: 0,
+      totalTokens: 0,
+      durationMs: 0,
+      // The row's collapsed preview is its first line, cut at 80 characters, so
+      // that line says what the user needs at a glance: can it be resumed.
+      resultPreview: `${headline}\n${text}`,
+      lostWork: true,
+    });
+
+    const agents = lostAgents.map((entry) => {
+      const reopen = reopenTarget(entry.type, entry.sessionFile, entry.worktreeLost);
+      // The `.output` transcript lives in the OS temp dir, so it is offered only
+      // while it is still there. It is often all that is left of an agent that
+      // cannot be resumed, and a cheaper look at progress than a resume.
+      const outputFile = entry.outputFile !== undefined && existsSync(entry.outputFile) ? entry.outputFile : undefined;
+      const summary = `Background agent "${entry.description}" didn't finish before the previous session ended`;
+      // A spawn still waiting for a slot has no session yet, so there is
+      // nothing to resume. A queued resume has one, and reads as any lost run.
+      const neverStarted = entry.status === "queued" && entry.sessionFile === undefined;
+      const note = neverStarted
+        ? "It was still queued for a slot when the previous session ended and never started, so there is nothing to resume. Spawn it again with the Agent tool if it is still needed."
+        : reopen.ok
+        ? "No completion record was found for it in the previous session. It may have been stopped, or it may have been running when the previous session ended — either way its transcript is saved, so its progress is not lost. " +
+          (outputFile
+            ? "Resume it by calling the Agent tool with `resume` set to its id, or check its output file for partial work, before assuming the task landed."
+            : "Resume it by calling the Agent tool with `resume` set to its id, and ask for a status report before assuming the task landed.")
+        : `It was running when the previous session ended and did not complete. It cannot be resumed — ${reopen.reason}.` +
+          (outputFile ? " Check its output file for partial work." : "");
+      const headline = neverStarted
+        ? "queued when the previous session ended, never started — spawn it again"
+        : reopen.ok
+        ? "lost when the previous session ended — resume with Agent({ resume })"
+        : `lost when the previous session ended — cannot be resumed: ${reopen.reason}`;
+      return {
+        id: entry.id,
+        description: entry.description,
+        xml: [
+          `<task-notification>`,
+          `<task-id>${entry.id}</task-id>`,
+          outputFile ? `<output-file>${escapeXml(outputFile)}</output-file>` : null,
+          `<status>${stopped}</status>`,
+          `<summary>${escapeXml(summary)}</summary>`,
+          `<note>${escapeXml(note)}</note>`,
+          `</task-notification>`,
+        ].filter(Boolean).join("\n"),
+        details: lostDetails(entry.id, entry.description, headline, `${summary}. ${note}`, outputFile),
+      };
+    });
+
+    const runs = lostRuns.map((entry) => {
+      const resumable = savedRunResumable(entry);
+      const summary = `Background workflow "${entry.name}" (run ${entry.runId}) didn't finish before the previous session ended`;
+      const note = !resumable.ok
+        ? `It was running when the previous session ended and did not complete. It cannot be resumed — ${resumable.reason}.`
+        : resumable.replayable
+          ? "No completion record was found for it in the previous session. It may have been stopped, or it may have been running when the previous session ended. To pick up where it left off, call SubagentWorkflow with `resumeFromRunId` set to its run id and the same args, if it had any; agent() calls return cached results up to the first one that failed, no longer matches or never started."
+          : "It was running when the previous session ended and did not complete. Nothing of it can be replayed — no agent() call had finished, or its journal is gone — so running it again starts over.";
+      const headline = !resumable.ok
+        ? `lost when the previous session ended — cannot be resumed: ${resumable.reason}`
+        : resumable.replayable
+          ? "lost when the previous session ended — resume with resumeFromRunId"
+          : "lost when the previous session ended — nothing to replay";
+      return {
+        id: entry.runId,
+        description: entry.name,
+        xml: [
+          `<task-notification>`,
+          `<task-id>${entry.runId}</task-id>`,
+          `<status>${stopped}</status>`,
+          `<summary>${escapeXml(summary)}</summary>`,
+          `<note>${escapeXml(note)}</note>`,
+          `</task-notification>`,
+        ].join("\n"),
+        details: lostDetails(entry.runId, `Workflow ${entry.name}`, headline, `${summary}. ${note}`),
+      };
+    });
+
+    /** One notice per item, or one summary of them all above the cap (Claude Code's). */
+    const block = (items: typeof agents, kind: string, howToResume: string): string | undefined => {
+      if (items.length === 0) return undefined;
+      if (items.length <= LOST_AGENT_NOTICE_LIMIT) return items.map((item) => item.xml).join("\n\n");
+      return [
+        `<task-notification>`,
+        `<status>${stopped}</status>`,
+        `<summary>${items.length} background ${kind} didn't finish before the previous session ended</summary>`,
+        `<note>No completion record was found for them in the previous session. They may have been stopped, or they may have been running when the previous session ended. ${howToResume}</note>`,
+        `<${kind}>`,
+        ...items.map((item) => `${item.id}: ${escapeXml(item.description)}`),
+        `</${kind}>`,
+        `</task-notification>`,
+      ].join("\n");
+    };
+    const content = [
+      block(agents, "agents", "To resume one, call the Agent tool with `resume` set to its id."),
+      block(runs, "workflows", "To resume one, call SubagentWorkflow with `resumeFromRunId` set to its run id and the same args, if it had any."),
+    ].filter(Boolean).join("\n\n");
+    // `others` names every further id, so the notice in the session accounts
+    // for all of them, the summary above the cap included.
+    const [first, ...others] = [...agents, ...runs].map((item) => item.details);
+    const details: NotificationDetails = { ...first, ...(others.length > 0 && { others }) };
+    return { message: { customType: NOTIFICATION_MESSAGE_TYPE, content, display: true, details } };
+  };
+
+  // Built at each user prompt, not at session_start: a notice waiting in pi's
+  // queue would outlive a reload (pi keeps the queue, and the new activation
+  // would queue a second one) yet be dropped by a quit. Once it is in the
+  // session the next prompt finds nothing left to report. By then the workflow
+  // collision check, which can turn workflows off, has run, and an agent
+  // resumed in the meantime is live and left out.
+  let flagResult: { anchor: Anchor; content: string } | undefined;
+  pi.on("before_agent_start", (_event, ctx) => {
+    const notice = currentCtx && lostWorkNotice(ctx ?? currentCtx);
+    if (!flagResult || !branches.active(flagResult.anchor)) return notice;
+    const { content } = flagResult;
+    flagResult = undefined;
+    if (!notice?.message) return { message: { customType: "workflow-result", content, display: false } };
+    notice.message.content += `\n\n${content}`;
+    return notice;
+  });
 
   const registryEntry = {
     waitForAll: () => manager.waitForAll(),
@@ -867,6 +1057,10 @@ export default function (pi: ExtensionAPI) {
           spawn: spawnTopLevel,
           awaitStartup: (id) => manager.awaitStartup(id),
           getRecord: (id) => manager.getRecord(id),
+          getSaved: (id) => {
+            const entry = currentCtx && latestAgentRecordEntries(currentCtx.sessionManager.getBranch()).find((e) => e.id === id);
+            return entry ? savedSubagentInfo(entry) : undefined;
+          },
           listAgents: () => manager.listAgents(),
           isNotificationPending: (id) => {
             const record = manager.getRecord(id);
@@ -915,7 +1109,9 @@ export default function (pi: ExtensionAPI) {
         workflows: {
           get: (id) => {
             const task = workflowTasks.get(id);
-            return task ? { ...toWorkflowDetail(task), ...workflowDelivery(id) } : undefined;
+            if (task) return { ...toWorkflowDetail(task), ...workflowDelivery(id) };
+            const entry = currentCtx && latestWorkflowRunEntries(currentCtx.sessionManager.getBranch()).find((e) => e.runId === id);
+            return entry ? savedWorkflowDetail(entry) : undefined;
           },
           list: () => [...workflowTasks.values()].map(task => ({ ...toWorkflowInfo(task), ...workflowDelivery(task.id) })),
         },
@@ -1081,7 +1277,9 @@ export default function (pi: ExtensionAPI) {
         // exception — both come from a tombstone this extension wrote.
         const id = spawnResolved(pi, ctx, reopen.type, mention.message, {
           description: entry.description,
-          reclaim: { handle: entry.handle, alias: entry.alias },
+          // The same id, as `Agent({ resume })` keeps it: one conversation, one
+          // id, so the id the model holds still names this continuation.
+          reclaim: { id: entry.id, handle: entry.handle, alias: entry.alias },
           resumeSessionFile: entry.sessionFile,
           isBackground: true,
         });
@@ -1220,10 +1418,17 @@ export default function (pi: ExtensionAPI) {
     scheduler.stop();
     // Before abortAll, and not folded into it: a workflow owns a worker thread
     // as well as its children, and only its own signal terminates that.
-    for (const task of workflowTasks.values()) task.abortController.abort();
+    for (const task of workflowTasks.values()) {
+      // Marked like the agents below, so a run's settle record that does
+      // reach the session reads as lost, not as a user's kill.
+      task.stopReason = "session_end";
+      task.abortController.abort();
+    }
     workflowTasks.clear();
     workflowRuns.clear();
-    manager.abortAll();
+    // Marked so a stop that does reach the session reads as lost, not as the
+    // user's: the next session reports it (findLostAgentEntries).
+    manager.abortAll("session_end");
     // Activation-owned UI and group state (#256): `session_shutdown` also runs for
     // reload and session replacement, where the Node process survives, so a live
     // widget render interval or a pending group-join timeout from this activation
@@ -1520,7 +1725,7 @@ export default function (pi: ExtensionAPI) {
     // the parent turn is interrupted (user Esc), while agents started with
     // run_in_background in that same turn keep going.
     const anchor = branches.anchor(ctx);
-    const record = await manager.resume(id, prompt, undefined, {
+    const record = await dispatchAt(anchor, () => manager.resume(id, prompt, undefined, {
       isBackground: true,
       maxTurns: opts.maxTurns,
       maxMinutes: opts.maxMinutes,
@@ -1537,7 +1742,7 @@ export default function (pi: ExtensionAPI) {
           rec.outputCleanup = streamToOutputFile(rec.session, rec.outputFile, id, ctx.cwd, transcriptAnchor);
         }
       },
-    });
+    }));
     if (!record) return undefined;
     branches.start(record, anchor);
 
@@ -1686,6 +1891,7 @@ export default function (pi: ExtensionAPI) {
     setFleetView: setFleetViewEnabled,
     setAgentMentions: setAgentMentionMode,
     setRememberAgents,
+    setSessionLayout,
     setCacheRetention,
     setWidgetMode: setWidgetMode,
     setOutputTranscript: setOutputTranscriptDefault,
@@ -1993,12 +2199,14 @@ Terse command-style prompts produce shallow, generic work.
 
       // ---- Completed / Steered ----
       if (details.status === "completed" || details.status === "steered") {
-        const duration = formatMs(details.durationMs);
         const isSteered = details.status === "steered";
         const icon = isSteered ? theme.fg("warning", "✓") : theme.fg("success", "✓");
         const s = stats(details);
         let line = icon + (s ? " " + s : "");
-        line += " " + theme.fg("dim", "·") + " " + theme.fg("dim", duration);
+        // A run under a second is effectively instant: show no duration.
+        if (details.durationMs >= 1000) {
+          line += " " + theme.fg("dim", "·") + " " + theme.fg("dim", formatElapsed(details.durationMs));
+        }
 
         if (expanded) {
           const resultText = result.content[0]?.type === "text" ? result.content[0].text : "";
@@ -2876,6 +3084,20 @@ Terse command-style prompts produce shallow, generic work.
   }
 
   /**
+   * Save a `SubagentWorkflow` run's record: `running` when it starts, final
+   * when it settles. What `resumeFromRunId` and the lost-run notice read once
+   * the in-memory run is gone (see {@link WORKFLOW_RUN_ENTRY_TYPE}).
+   */
+  function saveWorkflowRun(task: WorkflowTask, anchor: Anchor) {
+    const data = workflowRunEntryData(task);
+    branches.append(anchor, () => {
+      try {
+        pi.appendEntry<WorkflowRunEntryData>(WORKFLOW_RUN_ENTRY_TYPE, data);
+      } catch { /* stale `pi` after a session replacement */ }
+    });
+  }
+
+  /**
    * Hand a finished run back to the model through the SAME channel a background
    * agent uses — the completion outbox, which delivers at the parent's next
    * boundary — rendered by the existing `subagent-notification` renderer.
@@ -3001,7 +3223,9 @@ Terse command-style prompts produce shallow, generic work.
     },
 
     execute: async (toolCallId, params, _signal, _onUpdate, ctx) => {
-      const resumeFrom = resolveResumeTarget(params.resumeFromRunId, workflowTasks);
+      // The session's saved records too: a run from before a reload or a
+      // restart is no longer in memory, but its journal still is on disk.
+      const resumeFrom = resolveResumeTarget(params.resumeFromRunId, workflowTasks, latestWorkflowRunEntries(ctx.sessionManager.getBranch()));
       if (resumeFrom !== undefined && !resumeFrom.ok) return textResult(resumeFrom.message);
 
       // A resume with no source of its own re-runs what that run ran. The
@@ -3057,6 +3281,8 @@ Terse command-style prompts produce shallow, generic work.
         ...(replay !== undefined && replay.length > 0 ? { replay, resumedFrom: resumeFrom!.runId } : {}),
       });
       workflowTasks.set(runId, task);
+      const anchor = branches.anchor(ctx);
+      saveWorkflowRun(task, anchor);
       // The run's own row has to appear now, not when it settles. Its agents
       // are owned by it, so their lifecycle callbacks no longer refresh these
       // surfaces — nothing else would register the widget for a run whose
@@ -3066,8 +3292,10 @@ Terse command-style prompts produce shallow, generic work.
 
       // Background, like Claude Code: the id comes back now and the run keeps
       // going without the tool call.
-      const anchor = branches.anchor(ctx);
-      trackWorkflowRun(runWorkflowTask(ctx, task).then(() => notifyWorkflowFinished(task, anchor)), true);
+      trackWorkflowRun(runWorkflowTask(ctx, task).then(() => {
+        saveWorkflowRun(task, anchor);
+        notifyWorkflowFinished(task, anchor);
+      }), true);
 
       return {
         content: [{
@@ -3269,18 +3497,14 @@ Terse command-style prompts produce shallow, generic work.
     }), isHeadless(ctx));
   }
 
-  let flagResult: { anchor: Anchor; content: string } | undefined;
-  pi.on("before_agent_start", () => {
-    if (!flagResult || !branches.active(flagResult.anchor)) return;
-    const { content } = flagResult;
-    flagResult = undefined;
-    return { message: { customType: "workflow-result", content, display: false } };
-  });
-
   // ---- get_subagent_result tool ----
 
   /** Longest `timeout_ms` a wait accepts: an hour, well inside Node's 32-bit timer range. */
   const WAIT_TIMEOUT_MAX_MS = 3_600_000;
+
+  // A read cancels the completion notification, so hosts need the id and status here.
+  const reportDetails = (record: AgentRecord) =>
+    buildDetails({ displayName: getDisplayName(record.type), description: record.description, subagentType: record.type }, record);
 
   /** Header, stats and result of one agent — what `get_subagent_result` and `stop_subagent` return. */
   const formatAgentReport = (record: AgentRecord, timedOut = false): string => {
@@ -3441,20 +3665,25 @@ Terse command-style prompts produce shallow, generic work.
         )
         : false;
 
+      const details: AgentDetails[] = [];
       const reports = entries.map(({ ref, record, saved, parked }) => {
         if (saved) {
           const pending = pendingRuns(saved.id).find(run => run.saved === saved);
           if (pending) consumeRun(pending);
-          return formatSavedAgentRecord(saved);
+          const current = savedEntryAsNow(saved);
+          details.push(savedRecordDetails(current));
+          return formatSavedAgentRecord(current);
         }
         if (typeof parked === "string") return parked;
         // Waiting for siblings can change the pending runs. Never substitute
         // a different run of the same agent or acknowledge it by mistake.
         if (parked?.saved && parkedRun(ref) === parked) {
           consumeRun(parked);
+          details.push(savedRecordDetails(parked.saved));
           return formatSavedAgentRecord(parked.saved, true);
         }
         if (!record) return `Agent not found: "${ref}". It may have been cleaned up.`;
+        details.push(reportDetails(record));
         // A repeated `any` call would otherwise hand back every earlier result again.
         if (params.wait === "any" && record.resultConsumed) return `Agent: ${record.id} (${record.description}) — result already read.`;
 
@@ -3471,7 +3700,7 @@ Terse command-style prompts produce shallow, generic work.
         return output;
       });
 
-      return textResult(reports.join("\n\n---\n\n"));
+      return textResult(reports.join("\n\n---\n\n"), entries.length === 1 ? details[0] : { agents: details });
     },
   }));
 
@@ -3509,7 +3738,7 @@ Terse command-style prompts produce shallow, generic work.
       if (record.promise) await abortable(record.promise, signal);
       const output = formatAgentReport(record);
       consumeResult(record);
-      return textResult(output);
+      return textResult(output, reportDetails(record));
     },
   }));
 
@@ -3654,6 +3883,7 @@ Terse command-style prompts produce shallow, generic work.
       fleetView: isFleetViewEnabled(),
       agentMentions: getAgentMentionMode(),
       rememberAgents: getRememberAgents(),
+      sessionLayout: getSessionLayout(),
       cacheRetention: getCacheRetention(),
       widgetMode: getWidgetMode(),
       outputTranscript: getOutputTranscriptDefault(),
@@ -3926,9 +4156,16 @@ Terse command-style prompts produce shallow, generic work.
         {
           id: "rememberAgents",
           label: "Remember agents",
-          description: "Persist subagent sessions so `@handle` can resume one long after it finished (they also appear in /resume)",
+          description: "Persist subagent sessions so `@handle` can resume one long after it finished",
           currentValue: getRememberAgents() ? "on" : "off",
           values: ["on", "off"],
+        },
+        {
+          id: "sessionLayout",
+          label: "Subagent session layout",
+          description: "per-parent: saved in a folder named after this session, out of /resume and --continue; flat: pi's own session folder, listed in /resume",
+          currentValue: getSessionLayout(),
+          values: ["per-parent", "flat"],
         },
         {
           id: "cacheRetention",
@@ -4231,6 +4468,9 @@ Terse command-style prompts produce shallow, generic work.
         const enabled = value === "on";
         setRememberAgents(enabled);
         notifyApplied(ctx, target, `Remember agents ${enabled ? "enabled" : "disabled"}`);
+      } else if (id === "sessionLayout") {
+        setSessionLayout(value as SessionLayout);
+        notifyApplied(ctx, target, `Subagent session layout set to ${value}`);
       } else if (id === "cacheRetention") {
         setCacheRetention(value as CacheRetentionSetting);
         notifyApplied(ctx, target, `Prompt cache retention set to ${value}`);

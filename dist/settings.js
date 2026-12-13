@@ -19,6 +19,7 @@ const VALID_WIDGET_MODES = new Set(["all", "background", "off"]);
 const VALID_VIEWER_MARKDOWN_MODES = new Set(["off", "assistant", "all"]);
 const VALID_AGENT_MENTION_MODES = new Set(["model", "direct", "off"]);
 const VALID_CACHE_RETENTIONS = new Set(["inherit", "none", "short", "long"]);
+const VALID_SESSION_LAYOUTS = new Set(["per-parent", "flat"]);
 // Sanity ceilings — prevent hand-edited configs from asking for values that
 // make no operational sense (e.g. 1e6 concurrent subagents). Permissive enough
 // that any realistic power-user setting passes through.
@@ -70,6 +71,7 @@ export const SETTING_DEFAULTS = {
     fleetView: true,
     agentMentions: "model",
     rememberAgents: true,
+    sessionLayout: "per-parent",
     cacheRetention: "inherit",
     widgetMode: "background",
     outputTranscript: true,
@@ -153,6 +155,9 @@ function sanitize(raw) {
     }
     if (typeof r.rememberAgents === "boolean") {
         out.rememberAgents = r.rememberAgents;
+    }
+    if (typeof r.sessionLayout === "string" && VALID_SESSION_LAYOUTS.has(r.sessionLayout)) {
+        out.sessionLayout = r.sessionLayout;
     }
     if (typeof r.cacheRetention === "string" && VALID_CACHE_RETENTIONS.has(r.cacheRetention)) {
         out.cacheRetention = r.cacheRetention;
@@ -339,6 +344,8 @@ export function applySettings(s, appliers) {
         appliers.setAgentMentions(s.agentMentions);
     if (typeof s.rememberAgents === "boolean")
         appliers.setRememberAgents(s.rememberAgents);
+    if (s.sessionLayout)
+        appliers.setSessionLayout(s.sessionLayout);
     if (s.cacheRetention)
         appliers.setCacheRetention(s.cacheRetention);
     if (s.widgetMode)

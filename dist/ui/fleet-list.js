@@ -16,6 +16,7 @@
 import { isKeyRelease, Key, matchesKey, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { hasAgentBadge, renderAgentName } from "../agent-color.js";
 import { getLifetimeCost, getLifetimeTotal } from "../usage.js";
+import { formatElapsedCompact } from "../workflow/progress.js";
 import { agentTree } from "./agent-tree.js";
 import { buildInvocationTags, formatCost } from "./agent-widget.js";
 import { ConversationViewer, getConversationOverlayOptions } from "./conversation-viewer.js";
@@ -32,10 +33,6 @@ function entryKey(entry) {
     if (!entry)
         return undefined;
     return entry.kind === "main" ? "main" : entry.kind === "agent" ? `agent:${entry.record.id}` : `workflow:${entry.workflow.id}`;
-}
-/** `11s` — integer seconds, no decimal/suffix (matches Claude Code, unlike formatMs). */
-export function formatFleetElapsed(ms) {
-    return `${Math.max(0, Math.round(ms / 1000))}s`;
 }
 /** `↓ 13.1k tokens` — down-arrow prefix, compact magnitude, plural "tokens". */
 export function formatFleetTokens(count) {
@@ -622,7 +619,7 @@ export class FleetList {
         const left = `${this.gutter(rosterIndex, cursor, theme)}${dot} ${kind}  ${name}  ${bar} ${count}`;
         // Frozen once the run settles, exactly as an agent's clock is.
         const elapsed = (workflow.completedAt ?? Date.now()) - workflow.startedAt;
-        return rightAlign(left, muted(`${formatFleetElapsed(elapsed)} · ${formatFleetTokens(workflow.tokens)}`), width);
+        return rightAlign(left, muted(`${formatElapsedCompact(elapsed)} · ${formatFleetTokens(workflow.tokens)}`), width);
     }
     renderAgentRow(rosterIndex, cursor, entry, width, theme) {
         const { record, prefix } = entry;
@@ -653,7 +650,7 @@ export class FleetList {
         const tokens = getLifetimeTotal(record.ownUsage);
         const elapsedMs = (record.completedAt ?? Date.now()) - record.startedAt; // freezes once finished
         const cost = this.showCost() ? formatCost(getLifetimeCost(record.ownUsage)) : "";
-        const stats = `${formatFleetElapsed(elapsedMs)} · ${formatFleetTokens(tokens)}${cost ? ` · ${cost}` : ""}`;
+        const stats = `${formatElapsedCompact(elapsedMs)} · ${formatFleetTokens(tokens)}${cost ? ` · ${cost}` : ""}`;
         const right = selected ? theme.fg("text", stats) : theme.fg("dim", stats);
         return rightAlign(left, right, width);
     }

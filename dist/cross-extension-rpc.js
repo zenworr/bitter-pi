@@ -49,6 +49,7 @@ export const FEATURES = [
     "workflow-args",
     "workflow-logs",
     "delivery-pending",
+    "saved-records",
 ];
 /**
  * Wire a single RPC handler: listen on `channel`, run `fn(params)`,
@@ -219,9 +220,12 @@ export function registerRpcHandlers(deps) {
     };
     const unsubGet = handleRpc(events, "subagents:rpc:get", ({ agentId }) => {
         const record = manager.getRecord(agentId);
-        if (!record)
+        if (record)
+            return { agent: snapshot(record) };
+        const saved = manager.getSaved(agentId);
+        if (!saved)
             throw new Error("Agent not found");
-        return { agent: snapshot(record) };
+        return { agent: saved };
     });
     const unsubList = handleRpc(events, "subagents:rpc:list", () => {
         const now = Date.now();

@@ -104,7 +104,12 @@ describe("completion ownership across /tree", () => {
       leaf = id;
       b.lifecycle.get("session_tree")({}, b.parentCtx);
     };
-    const saved = () => b.pi.appendEntry.mock.calls.filter(([kind]: string[]) => kind === "subagents:record").map(([, data]: [string, { result: string }]) => data.result);
+    // A background resume also saves a running checkpoint for lost-work recovery.
+    // Count only completions here, but never hide a checkpoint carrying a result.
+    const saved = () => b.pi.appendEntry.mock.calls
+      .filter(([kind, data]: [string, { status: string; result?: string }]) =>
+        kind === "subagents:record" && (data.status !== "running" || data.result !== undefined))
+      .map(([, data]: [string, { result?: string }]) => data.result);
     const [, list] = b.pi.events.on.mock.calls.find(([channel]: string[]) => channel === "subagents:rpc:list");
     const snapshot = async () => {
       await list({ requestId: "snapshot" });
@@ -257,6 +262,7 @@ describe("completion ownership across /tree", () => {
     runs.settle("alpha");
     await vi.advanceTimersByTimeAsync(0);
     await spawn(b, b.parentCtx, "again", { resume: id });
+    expect(b.pi.appendEntry).toHaveBeenCalledWith("subagents:record", expect.objectContaining({ id, status: "running", result: undefined }));
     turnEnd(b);
     b.parent.running = false;
     b.go("pivot");
@@ -371,6 +377,7 @@ describe("completion ownership across /tree", () => {
     runs.settle("alpha");
     await vi.advanceTimersByTimeAsync(0);
     await spawn(b, b.parentCtx, "again", { resume: id });
+    expect(b.pi.appendEntry).toHaveBeenCalledWith("subagents:record", expect.objectContaining({ id, status: "running", result: undefined }));
     turnEnd(b);
     runs.settle("again");
     runs.settle("sibling");

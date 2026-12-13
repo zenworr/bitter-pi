@@ -11,6 +11,13 @@
  * It is also what lets `Agent({ resume })` reopen an evicted agent: the entry
  * names the session file the conversation lives in, so the id the model holds
  * still leads somewhere after eviction, a reload or a restart.
+ *
+ * A top-level background agent also appends one when it is queued for a slot,
+ * with `status: "queued"`, when its session is created, with `status:
+ * "running"`, and when it is stopped while still queued. Its settle entry
+ * supersedes the first two; if the process dies
+ * first, or the shutdown stop never lands, that entry is what the next session
+ * finds — see {@link findLostAgentEntries}.
  */
 import { existsSync } from "node:fs";
 import { resolveSpawnType } from "./agent-types.js";
@@ -42,9 +49,12 @@ export function agentRecordEntryData(record) {
         startedAt: record.startedAt,
         completedAt: record.completedAt,
         sessionFile: record.sessionFile,
+        outputFile: record.outputFile,
         handle: record.handle,
         alias: record.alias,
         worktreeLost: worktreeLost(record) || undefined,
+        stopReason: record.stopReason,
+        background: record.isBackground || undefined,
     };
 }
 function isAgentRecordEntryData(data) {
@@ -82,6 +92,100 @@ export function findAgentRecordEntry(ctx, id, matchHandle = false) {
         }
     }
     return named;
+}
+/** `customType` of the notification messages this extension sends the model, the lost-work notice included. */
+export const NOTIFICATION_MESSAGE_TYPE = "subagent-notification";
+/**
+ * The latest saved record of each agent on the branch, oldest agent first. A
+ * resumed agent appends an entry on every finish, so only its last one counts.
+ */
+export function latestAgentRecordEntries(entries) {
+    return latestEntriesById(entries, AGENT_RECORD_ENTRY_TYPE, isAgentRecordEntryData, (data) => data.id);
+}
+/**
+ * The latest entry of `customType` for each key on the branch, in order of
+ * each key's first entry. Shared with the workflow run records, which are
+ * superseded the same way.
+ */
+export function latestEntriesById(entries, customType, isData, keyOf) {
+    const latest = new Map();
+    for (const entry of entries) {
+        if (entry.type !== "custom" || entry.customType !== customType)
+            continue;
+        if (!isData(entry.data))
+            continue;
+        latest.set(keyOf(entry.data), entry.data);
+    }
+    return [...latest.values()];
+}
+/**
+ * The ids a lost-work notice names: its own and, for a combined one, each of
+ * `others`. Other notifications name none: a completion notice saved after a
+ * later resume began is not about that run.
+ */
+function lostWorkIds(details) {
+    if (typeof details !== "object" || details === null)
+        return [];
+    const { id, others, lostWork } = details;
+    if (lostWork !== true)
+        return [];
+    const ids = typeof id === "string" ? [id] : [];
+    if (Array.isArray(others)) {
+        for (const other of others)
+            if (typeof other?.id === "string")
+                ids.push(other.id);
+    }
+    return ids;
+}
+/**
+ * The latest entry of `customType` for each key, like {@link latestEntriesById},
+ * leaving out each key a lost-work notice on the branch names after that
+ * entry. The notice is the record that the model was told: it is in the session
+ * only once it went out with a turn, so a notice pi dropped with the session
+ * leaves its key reported again. Shared with the workflow run records.
+ */
+export function unnotifiedLatestEntries(entries, customType, isData, keyOf) {
+    const latest = new Map();
+    for (const entry of entries) {
+        if (entry.type === "custom" && entry.customType === customType && isData(entry.data)) {
+            latest.set(keyOf(entry.data), { data: entry.data, notified: false });
+        }
+        else if (entry.type === "custom_message" && entry.customType === NOTIFICATION_MESSAGE_TYPE) {
+            for (const id of lostWorkIds(entry.details)) {
+                const known = latest.get(id);
+                if (known)
+                    known.notified = true;
+            }
+        }
+    }
+    return [...latest.values()].filter((known) => !known.notified).map((known) => known.data);
+}
+/**
+ * Background agents a previous session lost: the latest entry of each id on
+ * the branch says it was still `queued` or `running` (the process died before
+ * it settled, or its shutdown stop never landed), or `stopped` by the session
+ * ending. A
+ * user's stop is not a loss, and an agent live in this process is not lost. One
+ * whose loss the model was already told about, by a notice in the session after
+ * that entry, is left out. Oldest first.
+ */
+export function findLostAgentEntries(entries, isLive) {
+    return unnotifiedLatestEntries(entries, AGENT_RECORD_ENTRY_TYPE, isAgentRecordEntryData, (data) => data.id).filter((data) => data.background === true &&
+        (data.status === "queued" || data.status === "running" || (data.status === "stopped" && data.stopReason === "session_end")) &&
+        !isLive(data.id));
+}
+/**
+ * A saved entry as it reads now. Call it only when no live record exists for
+ * the id: a `queued` or `running` entry then belongs to an agent the previous
+ * session lost before it settled, so it reads as stopped by the session
+ * ending. Everything that reports a saved entry's status goes through this, so
+ * the reply text, the tool result's `details` and RPC `get` agree.
+ * {@link findLostAgentEntries} reads the raw entry: it needs to see `running`.
+ */
+export function savedEntryAsNow(entry) {
+    return entry.status === "queued" || entry.status === "running"
+        ? { ...entry, status: "stopped", stopReason: "session_end" }
+        : entry;
 }
 /**
  * The agents on the current branch whose saved conversation can still be

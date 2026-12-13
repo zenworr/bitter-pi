@@ -35,7 +35,7 @@ import { createNestedSubagentTools, formatChildCompletions, getMaxSubagentDepth,
 import { buildAgentPrompt, inheritableParentPrompt, type PromptExtras } from "./prompts.js";
 import { preloadSkills } from "./skill-loader.js";
 import { createStructuredCapture, createStructuredOutputTool, structuredRetryPrompt } from "./structured-output.js";
-import type { RunLimit, SubagentType, ThinkingLevel } from "./types.js";
+import type { RunLimit, SessionLayout, SubagentType, ThinkingLevel } from "./types.js";
 import type { LifetimeUsage } from "./usage.js";
 import type { CompiledSchema } from "./workflow/json-schema.js";
 
@@ -478,6 +478,19 @@ export function getRememberAgents(): boolean { return rememberAgents; }
 /** Set whether subagent sessions are persisted by default. */
 export function setRememberAgents(b: boolean): void { rememberAgents = b; }
 
+/**
+ * Where a persisted subagent session is created, from the `sessionLayout`
+ * setting. `per-parent` by default: pi reads its sessions folder one level
+ * deep, so a child saved in a folder of its own stays out of `--continue`,
+ * `/resume` and id lookup, which then show only the user's conversations.
+ */
+let sessionLayout: SessionLayout = "per-parent";
+
+/** Where persisted subagent sessions are created. */
+export function getSessionLayout(): SessionLayout { return sessionLayout; }
+/** Set where persisted subagent sessions are created. */
+export function setSessionLayout(layout: SessionLayout): void { sessionLayout = layout; }
+
 /** Additional turns allowed after the soft limit steer message. */
 let graceTurns = 5;
 
@@ -718,7 +731,7 @@ function collectOutcome(session: AgentSession) {
       failure = message.errorMessage?.trim() || "provider error with no output";
     } else if (message.stopReason === "aborted") {
       // Manager stops and hard limits take precedence over a provider abort.
-      failure = message.errorMessage?.trim() || "provider aborted the response";
+      failure = message.errorMessage?.trim() || "run was aborted";
     } else if (message.stopReason === "length" && !answer) {
       failure = "run hit the output token limit before producing any text";
     } else if (message.stopReason === "toolUse") {
@@ -1540,15 +1553,25 @@ async function startAndRunAgent(
   // as `outputTranscript`.
   const persistSession = agentConfig?.persistSession ?? (options.nested ? false : rememberAgents);
   const parentSessionFile = ctx.sessionManager?.getSessionFile?.();
+  // `per-parent`: a folder named after the spawning session, beside its file.
+  // A parent with no file (`--no-session`, a bare ctx) has nowhere to nest it,
+  // so its children stay where pi would put them, as with `flat`.
+  const parentSessionId = ctx.sessionManager?.getSessionId?.();
+  const childSessionDir = configuredSessionDir
+    ?? (sessionLayout === "per-parent" && parentSessionFile && parentSessionId
+      ? join(dirname(parentSessionFile), parentSessionId)
+      : defaultSessionDir);
   const sessionManager = options.resumeSessionFile
     // Reopening an existing conversation: the file already carries its own
     // header (cwd, parent) and history, so none of the create-time options
-    // apply. `sessionDir` still matters for a later /new or /branch off it.
-    ? reopenSession(options.resumeSessionFile, parentSessionFile, configuredSessionDir ?? defaultSessionDir)
+    // apply. `sessionDir` still matters where the copy goes when another
+    // parent resumes it, and for a later /new or /branch off it.
+    ? reopenSession(options.resumeSessionFile, parentSessionFile, childSessionDir)
     : persistSession
-      ? SessionManager.create(effectiveCwd, configuredSessionDir ?? defaultSessionDir, {
-          // Optional metadata — it only nests the subagent under its spawner in
-          // `/resume`. Until `rememberAgents` this ran solely for the rare
+      ? SessionManager.create(effectiveCwd, childSessionDir, {
+          // Optional metadata: `flat` children nest under their spawner in
+          // `/resume`, and a resume compares it to tell whose child it is
+          // (reopenSession). Until `rememberAgents` this ran solely for the rare
           // `persist_session: true` agent; now it runs for every spawn, so a
           // context without a session manager (a bare programmatic ctx) must
           // still persist rather than take the whole spawn down.
@@ -1687,7 +1710,8 @@ async function startAndRunAgent(
     // — the model answered in prose, or only ever called the tool invalidly.
     // Inside this `try`, so the turn tracking, the text collector and above all
     // the abort forwarding are still live: torn down first, a retry would be
-    // unkillable.
+    // unkillable. A run its own extension aborted (`ctx.abort()`, #494) is not
+    // asked again: the retry would override the abort.
     if (structuredCapture !== undefined && structuredCapture.json === undefined
       && !run.aborted && options.signal?.aborted !== true && run.outcome().failure === undefined) {
       structuredRetried = true;

@@ -24,7 +24,7 @@ Pi loads `dist/index.js` on startup and reload. The Git package includes the Jav
 - **Background agents and workflows that wake the session request prompt-cache warming for their parent.** When no such work is pending, Pi decides normally. Refreshes can use quota and remain subject to Pi’s cache eligibility and idle limit.
 - **`Agent` takes `max_minutes`.** At the limit the agent is told to wrap up. One minute later the run is aborted with its partial output. Results name the limit that fired: `turn limit` or `time limit`. The limit also ends an agent's wait for its background children. `subagents:rpc:spawn` accepts it as `maxMinutes`.
 - **`resume` takes a handle as well as an id.** A live agent wins. An evicted agent is found through the saved record on the current branch of the session.
-- **A handle stays with its agent across a reload.** At session start, and after `/tree`, the manager takes back the names of the saved agents that can still be reopened, so a new agent gets another name. Upstream gives the name to the new agent.
+- **`/tree` restores saved handles on the selected branch.** Upstream 0.27.0 now restores handles at session start, including after reload and restart. This fork also reserves those names when navigating the session tree.
 
 ## Fixed
 
@@ -48,9 +48,11 @@ Pi loads `dist/index.js` on startup and reload. The Git package includes the Jav
 - **Tools that start in the same millisecond get separate activity keys.**
 - **The conversation viewer shows the reply that is still streaming.** Upstream shows a one-line activity note until the reply ends.
 
-## Performance
+## Upstream changes
 
-- **Pi 1.10 prompt inheritance.** Children render their own model once. The new model section no longer causes the parent’s skills to be duplicated or reappear when disabled.
+Upstream 0.27.0 now handles prompt inheritance on Pi 1.9.1 and later. Children render their own model and configured skills once. Mention clones retain the parent’s skills but render their own model and working directory.
+
+## Performance
 
 - **Parallel launches leave time for input.** Pi yields between competing interactive requests and worker initializations. Workers share only an in-flight Git probe in the same directory. Their sessions, extensions and tools remain independent.
 - **Worker turns share the UI thread.** Extension-enabled workers yield between simultaneous message completions, not between streamed tokens. Neither change limits how many agents can run.

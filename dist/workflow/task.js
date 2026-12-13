@@ -15,6 +15,7 @@
  * predecessor, and adding its tokens on top would double-count them.
  */
 import { randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
 import { escapeXml } from "../xml.js";
 import { activePhaseLabel, collapse, elapsedMs, stats } from "./progress.js";
 /** `wf_` + hex, matching Claude Code's `^wf_[a-z0-9-]{6,}$` run ids. */
@@ -165,7 +166,23 @@ export function workflowResultText(task) {
     return JSON.stringify(task.value, null, 2);
 }
 /**
- * Resolve a `resumeFromRunId` against the runs this session has seen.
+ * Whether a run known only from its saved record can be resumed, and whether
+ * a resume would replay anything. Its journal is created by the first agent
+ * call that settles and sits in the OS temp dir, so a missing file means that
+ * nothing settled or that the file was cleared: either way a resume runs every
+ * agent live, which the tool's result already says. Only a run that never had
+ * a journal is refused, as a live one is. `reason` completes "cannot be
+ * resumed —".
+ */
+export function savedRunResumable(saved) {
+    if (saved.journalPath === undefined)
+        return { ok: false, reason: "it has no journal to resume from" };
+    return { ok: true, journalPath: saved.journalPath, replayable: existsSync(saved.journalPath) };
+}
+/**
+ * Resolve a `resumeFromRunId` against the runs this session has seen: the
+ * runs live in this process first, then the session's saved records of
+ * earlier ones (`saved`, latest per run), which outlast a reload or a restart.
  *
  * Same-session only, and deliberately so: the journal lives beside the
  * session's task files, and a run id from another session would silently find
@@ -173,13 +190,20 @@ export function workflowResultText(task) {
  * could not see through. An unknown id is an error rather than a cold start,
  * because a caller that asked to resume is expecting not to pay.
  */
-export function resolveResumeTarget(runId, tasks) {
+export function resolveResumeTarget(runId, tasks, saved = []) {
     const id = runId?.trim();
     if (id === undefined || id === "")
         return undefined;
     const prior = tasks.get(id);
     if (prior === undefined) {
-        const known = [...tasks.keys()];
+        const record = saved.find((entry) => entry.runId === id);
+        if (record !== undefined) {
+            const resumable = savedRunResumable(record);
+            if (!resumable.ok)
+                return { ok: false, message: `Workflow "${id}" cannot be resumed — ${resumable.reason}.` };
+            return { ok: true, runId: id, journalPath: resumable.journalPath, scriptPath: record.scriptPath ?? "" };
+        }
+        const known = [...new Set([...tasks.keys(), ...saved.map((entry) => entry.runId)])];
         return {
             ok: false,
             message: `No workflow run "${id}" in this session. ` +
