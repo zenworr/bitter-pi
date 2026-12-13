@@ -13,6 +13,7 @@ import {
   SessionManager,
   SettingsManager,
 } from '@earendil-works/pi-coding-agent';
+import { deferred } from '../src/native.ts';
 import { recall } from '../src/recall.ts';
 
 const codex = { ...getBuiltinModel('openai-codex', 'gpt-6-luna'), contextWindow: 10000 };
@@ -52,6 +53,7 @@ async function fixture(t, model, options = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'native-test-'));
   const errors = [],
     sent = [],
+    handoffs = [],
     native = [];
   const sm = SessionManager.create(dir, dir);
   const old = sm.appendMessage(user('Old evidence A820'));
@@ -132,7 +134,8 @@ async function fixture(t, model, options = {}) {
             response: { status: options.invalid ? 'incomplete' : 'completed', output: [item] },
           });
       } else if (request.input?.some((x) => x.type === 'compaction') && messages.length === 1) {
-        reply = assistant(m, 'portable handoff');
+        handoffs.push({ request, model: m, signal: opts.signal });
+        reply = (await options.handoff?.(m)) ?? assistant(m, 'portable handoff');
       } else {
         sent.push(request);
         reply =
@@ -186,6 +189,7 @@ async function fixture(t, model, options = {}) {
   return {
     sm,
     old,
+    handoffs,
     native,
     sent,
     session,
@@ -210,12 +214,12 @@ for (const model of [codex, claude]) {
       assert.equal(getLatestCompactionEntry(f.sm.getBranch()), null);
       gate.resolve();
       const result = await f.session.compact();
-      assert.equal(result.summary, 'portable handoff');
+      assert.equal(result.summary, model === codex ? deferred : block.content);
       assert.equal(f.native.length, 1);
       const charges = f.sm.getBranch().filter((e) => e.type === 'usage' && e.kind === 'native-compaction');
       assert.equal(
         charges.reduce((n, e) => n + e.usage.totalTokens, 0),
-        model === codex ? 200 : 100,
+        100,
       );
       assert.equal(result.usage, undefined);
       assert.match(JSON.stringify(f.sm.buildSessionContext().messages), /Keep this later instruction/);
@@ -234,7 +238,22 @@ for (const model of [codex, claude]) {
         assert.deepEqual(wire.frames[0].message.content[0], block);
       }
       const other = await f.reopen(model === codex ? claude : codex);
+      assert.equal(f.handoffs.length, 0);
       await other.prompt('Switch.');
+      if (model === codex) {
+        assert.equal(f.handoffs[0].model.id, codex.id);
+        assert.doesNotMatch(
+          JSON.stringify(f.handoffs[0].request),
+          /Switch\.|Keep this later instruction|Retained answer/,
+        );
+        const cached = await f.reopen(claude);
+        await cached.prompt('Continue on the new model.');
+        assert.equal(
+          cached.sessionManager.getBranch().filter((e) => e.kind === 'native-compaction').length,
+          2,
+        );
+      }
+      assert.equal(f.handoffs.length, model === codex ? 1 : 0);
       assert.match(JSON.stringify(f.sent.at(-1)), /portable handoff/);
       assert.doesNotMatch(JSON.stringify(f.sent.at(-1)), /signed-test|encrypted-test/);
     },
@@ -244,7 +263,8 @@ for (const model of [codex, claude]) {
     await f.session.prompt('Start prefetch.');
     await f.session.prompt('Cross limit.');
     const entry = getLatestCompactionEntry(f.sm.getBranch());
-    assert.equal(entry?.summary, 'portable handoff');
+    assert.equal(entry?.summary, model === codex ? deferred : block.content);
+    assert.equal(f.handoffs.length, 0);
     assert.equal(f.native.length, 1);
     assert.match(JSON.stringify(f.sm.buildSessionContext().messages), /Cross limit/);
   });
@@ -328,6 +348,109 @@ for (const model of [codex, claude]) {
     assert.match(result.summary, /new response/);
   });
 }
+
+for (const source of [codex, getBuiltinModel('openai', 'gpt-5.4')]) {
+  test(`${source.provider}: repeated cuts stay native until another model needs text`, async (t) => {
+    const f = await fixture(t, source, { enabled: false });
+    await f.session.compact();
+    f.sm.appendMessage(user('Earlier note'));
+    f.sm.appendMessage(assistant(source, 'Another answer. '.repeat(24)));
+    await f.session.compact();
+    assert.equal(f.handoffs.length, 0);
+    assert.match(JSON.stringify(f.native[1].request), /encrypted-test/);
+    const next = await f.reopen({ ...source, id: 'different-model' });
+    await next.prompt('Switch model.');
+    await next.prompt('Stay here.');
+    assert.equal(f.handoffs.length, 1);
+    assert.equal(f.handoffs[0].model.provider, source.provider);
+    for (const payload of f.sent) {
+      assert.match(JSON.stringify(payload), /portable handoff/);
+      assert.doesNotMatch(JSON.stringify(payload), /encrypted-test|native checkpoint/);
+    }
+    const original = await f.reopen(source);
+    await original.prompt('Switch back.');
+    assert.match(JSON.stringify(f.sent.at(-1)), /encrypted-test/);
+    assert.equal(f.handoffs.length, 1);
+  });
+}
+
+test('switch then compact without a chat turn uses the handoff in the new checkpoint', async (t) => {
+  const f = await fixture(t, codex);
+  await f.session.compact();
+  f.sm.appendMessage(user('Earlier note'));
+  f.sm.appendMessage(assistant(codex, 'Another answer. '.repeat(24)));
+  const next = await f.reopen(claude);
+  await next.compact();
+  assert.equal(f.handoffs.length, 1);
+  assert.match(JSON.stringify(f.native[1].request), /portable handoff/);
+  assert.doesNotMatch(JSON.stringify(f.native[1].request), /encrypted-test|native checkpoint/);
+});
+
+test('instruction and failed native fallback give Pi the previous text, not a placeholder', async (t) => {
+  for (const instructions of ['only files', undefined]) {
+    const options = {};
+    const f = await fixture(t, codex, options);
+    await f.session.compact();
+    f.sm.appendMessage(user('Earlier note'));
+    f.sm.appendMessage(assistant(codex, 'Another answer. '.repeat(24)));
+    options.invalid = true;
+    await f.session.compact(instructions);
+    assert.equal(f.handoffs.length, 1);
+    assert.match(JSON.stringify(f.sent), /portable handoff/);
+    assert.doesNotMatch(JSON.stringify(f.sent), /encrypted-test|native checkpoint/);
+  }
+});
+
+test('failed handoff aborts the destination request and is not cached', async (t) => {
+  const options = { handoff: (m) => ({ ...assistant(m, 'partial'), stopReason: 'length' }) };
+  const f = await fixture(t, codex, options);
+  await f.session.compact();
+  const next = await f.reopen(claude);
+  await next.prompt('Switch.');
+  assert.equal(f.sent.length, 0);
+  assert.equal(f.handoffs.length, 1);
+  delete options.handoff;
+  await next.prompt('Try again.');
+  assert.equal(f.handoffs.length, 2);
+  assert.match(JSON.stringify(f.sent.at(-1)), /portable handoff/);
+});
+
+test('concurrent readers share one handoff, but an edit during the request prevents persistence', async (t) => {
+  const gate = Promise.withResolvers();
+  const f = await fixture(t, codex, { handoff: () => gate.promise });
+  await f.session.compact();
+  const next = await f.reopen(claude);
+  const read = () => next.extensionRunner.emitContext(next.messages);
+  const readers = [read(), read()];
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(f.handoffs.length, 1);
+  next.sessionManager.appendContextEdit(f.old, null);
+  gate.resolve();
+  const results = await Promise.all(readers);
+  assert.doesNotMatch(JSON.stringify(results), /portable handoff/);
+  assert(!next.sessionManager.getBranch().some((e) => e.customType === 'native-compaction:handoff'));
+});
+
+test('a different source endpoint cannot receive the checkpoint, even for text compaction', async (t) => {
+  const f = await fixture(t, { ...codex, baseUrl: 'https://other.invalid' });
+  await f.session.compact();
+  f.sm.appendMessage(user('Earlier note'));
+  f.sm.appendMessage(assistant(codex, 'Another answer. '.repeat(24)));
+  const next = await f.reopen(claude);
+  await assert.rejects(next.compact('only files'), /cancelled/i);
+  assert.equal(f.handoffs.length + f.sent.length, 0);
+  assert.equal(getLatestCompactionEntry(next.sessionManager.getBranch()).summary, deferred);
+});
+
+test('older checkpoints with portable summaries never pay for a handoff', async (t) => {
+  const f = await fixture(t, codex);
+  const { details, firstKeptEntryId } = await f.session.compact();
+  f.sm.appendCompaction('existing summary', firstKeptEntryId, 100, details);
+  const next = await f.reopen(claude);
+  await next.prompt('Switch.');
+  assert.match(JSON.stringify(f.sent.at(-1)), /existing summary/);
+  assert.equal(f.handoffs.length, 0);
+});
 
 test('no speculation when disabled; custom instructions and unpatched Claude stay on Pi', async (t) => {
   const f = await fixture(t, codex, { enabled: false });
@@ -422,7 +545,7 @@ for (const change of ['branch', 'edit', 'append']) {
     if (change === 'edit') sm.appendContextEdit(old, null);
     sm.appendMessage(user('Keep this new turn.'));
     gate.resolve();
-    if (change === 'append') assert.equal((await pending).summary, 'portable handoff');
+    if (change === 'append') assert.equal((await pending).summary, deferred);
     else {
       await assert.rejects(pending, /cancelled/i);
       assert.equal(getLatestCompactionEntry(sm.getBranch()), null);

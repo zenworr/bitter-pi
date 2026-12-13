@@ -44,14 +44,17 @@ export function nativeModel({ model, modelRegistry }: ExtensionContext) {
   if (model.provider === 'openai' && model.api === 'openai-responses') return model;
 }
 
+// Raw transcript readers need an honest fallback until a model needs the handoff.
+export const deferred = 'Earlier history is in a native checkpoint. Use recall to recover specific messages.';
+
 // Derive Pi's exact wire text once per checkpoint, not once per request.
-export function checkpoint(entry?: CompactionEntry | null) {
-  const saved = entry?.details as Details | undefined;
-  if (!entry || !saved?.native) return null;
+export function checkpoint(entry: CompactionEntry) {
+  const saved = entry.details as Details | undefined;
+  if (!saved?.native) return null;
   const summary = convertToLlm(sessionEntryToContextMessages(entry)).at(-1);
   if (summary?.role !== 'user') return null;
   if ('block' in saved.window && saved.window.block.content !== entry.summary) return null;
-  return { ...saved, text: contentText(summary.content) };
+  return { ...saved, id: entry.id, text: contentText(summary.content), summary: entry.summary };
 }
 
 function isUser(item: object): item is User {
@@ -102,6 +105,58 @@ function recentUsers(input: Input, budget: number) {
 const handoffPrompt =
   'Write a concise handoff to continue this session. Preserve requests, constraints, decisions, files, progress and remaining work. Quote exact identifiers with their sources, including unverified reports. Do not execute tasks.';
 
+async function request(
+  pi: ExtensionAPI,
+  ctx: ExtensionContext,
+  model: Model<Api>,
+  messages: Message[],
+  options: SimpleStreamOptions,
+) {
+  options.signal?.throwIfAborted();
+  const stream = ctx.modelRegistry.streamSimple(
+    model,
+    { messages },
+    { transport: 'sse', maxRetries: 0, ...options },
+  );
+  const result = await stream.result();
+  options.signal?.throwIfAborted();
+  const { usage, provider, model: id } = result;
+  if (usage.totalTokens) pi.appendUsage({ kind: 'native-compaction', provider, model: id, usage });
+  return result;
+}
+
+// Only the original route receives the checkpoint, never the new turn or the retained tail.
+export async function handoff(
+  pi: ExtensionAPI,
+  ctx: ExtensionContext,
+  { native, window }: NonNullable<ReturnType<typeof checkpoint>>,
+  signal?: AbortSignal,
+) {
+  const [provider, , , id] = JSON.parse(native);
+  if (provider !== 'openai-codex' && provider !== 'openai') throw new Error('Unknown checkpoint provider');
+  const model = ctx.modelRegistry.find(provider, id);
+  if (!model || route(model) !== native || !('item' in window)) throw new Error('Original model unavailable');
+  const result = await request(
+    pi,
+    ctx,
+    model,
+    [{ role: 'user', timestamp: Date.now(), content: handoffPrompt }],
+    {
+      signal,
+      reasoning: 'low',
+      onPayload(payload, target) {
+        if (route(target) !== native) throw new Error('Checkpoint route changed');
+        const body = payload as Request;
+        if (!body.input) throw new Error('Missing Responses input');
+        return { ...body, input: [...window.users, window.item, ...body.input] };
+      },
+    },
+  );
+  const summary = contentText(result.content, '').trim();
+  if (result.stopReason !== 'stop' || !summary) throw new Error('Incomplete handoff');
+  return summary;
+}
+
 export async function compact(
   pi: ExtensionAPI,
   ctx: ExtensionContext,
@@ -111,24 +166,11 @@ export async function compact(
   keep: number,
   signal: AbortSignal,
 ) {
-  // Count each completed call once, including discarded prefetches.
-  async function request(messages: Message[], options: SimpleStreamOptions) {
-    const stream = ctx.modelRegistry.streamSimple(
-      model,
-      { messages },
-      { signal, transport: 'sse', maxRetries: 0, ...options },
-    );
-    const result = await stream.result();
-    signal.throwIfAborted();
-    const { usage, provider, model: id } = result;
-    if (usage.totalTokens) pi.appendUsage({ kind: 'native-compaction', provider, model: id, usage });
-    return result;
-  }
-
   let item: Item | undefined;
   let users: User[] = [];
   const prefix = pi.getSettings().images?.blockImages ? messages.map(withoutImages) : messages;
-  const result = await request(prefix, {
+  const result = await request(pi, ctx, model, prefix, {
+    signal,
     reasoning: ctx.thinkingLevel === 'off' ? undefined : ctx.thinkingLevel,
     sessionId: ctx.sessionManager.getSessionId(),
     onPayload(payload) {
@@ -166,16 +208,5 @@ export async function compact(
   }
   if (item?.type !== 'compaction' || !item.encrypted_content) return;
 
-  // Generate portable text from the compacted window, not a second full history pass.
-  const window = { users, item };
-  const prompt = { role: 'user' as const, timestamp: Date.now(), content: handoffPrompt };
-  const handoff = await request([prompt], {
-    reasoning: 'low',
-    onPayload(payload) {
-      const body = payload as Request;
-      return { ...body, input: [...window.users, window.item, ...body.input!] };
-    },
-  });
-  const summary = contentText(handoff.content, '').trim();
-  if (handoff.stopReason === 'stop' && summary) return { summary, details: { native, window } };
+  return { summary: deferred, details: { native, window: { users, item } } };
 }

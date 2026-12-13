@@ -16,4 +16,6 @@ For native Claude Code checkpoints, use [this provider fork](https://github.com/
 
 Restart Pi and keep chatting. No configuration needed. Ask the agent to use `recall` to find earlier messages or tool output on the current branch. Use `/compact` to compact now, or `/compact <instructions>` for a plain text summary.
 
-Background requests use quota even if discarded. OpenAI makes a second request for the text summary. Compaction and recall read saved history, so request-only redaction filters do not protect it.
+Codex and OpenAI keep encrypted checkpoints. The first turn on a different model (or a text-only compaction) asks the original model for a summary and saves it on this branch. If that model is unavailable, retry when access returns. Claude checkpoints already include text.
+
+Background requests use quota even if discarded. Raw checkpoint readers (such as exports) see a recall note for encrypted history. Compaction and recall read saved history, so request-only redaction filters do not protect it.
