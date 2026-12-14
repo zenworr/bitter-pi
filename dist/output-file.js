@@ -16,7 +16,7 @@ import { join } from "node:path";
  * reason `scopeModels` lives in model-scope.ts: a setting only one path can read
  * is a setting the other path silently ignores.
  */
-let outputTranscriptDefault = true;
+let outputTranscriptDefault = false;
 export function getOutputTranscriptDefault() { return outputTranscriptDefault; }
 export function setOutputTranscriptDefault(b) { outputTranscriptDefault = b; }
 /**

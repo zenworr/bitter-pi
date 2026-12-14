@@ -6,7 +6,7 @@ import { getAvailableTypes, registerAgents, setFallbackSubagent, setToolDescript
 import { loadCustomAgents } from "../src/custom-agents.js";
 import { setScopeModelsEnabled } from "../src/model-scope.js";
 import { createNestedSubagentTools, getMaxSubagentDepth, type NestedAgentManager, setMaxSubagentDepth } from "../src/nested-tools.js";
-import { encodeCwd } from "../src/output-file.js";
+import { encodeCwd, setOutputTranscriptDefault } from "../src/output-file.js";
 
 let cwd: string;
 let manager: NestedAgentManager;
@@ -111,8 +111,8 @@ describe("child-safe nested Agent tools", () => {
   // were stopped.
   it("tells the parent its background children report back before it returns", () => {
     const [agent] = tools();
-    expect(agent.description).toContain("your run continues with its result before you return");
-    expect(agent.description).toContain("never report it as still running");
+    expect(agent.description).toMatch(/background results .*before .*run ends/i);
+    expect(agent.description).not.toContain("never report");
   });
 
   // #457: the child must see what each allowed agent is for, as the main
@@ -120,7 +120,7 @@ describe("child-safe nested Agent tools", () => {
   it("lists each allowed agent type with its description and tools", () => {
     writeAgent("tracer", "", "Traces call sites. Use it for callers.");
     const [agent] = tools(["tracer"]);
-    expect(agent.description).toContain("- tracer: Traces call sites. Use it for callers. (Tools: read)");
+    expect(agent.description).toContain("- tracer: Traces call sites. Use it for callers. (built-ins: read; extensions: dynamic)");
     expect(agent.description).not.toContain("scout");
     expect(agent.description).not.toContain("reviewer");
   });
@@ -129,7 +129,7 @@ describe("child-safe nested Agent tools", () => {
     writeAgent("tracer", "", "Traces call sites. Use it for callers.");
     setToolDescriptionMode("compact");
     const [agent] = tools(["tracer"]);
-    expect(agent.description).toContain("- tracer: Traces call sites. (Tools: read)");
+    expect(agent.description).toContain("- tracer: Traces call sites. (built-ins: read; extensions: dynamic)");
     expect(agent.description).not.toContain("Use it for callers");
   });
 
@@ -329,14 +329,16 @@ describe("child-safe nested Agent tools", () => {
     expect(manager.resume).not.toHaveBeenCalled();
   });
 
-  // #368 — a nested resume carries the caller's turn budget like a spawn does.
-  it("passes max_turns through on a nested resume", async () => {
+  it("uses the child's configured turn limit on resume, not a legacy call parameter", async () => {
+    writeAgent("scout", "max_turns: 7\n");
     const [agent] = tools(["scout"]);
+    expect(agent.parameters.properties).not.toHaveProperty("max_turns");
     await execute(agent, { subagent_type: "scout", description: "find files", prompt: "Find them", run_in_background: true });
-
+    expect(spawn).toHaveBeenCalledWith(
+      expect.anything(), expect.anything(), "scout", "Find them", expect.objectContaining({ maxTurns: 7 }),
+    );
     await execute(agent, { resume: "child-1", subagent_type: "scout", description: "continue", prompt: "Continue", max_turns: 3 });
-
-    expect(manager.resume).toHaveBeenCalledWith("child-1", "Continue", undefined, expect.objectContaining({ maxTurns: 3 }));
+    expect(manager.resume).toHaveBeenCalledWith("child-1", "Continue", undefined, expect.objectContaining({ maxTurns: 7 }));
   });
 
   it("stops an owned child and returns its partial output, and refuses a foreign one", async () => {
@@ -580,12 +582,7 @@ describe("child-safe nested Agent tools", () => {
     });
 
     expect(result.isError).toBe(false);
-    // Foreground: the whole output is inline and no id came back, so the note
-    // must not invite a get_subagent_result call the parent cannot make (#174).
-    expect(result.content[0].text).toContain("everything the agent produced is above");
-    expect(result.content[0].text).not.toContain("output is partial");
-    // The warning leads, so it can't read as part of the child's own answer.
-    expect(result.content[0].text.indexOf("half an answer")).toBeGreaterThan(0);
+    expect(result.content[0].text).toMatch(/child-1[\s\S]*turn limit.*partial[\s\S]*half an answer/);
   });
 
   it("uses the fetchable wording when the parent polls a background child by id", async () => {
@@ -678,6 +675,7 @@ describe("child-safe nested Agent tools", () => {
     // Real path construction (not mocked here), so clean up what it writes.
     const transcriptRoot = join(tmpdir(), `pi-subagents-${process.getuid?.() ?? 0}`, encodeCwd(cwd));
     try {
+      setOutputTranscriptDefault(true);
       const [agent] = tools();
       await execute(agent, { subagent_type: "scout", description: "traced", prompt: "Do work" });
       expect(records.get("child-1").outputFile).toContain(join("root-session", "tasks", "child-1.output"));
@@ -689,6 +687,7 @@ describe("child-safe nested Agent tools", () => {
       await execute(agent, { subagent_type: "quiet", description: "untraced", prompt: "Do work" });
       expect(records.get("child-1").outputFile).toBeUndefined();
     } finally {
+      setOutputTranscriptDefault(false);
       rmSync(transcriptRoot, { recursive: true, force: true });
     }
   });

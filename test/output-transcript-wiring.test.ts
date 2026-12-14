@@ -22,7 +22,7 @@ vi.mock("../src/output-file.js", async () => {
 
 import { runAgent } from "../src/agent-runner.js";
 import subagentsExtension from "../src/index.js";
-import { createOutputFilePath, setOutputTranscriptDefault, streamToOutputFile, writeInitialEntry } from "../src/output-file.js";
+import { createOutputFilePath, getOutputTranscriptDefault, setOutputTranscriptDefault, streamToOutputFile, writeInitialEntry } from "../src/output-file.js";
 
 function makePi() {
   const tools = new Map<string, any>();
@@ -67,6 +67,7 @@ describe("output_transcript agent wiring", () => {
   let previousCwd: string;
   let previousAgentDir: string | undefined;
   let previousHome: string | undefined;
+  const initialDefault = getOutputTranscriptDefault();
 
   beforeEach(() => {
     cwd = mkdtempSync(join(tmpdir(), "pi-output-transcript-cwd-"));
@@ -96,11 +97,12 @@ describe("output_transcript agent wiring", () => {
     else process.env.HOME = previousHome;
     rmSync(cwd, { recursive: true, force: true });
     rmSync(agentDir, { recursive: true, force: true });
-    setOutputTranscriptDefault(true);
+    setOutputTranscriptDefault(initialDefault);
     vi.clearAllMocks();
   });
 
   it("creates no transcript when a custom agent sets output_transcript false", async () => {
+    writeFileSync(join(cwd, ".pi", "subagents.json"), JSON.stringify({ schedulingEnabled: false, outputTranscript: true }));
     writeFileSync(join(agentDir, "agents", "sensitive.md"), `---\ndescription: Sensitive in-memory agent\noutput_transcript: false\n---\n\nKeep data in memory.`);
     const { pi, tools, lifecycle } = makePi();
     subagentsExtension(pi);
@@ -120,6 +122,7 @@ describe("output_transcript agent wiring", () => {
   });
 
   it("also suppresses the background transcript", async () => {
+    writeFileSync(join(cwd, ".pi", "subagents.json"), JSON.stringify({ schedulingEnabled: false, outputTranscript: true }));
     writeFileSync(join(agentDir, "agents", "sensitive.md"), `---\ndescription: Sensitive in-memory agent\noutput_transcript: false\nrun_in_background: true\n---\n\nKeep data in memory.`);
     const { pi, tools, lifecycle } = makePi();
     subagentsExtension(pi);
@@ -138,7 +141,8 @@ describe("output_transcript agent wiring", () => {
     await lifecycle.get("session_shutdown")?.({}, makeCtx(cwd));
   });
 
-  it("keeps transcript creation as the default", async () => {
+  it("streams transcripts when enabled in subagents.json", async () => {
+    writeFileSync(join(cwd, ".pi", "subagents.json"), JSON.stringify({ schedulingEnabled: false, outputTranscript: true }));
     const { pi, tools, lifecycle } = makePi();
     subagentsExtension(pi);
 
@@ -156,9 +160,8 @@ describe("output_transcript agent wiring", () => {
     await lifecycle.get("session_shutdown")?.({}, makeCtx(cwd));
   });
 
-  it("suppresses the transcript project-wide when subagents.json sets outputTranscript false", async () => {
-    // A plain default agent (no frontmatter) inherits the project default.
-    writeFileSync(join(cwd, ".pi", "subagents.json"), JSON.stringify({ schedulingEnabled: false, outputTranscript: false }));
+  it.each([undefined, false])("writes no transcript with outputTranscript: %s", async (outputTranscript) => {
+    writeFileSync(join(cwd, ".pi", "subagents.json"), JSON.stringify({ schedulingEnabled: false, outputTranscript }));
     const { pi, tools, lifecycle } = makePi();
     subagentsExtension(pi);
 

@@ -95,84 +95,40 @@ describe("toolDescriptionMode", () => {
     rmSync(hermeticAgentDir, { recursive: true, force: true });
   });
 
-  it("defaults to the full description", () => {
-    const tools = setup();
-    const desc: string = tools.get("Agent").description;
-    expect(desc).toContain("## Usage notes");
-    expect(desc).toContain("## Writing the prompt");
-    // Full agent descriptions are embedded (a late Explore sentence survives).
-    expect(desc).toContain("very thorough");
+  function writeProfile() {
+    mkdirSync(join(tmpDir, ".pi", "agents"), { recursive: true });
+    writeFileSync(join(tmpDir, ".pi", "agents", "audit.md"),
+      "---\ndescription: Check code. Report defects.\nmodel: provider/pin\nthinking: high\ninherit_context: false\n---\nReview.\n");
+  }
+
+  it.each([undefined, "tiny"])("defaults to full profile descriptions for mode %s", mode => {
+    const tools = setup({ toolDescriptionMode: mode }, writeProfile);
+    expect(tools.get("Agent").description).toContain("- audit: Check code. Report defects.");
   });
 
-  it("compact mode swaps in the short description with one-line type list", () => {
-    const tools = setup({ toolDescriptionMode: "compact" });
+  it("compact mode shortens descriptions without losing types or scope", () => {
+    const tools = setup({ toolDescriptionMode: "compact" }, writeProfile);
     const desc: string = tools.get("Agent").description;
-    expect(desc).toContain("Launch an autonomous agent");
-    expect(desc).not.toContain("## Usage notes");
-    expect(desc).not.toContain("## Writing the prompt");
-    // Type list keeps every agent but only the first sentence of each description.
     expect(desc).toContain("- general-purpose:");
-    expect(desc).toContain("- Explore: Fast read-only search agent for locating code. (Tools:");
-    expect(desc).not.toContain("very thorough");
-    // The point of the feature: materially smaller than the full version.
+    expect(desc).toContain("- Explore:");
+    expect(desc).toContain("- audit: Check code. (built-ins:");
+    expect(desc).not.toContain("Report defects.");
     expect(desc.length).toBeLessThan(1600);
   });
 
-  it("invalid mode in the settings file is dropped — full description", () => {
-    const tools = setup({ toolDescriptionMode: "tiny" });
-    const desc: string = tools.get("Agent").description;
-    expect(desc).toContain("## Usage notes");
-  });
-
-  it("compact keeps every load-bearing contract — fails when a behavior change forgets compact", () => {
-    const tools = setup({ toolDescriptionMode: "compact" });
-    const desc: string = tools.get("Agent").description;
-    // One keyword per behavioral contract the orchestrator must know about.
-    // If you change one of these behaviors, update BOTH descriptions.
-    for (const contract of [
-      "run_in_background",
-      "resume",
-      "steer_subagent",
-      'isolation: "worktree"',
-      ".pi/agents/",
-      "self-contained",
-    ]) {
-      expect(desc).toContain(contract);
-    }
-  });
-
-  // The compact test above pins the prose alone, which is right for compact —
-  // it is the only place that mode states these. `full` is different: several
-  // contracts are stated twice, in the description AND in the param schema, so
-  // pinning prose alone would block a legitimate move of one into the other
-  // while missing the failure that actually matters — a contract that ends up
-  // in neither. Asserting over description + schema is the invariant that
-  // survives either choice. The second test then keeps the schema half honest,
-  // so "it's also in the schema" can never degrade to an empty stub.
-  it("full states every load-bearing contract in the description or the schema", () => {
-    const tool = setup().get("Agent");
-    const visible = `${tool.description}\n${JSON.stringify(tool.parameters)}`;
-    for (const contract of [
-      "run_in_background",
-      "resume",
-      "steer_subagent",
-      "worktree",
-      ".pi/agents/",
-      "self-contained",
-      "model",
-      "thinking",
-      "inherit_context",
-    ]) {
-      expect(visible).toContain(contract);
-    }
-  });
-
-  it("every strategy param carries a real description of its own", () => {
-    const props = setup().get("Agent").parameters?.properties ?? {};
-    for (const name of ["run_in_background", "model", "thinking", "inherit_context"]) {
-      // Long enough to be an explanation the model can act on, not a bare label.
-      expect(props[name]?.description?.length ?? 0).toBeGreaterThan(40);
-    }
+  it.each(["full", "compact"])("%s distinguishes profile pins from available call options", mode => {
+    const tool = setup({ toolDescriptionMode: mode }, writeProfile).get("Agent");
+    const pins = tool.description.split("\n").find((line: string) => line.startsWith("- audit:"));
+    expect(pins).toMatch(/pinned:.*model=provider\/pin.*thinking=high.*inherit_context=false/);
+    expect(tool.description).toMatch(/pins override/i);
+    expect(tool.description).not.toMatch(/Usage notes|Writing the prompt|self-contained/);
+    const props = tool.parameters.properties;
+    expect(props).not.toHaveProperty("max_turns");
+    expect(props.resume.description).toMatch(/ID.*handle/i);
+    expect(props.run_in_background.description).toMatch(/default.*(true|false)/i);
+    expect(props.model.description).toMatch(/provider\/model/i);
+    expect(props.thinking.description).toContain("high");
+    expect(props.inherit_context.description).toMatch(/parent.*history/i);
   });
 
   it("custom mode renders the project template with placeholders substituted", () => {
@@ -197,7 +153,7 @@ describe("toolDescriptionMode", () => {
     });
     const desc: string = tools.get("Agent").description;
     expect(desc).toContain("GLOBAL CUSTOM");
-    expect(desc).toContain("- Explore: Fast read-only search agent for locating code. (Tools:");
+    expect(desc).toMatch(/- Explore: .*\(built-ins: read/);
   });
 
   it("{{scheduleGuideline}} expands to the schedule bullet when scheduling is on (default)", () => {
@@ -206,7 +162,7 @@ describe("toolDescriptionMode", () => {
     });
     const desc: string = tools.get("Agent").description;
     // The expansion carries its own leading "\n- " bullet.
-    expect(desc).toContain("RULES:\n- Use `schedule` only when");
+    expect(desc).toMatch(/RULES:\n- schedule .*background/i);
   });
 
   it("{{scheduleGuideline}} expands to the empty string when scheduling is disabled", () => {
@@ -223,7 +179,7 @@ describe("toolDescriptionMode", () => {
       writeFileSync(join(tmpDir, ".pi", "agent-tool-description.md"), "RULES:{{isolationGuideline}}\nEND");
     });
     const desc: string = tools.get("Agent").description;
-    expect(desc).toContain('RULES:\n- Use isolation: "worktree"');
+    expect(desc).toContain('RULES:\n- isolation: "worktree"');
   });
 
   it("{{isolationGuideline}} expands to the empty string when worktree isolation is disabled", () => {
@@ -270,28 +226,30 @@ describe("toolDescriptionMode", () => {
   it("custom mode without a file falls back to the full description with a warning", () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     try {
-      const tools = setup({ toolDescriptionMode: "custom" });
+      const tools = setup({ toolDescriptionMode: "custom" }, writeProfile);
       const desc: string = tools.get("Agent").description;
-      expect(desc).toContain("## Usage notes");
+      expect(desc).toContain("- audit: Check code. Report defects.");
       expect(warn).toHaveBeenCalledWith(expect.stringContaining("no agent-tool-description.md found"));
     } finally {
       warn.mockRestore();
     }
   });
 
-  it("distinguishes steering from stopping a whole agent tree", () => {
-    const stop = setup().get("stop_subagent");
-    expect(stop.promptGuidelines).toContainEqual(expect.stringMatching(/steer_subagent.*stop_subagent.*child/));
-  });
-
-  it("explains how to wait for results without prescribing when to delegate", () => {
+  it("describes cancellation, steering and delivery without adding delegation guidelines", () => {
     const tools = setup();
-    const agent = tools.get("Agent").promptGuidelines.join("\n");
-    expect(agent).not.toMatch(/use agent with specialized agents|for broad codebase exploration/i);
-    expect(agent).toMatch(/preview.*get_subagent_result/);
+    for (const name of ["Agent", "get_subagent_result", "stop_subagent", "steer_subagent"]) {
+      const tool = tools.get(name);
+      expect(tool.outputSchema).toBeDefined();
+      expect(tool.promptGuidelines ?? []).toEqual([]);
+      expect(tool.promptSnippet).toMatch(/^[^\n]+$/);
+    }
+    expect(tools.get("stop_subagent").description).toMatch(/cancel.*children/i);
+    expect(tools.get("steer_subagent").description).toMatch(/without cancell/i);
+    expect(tools.get("Agent").description).toMatch(/background.*ID.*preview.*foreground.*result/i);
     const result = tools.get("get_subagent_result");
-    expect(result.promptSnippet).toMatch(/wait for any or all/i);
-    expect(result.promptGuidelines.join("\n")).toMatch(/get_subagent_result.*wait: true.*"any".*"all"/);
+    expect(result.description).toMatch(/suppress.*notification/i);
+    expect(result.parameters.properties).not.toHaveProperty("verbose");
+    expect(result.parameters.properties.wait.description).toMatch(/true.*all.*any.*unread/i);
   });
 
   // README:87 promises that disabling scheduling "removes `schedule` from the
@@ -327,10 +285,10 @@ describe("toolDescriptionMode", () => {
     const props = (tools: Map<string, any>) =>
       Object.keys(tools.get("Agent").parameters?.properties ?? {});
 
-    it("advertises `isolation` in schema and prose by default", () => {
+    it("advertises worktree semantics in the isolation parameter", () => {
       const tools = setup();
       expect(props(tools)).toContain("isolation");
-      expect(tools.get("Agent").description).toContain('Use isolation: "worktree"');
+      expect(tools.get("Agent").parameters.properties.isolation.description).toMatch(/worktree.*without.*uncommitted/i);
     });
 
     it("drops both when worktree isolation is disabled", () => {
@@ -342,16 +300,16 @@ describe("toolDescriptionMode", () => {
       expect(names).toEqual(expect.arrayContaining(["prompt", "description", "subagent_type", "schedule"]));
     });
 
-    it("drops the compact description's bullet too", () => {
+    it("keeps the isolation parameter in compact mode", () => {
       const enabled = setup({ toolDescriptionMode: "compact" });
-      expect(enabled.get("Agent").description).toContain('isolation: "worktree"');
+      expect(props(enabled)).toContain("isolation");
     });
 
     it("compact mode says nothing about isolation when disabled", () => {
       const tools = setup({ toolDescriptionMode: "compact", worktreeIsolation: false });
       expect(tools.get("Agent").description).not.toContain("isolation");
-      // The bullet above it survives — the gate trims a suffix, not the list.
-      expect(tools.get("Agent").description).toContain("resume continues a previous agent by ID");
+      expect(props(tools)).not.toContain("isolation");
+      expect(props(tools)).toContain("resume");
     });
   });
 
@@ -377,15 +335,13 @@ describe("toolDescriptionMode", () => {
     it("`tools: none` never claims the full built-in set", () => {
       const tools = withAgent("quiet", "tools: none");
       const desc: string = tools.get("Agent").description;
-      expect(desc).not.toContain("- quiet: quiet agent. (Tools: *)");
+      expect(desc).toContain("- quiet: quiet agent. (built-ins: none; extensions: dynamic");
     });
 
-    it("`tools: none` says none only when the agent can call nothing at all", () => {
-      // extensions: false and isolated: true both leave the agent with zero
-      // built-ins AND zero extension tools — the one case "none" is true.
+    it("reports extension tools off for an isolated or extension-free agent", () => {
       for (const fm of ["tools: none\nextensions: false", "tools: none\nisolated: true"]) {
         const tools = withAgent("silent", fm);
-        expect(tools.get("Agent").description).toContain("- silent: silent agent. (Tools: none)");
+        expect(tools.get("Agent").description).toContain("- silent: silent agent. (built-ins: none; extensions: off");
       }
     });
 
@@ -396,23 +352,19 @@ describe("toolDescriptionMode", () => {
       // that could do it — the mirror of the bug this suffix used to have.
       const tools = withAgent("probe", 'tools: none\nextensions: "./ext-alpha.mjs"');
       const desc: string = tools.get("Agent").description;
-      expect(desc).toContain("- probe: probe agent. (Tools: no built-ins, extension tools only)");
-      expect(desc).not.toContain("- probe: probe agent. (Tools: *)");
-      expect(desc).not.toContain("- probe: probe agent. (Tools: none)");
+      expect(desc).toContain("- probe: probe agent. (built-ins: none; extensions: dynamic)");
     });
 
     it("an ext:-only `tools:` is described by what it actually has", () => {
       const tools = withAgent("extonly", 'tools: "ext:probe.mjs"');
       const desc: string = tools.get("Agent").description;
-      expect(desc).toContain("- extonly: extonly agent. (Tools: no built-ins, extension tools only)");
-      expect(desc).not.toContain("- extonly: extonly agent. (Tools: *)");
+      expect(desc).toContain("- extonly: extonly agent. (built-ins: none; extensions: dynamic)");
     });
 
     it("compact mode shares the suffix builder and must not diverge", () => {
       const tools = withAgent("quiet", "tools: none\nextensions: false", { toolDescriptionMode: "compact" });
       const desc: string = tools.get("Agent").description;
-      expect(desc).toContain("- quiet: quiet agent. (Tools: none)");
-      expect(desc).not.toContain("- quiet: quiet agent. (Tools: *)");
+      expect(desc).toContain("- quiet: quiet agent. (built-ins: none; extensions: off)");
     });
 
     it("an omitted `tools:` still renders as * — absent means all built-ins", () => {
@@ -420,13 +372,13 @@ describe("toolDescriptionMode", () => {
       // as the shipped defaults do) is not the same as [] (explicitly zero).
       const tools = withAgent("broad", "");
       const desc: string = tools.get("Agent").description;
-      expect(desc).toContain("- broad: broad agent. (Tools: *)");
+      expect(desc).toContain("- broad: broad agent. (built-ins: *; extensions: dynamic)");
     });
 
     it("a narrowed `tools:` still lists the names it actually has", () => {
       const tools = withAgent("narrow", "tools: read, grep");
       const desc: string = tools.get("Agent").description;
-      expect(desc).toContain("- narrow: narrow agent. (Tools: read, grep)");
+      expect(desc).toContain("- narrow: narrow agent. (built-ins: read, grep; extensions: dynamic)");
     });
   });
 

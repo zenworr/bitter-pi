@@ -163,7 +163,7 @@ describe("Workflow end to end", () => {
       // builder, and every link has to be wired for it to land.
       expect(childSystemPrompts).toHaveLength(childPrompts.length);
       expect(childSystemPrompts.every(p => p.includes("<workflow_child>"))).toBe(true);
-      expect(childSystemPrompts[0]).toContain("Your final message IS the return value");
+      for (const prompt of childSystemPrompts) expect(prompt).toMatch(/final message .*return value/i);
     } finally {
       await run.dispose?.();
     }

@@ -108,7 +108,7 @@ describe("get_subagent_result falls back to the saved record", () => {
     expect(out).toContain(`Agent: ${id}`);
     expect(out).toContain("Status: completed");
     expect(out).toContain("THE-FULL-RESULT");
-    expect(out).toContain("saved record");
+    expect(out).toMatch(/saved record/i);
   });
 
   it("says when the saved run finished and how long ago (#436)", async () => {
@@ -168,13 +168,13 @@ describe("get_subagent_result falls back to the saved record", () => {
     expect(byName).toContain(`Agent: ${id}`);
     expect(byName).toContain("Status: completed");
     expect(byName).toContain("THE-NAMED-RESULT");
-    expect(byName).toContain("saved record");
+    expect(byName).toMatch(/saved record/i);
 
     const byType = await read("Explore");
     expect(byType).toContain(`Agent: ${id}`);
     expect(byType).toContain("THE-NAMED-RESULT");
     expect(byType).toMatch(/\nFinished: \d{4}-\d\d-\d\dT\d\d:\d\dZ \(<1m ago\)\n/);
-    expect(byType).toContain("saved record");
+    expect(byType).toMatch(/saved record/i);
 
     expect(await read("no-such-handle")).toContain("Agent not found");
   });

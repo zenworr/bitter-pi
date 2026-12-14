@@ -34,10 +34,8 @@ describe("resolveModel", () => {
       expect(result).toEqual(MODELS[3]);
     });
 
-    it("falls through to fuzzy when exact provider/modelId not found", () => {
-      // "anthropic/haiku" is not an exact match, but fuzzy should find it
-      const result = resolveModel("anthropic/haiku", makeRegistry());
-      expect(result).toEqual(MODELS[2]); // haiku
+    it("does not fuzzy match a provider-qualified id", () => {
+      expect(resolveModel("anthropic/haiku", makeRegistry())).toContain('Model not found: "anthropic/haiku"');
     });
   });
 
@@ -85,52 +83,22 @@ describe("resolveModel", () => {
     });
   });
 
-  describe("fuzzy match — separator equivalence (dash vs dot)", () => {
-    // id uses dashes and the name carries no version number — the case that
-    // failed before separators were normalized (the "4.5" token couldn't be
-    // found anywhere, so the dotted query matched nothing).
-    const HAIKU = { id: "claude-haiku-4-5", name: "Claude Haiku", provider: "anthropic" };
-    const dashReg = makeRegistry([HAIKU]);
-
-    it("matches a dotted query to a dashed id", () => {
-      expect(resolveModel("claude-haiku-4.5", dashReg)).toEqual(HAIKU);
+  describe("provider pins", () => {
+    it("does not substitute a different separator or drop a date stamp", () => {
+      const registry = makeRegistry([{ id: "claude-haiku-4-5", name: "Claude Haiku", provider: "anthropic" }]);
+      for (const id of ["claude-haiku-4.5", "claude-haiku-4-5-20251001"]) {
+        expect(resolveModel(`anthropic/${id}`, registry)).toContain("Model not found");
+      }
+      expect(resolveModel("anthropic/claude-haiku-4-5-20251001", makeRegistry())).toEqual(MODELS[2]);
     });
 
-    it("matches a dotted provider/id query to a dashed id", () => {
-      expect(resolveModel("anthropic/claude-haiku-4.5", dashReg)).toEqual(HAIKU);
-    });
-
-    it("matches a dashed query to a dotted id", () => {
-      expect(resolveModel("gemini-2-5-pro", makeRegistry())).toEqual(MODELS[4]);
-    });
-  });
-
-  describe("fuzzy match — trailing date-stamp is optional", () => {
-    // A date-pinned config (e.g. an agent's frontmatter, or a shipped default)
-    // should still resolve when the registry lists the model without the stamp.
-    const HAIKU_DASH = { id: "claude-haiku-4-5", name: "Claude Haiku", provider: "anthropic" };
-    const HAIKU_DOT = { id: "claude-haiku-4.5", name: "Claude Haiku", provider: "anthropic" };
-
-    it("matches a dated provider/id config to an undated registry id", () => {
-      expect(resolveModel("anthropic/claude-haiku-4-5-20251001", makeRegistry([HAIKU_DASH]))).toEqual(HAIKU_DASH);
-    });
-
-    it("matches a dated config to an undated *dotted* registry id (date + separator)", () => {
-      expect(resolveModel("anthropic/claude-haiku-4-5-20251001", makeRegistry([HAIKU_DOT]))).toEqual(HAIKU_DOT);
-    });
-
-    it("still prefers an exact dated id when the registry has it", () => {
-      const dated = { id: "claude-haiku-4-5-20251001", name: "Claude Haiku 4.5", provider: "anthropic" };
-      expect(resolveModel("anthropic/claude-haiku-4-5-20251001", makeRegistry([dated]))).toEqual(dated);
-    });
-  });
-
-  describe("provider fallback (prefer named provider, else any)", () => {
     const gatewayHaiku = { id: "claude-haiku-4-5", name: "Claude Haiku", provider: "openrouter" };
     const anthropicHaiku = { id: "claude-haiku-4-5", name: "Claude Haiku", provider: "anthropic" };
 
-    it("falls back to another provider when the named one lacks the model", () => {
-      expect(resolveModel("anthropic/claude-haiku-4-5", makeRegistry([gatewayHaiku]))).toEqual(gatewayHaiku);
+    it("refuses an identical id from another provider, including when only the other provider is available", () => {
+      for (const models of [[gatewayHaiku], [anthropicHaiku, gatewayHaiku]]) {
+        expect(resolveModel("anthropic/claude-haiku-4-5", makeRegistry(models, [gatewayHaiku]))).toContain("Model not found");
+      }
     });
 
     it("prefers the named provider when it has the model", () => {
@@ -154,30 +122,9 @@ describe("resolveModel", () => {
     });
   });
 
-  describe("fuzzy match — multi-part", () => {
-    it("matches 'anthropic opus' across provider and id", () => {
-      const result = resolveModel("anthropic opus", makeRegistry());
-      expect(result).toEqual(MODELS[0]);
-    });
-
-    it("matches 'google pro' across provider and id", () => {
-      const result = resolveModel("google pro", makeRegistry());
-      expect(result).toEqual(MODELS[4]);
-    });
-  });
-
-  describe("fuzzy match — prefers tighter matches", () => {
-    it("prefers exact id over substring", () => {
-      const result = resolveModel("gpt-4o", makeRegistry());
-      expect(result).toEqual(MODELS[3]);
-    });
-
-    it("substring match prefers shorter model id (tighter fit)", () => {
-      // Both opus and sonnet contain their query as substring, but "opus" is a tighter match
-      // for "opus" than "sonnet" is for "sonnet" — each should resolve to itself
-      expect(resolveModel("opus", makeRegistry())).toEqual(MODELS[0]);
-      expect(resolveModel("sonnet", makeRegistry())).toEqual(MODELS[1]);
-    });
+  it("prefers an exact id over a substring match", () => {
+    const mini = { ...MODELS[3], id: "gpt-4o-mini" };
+    expect(resolveModel("gpt-4o", makeRegistry([mini, MODELS[3]]))).toEqual(MODELS[3]);
   });
 
   describe("no match", () => {
@@ -185,20 +132,10 @@ describe("resolveModel", () => {
       const result = resolveModel("nonexistent-model", makeRegistry());
       expect(typeof result).toBe("string");
       expect(result).toContain('Model not found: "nonexistent-model"');
-      expect(result).toContain("Available models:");
     });
 
-    it("error lists available models", () => {
-      const result = resolveModel("xyz", makeRegistry());
-      expect(result).toContain("anthropic/claude-opus-4-6");
-      expect(result).toContain("openai/gpt-4o");
-    });
-
-    it("empty string matches a model (multi-part vacuous truth)", () => {
-      // Empty string splits to empty parts; every() on empty array is true
-      // This is fine — callers guard against empty input
-      const result = resolveModel("", makeRegistry());
-      expect(typeof result).toBe("object");
+    it.each(["", "  ", "/gpt-4o", "openai/"])("rejects an incomplete model %j", input => {
+      expect(resolveModel(input, makeRegistry())).toContain("Model not found");
     });
   });
 
@@ -232,10 +169,18 @@ describe("resolveModel", () => {
       { id: "claude-haiku-4-5-20251001", name: "Claude Haiku 4.5", provider: "anthropic" },
     ];
 
-    it("'sonnet' prefers tighter id match (shorter id)", () => {
+    it("reports both candidates, independent of registry order", () => {
       const result = resolveModel("sonnet", makeRegistry(SIMILAR_MODELS));
-      // "sonnet" is a larger fraction of "claude-sonnet-4-6" than "claude-sonnet-4-5-20241022"
-      expect(result).toEqual(SIMILAR_MODELS[0]);
+      expect(result).toContain("Ambiguous");
+      for (const entry of SIMILAR_MODELS.slice(0, 2)) expect(result).toContain(`anthropic/${entry.id}`);
+      expect(resolveModel("sonnet", makeRegistry([...SIMILAR_MODELS].reverse()))).toBe(result);
+    });
+
+    it("does not break ties between identical exact ids on different providers", () => {
+      const result = resolveModel("gpt-4o", makeRegistry([MODELS[3], { ...MODELS[3], provider: "gateway" }]));
+      expect(result).toContain("Ambiguous");
+      expect(result).toContain("gateway/gpt-4o");
+      expect(result).toContain("openai/gpt-4o");
     });
 
     it("'sonnet 4.5' resolves to the 4.5 model via name", () => {

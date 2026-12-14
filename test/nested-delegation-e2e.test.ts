@@ -183,6 +183,7 @@ describe("nested delegation e2e (real pi-mono, faux model)", () => {
     const cwd = mkdtempSync(join(tmpdir(), "nested-e2e-bg-"));
     tmpDirs.push(cwd);
     writeAgents(cwd);
+    writeFileSync(join(cwd, ".pi", "subagents.json"), JSON.stringify({ schedulingEnabled: false, outputTranscript: true }));
     const transcriptRoot = join(tmpdir(), `pi-subagents-${process.getuid?.() ?? 0}`, encodeCwd(cwd));
     rmSync(transcriptRoot, { recursive: true, force: true });
 
@@ -200,7 +201,7 @@ describe("nested delegation e2e (real pi-mono, faux model)", () => {
         // Second turn: the spawn returned an id; fetch by exactly that id, which
         // also exercises the manager's ownership check from inside a child.
         if (spawned) {
-          const id = /Agent ID:\s*(\S+)/.exec(spawned)?.[1];
+          const id = /^Agent (\S+): /.exec(spawned)?.[1];
           expect(id).toBeTruthy();
           return fauxToolCall("get_subagent_result", { agent_id: id, wait: true });
         }

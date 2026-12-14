@@ -225,17 +225,12 @@ export class SubagentScheduler {
         if (!job?.enabled)
             return;
         this.persist(id, { lastStatus: "running", nextRun: this.getNextRun(id) });
-        // Resolve model at fire time — registry contents may have changed since the
-        // job was created (auth added/removed). Fall back silently to spawn-default
-        // if resolution fails; the spawn path handles undefined model gracefully.
-        let resolvedModel;
-        if (job.model) {
-            const r = resolveModel(job.model, ctx.modelRegistry);
-            if (typeof r !== "string")
-                resolvedModel = r;
-        }
         let agentId;
         try {
+            // Availability can change between scheduling and dispatch.
+            const resolvedModel = job.model === undefined ? undefined : resolveModel(job.model, ctx.modelRegistry);
+            if (typeof resolvedModel === "string")
+                throw new Error(resolvedModel);
             // Re-resolve at fire time against the registry as it stands. This does not
             // reload from disk (the scheduler has no reason to rebuild process-global
             // state from a timer), so it catches changes that went through /agents or

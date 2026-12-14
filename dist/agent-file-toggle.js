@@ -268,8 +268,8 @@ export function serializeAgentFile(cfg) {
     // package agents became ejectable — a built-in default omits the field.
     if (cfg.runInBackground !== undefined)
         fmFields.push(`run_in_background: ${cfg.runInBackground}`);
-    if (cfg.outputTranscript === false)
-        fmFields.push("output_transcript: false");
+    if (cfg.outputTranscript !== undefined)
+        fmFields.push(`output_transcript: ${cfg.outputTranscript}`);
     if (cfg.isolated)
         fmFields.push("isolated: true");
     if (cfg.memory)

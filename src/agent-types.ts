@@ -369,11 +369,7 @@ function firstSentence(text: string): string {
   return (match ? match[0] : text).replace(/\s+/g, " ").trim();
 }
 
-/**
- * The "Available agent types" list in an Agent tool description, one line per
- * name. Full lines carry the description, the model label and the tool scope;
- * compact lines the description's first sentence and the tool scope.
- */
+/** Show user pins as such, including in the compact roster. */
 export function formatAgentTypeList(
   names: string[],
   lookup: (name: string) => AgentConfig | undefined,
@@ -381,46 +377,28 @@ export function formatAgentTypeList(
 ): string {
   return names.map((name) => {
     const cfg = lookup(name);
-    const tools = ` (Tools: ${formatToolsSuffix(cfg)})`;
-    if (compact) return `- ${name}: ${firstSentence(cfg?.description ?? name)}${tools}`;
-    const model = cfg?.model ? ` (${getModelLabelFromConfig(cfg.model)})` : "";
-    return `- ${name}: ${cfg?.description ?? name}${model}${tools}`;
+    const description = cfg?.description ?? name;
+    const pins = [
+      cfg?.model && `model=${cfg.model}`,
+      cfg?.thinking && `thinking=${cfg.thinking}`,
+      cfg?.inheritContext != null && `inherit_context=${cfg.inheritContext}`,
+      cfg?.runInBackground != null && `run_in_background=${cfg.runInBackground}`,
+      cfg?.isolated != null && `isolated=${cfg.isolated}`,
+      cfg?.isolation && `isolation=${cfg.isolation}`,
+    ].filter(Boolean).join(", ");
+    return `- ${name}: ${compact ? firstSentence(description) : description} (${formatToolsSuffix(cfg)}${pins ? `; pinned: ${pins}` : ""})`;
   }).join("\n");
 }
 
-/**
- * Format an agent's tool scope for the Agent tool description.
- *
- * This suffix describes BUILT-IN scope only — extension tools are resolved when
- * the agent runs (extensions can register asynchronously), so they cannot be
- * enumerated while the description is being built. That is why an agent with
- * `tools: "*, ext:mcp/search"` renders "*" and always has.
- *
- * Two distinctions matter, both of them capability claims the orchestrator acts on:
- *
- * - absent vs empty. `builtinToolNames: undefined` means the agent never narrowed
- *   its tools (the shipped defaults); `[]` is what `tools: none` and an `ext:`-only
- *   `tools:` parse to, and the runtime really does hand those agents no built-ins.
- *   Rendering both "*" tells the orchestrator a tool-less agent can run `bash`.
- * - empty-with-extensions vs empty-without. Zero built-ins does NOT imply zero
- *   tools: `tools: none` alongside `extensions:` still surfaces every extension
- *   tool (see test/fixtures/.pi/agents/tools-none.md, which expects three). Calling
- *   that "none" understates the agent instead of overstating it — better, but still
- *   wrong, and it would route work away from the only agent able to do it. "none"
- *   is therefore reserved for agents that genuinely can call nothing: `isolated`
- *   agents and those with `extensions: false`.
- */
+/** Extension tools are resolved dynamically, not part of the built-in list. */
 export function formatToolsSuffix(cfg: AgentConfig | undefined): string {
-  const tools = cfg?.builtinToolNames;
-  if (!tools) return "*";
-  if (tools.length === 0) {
-    // `isolated` overrides extensions to false in the runner, so both mean the
-    // agent has no extension tools either — and then it truly has nothing.
-    const noExtensionTools = cfg?.isolated === true || cfg?.extensions === false;
-    return noExtensionTools ? "none" : "no built-ins, extension tools only";
+  const tools = new Set(cfg?.builtinToolNames ?? BUILTIN_TOOL_NAMES);
+  for (const denied of cfg?.disallowedTools ?? []) tools.delete(denied);
+  if (cfg?.memory) {
+    const extras = tools.has("write") || tools.has("edit") ? MEMORY_TOOL_NAMES : READONLY_MEMORY_TOOL_NAMES;
+    for (const tool of extras) if (!cfg.disallowedTools?.includes(tool)) tools.add(tool);
   }
-  const isFullSet =
-    tools.length === BUILTIN_TOOL_NAMES.length
-    && BUILTIN_TOOL_NAMES.every((t) => tools.includes(t));
-  return isFullSet ? "*" : tools.join(", ");
+  const builtins = BUILTIN_TOOL_NAMES.every(t => tools.has(t)) ? "*" : [...tools].join(", ") || "none";
+  const extensions = cfg?.isolated || cfg?.extensions === false ? "off" : "dynamic";
+  return `built-ins: ${builtins}; extensions: ${extensions}`;
 }

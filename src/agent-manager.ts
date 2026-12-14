@@ -25,6 +25,7 @@ import type { AgentSession, ExtensionAPI, ExtensionContext } from "@earendil-wor
 import { type AgentRecordEntryData, worktreeLost } from "./agent-record-entry.js";
 import { resumeAgent, runAgent, type ToolActivity } from "./agent-runner.js";
 import { getAgentConfig } from "./agent-types.js";
+import { dispatchHistory } from "./context.js";
 import { FairTurnQueue } from "./fair-turn-queue.js";
 import { assignHandle, handleBase } from "./mention.js";
 import { describeModel } from "./model-resolver.js";
@@ -181,6 +182,7 @@ interface SpawnArgs {
   type: SubagentType;
   prompt: string;
   options: SpawnOptions;
+  parentHistory?: ReturnType<typeof dispatchHistory>;
 }
 
 interface SpawnOptions {
@@ -221,6 +223,7 @@ interface SpawnOptions {
   maxMinutes?: number;
   isolated?: boolean;
   inheritContext?: boolean;
+  parentLeaf?: string | null;
   thinkingLevel?: ThinkingLevel;
   isBackground?: boolean;
   /**
@@ -347,7 +350,7 @@ interface ResumeOptions {
    * counted afresh from the resume prompt (#368).
    */
   maxTurns?: number;
-  /** Wall-clock limit for the resumed run, else the one the agent was spawned with. */
+  /** Wall-clock limit for this run only. */
   maxMinutes?: number;
   /** Called at the end of each resumed turn with the count since the resume. */
   onTurnEnd?: (turnCount: number) => void;
@@ -591,9 +594,8 @@ export class AgentManager {
 
     // Nested fan-out is capped by refusing, not queueing: a nested child cannot
     // queue — its parent waits on it while holding a slot — so refusing is the
-    // only bound that cannot deadlock. The parent is told to do the work itself,
-    // as Claude Code tells it over CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS. Only
-    // nested children count; top-level agents have their pools, and a
+    // only bound that cannot deadlock. Only nested children count;
+    // top-level agents have their pools, and a
     // workflow's agents the run's own cap.
     if (
       options.parentAgentId !== undefined &&
@@ -601,11 +603,7 @@ export class AgentManager {
       this.maxConcurrentNested > 0 &&
       this.runningNestedCount() >= this.maxConcurrentNested
     ) {
-      throw new Error(
-        `Concurrent nested subagent limit reached. You can run ${this.maxConcurrentNested} nested subagents at once. Do not retry. ` +
-          "Complete this task directly with your tools, or if the user wants more, " +
-          "ask them to raise maxConcurrentNested in /agents → Settings.",
-      );
+      throw new Error(`Concurrent nested subagent limit reached (${this.maxConcurrentNested}).`);
     }
 
     // A reclaimed id must not be live: the record would replace the one in the
@@ -675,7 +673,9 @@ export class AgentManager {
       record.alias = assignHandle(handleBase(options.name), this.takenHandles());
     }
 
-    const args: SpawnArgs = { pi, ctx, type, prompt, options };
+    const parentHistory = options.inheritContext && !options.resumeSessionFile
+      ? dispatchHistory(ctx, options.parentLeaf) : undefined;
+    const args: SpawnArgs = { pi, ctx, type, prompt, options, parentHistory };
 
     const pool = this.poolFor(record);
     if (pool !== undefined && !options.bypassQueue && !this.poolHasRoom(pool)) {
@@ -816,7 +816,7 @@ export class AgentManager {
   private async startAgent(
     id: string,
     record: AgentRecord,
-    { pi, ctx, type, prompt, options }: SpawnArgs,
+    { pi, ctx, type, prompt, options, parentHistory }: SpawnArgs,
   ) {
     // Re-validate a caller-supplied cwd: queued spawns can start minutes after
     // spawn()'s check, and the directory may be gone by then (TOCTOU). Same
@@ -922,6 +922,7 @@ export class AgentManager {
       maxMinutes: options.maxMinutes,
       isolated: options.isolated,
       inheritContext: options.inheritContext,
+      parentHistory,
       thinkingLevel: options.thinkingLevel,
       structuredOutput: options.structuredOutput,
       disallowedTools: options.disallowedTools,
@@ -1006,8 +1007,8 @@ export class AgentManager {
         this.onCheckpoint?.(record);
       },
     })
-      .then(async ({ responseText, session, aborted, steered, limit, abandoned, unboundSession, failure, structuredJson, structuredRetried }) => {
-        this.settleOutcome(record, { text: responseText, failure, aborted, steered, limit, abandoned });
+      .then(async ({ responseText, session, abandoned, unboundSession, structuredJson, structuredRetried, ...outcome }) => {
+        this.settleOutcome(record, { text: responseText, abandoned, ...outcome });
         // Kept beside `result`, never inside it: `result` is prose meant for a
         // reader — it is previewed, transcribed, and appended to below — while
         // this is a machine-readable payload one caller asked for by schema.
@@ -1168,11 +1169,13 @@ export class AgentManager {
     const pending: Promise<unknown>[] = [];
     const startup = this.startups.get(record.id);
     if (startup) pending.push(startup);
-    // A foreground resume's promise is not tracked in `unsettled`; its status is.
-    if (record.promise && (record.status === "running" || this.unsettled.has(record.promise))) {
-      pending.push(record.promise);
-    }
+    if (record.promise && this.unsettled.has(record.promise)) pending.push(record.promise);
     return pending;
+  }
+
+  /** A terminal status can precede worktree cleanup and final output. */
+  isRunPending(record: AgentRecord): boolean {
+    return record.status === "queued" || record.status === "running" || !!record.stopping || this.pendingRun(record).length > 0;
   }
 
   /** The nested children `parentId` owns whose runs have settled. */
@@ -1357,6 +1360,12 @@ export class AgentManager {
     if (record.stopping || this.abandoned.has(id) || record.session.isStreaming) return undefined;
     if (record.status === "running" || record.status === "queued") return undefined;
     record.stopReason = undefined;
+    record.modelStopReason = undefined;
+    record.partial = undefined;
+    record.resultConsumed = false;
+    if (record.invocation?.maxMinutes !== options?.maxMinutes) {
+      record.invocation = { ...record.invocation, maxMinutes: options?.maxMinutes };
+    }
 
     // Background resume: settle asynchronously and notify on completion exactly
     // like a background spawn, returning immediately with the record still
@@ -1366,7 +1375,6 @@ export class AgentManager {
     // inline), so a resumed agent always blocked the caller until it finished.
     if (options?.isBackground) {
       record.isBackground = true;
-      record.resultConsumed = false;
       record.result = undefined;
       record.error = undefined;
       record.limit = undefined;
@@ -1439,7 +1447,7 @@ export class AgentManager {
           type: record.type,
           children: { manager: this, parentAgentId: id },
           maxTurns: options?.maxTurns ?? record.invocation?.maxTurns,
-          maxMinutes: options?.maxMinutes ?? record.invocation?.maxMinutes,
+          maxMinutes: options?.maxMinutes,
           onTurnEnd: options?.onTurnEnd,
           onToolActivity: (activity) => {
             if (activity.type === "end") record.toolUses++;
@@ -1470,7 +1478,7 @@ export class AgentManager {
       this.abortOwnedChildren(id);
       return record.result ?? "";
     })();
-    record.promise = run;
+    this.trackRun(record, run);
     await run;
 
     return record;
@@ -1486,7 +1494,7 @@ export class AgentManager {
    */
   private settleOutcome(
     record: AgentRecord,
-    { text, failure, aborted, steered, limit, abandoned }: Awaited<ReturnType<typeof resumeAgent>>,
+    { text, failure, aborted, steered, limit, abandoned, modelStopReason, partial }: Awaited<ReturnType<typeof resumeAgent>>,
   ): void {
     record.limit = limit;
     if (abandoned) {
@@ -1505,7 +1513,11 @@ export class AgentManager {
         record.status = steered ? "steered" : "completed";
       }
     }
-    record.result = text;
+    record.modelStopReason = modelStopReason;
+    record.partial = partial;
+    record.result = partial && modelStopReason !== "length" && !failure
+      ? `[Earlier progress; no final text]\n${text}`
+      : text;
     record.completedAt ??= Date.now();
   }
 
@@ -1580,7 +1592,7 @@ export class AgentManager {
       type: record.type,
       children: { manager: this, parentAgentId: id },
       maxTurns: options.maxTurns ?? record.invocation?.maxTurns,
-      maxMinutes: options.maxMinutes ?? record.invocation?.maxMinutes,
+      maxMinutes: options.maxMinutes,
       onTurnEnd: options.onTurnEnd,
       onToolActivity: (activity) => {
         if (activity.type === "end") record.toolUses++;

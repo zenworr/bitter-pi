@@ -210,7 +210,10 @@ describe("text the model reads keeps seconds with a decimal", () => {
     const { tools } = boot();
     runTaking(RAN_MS);
 
-    expect(textOf(await spawnForeground(tools))).toContain("Agent completed in 763.0s");
+    const result = await spawnForeground(tools);
+    expect(textOf(result)).toContain("Status: completed");
+    expect(textOf(result)).toContain("Duration: 763.0s");
+    expect(result.structuredContent.completedAt - result.structuredContent.startedAt).toBe(RAN_MS);
   });
 
   it("get_subagent_result's Duration field", async () => {

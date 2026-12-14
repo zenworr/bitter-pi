@@ -30,7 +30,13 @@ import {
 
 vi.setConfig({ testTimeout: 30_000 });
 
-const NESTED_TOOLS = ["Agent", "get_subagent_result", "steer_subagent"];
+const NESTED_TOOLS = ["Agent", "get_subagent_result", "steer_subagent", "stop_subagent", "subagent_history_file"];
+
+function nestedAgentId(receipt: string): string {
+  const id = /^Agent (\S+): /.exec(receipt)?.[1];
+  if (!id) throw new Error(`No nested agent ID in: ${receipt}`);
+  return id;
+}
 
 function userPrompt(ctx: Context): string {
   for (const message of ctx.messages) {
@@ -387,7 +393,7 @@ describe("PR #164 nested agents through the real print-mode boundary", () => {
         }
         if (route === "collector-child") {
           const last = ctx.messages[ctx.messages.length - 1];
-          if (last.role === "user" && JSON.stringify(last.content).includes("you started finished")) {
+          if (last.role === "user" && toolResults(ctx, "get_subagent_result").length > 0) {
             drainTurns = [...drainTurns, JSON.stringify(last.content)];
             return "COLLECTOR_FINAL";
           }
@@ -399,10 +405,10 @@ describe("PR #164 nested agents through the real print-mode boundary", () => {
             ];
           }
           if (toolResults(ctx, "get_subagent_result").length === 0) {
-            const id = spawned[0].match(/Agent ID: (\S+)/)?.[1];
-            if (!id) throw new Error(`No nested agent ID in: ${spawned[0]}`);
+            const id = nestedAgentId(spawned[0]);
             return toolCall("get_subagent_result", { agent_id: id, wait: true }, "get-read");
           }
+          expect(lastToolResult(ctx, "get_subagent_result")).toContain("READ_RESULT_5");
           return "COLLECTOR_DONE_EARLY";
         }
         if (toolResults(ctx, "Agent").length === 0) {
@@ -474,8 +480,7 @@ describe("PR #164 nested agents through the real print-mode boundary", () => {
                 run_in_background: true,
               });
             }
-            const id = agents[0].match(/Agent ID: ([^\s]+)/)?.[1];
-            if (!id) throw new Error(`No nested ID in: ${agents[0]}`);
+            const id = nestedAgentId(agents[0]);
             nestedId = id;
             ownerHolding();
             // Stay running so #164 does not abortOwnedChildren(owned_child).

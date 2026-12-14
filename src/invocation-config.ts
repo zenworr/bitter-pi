@@ -37,7 +37,7 @@ const isolationParamShape = {
   isolation: Type.Optional(
     StringEnum(["off", "worktree"] as const, {
       description:
-        'Isolation mode. Default "off". "off" runs the agent in the current checkout, the same as omitting the field. "worktree" creates a temporary git worktree so the agent works on an isolated copy of the repo (a copy cannot see uncommitted or staged changes in the main checkout).',
+        '"off" shares the current checkout (default). "worktree" uses a temporary Git checkout without staged or uncommitted changes.',
     }),
   ),
 };
@@ -65,7 +65,6 @@ export function isolationParam(enabled: boolean): Partial<typeof isolationParamS
 interface AgentInvocationParams {
   model?: string;
   thinking?: string;
-  max_turns?: number;
   max_minutes?: number;
   run_in_background?: boolean;
   inherit_context?: boolean;
@@ -122,9 +121,6 @@ export function resolveAgentInvocationConfig(
    * say "(asked X)" instead of presenting the effective value as the requested
    * one (#182). Populated only where both sides named something and they
    * disagree — a caller who asked for what they got was still honored.
-   *
-   * `max_turns` is deliberately absent: no surface renders a requested-vs-
-   * effective turn limit, so recording one would be dead data.
    */
   overridden?: { thinking?: ThinkingLevel; model?: string };
 } {
@@ -147,7 +143,7 @@ export function resolveAgentInvocationConfig(
     modelInput: agentConfig?.model ?? params.model,
     modelFromParams: agentConfig?.model == null && params.model != null,
     thinking: (agentConfig?.thinking ?? params.thinking) as ThinkingLevel | undefined,
-    maxTurns: agentConfig?.maxTurns ?? params.max_turns,
+    maxTurns: agentConfig?.maxTurns,
     maxMinutes: params.max_minutes,
     inheritContext: agentConfig?.inheritContext ?? params.inherit_context ?? false,
     runInBackground: agentConfig?.runInBackground ?? params.run_in_background ?? opts?.defaultRunInBackground ?? false,

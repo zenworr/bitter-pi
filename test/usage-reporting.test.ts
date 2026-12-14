@@ -122,7 +122,11 @@ describe("reporting subagent usage back to the parent session", () => {
     expect(result.usage).toBeUndefined();
     // And the text result is untouched — the setting must not change what the
     // orchestrator reads.
-    expect(result.content[0].text).toContain("Agent completed");
+    expect(result.content[0].text).toContain("Status: completed");
+    expect(result.structuredContent).toMatchObject({
+      id: result.details.agentId, status: "completed", result: "done",
+      usage: { input: 100, output: 50, cacheWrite: 10, totalTokens: 160, cost: { total: 0.0123 } },
+    });
   });
 
   it("defaults to off", async () => {

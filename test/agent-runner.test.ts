@@ -149,7 +149,6 @@ vi.mock("../src/nested-tools.js", async (importOriginal) => ({
 import {
   extensionCanonicalName,
   extensionCanonicalNames,
-  getAgentConversation,
   getDefaultMaxTurns,
   getGraceTurns,
   parseExtensionsSpec,
@@ -577,7 +576,7 @@ describe("agent-runner failed-final-turn detection (#144)", () => {
     expect(result.failure).toBe("run hit the output token limit before producing any text");
   });
 
-  it("does NOT flag a length stop that produced text (truncated answer completes)", async () => {
+  it("flags a length stop and retains the partial answer", async () => {
     const session = sessionEnding({
       role: "assistant",
       content: [{ type: "text", text: "truncated but useful answer" }],
@@ -587,8 +586,8 @@ describe("agent-runner failed-final-turn detection (#144)", () => {
 
     const result = await runAgent(ctx, "Explore", "go", { pi });
 
-    expect(result.failure).toBeUndefined();
-    expect(result.responseText).toBe("truncated but useful answer");
+    expect(result.failure).toMatch(/token limit.*truncated/);
+    expect(result).toMatchObject({ responseText: "truncated but useful answer", partial: true, modelStopReason: "length" });
   });
 
   it("does NOT flag an empty final turn that stopped cleanly (no false failures)", async () => {
@@ -602,7 +601,7 @@ describe("agent-runner failed-final-turn detection (#144)", () => {
     const result = await runAgent(ctx, "Explore", "go", { pi });
 
     expect(result.failure).toBeUndefined();
-    expect(result.responseText).toBe("did the work"); // walk-back fallback preserved
+    expect(result).toMatchObject({ responseText: "did the work", partial: true, modelStopReason: "stop" });
   });
 
   it("resumeAgent applies the same rule", async () => {
@@ -837,83 +836,6 @@ describe("agent-runner usage callback wiring", () => {
     });
 
     expect(seen).toEqual([{ reason: "threshold", tokensBefore: 12345 }]);
-  });
-});
-
-// getAgentConversation renders the subagent transcript shown in the /agents
-// inspect overlay. Pure function over session.messages — no mocks needed
-// beyond a literal-object session.
-describe("getAgentConversation", () => {
-  function fakeSession(messages: unknown[]) {
-    return { messages } as never;
-  }
-
-  it("returns an empty string for a session with no messages", () => {
-    expect(getAgentConversation(fakeSession([]))).toBe("");
-  });
-
-  it("formats a user-then-assistant exchange with role-prefixed lines joined by blank lines", () => {
-    const out = getAgentConversation(
-      fakeSession([
-        { role: "user", content: "hi" },
-        { role: "assistant", content: [{ type: "text", text: "hello" }] },
-      ]),
-    );
-    expect(out).toBe("[User]: hi\n\n[Assistant]: hello");
-  });
-
-  it("accepts user content as content-blocks (not just strings)", () => {
-    const out = getAgentConversation(
-      fakeSession([{ role: "user", content: [{ type: "text", text: "from blocks" }] }]),
-    );
-    expect(out).toBe("[User]: from blocks");
-  });
-
-  it("emits a [Tool Calls] block listing each toolCall by name or toolName, falling back to 'unknown'", () => {
-    const out = getAgentConversation(
-      fakeSession([
-        {
-          role: "assistant",
-          content: [
-            { type: "text", text: "calling tools" },
-            { type: "toolCall", name: "search" },
-            { type: "toolCall", toolName: "edit" },
-            { type: "toolCall" },
-          ],
-        },
-      ]),
-    );
-    expect(out).toContain("[Assistant]: calling tools");
-    expect(out).toContain("[Tool Calls]:\n  Tool: search\n  Tool: edit\n  Tool: unknown");
-  });
-
-  it("truncates toolResult content beyond 200 chars and tags it with the tool name", () => {
-    const longText = "x".repeat(300);
-    const out = getAgentConversation(
-      fakeSession([
-        {
-          role: "toolResult",
-          toolName: "bash",
-          content: [{ type: "text", text: longText }],
-        },
-      ]),
-    );
-    expect(out.startsWith("[Tool Result (bash)]: ")).toBe(true);
-    expect(out.endsWith("...")).toBe(true);
-    // prefix + 200 chars + "..."
-    expect(out.length).toBe("[Tool Result (bash)]: ".length + 200 + 3);
-  });
-
-  it("emits [Tool Calls] but no [Assistant] when the assistant only made tool calls", () => {
-    const out = getAgentConversation(
-      fakeSession([
-        { role: "user", content: "do it" },
-        { role: "assistant", content: [{ type: "toolCall", name: "search" }] },
-      ]),
-    );
-    expect(out).toContain("[User]: do it");
-    expect(out).not.toContain("[Assistant]:");
-    expect(out).toContain("[Tool Calls]:\n  Tool: search");
   });
 });
 
@@ -1248,14 +1170,16 @@ describe("agent-runner session persistence", () => {
       expect(opts.thinkingLevel).toBe("low");
     });
 
-    it("warns the user when pi could not use the recorded model", async () => {
+    it("disposes a fallback session before prompting and allows a subsequent clean reopen", async () => {
       vi.mocked(getAgentConfig).mockReturnValueOnce(makeAgentConfig()).mockReturnValueOnce(makeAgentConfig());
       const message = "Could not restore model pB/model-b. Using pA/model-a";
-      createAgentSession.mockResolvedValueOnce({ session: createSession("OK").session, modelFallbackMessage: message });
-      await runAgent(parentCtx, "Explore", "carry on", { pi, resumeSessionFile: "/sessions/explore.jsonl" });
-      expect(parentCtx.ui.notify).toHaveBeenCalledWith(message, "warning");
+      const session = { ...createSession("OK").session, dispose: vi.fn() };
+      createAgentSession.mockResolvedValueOnce({ session, modelFallbackMessage: message });
+      await expect(runAgent(parentCtx, "Explore", "carry on", { pi, resumeSessionFile: "/sessions/explore.jsonl" }))
+        .rejects.toThrow(message);
+      expect(session.prompt).not.toHaveBeenCalled();
+      expect(session.dispose).toHaveBeenCalledTimes(1);
 
-      parentCtx.ui.notify.mockClear();
       createAgentSession.mockResolvedValueOnce({ session: createSession("OK").session });
       await runAgent(parentCtx, "Explore", "carry on", { pi, resumeSessionFile: "/sessions/explore.jsonl" });
       expect(parentCtx.ui.notify).not.toHaveBeenCalled();
@@ -1710,9 +1634,7 @@ describe("agent-runner master tool allowlist", () => {
     expect(vi.mocked(buildAgentPrompt).mock.lastCall![4]).not.toHaveProperty("delegationGuideline");
   });
 
-  // Claude Code's general-purpose prompt closes with the re-delegation line. It
-  // is added exactly when the built-in can spawn.
-  describe("the built-in general-purpose's re-delegation line", () => {
+  describe("delegation scope does not inject a prompt policy", () => {
     async function extrasFor(agentOverrides: Record<string, unknown>): Promise<Record<string, unknown>> {
       vi.mocked(getConfig).mockReturnValueOnce(makeConfig({ extensions: false }));
       vi.mocked(getAgentConfig).mockReturnValueOnce(makeAgentConfig({ extensions: false, ...agentOverrides }));
@@ -1727,8 +1649,8 @@ describe("agent-runner master tool allowlist", () => {
       return vi.mocked(buildAgentPrompt).mock.lastCall![4] as Record<string, unknown>;
     }
 
-    it("is added when the built-in receives the nested Agent tool", async () => {
-      expect(await extrasFor({ allowedSubagents: "all", isDefault: true })).toMatchObject({ delegationGuideline: true });
+    it("is absent even when the built-in receives the nested Agent tool", async () => {
+      expect(await extrasFor({ allowedSubagents: "all", isDefault: true })).not.toHaveProperty("delegationGuideline");
     });
 
     it("is left out when `Agent` is disallowed", async () => {
@@ -1736,7 +1658,6 @@ describe("agent-runner master tool allowlist", () => {
         .not.toHaveProperty("delegationGuideline");
     });
 
-    // Claude Code adds it to its general-purpose only, not to custom agents.
     it("is left out for a custom agent that delegates", async () => {
       expect(await extrasFor({ allowedSubagents: "all" })).not.toHaveProperty("delegationGuideline");
     });
@@ -3675,7 +3596,7 @@ describe("agent-runner turn limits", () => {
     setGraceTurns(5);
     const { session, result } = await runWithTurns(5, { maxTurns: 5 });
     expect(session.steer).toHaveBeenCalledTimes(1);
-    expect(session.steer.mock.calls[0][0]).toContain("turn limit");
+    expect(session.steer.mock.calls[0][0]).toMatch(/turn limit/i);
     expect(session.abort).not.toHaveBeenCalled();
     expect(result.steered).toBe(true);
   });
@@ -3760,7 +3681,7 @@ describe("agent-runner turn limits", () => {
       setGraceTurns(5);
       const { session, result } = await resumeWithTurns(5, { maxTurns: 5 });
       expect(session.steer).toHaveBeenCalledTimes(1);
-      expect(session.steer.mock.calls[0][0]).toContain("turn limit");
+      expect(session.steer.mock.calls[0][0]).toMatch(/turn limit/i);
       expect(session.abort).not.toHaveBeenCalled();
       expect(result.steered).toBe(true);
       expect(result.aborted).toBe(false);
@@ -3830,7 +3751,7 @@ describe("agent-runner time limit and stop deadline", () => {
     expect(session.steer).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1);
     expect(session.steer).toHaveBeenCalledTimes(1);
-    expect(session.steer.mock.calls[0][0]).toContain("time limit");
+    expect(session.steer.mock.calls[0][0]).toMatch(/time limit/i);
     expect(session.abort).not.toHaveBeenCalled();
 
     await vi.advanceTimersByTimeAsync(60_000);
@@ -4012,7 +3933,7 @@ describe("agent-runner time limit and stop deadline", () => {
     session.subscribe.mockImplementation((l: (e: any) => void) => { listeners.push(l); return () => {}; });
     const { run } = await startRun(session, { maxTurns: 1, maxMinutes: 1 });
     for (const l of [...listeners]) l({ type: "turn_end" });
-    expect(session.steer.mock.calls[0][0]).toContain("turn limit");
+    expect(session.steer.mock.calls[0][0]).toMatch(/turn limit/i);
 
     await vi.advanceTimersByTimeAsync(2 * 60_000);
 
@@ -4130,12 +4051,9 @@ describe("resolveDefaultModel", () => {
       .toEqual({ provider: "anthropic", id: "claude-haiku-4-5" });
   });
 
-  it("falls back to the parent when the model is NOT in the available set", () => {
-    // The branch with teeth: without this filter the subagent is handed a model
-    // the user has no credentials for, and the failure surfaces as a runtime
-    // auth error from deep inside createAgentSession instead of a clean fallback.
+  it("rejects an unavailable pin rather than using the parent", () => {
     const r = registry([haiku]);
-    expect(resolveDefaultModel(parent, r, "openai/gpt-5")).toBe(parent);
+    expect(() => resolveDefaultModel(parent, r, "openai/gpt-5")).toThrow("openai/gpt-5");
   });
 
   it("trusts `find` when the registry cannot enumerate availability", () => {
@@ -4145,15 +4063,15 @@ describe("resolveDefaultModel", () => {
       .toEqual({ provider: "anthropic", id: "claude-haiku-4-5" });
   });
 
-  it("falls back to the parent when the registry cannot find the model", () => {
+  it("fails when the registry cannot find the model", () => {
     const r = { find: vi.fn(() => undefined), getAvailable: undefined };
-    expect(resolveDefaultModel(parent, r as any, "anthropic/nope")).toBe(parent);
+    expect(() => resolveDefaultModel(parent, r, "anthropic/nope")).toThrow("anthropic/nope");
   });
 
-  it("falls back to the parent for a model string with no provider prefix", () => {
+  it("resolves a unique shorthand instead of silently using the parent", () => {
     const r = registry([haiku]);
-    expect(resolveDefaultModel(parent, r, "haiku")).toBe(parent);
-    expect(r.find).not.toHaveBeenCalled();
+    expect(resolveDefaultModel(parent, r, "haiku")).toEqual(haiku);
+    expect(r.find).toHaveBeenCalledWith(haiku.provider, haiku.id);
   });
 
   it("returns the parent model when no model is configured", () => {

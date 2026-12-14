@@ -28,7 +28,7 @@ vi.mock("../src/output-file.js", async () => {
 
 import { resumeAgent, runAgent } from "../src/agent-runner.js";
 import subagentsExtension from "../src/index.js";
-import { ensureOutputFile, streamToOutputFile, writeInitialEntry } from "../src/output-file.js";
+import { ensureOutputFile, setOutputTranscriptDefault, streamToOutputFile, writeInitialEntry } from "../src/output-file.js";
 
 function makePi() {
   const tools = new Map<string, any>();
@@ -126,6 +126,7 @@ describe("Agent tool — background resume wiring", () => {
     else process.env.HOME = previousHome;
     rmSync(cwd, { recursive: true, force: true });
     rmSync(agentDir, { recursive: true, force: true });
+    setOutputTranscriptDefault(false);
     vi.clearAllMocks();
   });
 
@@ -183,6 +184,7 @@ describe("Agent tool — background resume wiring", () => {
   // The transcript path is deterministic per agent+session, so the resume lands
   // on the file the previous run wrote. writeInitialEntry truncates it.
   it("appends to the agent's existing transcript instead of truncating it", async () => {
+    writeFileSync(join(cwd, ".pi", "subagents.json"), JSON.stringify({ schedulingEnabled: false, outputTranscript: true }));
     const { pi, tools, lifecycle } = makePi();
     subagentsExtension(pi);
     const ctx = makeCtx(cwd);
@@ -208,6 +210,28 @@ describe("Agent tool — background resume wiring", () => {
     expect(streamToOutputFile).toHaveBeenCalledTimes(1);
     expect(vi.mocked(streamToOutputFile).mock.calls[0][4]).toBe(3);
 
+    await lifecycle.get("session_shutdown")?.({}, ctx);
+  });
+
+  it("does not append to an existing transcript after opt-out", async () => {
+    const { pi, tools, lifecycle } = makePi();
+    subagentsExtension(pi);
+    const ctx = makeCtx(cwd);
+    setOutputTranscriptDefault(true);
+    const id = await spawnSettled(tools, ctx);
+    expect(streamToOutputFile).toHaveBeenCalledOnce();
+
+    setOutputTranscriptDefault(false);
+    await tools.get("Agent").execute(
+      "resume-call",
+      { prompt: "keep going", description: "Keep going", resume: id, run_in_background: true },
+      undefined,
+      undefined,
+      ctx,
+    );
+    expect(resumeAgent).toHaveBeenCalledOnce();
+    expect(ensureOutputFile).not.toHaveBeenCalled();
+    expect(streamToOutputFile).toHaveBeenCalledOnce();
     await lifecycle.get("session_shutdown")?.({}, ctx);
   });
 
@@ -259,7 +283,7 @@ describe("Agent tool — background resume wiring", () => {
     expect(resumeAgent).toHaveBeenCalledTimes(1);
     const text = resultText(second);
     expect(text).toContain("still running");
-    expect(text).toContain("steer_subagent");
+    expect(second.structuredContent).toMatchObject({ id, status: "error" });
 
     await lifecycle.get("session_shutdown")?.({}, ctx);
   });
@@ -291,14 +315,16 @@ describe("Agent tool — background resume wiring", () => {
     await lifecycle.get("session_shutdown")?.({}, ctx);
   });
 
-  // #368 — the turn limit a spawn enforces must reach a resume too. Neither
-  // resume branch handed the effective max_turns or a turn counter to the
-  // runner, so a resumed agent ran unbounded and its widget stayed at turn 1.
+  // #368: resume uses the original profile, not a caller-supplied limit or type.
+  function configureTurnLimit() {
+    writeFileSync(join(agentDir, "agents", "limited.md"), "---\ndescription: Limited\nmax_turns: 7\n---\nWork.\n");
+  }
   it.each(["aborted", "steered"] as const)("says when a foreground resume ended %s at its limit", async (status) => {
+    configureTurnLimit();
     const { pi, tools, lifecycle } = makePi();
     subagentsExtension(pi);
     const ctx = makeCtx(cwd);
-    const id = await spawnSettled(tools, ctx);
+    const id = await spawnSettled(tools, ctx, "limited");
 
     vi.mocked(resumeAgent).mockImplementation(async (_session, _prompt, options) => {
       options.onTurnEnd?.(3);
@@ -307,7 +333,7 @@ describe("Agent tool — background resume wiring", () => {
     });
     const res = await tools.get("Agent").execute(
       "resume-call",
-      { prompt: "keep going", description: "Keep going", subagent_type: "Explore", resume: id, run_in_background: false, max_turns: 7 },
+      { prompt: "keep going", description: "Keep going", subagent_type: "Explore", resume: id, run_in_background: false, max_turns: 3 },
       undefined,
       undefined,
       ctx,
@@ -316,7 +342,7 @@ describe("Agent tool — background resume wiring", () => {
     expect(res.details).toMatchObject({ agentId: id, status, turnCount: 3, maxTurns: 7, toolUses: 1 });
     expect(resultText(res)).toContain("partial answer");
     expect(resultText(res)).toContain("turn limit");
-    expect(resultText(res)).toContain("unfinished");
+    expect(res.structuredContent).toMatchObject({ id, status, result: "partial answer", limit: "turns" });
 
     await lifecycle.get("session_shutdown")?.({}, ctx);
   });
@@ -366,15 +392,16 @@ describe("Agent tool — background resume wiring", () => {
   });
 
   it("passes the effective turn limit and a turn counter to a background resume (#368)", async () => {
+    configureTurnLimit();
     const { pi, tools, lifecycle } = makePi();
     subagentsExtension(pi);
     const ctx = makeCtx(cwd);
-    const id = await spawnSettled(tools, ctx);
+    const id = await spawnSettled(tools, ctx, "limited");
 
     vi.mocked(resumeAgent).mockClear();
     await tools.get("Agent").execute(
       "resume-call",
-      { prompt: "keep going", description: "Keep going", subagent_type: "general-purpose", resume: id, run_in_background: true, max_turns: 7 },
+      { prompt: "keep going", description: "Keep going", subagent_type: "general-purpose", resume: id, run_in_background: true, max_turns: 3 },
       undefined,
       undefined,
       ctx,
@@ -390,15 +417,16 @@ describe("Agent tool — background resume wiring", () => {
   });
 
   it("passes the effective turn limit to a foreground resume (#368)", async () => {
+    configureTurnLimit();
     const { pi, tools, lifecycle } = makePi();
     subagentsExtension(pi);
     const ctx = makeCtx(cwd);
-    const id = await spawnSettled(tools, ctx);
+    const id = await spawnSettled(tools, ctx, "limited");
 
     vi.mocked(resumeAgent).mockClear();
     await tools.get("Agent").execute(
       "resume-call",
-      { prompt: "keep going", description: "Keep going", subagent_type: "general-purpose", resume: id, run_in_background: false, max_turns: 7 },
+      { prompt: "keep going", description: "Keep going", subagent_type: "general-purpose", resume: id, run_in_background: false, max_turns: 3 },
       undefined,
       undefined,
       ctx,

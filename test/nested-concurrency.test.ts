@@ -53,7 +53,7 @@ const nested = (manager: AgentManager, prompt: string, options: any = {}) =>
     ...options,
   });
 
-const LIMIT_MESSAGE = /Concurrent nested subagent limit reached\. You can run 2 nested subagents at once\. Do not retry\./;
+const LIMIT_MESSAGE = "Concurrent nested subagent limit reached (2).";
 
 describe("maxConcurrentNested", () => {
   let manager: AgentManager;
@@ -161,7 +161,8 @@ describe("maxConcurrentNested", () => {
     }, undefined, undefined, { cwd: "/tmp", model: undefined, modelRegistry: { find: () => undefined, getAvailable: () => [], getAll: () => [] } });
 
     expect(result.isError).toBe(true);
-    expect(result.content[0].text).toMatch(LIMIT_MESSAGE);
+    expect(result.content[0].text).toBe(LIMIT_MESSAGE);
+    expect(result.structuredContent).toMatchObject({ status: "error", error: LIMIT_MESSAGE });
     expect(manager.listAgents()).toHaveLength(2);
   });
 });

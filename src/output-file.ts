@@ -19,7 +19,7 @@ import type { AgentSession, AgentSessionEvent } from "@earendil-works/pi-coding-
  * reason `scopeModels` lives in model-scope.ts: a setting only one path can read
  * is a setting the other path silently ignores.
  */
-let outputTranscriptDefault = true;
+let outputTranscriptDefault = false;
 
 export function getOutputTranscriptDefault(): boolean { return outputTranscriptDefault; }
 export function setOutputTranscriptDefault(b: boolean): void { outputTranscriptDefault = b; }

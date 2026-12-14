@@ -49,11 +49,14 @@ export function agentRecordEntryData(record) {
         startedAt: record.startedAt,
         completedAt: record.completedAt,
         sessionFile: record.sessionFile,
+        sessionLeaf: record.sessionFile ? record.session?.sessionManager?.getLeafId?.() ?? undefined : undefined,
         outputFile: record.outputFile,
         handle: record.handle,
         alias: record.alias,
         worktreeLost: worktreeLost(record) || undefined,
         stopReason: record.stopReason,
+        modelStopReason: record.modelStopReason,
+        partial: record.partial,
         background: record.isBackground || undefined,
     };
 }

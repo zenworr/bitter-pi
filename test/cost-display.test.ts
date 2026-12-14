@@ -2,12 +2,8 @@
  * cost-display.test.ts — what `showCost` puts on each surface, and what it must
  * never put there.
  *
- * Two rules run through all of it. A cost is shown only when there is one to
- * show: a model pi has no rates for reports 0, and printing `$0.00` beside its
- * tokens would claim the run was measured and free. And each surface punctuates
- * its own — the stats line joins with `·`, the foreground result with `,`, the
- * `get_subagent_result` header with `|` — which is why the cost travels as a
- * number and is formatted at the end, not baked into the token string.
+ * Display cost only when pricing is available. Formatting belongs to the
+ * surface, not the token counter: zero can mean missing pricing, not free work.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -63,12 +59,9 @@ describe("cost display", () => {
       const { tools } = boot({ showCost: true });
       runSpending(COST);
 
-      const text = textOf(await spawn(tools));
-
-      expect(text).toContain("~$0.0123");
-      // Comma-joined with the rest, not glued to the token count with the "·"
-      // that the widget uses — the separator belongs to the surface.
-      expect(text).toMatch(/1\.2k token, ~\$0\.0123/);
+      const result = await spawn(tools);
+      expect(textOf(result)).toMatch(/1\.2k token \| Cost: ~\$0\.0123/);
+      expect(result.structuredContent.usage).toMatchObject({ totalTokens: 1200, cost: { total: COST } });
     });
 
     it("says nothing when the setting is off", async () => {
@@ -155,11 +148,14 @@ describe("cost display", () => {
       const { pi, tools } = boot({ showCost: false, defaultJoinMode: "async" });
       runSpending(COST);
 
-      await spawnBackground(tools);
-
+      const { id } = (await spawnBackground(tools)).structuredContent;
       const text = await notificationText(pi);
-      expect(text).toContain("<total_tokens>");
+      expect(text).toContain(`<task-id>${id}</task-id>`);
+      expect(text).toContain("<status>Done</status>");
+      expect(text).toContain("<result>done</result>");
       expect(text).not.toContain("estimated_cost_usd");
+      const read = await tools.get("get_subagent_result").execute("tc-2", { agent_id: id }, undefined, undefined, ctx());
+      expect(read.structuredContent.usage.totalTokens).toBe(1200);
     });
 
     it("omits it for a model with no pricing data", async () => {

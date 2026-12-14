@@ -533,7 +533,10 @@ describe("a completion pending while its agent is resumed", () => {
     const inline = resume(b, b.parentCtx, id, "again", false);
     await vi.advanceTimersByTimeAsync(0);
     runs.settle("again");
-    await inline;
+    const delivered = await inline;
+    expect(delivered.structuredContent.result).toContain("again done");
+    const read = await b.tools.get("get_subagent_result").execute("read", { agent_id: id }, undefined, undefined, b.parentCtx);
+    expect(read.structuredContent).toMatchObject({ alreadyRead: true, result: "again done" });
     turnEnd(b);
 
     const sent = sentContents(b);
@@ -586,7 +589,7 @@ describe("`group` join mode — one notification per turn's batch", () => {
     await vi.advanceTimersByTimeAsync(1_000);
     turnEnd(b);
 
-    expect(sentContents(b)).toEqual([expect.stringContaining("Background agent group completed: 2 agent(s) finished")]);
+    expect(sentContents(b)).toEqual([expect.stringMatching(/^2 agent\(s\) finished[\s\S]*fast-copy done[\s\S]*slow-copy done/)]);
   });
 
   it("delivers a batch that finished before its turn ended, once, at that turn's end", async () => {
@@ -604,7 +607,7 @@ describe("`group` join mode — one notification per turn's batch", () => {
     turnEnd(b);
 
     // The group alone — not each member again beside it.
-    expect(sentContents(b)).toEqual([expect.stringMatching(/^Background agent group completed: 2 agent\(s\) finished/)]);
+    expect(sentContents(b)).toEqual([expect.stringMatching(/^2 agent\(s\) finished[\s\S]*one done[\s\S]*two done/)]);
   });
 
   it("leaves out a member whose result was consumed before the group was sent", async () => {
@@ -640,7 +643,7 @@ describe("`group` join mode — one notification per turn's batch", () => {
     await vi.advanceTimersByTimeAsync(1_000);
     turnEnd(b);
 
-    expect(sentContents(b)).toEqual([expect.not.stringMatching(/^Background agent group completed/)]);
+    expect(sentContents(b)).toEqual([expect.stringMatching(/^<task-notification>/)]);
     expect(sentContents(b)[0]).toContain("solo done");
   });
 
@@ -654,7 +657,7 @@ describe("`group` join mode — one notification per turn's batch", () => {
 
     turnEnd(b);
 
-    expect(sentContents(b)).toEqual([expect.not.stringMatching(/^Background agent group completed/)]);
+    expect(sentContents(b)).toEqual([expect.stringMatching(/^<task-notification>/)]);
     expect(sentContents(b)[0]).toContain("solo done");
   });
 

@@ -47,6 +47,8 @@ export interface AgentRecordEntryData {
    * `persist_session: false`), which leaves nothing to come back to.
    */
   sessionFile?: string;
+  /** Child leaf at checkpoint or completion. A resume on another branch can append to the same file. */
+  sessionLeaf?: string;
   /**
    * The agent's `.output` transcript, when it writes one. It sits in the OS
    * temp dir, so it can be gone while the session file is not.
@@ -59,6 +61,8 @@ export interface AgentRecordEntryData {
   worktreeLost?: boolean;
   /** `session_end`: stopped by the session shutting down, not by the user. */
   stopReason?: AgentRecord["stopReason"];
+  modelStopReason?: AgentRecord["modelStopReason"];
+  partial?: boolean;
   /**
    * Set when it ran in the background. Only a background agent can be lost: a
    * foreground one ends with the parent's own tool call, which the parent sees.
@@ -93,11 +97,14 @@ export function agentRecordEntryData(record: AgentRecord): AgentRecordEntryData 
     startedAt: record.startedAt,
     completedAt: record.completedAt,
     sessionFile: record.sessionFile,
+    sessionLeaf: record.sessionFile ? record.session?.sessionManager?.getLeafId?.() ?? undefined : undefined,
     outputFile: record.outputFile,
     handle: record.handle,
     alias: record.alias,
     worktreeLost: worktreeLost(record) || undefined,
     stopReason: record.stopReason,
+    modelStopReason: record.modelStopReason,
+    partial: record.partial,
     background: record.isBackground || undefined,
   };
 }

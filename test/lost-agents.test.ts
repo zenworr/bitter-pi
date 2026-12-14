@@ -167,10 +167,9 @@ describe("a background agent the previous session lost", () => {
     expect(message.content).toContain(`<task-id>${id}</task-id>`);
     expect(message.content).toContain("<status>Stopped</status>");
     expect(message.content).toContain(`Background agent "Audit the parser" didn't finish before the previous session ended`);
-    expect(message.content).toContain("Resume it by calling the Agent tool with `resume` set to its id");
-    expect(message.details).toMatchObject({ id, status: "stopped" });
-    // The row's collapsed preview is its first line: whether it can be resumed.
-    expect(message.details.resultPreview.split("\n")[0]).toBe("lost when the previous session ended — resume with Agent({ resume })");
+    expect(message.content).toContain("<note>resumable</note>");
+    expect(message.details).toMatchObject({ id, status: "stopped", lostWork: true });
+    expect(message.details.resultPreview.split("\n")[0]).toBe("resumable");
     // Not repeated once in the session, and no marker entry: the notice is the record.
     expect(await second.prompt()).toBeUndefined();
     expect(records(branch).at(-1)).toMatchObject({ id, status: "running" });
@@ -234,9 +233,8 @@ describe("a background agent the previous session lost", () => {
     await second.start();
 
     const message = await second.prompt();
-    expect(message.content).toContain("It cannot be resumed — its session is gone.");
-    expect(message.content).not.toContain("Resume it by calling");
-    expect(message.details.resultPreview.split("\n")[0]).toBe("lost when the previous session ended — cannot be resumed: its session is gone");
+    expect(message.content).toContain("<note>cannot be resumed: its session is gone</note>");
+    expect(message.details.resultPreview.split("\n")[0]).toBe("cannot be resumed: its session is gone");
   });
 
   it("can be reopened with Agent({ resume }) under the same id", async () => {
@@ -324,7 +322,7 @@ describe("a background agent the previous session lost", () => {
 
     const message = await second.prompt();
     expect(message.content).toContain(`<task-id>${id}</task-id>\n<output-file>${outputFile}</output-file>\n<status>`);
-    expect(message.content).toContain("or check its output file for partial work, before assuming the task landed.");
+    expect(message.content).toContain("<note>resumable</note>");
     expect(message.details.outputFile).toBe(outputFile);
   });
 
@@ -347,7 +345,8 @@ describe("a background agent the previous session lost", () => {
   it("offers the transcript for partial work when the agent cannot be resumed", async () => {
     writeFileSync(join(hermetic!.dir, ".pi", "subagents.json"), JSON.stringify({ schedulingEnabled: false, outputTranscript: true }));
     const branch: any[] = [];
-    await startBackground(branch);
+    const { id } = await startBackground(branch);
+    const outputFile = records(branch)[0].outputFile as string;
     crash();
     rmSync(sessionFile);
 
@@ -355,7 +354,9 @@ describe("a background agent the previous session lost", () => {
     await second.start();
 
     const message = await second.prompt();
-    expect(message.content).toContain("It cannot be resumed — its session is gone. Check its output file for partial work.");
+    expect(message.content).toContain("<note>cannot be resumed: its session is gone</note>");
+    expect(message.content).toContain(`<output-file>${outputFile}</output-file>`);
+    expect(message.details).toMatchObject({ id, outputFile, status: "stopped" });
   });
 
   it("is reported again when the session ended before the notice reached the model", async () => {
@@ -456,7 +457,7 @@ describe("a background agent the previous session lost", () => {
       return { first, runningId: (running as any).details.agentId as string, queuedId: (queued as any).details.agentId as string };
     }
 
-    it("is reported after a crash, as never started, to be spawned again", async () => {
+    it("distinguishes a queued agent that never started from the interrupted run", async () => {
       const branch: any[] = [];
       const { queuedId } = await queueBehindOne(branch);
       expect(records(branch).at(-1)).toMatchObject({ id: queuedId, status: "queued", background: true });
@@ -466,11 +467,11 @@ describe("a background agent the previous session lost", () => {
       await second.start();
 
       const message = await second.prompt();
-      expect(message.content).toContain(`<task-id>${queuedId}</task-id>`);
-      expect(message.content).toContain("It was still queued for a slot when the previous session ended and never started, so there is nothing to resume. Spawn it again with the Agent tool if it is still needed.");
-      const row = message.details.others.find((d: any) => d.id === queuedId);
-      expect(row.resultPreview.split("\n")[0]).toBe("queued when the previous session ended, never started — spawn it again");
-      expect(row.resultPreview).not.toContain("Resume it by calling");
+      const notice = message.content.split("</task-notification>").find((item: string) => item.includes(`<task-id>${queuedId}</task-id>`));
+      expect(notice).toContain("<note>queued, never started</note>");
+      expect(notice).not.toContain("<note>resumable</note>");
+      const row = message.details.others.find((d: { id: string }) => d.id === queuedId);
+      expect(row.resultPreview.split("\n")[0]).toBe("queued, never started");
     });
 
     it("is not reported once stopped before it started", async () => {
@@ -501,7 +502,7 @@ describe("a background agent the previous session lost", () => {
       const message = await second.prompt();
       expect(message.content).toContain(`<task-id>${queuedId}</task-id>`);
       expect(message.content).not.toContain(`<task-id>${runningId}</task-id>`);
-      expect(message.content).toContain("Resume it by calling the Agent tool with `resume` set to its id");
+      expect(message.content).toContain("<note>resumable</note>");
     });
 
     it("reports a background resume still queued as resumable", async () => {

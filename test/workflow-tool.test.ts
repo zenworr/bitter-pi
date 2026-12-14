@@ -1672,7 +1672,7 @@ describe("workflowsEnabled — the master switch", () => {
   // for ... a handful you can name up front") routed "use 10 agents to explore
   // this folder" to SubagentWorkflow instead of 10 parallel Agent calls.
   it("adds no guideline that picks SubagentWorkflow over Agent", () => {
-    const guidelines: string[] = boot({}).tools.get("SubagentWorkflow").promptGuidelines;
+    const guidelines: string[] = boot({}).tools.get("SubagentWorkflow").promptGuidelines ?? [];
 
     expect(guidelines.filter((g) => /\bAgent\b|handful|number of agents/i.test(g))).toEqual([]);
   });

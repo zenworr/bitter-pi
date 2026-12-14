@@ -33,7 +33,7 @@ import { Type } from "typebox";
  */
 const isolationParamShape = {
     isolation: Type.Optional(StringEnum(["off", "worktree"], {
-        description: 'Isolation mode. Default "off". "off" runs the agent in the current checkout, the same as omitting the field. "worktree" creates a temporary git worktree so the agent works on an isolated copy of the repo (a copy cannot see uncommitted or staged changes in the main checkout).',
+        description: '"off" shares the current checkout (default). "worktree" uses a temporary Git checkout without staged or uncommitted changes.',
     })),
 };
 /**
@@ -73,7 +73,7 @@ export function resolveAgentInvocationConfig(agentConfig, params, opts) {
         modelInput: agentConfig?.model ?? params.model,
         modelFromParams: agentConfig?.model == null && params.model != null,
         thinking: (agentConfig?.thinking ?? params.thinking),
-        maxTurns: agentConfig?.maxTurns ?? params.max_turns,
+        maxTurns: agentConfig?.maxTurns,
         maxMinutes: params.max_minutes,
         inheritContext: agentConfig?.inheritContext ?? params.inherit_context ?? false,
         runInBackground: agentConfig?.runInBackground ?? params.run_in_background ?? opts?.defaultRunInBackground ?? false,

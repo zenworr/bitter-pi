@@ -155,6 +155,8 @@ describe("subagents:rpc:consume", () => {
     vi.mocked(runAgent).mockResolvedValue({ responseText: "TASK_EXECUTE_AGENT_OK" } as any);
     const { pi, bus } = await boot();
 
+    const reply = vi.fn();
+    bus.on("subagents:rpc:consume:reply:req-consume", reply);
     // Join the agent the way pi-tasks does — off the lifecycle event, not the tool.
     bus.on("subagents:completed", (data: unknown) => {
       bus.emit("subagents:rpc:consume", { requestId: "req-consume", agentId: (data as { id: string }).id });
@@ -163,6 +165,7 @@ describe("subagents:rpc:consume", () => {
     await spawnOverRpc(bus, "req-spawn-2");
     await new Promise(r => setTimeout(r, PAST_THE_HOLD_MS));
 
+    expect(reply).toHaveBeenCalledWith({ success: true });
     expect(notifications(pi)).toEqual([]);
   });
 

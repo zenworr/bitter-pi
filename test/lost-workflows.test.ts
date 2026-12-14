@@ -144,8 +144,9 @@ describe("a workflow run the previous session lost", () => {
     expect(message).toBeDefined();
     expect(message.content).toContain(`<task-id>${runId}</task-id>`);
     expect(message.content).toContain(`Background workflow "audit" (run ${runId}) didn't finish before the previous session ended`);
-    expect(message.content).toContain("call SubagentWorkflow with `resumeFromRunId` set to its run id");
-    expect(message.details.resultPreview.split("\n")[0]).toBe("lost when the previous session ended — resume with resumeFromRunId");
+    expect(message.content).toContain("<note>replay available</note>");
+    expect(message.details).toMatchObject({ id: runId, status: "stopped", lostWork: true });
+    expect(message.details.resultPreview.split("\n")[0]).toBe("replay available");
     // Not repeated once in the session, and no marker entry: the notice is the record.
     expect(await second.prompt()).toBeUndefined();
     expect(runs(branch).at(-1)).toMatchObject({ runId, status: "running" });
@@ -164,8 +165,9 @@ describe("a workflow run the previous session lost", () => {
     await second.start();
 
     const message = await second.prompt();
-    expect(message.content).toContain("Nothing of it can be replayed");
-    expect(message.content).not.toContain("resumeFromRunId");
+    expect(message.content).toContain(`<task-id>${runId}</task-id>`);
+    expect(message.content).toContain("<note>nothing to replay</note>");
+    expect(message.details.resultPreview.split("\n")[0]).toBe("nothing to replay");
     // A resume still runs: the tool says plainly that every agent runs live.
     agentsSettle(2);
     expect(textOf(await second.workflow({ resumeFromRunId: runId }))).toContain(`Nothing to replay from ${runId}`);

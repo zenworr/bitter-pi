@@ -85,25 +85,15 @@ describe("status note reaches the parent through the real handlers", () => {
     );
 
     const out = textOf(res);
-    // Exact lead clause, not just "turn limit": a steered/aborted mix-up would
-    // otherwise slip through, and they are different outcomes.
-    expect(out).toContain("aborted at the turn limit");
-    expect(out).toContain("partial work so far");     // partial result still delivered
-    expect(out).not.toContain("STOPPED BY THE USER"); // not mislabelled as a user stop
-
-    // The two answers a foreground parent needs: is this all of it, and is the
-    // task done. The first is what #174 turned on — the parent has no agent id,
-    // so it must not read "partial" as "go fetch the rest".
-    expect(out).toContain("everything the agent produced is above");
-    expect(out).toContain("the task is unfinished");
-    // State only, never an instruction to act (see getForegroundOutcomeNote):
-    // advising a fresh run to save one wasted tool call is a bet nothing here
-    // can measure. And naming the tool we steer away from only raises its salience.
+    expect(res.structuredContent).toMatchObject({ status: "aborted", partial: true, result: "partial work so far" });
+    expect(out).toMatch(/aborted.*turn limit/i);
+    expect(out).toContain("partial work so far");
+    expect(out).not.toContain("STOPPED BY THE USER");
     expect(out).not.toContain("re-spawn");
     expect(out).not.toContain("get_subagent_result");
   });
 
-  it("foreground user-stop → tells the parent NOT to restart it unasked", async () => {
+  it("foreground user-stop → identifies a user cancellation without prescribing a response", async () => {
     // Pi delivers a user ESC as an abort on the tool's signal; the manager wires
     // that to abort(id) (#44), landing the record on "stopped" — deliberately
     // distinct from a turn-limit "aborted", because the correct next action is
@@ -130,12 +120,11 @@ describe("status note reaches the parent through the real handlers", () => {
     parent.abort(); // the user hits ESC
     finish({ responseText: "partial work so far", session: { dispose: vi.fn() }, aborted: false, steered: false });
 
-    const out = textOf(await call);
-    expect(out).toContain("STOPPED BY THE USER");
-    expect(out).toContain("everything the agent produced is above");
-    // Same claim, same confidence, same words as the aborted case — only the
-    // lead clause distinguishes them.
-    expect(out).toContain("the task is unfinished");
+    const res = await call;
+    const out = textOf(res);
+    expect(res.structuredContent).toMatchObject({ status: "stopped", stopReason: "user", partial: true });
+    expect(out).toMatch(/stopped by the user/i);
+    expect(out).toContain("partial work so far");
     // State only, here most of all. Advice to re-spawn would re-run work a human
     // deliberately killed; advice to ask first presumes someone is there to ask,
     // which is false under `pi -p`, scheduled jobs, and background-driven runs.

@@ -142,8 +142,9 @@ describe("stop_subagent", () => {
     caller.abort();
     await call.catch(() => {});
 
-    const early = textOf(await tools.get("get_subagent_result").execute("tc3", { agent_id: id }, undefined, undefined, ctx()));
-    expect(early).toContain("is stopping");
+    const early = await tools.get("get_subagent_result").execute("tc3", { agent_id: id }, undefined, undefined, ctx());
+    expect(early.structuredContent).toMatchObject({ id, status: "stopped", settling: true });
+    expect(textOf(early)).toMatch(/settling/i);
 
     finish({ responseText: "late partial", session: { dispose: vi.fn() }, aborted: false, steered: false });
     const late = textOf(await tools.get("get_subagent_result").execute("tc4", { agent_id: id, wait: true }, undefined, undefined, ctx()));
@@ -167,7 +168,7 @@ describe("stop_subagent", () => {
       "tc4", { prompt: "again", description: "d", subagent_type: "general-purpose", resume: id }, undefined, undefined, ctx(),
     ));
 
-    expect(out).toContain("has not returned yet");
+    expect(out).toMatch(/tool call in progress/i);
   });
 
   it("reports an unknown agent", async () => {
@@ -204,9 +205,9 @@ describe("get_subagent_result", () => {
     const { pi, tools } = makePi();
     subagentsExtension(pi);
 
-    const out = textOf(await tools.get("get_subagent_result").execute("tc2", {}, undefined, undefined, ctx()));
-
-    expect(out).toBe("No agents in this session.");
+    const result = await tools.get("get_subagent_result").execute("tc2", {}, undefined, undefined, ctx());
+    expect(result.structuredContent).toEqual([]);
+    expect(textOf(result)).toMatch(/no .*agents/i);
   });
 
   it("stops waiting at timeout_ms and leaves the agent running", async () => {
@@ -215,12 +216,13 @@ describe("get_subagent_result", () => {
     subagentsExtension(pi);
     const id = await spawnBackground(tools);
 
-    const out = textOf(await tools.get("get_subagent_result").execute(
+    const result = await tools.get("get_subagent_result").execute(
       "tc2", { agent_id: id, wait: true, timeout_ms: 20 }, undefined, undefined, ctx(),
-    ));
-
+    );
+    expect(result.structuredContent).toMatchObject({ id, status: "running", timedOut: true });
+    const out = textOf(result);
     expect(out).toContain("Status: running");
-    expect(out).toContain("the wait timed out");
+    expect(out).toMatch(/wait timed out/i);
     const list = textOf(await tools.get("get_subagent_result").execute("tc3", {}, undefined, undefined, ctx()));
     expect(list).toContain("running");
   });
@@ -267,10 +269,11 @@ describe("get_subagent_result", () => {
 
     const call = getResult.execute("tc2", { agent_id: [first, second], wait: "any" }, undefined, undefined, ctx());
     finish[1]("SECOND_DONE");
-    const out = textOf(await call);
-
+    const result = await call;
+    const out = textOf(result);
+    expect(result.structuredContent).toMatchObject([{ id: first, status: "running" }, { id: second, result: "SECOND_DONE" }]);
     expect(out).toContain("SECOND_DONE");
-    expect(out).toContain("Agent is still running.");
+    expect(out).toContain("Status: running");
     expect(out).not.toContain("timed out");
 
     finish[0]("FIRST_DONE");
@@ -292,7 +295,7 @@ describe("get_subagent_result", () => {
 
     const out = textOf(await getResult.execute("tc2", { agent_id: [first, second, "nobody"], wait: "any" }, undefined, undefined, ctx()));
     expect(out).toContain("FIRST_DONE");
-    expect(out).toContain("Agent is still running.");
+    expect(out).toContain("Status: running");
     expect(out).toContain('Agent not found: "nobody"');
 
     let returned = false;
@@ -352,12 +355,13 @@ describe("get_subagent_result", () => {
     const second = await spawnBackground(tools, "second");
     finish[0]("FIRST_DONE");
 
-    const out = textOf(await tools.get("get_subagent_result").execute(
+    const result = await tools.get("get_subagent_result").execute(
       "tc2", { agent_id: [first, second], wait: "all", timeout_ms: 20 }, undefined, undefined, ctx(),
-    ));
-
+    );
+    expect(result.structuredContent).toMatchObject([{ id: first, result: "FIRST_DONE" }, { id: second, timedOut: true }]);
+    const out = textOf(result);
     expect(out).toContain("FIRST_DONE");
-    expect(out).toContain("the wait timed out");
+    expect(out).toMatch(/wait timed out/i);
     finish[1]("SECOND_DONE");
   });
 

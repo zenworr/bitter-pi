@@ -74,7 +74,7 @@ export const SETTING_DEFAULTS = {
     sessionLayout: "per-parent",
     cacheRetention: "inherit",
     widgetMode: "background",
-    outputTranscript: true,
+    outputTranscript: false,
     worktreeIsolation: true,
     workflowsEnabled: undefined,
     maxSubagentDepth: 2,

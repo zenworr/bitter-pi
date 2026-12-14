@@ -9,12 +9,14 @@ import { abortable } from "./abortable.js";
 import { BUILTIN_TOOL_NAMES, getAgentConfig, getConfig, getMemoryToolNames, getReadOnlyMemoryToolNames, getToolNamesForType } from "./agent-types.js";
 import { getCacheRetention, installCacheRetention } from "./cache-retention.js";
 import { runInChildSessionContext } from "./child-context.js";
-import { buildParentContext, extractText } from "./context.js";
+import { buildParentContext, dispatchHistory, extractText, onHistoryDisposal } from "./context.js";
 import { deniedToolNames } from "./custom-agents.js";
 import { DEFAULT_AGENTS } from "./default-agents.js";
 import { detectEnv } from "./env.js";
 import { FairTurnQueue } from "./fair-turn-queue.js";
+import { historyFiles } from "./history.js";
 import { buildMemoryBlock, buildReadOnlyMemoryBlock } from "./memory.js";
+import { resolveModel } from "./model-resolver.js";
 import { createNestedSubagentTools, formatChildCompletions, getMaxSubagentDepth } from "./nested-tools.js";
 import { buildAgentPrompt, inheritableParentPrompt } from "./prompts.js";
 import { preloadSkills } from "./skill-loader.js";
@@ -31,6 +33,8 @@ export const SUBAGENT_TOOL_NAMES = {
     GET_RESULT: "get_subagent_result",
     STEER: "steer_subagent",
     STOP: "stop_subagent",
+    HISTORY: "subagent_history_file",
+    PARENT_HISTORY: "parent_history_file",
 };
 /** Names of tools registered by this extension that subagents must NOT inherit. */
 const EXCLUDED_TOOL_NAMES = Object.values(SUBAGENT_TOOL_NAMES);
@@ -344,6 +348,7 @@ export function installExtensionToolScope(session, ctx) {
     };
 }
 const backgrounds = new WeakMap();
+const childHistory = new WeakMap();
 /**
  * Inline extension that applies the subagent's tool scope to calls a tool makes
  * through `ctx.executeTool()` — codemode scripts calling MCP tools. pi runs those
@@ -355,12 +360,17 @@ const SCOPE_GATE_NAME = "pi-subagents-scope";
 // Child loops share Pi's UI thread. Space out simultaneous transitions to tools
 // and the next model call, not token deltas or the work itself.
 const childCompletions = new FairTurnQueue();
-function scopeGateExtension(gate) {
+function scopeGateExtension(gate, resetHistory) {
     return {
         name: SCOPE_GATE_NAME,
         hidden: true,
         factory: (ext) => {
             gate.events = ext.events;
+            if (resetHistory) {
+                ext.on("agent_end", resetHistory);
+                ext.on("session_tree", resetHistory);
+                ext.on("session_shutdown", resetHistory);
+            }
             ext.on("message_end", async ({ message }) => {
                 if (message.role === "assistant" || message.role === "toolResult")
                     await childCompletions.wait();
@@ -435,23 +445,12 @@ export const STOP_SETTLE_TIMEOUT_MS = 5_000;
  * Priority: explicit option > config.model > parent model.
  */
 export function resolveDefaultModel(parentModel, registry, configModel) {
-    if (configModel) {
-        const slashIdx = configModel.indexOf("/");
-        if (slashIdx !== -1) {
-            const provider = configModel.slice(0, slashIdx);
-            const modelId = configModel.slice(slashIdx + 1);
-            // Build a set of available model keys for fast lookup
-            const available = registry.getAvailable?.();
-            const availableKeys = available
-                ? new Set(available.map((m) => `${m.provider}/${m.id}`))
-                : undefined;
-            const isAvailable = (p, id) => !availableKeys || availableKeys.has(`${p}/${id}`);
-            const found = registry.find(provider, modelId);
-            if (found && isAvailable(provider, modelId))
-                return found;
-        }
-    }
-    return parentModel;
+    if (!configModel)
+        return parentModel;
+    const resolved = resolveModel(configModel, registry);
+    if (typeof resolved === "string")
+        throw new Error(resolved);
+    return resolved;
 }
 /**
  * Pi can omit an overflow or retry attempt from session.messages BEFORE it
@@ -463,6 +462,8 @@ function collectOutcome(session) {
     let cursor = session.messages.length;
     let observed = false;
     let progress = "";
+    let modelStopReason;
+    let fallback = false;
     let text = "";
     let failure;
     const pending = new Set();
@@ -482,8 +483,10 @@ function collectOutcome(session) {
         // partial output for the caller, but never promote it to a retry's answer.
         if (!failure && text)
             progress = text;
-        const answer = extractText(message.content ?? []).trim();
-        text = answer || streamed.trim() || progress;
+        const answer = extractText(message.content ?? []).trim() || streamed.trim();
+        modelStopReason = message.stopReason;
+        fallback = !answer && !!progress;
+        text = answer || progress;
         pending.clear();
         failure = undefined;
         if (message.stopReason === "error") {
@@ -493,8 +496,8 @@ function collectOutcome(session) {
             // Manager stops and hard limits take precedence over a provider abort.
             failure = message.errorMessage?.trim() || "run was aborted";
         }
-        else if (message.stopReason === "length" && !answer) {
-            failure = "run hit the output token limit before producing any text";
+        else if (message.stopReason === "length") {
+            failure = answer ? "run hit the output token limit; answer truncated" : "run hit the output token limit before producing any text";
         }
         else if (message.stopReason === "toolUse") {
             for (const block of message.content)
@@ -521,7 +524,7 @@ function collectOutcome(session) {
                 while (cursor < session.messages.length)
                     accept(session.messages[cursor++]);
             }
-            return { text, failure };
+            return { text, failure, modelStopReason, partial: fallback || modelStopReason === "length" || undefined };
         },
     };
 }
@@ -642,7 +645,7 @@ function observeRun(session, options, stopper) {
             if (!run.steered) {
                 run.steered = true;
                 run.limit = "time";
-                session.steer("You have reached your time limit. Wrap up immediately — provide your final answer now.").catch(() => { });
+                session.steer("Time limit reached. Finish now.").catch(() => { });
             }
             after(TIME_LIMIT_GRACE_MS, () => hardAbort("time"));
         });
@@ -656,7 +659,7 @@ function observeRun(session, options, stopper) {
                 if (!run.steered && turnCount >= options.maxTurns) {
                     run.steered = true;
                     run.limit = "turns";
-                    session.steer("You have reached your turn limit. Wrap up immediately — provide your final answer now.");
+                    session.steer("Turn limit reached. Finish now.");
                 }
                 else if (run.steered && turnCount >= options.maxTurns + graceTurns) {
                     hardAbort("turns");
@@ -736,6 +739,8 @@ function createStopper() {
             if (session && !stopped.signal.aborted)
                 backgrounds.get(session)?.close();
             clearTimeout(timer);
+            if (session)
+                return childHistory.get(session)?.reset();
         },
     };
 }
@@ -835,7 +840,7 @@ export async function runAgent(ctx, type, prompt, options) {
     }
     finally {
         cleanupAbort();
-        stopper.dispose();
+        await stopper.dispose();
     }
 }
 async function startAndRunAgent(stopper, ctx, type, prompt, options) {
@@ -846,6 +851,8 @@ async function startAndRunAgent(stopper, ctx, type, prompt, options) {
     // Filesystem work happens in effectiveCwd; config discovery in configCwd.
     // They differ only for SpawnOptions.cwd spawns (config stays with the parent).
     const configCwd = options.configCwd ?? effectiveCwd;
+    const inherit = options.inheritContext && !options.resumeSessionFile;
+    const parentHistory = inherit ? options.parentHistory ?? dispatchHistory(ctx) : undefined;
     // Capture the same tool policy as the agent definition, before another
     // spawn can reload the definitions while this one is waiting.
     let toolNames = getToolNamesForType(type);
@@ -913,7 +920,6 @@ async function startAndRunAgent(stopper, ctx, type, prompt, options) {
     // set `allowed_subagents` and a nestedRuntime was provided — and never when
     // isolated. Their names collide with EXCLUDED_TOOL_NAMES by design, so the
     // scoping below re-admits them explicitly (registry deny + active-set narrow).
-    // Decided before the prompt is built, which says so when the agent delegates.
     const effectiveMaxDepth = options.nestedRuntime?.maxSubagentDepth ?? getMaxSubagentDepth();
     // At (or past) the cap this agent can never spawn, so it can never own a child
     // to fetch from or steer either — inject nothing rather than three tools whose
@@ -927,23 +933,26 @@ async function startAndRunAgent(stopper, ctx, type, prompt, options) {
     // Agent tool, and the workflow script is what fans out. A custom agent's own
     // `allowed_subagents` still applies.
     const builtinInWorkflow = options.workflow === true && agentConfig?.isDefault === true;
-    const nestedTools = agentConfig?.allowedSubagents && nestedRuntime && !isolated && !builtinInWorkflow
+    const allowedSubagents = agentConfig?.allowedSubagents;
+    const canDelegate = allowedSubagents && nestedRuntime && !isolated && !builtinInWorkflow;
+    const shareParent = inherit && !disallowedSet?.has(SUBAGENT_TOOL_NAMES.PARENT_HISTORY);
+    const files = canDelegate || (shareParent && parentHistory && !isolated) ? historyFiles() : undefined;
+    const nestedTools = canDelegate
         ? createNestedSubagentTools({
             manager: nestedRuntime.manager,
             pi: options.pi,
             parentAgentId: nestedRuntime.parentAgentId,
             depth: nestedRuntime.depth,
             maxSubagentDepth: effectiveMaxDepth,
-            allowedSubagents: agentConfig.allowedSubagents,
+            allowedSubagents,
+            files,
             configCwd,
         })
         : [];
-    const nestedToolNames = new Set(nestedTools.map(tool => tool.name));
-    // Only where the built-in general-purpose can actually spawn — not in a
-    // workflow, at the depth cap, isolated, or with `Agent` disallowed.
-    if (agentConfig?.isDefault && nestedToolNames.has("Agent") && !disallowedSet?.has("Agent")) {
-        extras.delegationGuideline = true;
+    if (shareParent && parentHistory && files) {
+        nestedTools.push(files.parentTool(parentHistory));
     }
+    const nestedToolNames = new Set(nestedTools.map(tool => tool.name));
     // Build system prompt from agent config
     let systemPrompt;
     if (agentConfig) {
@@ -1044,7 +1053,7 @@ async function startAndRunAgent(stopper, ctx, type, prompt, options) {
             { name: "tool-search", factory: createToolSearchExtension(), builtin: true, replaceable: true },
             { name: "mcp", factory: createMcpExtension(), builtin: true, replaceable: true },
             // Under `noExtensions` the static allowlist gates the registry itself.
-            ...(noExtensions ? [] : [scopeGateExtension(nestedCallGate)]),
+            ...(noExtensions ? [] : [scopeGateExtension(nestedCallGate, files?.reset)]),
         ],
         // Mirrors pi's CLI: `--no-mcp` keeps MCP out of subagents too, and `--no-extensions`
         // keeps all the built-ins out. Discovered extensions still follow `extensions:`.
@@ -1329,15 +1338,19 @@ async function startAndRunAgent(stopper, ctx, type, prompt, options) {
         throw stoppedDuringStartup();
     }
     const { session, modelFallbackMessage } = created;
+    // Never send a saved conversation to a fallback provider.
+    if (modelFallbackMessage) {
+        session.dispose();
+        throw new Error(`Agent not started: ${modelFallbackMessage}`);
+    }
+    if (files) {
+        childHistory.set(session, files);
+        onHistoryDisposal(session.sessionId, files.reset);
+    }
     nestedCallGate.events?.emit("pi-background:child:v1", {
         attach: (background) => backgrounds.set(session, background),
     });
     stopper.attach(session);
-    // Pi could not use the model the reopened conversation recorded and fell back
-    // to its default. Warned the way pi warns at its own session start, and the
-    // way an out-of-scope model is warned: to the user, not the model.
-    if (modelFallbackMessage)
-        ctx.ui.notify(modelFallbackMessage, "warning");
     // Before bindExtensions, so session_start handlers already see the wrapper.
     installCacheRetention(session, agentConfig?.cacheRetention ?? getCacheRetention());
     const baseSessionName = agentConfig?.name ?? type;
@@ -1381,16 +1394,8 @@ async function startAndRunAgent(stopper, ctx, type, prompt, options) {
     }
     options.onSessionCreated?.(session);
     const run = observeRun(session, { ...options, maxTurns: resolveEffectiveMaxTurns(type, options.maxTurns) }, stopper);
-    // Build the effective prompt: optionally prepend parent context. Only for a
-    // fresh conversation — a reopened one already holds its history, and a live
-    // resume never re-sends the parent's either.
-    let effectivePrompt = prompt;
-    if (options.inheritContext && !options.resumeSessionFile) {
-        const parentContext = buildParentContext(ctx);
-        if (parentContext) {
-            effectivePrompt = parentContext + prompt;
-        }
-    }
+    // Isolated and text-only hosts cannot expose a history file.
+    const effectivePrompt = shareParent && (isolated || !parentHistory) ? buildParentContext(ctx, parentHistory) + prompt : prompt;
     let structuredRetried = false;
     let abandoned;
     const promptWithin = prompter(session, stopper, prompting => { abandoned = prompting; });
@@ -1421,7 +1426,7 @@ async function startAndRunAgent(stopper, ctx, type, prompt, options) {
     finally {
         run.unsubscribe();
     }
-    const { text: responseText, failure } = run.outcome();
+    const { text: responseText, failure, modelStopReason, partial } = run.outcome();
     // A child asked for structured output that never gave any has failed, however
     // articulate its prose was. Reported through `failure` so it travels the same
     // path as a provider error rather than arriving as a successful empty answer.
@@ -1437,7 +1442,10 @@ async function startAndRunAgent(stopper, ctx, type, prompt, options) {
         steered: run.steered,
         limit: run.limit,
         ...(abandoned ? { abandoned } : {}),
-        failure: failure ?? structuredFailure,
+        modelStopReason,
+        partial,
+        // A validated workflow payload is independent of the final prose.
+        failure: modelStopReason === "length" && structuredCapture?.json !== undefined ? undefined : failure ?? structuredFailure,
         ...(structuredCapture?.json !== undefined ? { structuredJson: structuredCapture.json } : {}),
         ...(structuredRetried ? { structuredRetried } : {}),
     };
@@ -1465,7 +1473,7 @@ export async function resumeAgent(session, prompt, options) {
     finally {
         run.unsubscribe();
         cleanupAbort();
-        stopper.dispose();
+        await stopper.dispose();
     }
     return {
         ...run.outcome(),
@@ -1481,39 +1489,4 @@ export async function resumeAgent(session, prompt, options) {
  */
 export async function steerAgent(session, message) {
     await session.steer(message);
-}
-/**
- * Get the subagent's conversation messages as formatted text.
- */
-export function getAgentConversation(session) {
-    const parts = [];
-    for (const msg of session.messages) {
-        if (msg.role === "user") {
-            const text = typeof msg.content === "string"
-                ? msg.content
-                : extractText(msg.content);
-            if (text.trim())
-                parts.push(`[User]: ${text.trim()}`);
-        }
-        else if (msg.role === "assistant") {
-            const textParts = [];
-            const toolCalls = [];
-            for (const c of msg.content) {
-                if (c.type === "text" && c.text)
-                    textParts.push(c.text);
-                else if (c.type === "toolCall")
-                    toolCalls.push(`  Tool: ${c.name ?? c.toolName ?? "unknown"}`);
-            }
-            if (textParts.length > 0)
-                parts.push(`[Assistant]: ${textParts.join("\n")}`);
-            if (toolCalls.length > 0)
-                parts.push(`[Tool Calls]:\n${toolCalls.join("\n")}`);
-        }
-        else if (msg.role === "toolResult") {
-            const text = extractText(msg.content);
-            const truncated = text.length > 200 ? text.slice(0, 200) + "..." : text;
-            parts.push(`[Tool Result (${msg.toolName})]: ${truncated}`);
-        }
-    }
-    return parts.join("\n\n");
 }

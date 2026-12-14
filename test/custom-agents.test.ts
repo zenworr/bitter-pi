@@ -1187,6 +1187,10 @@ Prompt.`);
       expect(roundTrip({ builtinToolNames: [] }).builtinToolNames).toEqual([]);
     });
 
+    it.each([true, false, undefined])("preserves output_transcript: %s", (outputTranscript) => {
+      expect(roundTrip({ outputTranscript }).outputTranscript).toBe(outputTranscript);
+    });
+
     it("preserves the scalar and list fields it writes", () => {
       const loaded = roundTrip({
         displayName: "RT",

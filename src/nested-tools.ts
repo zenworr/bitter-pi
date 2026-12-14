@@ -17,7 +17,9 @@ import {
   resolveEnabledTypeIn,
   resolveTypeIn,
 } from "./agent-types.js";
+import { type ControlData, controlData, controlSchema } from "./control-result.js";
 import { loadCustomAgents } from "./custom-agents.js";
+import type { historyFiles } from "./history.js";
 import { isolationParam, resolveAgentInvocationConfig } from "./invocation-config.js";
 import { resolveModel } from "./model-resolver.js";
 import { checkModelScope } from "./model-scope.js";
@@ -27,7 +29,7 @@ import {
   streamToOutputFile,
   writeInitialEntry,
 } from "./output-file.js";
-import { getForegroundOutcomeNote, getStatusNote, partialOutputSuffix } from "./status-note.js";
+import { getStatusNote, partialOutputSuffix } from "./status-note.js";
 import type {
   AgentConfig,
   AgentInvocation,
@@ -94,6 +96,7 @@ export interface NestedAgentManager {
   getRecord(id: string): AgentRecord | undefined;
   listAgents(): AgentRecord[];
   abort(id: string): boolean;
+  isSettling?(id: string): boolean;
   resume(id: string, prompt: string, signal?: AbortSignal, options?: { maxTurns?: number; maxMinutes?: number }): Promise<AgentRecord | undefined>;
   /** The children `parentId` owns whose runs have settled. */
   settledChildren(parentId: string): AgentRecord[];
@@ -111,57 +114,32 @@ export interface NestedToolContext {
   allowedSubagents: "all" | string[];
   /** Root used for agent/config discovery; may differ from the agent's working directory. */
   configCwd: string;
+  files?: ReturnType<typeof historyFiles>;
 }
 
-function textResult(text: string, isError = false) {
-  return { content: [{ type: "text" as const, text }], isError, details: {} };
+function textResult(text: string, structuredContent: ControlData | ControlData[], isError = false) {
+  return { content: [{ type: "text" as const, text }], isError, details: {}, structuredContent };
+}
+
+function controlError(error: string) {
+  return textResult(error, { status: "error", error }, true);
 }
 
 function ownsRecord(record: AgentRecord | undefined, parentAgentId: string): record is AgentRecord {
   return record?.parentAgentId === parentAgentId;
 }
 
-/**
- * How the caller received this record, which decides the outcome wording.
- *
- *   - "inline": a foreground spawn or a resume. The full output is in this very
- *     result and no agent id was handed back, so the note must say there is
- *     nothing left to fetch — otherwise the parent invents an id, calls
- *     `get_subagent_result`, and hits "not owned by this parent" (#174, the same
- *     trap the top-level foreground path fell into).
- *   - "fetched": `get_subagent_result` on a background child. The parent holds a
- *     valid id and can poll again, so the background wording applies.
- */
-type ResultPosition = "inline" | "fetched";
-
-function formatRecord(record: AgentRecord, position: ResultPosition): string {
+function formatRecord(record: AgentRecord): string {
   if (record.status === "error") {
     return `Agent failed: ${record.error ?? "unknown error"}${partialOutputSuffix(record)}`;
   }
   if (record.status === "queued" || record.status === "running") {
     return `Agent ${record.id} is ${record.status}.`;
   }
-  if (record.stopping) return `Agent ${record.id} is stopping; its partial output lands within seconds.`;
-  // A truncated run must not read as a finished one. The top-level path carries
-  // this in its result headline; a nested result has no headline, so the note
-  // leads — appended, it would look like part of the child's own output.
+  if (record.stopping) return `Agent ${record.id} is stopping.`;
   const text = record.result?.trim() || record.error?.trim() || "No output.";
-  const note = position === "inline"
-    ? getForegroundOutcomeNote(record)
-    : getStatusNote(record);
+  const note = getStatusNote(record);
   return note ? `Nested agent${note}.\n\n${text}` : text;
-}
-
-/**
- * `formatRecord` for a result the parent's model is about to read. Marked
- * consumed once its run has settled, so the runner does not deliver it again
- * before the parent's run ends. The run, not the status: a child stopped from
- * the UI says "stopped" at once but gets its final text only when its run
- * unwinds, and the drain must still deliver that.
- */
-function readRecord(record: AgentRecord, position: ResultPosition, context: NestedToolContext): string {
-  if (context.manager.settledChildren(context.parentAgentId).includes(record)) record.resultConsumed = true;
-  return formatRecord(record, position);
 }
 
 /**
@@ -173,7 +151,7 @@ export function formatChildCompletions(records: readonly AgentRecord[]): string 
   const header = records.length === 1
     ? "A background nested agent you started finished:"
     : `${records.length} background nested agents you started finished:`;
-  const blocks = records.map(r => `Agent ${r.id} (${r.description}):\n${formatRecord(r, "fetched")}`);
+  const blocks = records.map(r => `Agent ${r.id} (${r.description}):\n${formatRecord(r)}`);
   return [header, ...blocks].join("\n\n");
 }
 
@@ -200,61 +178,70 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
     ? formatAgentTypeList(available, name => getAgentConfigIn(registry, name), getToolDescriptionMode() === "compact")
     : "none";
 
+  function report(record: AgentRecord, read = true) {
+    const data = controlData(record, read);
+    if (record.stopping || (data.partial && context.manager.isSettling?.(record.id))) data.settling = true;
+    return data;
+  }
+
+  function readRecord(record: AgentRecord, settled = context.manager.settledChildren(context.parentAgentId).includes(record)) {
+    // A stopped child can still be unwinding; don't consume its output early.
+    const data = report(record);
+    if (settled) record.resultConsumed = true;
+    const text = (data.settling ? "Still settling.\n" : "") + formatRecord(record);
+    return { data, text };
+  }
+
+  function inline(record: AgentRecord) {
+    const { data, text } = readRecord(record);
+    return textResult(`Agent ${record.id}:\n${text}`, data, record.status === "error");
+  }
+
   const agentTool = defineTool({
     name: NESTED_TOOL_NAMES[0],
     label: "Agent",
-    promptSnippet: "Delegate a task to an allowed child agent or resume one",
-    description:
-      "Launch a child-safe nested subagent for bounded delegated work. " +
-      "Only use agent types allowed by this parent agent; nesting is depth-limited.\n\n" +
-      `Available agent types and the tools they have access to:\n${typeList}\n\n` +
-      // The runner keeps the parent's run open until its background children
-      // report (`drainChildren` in agent-runner.ts), so the parent must not
-      // hand in an answer that calls them still running.
-      "A background nested agent reports back when it finishes: your run continues with its result before you return, so never report it as still running.",
+    promptSnippet: "Start or resume a child agent",
+    description: `Start or resume a child agent. Background results arrive before this run ends.\n${typeList}`,
+    outputSchema: controlSchema,
     parameters: Type.Object({
-      prompt: Type.String({ description: "Self-contained task for the nested agent." }),
-      description: Type.String({ description: "Short 3-5 word task description." }),
-      subagent_type: Type.String({ description: `Allowed nested agent type. Available: ${available.join(", ") || "none"}.` }),
-      model: Type.Optional(Type.String({ description: "Optional provider/model override." })),
-      thinking: Type.Optional(Type.String({ description: "Optional thinking level." })),
-      max_turns: Type.Optional(Type.Number({ minimum: 1 })),
+      prompt: Type.String({ description: "Task or follow-up." }),
+      description: Type.String({ description: "Task label." }),
+      subagent_type: Type.String({ description: "Profile name. Ignored on resume." }),
+      model: Type.Optional(Type.String({ description: "Exact provider/model or unique shorthand." })),
+      thinking: Type.Optional(Type.String({ description: "Thinking level." })),
       max_minutes: Type.Optional(Type.Number({
-        description: "Wall-clock limit in minutes: told to wrap up at the limit, stopped one minute later.",
+        description: "Minutes until wrap-up, then one minute until stopped.",
         exclusiveMinimum: 0,
       })),
       run_in_background: Type.Optional(
         Type.Boolean({
-          description: "Defaults to false for nested spawns — the call blocks and returns the child's result inline. Set true to run it alongside your own work; you receive its result before your run ends.",
+          description: "Return an ID instead of waiting for the result. Default false unless pinned.",
         }),
       ),
-      resume: Type.Optional(Type.String({ description: "Resume a nested agent owned by this parent." })),
-      isolated: Type.Optional(Type.Boolean()),
-      inherit_context: Type.Optional(Type.Boolean()),
+      resume: Type.Optional(Type.String({ description: "Finished child ID. Resumes inline with the original model and thinking level." })),
+      isolated: Type.Optional(Type.Boolean({ description: "Disable extensions and skills." })),
+      inherit_context: Type.Optional(Type.Boolean({ description: "Grant access to parent history." })),
       ...isolationParam(isWorktreeIsolationEnabled()),
     }),
     execute: async (_toolCallId, params, signal, _onUpdate, ctx) => {
       if (params.resume) {
         const existing = context.manager.getRecord(params.resume);
         if (!ownsRecord(existing, context.parentAgentId)) {
-          return textResult(`Nested agent not found or not owned by this parent: "${params.resume}".`, true);
+          return controlError(`Nested agent not found or not owned by this parent: "${params.resume}".`);
         }
         // Frontmatter authoritative, as on the spawn path; the manager falls
         // back to the limit the child was spawned with, then the default.
         const resumed = await context.manager.resume(params.resume, params.prompt, signal, {
-          maxTurns: getAgentConfigIn(loadRegistry(), existing.type)?.maxTurns ?? params.max_turns,
+          maxTurns: getAgentConfigIn(loadRegistry(), existing.type)?.maxTurns,
           maxMinutes: params.max_minutes,
         });
         return resumed
-          ? textResult(readRecord(resumed, "inline", context), resumed.status === "error")
-          : textResult(`Failed to resume nested agent "${params.resume}".`, true);
+          ? inline(resumed)
+          : controlError(`Failed to resume nested agent "${params.resume}".`);
       }
 
       if (context.depth >= context.maxSubagentDepth) {
-        return textResult(
-          `Nested subagent call blocked (depth=${context.depth}, max=${context.maxSubagentDepth}). Complete the task directly.`,
-          true,
-        );
+        return controlError(`Nested subagent call blocked (depth=${context.depth}, max=${context.maxSubagentDepth}).`);
       }
 
       // Reloaded per call so new agent files are picked up without a restart.
@@ -266,17 +253,11 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
       // agents this parent may not reach.
       const resolvedType = resolveEnabledTypeIn(registry, rawType);
       if (resolvedType === undefined) {
-        return textResult(
-          `Unknown or disabled nested agent type: "${rawType}". Allowed: ${availableIn(registry).join(", ") || "none"}.`,
-          true,
-        );
+        return controlError(`Unknown or disabled nested agent type: "${rawType}". Allowed: ${availableIn(registry).join(", ") || "none"}.`);
       }
       const allowed = allowedTypesIn(registry);
       if (allowed !== undefined && !allowed.has(resolvedType)) {
-        return textResult(
-          `Nested agent type "${resolvedType}" is not allowed for this parent. Allowed: ${[...allowed].join(", ")}.`,
-          true,
-        );
+        return controlError(`Nested agent type "${resolvedType}" is not allowed for this parent. Allowed: ${[...allowed].join(", ")}.`);
       }
 
       const config = getAgentConfigIn(registry, resolvedType);
@@ -287,13 +268,10 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
         defaultRunInBackground: false,
       });
       let model = ctx.model;
-      if (invocation.modelInput) {
+      if (invocation.modelInput !== undefined) {
         const resolvedModel = resolveModel(invocation.modelInput, ctx.modelRegistry);
-        if (typeof resolvedModel === "string") {
-          if (invocation.modelFromParams) return textResult(resolvedModel, true);
-        } else {
-          model = resolvedModel;
-        }
+        if (typeof resolvedModel === "string") return controlError(resolvedModel);
+        model = resolvedModel;
       }
 
       // Same scopeModels policy as the top-level Agent tool — a nested spawn
@@ -307,7 +285,7 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
         agentLabel: config?.displayName ?? resolvedType,
         modelInput: invocation.modelInput,
       });
-      if (scopeVerdict.kind === "error") return textResult(scopeVerdict.message, true);
+      if (scopeVerdict.kind === "error") return controlError(scopeVerdict.message);
 
       // The whole branch shares the root session's transcript directory; read it
       // off the owning parent rather than this child session's own id.
@@ -404,7 +382,9 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
           // Worktree isolation starts the agent asynchronously; surface its
           // failure as a tool error, like the synchronous throw used to.
           await context.manager.awaitStartup(id);
-          return textResult(`Nested agent started in background. Agent ID: ${id}`);
+          const record = context.manager.getRecord(id);
+          const data = record ? report(record, false) : { id, status: "started" };
+          return textResult(`Agent ${id}: ${data.status}.`, data);
         }
 
         const { record } = await context.manager.spawnAndWait(
@@ -415,9 +395,9 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
           { ...options, signal },
           attachTranscript,
         );
-        return textResult(formatRecord(record, "inline"), record.status === "error");
+        return inline(record);
       } catch (err) {
-        return textResult(err instanceof Error ? err.message : String(err), true);
+        return controlError(err instanceof Error ? err.message : String(err));
       }
     },
   });
@@ -426,14 +406,15 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
     name: NESTED_TOOL_NAMES[1],
     label: "Get Nested Agent Result",
     promptSnippet: "List your child agents, read results, or wait for any or all",
-    description: "Check or wait for background nested agents owned by this parent: one agent_id or a list of them. Omit agent_id to list them all.",
+    description: "Read child results by ID. Omit IDs to list children. Reading a finished result consumes its notification.",
+    outputSchema: Type.Union([controlSchema, Type.Array(controlSchema)]),
     parameters: Type.Object({
       agent_id: Type.Optional(Type.Union([Type.String(), Type.Array(Type.String(), { minItems: 1 })])),
       wait: Type.Optional(Type.Union([Type.Boolean(), Type.Literal("all"), Type.Literal("any")], {
-        description: "true or \"all\" waits until every listed agent has finished, \"any\" until one has a result not read yet, so calling again with the same list returns the next one; results read before are then reported in one line.",
+        description: "true or 'all': wait for all. 'any': wait for an unread result.",
       })),
       timeout_ms: Type.Optional(Type.Integer({
-        description: "With wait, stop waiting after this many milliseconds (at most 3600000). The agents keep running.",
+        description: "Wait limit in milliseconds; children keep running.",
         minimum: 0,
         maximum: 3_600_000,
       })),
@@ -443,7 +424,7 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
         const owned = context.manager.listAgents().filter(r => ownsRecord(r, context.parentAgentId));
         return textResult(owned.length === 0
           ? "No nested agents."
-          : owned.map(r => `- ${r.id} · ${r.type} · ${r.status} · ${r.description}`).join("\n"));
+          : owned.map(r => `- ${r.id} · ${r.type} · ${r.status} · ${r.description}`).join("\n"), owned.map(r => report(r, false)));
       }
       const refs = typeof params.agent_id === "string" ? [params.agent_id] : [...new Set(params.agent_id)];
       const entries = refs.map(ref => {
@@ -454,29 +435,44 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
       // aborted) and the timeout stop only this wait; the nested children keep
       // running and stay unconsumed. `any` is met by a finished result not
       // read yet, so a repeated call moves on to the next child.
-      const unsettled = (r: AgentRecord) => r.status === "queued" || r.status === "running" || r.stopping === true;
+      // A terminal status can precede worktree cleanup and final result delivery.
+      let settled = new Set(context.manager.settledChildren(context.parentAgentId));
+      const unsettled = (r: AgentRecord) => r.status === "queued" || r.status === "running" || r.stopping || (r.promise && !settled.has(r));
       const mode = params.wait === "any" ? "any" : "all";
-      if (params.wait && !(mode === "any" && entries.some(e => e.record && !unsettled(e.record) && !e.record.resultConsumed))) {
-        await waitForRecords(
+      const unread = entries.some(e => e.record && !unsettled(e.record) && !e.record.resultConsumed);
+      let timedOut = false;
+      if (params.wait && !(mode === "any" && unread)) {
+        timedOut = await waitForRecords(
           entries.flatMap(({ record }) => record && unsettled(record) ? [{ record, startup: () => context.manager.awaitStartup(record.id) }] : []),
           mode, signal, params.timeout_ms, 250,
         );
+        settled = new Set(context.manager.settledChildren(context.parentAgentId));
       }
       const reports = entries.map(({ ref, record }) => {
-        if (!record) return `Nested agent not found or not owned by this parent: "${ref}".`;
-        // A repeated `any` call would otherwise hand back every earlier result again.
-        if (params.wait === "any" && record.resultConsumed) return `Agent ${record.id} (${record.description}): result already read.`;
-        const text = readRecord(record, "fetched", context);
-        return entries.length === 1 ? text : `Agent ${record.id} (${record.description}):\n${text}`;
+        if (!record) {
+          const text = `Nested agent not found or not owned by this parent: "${ref}".`;
+          return { text, data: { id: ref, status: "error", error: text } };
+        }
+        // A repeated 'any' call suppresses earlier results on both surfaces.
+        if (params.wait === "any" && record.resultConsumed) return {
+          text: `Agent ${record.id} (${record.description}): result already read.`,
+          data: { ...report(record, false), alreadyRead: true },
+        };
+        const { data, text } = readRecord(record, settled.has(record));
+        if (timedOut && unsettled(record)) data.timedOut = true;
+        const prefix = entries.length === 1 ? "" : `Agent ${record.id} (${record.description}):\n`;
+        return { data, text: prefix + (data.timedOut ? "Wait timed out. " : "") + text };
       });
       const failed = entries.every(({ record }) => !record || record.status === "error");
-      return textResult(reports.join("\n\n---\n\n"), failed);
+      const data = Array.isArray(params.agent_id) ? reports.map(r => r.data) : reports[0].data;
+      return textResult(reports.map(r => r.text).join("\n\n---\n\n"), data, failed);
     },
   });
 
   const steerTool = defineTool({
     name: NESTED_TOOL_NAMES[2],
     label: "Steer Nested Agent",
+    outputSchema: Type.Pick(controlSchema, ["id", "status", "error"]),
     promptSnippet: "Redirect a running child agent without stopping it",
     description: "Send guidance to a running nested agent owned by this parent.",
     parameters: Type.Object({
@@ -486,44 +482,53 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
     execute: async (_toolCallId, params) => {
       const record = context.manager.getRecord(params.agent_id);
       if (!ownsRecord(record, context.parentAgentId) || record.status !== "running") {
-        return textResult(`Running nested agent not found or not owned by this parent: "${params.agent_id}".`, true);
+        return controlError(`Running nested agent not found or not owned by this parent: "${params.agent_id}".`);
       }
       // Session not ready yet — queue the steer. The manager flushes pending
       // steers when the session is created (same contract as the top-level tool).
       if (!record.session) {
         if (!record.pendingSteers) record.pendingSteers = [];
         record.pendingSteers.push(params.message);
-        return textResult(`Steering message queued for nested agent ${params.agent_id}.`);
+        return textResult(`Steering message queued for nested agent ${params.agent_id}.`, { id: record.id, status: "queued" });
       }
       try {
         await record.session.steer(params.message);
       } catch (err) {
-        return textResult(`Failed to steer nested agent: ${err instanceof Error ? err.message : String(err)}`, true);
+        return controlError(`Failed to steer nested agent: ${err instanceof Error ? err.message : String(err)}`);
       }
-      return textResult(`Steering message sent to nested agent ${params.agent_id}.`);
+      return textResult(`Steering message sent to nested agent ${params.agent_id}.`, { id: record.id, status: "sent" });
     },
   });
 
   const stopTool = defineTool({
     name: NESTED_TOOL_NAMES[3],
     label: "Stop Nested Agent",
+    outputSchema: controlSchema,
     promptSnippet: "Stop a running or queued child agent and return its partial output",
-    description: "Stop a running or queued nested agent owned by this parent now, and get its partial output.",
+    description: "Cancel a child and its descendants. Returns available partial output.",
     parameters: Type.Object({
       agent_id: Type.String(),
     }),
     execute: async (_toolCallId, params, signal) => {
       const record = context.manager.getRecord(params.agent_id);
       if (!ownsRecord(record, context.parentAgentId) || (record.status !== "running" && record.status !== "queued")) {
-        return textResult(`Running nested agent not found or not owned by this parent: "${params.agent_id}".`, true);
+        return controlError(`Running nested agent not found or not owned by this parent: "${params.agent_id}".`);
       }
       record.stoppedByCaller = true;
       context.manager.abort(record.id);
       await abortable(context.manager.awaitStartup(record.id).catch(() => {}), signal);
       if (record.promise) await abortable(record.promise, signal);
-      return textResult(readRecord(record, "fetched", context));
+      const { data, text } = readRecord(record);
+      return textResult(text, data);
     },
   });
 
-  return [agentTool, resultTool, steerTool, stopTool];
+  const tools: ToolDefinition[] = [agentTool, resultTool, steerTool, stopTool];
+  if (context.files) {
+    tools.push(context.files.subagentTool(id => {
+      const record = context.manager.getRecord(id);
+      return ownsRecord(record, context.parentAgentId) ? record.session?.sessionManager : undefined;
+    }, true));
+  }
+  return tools;
 }

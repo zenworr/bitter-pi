@@ -25,6 +25,7 @@ import {
   type PrintModeRun,
   type RunPrintModeOptions,
   removeSessionDir,
+  routeBySession,
   runPrintMode,
   toolResultsNamed,
 } from "../helpers/print-mode-runner.js";
@@ -127,15 +128,14 @@ describe("background work the previous session lost", () => {
       live: false,
       isolateGlobals: false, // the shared home from project()
       sessionManager: first,
-      respond: (context) => {
-        if (isSubagentContext(context)) {
+      respond: routeBySession({
+        parentInitial: agentCall({ prompt: "LOST-AGENT-MARKER audit the parser", description: "Audit the parser", run_in_background: true }),
+        parentFinal: fauxText("started"),
+        subagent: () => {
           childStarted = true;
           return stillWorking();
-        }
-        return asText(context).includes("Agent ID")
-          ? fauxText("started")
-          : agentCall({ prompt: "LOST-AGENT-MARKER audit the parser", description: "Audit the parser", run_in_background: true });
-      },
+        },
+      }),
     }, () => childStarted);
     const id = /Agent ID: (\S+)/.exec(toolResultsNamed(run1.parentSession, "Agent").join("\n"))?.[1];
     expect(id, "the spawn's tool result names the agent").toBeTruthy();
@@ -190,15 +190,14 @@ describe("background work the previous session lost", () => {
       live: false,
       isolateGlobals: false, // the shared home from project()
       sessionManager: first,
-      respond: (context) => {
-        if (isSubagentContext(context)) {
+      respond: routeBySession({
+        parentInitial: agentCall({ prompt: "audit the parser", description: "Audit the parser", run_in_background: true }),
+        parentFinal: fauxText("started"),
+        subagent: () => {
           childStarted = true;
           return stillWorking();
-        }
-        return asText(context).includes("Agent ID")
-          ? fauxText("started")
-          : agentCall({ prompt: "audit the parser", description: "Audit the parser", run_in_background: true });
-      },
+        },
+      }),
     }, () => childStarted);
     const parentFile = first.getSessionFile() as string;
     const childDir = join(sessionDir, first.getSessionId());
@@ -223,15 +222,14 @@ describe("background work the previous session lost", () => {
       live: false,
       isolateGlobals: false, // the shared home from project()
       sessionManager: first,
-      respond: (context) => {
-        if (isSubagentContext(context)) {
+      respond: routeBySession({
+        parentInitial: agentCall({ prompt: "audit the parser", description: "Audit the parser", run_in_background: true }),
+        parentFinal: fauxText("started"),
+        subagent: () => {
           childStarted = true;
           return stillWorking();
-        }
-        return asText(context).includes("Agent ID")
-          ? fauxText("started")
-          : agentCall({ prompt: "audit the parser", description: "Audit the parser", run_in_background: true });
-      },
+        },
+      }),
     }, () => childStarted);
     const id = /Agent ID: (\S+)/.exec(toolResultsNamed(run1.parentSession, "Agent").join("\n"))?.[1];
 

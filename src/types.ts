@@ -2,7 +2,7 @@
  * types.ts — Type definitions for the subagent system.
  */
 
-import type { CacheRetention, ThinkingLevel } from "@earendil-works/pi-ai";
+import type { CacheRetention, StopReason, ThinkingLevel } from "@earendil-works/pi-ai";
 import type { AgentSession } from "@earendil-works/pi-coding-agent";
 import type { LifetimeUsage } from "./usage.js";
 
@@ -81,11 +81,11 @@ export interface AgentConfig {
   allowedSubagents?: "all" | string[];
   systemPrompt: string;
   promptMode: "replace" | "append";
-  /** Default for spawn: fork parent conversation. undefined = caller decides. */
+  /** Profile pin: parent context access. undefined = caller decides. */
   inheritContext?: boolean;
-  /** Default for spawn: run in background. undefined = caller decides. */
+  /** Profile pin: run in background. undefined = caller decides. */
   runInBackground?: boolean;
-  /** Default for spawn: no extension tools. undefined = caller decides. */
+  /** Profile pin: no extension tools. undefined = caller decides. */
   isolated?: boolean;
   /** Persistent memory scope — agents with memory get a persistent directory and MEMORY.md */
   memory?: MemoryScope;
@@ -226,6 +226,10 @@ export interface AgentRecord {
    * than consume a result that is not there yet.
    */
   stopping?: boolean;
+  /** Final model turn, distinct from a session shutdown. */
+  modelStopReason?: StopReason;
+  /** Output retained from earlier progress or truncated by the provider. */
+  partial?: boolean;
   result?: string;
   error?: string;
   toolUses: number;

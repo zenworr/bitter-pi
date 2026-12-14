@@ -1,7 +1,29 @@
 /**
  * context.ts — Extract parent conversation context for subagent inheritance.
  */
+import { registerSessionResourceCleanup } from "@earendil-works/pi-ai";
 import { buildSessionContext } from "@earendil-works/pi-coding-agent";
+import { captureHistory } from "./history.js";
+/** A delayed dispatch (delegation queue or mention) may already have a fixed leaf. */
+export function dispatchHistory(ctx, leafId) {
+    const manager = ctx.sessionManager;
+    if (!manager?.getLeafEntry)
+        return undefined;
+    const anchor = captureHistory(manager);
+    if (leafId !== undefined)
+        anchor.leaf = leafId === null ? undefined : manager.getEntry(leafId);
+    return anchor;
+}
+/** SDK dispose() need not emit session_shutdown. */
+export function onHistoryDisposal(sessionId, reset) {
+    const off = registerSessionResourceCleanup(id => {
+        if (id !== undefined && id !== sessionId)
+            return;
+        off();
+        void reset().catch(() => { });
+    });
+    return off;
+}
 /** Extract text from a message content block array. */
 export function extractText(content) {
     return content
@@ -10,28 +32,28 @@ export function extractText(content) {
         .join("\n");
 }
 /**
- * Build a text representation of the parent conversation context.
- * Used when inherit_context is true to give the subagent visibility
- * into what has been discussed/done so far.
+ * Isolated children cannot use custom tools. Retain the active text handoff for them.
  */
-export function buildParentContext(ctx) {
+export function buildParentContext(ctx, anchor) {
     // Entries are append-only and a new entry moves the leaf, so the leaf entry
     // fixes the branch. A parallel fan-out then builds this text once, not once per
     // child. Keyed by the entry object, not its ID: IDs are unique only within one
     // session file, and a manager can be switched to another file.
-    const leaf = ctx.sessionManager.getLeafEntry?.();
+    const leaf = anchor ? anchor.leaf : ctx.sessionManager.getLeafEntry?.();
+    if (anchor && (!leaf || anchor.session !== ctx.sessionManager.getSessionId() || ctx.sessionManager.getEntry(leaf.id) !== leaf))
+        return "";
     const hit = parentContextCache.get(ctx.sessionManager);
     if (leaf && hit?.leaf === leaf)
         return hit.text;
-    const text = renderParentContext(ctx);
+    const text = renderParentContext(ctx, leaf?.id);
     if (leaf)
         parentContextCache.set(ctx.sessionManager, { leaf, text });
     return text;
 }
 const parentContextCache = new WeakMap();
-function renderParentContext(ctx) {
+function renderParentContext(ctx, leafId) {
     // Pi applies the latest compaction boundary, including custom compactor summaries.
-    const { messages } = buildSessionContext(ctx.sessionManager.getBranch());
+    const { messages } = buildSessionContext(ctx.sessionManager.getBranch(leafId));
     const parts = [];
     for (const msg of messages) {
         if (msg.role === "user") {
@@ -55,9 +77,6 @@ function renderParentContext(ctx) {
     if (parts.length === 0)
         return "";
     return `# Parent Conversation Context
-The following is the conversation history from the parent session that spawned you.
-Use this context to understand what has been discussed and decided so far.
-
 ${parts.join("\n\n")}
 
 ---

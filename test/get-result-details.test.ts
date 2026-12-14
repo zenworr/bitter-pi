@@ -104,7 +104,8 @@ describe("get_subagent_result details", () => {
     const second = await boot(branch);
     const read = await getResult(second.b, second.context, id);
 
-    expect(read.content[0].text).toContain("saved record");
+    expect(read.content[0].text).toMatch(/saved record/i);
+    expect(read.structuredContent).toMatchObject({ id, saved: true, status: "error", error: "provider error", result: "THE-RESULT" });
     expect(read.details).toMatchObject({
       agentId: id,
       status: "error",

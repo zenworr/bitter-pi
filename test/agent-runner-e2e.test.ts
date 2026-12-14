@@ -339,8 +339,11 @@ describe("agent-runner end-to-end (real pi-mono session + real extension)", () =
       // pi >= 1.9.1 renders a `model` section for every session; the child keeps only its own.
       expect(count(child, "<model>")).toBe(count(parent, "<model>"));
       expect(count(child, "PROJECT RULE: say hi.")).toBe(1);
-      // The inherited part is still a byte prefix of the parent's prompt.
-      expect(child.startsWith(parent.slice(0, parent.indexOf("\n\n<skills>\n")))).toBe(true);
+      // Only the parent's generated tool inventory is excluded from this prefix.
+      const prefix = parent.slice(0, parent.indexOf("\n\n<skills>\n"));
+      expect(prefix).toContain("<tools>");
+      expect(child).not.toContain("<tools>");
+      expect(child.split('\n\n<active_agent name="twin"/>')[0]).toBe(prefix.replace(/\n\n<tools>\n[\s\S]*?\n<\/tools>/, ""));
     });
 
     it("skills: false shows none of the parent's skills", async () => {

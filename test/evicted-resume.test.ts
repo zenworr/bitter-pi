@@ -225,7 +225,8 @@ describe("Agent({ resume }) once the live record is gone", () => {
     const { agent } = boot(branch);
     const res = await agent({ prompt: "Continue.", resume: id, run_in_background: true });
 
-    expect(textOf(res)).toContain("resumed from its saved session in background");
+    expect(textOf(res)).toMatch(/resumed.*background/i);
+    expect(res.structuredContent).toMatchObject({ id });
     expect(textOf(res)).toContain(`Agent ID: ${id}`);
     expect(vi.mocked(runAgent).mock.lastCall![3].resumeSessionFile).toBe(sessionFile);
   });

@@ -1,29 +1,8 @@
-/**
- * foreground-result-retrieval.test.ts — issue #174, via the REAL Agent tool +
- * the REAL get_subagent_result tool.
- *
- * Report: a FOREGROUND agent that wraps up at max_turns returns its partial
- * result inline, but a get_subagent_result for "that agent ID" immediately
- * afterwards answers `Agent not found ... It may have been cleaned up.` — with
- * no /new, /resume or session switch in between.
- *
- * Tracing says the premise can't hold, and these tests pin both halves of why:
- *
- *   1. The record is NOT cleaned up. Foreground completion mutates the record
- *      in place (agent-manager.ts startAgent's .then) — nothing deletes it. So
- *      a lookup with the REAL id succeeds.
- *   2. The model never HAD the real id. Foreground returns the result text
- *      only; the id travels in `details`, which is renderer metadata and never
- *      reaches the API (only `content` is serialized). The background path is
- *      the one that puts `Agent ID: ...` in the text.
- *
- * Together: whatever id the reporter's model passed, it wasn't one we issued,
- * and "not found" was the correct answer. Test 3 pins the eviction rule that
- * DOES apply, so the two are not confused again.
- */
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+/** #174: foreground results carry a retrievable ID, scoped to the parent session. */
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../src/agent-runner.js", async () => {
@@ -69,19 +48,11 @@ function ctx() {
 
 const textOf = (r: any): string => r.content[0].text;
 
-/**
- * Run a FOREGROUND agent that wraps up at the turn limit — the exact #174
- * shape. `steered: true` is what agent-manager turns into status "steered",
- * which is what produces the reporter's "(wrapped up at the turn limit —
- * output may be partial)" note.
- *
- * Returns the tool result plus the id read out of `details` — the only place
- * a foreground id exists, which is the point of test 2.
- */
-async function runForegroundSteeredAgent(tools: Map<string, any>) {
+/** Simulate a child wrapping up at its configured turn limit. */
+async function runForegroundSteeredAgent(tools: Map<string, any>, sessionManager?: SessionManager) {
   vi.mocked(runAgent).mockResolvedValue({
     responseText: "THE-RESULT-PAYLOAD",
-    session: { dispose: vi.fn() } as any,
+    session: { sessionManager, dispose: vi.fn() } as any,
     aborted: false,
     steered: true,
   });
@@ -91,7 +62,6 @@ async function runForegroundSteeredAgent(tools: Map<string, any>) {
       prompt: "Perform a very thorough read-only codebase exploration.",
       description: "Locate organization-scope changes",
       subagent_type: "Explore",
-      max_turns: 20,
       run_in_background: false,
     },
     undefined,
@@ -150,19 +120,40 @@ describe("issue #174: foreground agent that hits max_turns", () => {
     const out = textOf(read);
     expect(out).not.toContain("Agent not found");
     expect(out).toContain("THE-RESULT-PAYLOAD");
+    expect(read.structuredContent).toMatchObject({ id, status: "steered", result: "THE-RESULT-PAYLOAD" });
 
     await lifecycle.get("session_shutdown")?.({}, ctx());
   });
 
-  it("never hands the model an agent id — the id lives only in renderer details", async () => {
+  it("retrieves complete tool evidence by the returned foreground ID", async () => {
+    const { pi, tools, lifecycle } = makePi();
+    subagentsExtension(pi);
+    const child = SessionManager.inMemory();
+    child.appendMessage({ role: "user", timestamp: 1, content: [{ type: "text", text: "Find it" }] });
+    const payload = "x".repeat(300);
+    child.appendMessage({ role: "toolResult", timestamp: 2, toolName: "search", toolCallId: "call-1", isError: false,
+      content: [{ type: "text", text: payload }] });
+    const { id } = await runForegroundSteeredAgent(tools, child);
+    try {
+      const history = await tools.get("subagent_history_file").execute("tc-history", { agent_id: id }, undefined, undefined, ctx());
+      const { path, count } = history.structuredContent;
+      expect(count).toBe(2);
+      expect(readFileSync(path, "utf8").trim().split("\n").map(line => JSON.parse(line))).toMatchObject([
+        { role: "user", text: "Find it" },
+        { role: "toolResult", tool: "search", callId: "call-1", text: payload },
+      ]);
+    } finally {
+      await lifecycle.get("session_shutdown")?.({}, ctx());
+    }
+  });
+
+  it("returns the same ID in text, structured data and renderer details", async () => {
     const { pi, tools, lifecycle } = makePi();
     subagentsExtension(pi);
     const { res, id } = await runForegroundSteeredAgent(tools);
 
-    // `content` is the only thing serialized to the API. If the id isn't here,
-    // the model cannot have obtained it — any id it passes is invented.
-    expect(textOf(res)).not.toContain(id);
-    expect(textOf(res)).not.toMatch(/Agent ID:/);
+    expect(textOf(res)).toContain(id);
+    expect(res.structuredContent).toMatchObject({ id, status: "steered", result: "THE-RESULT-PAYLOAD" });
 
     // An invented id is correctly rejected — this is the reporter's error,
     // reproduced WITHOUT any record having been cleaned up.
