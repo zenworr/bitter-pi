@@ -261,8 +261,8 @@ for (const model of [codex, claude, anthropic]) {
       const session = await f.reopen(model);
       await session.prompt('Continue.');
       const wire = f.sent.at(-1);
-      assert.match(JSON.stringify(wire), /Conversation history is available through history_file/);
-      assert.doesNotMatch(JSON.stringify(session.messages), /Conversation history is available/);
+      assert.match(JSON.stringify(wire), /history_file includes messages and tool results from before compaction/);
+      assert.doesNotMatch(JSON.stringify(session.messages), /history_file includes messages and tool results from before compaction/);
       if (model === codex) {
         assert.deepEqual(wire.input[0].tools, ['history_file']);
         assert.deepEqual(
@@ -277,7 +277,7 @@ for (const model of [codex, claude, anthropic]) {
       const other = await f.reopen(model === codex ? claude : codex);
       assert.equal(f.handoffs.length, 0);
       await other.prompt('Switch.');
-      assert.equal(JSON.stringify(f.sent.at(-1)).match(/Conversation history is available/g)?.length, 1);
+      assert.equal(JSON.stringify(f.sent.at(-1)).match(/history_file includes messages and tool results from before compaction/g)?.length, 1);
       if (model === codex) {
         assert.equal(f.handoffs[0].model.id, codex.id);
         assert.doesNotMatch(
@@ -436,12 +436,12 @@ for (const provider of ['openai', 'openai-codex']) {
     const next = await f.reopen(model);
     await next.prompt(prompts[2]);
     const replay = sequence(f.sent[0]);
-    assert.match(replay[prompts.length + 1], /Conversation history is available through history_file/);
+    assert.match(replay[prompts.length + 1], /history_file includes messages and tool results from before compaction/);
     assert.deepEqual(replay, [...prompts, item, replay[prompts.length + 1], prompts[2]]);
     await next.prompt('Continue.');
     const first = f.sent[0].input;
     assert.deepEqual(f.sent[1].input.slice(0, first.length), first);
-    assert.equal(JSON.stringify(f.sent[1]).match(/Conversation history is available/g)?.length, 1);
+    assert.equal(JSON.stringify(f.sent[1]).match(/history_file includes messages and tool results from before compaction/g)?.length, 1);
     assert.equal(f.handoffs.length, 0);
   });
 }

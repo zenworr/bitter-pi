@@ -65,7 +65,7 @@ test('real Code Mode uses one snapshot with read and bash, no history in the nex
   `);
   assert.match(r.text, /"delta":5,"ok":true,"users":4,"check":"test-ok"/);
   assert.equal(
-    JSON.stringify(r.sent).match(/Conversation history is available through history_file/g)?.length,
+    JSON.stringify(r.sent).match(/history_file includes messages and tool results from before compaction/g)?.length,
     1,
   );
   assert.doesNotMatch(JSON.stringify(r.sent), /old-private-marker|latest-secret-marker/);
@@ -87,7 +87,7 @@ test('a single factual availability note, without legacy recall instructions or 
   const { sent, text } = await f.run("return await api('history_file')");
   const prompt = f.session.systemPrompt + JSON.stringify(sent);
   assert.doesNotMatch(prompt, /Use recall|Search by query/);
-  assert.equal(prompt.match(/Conversation history is available through history_file/g)?.length, 1);
+  assert.equal(prompt.match(/history_file includes messages and tool results from before compaction/g)?.length, 1);
   assert.match(prompt, /chronological JSONL/);
   assert.match(prompt, /history_file path expires/);
   assert.match(text, /Read-only JSONL/);
@@ -195,7 +195,7 @@ test('a malformed call retains the submitted argument error', async (t) => {
   assert.equal((await read(await start()))[0].argumentsError, argumentsError);
 });
 
-test('warm reads skip archived entries and revoke the previous path; temp file and directory are private', async (t) => {
+test('warm reads tolerate concurrent appends without walking the archive; paths stay private and expire', async (t) => {
   const { sm, files, start } = setup(t);
   for (let i = 0; i < 2000; i++) sm.appendMessage(user('record ' + i));
   sm.appendCompaction('cut', null, 100);
@@ -212,15 +212,47 @@ test('warm reads skip archived entries and revoke the previous path; temp file a
     visited++;
     return get(id);
   };
-  const next = await start();
+  const building = start();
+  sm.appendCustomEntry('agent', { state: 'running' });
+  sm.appendMessage(user('during export'));
+  const next = await building;
   assert.notEqual(first.path, next.path);
   assert.equal((await stat(next.path)).ino, info.ino);
   assert(visited <= 5, `walked ${visited} entries`);
   assert.equal(next.count, 2001);
   assert.equal((await read(next)).at(-1).text, 'uncompacted chat');
   assert.equal((await stat(next.path)).mode & 0o777, 0o400);
-  await files.reset();
+  await files.close('script');
   await missing(next.path);
+  assert.equal((await read(await start())).at(-1).text, 'during export');
+});
+
+test('direct refresh stops at its invocation leaf even when queued', async (t) => {
+  const { sm, get } = setup(t);
+  sm.appendMessage(user('first'));
+  const first = await get('');
+  sm.appendMessage(user('second'));
+  const pending = get('');
+  sm.appendMessage(user('third'));
+  const next = await pending;
+  assert.equal(next.path, first.path);
+  assert.deepEqual((await read(next)).map((r) => r.text), ['first', 'second']);
+  assert.equal((await get('')).count, 3);
+});
+
+test('a sibling branch or reset during export invalidates the snapshot', async (t) => {
+  const { sm, files, start, get } = setup(t);
+  const root = sm.appendMessage(user('root'));
+  sm.appendMessage(user('abandoned'));
+  const pending = start();
+  sm.branch(root);
+  sm.appendMessage(user('sibling'));
+  await assert.rejects(pending, /changed/);
+  const current = await get();
+  assert.equal((await read(current)).at(-1).text, 'sibling');
+  const other = start('other');
+  await Promise.all([assert.rejects(other, /abort/i), files.reset()]);
+  await missing(current.path);
 });
 
 test('concurrent scripts never share a writable inode; changed and deleted snapshots are rebuilt', async (t) => {

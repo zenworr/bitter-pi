@@ -190,7 +190,7 @@ export default function nativeCompaction(pi: ExtensionAPI) {
         customType: 'native-compaction:resume',
         display: false,
         timestamp: message.timestamp,
-        content: 'Conversation history is available through history_file.',
+        content: 'history_file includes messages and tool results from before compaction.',
       });
   });
   // Pi 1.10 exposes the live selection, not the physical target, on ordinary requests.

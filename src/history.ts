@@ -16,8 +16,18 @@ import { Type } from 'typebox';
 type Manager = ExtensionContext['sessionManager'];
 
 // Pi's getBranch materializes the entire path, even for an incremental read.
-export function* ancestors(sm: Manager) {
-  for (let e = sm.getLeafEntry(); e; e = e.parentId ? sm.getEntry(e.parentId) : undefined) yield e;
+function* walk(sm: Manager, leaf: SessionEntry | undefined) {
+  for (let e = leaf; e; e = e.parentId ? sm.getEntry(e.parentId) : undefined) yield e;
+}
+export const ancestors = (sm: Manager) => walk(sm, sm.getLeafEntry());
+
+// Concurrent tools may append. Only inspect the suffix beyond the captured leaf.
+function stillValid(sm: Manager, leaf: View['leaf']) {
+  for (const entry of ancestors(sm)) {
+    if (entry === leaf) return true;
+    if (entry.type === 'context_edit' || entry.type === 'branch_summary') return false;
+  }
+  return !leaf;
 }
 
 type View = {
@@ -87,8 +97,12 @@ async function intact({ dir, stamp }: View) {
 
 // Walk backwards until the cached leaf, then write forwards. A context edit can reach
 // behind that leaf, so finish the walk and rebuild instead of patching earlier rows.
-async function snapshot(sm: Manager, old: View | undefined, signal: AbortSignal): Promise<View> {
-  const leaf = sm.getLeafEntry();
+async function snapshot(
+  sm: Manager,
+  leaf: View['leaf'],
+  old: View | undefined,
+  signal: AbortSignal,
+): Promise<View> {
   const pending: SessionEntry[] = [];
   const edited = new Set<string>();
   let base: View | undefined;
@@ -97,7 +111,7 @@ async function snapshot(sm: Manager, old: View | undefined, signal: AbortSignal)
     handle = old?.handle,
     count = 0;
   try {
-    for (const entry of ancestors(sm)) {
+    for (const entry of walk(sm, leaf)) {
       if (old && entry === old.leaf && !edited.size && (await intact(old))) {
         base = old;
         break;
@@ -183,15 +197,15 @@ export function historyFiles(idleMs = 120_000) {
     const active = signal ? AbortSignal.any([controller.signal, signal]) : controller.signal;
     const leaf = sm.getLeafEntry();
     if (!owner && script.file && script.leaf !== leaf) {
-      script.file = script.file.then((old) => snapshot(sm, old, active));
+      script.file = script.file.then((old) => snapshot(sm, leaf, old, active));
     }
     script.leaf = leaf;
-    const current = (script.file ??= snapshot(sm, take(), active));
+    const current = (script.file ??= snapshot(sm, leaf, take(), active));
     let file: View;
     try {
       file = await current;
       controller.signal.throwIfAborted();
-      if (file.leaf !== sm.getLeafEntry()) {
+      if (!stillValid(sm, file.leaf)) {
         await discard(file);
         throw new Error('History changed. Retry.');
       }
@@ -278,10 +292,10 @@ export function registerHistory(pi: ExtensionAPI) {
   pi.registerTool({
     name: 'history_file',
     label: 'History',
-    promptSnippet: 'Current branch history as chronological JSONL',
+    promptSnippet: 'Current branch messages and tool activity as chronological JSONL',
     promptGuidelines: ['The history_file path expires at the end of the run (in Code Mode, at script end).'],
     description:
-      'Read-only JSONL of this branch, oldest first, including compacted messages. Returns path and row count. Rows have id, timestamp, role and, where applicable, text, tool, callId, arguments or error.',
+      'Read-only JSONL of this branch, oldest first, including compacted history. Rows: id, timestamp, role, text or tool arguments. callId pairs tool calls with results. Returns path and row count.',
     parameters: Type.Object({}),
     outputSchema: Type.Object({ path: Type.String(), count: Type.Integer() }),
     async execute(call, _args, signal, _update, ctx) {
