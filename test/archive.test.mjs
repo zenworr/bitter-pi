@@ -8,6 +8,8 @@ import {
   statSync,
   writeFileSync,
 } from 'node:fs';
+import { once } from 'node:events';
+import { Worker } from 'node:worker_threads';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -109,6 +111,63 @@ test('Pi refresh appends, but rewriting the prefix, editing or relabeling invali
   assert.deepEqual(view().texts, ['second', 'third']);
   appendFileSync(file, lines({ id: 'rename', type: 'session_info', name: 'Blocked' }));
   assert.deepEqual(view().texts, []);
+});
+
+test('a renamed fork is classified by its last title in both views', (t) => {
+  const { file, view } = fixture(t);
+  const info = { type: 'session_info', name: 'worker#01abcdef' };
+  writeFileSync(file, lines({ ...header, parentSession: 'original' }, info, message('u', 'kept')));
+  assert.deepEqual(view().texts, []);
+  appendFileSync(file, lines({ ...info, name: 'ordinary' }));
+  assert.deepEqual(view().texts, ['kept']);
+  assert.deepEqual(view('local:pi:one').texts, ['kept']);
+});
+
+test('an active session resolves directly after an append and still verifies its identity', (t) => {
+  const { file, view, roots } = fixture(t);
+  view();
+  appendFileSync(file, lines(message('v', 'second')));
+  const other = join(roots.pi, 'a.jsonl');
+  writeFileSync(other, 'invalid unrelated record\n');
+  assert.deepEqual(view('local:pi:one').texts, ['first', 'second']);
+  writeFileSync(roots.exclude, JSON.stringify({ sessions: ['pi:one'] }));
+  assert.throws(() => view('local:pi:one'), /not found/i);
+  rmSync(roots.exclude);
+  writeFileSync(file, lines({ ...header, id: 'moved' }, message('u', 'wrong')));
+  writeFileSync(other, lines(header, message('u', 'right')));
+  assert.deepEqual(view('local:pi:one').texts, ['right']);
+});
+
+test('concurrent cold readers share one pinned snapshot across a later refresh', async (t) => {
+  const { roots, file, view } = fixture(t);
+  const peer = join(roots.cache, 'peer.jsonl');
+  writeFileSync(peer, lines({ session: 'remote:pi:one', role: 'user', text: 'peer' }));
+  appendFileSync(file, lines(message('big', 'x'.repeat(1024 * 1024))));
+  const results = await Promise.all(
+    Array.from({ length: 5 }, async () => {
+      const work = mkdtempSync(join(roots.cache, 'read-'));
+      const worker = new Worker(new URL('../src/worker.mjs', import.meta.url), {
+        env: {
+          PI_CODING_AGENT_DIR: join(roots.pi, '..'),
+          CLAUDE_CONFIG_DIR: join(roots.claude, '..'),
+          CODEX_HOME: join(roots.codex, '..'),
+          XDG_DATA_HOME: join(roots.opencode, '../..'),
+          XDG_CACHE_HOME: join(roots.cache, '..'),
+          XDG_CONFIG_HOME: join(roots.exclude, '..'),
+        },
+        workerData: { work },
+      });
+      const [result] = await once(worker, 'message');
+      return result;
+    }),
+  );
+  assert.equal(new Set(results.map((r) => statSync(r.path).ino)).size, 1);
+  appendFileSync(file, lines(message('later', 'later')));
+  assert.equal(view().rows.length, 4);
+  for (const { path, count } of results) {
+    assert.equal(count, 3);
+    assert.equal(readFileSync(path, 'utf8').trimEnd().split('\n').length, count);
+  }
 });
 
 test('a complete final record does not require a newline', (t) => {

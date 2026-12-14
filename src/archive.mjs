@@ -1,6 +1,7 @@
 // All filesystem and JSON work runs off Pi's main thread. The cache holds prose only.
 import {
   closeSync,
+  linkSync,
   openSync,
   readFileSync,
   readSync,
@@ -11,6 +12,7 @@ import {
   writeSync,
 } from 'node:fs';
 import { crc32 } from 'node:zlib';
+import { DatabaseSync } from 'node:sqlite';
 import { homedir, hostname } from 'node:os';
 import { join, sep } from 'node:path';
 import * as pi from './pi.mjs';
@@ -47,7 +49,7 @@ function* files(dir) {
     else if (entry.isFile() && entry.name.endsWith('.jsonl')) yield path;
   }
 }
-export function stamp(path) {
+function stamp(path) {
   const s = statSync(path, { bigint: true, throwIfNoEntry: false });
   return s && `${s.dev}:${s.ino}:${s.size}:${s.mtimeNs}`;
 }
@@ -104,8 +106,19 @@ function exclusions(roots) {
     ids.has(source + ':' + id) || (typeof title === 'string' && names.has(normalize(title)));
 }
 
+// Most Pi files are children. Check the latest fork title without decoding tool payloads.
+function child(stream) {
+  let name;
+  for (const line of stream) {
+    if (!line.includes('"session_info"')) continue;
+    const entry = JSON.parse(line.toString());
+    if (entry.type === 'session_info') name = entry.name;
+  }
+  return pi.isAgentName(name);
+}
+
 // Preserve array positions when skipping bulky records: some harnesses use line IDs.
-function* documents(input, buffer, target, excluded) {
+function* documents(input, buffer, target, excluded, checked = false) {
   const { source, path } = input;
   if (source === 'opencode') {
     yield* sessions(path, target);
@@ -115,21 +128,23 @@ function* documents(input, buffer, target, excluded) {
   const entries = [];
   let id, cwd;
   const checksum = !target && source === 'pi' ? input : undefined;
-  for (const line of lines(path, buffer, 0, checksum)) {
+  const stream = lines(path, buffer, 0, checksum);
+  for (const line of stream) {
     const entry = JSON.parse(line.toString());
     if (!entries.length) {
       id = adapter.session(entry, path);
-      if (!id || (target && id !== target) || excluded(source, id)) return;
+      if (!id || (target && id !== target)) return;
       input.id = id;
+      if (excluded(source, id)) return;
+      if (!checked && !target && source === 'pi' && entry.parentSession) {
+        if (child(stream)) return;
+        input.crc = 0;
+        // Only ordinary forks need a second pass for their messages.
+        yield* documents(input, buffer, target, excluded, true);
+        return;
+      }
       cwd = entry.cwd ?? entry.payload?.cwd;
-    } else if (
-      source === 'pi' &&
-      entry.type === 'session_info' &&
-      entries[0].parentSession &&
-      pi.isAgentName(entry.name)
-    )
-      return;
-    else if (source === 'pi') {
+    } else if (source === 'pi') {
       const message = entry.message;
       if (entry.type === 'message') {
         if (!target && !['user', 'assistant'].includes(message?.role)) {
@@ -167,10 +182,9 @@ function* documents(input, buffer, target, excluded) {
     };
 }
 
-function inputs(roots, only) {
+function inputs(roots) {
   const list = [];
   for (const source of Object.keys(adapters)) {
-    if (only && source !== only) continue;
     for (const path of files(roots[source])) {
       const version = stamp(path);
       if (version) list.push({ source, path, version });
@@ -274,28 +288,29 @@ function render(input, host, out, buffer, excluded, target, tail) {
 function readIndex(path) {
   try {
     const index = JSON.parse(readFileSync(path + '.meta', 'utf8'));
-    if (index.version === 1 && index.stamp && index.stamp === stamp(path)) return index;
+    if (index.version === 2 && index.stamp && index.stamp === stamp(path)) return index;
   } catch {
     /* Missing or stale cache. */
   }
 }
 function publish(temp, path, index) {
-  const meta = { ...index, version: 1, stamp: stamp(temp) };
+  const meta = { ...index, version: 2, stamp: stamp(temp) };
   writeFileSync(temp + '.meta', JSON.stringify(meta), { mode: 0o600 });
   renameSync(temp, path);
   renameSync(temp + '.meta', path + '.meta');
   return meta;
 }
 
-export function local(roots, work) {
+function local(roots, work) {
   const path = join(roots.cache, 'local.jsonl'),
     temp = join(work, 'local.jsonl');
   const list = inputs(roots);
   const policy = roots.exclude && stamp(roots.exclude);
   const cached = readIndex(path);
   const index = cached?.policy === policy ? cached : undefined;
-  const old = new Map(index?.host === roots.host ? index.inputs.map((x) => [x.path, x]) : []);
-  const same = (x) => old.get(x.path)?.version === x.version;
+  const key = (x) => x.source + ':' + x.path;
+  const old = new Map(index?.host === roots.host ? index.inputs.map((x) => [key(x), x]) : []);
+  const same = (x) => old.get(key(x))?.version === x.version;
   if (index?.host === roots.host && old.size === list.length && list.every(same)) return index;
   const excluded = exclusions(roots);
   const buffer = Buffer.allocUnsafe(512 * 1024);
@@ -304,12 +319,9 @@ export function local(roots, work) {
     count = 0,
     offset = 0;
   try {
-    if (old.size) {
-      prior = openSync(path, 'r');
-      if (index.stamp !== stamp(path)) throw Error('Concurrent refresh. Retry.');
-    }
+    if (old.size) prior = openSync(path, 'r');
     for (const input of list) {
-      const saved = old.get(input.path);
+      const saved = old.get(key(input));
       try {
         if (same(input)) {
           copy(prior, out, buffer, saved.offset, saved.size);
@@ -337,44 +349,69 @@ export function local(roots, work) {
   return publish(temp, path, { host: roots.host, policy, inputs: list, count });
 }
 
-export function materialize(roots, work, session) {
-  const buffer = Buffer.allocUnsafe(512 * 1024);
-  if (session) {
-    const [host, source, ...parts] = session.split(':');
-    const id = parts.join(':');
-    if (!id || (source !== 'opencode' && !Object.hasOwn(adapters, source))) throw Error('Session not found.');
-    if (host !== roots.host) throw Error('Tool details are available on the session’s original host only.');
-    const excluded = exclusions(roots);
-    const path = join(work, 'session.jsonl'),
-      out = openSync(path, 'wx', 0o400);
-    try {
-      const known = readIndex(join(roots.cache, 'local.jsonl'))?.inputs.find(
-        (x) => x.source === source && x.id === id,
-      );
-      const candidates =
-        known && known.path.startsWith(roots[source] + sep) && stamp(known.path) === known.version
-          ? [known]
-          : inputs(roots, source);
-      for (const input of candidates) {
-        if (input.source !== source) continue;
-        const { count } = render(input, host, out, buffer, excluded, id);
-        if (count) return { path, count };
-      }
-      throw Error('Session not found.');
-    } finally {
-      closeSync(out);
-    }
+// Treat the cached path as a hint. documents() checks the ID even after an append or move.
+function* candidates(roots, source, id) {
+  if (source === 'opencode') {
+    if (stamp(roots.opencode)) yield { source, path: roots.opencode };
+    return;
   }
-  const index = local(roots, work);
+  const known = readIndex(join(roots.cache, 'local.jsonl'))?.inputs.find(
+    (x) => x.source === source && x.id === id,
+  );
+  if (known && known.path.startsWith(roots[source] + sep) && stamp(known.path))
+    yield { source, path: known.path };
+  for (const path of files(roots[source])) if (path !== known?.path) yield { source, path };
+}
+
+export function materialize(roots, work, session) {
+  if (!session) return refresh(roots, work, true);
+  const buffer = Buffer.allocUnsafe(512 * 1024);
+  const [host, source, ...parts] = session.split(':');
+  const id = parts.join(':');
+  if (!id || (source !== 'opencode' && !Object.hasOwn(adapters, source))) throw Error('Session not found.');
+  if (host !== roots.host) throw Error('Tool details are available on the session’s original host only.');
+  const excluded = exclusions(roots);
+  const path = join(work, 'session.jsonl'),
+    out = openSync(path, 'wx', 0o400);
+  try {
+    for (const input of candidates(roots, source, id)) {
+      const { count } = render(input, host, out, buffer, excluded, id);
+      if (count) return { path, count };
+      if (input.id === id) break;
+    }
+    throw Error('Session not found.');
+  } finally {
+    closeSync(out);
+  }
+}
+
+// A transaction on an empty file gives workers and separate Pi processes the same
+// crash-safe lock. Pin the snapshot before another refresh can replace it.
+export function refresh(roots, work, includePeer = false) {
+  const lock = new DatabaseSync(join(roots.cache, 'refresh.lock'), { timeout: 30000 });
+  try {
+    lock.exec('BEGIN IMMEDIATE');
+    const index = local(roots, work);
+    if (!includePeer) return index;
+    const result = combinedView(roots, work, index);
+    const path = join(work, 'history.jsonl');
+    linkSync(result.path, path);
+    return { path, count: result.count };
+  } finally {
+    lock.close();
+  }
+}
+
+function combinedView(roots, work, index) {
   const localPath = join(roots.cache, 'local.jsonl'),
     peer = join(roots.cache, 'peer.jsonl');
   const other = stamp(peer);
-  if (!other) return { path: localPath, count: index.count, stamp: index.stamp };
+  if (!other) return { path: localPath, count: index.count };
   const path = join(roots.cache, 'global.jsonl'),
     temp = join(work, 'global.jsonl');
   const combined = readIndex(path);
-  if (combined?.local === index.stamp && combined.peer === other)
-    return { path, count: combined.count, stamp: combined.stamp };
+  if (combined?.local === index.stamp && combined.peer === other) return { path, count: combined.count };
+  const buffer = Buffer.allocUnsafe(512 * 1024);
   const out = openSync(temp, 'wx', 0o400);
   let count = index.count;
   try {
@@ -397,7 +434,6 @@ export function materialize(roots, work, session) {
   } finally {
     closeSync(out);
   }
-  if (stamp(localPath) !== index.stamp || stamp(peer) !== other) throw Error('Concurrent refresh. Retry.');
-  const published = publish(temp, path, { local: index.stamp, peer: other, count });
-  return { path, count, stamp: published.stamp };
+  publish(temp, path, { local: index.stamp, peer: other, count });
+  return { path, count };
 }
