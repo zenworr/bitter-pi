@@ -115,7 +115,8 @@ describe("worktree isolation e2e (real git, real pi-mono, faux model)", () => {
     setWorktreeIsolationEnabled(true);
     for (const dir of repos.splice(0)) {
       try { git(dir, "worktree", "prune"); } catch { /* repo may be gone */ }
-      rmSync(dir, { recursive: true, force: true });
+      // Windows can briefly retain a directory handle after Git exits.
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
     }
   });
 
