@@ -16,6 +16,10 @@ const reply = (text: string) => ({ content: [{ type: 'text' as const, text }], d
 export const recall = defineTool({
   name: 'recall',
   label: 'Recall',
+  promptSnippet: 'Recover earlier messages and tool output from compacted history',
+  promptGuidelines: [
+    'Use recall when exact details from compacted history are needed. Search by text or tool name, then retrieve specific entries by ID.',
+  ],
   description:
     'Retrieve compacted user/assistant text or tool output on this branch by entry or tool call id, or search by text or tool name (newest match first).',
   parameters: Type.Object({ id: Type.Optional(Type.String()), query: Type.Optional(Type.String()) }),
