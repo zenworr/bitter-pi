@@ -146,6 +146,8 @@ export default function nativeCompaction(pi: ExtensionAPI) {
     return task;
   }
   async function generate(ctx: ExtensionContext, saved: Checkpoint, signal?: AbortSignal) {
+    if (signal?.aborted) return;
+    ctx.ui.setWorkingMessage('Summarizing native checkpoint…');
     try {
       const summary = await handoff(pi, ctx, saved, signal);
       if (signal?.aborted || current(ctx) !== saved) return;
@@ -155,6 +157,8 @@ export default function nativeCompaction(pi: ExtensionAPI) {
     } catch {
       if (!signal?.aborted)
         ctx.ui.notify('Could not read the native checkpoint. Check the original model and retry.', 'error');
+    } finally {
+      ctx.ui.setWorkingMessage();
     }
   }
 

@@ -205,7 +205,11 @@ async function fixture(t, model, options = {}) {
       noTools: 'builtin',
       resourceLoader,
     });
-    await session.bindExtensions({ mode: 'rpc', onError: (e) => errors.push(e.error) });
+    await session.bindExtensions({
+      mode: 'rpc',
+      uiContext: options.ui,
+      onError: (e) => errors.push(e.error),
+    });
     assert.deepEqual(session.getActiveToolNames(), ['recall']);
     return session;
   };
@@ -491,9 +495,13 @@ test('instruction and failed native fallback give Pi the previous text, not a pl
   }
 });
 
+const summarizing = 'Summarizing native checkpoint…';
+
 for (const outcome of ['incomplete', 'cancelled']) {
   test(`pre-prompt handoff: ${outcome} does not cause a second attempt`, async (t) => {
+    const working = [];
     const f = await fixture(t, codex, {
+      ui: { setWorkingMessage: (message) => working.push(message), notify() {} },
       handoff(m) {
         if (outcome === 'cancelled') next.abortCompaction();
         else return { ...assistant(m, 'partial'), stopReason: 'length' };
@@ -509,6 +517,7 @@ for (const outcome of ['incomplete', 'cancelled']) {
     });
     await next.prompt('Switch.');
     assert.deepEqual(starts, ['threshold']);
+    assert.deepEqual(working, [summarizing, undefined]);
     assert.equal(f.handoffs.length, 1);
     assert.equal(f.sent.length, 0);
   });
@@ -526,6 +535,21 @@ test('failed handoff aborts the destination request and is not cached', async (t
   await next.prompt('Try again.');
   assert.equal(f.handoffs.length, 2);
   assert.match(JSON.stringify(f.sent.at(-1)), /portable handoff/);
+});
+
+test('only an uncached handoff changes the working message while the source model runs', async (t) => {
+  const working = [];
+  const f = await fixture(t, codex, {
+    ui: { setWorkingMessage: (message) => working.push(message) },
+    handoff() {
+      working.push('source request');
+    },
+  });
+  await f.session.compact();
+  const next = await f.reopen(anthropic);
+  await next.prompt('Switch.');
+  await next.prompt('Continue.');
+  assert.deepEqual(working, [summarizing, 'source request', undefined]);
 });
 
 test('concurrent readers share one handoff, but an edit during the request prevents persistence', async (t) => {
