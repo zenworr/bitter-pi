@@ -87,15 +87,9 @@ for (const mode of [
             },
           );
         });
-        pi.on("session_before_compact", (e) => {
+        pi.on("session_before_compact", () => {
           compactions++;
-          return {
-            compaction: {
-              summary: "fixture summary",
-              tokensBefore: e.preparation.tokensBefore,
-              firstKeptEntryId: e.preparation.firstKeptEntryId,
-            },
-          };
+          return { cancel: true };
         });
       }
       pi.registerTool({
@@ -267,9 +261,9 @@ for (const mode of [
         await until(() => calls >= 4);
         assert.equal(managerCalls, 2);
         assert.equal(hits, 1);
-        assert.equal(compactions, 1);
+        assert.equal(compactions, 0);
         assert.match(observed[3], /code regression/);
-        assert.doesNotMatch(observed[3], /parent-secret/);
+        assert.match(observed[3], /parent-secret/);
         return;
       }
       if (mode === "mcp") {

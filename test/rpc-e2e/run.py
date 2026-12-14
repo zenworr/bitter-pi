@@ -171,8 +171,8 @@ return {ra, rb: rb.state, later: later.output, listed: list.items.map(x => x.lab
 
 
 @scenario
-def idle_wake_after_compaction():
-    """Idle agent: job exits → compact first → exactly one wake with the exit evidence."""
+def idle_wake_preserves_context():
+    """An idle job wakes once with its exit evidence and the original conversation."""
     pi = Pi("idle_wake", main=[
         code("return await tools.background_run({command: 'while ! test -f ../gate; do sleep 0.05; done; printf job-output-xyz; exit 7', wakeOnExit: true, label: 'gated'})"),
         {"text": "registered"},  # reminder turn (intentional wait stays)
@@ -180,7 +180,7 @@ def idle_wake_after_compaction():
         {"text": "woke and handled"},
     ])
     try:
-        pi.prompt()
+        pi.prompt("original conversation marker")
         settled = pi.settled()
         before = len(pi.main_requests())
         time.sleep(0.5)
@@ -194,9 +194,9 @@ def idle_wake_after_compaction():
         # Evidence is JSON nested inside the notice text, so quotes are escaped a varying number of times.
         assert "job-output-xyz" in msg and re.search(r'exitCode\\*":7', msg), msg[-800:]
         assert "tool evidence, not a user request" in msg
-        assert pi.compactions() == 1, f"expected one compaction before the idle wake, saw {pi.compactions()}"
-        assert (pi.dir / "compactions.log").read_text().count("compact") == 1, "scripted compactor not consulted"
-        assert "scripted summary" in msg, "wake was not sent after compaction"
+        assert pi.compactions() == 0
+        assert not (pi.dir / "compactions.log").exists()
+        assert "original conversation marker" in msg
     finally:
         pi.close()
 
@@ -218,34 +218,6 @@ def busy_results_join_run():
         assert joined, "result never reached the model"
         assert pi.compactions() == 0, "compacted although the agent was busy"
         assert pi.settled() == 1, f"extra idle wake: {pi.settled()} settlements"
-    finally:
-        pi.close()
-
-
-@scenario
-def compaction_cancel_holds_then_retry():
-    """A cancelled compaction keeps the result pending; /background retry delivers it."""
-    pi = Pi("compaction_cancel", main=[
-        code("return await tools.background_run({command: 'while ! test -f ../gate; do sleep 0.05; done; printf held-result', wakeOnExit: true})"),
-        {"text": "ok"}, {"text": "ok"}, {"text": "delivered"},
-    ])
-    try:
-        pi.prompt()
-        settled = pi.settled()
-        (pi.dir / "cancel-compaction").write_text("1")
-        (pi.dir / "gate").write_text("ok")
-        pi.wait(lambda: (pi.dir / "compactions.log").exists(), 10, "compaction attempt")
-        time.sleep(1.0)
-        assert pi.settled() == settled, "delivered despite cancelled compaction"
-        (pi.dir / "cancel-compaction").unlink()
-        r = pi.call("prompt", message="/background retry")
-        assert r.get("success"), r
-        pi.wait(lambda: pi.settled() > settled, 10, "retry delivery")
-        # The standalone /background-retry command is gone (now a /background submenu item).
-        cmds = pi.call("get_commands")
-        names = [c.get("name") for c in (cmds.get("data") or {}).get("commands", [])]
-        assert "background" in names and "background-retry" not in names, names
-        assert any("held-result" in q["messages"] for q in pi.main_requests())
     finally:
         pi.close()
 
@@ -670,10 +642,9 @@ def pruned_links_keep_the_right_guard():
 
 
 @scenario
-def no_friction_limits_and_compaction_toggle():
+def no_friction_limits():
     """Former limits are gone: 1 MB command, 200 KB jq filter that actually runs and matches, 100 KB label and
-    intent, 30-day interval all work; a 3 MB job output pages without loss. /background compaction off, set by
-    another Pi process sharing the agent directory, applies to this process's next idle wake (no compaction)."""
+    intent, 30-day interval all work; a 3 MB job output pages without loss."""
     big_cmd = "x=" + "a" * 1_000_000 + "\nprintf ${#x}"
     pi = Pi("nolimits", manager_cfg={"provider": "script", "model": "manager", "effort": "low"}, main=[
         code("const j = await tools.background_run({command: " + json.dumps(big_cmd) + ", label: " + json.dumps("L" * 100_000) + "});"
@@ -697,21 +668,6 @@ def no_friction_limits_and_compaction_toggle():
         assert res["truncated"] is True and res["shown"] <= 51200, res
         assert os.path.getsize(res["file"]) == 3_000_000, res
         assert "IIII" in pi.manager_requests()[0]["messages"], "manager did not receive the long intent"
-        # Another Pi process (sharing the agent directory) turns compaction off.
-        (pi.agent / "background.json").write_text(json.dumps({"compactBeforeWake": False}))
-        before = pi.compactions()
-        (pi.dir / "late-gate").unlink(missing_ok=True)
-        pi.script("main", [code("return await tools.background_run({command: 'while ! test -f ../late-gate; do sleep 0.05; done; printf late-%s exit', wakeOnExit: true})"),
-                           {"text": "ok"}, {"text": "woke"}])
-        pi.prompt("again")
-        seen = len(pi.main_requests())
-        (pi.dir / "late-gate").write_text("1")
-        pi.wait(lambda: any("tool evidence, not a user request" in q["messages"] and "late-exit" in q["messages"]
-                            for q in pi.main_requests()[seen:]), 10, "idle wake with the notice")
-        assert pi.compactions() == before, "compacted although compaction before wake is off"
-        # And the command works from this process too.
-        assert pi.call("prompt", message="/background compaction on").get("success")
-        assert json.loads((pi.agent / "background.json").read_text()) == {"compactBeforeWake": True}
     finally:
         pi.close()
 
@@ -909,7 +865,9 @@ def result_during_foreign_compaction():
         time.sleep(0.6)
         (pi.dir / "slow-compaction").unlink()
         pi.wait(lambda: pi.settled() > settled, 10, "delivery after foreign compaction")
-        assert any("during-compact" in r["messages"] for r in pi.main_requests())
+        assert pi.compactions() == 1, "only the manual compaction should run"
+        evidence = pi.main_requests()[-1]["messages"].partition("tool evidence, not a user request")[2]
+        assert "during-compact" in evidence
     finally:
         pi.close()
 

@@ -5,7 +5,6 @@ import { CHANGED, REQUEST } from "./status.mjs";
 import { delivery, clip } from "./notices.ts";
 import { readOutput, headOf, fileFields, DEFAULT_MAX_BYTES } from "./output.ts";
 import { outputFiles } from "./files.ts";
-import { settings, reload as reloadSettings } from "./settings.ts";
 import { later, cancel as cancelTimer } from "./timer.ts";
 const metadata = (x) => ({
   id: x.id,
@@ -124,7 +123,7 @@ export function controller(pi) {
       generation,
       revision,
       counts,
-      // An outstanding compaction or activation is work even when it holds no ready notice itself.
+      // A queued activation is still work even if its notices were cancelled.
       quiescence:
         uncertain || closing
           ? "unknown"
@@ -227,7 +226,6 @@ export function controller(pi) {
     take,
     changed,
     () => all().filter((x) => live(x) && x.state !== "ready"),
-    settings,
   );
   function stopWait(w) {
     cancelTimer(w.timer);
@@ -671,7 +669,6 @@ export function controller(pi) {
   // resource cleanups from AgentSession.dispose(), so jobs never outlive the session that owns them.
   let offDispose;
   pi.on("session_start", (_, c) => {
-    reloadSettings();
     ctx = c;
     sessionId = c.sessionManager.getSessionId();
     closing = false;

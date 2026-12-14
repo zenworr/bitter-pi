@@ -90,15 +90,12 @@ export function delivery(
   take,
   changed,
   active = () => [],
-  settings = () => ({ compactBeforeWake: true }),
 ) {
   let timer,
     offContext,
     claim,
     proposal,
     offTurn,
-    compacting,
-    approved = false,
     inputPending = false,
     inputGuard,
     dialogs = 0,
@@ -124,14 +121,10 @@ export function delivery(
       if (ready().length) later();
     }, 30000).unref();
     inputPending = true;
-    approved = false;
     reminderUsed = false;
   });
-  pi.on("agent_start", () => {
-    endInput();
-    approved = false;
-  });
-  // Any compaction (manual, threshold, another extension's, or ours) may finish while results are ready.
+  pi.on("agent_start", endInput);
+  // Results may arrive during a manual or automatic Pi compaction.
   // Pi only reports idle after it clears its compacting flag, so recheck on the next tick.
   const afterCompaction = () => {
     if (ready().length) later(10);
@@ -140,8 +133,7 @@ export function delivery(
   pi.on("session_compact_failed", afterCompaction);
   // A proposal counts as delivered only when a turn started after it was appended, so a provider
   // request carried it. If the run settles first, another handler vetoed the continuation: the
-  // results stay ready and the idle path delivers their full evidence again. Compaction before that
-  // wake may summarize the undelivered entry, so a repeat is safer than a pointer to it.
+  // results stay ready and the idle path delivers their full evidence again.
   function verifyProposal(delivered) {
     const pending = proposal;
     if (!pending || pending.verifying) return;
@@ -184,35 +176,6 @@ export function delivery(
         flush();
       }, ms).unref();
   }
-  function compact(ctx) {
-    const token = (compacting = { items: new Set(ready()) });
-    function done(error) {
-      if (compacting !== token) return;
-      compacting = undefined;
-      const noop = [
-        "Already compacted",
-        "Nothing to compact (session too small)",
-      ].includes(error?.message);
-      if (error && !noop) {
-        held = true;
-        const reason =
-          error.message === "Compaction cancelled" ? "cancelled" : "failed";
-        for (const w of ready())
-          w.deliveryError = `Compaction ${reason}; pending for the next run or /background retry`;
-        ctx.ui?.notify?.(
-          `Background delivery paused: compaction ${reason}. Use /background retry or resume in your next turn.`,
-          "warning",
-        );
-      } else approved = token.items;
-      changed();
-      later();
-    }
-    try {
-      ctx.compact({ onComplete: () => done(), onError: done });
-    } catch (e) {
-      done(e);
-    }
-  }
   function clearClaim() {
     if (!claim) return;
     clearTimeout(claim.timeout);
@@ -248,7 +211,8 @@ export function delivery(
   // A queued activation is not delivery. Keep its watches cancellable until Pi consumes it.
   function consume(c) {
     if (!c.msg) {
-      const pending = c.items.filter((w) => ready().includes(w));
+      const current = new Set(ready());
+      const pending = c.items.filter((w) => current.has(w));
       let items = [];
       if (pending.length) ({ msg: c.msg, items } = message(pending));
       else
@@ -264,7 +228,7 @@ export function delivery(
   function flush() {
     const ctx = getCtx();
     const pending = ready();
-    if (!ctx || !pending.length || claim || proposal || compacting) return;
+    if (!ctx || !pending.length || claim || proposal) return;
     if (held && pending.some((w) => w.deliveryError)) return;
     held = false;
     let idle;
@@ -280,18 +244,10 @@ export function delivery(
       later(500);
       return;
     }
-    if (
-      settings().compactBeforeWake &&
-      (!approved || !pending.some((w) => approved.has(w)))
-    ) {
-      compact(ctx);
-      return;
-    }
-    approved = false;
-    activate();
+    activate(pending);
   }
   pi.on("agent_before_settle", (e) => {
-    if (e.outcome !== "completed" || claim || compacting || proposal) return;
+    if (e.outcome !== "completed" || claim || proposal) return;
     const live = active(),
       current = new Set(live.map((x) => x.id));
     const remind = !reminderUsed && live.some((x) => !reminded.has(x.id));
@@ -314,9 +270,10 @@ export function delivery(
           ". Cancel only work no longer needed; leave intentional waits running. Cancelling a watch leaves its job running.",
       });
     }
-    if (ready().length) {
+    const pending = ready();
+    if (pending.length) {
       held = false;
-      const { msg, items } = message(ready());
+      const { msg, items } = message(pending);
       const id = randomUUID(),
         m = { ...msg, details: { batchId: id } };
       proposal = {
@@ -333,9 +290,7 @@ export function delivery(
     }
     if (remind) return { entries, continue: true };
   });
-  function activate() {
-    const items = ready();
-    if (!items.length) return;
+  function activate(items) {
     const key = randomUUID();
     claim = { key, items };
     changed();
@@ -422,7 +377,7 @@ export function delivery(
   });
   return {
     notify: later,
-    pending: () => !!claim || !!compacting,
+    pending: () => !!claim,
     retry: () => {
       held = false;
       const pending = ready();
@@ -438,8 +393,6 @@ export function delivery(
       timer = undefined;
       endInput();
       dialogs = 0;
-      compacting = undefined;
-      approved = false;
       held = false;
       inputPending = false;
       reminded.clear();

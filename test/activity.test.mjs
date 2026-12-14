@@ -33,8 +33,6 @@ function fixture(t, executeTool) {
     cwd: process.cwd(),
     sessionManager: { getSessionId: () => "ABC" },
     isIdle: () => idle,
-    compact: ({ onError }) =>
-      onError(Error("Nothing to compact (session too small)")),
     hasPendingMessages: () => false,
     tools: [{ name: "read-fake" }],
     executeTool,

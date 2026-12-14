@@ -15,7 +15,10 @@ test("background menu and direct commands share status and model actions", async
     cmd.getArgumentCompletions("s").map((a) => a.value),
     ["status"],
   );
-  assert.equal(cmd.getArgumentCompletions("").length, 4);
+  assert.deepEqual(
+    cmd.getArgumentCompletions("").map((a) => a.value),
+    ["status", "model", "retry"],
+  );
   // A complete subcommand must not keep a completion open; Pi would apply it instead of running.
   assert.equal(cmd.getArgumentCompletions("status"), null);
   assert.equal(cmd.getArgumentCompletions("model openai/"), null);

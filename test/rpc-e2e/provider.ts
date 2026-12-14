@@ -48,11 +48,10 @@ export default function (pi: any) {
       return s;
     },
   });
-  // A deterministic compactor, so "compact before an idle wake" is observable without a model call.
+  // Hold a manual compaction open while a result becomes ready.
   pi.on("session_before_compact", async (e: any) => {
     appendFileSync(`${dir}/compactions.log`, "compact\n");
     while (existsSync(`${dir}/slow-compaction`)) await new Promise((r) => setTimeout(r, 50));
-    if (existsSync(`${dir}/cancel-compaction`)) return { cancel: true };
     return { compaction: { summary: "scripted summary", tokensBefore: e.preparation.tokensBefore, firstKeptEntryId: e.preparation.firstKeptEntryId } };
   });
   // Simulates another extension that stops the run at settlement even though a notice was appended.

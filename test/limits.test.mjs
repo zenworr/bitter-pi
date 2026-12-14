@@ -34,8 +34,6 @@ test("a large batch stays within the context-sized budget; grace cannot retire a
     pi,
     () => ({
       isIdle: () => idle,
-      compact: ({ onError }) =>
-        onError(Error("Nothing to compact (session too small)")),
       hasPendingMessages: () => false,
     }),
     () => items.filter((x) => !x.sent),
@@ -67,8 +65,6 @@ test("a failing projection does not starve later checks", async () => {
   const ctx = {
     sessionManager: { getSessionId: () => "src" },
     isIdle: () => true,
-    compact: ({ onError }) =>
-      onError(Error("Nothing to compact (session too small)")),
     hasPendingMessages: () => false,
     tools: [{ name: "query" }],
     executeTool: async (_, p) => ({

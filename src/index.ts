@@ -250,30 +250,8 @@ export default function background(pi) {
   const actions = [
     { value: "status", label: "Status — inspect jobs and watches" },
     { value: "model", label: "Model — configure manager model and effort" },
-    { value: "compaction", label: "Compaction — compact before waking" },
-    { value: "retry", label: "Retry — deliver results held after compaction" },
+    { value: "retry", label: "Retry — deliver unconfirmed results" },
   ];
-  async function compaction(arg, ctx) {
-    const { settings, update } = await import("./settings.ts");
-    const current = settings().compactBeforeWake;
-    let next;
-    if (arg === "on" || arg === "off") next = arg === "on";
-    else if (!arg && ctx.mode === "tui") {
-      const choice = await ctx.ui.select(
-        `Compact before waking the agent (now ${current ? "on" : "off"})`,
-        ["on", "off"],
-      );
-      if (!choice) return;
-      next = choice === "on";
-    } else if (!arg) next = !current;
-    else return say(ctx, "Use /background compaction [on|off]");
-    await update({ compactBeforeWake: next });
-    say(ctx, `Compaction before background wakes: ${next ? "on" : "off"}`);
-  }
-  function say(ctx, text) {
-    if (ctx.mode === "print") process.stdout.write(text + "\n");
-    else ctx.ui.notify(text, "info");
-  }
   function retry(ctx) {
     const n = c.retry();
     const text = n
@@ -327,11 +305,9 @@ export default function background(pi) {
         return configure(rest.join(" "), ctx);
       }
       if (action === "retry" && !rest.length) return retry(ctx);
-      if (action === "compaction" && rest.length <= 1)
-        return compaction(rest[0] ?? "", ctx);
       if (action !== "status" || rest.length) {
         const usage =
-          "Use /background status, /background model [provider/model effort], /background compaction [on|off] or /background retry";
+          "Use /background status, /background model [provider/model effort] or /background retry";
         if (ctx.mode === "print") process.stderr.write(usage + "\n");
         else ctx.ui.notify(usage, "info");
         return;

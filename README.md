@@ -8,6 +8,8 @@ pi install git:github.com/zenworr/pi-background@main
 
 Requires Pi 1.9+, Node 24+, Bash, and `jq`. Linux or macOS.
 
+Background results join the current run or wake an idle agent. Pi handles compaction as usual.
+
 ## Run a command
 
 ```js
@@ -60,8 +62,7 @@ Large output is saved to a file; the result gives its path.
 |---|---|
 | `/background status` | Show jobs and watches |
 | `/background model` | Choose the manager model |
-| `/background compaction on\|off` | Compact before waking the agent (default on) |
-| `/background retry` | Retry a held wake |
+| `/background retry` | Retry an unconfirmed wake |
 
 ## License
 

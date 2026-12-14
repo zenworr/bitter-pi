@@ -34,8 +34,7 @@ function fixture(t) {
   const pi = hooks(),
     items = [],
     active = [],
-    sent = [],
-    attempts = [];
+    sent = [];
   let idle = true,
     draft = "";
   const ctx = {
@@ -43,7 +42,6 @@ function fixture(t) {
     hasPendingMessages: () => false,
     ui: { getEditorText: () => draft, notify() {} },
     sessionManager: { getLeafId: () => null },
-    compact: (opts) => attempts.push(opts),
   };
   pi.sendMessage = (m) => sent.push(m);
   const d = delivery(
@@ -71,52 +69,47 @@ function fixture(t) {
     active,
     add,
     sent,
-    attempts,
     items,
     setIdle: (v) => (idle = v),
     setDraft: (v) => (draft = v),
   };
 }
-test("many results arriving during compaction produce a single wake; callback after reset is inert", async (t) => {
+test("idle results wake once in a batch and reset invalidates a queued activation", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
   const f = fixture(t);
-  f.add();
-  await wait(() => f.attempts.length);
-  for (let n = 0; n < 12; n++) f.add();
-  await sleep(20);
-  assert.equal(f.sent.length, 0);
-  assert.equal(f.attempts.length, 1);
-  f.attempts[0].onComplete();
-  await wait(() => f.sent.length);
-  let msg = f.pi.emit("before_agent_start", {
-    messageType: "custom",
-    message: f.sent[0],
-  }).message;
-  assert.equal(msg.content.split("\n").length, 14);
+  for (let n = 0; n < 13; n++) f.add();
+  t.mock.timers.tick(1);
+  assert.equal(f.sent.length, 1);
+  const consume = (message) => f.pi.emit("before_agent_start", { messageType: "custom", message });
+  assert.equal(consume(f.sent[0]).message.content.split("\n").length, 14);
   assert(f.items.every((x) => x.sent));
   f.add();
-  await wait(() => f.attempts.length === 2);
+  t.mock.timers.tick(1);
+  assert.equal(f.sent.length, 2);
   f.d.reset();
-  f.attempts[1].onComplete();
-  await sleep(20);
+  assert.equal(consume(f.sent[1]), undefined);
+  assert(!f.items.at(-1).sent);
+});
+test("failed activation holds evidence until retry without a wake loop", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const f = fixture(t);
+  const send = f.pi.sendMessage;
+  f.pi.sendMessage = () => {
+    throw Error("unavailable");
+  };
+  f.add();
+  t.mock.timers.tick(1);
+  assert.match(f.items[0].deliveryError, /Activation not confirmed/);
+  f.pi.sendMessage = send;
+  f.d.notify();
+  t.mock.timers.tick(1000);
+  assert.equal(f.sent.length, 0);
+  assert.equal(f.d.retry(), 1);
+  t.mock.timers.tick(1);
+  assert.equal(f.items[0].deliveryError, undefined);
   assert.equal(f.sent.length, 1);
 });
-test("compaction failure or cancellation keeps results pending without retry; explicit retry recognizes no-op", async (t) => {
-  for (const reason of ["Compaction cancelled", "summary failed"]) {
-    const f = fixture(t);
-    f.add();
-    await wait(() => f.attempts.length);
-    f.attempts[0].onError(Error(reason));
-    await sleep(20);
-    assert.equal(f.attempts.length, 1);
-    assert.equal(f.sent.length, 0);
-    assert(f.items[0].deliveryError);
-    f.d.retry();
-    await wait(() => f.attempts.length === 2);
-    f.attempts[1].onError(Error("Already compacted"));
-    await wait(() => f.sent.length);
-  }
-});
-test("idle rechecks respect drafts, holds, cancellation and reset", (t) => {
+test("idle rechecks respect drafts, cancellation and reset", (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const f = fixture(t);
   const tick = () => t.mock.timers.tick(1000);
@@ -126,41 +119,30 @@ test("idle rechecks respect drafts, holds, cancellation and reset", (t) => {
   f.setDraft("draft");
   f.setIdle(true);
   tick();
-  assert.equal(f.attempts.length, 0);
+  assert.equal(f.sent.length, 0);
+  f.items.length = 0; // Cancelled during the idle wait.
   f.setDraft("");
   tick();
-  assert.equal(f.attempts.length, 1);
-  f.attempts[0].onError(Error("Compaction cancelled"));
-  tick();
-  tick();
-  assert.equal(f.attempts.length, 1);
-  f.setIdle(false);
-  f.d.retry();
-  tick();
-  f.items.length = 0; // Cancelled during the idle wait.
-  f.setIdle(true);
-  tick();
-  assert.equal(f.attempts.length, 1);
+  assert.equal(f.sent.length, 0);
   f.setIdle(false);
   f.add();
   tick();
   f.d.reset();
   f.setIdle(true);
   tick();
-  assert.equal(f.attempts.length, 1);
   assert.equal(f.sent.length, 0);
 });
-test("input preflight and draft take priority; busy result and cleanup use a single continuation", async (t) => {
+test("input preflight and draft take priority; busy result and cleanup use a single continuation", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
   const f = fixture(t);
   f.setDraft("draft");
   f.add();
-  await sleep(20);
-  assert.equal(f.attempts.length, 0);
+  t.mock.timers.tick(1);
+  assert.equal(f.sent.length, 0);
   f.pi.emit("input", {});
   f.setDraft("");
-  f.d.notify();
-  await sleep(20);
-  assert.equal(f.attempts.length, 0);
+  t.mock.timers.tick(1000);
+  assert.equal(f.sent.length, 0);
   f.setIdle(false);
   f.pi.emit("agent_start", {});
   f.active.push({ id: "j", kind: "job" });
@@ -174,23 +156,7 @@ test("input preflight and draft take priority; busy result and cleanup use a sin
   });
   assert(r.continue);
   assert.equal(r.entries.length, 2);
-  assert.equal(f.attempts.length, 0);
-});
-test("user arrives during compaction: no background activation before their run", async (t) => {
-  const f = fixture(t);
-  f.add();
-  await wait(() => f.attempts.length);
-  f.pi.emit("input", {});
-  f.attempts[0].onComplete();
-  await sleep(20);
   assert.equal(f.sent.length, 0);
-  f.setIdle(false);
-  f.pi.emit("agent_start", {});
-  assert(
-    f.pi.emit("agent_before_settle", { outcome: "completed", entries: [] })
-      .continue,
-  );
-  assert.equal(f.attempts.length, 1);
 });
 test("managed probes use no model on unchanged polls, then investigate once; no fallback or parent transcript", async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "bg-cfg"));

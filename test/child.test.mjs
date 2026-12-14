@@ -19,7 +19,6 @@ function child(t, patch) {
     sessionManager: { getSessionId: () => "child" },
     isIdle: () => true,
     hasPendingMessages: () => false,
-    compact: ({ onComplete }) => onComplete(),
     ...patch,
   };
   const bg = controller(pi);
@@ -60,27 +59,27 @@ test("an idle child wake is delivered only through the tracked runner", async (t
   assert.deepEqual(sent, []);
 });
 
-test("stop during compaction revokes the wake, even across a resume", async (t) => {
-  let release;
-  const { bg, ctx, owner, sent } = child(t, { compact: ({ onComplete }) => { release = onComplete; } });
+test("stop while delivery is waiting for idle revokes the wake across resume", async (t) => {
+  const { bg, ctx, owner, sent } = child(t, { isIdle: () => false });
   const { watchId } = await bg.start({ command: "true", wakeOnExit: true }, ctx);
-  await until(() => release);
+  await until(() => bg.read({ id: watchId }).state === "ready");
   owner.close();
+  ctx.isIdle = () => true;
   owner.open();
-  release();
-  await delay(40);
   assert.equal(bg.read({ id: watchId }).state, "cancelled");
   assert.equal(owner.poll(), undefined);
   assert.deepEqual(sent, []);
 });
 
-test("a held wake fails the run rather than waiting forever for a human retry", async (t) => {
-  const { bg, ctx, owner, sent } = child(t, {
-    compact: ({ onError }) => onError(Error("compaction failed")),
-  });
+test("an unconfirmed child wake fails the run rather than waiting for a human retry", async (t) => {
+  const { bg, ctx, owner, sent } = child(t);
   const { watchId } = await bg.start({ command: "true", wakeOnExit: true }, ctx);
+  await until(() => owner.poll()?.message);
+  // The runner never acknowledged the activation. Advance past the idle grace period.
+  const now = performance.now();
+  t.mock.method(performance, "now", () => now + 31_000);
   await until(() => bg.read({ id: watchId }).error);
-  assert.throws(() => owner.poll(), /Compaction failed/);
+  assert.throws(() => owner.poll(), /Activation not confirmed/);
   owner.close();
   assert.deepEqual(sent, []);
 });
