@@ -20,7 +20,7 @@ import * as claude from './claude.mjs';
 import * as codex from './codex.mjs';
 import { sessions } from './opencode.mjs';
 
-const cacheVersion = 3;
+const cacheVersion = 4;
 const adapters = { pi, claude, codex };
 export function locations(home = homedir(), env = process.env) {
   const data = env.XDG_DATA_HOME || join(home, '.local/share');

@@ -42,15 +42,15 @@ export default function globalMemory(pi: ExtensionAPI) {
   pi.registerTool({
     name: 'global_history_file',
     label: 'Global history',
-    promptSnippet: 'Conversation history across projects and coding agents',
+    promptSnippet: 'User and assistant text across projects and coding agents',
     promptGuidelines: ['The global_history_file path expires when this run ends.'],
     description:
-      'Read-only JSONL of Pi, Codex, Claude Code and OpenCode conversations, grouped by session. Rows include session, source, timestamp, role and text. Returns path and row count.',
+      'Read-only JSONL across Pi, Codex, Claude Code and OpenCode. By default: user and assistant text grouped by session, with source, timestamp and role. Returns path and row count.',
     parameters: Type.Object({
       session: Type.Optional(
         Type.String({
           minLength: 1,
-          description: 'A local session from the file. Includes its tool calls and results.',
+          description: 'Exact session value (host:source:id). Adds tool calls and results on the original host only.',
         }),
       ),
     }),

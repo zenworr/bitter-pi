@@ -26,7 +26,7 @@ export function* rows(entries, full = false) {
 
   for (const [index, e] of entries.entries()) {
     if (!e || edited.has(e.id)) continue;
-    const { id = 'line:' + (index + 1), parentId, timestamp = entries[0]?.timestamp ?? null } = e;
+    const { id = 'line:' + (index + 1), parentId, timestamp = null } = e;
     if (full && e.type === 'custom_message' && e.display) {
       const text = contentText(e.content);
       if (text) yield { id, parentId, timestamp, role: 'custom', text };

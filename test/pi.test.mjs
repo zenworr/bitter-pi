@@ -27,6 +27,12 @@ test('Pi distinguishes children from ordinary forks and primary sessions with ag
   assert.equal([...rows([fork, prompt])].length, 1);
 });
 
+test('Pi never borrows a missing timestamp from the session or an earlier message', () => {
+  const later = { ...prompt, id: 'later', timestamp: undefined };
+  for (const prefix of [[header], [prompt], []])
+    assert.equal([...rows([...prefix, later])].at(-1).timestamp, null);
+});
+
 test('Pi exports prose in storage order across branches with raw parent links and stable block IDs', () => {
   const args = { any: [1, { text: 'verbatim' }] };
   const records = [

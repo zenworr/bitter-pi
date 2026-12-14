@@ -1,6 +1,6 @@
 {
   "name": "pi-global-memory",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Local conversation history across Pi, Codex, Claude Code and OpenCode",
   "type": "module",
   "license": "MIT",
