@@ -5,6 +5,7 @@ import {
   convertToLlm,
   estimateTokens,
   SettingsManager,
+  type CompactionEntry,
   type ExtensionAPI,
   type ExtensionContext,
   type SessionEntry,
@@ -25,17 +26,25 @@ type Checkpoint = NonNullable<ReturnType<typeof checkpoint>>;
 type Replay = { leaf: string | null; saved: Checkpoint | null };
 const handoffType = 'native-compaction:handoff';
 
-// Resolve from the actual branch, even before a tree event reaches us. A later
-// context edit invalidates detached replay (including Codex's saved user text).
+// Walk back to the newest cut. Edits to the visible tail (including Pi hiding a
+// failed attempt) are safe. An edit still unresolved at the boundary is not.
 function lookup(path: Iterable<SessionEntry>, cache?: Replay) {
+  const edited = new Set<string>();
+  let cut: CompactionEntry | undefined;
   let cached: { id: string; summary: string } | undefined;
   for (const e of path) {
-    if (e.id === cache?.leaf && !cached) return cache.saved;
-    if (e.type === 'context_edit') return null;
-    if (e.type === 'custom' && e.customType === handoffType) cached ??= e.data as typeof cached;
-    if (e.type === 'compaction') {
-      const saved = checkpoint(e);
-      if (saved && cached?.id === e.id) saved.summary = cached.summary;
+    if (!cut) {
+      if (e.id === cache?.leaf && !cached && !edited.size) return cache.saved;
+      if (e.type === 'context_edit') edited.add(e.targetId);
+      if (e.type === 'custom' && e.customType === handoffType) cached ??= e.data as typeof cached;
+      if (e.type === 'compaction') cut = e;
+    }
+    if (edited.size) edited.delete(e.id);
+    // Once we enter the retained range, require its boundary to exist on this branch.
+    if (cut && ((e === cut && !edited.size) || e.id === cut.firstKeptEntryId)) {
+      if (edited.size) return null;
+      const saved = checkpoint(cut);
+      if (saved && cached?.id === cut.id) saved.summary = cached.summary;
       return saved;
     }
   }
@@ -158,8 +167,19 @@ export default function nativeCompaction(pi: ExtensionAPI) {
     if (!summary) return ctx.abort();
     message.summary = summary;
   });
+  // Pi 1.10 exposes the live selection, not the physical target, on ordinary requests.
+  let turnRoute: string | undefined;
+  pi.on('turn_start', (_, ctx) => {
+    turnRoute = ctx.model && route(ctx.model);
+  });
   pi.on('before_provider_request', ({ payload }, ctx) => {
-    if (ctx.model) restore(payload, ctx.model, current(ctx));
+    const saved = current(ctx);
+    if (!saved || !ctx.model || ctx.signal?.aborted) return;
+    if (turnRoute !== route(ctx.model)) {
+      ctx.ui.notify('Model changed during request preparation. Retry on the selected model.', 'warning');
+      return ctx.abort();
+    }
+    restore(payload, ctx.model, saved);
   });
 
   // Prefetch one reserve ahead. Only Pi decides when to install the result.
@@ -179,7 +199,8 @@ export default function nativeCompaction(pi: ExtensionAPI) {
       job = start(pi, ctx, model, settings.keepRecentTokens);
   });
 
-  pi.on('session_before_compact', async ({ preparation, signal, customInstructions, willRetry }, ctx) => {
+  pi.on('session_before_compact', async (event, ctx) => {
+    const { preparation, signal, customInstructions, willRetry, reason } = event;
     if (signal.aborted) {
       cancel();
       return { cancel: true };
@@ -189,7 +210,11 @@ export default function nativeCompaction(pi: ExtensionAPI) {
     async function prepareText() {
       if (!saved || preparation.previousSummary !== deferred) return;
       const summary = await portable(ctx, saved, signal);
-      if (!summary) return { cancel: true };
+      if (!summary) {
+        // Cancelling just pre-prompt compaction lets the same prompt request a second handoff.
+        if (reason !== 'manual') ctx.abort();
+        return { cancel: true };
+      }
       preparation.previousSummary = summary;
     }
     // Pi's text summarizer reads preparation directly, not the context hook.
@@ -201,6 +226,7 @@ export default function nativeCompaction(pi: ExtensionAPI) {
     if (saved && saved.native !== route(model)) {
       const failure = await prepareText();
       if (failure) return failure;
+      if (!ctx.model || route(ctx.model) !== route(model)) return { cancel: true };
     }
     job ??= start(pi, ctx, model, preparation.settings.keepRecentTokens);
     if (!job) return prepareText();

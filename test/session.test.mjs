@@ -70,7 +70,7 @@ async function fixture(t, model, options = {}) {
     },
     images: { blockImages: Boolean(options.image) },
     cacheWarming: 'off',
-    retry: { enabled: false },
+    retry: { enabled: true, baseDelayMs: 1, maxRetries: 1 },
   });
   const runtime = await ModelRuntime.create({
     authPath: join(dir, 'auth'),
@@ -101,6 +101,7 @@ async function fixture(t, model, options = {}) {
         m.provider === 'claude-code'
           ? { api: m.api, frames: chat.map((message) => ({ message })), tools }
           : {
+              model: m.id,
               input: [
                 { type: 'additional_tools', tools },
                 { role: 'developer', content: 'sys' },
@@ -163,6 +164,7 @@ async function fixture(t, model, options = {}) {
       noContextFiles: true,
       systemPromptOverride: () => 'Synthetic test.',
       additionalExtensionPaths: [join(import.meta.dirname, '../src/index.ts')],
+      extensionFactories: options.context ? [(pi) => pi.on('context', options.context)] : [],
     });
     await resourceLoader.reload();
     assert.deepEqual(resourceLoader.getExtensions().errors, []);
@@ -401,6 +403,29 @@ test('instruction and failed native fallback give Pi the previous text, not a pl
   }
 });
 
+for (const outcome of ['incomplete', 'cancelled']) {
+  test(`pre-prompt handoff: ${outcome} does not cause a second attempt`, async (t) => {
+    const f = await fixture(t, codex, {
+      handoff(m) {
+        if (outcome === 'cancelled') next.abortCompaction();
+        else return { ...assistant(m, 'partial'), stopReason: 'length' };
+      },
+    });
+    await f.session.compact();
+    f.sm.appendMessage(user('Earlier note'));
+    f.sm.appendMessage({ ...assistant(codex, 'More work. '.repeat(24), 8400), timestamp: Date.now() + 1 });
+    const next = await f.reopen({ ...claude, contextWindow: 8500 });
+    const starts = [];
+    next.subscribe((e) => {
+      if (e.type === 'compaction_start') starts.push(e.reason);
+    });
+    await next.prompt('Switch.');
+    assert.deepEqual(starts, ['threshold']);
+    assert.equal(f.handoffs.length, 1);
+    assert.equal(f.sent.length, 0);
+  });
+}
+
 test('failed handoff aborts the destination request and is not cached', async (t) => {
   const options = { handoff: (m) => ({ ...assistant(m, 'partial'), stopReason: 'length' }) };
   const f = await fixture(t, codex, options);
@@ -462,6 +487,95 @@ test('no speculation when disabled; custom instructions and unpatched Claude sta
   assert.equal(other.native.length, 0);
   assert(other.sent.length > 0);
   assert(other.sent.every((req) => !req.compaction));
+});
+
+test('a 503 retry, reopen and subsequent cut all keep the encrypted checkpoint', async (t) => {
+  const f = await fixture(t, codex, {
+    answer(m, _, n) {
+      if (n === 1)
+        return { ...assistant(m, ''), stopReason: 'error', errorMessage: '503 Service Unavailable' };
+      return assistant(m, 'New answer. '.repeat(24));
+    },
+  });
+  await f.session.compact();
+  const events = [];
+  f.session.subscribe((e) => events.push(e.type));
+  await f.session.prompt('retry me');
+  assert(events.includes('auto_retry_start'));
+  assert.equal(f.sent.length, 2);
+  assert(f.sm.getBranch().some((e) => e.type === 'context_edit'));
+  const next = await f.reopen(codex);
+  await next.prompt('continue');
+  await next.compact();
+  assert.equal(f.native.length, 2);
+  for (const request of [...f.sent, f.native[1].request]) {
+    assert.match(JSON.stringify(request), /encrypted-test/);
+    assert.doesNotMatch(JSON.stringify(request), /native checkpoint/);
+  }
+  assert.equal(f.handoffs.length, 0);
+});
+
+for (const reason of ['overflow', 'length']) {
+  test(`${reason} recovery after a cut gives Pi real history exactly once`, async (t) => {
+    const model = { ...codex, maxTokens: 400 };
+    const f = await fixture(t, model, {
+      answer(m, _, n) {
+        if (n > 1) return assistant(m, 'Recovered');
+        const reply = { ...assistant(m, 'partial'), timestamp: Date.now() + 1 };
+        if (reason === 'length') return { ...reply, stopReason: 'length' };
+        const errorMessage = 'Your input exceeds the context window of this model.';
+        return { ...reply, stopReason: 'error', errorMessage };
+      },
+    });
+    await f.session.compact();
+    await f.session.prompt('follow-up'.repeat(60));
+    assert.equal(f.handoffs.length, 1);
+    assert.match(JSON.stringify(f.sent[1]), /portable handoff/);
+    assert.doesNotMatch(JSON.stringify(f.sent), /native checkpoint/);
+    assert.equal(f.session.messages.at(-1).stopReason, 'stop');
+  });
+}
+
+test('editing the first retained entry preserves a cached handoff without reviving that entry', async (t) => {
+  const f = await fixture(t, codex);
+  const { firstKeptEntryId } = await f.session.compact();
+  const next = await f.reopen(claude);
+  await next.prompt('switch');
+  next.sessionManager.appendContextEdit(firstKeptEntryId, null);
+  next.refreshContext();
+  await next.prompt('after edit');
+  assert.equal(f.handoffs.length, 1);
+  assert.match(JSON.stringify(f.sent.at(-1)), /portable handoff/);
+  assert.doesNotMatch(JSON.stringify(f.sent.at(-1)), /Retained answer|encrypted-test/);
+});
+
+test('a prepended message does not hide the checkpoint', async (t) => {
+  const f = await fixture(t, codex, {
+    context: ({ messages }) => ({ messages: [user('Extra context'), ...messages] }),
+  });
+  await f.session.compact();
+  await f.session.prompt('continue');
+  const wire = JSON.stringify(f.sent.at(-1));
+  assert.match(wire, /Extra context.*encrypted-test/);
+  assert.doesNotMatch(wire, /native checkpoint/);
+});
+
+test('switching back during request preparation cannot insert the previous route’s checkpoint', async (t) => {
+  const f = await fixture(t, codex, { context: async () => f.session.setModel(codex) });
+  await f.session.compact();
+  await f.session.setModel({ ...codex, provider: 'openai', api: 'openai-responses' });
+  await f.session.prompt('switch during preparation');
+  assert.doesNotMatch(JSON.stringify(f.sent), /encrypted-test|A820/);
+});
+
+test('an absent tail boundary cannot make an archived edit look safe', async (t) => {
+  const f = await fixture(t, codex);
+  const { details } = await f.session.compact();
+  f.sm.appendCompaction(deferred, 'missing-id', 100, details);
+  f.sm.appendContextEdit(f.old, null);
+  const next = await f.reopen(codex);
+  await next.prompt('continue');
+  assert.doesNotMatch(JSON.stringify(f.sent), /A820|encrypted-test/);
 });
 
 test('an edit after compaction invalidates detached user text on replay and subsequent cuts', async (t) => {

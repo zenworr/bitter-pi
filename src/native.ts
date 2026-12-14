@@ -20,6 +20,7 @@ type User = { role: 'user'; content: { type: string; text?: string }[] };
 type Input = (User | Item | { role?: string; type?: string })[];
 type Details = { native: string; window: { block: Block } | { item: Item; users: User[] } };
 type Request = {
+  model?: string;
   api?: string;
   frames?: { message: { content: { type: string; text?: string }[] } }[];
   input?: Input;
@@ -61,19 +62,18 @@ function isUser(item: object): item is User {
   return 'role' in item && item.role === 'user';
 }
 
-// Only replace the leading summary. Leave instructions and tool declarations in place.
+// Match Pi's summary, not a user message another extension may have prepended.
 export function restore(payload: unknown, model: Model<Api>, saved: ReturnType<typeof checkpoint>) {
   if (!saved || saved.native !== route(model)) return;
-  const { frames, api, input } = payload as Request;
+  const { frames, api, input, model: target } = payload as Request;
+  if (target !== undefined && target !== model.id) return;
   const { window, text } = saved;
   if ('block' in window) {
     const content = frames?.[0]?.message.content;
     if (api === model.api && content?.[0]?.text === text) content[0] = window.block;
   } else if (input) {
-    const i = input.findIndex(isUser);
-    if (i < 0) return;
-    const { content } = input[i] as User;
-    if (content.length === 1 && content[0].text === text) input.splice(i, 1, ...window.users, window.item);
+    const i = input.findIndex((u) => isUser(u) && u.content.length === 1 && u.content[0].text === text);
+    if (i >= 0) input.splice(i, 1, ...window.users, window.item);
   }
 }
 
@@ -116,7 +116,17 @@ async function request(
   const stream = ctx.modelRegistry.streamSimple(
     model,
     { messages },
-    { transport: 'sse', maxRetries: 0, ...options },
+    {
+      transport: 'sse',
+      maxRetries: 0,
+      ...options,
+      onPayload(payload, target) {
+        const wireModel = (payload as Request).model;
+        if (route(target) !== route(model) || (wireModel !== undefined && wireModel !== model.id))
+          throw new Error('Checkpoint route changed');
+        return options.onPayload?.(payload, target);
+      },
+    },
   );
   const result = await stream.result();
   options.signal?.throwIfAborted();
@@ -144,8 +154,7 @@ export async function handoff(
     {
       signal,
       reasoning: 'low',
-      onPayload(payload, target) {
-        if (route(target) !== native) throw new Error('Checkpoint route changed');
+      onPayload(payload) {
         const body = payload as Request;
         if (!body.input) throw new Error('Missing Responses input');
         return { ...body, input: [...window.users, window.item, ...body.input] };
