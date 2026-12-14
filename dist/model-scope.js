@@ -7,6 +7,49 @@
  * `disableDefaults` lives in agent-types.ts: both entry points need it.
  */
 import { isModelInScope, readEnabledModels, resolveEnabledModels } from "./enabled-models.js";
+import { resolveModel } from "./model-resolver.js";
+/** A continuation must keep the original model AND satisfy the current profile. */
+export function resumeModelError(ctx, config, model, cwd = ctx.cwd) {
+    const policy = config?.model;
+    if (policy === undefined)
+        return undefined;
+    if (!model)
+        return "Cannot resume: session has no recorded model.";
+    const id = `${model.provider}/${model.id}`;
+    const selection = resolveScopedModel(ctx, config, {
+        modelInput: typeof policy === "string" ? policy : id,
+        modelFromParams: Array.isArray(policy) && id !== policy[0],
+    }, cwd);
+    if (typeof selection === "string")
+        return selection;
+    if (selection.model?.provider !== model.provider || selection.model.id !== model.id) {
+        return `Model not allowed: "${id}". Profile pinned to "${policy}".`;
+    }
+    return undefined;
+}
+/** Apply the profile before fuzzy resolution, then the global scope to the actual choice. */
+export function resolveScopedModel(ctx, config, invocation, cwd = ctx.cwd) {
+    const { modelInput, modelFromParams } = invocation;
+    const allowed = Array.isArray(config?.model) ? config.model : undefined;
+    const model = modelInput === undefined && !allowed ? ctx.model
+        : resolveModel(modelInput ?? "", ctx.modelRegistry, allowed);
+    if (typeof model === "string")
+        return model;
+    const scope = checkModelScope({
+        model, cwd, modelRegistry: ctx.modelRegistry, callerSupplied: modelFromParams,
+        agentLabel: config?.displayName ?? config?.name ?? "Agent", modelInput,
+    });
+    if (scope.kind === "error")
+        return scope.message;
+    // Don't label an equivalent spelling of the winning pin as an override.
+    let requestedModel = invocation.overridden?.model;
+    if (requestedModel && model) {
+        const asked = resolveModel(requestedModel, ctx.modelRegistry);
+        if (typeof asked !== "string" && asked.provider === model.provider && asked.id === model.id)
+            requestedModel = undefined;
+    }
+    return { model, requestedModel, warning: scope.kind === "warn" ? scope.message : undefined };
+}
 /**
  * When enabled, subagent model choices are validated against `enabledModels`
  * from pi's settings — both global `<agentDir>/settings.json` and project-local

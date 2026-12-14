@@ -5,6 +5,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, join } from "node:path";
 import { getAgentDir, parseFrontmatter } from "@earendil-works/pi-coding-agent";
 import { BUILTIN_TOOL_NAMES } from "./agent-types.js";
+import { parseProfileModel } from "./model-resolver.js";
 import { isPackageResourceExcluded, MAX_PACKAGE_RESOURCE_BYTES, packageAgentDirs, packageAgentFiles, } from "./package-resources.js";
 /**
  * The one thing a declared `name:` may not contain, matching Claude Code
@@ -150,7 +151,7 @@ function loadOneFile(path, agents, source, strict) {
         extensions: inheritField(fm.extensions ?? fm.inherit_extensions),
         excludeExtensions: csvListOptional(fm.exclude_extensions),
         skills: inheritField(fm.skills ?? fm.inherit_skills),
-        model: str(fm.model),
+        model: parseProfileModel(fm.model),
         thinking: str(fm.thinking),
         maxTurns: nonNegativeInt(fm.max_turns),
         persistSession: fm.persist_session != null ? fm.persist_session === true : undefined,
@@ -221,13 +222,37 @@ export function parseAgentFrontmatter(content) {
     return parseFrontmatter(content.startsWith("\uFEFF") ? content.slice(1) : content);
 }
 function readAgentFile(path, strict) {
+    let content = "";
     try {
-        return parseAgentFrontmatter(readFileSync(path, "utf-8"));
+        content = readFileSync(path, "utf-8");
+        const parsed = parseAgentFrontmatter(content);
+        // Pi treats an unterminated block as body text, and YAML accepts a
+        // sequence or a scalar at the root. Neither is an unpinned profile.
+        if (typeof parsed.frontmatter !== "object" || Array.isArray(parsed.frontmatter)
+            || (/^\uFEFF?---/.test(content) && !/[\r\n]---/.test(content))) {
+            throw new Error("Expected a closed YAML frontmatter mapping.");
+        }
+        return parsed;
     }
     catch (err) {
         const reason = err instanceof Error ? err.message : String(err);
         if (strict)
             throw new Error(`${path}: ${reason}`);
+        // Keep a broken model policy in its normal precedence slot. Skipping it
+        // could expose an unrestricted lower-priority agent with the same name.
+        const header = content.split(/[\r\n]---/, 1)[0];
+        if (/\bmodel["']?\s*:/.test(header)) {
+            warnIfNew(`Invalid model policy in agent file ${path}: ${reason}`);
+            const line = header.match(/^[ \t]*["']?name["']?\s*:.*$/m)?.[0];
+            let name;
+            if (line) {
+                try {
+                    name = parseAgentFrontmatter(`---\n${line}\n---`).frontmatter.name;
+                }
+                catch { /* use filename */ }
+            }
+            return { frontmatter: { name, model: [] }, body: "" };
+        }
         warnIfNew(`Skipping agent file ${path}: ${reason}`);
         return undefined;
     }

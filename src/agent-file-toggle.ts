@@ -264,7 +264,7 @@ export function serializeAgentFile(cfg: AgentConfig): string {
   // `all` for both would hand a deliberately tool-less agent the whole toolbox
   // the first time it is ejected.
   fmFields.push(`tools: ${formatToolsField(cfg.builtinToolNames, cfg.extSelectors, cfg.mcpToolPatterns)}`);
-  if (cfg.model) fmFields.push(`model: ${cfg.model}`);
+  if (cfg.model !== undefined) fmFields.push(`model: ${JSON.stringify(cfg.model)}`);
   if (cfg.thinking) fmFields.push(`thinking: ${cfg.thinking}`);
   if (cfg.maxTurns) fmFields.push(`max_turns: ${cfg.maxTurns}`);
   if (cfg.allowedSubagents !== undefined) {

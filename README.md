@@ -318,11 +318,11 @@ Group completions render each agent as a separate block. The LLM receives struct
 
 | Type | Tools | Model | Prompt Mode | Description |
 |------|-------|-------|-------------|-------------|
-| `general-purpose` | all 7 | inherit | `append` (parent twin) | Inherits the parent's full system prompt — same rules, CLAUDE.md, project conventions |
+| `general-purpose` | all 7 | inherit | `append` (parent twin) | Inherits the parent's rules and project instructions |
 | `Explore` | read, bash, grep, find, ls | inherit | `replace` (standalone) | Fast codebase exploration (read-only) |
 | `Plan` | read, bash, grep, find, ls | inherit | `replace` (standalone) | Software architect for implementation planning (read-only) |
 
-The `general-purpose` agent is a **parent twin** — it receives the parent's system prompt plus a sub-agent context bridge, so it follows the same rules the parent does. The parent's skill list, model, cwd and extension sections are left out: the subagent's own session adds them for itself, so its skills follow its `skills` setting and the model it is told about is its own. Explore and Plan use standalone prompts tailored to their read-only roles.
+In `append` mode the child uses its own tools, skills, model, working directory and extension sections. Explore and Plan use standalone prompts. Neither mode grants [parent history](#history-files) by default.
 
 Default agents can be **ejected** (`/agents` → select agent → Eject) to export them as `.md` files for customization, **overridden** by creating a `.md` file with the same name (e.g. `.pi/agents/general-purpose.md`), or **disabled** per-project with `enabled: false` frontmatter. To run Explore on a cheaper model, eject it and add `model:` (e.g. `model: anthropic/claude-haiku-4-5`); the named provider must have that model available.
 
@@ -387,21 +387,21 @@ All fields are optional — sensible defaults for everything.
 | `memory` | — | Persistent agent memory scope: `project`, `local`, or `user`. Auto-detects read-only agents |
 | `disallowed_tools` | — | Comma-separated tools to deny even if extensions provide them. Claude Code's `disallowedTools` key and tool names (`Write`, `Glob`) work too |
 | `isolation` | — | Set to `worktree` to run in an isolated git worktree, or `off` to refuse one even when the caller passes `isolation: "worktree"` (frontmatter is authoritative). Workflow scripts are the exception: as in Claude Code, only their `agent()` option decides. `none`, `no`, and `false` are accepted spellings of `off` |
-| `model` | inherit parent | Exact `provider/modelId` or unambiguous shorthand. See [model resolution](#model-resolution) |
+| `model` | inherit parent | A single model pin or a list of allowed `provider/modelId` values. See [model resolution](#model-resolution) |
 | `thinking` | inherit | off, minimal, low, medium, high, xhigh, max — actual availability depends on your pi version and model; pi clamps unsupported levels down |
 | `max_turns` | project default | Turn limit before graceful shutdown. `0` disables the limit. Not an `Agent` parameter |
 | `persist_session` | `subagents.json` `rememberAgents` (default `true`) | Persist this subagent as a normal pi session instead of keeping the session in memory only; overrides the `rememberAgents` project default in both directions. It is saved where [`sessionLayout`](#persistent-settings) says: by default in a folder named after the spawning session, out of `/resume` and `pi --continue`. Independent of `output_transcript`. |
 | `output_transcript` | `subagents.json` `outputTranscript` (default `false`) | Write a separate `.output` transcript. Overrides the project setting in either direction. |
 | `cache_retention` | `subagents.json` `cacheRetention` (default `inherit`) | Prompt cache tier for this agent's model calls: `short`, `long` (on Anthropic 5 min and 1 hour), or `none` (no caching); overrides the [`cacheRetention`](#persistent-settings) setting |
 | `session_dir` | pi default | Optional session directory when `persist_session: true`; omitted follows [`sessionLayout`](#persistent-settings). When set, every session of this agent goes directly into this directory, with no per-parent folder; relative paths resolve from the agent cwd |
-| `allowed_subagents` | none | Opt in to scoped nested `Agent`, `get_subagent_result`, `steer_subagent`, and `stop_subagent` tools. Omitted / empty / `none` / `false` = no nesting; `all` (or `"*"` / `true`) = any enabled agent; comma-separated list = only those agent types |
+| `allowed_subagents` | none | Opt in to scoped nested `Agent`, `get_subagent_result`, `steer_subagent`, `stop_subagent`, and `subagent_history_file` tools. Omitted / empty / `none` / `false` = no nesting; `all` (or `"*"` / `true`) = any enabled agent; comma-separated list = only those agent types |
 | `prompt_mode` | `replace` | `replace`: body is the full system prompt (no AGENTS.md / CLAUDE.md inheritance). `append`: body appended to parent's prompt (agent acts as a "parent twin" — inherits parent's AGENTS.md / CLAUDE.md) |
 | `inherit_context` | `false` | Grant a new agent access to [parent history](#history-files) |
 | `run_in_background` | — | Pin this agent to background (`true`) or foreground (`false`). Omit to follow `backgroundByDefault` |
 | `isolated` | `false` | Hermetic specialist mode: forces `extensions: false` + `skills: false` + drops `ext:` selectors. Only built-in tools. Distinct from `isolation: worktree` (filesystem) |
 | `enabled` | `true` | Set to `false` to disable an agent (useful for hiding a default agent per-project) |
 
-Frontmatter is authoritative. If an agent file sets `model`, `thinking`, `max_turns`, `inherit_context`, `run_in_background`, `isolated`, or `isolation`, those values are locked for that agent. `Agent` tool parameters only fill fields the agent config leaves unspecified. Other spawn paths differ per field:
+`Agent` respects frontmatter settings for `thinking`, `max_turns`, `inherit_context`, `run_in_background`, `isolated`, and `isolation`. See [model resolution](#model-resolution) for `model`. Other spawn paths differ per field:
 
 - `isolated` holds on every spawn path, including `@handle` mentions, workflows and [cross-extension RPC](https://github.com/tintinweb/pi-subagents/blob/master/docs/rpc.md).
 - `isolation` holds on every path except workflows: as in Claude Code, only the script's `agent()` option decides there.
@@ -409,7 +409,9 @@ Frontmatter is authoritative. If an agent file sets `model`, `thinking`, `max_tu
 
 #### Model resolution
 
-`provider/modelId` is exact. A bare name matches available models by ID first, then by substring of the ID or display name. Missing or ambiguous matches fail the spawn. Omit the model to inherit the parent’s.
+A single `model:` value locks the model. With `model: [provider/id, provider/other]`, the first entry is the default. Any `model` override must match a listed `provider/modelId` exactly. Invalid lists and unavailable selections fail the spawn without fallback.
+
+Outside a list, `provider/modelId` is exact. A bare name matches available models by ID first, then by substring of the ID or display name. Missing or ambiguous matches fail the spawn. If neither the agent file nor the caller specifies a model, the agent inherits the parent’s.
 
 ### Nested subagents
 
@@ -469,7 +471,7 @@ exclude_extensions: builtin:mcp   # everything except pi's built-in MCP
 extensions: [mcp]
 tools: "*, ext:mcp/search"
 
-isolated: true                    # hermetic: built-ins only, no extensions/skills/context
+isolated: true                    # built-ins only, no extensions or skills
 ```
 
 A few rules the examples don't make obvious:
@@ -546,7 +548,7 @@ Launch or resume a subagent. In Code Mode, `Agent`, `get_subagent_result`, `stee
 | `description` | string | yes | Short 3-5 word summary (shown in UI) |
 | `name` | string | no | Memorable name for this agent (`auth-audit`), addressable as `@name` and accepted by `steer_subagent`/`stop_subagent`/`get_subagent_result`. Additive — the type-derived handle is still assigned |
 | `subagent_type` | string | yes | Agent type (built-in or custom) |
-| `model` | string | no | Exact `provider/modelId` or [unambiguous shorthand](#model-resolution) |
+| `model` | string | no | `provider/modelId` or unambiguous shorthand. [Model allowlists](#model-resolution) require an exact listed ID |
 | `thinking` | string | no | Thinking level: off, minimal, low, medium, high, xhigh, max (availability depends on pi version and model) |
 | `max_minutes` | number | no | Wall-clock limit in minutes — see [Graceful limits](#graceful-limits). Applies only to this call. Omit for no limit, including on resume. Not accepted with `schedule` |
 | `run_in_background` | boolean | no | Defaults to `true`; `false` blocks and returns the result inline, until [`ctrl+b`](#sending-a-foreground-agent-to-the-background) hands it to the background |
@@ -801,7 +803,7 @@ When on, each subagent spawn's effective model is validated against pi's own `en
 | Pinned in agent frontmatter | Warning toast + the pinned model runs (frontmatter is authoritative) |
 | Parent-inherited (neither set) | Warning toast + parent's model runs |
 
-**Design:** `scopeModels` is a guardrail against the orchestrator picking unexpected models at runtime, not a hard policy against user-level config. The "frontmatter is authoritative" guarantee from v0.5.1 still holds for `model:` — caller params can't override frontmatter, and frontmatter pins run even when out of scope (with a visible warning).
+`scopeModels` is separate from the [agent’s model allowlist](#model-resolution).
 
 **Nested spawns** ([nested subagents](#nested-subagents)) apply the same table against the parent's config root. The hard-error case is identical; the warning cases proceed silently, since a subagent session has no UI to toast to.
 

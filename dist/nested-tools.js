@@ -5,8 +5,7 @@ import { buildAgentRegistry, formatAgentTypeList, getAgentConfigIn, getAvailable
 import { controlData, controlSchema } from "./control-result.js";
 import { loadCustomAgents } from "./custom-agents.js";
 import { isolationParam, resolveAgentInvocationConfig } from "./invocation-config.js";
-import { resolveModel } from "./model-resolver.js";
-import { checkModelScope } from "./model-scope.js";
+import { resolveScopedModel, resumeModelError } from "./model-scope.js";
 import { createOutputFilePath, getOutputTranscriptDefault, streamToOutputFile, writeInitialEntry, } from "./output-file.js";
 import { getStatusNote, partialOutputSuffix } from "./status-note.js";
 import { addUsage } from "./usage.js";
@@ -118,6 +117,7 @@ export function createNestedSubagentTools(context) {
             ...isolationParam(isWorktreeIsolationEnabled()),
         }),
         execute: async (_toolCallId, params, signal, _onUpdate, ctx) => {
+            const registry = loadRegistry();
             if (params.resume) {
                 const existing = context.manager.getRecord(params.resume);
                 if (!ownsRecord(existing, context.parentAgentId)) {
@@ -125,8 +125,12 @@ export function createNestedSubagentTools(context) {
                 }
                 // Frontmatter authoritative, as on the spawn path; the manager falls
                 // back to the limit the child was spawned with, then the default.
+                const config = getAgentConfigIn(registry, existing.type);
+                const error = resumeModelError(ctx, config, existing.session?.model, context.configCwd);
+                if (error)
+                    return controlError(error);
                 const resumed = await context.manager.resume(params.resume, params.prompt, signal, {
-                    maxTurns: getAgentConfigIn(loadRegistry(), existing.type)?.maxTurns,
+                    maxTurns: config?.maxTurns,
                     maxMinutes: params.max_minutes,
                 });
                 return resumed
@@ -136,8 +140,6 @@ export function createNestedSubagentTools(context) {
             if (context.depth >= context.maxSubagentDepth) {
                 return controlError(`Nested subagent call blocked (depth=${context.depth}, max=${context.maxSubagentDepth}).`);
             }
-            // Reloaded per call so new agent files are picked up without a restart.
-            const registry = loadRegistry();
             const rawType = params.subagent_type;
             // Strict resolve, never the fallback policy: a project-level
             // `fallbackSubagent` must not hand a nested caller an agent its allowlist
@@ -158,26 +160,10 @@ export function createNestedSubagentTools(context) {
                 worktreeAllowed: isWorktreeIsolationEnabled(),
                 defaultRunInBackground: false,
             });
-            let model = ctx.model;
-            if (invocation.modelInput !== undefined) {
-                const resolvedModel = resolveModel(invocation.modelInput, ctx.modelRegistry);
-                if (typeof resolvedModel === "string")
-                    return controlError(resolvedModel);
-                model = resolvedModel;
-            }
-            // Same scopeModels policy as the top-level Agent tool — a nested spawn
-            // must not escape the allowlist. A "warn" verdict proceeds silently:
-            // child sessions have no UI surface to toast to.
-            const scopeVerdict = checkModelScope({
-                model,
-                cwd: context.configCwd,
-                modelRegistry: ctx.modelRegistry,
-                callerSupplied: invocation.modelFromParams,
-                agentLabel: config?.displayName ?? resolvedType,
-                modelInput: invocation.modelInput,
-            });
-            if (scopeVerdict.kind === "error")
-                return controlError(scopeVerdict.message);
+            const selection = resolveScopedModel(ctx, config, invocation, context.configCwd);
+            if (typeof selection === "string")
+                return controlError(selection);
+            const { model } = selection;
             // The whole branch shares the root session's transcript directory; read it
             // off the owning parent rather than this child session's own id.
             const rootSessionId = context.manager.getRecord(context.parentAgentId)?.rootSessionId;
@@ -192,6 +178,7 @@ export function createNestedSubagentTools(context) {
                 thinkingLevel: invocation.thinking,
                 isolation: invocation.isolation,
                 invocation: {
+                    requestedModel: selection.requestedModel,
                     thinking: invocation.thinking,
                     maxTurns: invocation.maxTurns,
                     maxMinutes: invocation.maxMinutes,

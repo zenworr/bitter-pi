@@ -40,7 +40,7 @@ flowchart LR
 |---|---|---|
 | `description` | string | What the agent is doing. Shown in the widget, FleetView and the completion notification |
 | `name` | string | A memorable second handle (`@auth-audit`). Slugged, never validated — anything unusable degrades rather than failing the spawn |
-| `model` | `Model` **or** `"provider/modelId"` | Exact provider pin or [unambiguous shorthand](../README.md#model-resolution). `null` means inherit |
+| `model` | `Model` or string | See [model resolution](../README.md#model-resolution). For an allowlist, use an exact `provider/modelId`. `null` means unset |
 | `maxTurns` | number | Turn ceiling for the run |
 | `maxMinutes` | number | Wall-clock limit for the run: a wrap-up steer at the limit, a hard abort one minute later — see [Graceful limits](../README.md#graceful-limits) |
 | `isolated` | boolean | Strips extensions, skills and nested tools. Applies only when the agent file leaves `isolated:` unset — frontmatter is authoritative. **Not** a git worktree — see the trap table below |

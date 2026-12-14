@@ -27,7 +27,7 @@ import { CompletionBranches } from "./completion-branches.js";
 import { CompletionOutbox, NOTIFICATION_HOLD_MS } from "./completion-outbox.js";
 import { onHistoryDisposal } from "./context.js";
 import { controlData, controlSchema } from "./control-result.js";
-import { registerRpcHandlers } from "./cross-extension-rpc.js";
+import { programmaticModel, registerRpcHandlers } from "./cross-extension-rpc.js";
 import { loadCustomAgents } from "./custom-agents.js";
 import { FairTurnQueue } from "./fair-turn-queue.js";
 import { GroupJoinManager } from "./group-join.js";
@@ -36,7 +36,7 @@ import { isolationParam, resolveAgentInvocationConfig, resolveJoinMode } from ".
 import { describeMention, handleBase, isReservedHandle, parseMention, resolveHandleToType, stripAgentPrefix } from "./mention.js";
 import { runMentionClone } from "./mention-clone.js";
 import { describeModel, resolveModel } from "./model-resolver.js";
-import { checkModelScope, isScopeModelsEnabled, setScopeModelsEnabled } from "./model-scope.js";
+import { isScopeModelsEnabled, resolveScopedModel, resumeModelError, setScopeModelsEnabled } from "./model-scope.js";
 import { getMaxSubagentDepth, setMaxSubagentDepth } from "./nested-tools.js";
 import { createOutputFilePath, ensureOutputFile, getOutputTranscriptDefault, sessionTaskDir, setOutputTranscriptDefault, streamToOutputFile, writeInitialEntry } from "./output-file.js";
 import { getPackageAgentsGate, getPackageWorkflowsGate, invalidatePackageCache, seedProjectTrust, setPackageAgentsGate, setPackageWorkflowsGate, setProjectTrusted } from "./package-resources.js";
@@ -521,7 +521,9 @@ export default function (pi) {
             return;
         // Persist the final record: get_subagent_result answers from it once the
         // live record is gone, and other extensions reconstruct history from it.
-        saveRecord(record, branches.run(record).anchor);
+        // A reopen refused before session creation must not replace the saved result or leaf.
+        if (!record.sessionFile || record.session)
+            saveRecord(record, branches.run(record).anchor);
         // Skip notification if result was already consumed via get_subagent_result
         if (record.resultConsumed) {
             agentActivity.delete(record.id);
@@ -624,6 +626,9 @@ export default function (pi) {
         // stopped, which sends no completion.
         if (!record.isBackground || !isTopLevelAgent(record))
             return;
+        // A queued reopen still has its original branch entry until the session opens.
+        if (record.sessionFile && !record.session)
+            return;
         const anchor = dispatchAnchor === undefined ? branches.run(record).anchor : dispatchAnchor;
         const data = agentRecordEntryData(record);
         branches.append(anchor, () => {
@@ -651,12 +656,7 @@ export default function (pi) {
      * either be in-process or have gone through `spawnTopLevel` first.
      */
     const spawnResolved = (piRef, ctxRef, type, prompt, options) => {
-        // Cross-extension callers get the same dispatch contract as the LLM (#183).
-        // The RPC layer already throws for an unresolvable model rather than falling
-        // back silently; a bad agent type should not be quieter. Throws become error
-        // envelopes at the RPC boundary. Reload first so an agent file added mid
-        // session is spawnable here too, not only through the Agent tool.
-        reloadCustomAgents();
+        // Callers reload before resolving the model so type and model see the same profile.
         const dispatch = resolveSpawnType(type);
         if (!dispatch.ok)
             throw new Error(dispatch.message);
@@ -876,7 +876,11 @@ export default function (pi) {
     const registryEntry = {
         waitForAll: () => manager.waitForAll(),
         hasRunning: () => manager.hasRunning(),
-        spawn: spawnTopLevel,
+        spawn: (api, ctx, type, prompt, options) => {
+            reloadCustomAgents();
+            const model = programmaticModel(ctx, type, options?.model);
+            return spawnTopLevel(api, ctx, type, prompt, { ...options, model });
+        },
         getRecord: (id) => {
             const record = manager.getRecord(id);
             return record !== undefined && isTopLevelAgent(record) ? record : undefined;
@@ -902,7 +906,7 @@ export default function (pi) {
     // Session-scoped: store is constructed inside session_start once sessionId
     // is available. Mirrors pi-chonky-tasks's session-scoped task store —
     // schedules reset on /new, restore on /resume.
-    const scheduler = new SubagentScheduler();
+    const scheduler = new SubagentScheduler(reloadCustomAgents);
     function startScheduler(ctx) {
         try {
             const sessionId = ctx.sessionManager?.getSessionId?.();
@@ -950,6 +954,7 @@ export default function (pi) {
                 events: pi.events,
                 pi,
                 getCtx: () => currentCtx,
+                reloadAgents: reloadCustomAgents,
                 deliveryPending: () => outbox.hasPending() || awaitingOutbox.size > 0 || flagResult !== undefined,
                 manager: {
                     spawn: spawnTopLevel,
@@ -1053,6 +1058,7 @@ export default function (pi) {
     const startMentioned = (ctx, type, message) => {
         reloadCustomAgents();
         return spawnTopLevel(pi, ctx, type, message, {
+            model: programmaticModel(ctx, type, undefined),
             description: describeMention(message),
             isBackground: true,
             inheritContext: getAgentConfig(type)?.inheritContext,
@@ -1127,7 +1133,12 @@ export default function (pi) {
                 return { action: "handled" };
             }
             if (record.session) {
-                // A mention resumes the existing agent under its own profile.
+                reloadCustomAgents();
+                const error = resumeModelError(ctx, getAgentConfig(record.type), record.session.model);
+                if (error) {
+                    ctx.ui.notify(`Could not resume ${target}: ${error}`, "warning");
+                    return { action: "handled" };
+                }
                 const resumedRecord = await startBackgroundResume(ctx, record, mention.message, {
                     outputTranscript: getAgentConfig(record.type)?.outputTranscript ?? getOutputTranscriptDefault(),
                     maxTurns: resumeTurnLimit(record),
@@ -1997,7 +2008,6 @@ export default function (pi) {
             }
             // Ensure we have UI context for widget rendering
             widget.setUICtx(ctx.ui);
-            // Reload custom agents so new project/global .md files are picked up without restart
             reloadCustomAgents();
             // A resume whose record is gone — evicted ten minutes after it finished,
             // or lost to a reload or restart — reopens the agent from the session's
@@ -2072,30 +2082,14 @@ export default function (pi) {
                 worktreeAllowed: isWorktreeIsolationEnabled(),
                 defaultRunInBackground: getBackgroundByDefault(),
             });
-            // A resume keeps its session's model, regardless of the current profile.
+            // A resume keeps its session's model, subject to the current profile.
             const resuming = !!(params.resume || reopenOptions);
-            let model = resuming ? undefined : ctx.model;
-            if (resolvedConfig.modelInput && !resuming) {
-                const resolved = resolveModel(resolvedConfig.modelInput, ctx.modelRegistry);
-                if (typeof resolved === "string")
-                    return controlError(resolved);
-                model = resolved;
-            }
-            // Scope validation: the effective resolved model is checked against the
-            // user's enabledModels list. Policy (hard error vs warn-and-proceed) lives
-            // in model-scope.ts so the nested delegation tools apply the same rule.
-            const scopeVerdict = checkModelScope({
-                model,
-                cwd: ctx.cwd,
-                modelRegistry: ctx.modelRegistry,
-                callerSupplied: resolvedConfig.modelFromParams,
-                agentLabel: customConfig?.displayName ?? subagentType,
-                modelInput: resolvedConfig.modelInput,
-            });
-            if (scopeVerdict.kind === "error")
-                return controlError(scopeVerdict.message);
-            if (scopeVerdict.kind === "warn")
-                ctx.ui.notify(scopeVerdict.message, "warning");
+            const selection = resuming ? undefined : resolveScopedModel(ctx, customConfig, resolvedConfig);
+            if (typeof selection === "string")
+                return controlError(selection);
+            if (selection?.warning)
+                ctx.ui.notify(selection.warning, "warning");
+            const model = selection?.model;
             const thinking = reopenOptions ? undefined : resolvedConfig.thinking;
             const inheritContext = resolvedConfig.inheritContext;
             const runInBackground = resolvedConfig.runInBackground;
@@ -2128,19 +2122,6 @@ export default function (pi) {
             // This is the pre-session snapshot — agent-manager overwrites it with the
             // effective values the moment a session reports them.
             const { modelName, modelId } = model ? describeModel(model) : { modelName: undefined, modelId: undefined };
-            // What the caller SPELLED, kept only if it names a different model than the
-            // one that won. Model input is fuzzy — `"haiku"` and
-            // `"anthropic/claude-haiku-4-5"` are the same model — so comparing the two
-            // strings would disclose an override that never happened. A spelling that
-            // resolves to nothing is still worth disclosing: it cannot have taken effect.
-            const askedModel = ((asked) => {
-                if (!asked)
-                    return undefined;
-                const resolvedAsked = resolveModel(asked, ctx.modelRegistry);
-                if (typeof resolvedAsked === "string")
-                    return asked;
-                return resolvedAsked.provider === model?.provider && resolvedAsked.id === model?.id ? undefined : asked;
-            })(resolvedConfig.overridden?.model);
             const effectiveMaxTurns = normalizeMaxTurns(resolvedConfig.maxTurns ?? getDefaultMaxTurns());
             const agentInvocation = {
                 modelName,
@@ -2149,7 +2130,7 @@ export default function (pi) {
                 // Only set where the agent file outranked the caller, so the surfaces can
                 // disclose a parameter that was accepted but could not take effect (#182).
                 requestedThinking: resolvedConfig.overridden?.thinking,
-                requestedModel: askedModel,
+                requestedModel: selection?.requestedModel,
                 maxTurns: effectiveMaxTurns,
                 maxMinutes: resolvedConfig.maxMinutes,
                 isolated,
@@ -2238,7 +2219,7 @@ export default function (pi) {
                         // at fire time, and the original is what a user edits.
                         subagent_type: requestedType,
                         prompt: params.prompt,
-                        model: params.model,
+                        model: resolvedConfig.modelFromParams ? resolvedConfig.modelInput : undefined,
                         thinking: thinking,
                         max_turns: effectiveMaxTurns,
                         isolated: isolated,
@@ -2267,6 +2248,9 @@ export default function (pi) {
                 if (existing.session.isStreaming || manager.isSettling(id)) {
                     return controlError(`Agent "${params.resume}" still has a tool call in progress.`, id);
                 }
+                const error = resumeModelError(ctx, getAgentConfig(existing.type), existing.session.model);
+                if (error)
+                    return controlError(error, id);
                 const resumeMaxTurns = resumeTurnLimit(existing);
                 // A time limit belongs to this run, not to the underlying session.
                 existing.invocation = { ...existing.invocation, maxTurns: resumeMaxTurns, maxMinutes: resolvedConfig.maxMinutes, runInBackground };
@@ -2666,14 +2650,13 @@ export default function (pi) {
         // fires per tool call and message per agent, too hot for the bus.
         announce("subagents:workflow_started", () => ({ ...toWorkflowInfo(task), ...workflowArgs(task) }));
         try {
-            // Pick up agent files edited mid-session, as the Agent tool and RPC spawns do
-            // (#483). Once per run rather than per child, so a fan-out costs one sweep.
-            reloadCustomAgents();
+            // Each live workflow call reloads before choosing its model.
             const result = await runWorkflow({
                 script: task.script,
                 args: task.args,
                 signal: task.abortController.signal,
                 host: createWorkflowHost({
+                    reloadAgents: reloadCustomAgents,
                     pi,
                     ctx,
                     manager,
@@ -3369,6 +3352,13 @@ export default function (pi) {
     // through `registerCommand`, which every test mocks.
     function getModelLabel(type, registry) {
         const cfg = getAgentConfig(type);
+        if (Array.isArray(cfg?.model)) {
+            const choices = cfg.model;
+            return choices.map((id, i) => {
+                const unavailable = registry && typeof resolveModel(id, registry, choices) === "string";
+                return id + (i === 0 ? " (default)" : "") + (unavailable ? " (unavailable)" : "");
+            }).join(" | ") || "invalid model list";
+        }
         if (!cfg?.model)
             return "inherit"; // no model configured → really inherits parent
         const label = getModelLabelFromConfig(cfg.model);

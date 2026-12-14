@@ -17,6 +17,7 @@ import { FairTurnQueue } from "./fair-turn-queue.js";
 import { historyFiles } from "./history.js";
 import { buildMemoryBlock, buildReadOnlyMemoryBlock } from "./memory.js";
 import { resolveModel } from "./model-resolver.js";
+import { resumeModelError } from "./model-scope.js";
 import { createNestedSubagentTools, formatChildCompletions, getMaxSubagentDepth } from "./nested-tools.js";
 import { buildAgentPrompt, inheritableParentPrompt } from "./prompts.js";
 import { preloadSkills } from "./skill-loader.js";
@@ -445,9 +446,11 @@ export const STOP_SETTLE_TIMEOUT_MS = 5_000;
  * Priority: explicit option > config.model > parent model.
  */
 export function resolveDefaultModel(parentModel, registry, configModel) {
-    if (!configModel)
+    if (configModel === undefined)
         return parentModel;
-    const resolved = resolveModel(configModel, registry);
+    const resolved = Array.isArray(configModel)
+        ? resolveModel(configModel[0] ?? "", registry, configModel)
+        : resolveModel(configModel, registry);
     if (typeof resolved === "string")
         throw new Error(resolved);
     return resolved;
@@ -830,6 +833,20 @@ function reopenSession(file, parentSessionFile, sessionDir) {
     if (owner === undefined || owner === parentSessionFile)
         return opened;
     return SessionManager.forkFrom(file, opened.getCwd(), sessionDir, { parentSession: parentSessionFile });
+}
+// Pi records virtual selections in model_change, but replies name their physical
+// targets. For physical models stop at the latest reply; don't rebuild history.
+function recordedModel(manager, virtualPin) {
+    let entry = manager.getLeafEntry();
+    while (entry) {
+        if (entry.type === "model_change")
+            return { provider: entry.provider, id: entry.modelId };
+        if (!virtualPin && entry.type === "message" && entry.message.role === "assistant" && entry.message.api !== "pi-virtual") {
+            return { provider: entry.message.provider, id: entry.message.model };
+        }
+        entry = entry.parentId ? manager.getEntry(entry.parentId) : undefined;
+    }
+    return undefined;
 }
 export async function runAgent(ctx, type, prompt, options) {
     // Armed before any setup, so a stop is bounded from the first await on.
@@ -1304,6 +1321,17 @@ async function startAndRunAgent(stopper, ctx, type, prompt, options) {
                 parentSession: parentSessionFile,
             })
             : SessionManager.inMemory(effectiveCwd);
+    // A missing model_change/assistant entry lets pi silently pick its own
+    // default without reporting a fallback. Check the branch before creating it.
+    const policy = agentConfig?.model;
+    let expected = model && { provider: model.provider, id: model.id };
+    if (reopening && policy !== undefined) {
+        const pin = typeof policy === "string" ? resolveDefaultModel(ctx.model, ctx.modelRegistry, policy) : undefined;
+        expected = recordedModel(sessionManager, pin?.api === "pi-virtual");
+        const error = resumeModelError(ctx, agentConfig, expected, options.configCwd ?? ctx.cwd);
+        if (error)
+            throw new Error(error);
+    }
     // Pi 0.80.8 replaced createAgentSession's modelRegistry option with
     // modelRuntime, but ExtensionContext still exposes only the registry facade.
     // Pass both so the full supported Pi range retains the parent's providers.
@@ -1373,6 +1401,11 @@ async function startAndRunAgent(stopper, ctx, type, prompt, options) {
     // manager must not keep it for a resume either.
     if (await stopper.within(binding) === GAVE_UP) {
         return { responseText: "", session, aborted: false, steered: false, abandoned: ended(binding), unboundSession: true };
+    }
+    if (policy !== undefined && expected && (session.model?.provider !== expected.provider || session.model.id !== expected.id ||
+        (Array.isArray(policy) && session.model.api === "pi-virtual"))) {
+        const failure = `Agent not started: session did not select "${expected.provider}/${expected.id}".`;
+        return { responseText: "", session, aborted: false, steered: false, failure, unboundSession: true };
     }
     // With `allowedToolNames` unset, the registry is scoped by `excludeTools` but
     // the ACTIVE set still needs managing: pi activates only its four default

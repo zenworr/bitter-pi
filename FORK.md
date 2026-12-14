@@ -8,7 +8,8 @@ pi install git:github.com/zenworr/pi-subagents@pi-package
 
 ## Delegation
 
-- `Agent` starts or resumes by ID or handle. Compact prompts describe capabilities and profile pins. Explicit provider/model IDs never switch providers; ambiguous shorthand fails.
+- `Agent` starts or resumes by ID or handle. Compact prompts describe capabilities and model choices. Explicit provider/model IDs never switch providers; ambiguous shorthand fails.
+- Pin a model or [allow a choice](README.md#model-resolution) with `model: [provider/id, provider/other]`. The first entry is the default.
 - Set turn limits in the agent file (`max_turns`) or `/agents → Settings`, not in `Agent`. Calls can set `max_minutes`.
 - `get_subagent_result` lists agents or reads one or more results. Wait for `"any"` or `"all"`. A timeout ends the wait, not the work.
 - `steer_subagent` redirects a run. `stop_subagent` cancels it and its children and returns partial output. All four control tools return structured data in Code Mode.

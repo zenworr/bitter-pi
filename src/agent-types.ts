@@ -378,15 +378,19 @@ export function formatAgentTypeList(
   return names.map((name) => {
     const cfg = lookup(name);
     const description = cfg?.description ?? name;
+    const models = cfg?.model;
+    const choices = !Array.isArray(models) ? "" : models.length
+      ? `; models (exact, first is default): ${models.join(" | ")}`
+      : "; invalid model list — cannot run";
     const pins = [
-      cfg?.model && `model=${cfg.model}`,
+      typeof models === "string" && `model=${models}`,
       cfg?.thinking && `thinking=${cfg.thinking}`,
       cfg?.inheritContext != null && `inherit_context=${cfg.inheritContext}`,
       cfg?.runInBackground != null && `run_in_background=${cfg.runInBackground}`,
       cfg?.isolated != null && `isolated=${cfg.isolated}`,
       cfg?.isolation && `isolation=${cfg.isolation}`,
     ].filter(Boolean).join(", ");
-    return `- ${name}: ${compact ? firstSentence(description) : description} (${formatToolsSuffix(cfg)}${pins ? `; pinned: ${pins}` : ""})`;
+    return `- ${name}: ${compact ? firstSentence(description) : description} (${formatToolsSuffix(cfg)}${choices}${pins ? `; pinned: ${pins}` : ""})`;
   }).join("\n");
 }
 

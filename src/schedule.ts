@@ -20,8 +20,9 @@ import { Cron } from "croner";
 import { nanoid } from "nanoid";
 import type { AgentManager } from "./agent-manager.js";
 import { normalizeMaxTurns } from "./agent-runner.js";
-import { resolveSpawnType } from "./agent-types.js";
-import { resolveModel } from "./model-resolver.js";
+import { getAgentConfig, resolveSpawnType } from "./agent-types.js";
+import { resolveAgentInvocationConfig } from "./invocation-config.js";
+import { resolveScopedModel } from "./model-scope.js";
 import type { ScheduleStore } from "./schedule-store.js";
 import type { IsolationMode, ScheduledSubagent, SubagentType, ThinkingLevel } from "./types.js";
 
@@ -55,6 +56,8 @@ function validDuration(ms: number | undefined): ms is number {
 }
 
 export class SubagentScheduler {
+  constructor(private readonly reloadAgents?: () => void) {}
+
   private jobs = new Map<string, Cron>();
   private timers = new Map<string, { handle: NodeJS.Timeout; deadline: number }>();
   private store: ScheduleStore | undefined;
@@ -255,23 +258,19 @@ export class SubagentScheduler {
 
     let agentId: string;
     try {
-      // Availability can change between scheduling and dispatch.
-      const resolvedModel = job.model === undefined ? undefined : resolveModel(job.model, ctx.modelRegistry);
-      if (typeof resolvedModel === "string") throw new Error(resolvedModel);
-
-      // Re-resolve at fire time against the registry as it stands. This does not
-      // reload from disk (the scheduler has no reason to rebuild process-global
-      // state from a timer), so it catches changes that went through /agents or
-      // an Agent call — not a file deleted directly from a shell. The catch below turns
-      // this into lastStatus: "error" plus an error event, like any other
-      // fire-time failure.
+      // Profiles, availability and global scope can all change before a job fires.
+      this.reloadAgents?.();
       const dispatch = resolveSpawnType(job.subagent_type);
       if (!dispatch.ok) throw new Error(dispatch.message);
+      const config = getAgentConfig(dispatch.type);
+      const selection = resolveScopedModel(ctx, config, resolveAgentInvocationConfig(config, job));
+      if (typeof selection === "string") throw new Error(selection);
+      if (selection.warning) ctx.ui.notify(selection.warning, "warning");
       agentId = manager.spawn(pi, ctx, dispatch.type, job.prompt, {
         description: job.description,
         isBackground: true,
         bypassQueue: true,
-        model: resolvedModel,
+        model: selection.model,
         maxTurns: job.max_turns,
         isolated: job.isolated,
         thinkingLevel: job.thinking,

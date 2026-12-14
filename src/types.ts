@@ -63,7 +63,8 @@ export interface AgentConfig {
   excludeExtensions?: string[];
   /** true = inherit all, string[] = only listed, false = none */
   skills: true | string[] | false;
-  model?: string;
+  /** Scalar pin, or exact provider/id choices in default-first order. Empty means invalid, never inherit. */
+  model?: string | string[];
   thinking?: ThinkingLevel;
   maxTurns?: number;
   /** Persist this subagent as a normal pi session instead of keeping it in memory only. */

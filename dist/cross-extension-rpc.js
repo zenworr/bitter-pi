@@ -14,8 +14,9 @@
  * completion-notification race, and what protocol version 2 does not promise.
  */
 import { isTopLevelAgent } from "./agent-manager.js";
-import { resolveModel } from "./model-resolver.js";
-import { checkModelScope } from "./model-scope.js";
+import { getAgentConfig, resolveSpawnType } from "./agent-types.js";
+import { resolveAgentInvocationConfig } from "./invocation-config.js";
+import { resolveScopedModel } from "./model-scope.js";
 import { toSubagentInfo } from "./subagent-info.js";
 /** RPC protocol version — bumped when the envelope or method contracts change. */
 export const PROTOCOL_VERSION = 2;
@@ -51,6 +52,35 @@ export const FEATURES = [
     "delivery-pending",
     "saved-records",
 ];
+/** Shared by bus and Symbol spawns. Never trust a caller's Model object as
+ * the transport for a listed ID: resolve it back through the active registry. */
+export function programmaticModel(ctx, type, override) {
+    const dispatch = resolveSpawnType(type);
+    if (!dispatch.ok)
+        throw new Error(dispatch.message);
+    const config = getAgentConfig(dispatch.type);
+    // RPC has always accepted null to mean omitted.
+    if (override == null && config?.model === undefined)
+        return override;
+    let input;
+    if (typeof override === "string")
+        input = override;
+    else if (override != null) {
+        if (typeof override !== "object" || !("provider" in override) || !("id" in override)
+            || typeof override.provider !== "string" || override.provider.includes("/") || typeof override.id !== "string") {
+            throw new Error("Invalid model override: expected provider/model ID.");
+        }
+        input = `${override.provider}/${override.id}`;
+    }
+    if (!ctx.modelRegistry)
+        throw new Error(`Model override "${input}" provided but ctx.modelRegistry is unavailable`);
+    const selection = resolveScopedModel(ctx, config, resolveAgentInvocationConfig(config, { model: input }), ctx.cwd ?? process.cwd());
+    if (typeof selection === "string")
+        throw new Error(selection);
+    if (selection.warning)
+        ctx.ui?.notify(selection.warning, "warning");
+    return selection.model;
+}
 /**
  * Wire a single RPC handler: listen on `channel`, run `fn(params)`,
  * emit the reply envelope on `channel:reply:${requestId}`.
@@ -85,55 +115,9 @@ export function registerRpcHandlers(deps) {
         const ctx = getCtx();
         if (!ctx)
             throw new Error("No active session");
-        // Cross-extension RPC callers (e.g. pi-tasks TaskExecute) naturally
-        // forward serializable values, so options.model can be a string like
-        // "openai-codex/gpt-5.5". Resolve it to a real Model instance here
-        // — same pattern the scheduler path already uses — so the spawned
-        // agent's auth lookup doesn't crash with "No API key found for
-        // undefined".
-        let normalizedOptions = options ?? {};
-        // `!= null` on purpose: a JSON-forwarding caller can serialize an unset
-        // field as null, and the runner reads `options.model ?? default`, so null
-        // means "inherit" — not an override to resolve or scope-check.
-        const override = normalizedOptions.model;
-        if (override != null) {
-            const { modelRegistry, cwd } = ctx;
-            // Names the override the same way in both messages below; an object
-            // override would otherwise interpolate as "[object Object]".
-            const label = typeof override === "string" ? override : `${override.provider}/${override.id}`;
-            if (!modelRegistry) {
-                throw new Error(`Model override "${label}" provided but ctx.modelRegistry is unavailable`);
-            }
-            let model = override;
-            if (typeof override === "string") {
-                const resolved = resolveModel(override, modelRegistry);
-                if (typeof resolved === "string") {
-                    // resolveModel returns a human-readable error string when the
-                    // input doesn't match any available model. Surface it instead of
-                    // silently falling back so the caller sees the auth/typo issue.
-                    throw new Error(resolved);
-                }
-                model = resolved;
-                normalizedOptions = { ...normalizedOptions, model: resolved };
-            }
-            // A model on the RPC payload is an orchestrator-level choice, exactly
-            // like Agent({ model }) — so it gets the Agent tool's hard error, never
-            // the frontmatter warn (#240). The check reads the RESOLVED model:
-            // resolveModel is fuzzy, so a bare "sonnet" can land on a provider the
-            // caller never named. Frontmatter-pinned and parent-inherited models are
-            // resolved later, in agent-runner, and keep warn-and-proceed.
-            const verdict = checkModelScope({
-                model,
-                cwd: cwd ?? process.cwd(),
-                modelRegistry,
-                callerSupplied: true,
-                agentLabel: type,
-                modelInput: label,
-            });
-            if (verdict.kind === "error")
-                throw new Error(verdict.message);
-        }
-        const id = manager.spawn(pi, ctx, type, prompt, normalizedOptions);
+        deps.reloadAgents?.();
+        const model = programmaticModel(ctx, type, options?.model);
+        const id = manager.spawn(pi, ctx, type, prompt, model === undefined ? options ?? {} : { ...options, model });
         // With isolation: "worktree" the agent starts asynchronously — wait for
         // it, so a strict-isolation failure is still an error envelope rather
         // than an id for an agent that never ran.

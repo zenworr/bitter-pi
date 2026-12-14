@@ -396,10 +396,8 @@ export class AgentManager {
             maxSubagentDepth: options.maxSubagentDepth,
             rootSessionId: options.rootSessionId,
             // A reopen continues this file until its session says otherwise (a fork
-            // gets its own, set at session creation). Seeded so a run that fails
-            // before it has a session still names the conversation in its saved
-            // record and tombstone: without it, the next resume would be refused as
-            // never saved.
+            // gets its own at session creation). Until then the file also identifies
+            // a reopen that hasn't yet established its session.
             sessionFile: options.resumeSessionFile,
         };
         this.agents.set(id, record);
@@ -852,6 +850,12 @@ export class AgentManager {
         record.blocking = false;
         const pool = record.chargedPool;
         this.chargePool(pool, -1);
+        // A reopen can throw or return a failure without binding a session.
+        // Keep the error for the caller, but release the saved id for retry.
+        if (record.status === "error" && record.sessionFile && !record.session && this.agents.get(record.id) === record) {
+            this.tombstone(record);
+            this.agents.delete(record.id);
+        }
         if (guardCallback) {
             try {
                 this.onComplete?.(record);

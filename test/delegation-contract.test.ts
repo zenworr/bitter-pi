@@ -26,7 +26,7 @@ const model = { provider: "local", id: "org/model", name: "Model" };
 const registry = { getAvailable: () => [model], find: () => model };
 const ctx = { cwd: process.cwd(), modelRegistry: registry } as unknown as ExtensionToolContext;
 const pi = {} as ExtensionAPI;
-const session = { dispose: vi.fn() } as unknown as AgentSession;
+const session = { model, dispose: vi.fn() } as unknown as AgentSession;
 const request = { prompt: "Task", description: "Label", subagent_type: profile.name };
 const flags = { aborted: false, steered: false };
 
@@ -44,7 +44,7 @@ it("excludes Pi's parent inventory but preserves policy and custom tools section
 });
 
 it("preserves slashes in provider-qualified model IDs and never strips a missing provider", () => {
-  expect(resolveModel(profile.model!, registry)).toBe(model);
+  expect(resolveModel("local/org/model", registry)).toBe(model);
   expect(resolveModel("other/org/model", registry)).toContain("Model not found");
 });
 

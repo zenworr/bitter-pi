@@ -1145,29 +1145,71 @@ describe("agent-runner session persistence", () => {
 
     beforeEach(() => parentCtx.ui.notify.mockClear());
 
-    it("passes neither, so pi restores the ones the session recorded — not the agent file's or the parent's", async () => {
-      vi.mocked(getAgentConfig).mockReturnValueOnce(pinned());
-      createAgentSession.mockResolvedValue({ session: createSession("OK").session });
-
+    it.each([
+      pinned(),
+      makeAgentConfig({ model: ["pA/model-a", "pF/model-f"] }),
+    ])("leaves an allowed recorded model and thinking to pi ($model)", async config => {
+      vi.mocked(getAgentConfig).mockReturnValueOnce(config);
+      sessionManagerOpen.mockReturnValueOnce({
+        ...sessionManagerOpen(""),
+        getLeafEntry: () => ({ type: "message", message: { role: "assistant", provider: fileModel.provider, model: fileModel.id }, parentId: "older" }),
+      });
+      const session = { ...createSession("OK").session, model: fileModel };
+      createAgentSession.mockResolvedValueOnce({ session });
       await runAgent(parentCtx, "Explore", "carry on", { pi, resumeSessionFile: "/sessions/explore.jsonl" });
-
+      expect(session.prompt).toHaveBeenCalledWith("carry on");
       const opts = createAgentSession.mock.lastCall![0];
       expect(opts.model).toBeUndefined();
       expect(opts.thinkingLevel).toBeUndefined();
     });
 
-    it("still passes a model and level set explicitly for the run", async () => {
+    it("restores a scalar virtual pin rather than the physical model that answered", async () => {
+      const route = { ...fileModel, api: "pi-virtual" };
+      const modelRegistry = { find: () => route, getAvailable: () => [route] };
       vi.mocked(getAgentConfig).mockReturnValueOnce(pinned());
-      createAgentSession.mockResolvedValue({ session: createSession("OK").session });
-      const explicit = { provider: "pB", id: "model-b", name: "Model B" };
-
-      await runAgent(parentCtx, "Explore", "carry on", {
-        pi, resumeSessionFile: "/sessions/explore.jsonl", model: explicit as any, thinkingLevel: "low",
+      sessionManagerOpen.mockReturnValueOnce({
+        ...sessionManagerOpen(""),
+        getLeafEntry: () => ({ type: "message", message: { role: "assistant", provider: parentModel.provider, model: parentModel.id }, parentId: "selection" }),
+        getEntry: () => ({ type: "model_change", provider: route.provider, modelId: route.id, parentId: null }),
+        buildSessionContext: () => ({ model: { provider: parentModel.provider, modelId: parentModel.id } }),
       });
+      const session = { ...createSession("OK").session, model: route };
+      createAgentSession.mockResolvedValueOnce({ session });
+      await runAgent({ ...parentCtx, modelRegistry }, "Explore", "carry on", { pi, resumeSessionFile: "/sessions/explore.jsonl" });
+      expect(session.prompt).toHaveBeenCalledWith("carry on");
+    });
 
-      const opts = createAgentSession.mock.lastCall![0];
-      expect(opts.model).toBe(explicit);
-      expect(opts.thinkingLevel).toBe("low");
+    it.each([{ model: "pF/model-f" }, { model: ["pF/model-f"] }])("refuses a saved model outside the current profile %j", async policy => {
+      vi.mocked(getAgentConfig).mockReturnValueOnce(makeAgentConfig(policy));
+      sessionManagerOpen.mockReturnValueOnce({
+        ...sessionManagerOpen(""),
+        getLeafEntry: () => ({ type: "model_change", provider: "other", modelId: fileModel.id }),
+      });
+      await expect(runAgent(parentCtx, "Explore", "carry on", { pi, resumeSessionFile: "/sessions/explore.jsonl" }))
+        .rejects.toThrow("Model not allowed");
+      expect(createAgentSession).not.toHaveBeenCalled();
+    });
+
+    it("refuses an unrecorded model rather than letting pi choose a default", async () => {
+      vi.mocked(getAgentConfig).mockReturnValueOnce(makeAgentConfig({ model: ["pF/model-f"] }));
+      sessionManagerOpen.mockReturnValueOnce({ ...sessionManagerOpen(""), getLeafEntry: () => undefined });
+      await expect(runAgent(parentCtx, "Explore", "carry on", { pi, resumeSessionFile: "/sessions/explore.jsonl" }))
+        .rejects.toThrow("no recorded model");
+      expect(createAgentSession).not.toHaveBeenCalled();
+    });
+
+    it.each([parentModel, { ...fileModel, api: "pi-virtual" }])("hands a substituted model %j to manager shutdown before prompting", async substitute => {
+      const policy = makeAgentConfig({ model: ["pF/model-f", "pA/model-a"] });
+      vi.mocked(getAgentConfig).mockReturnValueOnce(policy);
+      const dispose = vi.fn();
+      const changed = { ...createSession("OK").session, model: fileModel, dispose };
+      changed.bindExtensions.mockImplementation(async () => { changed.model = substitute; });
+      createAgentSession.mockResolvedValueOnce({ session: changed });
+      const result = await runAgent(parentCtx, "Explore", "go", { pi });
+      expect(result).toMatchObject({ unboundSession: true, failure: expect.stringContaining("did not select") });
+      expect(result.session).toBe(changed);
+      expect(changed.prompt).not.toHaveBeenCalled();
+      expect(dispose).not.toHaveBeenCalled();
     });
 
     it("disposes a fallback session before prompting and allows a subsequent clean reopen", async () => {
@@ -4024,15 +4066,7 @@ describe("agent-runner abort signal forwarding", () => {
   });
 });
 
-// resolveDefaultModel picks the model a subagent runs on. Every failure here is
-// SILENT BY DESIGN: an unresolvable or unavailable `model:` deliberately falls
-// back to the parent's model rather than erroring, because a user's frontmatter
-// pin shouldn't hard-fail a spawn. That makes the availability filter untestable
-// through observed behavior — a broken check just means every model-pinned agent
-// quietly runs on the parent's model, costing whatever the parent costs.
-//
-// Exported for this (the file already exports normalizeMaxTurns/setGraceTurns
-// purely for test/agent-runner-settings.test.ts).
+// An unresolvable profile must never send a prompt to the parent instead.
 describe("resolveDefaultModel", () => {
   const parent = { provider: "anthropic", id: "parent-model" } as any;
   const haiku = { provider: "anthropic", id: "claude-haiku-4-5" } as any;

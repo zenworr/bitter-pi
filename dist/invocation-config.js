@@ -65,13 +65,15 @@ export function resolveAgentInvocationConfig(agentConfig, params, opts) {
         && agentConfig.thinking !== params.thinking
         ? params.thinking
         : undefined;
-    const overriddenModel = agentConfig?.model != null && params.model != null
-        && agentConfig.model !== params.model
+    const profile = agentConfig?.model;
+    const pin = typeof profile === "string" ? profile : undefined;
+    const overriddenModel = pin !== undefined && params.model != null
+        && pin !== params.model
         ? params.model
         : undefined;
     return {
-        modelInput: agentConfig?.model ?? params.model,
-        modelFromParams: agentConfig?.model == null && params.model != null,
+        modelInput: pin ?? (params.model !== undefined ? params.model : profile?.[0]),
+        modelFromParams: pin === undefined && params.model !== undefined,
         thinking: (agentConfig?.thinking ?? params.thinking),
         maxTurns: agentConfig?.maxTurns,
         maxMinutes: params.max_minutes,

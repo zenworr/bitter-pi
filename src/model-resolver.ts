@@ -6,6 +6,7 @@ export interface ModelEntry {
   id: string;
   name: string;
   provider: string;
+  api?: string;
 }
 
 export interface ModelRegistry<T extends ModelEntry = ModelEntry> {
@@ -32,21 +33,41 @@ export function describeModel(
   };
 }
 
+/** Invalid policies stay registered (deny all), never disappear into fallback dispatch. */
+export function parseProfileModel(value: unknown): string | string[] | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value === "string" && value && value === value.trim() && !/[*?]/.test(value)) return value;
+  if (Array.isArray(value) && value.every(id => typeof id === "string" && /^[^/\s*?,]+(?:\/[^/\s*?,]+)+$/.test(id))) {
+    return [...new Set<string>(value)];
+  }
+  return [];
+}
+
 /** A provider-qualified pin never resolves through another provider. */
 export function resolveModel<T extends ModelEntry>(
   input: string,
   registry: Pick<ModelRegistry<T>, "find"> & Partial<ModelRegistry<T>>,
+  allowed?: string[],
 ): T | string {
+  if (allowed) {
+    if (!allowed.length) return "Invalid model list: expected one or more exact provider/model IDs.";
+    if (!allowed.includes(input)) return `Model not allowed: "${input}". Allowed: ${allowed.join(", ")}.`;
+  }
+  if (typeof input !== "string") return "Invalid model: expected a string.";
   const query = input.trim();
   const unavailable = `Model not found: "${input}".`;
-  if (!query) return unavailable;
+  if (!query || /[*?]/.test(query)) return unavailable;
   const slash = query.indexOf("/");
   const available: ModelEntry[] | undefined = registry.getAvailable?.();
   if (slash >= 0) {
     const provider = query.slice(0, slash);
     const id = query.slice(slash + 1);
     if (!provider || !id || (available && !available.some(m => m.provider === provider && m.id === id))) return unavailable;
-    return registry.find(provider, id) ?? unavailable;
+    const model = registry.find(provider, id);
+    if (!model || model.provider !== provider || model.id !== id) return unavailable;
+    // Pi virtual models can route each request to a different provider.
+    if (allowed && (!available || model.api === "pi-virtual")) return unavailable;
+    return model;
   }
 
   const all: ModelEntry[] = available ?? registry.getAll?.() ?? [];

@@ -10,6 +10,7 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { AgentSession } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../src/agent-runner.js", async () => {
@@ -20,7 +21,9 @@ vi.mock("../src/agent-runner.js", async () => {
 import { AgentManager } from "../src/agent-manager.js";
 import { agentRecordEntryData, worktreeLost } from "../src/agent-record-entry.js";
 import { runAgent } from "../src/agent-runner.js";
+import { getAgentConfig } from "../src/agent-types.js";
 import subagentsExtension from "../src/index.js";
+import { resumeModelError } from "../src/model-scope.js";
 import type { AgentRecord } from "../src/types.js";
 import { createWorkflowHost } from "../src/workflow/host.js";
 import { ctx, type Hermetic, hermeticDir, makePi, textOf } from "./helpers/boot-extension.js";
@@ -281,6 +284,24 @@ describe("Agent({ resume }) once the live record is gone", () => {
     expect(manager.getRecord(id).handle).not.toBe("explore");
   });
 
+  it("retries immediately after a post-bind model mismatch without losing the saved result", async () => {
+    const branch: unknown[] = [];
+    const id = await finishedAgent(branch);
+    const saved = branch.slice();
+    const { agent } = boot(branch);
+    const session = { dispose: vi.fn() } as unknown as AgentSession;
+    const failure = 'Agent not started: session did not select "pB/model-b".';
+    vi.mocked(runAgent).mockResolvedValueOnce({ responseText: "", session, aborted: false, steered: false, unboundSession: true, failure });
+    const resume = () => agent({ prompt: "Continue.", resume: id, run_in_background: false });
+
+    expect(textOf(await resume())).toContain(failure);
+    expect(session.dispose).toHaveBeenCalledOnce();
+    expect(branch).toEqual(saved);
+    settleWith("RESUMED-RUN", sessionFile);
+    expect(textOf(await resume())).toContain("RESUMED-RUN");
+    expect(vi.mocked(runAgent).mock.lastCall![3]).toMatchObject({ agentId: id, resumeSessionFile: sessionFile });
+  });
+
   it("stays resumable after a reopen that failed before its session existed", async () => {
     const branch: any[] = [];
     const id = await finishedAgent(branch);
@@ -399,7 +420,7 @@ describe("Agent({ resume }) of an evicted agent keeps its own model and thinking
     });
     const agent = (params: Record<string, unknown>) =>
       tools.get("Agent").execute("tc", { description: "Review the change", subagent_type: "Explore", ...params }, undefined, undefined, context);
-    return { agent, lifecycle };
+    return { agent, lifecycle, context };
   }
 
   /**
@@ -419,6 +440,42 @@ describe("Agent({ resume }) of an evicted agent keeps its own model and thinking
   // runAgent is mocked here, so what is asserted is the hand-off: the reopen
   // passes no model or level, which is what lets runAgent leave both to the
   // reopened session (see agent-runner.test.ts), where pi restores B / high.
+
+  it.each(["Agent", "mention"])("retries a refused disk reopen via %s immediately after a profile edit", async via => {
+    const dir = join(hermetic!.dir, ".pi", "agents");
+    writeFileSync(join(hermetic!.dir, ".pi", "subagents.json"), JSON.stringify({ agentMentions: "direct", schedulingEnabled: false, outputTranscript: false }));
+    mkdirSync(dir, { recursive: true });
+    const profile = (model: string) => writeFileSync(join(dir, "audit.md"), `---\ndescription: Audit\nmodel: [${model}]\n---\nReview.`);
+    profile("pB/model-b");
+    const branch: unknown[] = [];
+    const id = await ranOnB(branch, { subagent_type: "audit" });
+    const saved = branch.slice();
+    profile("pA/model-a");
+    const { agent, lifecycle, context } = bootWith(branch, modelA, "medium");
+    await lifecycle.get("session_start")({}, context);
+    const manager = Reflect.get(globalThis, MANAGER_KEY);
+    settleWithSession("RESUMED-RUN", sessionFile, modelB, "high");
+    const settle = vi.mocked(runAgent).getMockImplementation()!;
+    vi.mocked(runAgent).mockImplementation(async (ctx, type, prompt, options) => {
+      const error = resumeModelError(ctx, getAgentConfig(type), modelB);
+      if (error) throw new Error(error);
+      return settle(ctx, type, prompt, options);
+    });
+    const retry = () => via === "Agent"
+      ? agent({ prompt: "Continue.", resume: id, run_in_background: false })
+      : lifecycle.get("input")({ source: "interactive", text: "@audit continue" }, context);
+
+    const refused = await retry();
+    await manager.waitForAll();
+    if (via === "Agent") expect(textOf(refused)).toContain("Model not allowed");
+    expect.soft(manager.getRecord(id)).toBeUndefined();
+    expect.soft(branch).toEqual(saved);
+    profile("pB/model-b");
+    await retry();
+    await manager.waitForAll();
+    expect.soft(manager.getRecord(id)?.result).toBe("RESUMED-RUN");
+    expect(vi.mocked(runAgent).mock.lastCall![3]).toMatchObject({ agentId: id, resumeSessionFile: sessionFile });
+  });
 
   it("passes neither the parent's model nor its thinking level to the reopen", async () => {
     const branch: any[] = [];

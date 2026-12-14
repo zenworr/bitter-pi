@@ -34,8 +34,8 @@
 import { existsSync } from "node:fs";
 import { reopenTarget, worktreeLost } from "../agent-record-entry.js";
 import { getAgentConfig, resolveSpawnType } from "../agent-types.js";
-import { resolveModel } from "../model-resolver.js";
-import { checkModelScope } from "../model-scope.js";
+import { resolveAgentInvocationConfig } from "../invocation-config.js";
+import { resolveScopedModel, resumeModelError } from "../model-scope.js";
 import { getLifetimeTotal } from "../usage.js";
 import { resolveWorkflowSource } from "./saved.js";
 /**
@@ -242,42 +242,19 @@ export function createWorkflowHost(deps) {
     }
     return {
         async spawnAgent(request) {
+            deps.reloadAgents?.();
             const dispatch = resolveSpawnType(request.agentType);
             if (!dispatch.ok)
                 return { ok: false, error: dispatch.message };
-            // Inherit only when neither the script nor the profile selects a model.
-            let model = ctx.model;
             const config = getAgentConfig(dispatch.type);
-            const modelInput = request.model ?? config?.model;
-            if (modelInput !== undefined) {
-                const resolved = resolveModel(modelInput, ctx.modelRegistry);
-                if (typeof resolved === "string")
-                    return { ok: false, error: resolved };
-                model = resolved;
-            }
-            // Same scopeModels policy as the Agent tool and the nested delegation
-            // tools: a script's `agent({ model })` is a runtime LLM choice, and the
-            // script is written by the model, so it must not reach a model the user's
-            // enabledModels list excludes. `callerSupplied` keys off `request.model`
-            // and NOT `modelInput` — the latter has already absorbed the agent file's
-            // own `model:`, which is user-authored config and so earns the
-            // warn-and-proceed branch rather than a refusal.
-            const scopeVerdict = checkModelScope({
-                model,
-                cwd: ctx.cwd,
-                modelRegistry: ctx.modelRegistry,
-                callerSupplied: request.model !== undefined,
-                agentLabel: config?.displayName ?? dispatch.type,
-                modelInput,
-            });
-            // This agent's failure, not the run's — the same shape a bad agent type
-            // takes above. The script sees `null` and its siblings carry on, which is
-            // the difference between one refused model and a discarded fan-out.
-            if (scopeVerdict.kind === "error")
-                return { ok: false, error: scopeVerdict.message };
-            if (scopeVerdict.kind === "warn" && !warnedScopeMessages.has(scopeVerdict.message)) {
-                warnedScopeMessages.add(scopeVerdict.message);
-                ctx.ui.notify(scopeVerdict.message, "warning");
+            const invocation = resolveAgentInvocationConfig(config, { model: request.model });
+            const selection = resolveScopedModel(ctx, config, invocation);
+            if (typeof selection === "string")
+                return { ok: false, error: selection };
+            const { model, warning } = selection;
+            if (warning && !warnedScopeMessages.has(warning)) {
+                warnedScopeMessages.add(warning);
+                ctx.ui.notify(warning, "warning");
             }
             /**
              * The gate's verdict, set only if the hook below actually ran the command.
@@ -356,19 +333,14 @@ export function createWorkflowHost(deps) {
                     // Validated worker-side against the same list pi accepts, so the
                     // cast asserts what the boundary has already checked. Left unset,
                     // the agent definition's `thinking` (then the parent's) still wins —
-                    // same precedence as `model` above.
+                    // unlike a scalar model pin, the script can override the level.
                     ...(request.effort !== undefined ? { thinkingLevel: request.effort } : {}),
                     // Seeded with the REQUEST, not the outcome. The manager overwrites
                     // the effective half at session creation; without a seed there is
                     // nothing for it to compare against, so a level pi clamped would be
                     // indistinguishable from one that was honoured.
-                    //
-                    // Only the level. #182's other half — a caller parameter an agent
-                    // file outranked — cannot arise here: this path resolves
-                    // `request.model ?? config?.model`, so the script always wins and
-                    // therefore always got what it asked for. Seeding a `requestedModel`
-                    // would describe a precedence this path does not have.
                     invocation: {
+                        ...(selection.requestedModel && { requestedModel: selection.requestedModel }),
                         ...(request.effort !== undefined ? { thinking: request.effort } : {}),
                     },
                     // Fires once the child's session exists, which is where the model
@@ -418,7 +390,13 @@ export function createWorkflowHost(deps) {
             }
             // A live record carries the earlier runs' totals; the resumed row counts
             // only what this continuation adds.
+            deps.reloadAgents?.();
             const previous = manager.getRecord(id);
+            if (previous?.session) {
+                const error = resumeModelError(ctx, getAgentConfig(previous.type), previous.session.model);
+                if (error)
+                    return { ok: false, error };
+            }
             const baseline = previous === undefined ? undefined : usageSince(previous);
             const record = await manager.resume(id, prompt, deps.signal, progressHooks(() => {
                 const current = manager.getRecord(id);
