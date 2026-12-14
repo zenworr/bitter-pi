@@ -3,6 +3,7 @@ import { readFile, stat } from "node:fs/promises";
 import assert from "node:assert/strict";
 import { setTimeout as delay } from "node:timers/promises";
 import extension from "../src/index.ts";
+import { changed } from "../src/sample.ts";
 import { REQUEST, CHANGED } from "../src/status.mjs";
 function fixture(t, executeTool) {
   const handlers = new Map(),
@@ -49,6 +50,7 @@ function fixture(t, executeTool) {
     emit,
     sent,
     ctx,
+    tools,
     events,
     busy: () => {
       idle = false;
@@ -159,6 +161,23 @@ test("tool watch accepts false as evidence; status event does not include result
   assert.match(message.content, /"evidence":"false"/);
   assert.doesNotMatch(JSON.stringify(snaps), /secret|evidence/);
 });
+test("raw watch calls reject obsolete fields before creating or reusing a watch", async (t) => {
+  const f = fixture(t);
+  const spec = f.tools.get("background_watch");
+  assert.equal(f.tools.size, 5);
+  assert.equal(spec.parameters.additionalProperties, false);
+  assert.equal(Object.hasOwn(spec.parameters.properties, "intent"), false);
+  assert.deepEqual(spec.reachesTools({ jobId: "j" }), []);
+  assert.deepEqual(spec.reachesTools({ tool: "read-fake" }), ["read-fake"]);
+  const { id: jobId } = await f.call("run", { command: "sleep 30" });
+  for (const params of [{}, { jobId }, { tool: "read-fake", args: {} }])
+    await assert.rejects(f.call("watch", { ...params, intent: "check" }), /intent/);
+  assert.equal((await f.call("read", { id: jobId })).watchId, undefined);
+  assert.equal(f.snapshot().counts.waitingWatches, 0);
+  const w = await f.call("watch", { jobId });
+  await assert.rejects(f.call("watch", { jobId, intent: "check" }), /intent/);
+  assert.deepEqual(await f.call("watch", { jobId }), w);
+});
 test("invalid watch parameters are rejected; large arguments are accepted", async (t) => {
   const f = fixture(t);
   await assert.rejects(f.call("watch", { jobId: "x", filter: "." }), /choose/);
@@ -169,6 +188,14 @@ test("invalid watch parameters are rejected; large arguments are accepted", asyn
   });
   assert.match(w.id, /^watch_/);
 });
+test("change detection ignores object key order, not array order or changed values", () => {
+  const baseline = '[{"a":0,"b":{"x":1,"y":2}},null]';
+  const reordered = { b: { y: 2, x: 1 }, a: 0 };
+  assert.equal(changed([reordered, null], baseline), "");
+  for (const value of [[null, reordered], [{ ...reordered, a: 1 }, null], null])
+    assert.equal(changed(value, baseline), JSON.stringify(value));
+});
+
 test("no filter: first sample is private, identical samples wait, null and false wake without jq", async (t) => {
   const old = process.env.PATH;
   process.env.PATH = "";
@@ -193,6 +220,17 @@ test("no filter: first sample is private, identical samples wait, null and false
   const results = await Promise.all(watches.map((w) => f.call("read", w)));
   assert.deepEqual(results.map((r) => r.evidence), ["null", "false"]);
   assert.deepEqual(calls, [3, 3]);
+});
+test("an explicit filter without jq wakes with a check error, not a change watch", async (t) => {
+  const old = process.env.PATH;
+  process.env.PATH = "";
+  t.after(() => { process.env.PATH = old; });
+  const f = fixture(t, async () => ({ result: { structuredContent: true } }));
+  const w = await f.call("watch", { tool: "read-fake", args: {}, filter: "." });
+  await until(() => f.sent.length);
+  const r = await f.call("read", w);
+  assert.equal(r.outcome, "check_error");
+  assert.match(r.evidence, /jq is required for explicit filters/);
 });
 test("source failures preserve the tool's message, including oversized evidence", async (t) => {
   const reason = "fixture missing key 42\n".repeat(5000);

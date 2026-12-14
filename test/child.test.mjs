@@ -109,7 +109,7 @@ test("a stop interrupts an in-flight check and invalidates a concurrent job star
       return new Promise((resolve) => { release = resolve; });
     },
   });
-  const watch = await bg.watch({ tool: "inspect", filter: "." }, ctx);
+  const watch = await bg.watch({ tool: "inspect", args: {}, filter: "." }, ctx);
   await until(() => signal);
   const start = bg.start({ command: "true", wakeOnExit: true }, ctx);
   owner.close();

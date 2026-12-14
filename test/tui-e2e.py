@@ -1,9 +1,9 @@
-"""Drive the real Pi TUI with the packaged extension: menu, status inspector, model picker, cancellation and /reload.
+"""Drive the real Pi TUI with the packaged extension: menu, status inspector, retry and /reload.
 
-Uses a scripted local provider (no network, no credentials). Run: python3 test/tui-e2e.py
-Optional PICKER_CLI=/path/to/pi uses an installed Pi instead of the dev dependency.
+No network or credentials required. Run: python3 test/tui-e2e.py
+Optional PI_CLI=/path/to/pi uses an installed Pi instead of the dev dependency.
 """
-import fcntl, json, os, pty, re, select, shutil, signal, struct, subprocess, tempfile, termios, time
+import fcntl, os, pty, re, select, shutil, signal, struct, subprocess, tempfile, termios, time
 from pathlib import Path
 
 root = Path(__file__).resolve().parents[1]
@@ -19,13 +19,13 @@ def main():
         marker = home / "ready.ts"
         marker.write_text("export default (pi) => pi.on('session_start', (_e, ctx) => ctx.ui.setWidget('t', ['TUI-READY']));\n")
         cmd = [shutil.which("node"), str(root / "node_modules/@earendil-works/pi-coding-agent/dist/cli.js")]
-        if os.getenv("PICKER_CLI"):
-            cmd = [os.environ["PICKER_CLI"]]
+        if os.getenv("PI_CLI"):
+            cmd = [os.environ["PI_CLI"]]
         fd, slave = pty.openpty()
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 50, 140, 0, 0))
         env = {"HOME": d, "PATH": os.environ["PATH"], "PI_CODING_AGENT_DIR": d + "/agent", "PI_OFFLINE": "1",
-               "XDG_DATA_HOME": str(Path.home() / ".local/share"), "OPENAI_API_KEY": "offline-fixture", "TERM": "xterm-256color"}
-        proc = subprocess.Popen([*cmd, "--no-session", "--no-extensions", "--no-skills", "-e", str(pkg), "-e", str(marker)],
+               "XDG_DATA_HOME": str(Path.home() / ".local/share"), "TERM": "xterm-256color"}
+        proc = subprocess.Popen([*cmd, "--no-approve", "--no-session", "--no-extensions", "--no-skills", "-e", str(pkg), "-e", str(marker)],
                                 stdin=slave, stdout=slave, stderr=slave, start_new_session=True, cwd=d, env=env)
         os.close(slave)
         seen = bytearray()
@@ -50,10 +50,6 @@ def main():
                     return
             raise AssertionError(f"missing {text!r}; tail: {screen_since(mark)[-1500:]!r}")
 
-        def absent(text, mark, wait=0.8):
-            pump(wait)
-            assert text not in screen_since(mark), f"unexpected {text!r}: {screen_since(mark)[-800:]!r}"
-
         def send(text, pause=0.15):
             os.write(fd, text.encode())
             pump(pause)
@@ -64,13 +60,13 @@ def main():
             send("\r", 0.3)
             return mark
 
-        ESC, DOWN = "\x1b", "\x1b[B"
+        ESC = "\x1b"
         try:
             until("TUI-READY")
             # 1. Bare /background opens the menu; Escape closes it without side effects.
             m = command("/background")
             until("Status — inspect jobs and watches", m)
-            until("Model — configure manager model and effort", m)
+            until("Retry — deliver unconfirmed results", m)
             send(ESC, 0.4)
             # 2. Menu → Status opens the inspector with an empty branch, Escape closes.
             m = command("/background")
@@ -86,56 +82,21 @@ def main():
             until("No background results are waiting for delivery", m)
             # 4. Unknown subcommand gives usage, not a crash.
             m = command("/background nonsense")
-            until("Use /background status, /background model", m)
-            # 5. Model picker: Escape cancels without writing a selection.
-            m = command("/background model")
-            until("Only showing models", m)
-            send(ESC, 0.5)
-            assert not (home / "agent/background-manager.json").exists(), "Escape wrote a selection"
-            # 6. Search filters, Enter selects, Escape on the effort step cancels without writing.
-            m = command("/background model")
-            until("Only showing models", m)
-            send("gpt-4o-mini", 0.5)
-            until("gpt-4o-mini", m)
-            send("\r", 0.5)
-            until("Manager effort", m)
-            send(ESC, 0.5)
-            assert not (home / "agent/background-manager.json").exists(), "effort Escape wrote a selection"
-            # 7. Full selection through the menu path, with a reasoning model and non-default effort.
-            m = command("/background")
-            until("Model — configure", m)
-            send(DOWN, 0.2)
-            send("\r", 0.5)
-            until("Only showing models", m)
-            send("gpt-5-nano", 0.5)
-            send("\r", 0.5)
-            until("Manager effort", m)
-            send(DOWN, 0.4)
-            send("\r", 1.0)
-            until("Manager: openai/gpt-5-nano", m)
-            cfg = json.loads((home / "agent/background-manager.json").read_text())
-            assert cfg["provider"] == "openai" and cfg["model"] == "gpt-5-nano" and cfg["effort"] != "off", cfg
-            # 8. Argument form with an invalid effort is rejected without overwriting.
-            m = command("/background model openai/gpt-5-nano bogus")
-            until("unavailable", m)
-            assert json.loads((home / "agent/background-manager.json").read_text()) == cfg
-            # 9. Argument form with a valid route writes it.
-            m = command("/background model openai/gpt-4o-mini off")
-            until("Manager: openai/gpt-4o-mini (off)", m)
-            # 10. /reload picks up changed package code (no stale ESM cache).
+            until("Use /background status or /background retry", m)
+            # 5. /reload picks up changed package code (no stale ESM cache).
             src = pkg / "src/index.ts"
-            src.write_text(src.read_text().replace('"Background status and manager settings"', '"Background RELOADED-MARKER"'))
+            src.write_text(src.read_text().replace('"Background status and delivery retry"', '"Background RELOADED-MARKER"'))
             m = command("/reload")
             pump(2.0)
             m = len(seen)
             send("/backgr", 0.6)
             until("RELOADED-MARKER", m)
             send("\x15", 0.2)  # clear the editor line
-            # 11. After reload the menu still works.
+            # 6. After reload the menu still works.
             m = command("/background status")
             until("No activity on this branch", m)
             send(ESC, 0.4)
-            print("tui-e2e: ok (11 scenarios)")
+            print("tui-e2e: ok (6 scenarios)")
         finally:
             os.killpg(proc.pid, signal.SIGKILL)
             proc.wait()

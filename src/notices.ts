@@ -41,7 +41,7 @@ function render(w, budget) {
       ? `Evidence truncated: ${w.fileError}`
       : `Preview shortened; background_read({id: "${w.id}"}) returns more.`;
   // Only job exits have an output tail. User projections are opaque.
-  const job = w.jobId && !w.intent && raw ? JSON.parse(raw) : undefined;
+  const job = w.jobId && raw ? JSON.parse(raw) : undefined;
   for (let n = Math.floor(budget / 2); n >= 16; n = Math.floor(n / 2)) {
     const keep = { note: pointer };
     if (job) {

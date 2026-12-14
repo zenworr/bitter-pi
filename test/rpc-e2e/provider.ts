@@ -7,8 +7,8 @@ import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
 const dir = process.env.E2E_DIR!;
 const zero = { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
 
-function next(kind: string): any {
-  const file = `${dir}/${kind}.json`;
+function next() {
+  const file = `${dir}/main.json`;
   const queue = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : [];
   const reply = queue.shift() ?? { text: "ack" };
   writeFileSync(file, JSON.stringify(queue));
@@ -20,29 +20,26 @@ export default function (pi: any) {
     baseUrl: "http://127.0.0.1:9",
     apiKey: "fixture",
     api: "script-api",
-    models: ["main", "manager"].map((id) => ({
-      id, name: id, reasoning: true, input: ["text"],
+    models: [{
+      id: "main", name: "main", reasoning: true, input: ["text"],
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 200000, maxTokens: 8000,
-    })),
-    streamSimple(model: any, context: any, options: any) {
+    }],
+    streamSimple(model: any, context: any) {
       const s = createAssistantMessageEventStream();
-      const kind = model.id;
       const text = JSON.stringify(context.messages);
-      appendFileSync(`${dir}/${kind}.log`, JSON.stringify({ t: Date.now(), reasoning: options?.reasoning ?? null, messages: text, system: context.systemPrompt ?? null, tools: (context.tools ?? []).map((t: any) => t.name) }) + "\n");
-      const reply = next(kind);
+      appendFileSync(`${dir}/main.log`, JSON.stringify({ messages: text, system: context.systemPrompt ?? null }) + "\n");
+      const reply = next();
+      const call = reply.tool ?? (reply.code && { name: "codemode", arguments: { code: reply.code } });
       const msg: any = {
         role: "assistant", api: model.api, provider: model.provider, model: model.id, usage: zero, timestamp: Date.now(),
-        content: reply.code
-          ? [{ type: "toolCall", id: "c" + Date.now() + Math.random(), name: "codemode", arguments: { code: reply.code } }]
-          : reply.error ? [] : [{ type: "text", text: typeof reply.text === "string" ? reply.text : JSON.stringify(reply.text) }],
-        stopReason: reply.code ? "toolUse" : reply.error ? "error" : "stop",
-        // A provider failure (quota, auth, outage) as Pi reports it: stopReason "error" plus a message.
-        ...(reply.error ? { errorMessage: reply.error } : {}),
+        content: call
+          ? [{ type: "toolCall", id: "c" + Date.now() + Math.random(), ...call }]
+          : [{ type: "text", text: reply.text }],
+        stopReason: call ? "toolUse" : "stop",
       };
       queueMicrotask(() => {
         s.push({ type: "start", partial: msg });
-        if (reply.error) s.push({ type: "error", reason: "error", error: msg });
-        else s.push({ type: "done", reason: msg.stopReason, message: msg });
+        s.push({ type: "done", reason: msg.stopReason, message: msg });
         s.end();
       });
       return s;

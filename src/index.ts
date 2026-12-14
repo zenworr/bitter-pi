@@ -136,17 +136,10 @@ export default function background(pi) {
   register(
     "background_watch",
     "Watch a job or tool result",
-    "Wake on job exit, a tool result or a manager decision",
-    "Wake on exit (one watch per jobId) or a change from the first tool result (tool, args; default 60s). Optional jq filter wakes on its first non-null output, including false. intent delegates judgment to the manager, after exit if jobId is set.",
+    "Wake on job exit or a tool result",
+    "Wake on exit (one watch per jobId) or a change from the first tool result (tool, args; default 60s). Optional jq filter wakes on its first non-null output, including false.",
     object({
       jobId: opt(str),
-      intent: opt(
-        T.String({
-          minLength: 1,
-          description:
-            "Self-contained goal. The manager has tools. No conversation is supplied automatically.",
-        }),
-      ),
       tool: opt(T.String({ minLength: 1, description: "Repeatable result reader." })),
       args: opt(T.Object({}, { additionalProperties: true })),
       filter: opt(str),
@@ -160,32 +153,9 @@ export default function background(pi) {
         }),
       ),
     }),
-    (p, ctx, s) => {
-      if (p.intent !== undefined) {
-        if (
-          p.tool !== undefined ||
-          p.args !== undefined ||
-          p.filter !== undefined
-        )
-          throw Error("invalid: choose intent or a deterministic probe");
-      } else if (
-        p.jobId
-          ? p.tool !== undefined ||
-            p.args !== undefined ||
-            p.filter !== undefined ||
-            p.intervalSeconds !== undefined
-          : !p.tool || !p.args
-      )
-        throw Error("invalid: choose jobId or tool and args");
-      return c.watch(p, ctx, s);
-    },
+    c.watch,
     {
-      reachesTools: (p) =>
-        p.intent !== undefined
-          ? "all"
-          : typeof p.tool === "string"
-            ? [p.tool]
-            : [],
+      reachesTools: (p) => typeof p.tool === "string" ? [p.tool] : [],
       promptGuidelines: [
         "Open-ended monitoring requires a user request.",
       ],
@@ -246,7 +216,6 @@ export default function background(pi) {
   );
   const actions = [
     { value: "status", label: "Status — inspect jobs and watches" },
-    { value: "model", label: "Model — configure manager model and effort" },
     { value: "retry", label: "Retry — deliver unconfirmed results" },
   ];
   function retry(ctx) {
@@ -272,7 +241,7 @@ export default function background(pi) {
       .join("\n");
   }
   pi.registerCommand("background", {
-    description: "Background status and manager settings",
+    description: "Background status and delivery retry",
     // Offer only unfinished subcommand names. Pi applies a visible completion on Enter instead of running
     // the command, so a fully typed `/background status` must not show one.
     getArgumentCompletions: (prefix) => {
@@ -297,14 +266,10 @@ export default function background(pi) {
         if (!choice) return;
         action = actions.find((a) => a.label === choice)?.value;
       }
-      if (action === "model") {
-        const { configure } = await import("./manager.ts");
-        return configure(rest.join(" "), ctx);
-      }
       if (action === "retry" && !rest.length) return retry(ctx);
       if (action !== "status" || rest.length) {
         const usage =
-          "Use /background status, /background model [provider/model effort] or /background retry";
+          "Use /background status or /background retry";
         if (ctx.mode === "print") process.stderr.write(usage + "\n");
         else ctx.ui.notify(usage, "info");
         return;

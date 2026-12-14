@@ -16,7 +16,7 @@ jobs:
       - run: npm test
       - run: npm run e2e
       - name: End-to-end against the bundled CLI (the loader path installed Pi uses)
-        run: PI_CLI="$PWD/node_modules/.bin/pi" PICKER_CLI="$PWD/node_modules/.bin/pi" npm run e2e
+        run: PI_CLI="$PWD/node_modules/.bin/pi" npm run e2e
       - name: Load the packed extension in Pi and run the SDK scenarios
         run: |
           dist=$(mktemp -d)

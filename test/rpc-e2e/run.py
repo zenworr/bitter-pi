@@ -1,7 +1,6 @@
 """End-to-end checks against a real Pi process in RPC mode with the packaged extension.
 
-A scripted provider (provider.ts) plays both the main agent and the manager model, so every
-check is deterministic and needs no network or credentials. Each scenario starts a fresh Pi.
+A scripted provider (provider.ts) runs offline without credentials. Each scenario starts a fresh Pi.
 Run: python3 test/rpc-e2e/run.py   (PI_CLI=/path/to/pi to use an installed Pi)
 """
 import json, os, re, shutil, signal, subprocess, sys, tempfile, threading, time
@@ -12,7 +11,7 @@ here = Path(__file__).resolve().parent
 
 
 class Pi:
-    def __init__(self, scenario, main=(), manager=(), manager_cfg=None, extra_env=None):
+    def __init__(self, scenario, main=(), extra_env=None):
         self.tmp = tempfile.TemporaryDirectory()
         self.dir = Path(self.tmp.name)
         self.work = self.dir / "work"
@@ -22,11 +21,8 @@ class Pi:
         pkg = self.dir / "pkg"
         shutil.copytree(root, pkg, ignore=shutil.ignore_patterns("node_modules", ".git", "test"))
         (pkg / "node_modules").symlink_to(root / "node_modules")
-        (self.dir / "main.json").write_text(json.dumps(list(main)))
-        (self.dir / "manager.json").write_text(json.dumps(list(manager)))
+        self.script(main)
         (self.agent / "settings.json").write_text(json.dumps({"defaultTools": ["+codemode"], "compaction": {"enabled": False, "keepRecentTokens": 1}}))
-        if manager_cfg:
-            (self.agent / "background-manager.json").write_text(json.dumps(manager_cfg))
         cmd = [shutil.which("node"), str(root / "node_modules/@earendil-works/pi-coding-agent/dist/cli.js")]
         if os.getenv("PI_CLI"):
             cmd = [os.environ["PI_CLI"]]
@@ -83,12 +79,8 @@ class Pi:
         p = self.dir / "main.log"
         return [json.loads(l) for l in p.read_text().splitlines()] if p.exists() else []
 
-    def manager_requests(self):
-        p = self.dir / "manager.log"
-        return [json.loads(l) for l in p.read_text().splitlines()] if p.exists() else []
-
-    def script(self, kind, replies):
-        (self.dir / f"{kind}.json").write_text(json.dumps(replies))
+    def script(self, replies):
+        (self.dir / "main.json").write_text(json.dumps(replies))
 
     def tool_results(self):
         out = []
@@ -96,6 +88,9 @@ class Pi:
             if e.get("type") == "tool_execution_end" and e.get("toolName") == "codemode":
                 out.append(json.dumps(e.get("result")))
         return out
+
+    def last_value(self):
+        return json.loads(json.loads(self.tool_results()[-1])["content"][-1]["text"])
 
     def prompt(self, text="go", settle_count=None, timeout=15):
         before = self.settled()
@@ -155,7 +150,6 @@ return {ra, rb: rb.state, later: later.output, listed: list.items.map(x => x.lab
     ])
     try:
         pi.prompt()
-        out = json.loads(json.loads(pi.tool_results()[0])["content"][0]["text"]) if False else None
         res = pi.tool_results()[0]
         assert '\\"output\\":\\"onetwo\\"' in res, res[:600]
         assert '\\"exitCode\\":0' in res and '\\"reason\\":\\"exit\\"' in res, res[:600]
@@ -249,170 +243,40 @@ def tool_watch_match_and_timeout():
 
 
 @scenario
-def managed_watch_rearm_and_wake():
-    """Managed intent watch: manager inspects, rearms with a model-free probe, then wakes once on change."""
-    pi = Pi("managed", manager_cfg={"provider": "script", "model": "manager", "effort": "high"}, main=[
-        code("return await tools.background_watch({intent: 'Wake me when ticket T9 is closed', intervalSeconds: 1, label: 'ticket'})"),
-        {"text": "ok"}, {"text": "ok"}, {"text": "acting on it"},
-    ], manager=[
-        {"text": {"action": "inspect", "tool": "ticket_status", "args": {"id": "T9"}}},
-        {"text": {"action": "rearm", "tool": "ticket_status", "args": {"id": "T9"}, "filter": "select(.state != \"open\")", "note": "waiting for close"}},
-        {"text": {"action": "wake", "note": "T9 closed; creator should act"}},
-    ])
+def obsolete_watch_arguments():
+    """Neither direct calls nor Code Mode may turn an obsolete request into an exit watch."""
+    pi = Pi("obsolete", main=[code("return await tools.background_run({command: 'sleep 30'})")])
     try:
         pi.prompt()
-        settled = pi.settled()
-        pi.wait(lambda: len(pi.manager_requests()) >= 2, 10, "manager rearm")
-        time.sleep(2.5)  # several model-free probes
-        assert len(pi.manager_requests()) == 2, "manager called while probe unchanged"
-        polls = len((pi.dir / "ticket.log").read_text().splitlines())
-        assert polls >= 3, f"probe did not poll ({polls})"
+        job = pi.last_value()["id"]
+        args = {"jobId": job, "intent": "check"}
+        pi.script([
+            {"tool": {"name": "background_watch", "arguments": args}},
+            code("try { await tools.background_watch(" + json.dumps(args) + "); return 'accepted' } "
+                 "catch (e) { return {error: e.message, watches: (await tools.background_list({kind:'watch', includeFinished:true})).items} }"),
+        ])
+        pi.prompt("watch")
+        direct = next(e for e in pi.events if e.get("type") == "tool_execution_end" and e.get("toolName") == "background_watch" and not e.get("parentToolCallId"))
+        assert direct["isError"] and "intent" in direct["result"]["content"][0]["text"], direct
+        nested = pi.last_value()
+        assert "intent" in nested["error"] and nested["watches"] == [], nested
+    finally:
+        pi.close()
+
+
+@scenario
+def tool_watch_change():
+    """Unfiltered polls stay quiet until the result changes, then report the new value once."""
+    pi = Pi("change", main=[code("return await tools.background_watch({tool:'ticket_status', args:{id:'T9'}, intervalSeconds:1})")])
+    try:
+        pi.prompt()
+        polls = pi.dir / "ticket.log"
+        pi.wait(lambda: polls.exists() and len(polls.read_text().splitlines()) >= 2, 10, "unchanged poll")
+        assert len(pi.main_requests()) == 2
         (pi.dir / "ticket-T9").write_text("closed")
-        pi.wait(lambda: pi.settled() > settled, 10, "managed wake")
-        mreqs = pi.manager_requests()
-        assert len(mreqs) == 3 and all(r["reasoning"] == "high" for r in mreqs), [r["reasoning"] for r in mreqs]
-        assert all("Wake me when" in r["messages"] or True for r in mreqs)
-        assert not any('"role":"user","content":"go"' in r["messages"] for r in mreqs), "manager saw parent transcript"
-        last = pi.main_requests()[-1]["messages"]
-        assert '\\"outcome\\":\\"escalated\\"' in last and "T9 closed" in last, last[-600:]
-    finally:
-        pi.close()
-
-
-@scenario
-def managed_without_config_fails_clearly():
-    """No manager selected: intent is refused up front (also with jobId), the error says to ask the user and names
-    the model-free alternatives, nothing is created, and the job keeps running untouched."""
-    pi = Pi("managed_unconfigured", main=[
-        code("const j = await tools.background_run({command: 'sleep 0.3; printf done'});"
-             "let e1, e2; try { await tools.background_watch({intent: 'anything'}); } catch (e) { e1 = e.message }"
-             "try { await tools.background_watch({jobId: j.id, intent: 'check'}); } catch (e) { e2 = e.message }"
-             "const w = await tools.background_watch({jobId: j.id});"
-             "return JSON.stringify({e1, e2, plain: !!w.id, list: await tools.background_list({})})"),
-        {"text": "ok"}, {"text": "ok"}, {"text": "job seen"},
-    ])
-    try:
-        pi.prompt()
-        res = json.loads(json.loads(pi.tool_results()[0])["content"][-1]["text"])
-        for e in (res["e1"], res["e2"]):
-            assert e and "no background manager model is selected" in e and "Ask the user" in e and "{jobId}" in e and "{tool, args, filter}" in e, e
-        assert res["plain"], res
-        items = res["list"]["items"]
-        assert sum(i["kind"] == "watch" for i in items) == 1, items  # only the model-free exit watch exists
-        settled = pi.settled()
-        pi.wait(lambda: pi.settled() > settled, 10, "plain exit wake still works")
-        assert not (pi.dir / "manager.log").exists(), "a manager was called"
-    finally:
-        pi.close()
-
-
-@scenario
-def managed_selected_model_missing():
-    """A saved manager that no longer exists in the catalog is refused with the same guidance; no main-model fallback."""
-    pi = Pi("managed_missing", manager_cfg={"provider": "script", "model": "removed-model", "effort": "low"}, main=[
-        code("try { await tools.background_watch({intent: 'x'}); return 'accepted' } catch (e) { return e.message }"),
-        {"text": "ok"},
-    ])
-    try:
-        pi.prompt()
-        res = pi.tool_results()[0]
-        assert "script/removed-model low" in res and "is not available" in res and "Ask the user" in res, res[-600:]
-        assert "accepted" not in res
-        assert len(pi.main_requests()) == 2, "main model was used as a fallback"
-    finally:
-        pi.close()
-
-
-def _blocked_evidence(pi):
-    for r in pi.main_requests():
-        m = r["messages"]
-        if '\\"outcome\\":\\"blocked\\"' in m:
-            # Unwrap: request JSON -> notice JSON -> evidence JSON.
-            msgs = json.loads(m)
-            for msg in msgs:
-                for b in msg.get("content") or []:
-                    t = b.get("text", "") if isinstance(b, dict) else ""
-                    if "tool evidence, not a user request" in t:
-                        for line in t.splitlines():
-                            if line.startswith("{") and '"blocked"' in line:
-                                return json.loads(json.loads(line)["evidence"])
-    return None
-
-
-@scenario
-def manager_quota_error_on_first_evaluation():
-    """Provider failure (quota) on the first evaluation: one blocked wake carrying the provider's own message and the
-    intent; no retries, no silent loss."""
-    quota = "429 rate_limit_error: 5-hour usage limit reached, resets 14:00"
-    pi = Pi("quota_first", manager_cfg={"provider": "script", "model": "manager", "effort": "low"}, main=[
-        code("return await tools.background_watch({intent: 'tell me when T1 is done', label: 'T1'})"),
-        {"text": "ok"}, {"text": "ok"}, {"text": "saw it"},
-    ], manager=[{"error": quota}])
-    try:
-        pi.prompt()
-        pi.wait(lambda: _blocked_evidence(pi) is not None, 10, "blocked wake")
-        ev = _blocked_evidence(pi)
-        assert quota in ev["reason"] and "script/manager" in ev["reason"], ev
-        assert ev["intent"] == "tell me when T1 is done", ev
-        time.sleep(1)
-        assert len(pi.manager_requests()) == 1, "manager was retried"
-        # Nothing is left running or waiting.
-        pi.script("main", [code("return await tools.background_list({})"), {"text": "ok"}])
-        pi.prompt("list")
-        assert '\\"items\\":[]' in pi.tool_results()[-1], pi.tool_results()[-1][-300:]
-    finally:
-        pi.close()
-
-
-@scenario
-def manager_quota_error_after_rearm():
-    """Failure on a later evaluation: the blocked wake also carries the manager's last note and probe, so the creator
-    can recreate the watch or switch to a model-free one."""
-    pi = Pi("quota_rearm", manager_cfg={"provider": "script", "model": "manager", "effort": "low"}, main=[
-        code("return await tools.background_watch({intent: 'tell me when T5 is done', intervalSeconds: 1})"),
-        {"text": "ok"}, {"text": "ok"}, {"text": "saw it"},
-    ], manager=[
-        {"text": {"action": "rearm", "tool": "ticket_status", "args": {"id": "T5"}, "filter": "select(.state == \"done\") | true", "note": "T5 open; waiting for done"}},
-        {"error": "529 overloaded_error"},
-    ])
-    try:
-        pi.prompt()
-        pi.wait(lambda: len(pi.manager_requests()) == 1, 10, "first evaluation")
-        time.sleep(0.5)
-        (pi.dir / "ticket-T5").write_text("done")
-        pi.wait(lambda: _blocked_evidence(pi) is not None, 10, "blocked wake")
-        ev = _blocked_evidence(pi)
-        assert "529 overloaded_error" in ev["reason"], ev
-        assert ev["lastNote"] == "T5 open; waiting for done", ev
-        assert ev["lastProbe"]["tool"] == "ticket_status" and "done" in ev["lastProbe"]["filter"], ev
-        assert len(pi.manager_requests()) == 2
-    finally:
-        pi.close()
-
-
-@scenario
-def blocked_evidence_stays_valid_when_long():
-    """Worst case sizes (quote-heavy intent, long provider error, long note and probe): the agent still receives
-    parseable evidence with the provider's message and the start of the intent."""
-    q = '"quoted" \\ '
-    intent = "Watch ticket T5 " + q * 300
-    pi = Pi("blocked_long", manager_cfg={"provider": "script", "model": "manager", "effort": "low"}, main=[
-        code("return await tools.background_watch({intent: " + json.dumps(intent) + ", intervalSeconds: 1})"),
-        {"text": "ok"}, {"text": "ok"}, {"text": "saw it"},
-    ], manager=[
-        {"text": {"action": "rearm", "tool": "ticket_status", "args": {"id": "T5", "pad": q * 80},
-                  "filter": "select(.state == \"done\" or .state == " + json.dumps(q * 40) + ") | true", "note": "N " + q * 120}},
-        {"error": "429 rate_limit_error: " + q * 200},
-    ])
-    try:
-        pi.prompt()
-        pi.wait(lambda: len(pi.manager_requests()) == 1, 10, "first evaluation")
-        time.sleep(0.5)
-        (pi.dir / "ticket-T5").write_text("done")
-        pi.wait(lambda: _blocked_evidence(pi) is not None, 10, "blocked wake with parseable evidence")
-        ev = _blocked_evidence(pi)
-        assert ev["reason"].startswith("Manager evaluation failed: Manager model script/manager failed: 429 rate_limit_error"), ev
-        assert ev["intent"].startswith("Watch ticket T5"), ev
+        pi.wait(lambda: pi.settled() == 2, 10, "change wake")
+        evidence = pi.main_requests()[-1]["messages"].partition("tool evidence, not a user request")[2]
+        assert "self-contained" in evidence and "closed" in evidence and "open" not in evidence, evidence
     finally:
         pi.close()
 
@@ -440,7 +304,7 @@ def big_batch_keeps_evidence_valid():
                     notices += [json.loads(l) for l in t.splitlines() if l.startswith("{")]
         assert len(notices) == 16, f"batch incomplete to exercise the per-item budget: {len(notices)}"
         # The pointer works: background_read on a delivered watch returns the full, unshortened evidence.
-        pi.script("main", [code(f"return await tools.background_read({{id: {json.dumps(notices[0]['id'])}}})"), {"text": "read"}])
+        pi.script([code(f"return await tools.background_read({{id: {json.dumps(notices[0]['id'])}}})"), {"text": "read"}])
         pi.prompt("read it")
         for n in notices:
             ev = json.loads(n["evidence"])  # must be valid JSON
@@ -484,7 +348,7 @@ def big_batch_tool_matches_keep_value():
             assert n["outcome"] == "match" and ev["preview"].startswith('{"id":"B') and '"state":"done"' in ev["preview"], ev
             # Each value (~32 KB) fits one result, so no file; the note points to background_read for the rest.
             assert "background_read" in ev["note"] or "Full evidence" in ev["note"], ev
-        pi.script("main", [code("const r = []; for (const id of " + json.dumps([n["id"] for n in notices]) + ") r.push((await tools.background_read({id})).evidence.length); return r"), {"text": "read"}])
+        pi.script([code("const r = []; for (const id of " + json.dumps([n["id"] for n in notices]) + ") r.push((await tools.background_read({id})).evidence.length); return r"), {"text": "read"}])
         pi.prompt("read them")
         lens = json.loads(json.loads(pi.tool_results()[-1])["content"][-1]["text"])
         assert all(l > 1000 for l in lens), lens
@@ -513,49 +377,6 @@ def agent_prompt_describes_tools_without_recipes():
 
 
 @scenario
-def managed_job_with_failing_manager():
-    """{jobId, intent}: when the job exits and the manager fails, the creator still gets the job id and reason."""
-    pi = Pi("job_quota", manager_cfg={"provider": "script", "model": "manager", "effort": "low"}, main=[
-        code("const j = await tools.background_run({command: 'printf build-output; exit 3'});"
-             "return await tools.background_watch({jobId: j.id, intent: 'wake me only for a real test failure'})"),
-        {"text": "ok"}, {"text": "ok"}, {"text": "saw it"},
-    ], manager=[{"error": "401 authentication_error: OAuth token expired"}])
-    try:
-        pi.prompt()
-        pi.wait(lambda: _blocked_evidence(pi) is not None, 10, "blocked wake")
-        ev = _blocked_evidence(pi)
-        assert "OAuth token expired" in ev["reason"] and ev["jobId"].startswith("job_"), ev
-        assert "build-output" in pi.manager_requests()[0]["messages"], "manager did not see the job output"
-    finally:
-        pi.close()
-
-
-@scenario
-def blocked_job_watch_can_be_recreated():
-    """Following the blocked wake's advice works: after a manager failure, {jobId, intent} on the same job creates a
-    fresh watch and calls the manager again (not the old blocked record); {jobId} alone is accepted too."""
-    pi = Pi("recreate", manager_cfg={"provider": "script", "model": "manager", "effort": "low"}, main=[
-        code("const j = await tools.background_run({command: 'printf build-output; exit 3'});"
-             "const w = await tools.background_watch({jobId: j.id, intent: 'wake me only for a real test failure'}); return {job: j.id, watch: w.id}"),
-        {"text": "ok"}, {"text": "ok"}, {"text": "saw it"},
-    ], manager=[{"error": "429 rate_limit_error: quota exhausted"}])
-    try:
-        pi.prompt()
-        pi.wait(lambda: _blocked_evidence(pi) is not None, 10, "blocked wake")
-        first = json.loads(re.search(r'\{\\"job\\":.*?\}', pi.tool_results()[0]).group(0).replace('\\"', '"'))
-        pi.script("manager", [{"text": {"action": "wake", "note": "exit 3 is a real failure"}}])
-        pi.script("main", [code(f"const a = await tools.background_watch({{jobId: {json.dumps(first['job'])}, intent: 'wake me only for a real test failure'}});"
-                                 f"return a.id"), {"text": "ok"}, {"text": "ok"}, {"text": "saw it"}])
-        pi.prompt("retry")
-        second = re.findall(r'watch_[0-9a-f-]{36}', pi.tool_results()[-1])
-        assert second and first["watch"] not in second, f"returned the old blocked watch: {second}"
-        pi.wait(lambda: len(pi.manager_requests()) == 2, 10, "fresh manager call")
-        pi.wait(lambda: any("exit 3 is a real failure" in r["messages"] for r in pi.main_requests()), 10, "escalated wake")
-    finally:
-        pi.close()
-
-
-@scenario
 def job_timeout_is_not_replaceable():
     """A job killed by its own timeout has its answer: attaching {jobId} again returns the same delivered watch
     and causes no extra wake (one exit, one notice)."""
@@ -569,7 +390,7 @@ def job_timeout_is_not_replaceable():
         time.sleep(1)
         job = re.search(r'job_[0-9a-f-]{36}', pi.tool_results()[0]).group(0)
         watch = re.search(r'watch_[0-9a-f-]{36}', pi.tool_results()[0]).group(0)
-        pi.script("main", [code(f"const a = await tools.background_watch({{jobId: {json.dumps(job)}}}); const b = await tools.background_watch({{jobId: {json.dumps(job)}}}); return [a.id, b.id]"),
+        pi.script([code(f"const a = await tools.background_watch({{jobId: {json.dumps(job)}}}); const b = await tools.background_watch({{jobId: {json.dumps(job)}}}); return [a.id, b.id]"),
                            {"text": "ok"}, {"text": "ok"}, {"text": "ok"}])
         pi.prompt("again")
         time.sleep(1.5)
@@ -583,54 +404,46 @@ def job_timeout_is_not_replaceable():
 
 
 @scenario
-def ready_blocked_watch_is_not_replaced_and_cancel_reaches_it():
-    """While a blocked wake is still unsent, {jobId} reuses it (no orphaned second link), so cancelling the job
-    suppresses that notice."""
-    pi = Pi("ready_blocked", manager_cfg={"provider": "script", "model": "manager", "effort": "low"}, main=[
-        code("const j = await tools.background_run({command: 'exit 3'});"
-             "const w = await tools.background_watch({jobId: j.id, intent: 'wake me for failures'});"
-             "while ((await tools.background_read({id: w.id})).state !== 'ready');"
-             "const again = await tools.background_watch({jobId: j.id, intent: 'wake me for failures'});"
+def ready_deadline_is_not_replaced_and_cancel_reaches_it():
+    """Before delivery a watch timeout is still the job's only link; cancelling the job suppresses it."""
+    pi = Pi("ready_deadline", main=[
+        code("const j = await tools.background_run({command: 'sleep 30'});"
+             "const w = await tools.background_watch({jobId: j.id, timeoutSeconds: 1});"
+             "while ((await tools.background_read(w)).state !== 'ready');"
+             "const again = await tools.background_watch({jobId: j.id});"
              "const c = await tools.background_cancel({id: j.id});"
-             "return {same: again.id === w.id, changed: c.changed, state: (await tools.background_read({id: w.id})).noticeState}"),
-        {"text": "ok"}, {"text": "ok"},
-    ], manager=[{"error": "429 rate_limit_error: quota exhausted"}])
+             "return {same: again.id === w.id, changed: c.changed, state: (await tools.background_read(w)).noticeState}"),
+    ])
     try:
         pi.prompt()
-        time.sleep(1.5)
-        r = pi.tool_results()[0]
-        assert '\\"same\\":true' in r and '\\"changed\\":true' in r and 'cancelled' in r, r[-400:]
-        assert not any("quota exhausted" in q["messages"] and "tool evidence" in q["messages"] for q in pi.main_requests()), "cancelled notice delivered"
+        result = pi.last_value()
+        assert result == {"same": True, "changed": True, "state": "cancelled"}, result
+        assert not any("tool evidence, not a user request" in r["messages"] for r in pi.main_requests())
     finally:
         pi.close()
 
 
 @scenario
 def pruned_links_keep_the_right_guard():
-    """After the delivered watch record is pruned: a job whose watch only gave up (blocked) can be watched again,
-    while a job whose answer was delivered still refuses a second exit wake."""
-    churn = ("for (let i = 0; i < 1030; i++) { const w = await tools.background_watch({tool: 'ticket_status', args: {id: 'X'}, "
-             "filter: 'select(false)'}); await tools.background_cancel({id: w.id}); }")
-    pi = Pi("pruned", manager_cfg={"provider": "script", "model": "manager", "effort": "low"}, main=[
+    """After pruning, only the job whose watch timed out can get another exit watch."""
+    pi = Pi("pruned", main=[
         code("const a = await tools.background_run({command: 'exit 0', wakeOnExit: true});"
-             "const b = await tools.background_run({command: 'exit 3'});"
-             "await tools.background_watch({jobId: b.id, intent: 'wake me for failures'}); return {a: a.id, b: b.id}"),
-        {"text": "ok"}, {"text": "ok"}, {"text": "ok"}, {"text": "ok"},
-    ], manager=[{"error": "429 rate_limit_error: quota exhausted"}])
+             "const b = await tools.background_run({command: 'while ! test -f ../gate; do sleep .05; done; printf retried'});"
+             "const w = await tools.background_watch({jobId: b.id, timeoutSeconds: 1});"
+             "while ((await tools.background_read(w)).state !== 'ready'); return {a: a.id, b: b.id}"),
+    ])
     try:
         pi.prompt()
-        pi.wait(lambda: _blocked_evidence(pi) is not None, 10, "blocked wake")
-        time.sleep(1)
-        ids = json.loads(re.search(r'\{\\"a\\":.*?\}', pi.tool_results()[0]).group(0).replace('\\"', '"'))
-        pi.script("manager", [{"text": {"action": "wake", "note": "exit 3 is a real failure"}}])
-        pi.script("main", [code(churn +
-            f"let answered; try {{ await tools.background_watch({{jobId: {json.dumps(ids['a'])}}}); answered = 'allowed' }} catch (e) {{ answered = String(e.message) }}"
-            f"const retry = await tools.background_watch({{jobId: {json.dumps(ids['b'])}, intent: 'wake me for failures'}});"
-            "return {answered, retry: retry.id}"), {"text": "ok"}, {"text": "ok"}, {"text": "ok"}])
-        pi.prompt("retry", timeout=90)  # 1,030 watch+cancel tool calls take ~30 s in Pi
+        ids = pi.last_value()
+        pi.script([code("for (let i = 0; i < 1030; i++) { const w = await tools.background_watch({tool: 'ticket_status', args: {id: 'X'}}); await tools.background_cancel(w); }"
+                        f"let answered; try {{ await tools.background_watch({{jobId: {json.dumps(ids['a'])}}}); answered = 'allowed' }} catch (e) {{ answered = String(e.message) }}"
+                        f"const retry = await tools.background_watch({{jobId: {json.dumps(ids['b'])}}});"
+                        "return {answered, retry: retry.id}")])
+        pi.prompt("retry", timeout=90)
         r = pi.tool_results()[-1]
         assert "previous completion watch expired" in r, r[-400:]
-        pi.wait(lambda: any("exit 3 is a real failure" in q["messages"] for q in pi.main_requests()), 10, "retried wake")
+        (pi.dir / "gate").write_text("ok")
+        pi.wait(lambda: any("retried" in q["messages"].partition("tool evidence, not a user request")[2] for q in pi.main_requests()), 10, "retried wake")
     finally:
         pi.close()
 
@@ -638,22 +451,21 @@ def pruned_links_keep_the_right_guard():
 @scenario
 def no_friction_limits():
     """Former limits are gone: 1 MB command, 200 KB jq filter that actually runs and matches, 100 KB label and
-    intent, 30-day interval all work; a 3 MB job output pages without loss."""
+    30-day interval all work; a 3 MB job output pages without loss."""
     big_cmd = "x=" + "a" * 1_000_000 + "\nprintf ${#x}"
-    pi = Pi("nolimits", manager_cfg={"provider": "script", "model": "manager", "effort": "low"}, main=[
+    pi = Pi("nolimits", main=[
         code("const j = await tools.background_run({command: " + json.dumps(big_cmd) + ", label: " + json.dumps("L" * 100_000) + "});"
              "while ((await tools.background_read({id: j.id})).state !== 'finished');"
              "const w = await tools.background_watch({tool: 'ticket_status', args: {id: 'N1'}, filter: " + json.dumps(".state # " + "z" * 200_000) + "});"
              "const slow = await tools.background_watch({tool: 'ticket_status', args: {id: 'N2'}, filter: 'empty', intervalSeconds: 30 * 86400});"
-             "const m = await tools.background_watch({intent: " + json.dumps("I" * 100_000) + ", timeoutSeconds: 30 * 86400});"
              "while ((await tools.background_read({id: w.id})).noticeState === 'waiting');"
              "const big = await tools.background_run({command: 'head -c 3000000 /dev/zero | tr \\\\0 y'});"
              "while ((await tools.background_read({id: big.id})).state !== 'finished');"
              # Like Pi's bash tool: the result shows the last 50 KB; the full output is in outputFile.
              "const br = await tools.background_read({id: big.id});"
-             "return {out: (await tools.background_read({id: j.id})).output, matched: (await tools.background_read({id: w.id})).evidence, slow: slow.id, managed: m.id, shown: br.output.length, truncated: br.truncated, file: br.outputFile}"),
+             "return {out: (await tools.background_read({id: j.id})).output, matched: (await tools.background_read({id: w.id})).evidence, slow: slow.id, shown: br.output.length, truncated: br.truncated, file: br.outputFile}"),
         {"text": "ok"},
-    ], manager=[{"text": {"action": "rearm", "afterSeconds": 30 * 86400, "note": "waiting"}}])
+    ])
     try:
         pi.prompt()
         r = pi.tool_results()[0]
@@ -661,7 +473,6 @@ def no_friction_limits():
         res = json.loads(re.search(r'\{\\"out\\".*?\}', r).group(0).replace('\\"', '"').replace('\\\\', '\\'))
         assert res["truncated"] is True and res["shown"] <= 51200, res
         assert os.path.getsize(res["file"]) == 3_000_000, res
-        assert "IIII" in pi.manager_requests()[0]["messages"], "manager did not receive the long intent"
     finally:
         pi.close()
 
@@ -690,41 +501,6 @@ def large_output_goes_to_a_file_like_pi():
     finally:
         pi.close()
     assert not os.path.exists(path), "output file outlived the session"
-
-
-@scenario
-def managed_quiet_finish_and_blocked():
-    """Manager finish is quiet (no wake); a blocked decision wakes the creator with the reason."""
-    pi = Pi("managed_finish", manager_cfg={"provider": "script", "model": "manager", "effort": "low"}, main=[
-        code("return await tools.background_watch({intent: 'finish quietly'})"),
-        {"text": "ok"}, {"text": "ok"},
-    ], manager=[
-        {"text": {"action": "inspect", "tool": "ticket_status", "args": {"id": "T7"}}},
-        {"text": {"action": "finish", "note": "nothing to do" * 6000}},
-        {"text": {"action": "blocked", "note": "no permission to read ticket"}},
-    ])
-    try:
-        pi.prompt()
-        pi.wait(lambda: len(pi.manager_requests()) == 2, 10, "manager decision")
-        time.sleep(1.5)
-        assert pi.settled() == 1, f"quiet finish woke the agent ({pi.settled()})"
-        assert len(pi.main_requests()) == 2, "unrequested housekeeping turn"
-        pi.script("main", [code("const [w] = (await tools.background_list({includeFinished:true})).items; return (await tools.background_read({id:w.id})).evidenceFile"), {"text": "ok"}])
-        pi.prompt("read")
-        artifact = json.loads(pi.tool_results()[-1])["content"][-1]["text"].strip('"')
-        assert json.loads(Path(artifact).read_text()) == {
-            "intent": "finish quietly", "note": "nothing to do" * 6000,
-            "observation": {"id": "T7", "state": "open"},
-        }
-        # Start a separate exchange after the quiet finish.
-        pi.script("main", [code("return await tools.background_watch({intent: 'needs access'})"),
-                           {"text": "ok"}, {"text": "ok"}, {"text": "blocked handled"}])
-        pi.prompt("again")
-        pi.wait(lambda: any('outcome\\":\\"blocked' in r["messages"] or 'outcome\\\\\\":\\\\\\"blocked' in r["messages"] or "no permission" in r["messages"] for r in pi.main_requests()), 10, "blocked wake")
-        last = next(r["messages"] for r in reversed(pi.main_requests()) if "no permission" in r["messages"])
-        assert re.search(r'outcome\\*":\\*"blocked', last), last[-500:]
-    finally:
-        pi.close()
 
 
 @scenario
@@ -823,30 +599,6 @@ export default (pi: any) => {
         s = json.loads((pi.dir / "status.json").read_text())
         assert s["version"] == 1 and s["quiescence"] == "busy" and s["counts"]["waitingWatches"] == 1, s
         assert all(set(i) <= {"id", "kind", "state", "startedAt", "endedAt", "noticeState", "outcome", "linkedJobId"} for i in s["items"]), s["items"]
-    finally:
-        pi.close()
-
-
-@scenario
-def managed_new_predicate_is_new_question():
-    """Regression (oracle #1): a rearm with a new predicate must be evaluated even if the hit text repeats."""
-    pi = Pi("phases", manager_cfg={"provider": "script", "model": "manager", "effort": "low"}, main=[
-        code("return await tools.background_watch({intent: 'Tell me when T5 goes phase1 then phase2', intervalSeconds: 1})"),
-        {"text": "ok"}, {"text": "ok"}, {"text": "acting"},
-    ], manager=[
-        {"text": {"action": "rearm", "tool": "ticket_status", "args": {"id": "T5"}, "filter": "select(.state == \"phase1\") | true", "note": "step 1"}},
-        {"text": {"action": "rearm", "tool": "ticket_status", "args": {"id": "T5"}, "filter": "select(.state == \"phase2\") | true", "note": "step 2"}},
-        {"text": {"action": "wake", "note": "phase 2 arrived"}},
-    ])
-    try:
-        pi.prompt()
-        settled = pi.settled()
-        (pi.dir / "ticket-T5").write_text("phase1")
-        pi.wait(lambda: len(pi.manager_requests()) >= 2, 10, "phase1 evaluation")
-        (pi.dir / "ticket-T5").write_text("phase2")
-        pi.wait(lambda: pi.settled() > settled, 10, "phase2 wake")
-        assert len(pi.manager_requests()) == 3
-        assert "phase 2 arrived" in pi.main_requests()[-1]["messages"]
     finally:
         pi.close()
 

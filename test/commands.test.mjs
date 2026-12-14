@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import extension from "../src/index.ts";
 
-test("background menu and direct commands share status and model actions", async () => {
+test("background menu and direct commands share status and retry actions", async () => {
   const commands = new Map();
   extension({
     events: { on() {} },
@@ -17,18 +17,17 @@ test("background menu and direct commands share status and model actions", async
   );
   assert.deepEqual(
     cmd.getArgumentCompletions("").map((a) => a.value),
-    ["status", "model", "retry"],
+    ["status", "retry"],
   );
   // A complete subcommand must not keep a completion open; Pi would apply it instead of running.
   assert.equal(cmd.getArgumentCompletions("status"), null);
-  assert.equal(cmd.getArgumentCompletions("model openai/"), null);
+  assert.equal(cmd.getArgumentCompletions("retry"), null);
   let choice,
     inspected = 0;
-  const prompts = [];
+  const prompts = [], notices = [];
   const ctx = {
     mode: "tui",
     hasUI: true,
-    modelRegistry: { getAvailable: () => [] },
     ui: {
       select: (title, items) => {
         prompts.push(title);
@@ -37,7 +36,7 @@ test("background menu and direct commands share status and model actions", async
       custom: () => {
         inspected++;
       },
-      notify: assert.fail,
+      notify: (text) => notices.push(text),
     },
   };
   await cmd.handler("", ctx); // dismiss menu
@@ -48,13 +47,10 @@ test("background menu and direct commands share status and model actions", async
   assert.equal(inspected, 2);
   choice = 1;
   await cmd.handler("", ctx);
-  await cmd.handler("model", ctx);
-  assert.equal(inspected, 4); // both model entry points opened a TUI picker
+  await cmd.handler("retry", ctx);
+  assert.equal(inspected, 2);
   assert.deepEqual(prompts, ["Background", "Background", "Background"]);
-  await cmd.handler("model", { ...ctx, mode: "rpc" });
-  assert.equal(prompts.at(-1), "Background manager model");
-  await assert.rejects(
-    cmd.handler("model invalid", ctx),
-    /Usage: \/background model/,
-  );
+  assert.deepEqual(notices, Array(2).fill("No background results are waiting for delivery"));
+  await cmd.handler("status extra", { ...ctx, mode: "rpc" });
+  assert.equal(notices.at(-1), "Use /background status or /background retry");
 });

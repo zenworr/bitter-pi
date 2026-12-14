@@ -26,7 +26,6 @@ for (const mode of [
   "reject-draft",
   "idle-job",
   "cancel-tree",
-  "managed-exit",
   "cleanup",
   "mcp",
   "stale-token",
@@ -45,9 +44,6 @@ for (const mode of [
     t.after(() => rmSync(cwd, { recursive: true, force: true }));
     const settingsManager = SettingsManager.inMemory({
       defaultTools: ["+codemode"],
-      ...(mode === "managed-exit"
-        ? { compaction: { enabled: false, keepRecentTokens: 1 } }
-        : {}),
     });
     let hits = 0,
       first = false,
@@ -56,42 +52,7 @@ for (const mode of [
       poll = [];
     let gatePi,
       rejected = 0;
-    let managerCalls = 0,
-      compactions = 0;
     const fixture = (pi) => {
-      if (mode === "managed-exit") {
-        pi.on("session_start", (_, ctx) => {
-          t.mock.method(
-            ctx.modelRegistry,
-            "streamSimple",
-            (_m, context, opt) => {
-              assert(!JSON.stringify(context).includes("parent-secret"));
-              assert.equal(opt.reasoning, undefined);
-              managerCalls++;
-              const act =
-                managerCalls === 1
-                  ? {
-                      action: "inspect",
-                      tool: "ticket-reader",
-                      args: { v: "manager-evidence" },
-                    }
-                  : { action: "wake", note: "code regression in test" };
-              return {
-                result: async () => ({
-                  provider: "openai",
-                  model: "gpt-4o",
-                  stopReason: "stop",
-                  content: [{ type: "text", text: JSON.stringify(act) }],
-                }),
-              };
-            },
-          );
-        });
-        pi.on("session_before_compact", () => {
-          compactions++;
-          return { cancel: true };
-        });
-      }
       pi.registerTool({
         name: "ticket-reader",
         label: "Ticket",
@@ -149,23 +110,6 @@ for (const mode of [
     });
     await resourceLoader.reload();
     const manager = SessionManager.inMemory(cwd);
-    if (mode === "managed-exit") {
-      const old = process.env.PI_CODING_AGENT_DIR;
-      process.env.PI_CODING_AGENT_DIR = agentDir;
-      t.after(() => {
-        if (old === undefined) delete process.env.PI_CODING_AGENT_DIR;
-        else process.env.PI_CODING_AGENT_DIR = old;
-      });
-      writeFileSync(
-        join(agentDir, "background-manager.json"),
-        JSON.stringify({ provider: "openai", model: "gpt-4o", effort: "off" }),
-      );
-      manager.appendMessage({
-        role: "user",
-        timestamp: Date.now(),
-        content: "parent-secret ".repeat(400),
-      });
-    }
     const { session } = await createAgentSession({
       model: getModel("openai", "gpt-4o"),
       cwd,
@@ -186,11 +130,9 @@ for (const mode of [
             : `const {items}=await tools.background_list({});const target=items.find(x=>x.label==='temporary');const r=await tools.background_cancel({id:target.id});return {cancelled:r.changed,kept:items.find(x=>x.label==='intentional').label}`
           : mode === "mcp"
             ? `return await tools.background_watch({tool:'mcp__inbox__history',args:{},intervalSeconds:1,filter:'.structuredContent.messages[]|select(.author=="Alex")|.text'})`
-            : mode === "managed-exit"
-              ? `const {id}=await tools.background_run({command:'while ! test -f gate; do sleep .02; done; exit 1'}); return await tools.background_watch({jobId:id,intent:'Wake if the failure needs attention'})`
-              : ["idle-job", "cancel-tree", "stale-token"].includes(mode)
-                ? `return await tools.background_run({command:"while ! test -f gate; do sleep .02; done; printf fixture-job-value; exit 23",wakeOnExit:true})`
-                : `const name=(await searchTools('ticket-reader')).find(t=>t.name==='ticket_reader').name; const ids=[]; for (const v of ['blue-evidence','green-evidence']) ids.push((await tools.background_watch({tool:v==='blue-evidence'?'ticket-reader':name,args:{v},filter:'.'})).id); return ids`;
+            : ["idle-job", "cancel-tree", "stale-token"].includes(mode)
+              ? `return await tools.background_run({command:"while ! test -f gate; do sleep .02; done; printf fixture-job-value; exit 23",wakeOnExit:true})`
+              : `const name=(await searchTools('ticket-reader')).find(t=>t.name==='ticket_reader').name; const ids=[]; for (const v of ['blue-evidence','green-evidence']) ids.push((await tools.background_watch({tool:v==='blue-evidence'?'ticket-reader':name,args:{v},filter:'.'})).id); return ids`;
       const msg = {
         role: "assistant",
         content:
@@ -253,19 +195,6 @@ for (const mode of [
         assert.doesNotMatch(observed[2], /Still running/);
         assert.match(observed[3], /cancelled.{0,8}:true/);
         assert.match(observed[3], /kept.{0,8}:.{0,8}intentional/);
-        return;
-      }
-      if (mode === "managed-exit") {
-        await prompt;
-        assert.equal(calls, 2);
-        assert.equal(managerCalls, 0);
-        writeFileSync(join(cwd, "gate"), "ok");
-        await until(() => calls >= 3);
-        assert.equal(managerCalls, 2);
-        assert.equal(hits, 1);
-        assert.equal(compactions, 0);
-        assert.match(observed[2], /code regression/);
-        assert.match(observed[2], /parent-secret/);
         return;
       }
       if (mode === "mcp") {

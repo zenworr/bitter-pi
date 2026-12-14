@@ -230,7 +230,6 @@ export function controller(pi) {
     scheduledChecks = scheduledChecks.filter((f) => f.w !== w);
     w.params = undefined;
     w.toolCtx = undefined;
-    w.manager = undefined;
   }
   async function finish(w, outcome, evidence = "") {
     if (!w || records.get(w.id) !== w || w.state !== "waiting" || w.saving) return;
@@ -249,18 +248,12 @@ export function controller(pi) {
       Object.assign(w, artifact);
     }
     // Job exits already contain a bounded tail. Keep that JSON intact for notices.
-    w.evidence = w.jobId && !w.intent ? evidence : h.content;
+    w.evidence = w.jobId ? evidence : h.content;
     w.truncated = h.truncated;
     w.outcome = outcome;
-    if (outcome === "finished") {
-      w.state = outcome;
-      w.endedAt = Date.now();
-      prune("watch");
-    } else {
-      w.state = "ready";
-      w.sequence = ++sequence;
-      notices.notify();
-    }
+    w.state = "ready";
+    w.sequence = ++sequence;
+    notices.notify();
     changed();
   }
   function finishLink(w, j) {
@@ -278,32 +271,22 @@ export function controller(pi) {
       ...fileFields(j, "output"),
       outputIncomplete: j.incomplete,
     });
-    if (w.manager) {
-      w.manager.evidence = evidence;
-      queue(w, 0);
-    } else finish(w, j.reason, evidence);
+    finish(w, j.reason, evidence);
   }
-  function link(j, p, managed) {
+  function link(j, p) {
     if (j.link) {
       const w = records.get(j.link);
       if (!w && j.answered)
         fail("unknown_handle: previous completion watch expired");
-      // A watch that gave up without the job's answer (blocked, watch deadline) can be replaced once its wake
-      // was delivered; that is the recovery the blocked wake suggests. A job's own timeout is its answer. Other
-      // watches are reused, which keeps retries idempotent and keeps cancel(job) reaching the live link.
+      // Only a delivered watch deadline leaves the job unanswered. A job's own timeout is its answer.
       const replaceable = w?.unanswered && w.state === "submitted";
-      if (w && w.state !== "cancelled" && !replaceable) {
-        if ((w.intent ?? "") !== (p.intent ?? ""))
-          fail("conflict: job already has a different completion watch");
-        return w;
-      }
+      if (w && w.state !== "cancelled" && !replaceable) return w;
     }
     const w = add("watch", p.label);
     w.jobId = j.id;
     // Set now, not at exit: a cancelled or replaced watch still has to keep the job's file alive.
     w.jobFile = j.file;
     w.source = "job";
-    if (managed) Object.assign(w, managed);
     j.link = w.id;
     deadline(w, p.timeoutSeconds);
     if (j.state === "finished") finishLink(w, j);
@@ -314,8 +297,7 @@ export function controller(pi) {
     w.deadlineAt = w.startedAt + s * 1000;
     w.deadline = later(() => {
       if (w.state === "waiting") w.unanswered = true;
-      if (w.manager) blocked(w, "Watch deadline reached");
-      else finish(w, "timeout");
+      finish(w, "timeout");
     }, s * 1000);
   }
   function drain() {
@@ -348,101 +330,21 @@ export function controller(pi) {
       else go();
     });
   }
-  // Preserve the goal, observation and failing probe, never the private baseline.
-  function blocked(w, reason, inspection) {
-    w.unanswered = true;
-    const m = w.manager;
-    const evidence = JSON.stringify({
-      reason: typeof reason === "string" ? reason : JSON.stringify(reason),
-      intent: w.intent,
-      observation: m?.evidence ?? inspection,
-      lastNote: m?.note,
-      lastProbe: m?.probe,
-      jobId: w.jobId,
-    });
-    return finish(w, "blocked", evidence);
-  }
-  async function manage(w) {
-    const m = w.manager,
-      signal = w.ctrl.signal;
-    // Report the stall even if a nested tool ignores abort. Its physical slot stays occupied until it returns.
-    // Only a hung provider or tool trips this; a working evaluation finishes far sooner.
-    const guard = setTimeout(
-      () => blocked(w, "Manager evaluation timed out after 30 minutes"),
-      30 * 60 * 1000,
-    ).unref();
-    try {
-      const { evaluate } = await import("./manager.ts");
-      signal.throwIfAborted();
-      const d = await inspection.run(true, () =>
-        evaluate({
-          c: w.toolCtx,
-          selected: m.selected,
-          intent: w.intent,
-          evidence: m.evidence,
-          note: m.note,
-          signal,
-          usage: (r) => {
-            if (!signal.aborted)
-              pi.appendUsage?.({
-                kind: "background_manager",
-                provider: r.provider,
-                model: r.model,
-                usage: r.usage,
-              });
-          },
-        }),
-      );
-      if (signal.aborted) return;
-      if (d.action === "wake" || d.action === "finish")
-        return finish(
-          w,
-          d.action === "wake" ? "escalated" : "finished",
-          JSON.stringify({
-            note: d.note,
-            intent: w.intent,
-            observation: m.evidence ?? d.inspection,
-          }),
-        );
-      if (d.action !== "rearm") return blocked(w, d.note, d.inspection);
-      m.note = d.note;
-      m.evidence = undefined;
-      if (d.tool) {
-        // A validated nonmatch during inspection breaks the streak just like a scheduled poll.
-        if (d.observedNonMatch) m.lastHit = undefined;
-        w.params = { args: d.args, filter: d.filter, baseline: d.baseline };
-        w.probe = d.tool;
-        m.probe = { tool: d.tool, args: d.args, filter: d.filter };
-      } else m.probe = undefined;
-      queue(w, (d.afterSeconds ?? w.interval) * 1000);
-    } catch (e) {
-      if (!signal.aborted)
-        blocked(w, `Manager evaluation failed: ${String(e?.message || e)}`);
-    } finally {
-      clearTimeout(guard);
-    }
-  }
   async function sample(w) {
-    if (w.state !== "waiting") return;
-    if (w.manager && !w.params) return manage(w);
-    if (!w.params) return;
+    if (w.state !== "waiting" || !w.params) return;
     const { args, filter } = w.params,
       signal = w.ctrl.signal;
     try {
-      const inspect = () =>
-        w.toolCtx.executeTool(w.probe ?? w.source, args, {
-          signal,
-        });
-      const { result, isError } = await inspection.run(true, inspect);
+      const { result, isError } = await inspection.run(true, () =>
+        w.toolCtx.executeTool(w.source, args, { signal }),
+      );
       if (signal.aborted) return;
       const { sampleValue, project, changed: changeFrom } =
         await import("./sample.ts");
       signal.throwIfAborted();
       const value = sampleValue(result, isError);
       if (isError)
-        return w.manager
-          ? blocked(w, value)
-          : finish(w, "tool_error", typeof value === "string" ? value : JSON.stringify(value));
+        return finish(w, "tool_error", typeof value === "string" ? value : JSON.stringify(value));
       let hit;
       if (filter !== undefined)
         hit = await projectSlot(() => project(filter, value, signal));
@@ -450,28 +352,10 @@ export function controller(pi) {
         w.params.baseline = JSON.stringify(value);
       else hit = changeFrom(value, w.params.baseline);
       if (signal.aborted) return;
-      if (hit && w.manager) {
-        // A broad predicate may remain true for hours. Don't buy another evaluation for the same observation
-        // of the same probe. The filter is part of the identity: a new predicate is a new question.
-        const signature = JSON.stringify([w.probe, args, filter, hit]);
-        if (w.manager.lastHit === signature) {
-          queue(w, w.interval * 1000);
-          return;
-        }
-        w.manager.lastHit = signature;
-        w.manager.evidence = hit;
-        w.params = undefined;
-        await manage(w);
-      } else if (hit) return finish(w, "match", hit);
-      else {
-        if (w.manager) w.manager.lastHit = undefined;
-        queue(w, w.interval * 1000);
-      }
+      if (hit) return finish(w, "match", hit);
+      queue(w, w.interval * 1000);
     } catch (e) {
-      if (!signal.aborted)
-        w.manager
-          ? blocked(w, `Probe failed: ${String(e?.message ?? e)}`)
-          : finish(w, "check_error", String(e?.message ?? e));
+      if (!signal.aborted) finish(w, "check_error", String(e?.message ?? e));
     }
   }
   function queue(w, ms) {
@@ -541,38 +425,19 @@ export function controller(pi) {
     }
     return { id: j.id, ...(w ? { watchId: w.id } : {}) };
   }
-  async function watch(p, c, signal) {
+  async function watch(p, c) {
     externalControl();
     assertOwner(c);
-    const gen = generation;
-    let managed;
-    if (p.intent !== undefined) {
-      if (!p.intent.trim()) fail("invalid: intent must not be empty");
-      const { selection } = await import("./manager.ts");
-      managed = {
-        intent: p.intent,
-        manager: { selected: await selection(c) },
-        ctrl: new AbortController(),
-        toolCtx: c,
-        interval: p.intervalSeconds ?? 60,
-      };
-      signal?.throwIfAborted();
-      assertOwner(c);
-      if (gen !== generation) fail("unavailable: session changed");
-    }
-    if (p.jobId) {
+    // Direct callers can bypass Pi's strict schema. Never turn an old request into an exit watch.
+    if (Object.hasOwn(p, "intent")) fail("invalid: unsupported intent");
+    if (p.jobId !== undefined) {
+      if (p.tool !== undefined || p.args !== undefined || p.filter !== undefined || p.intervalSeconds !== undefined)
+        fail("invalid: choose jobId or tool and args");
       const j = get(p.jobId);
       if (j.kind !== "job") fail("invalid: expected job");
-      return { id: link(j, p, managed).id };
+      return { id: link(j, p).id };
     }
-    if (managed) {
-      const w = Object.assign(add("watch", p.label), managed, {
-        source: "manager",
-      });
-      deadline(w, p.timeoutSeconds);
-      queue(w, 0);
-      return { id: w.id };
-    }
+    if (!p.tool || !p.args) fail("invalid: choose jobId or tool and args");
     const names = c.tools.map((t) => t.name);
     const alias = (n) => n.replace(/^[0-9]|[^a-zA-Z0-9_$]/gu, "_");
     let matches = names.includes(p.tool)
