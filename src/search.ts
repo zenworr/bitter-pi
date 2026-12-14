@@ -74,6 +74,7 @@ function rank(row: Row, phrase: string, words: string[]): Hit | undefined {
 // not the session file or the entire transcript. Termination also interrupts a stuck match.
 function regexSearch(pattern: string, signal?: AbortSignal) {
   const worker = new Worker(new URL('./regex.mjs', import.meta.url), {
+    execArgv: [], // Host flags such as --input-type are invalid for a worker file.
     workerData: new RegExp(pattern, 'i'),
   });
   const failure = new AbortController();
