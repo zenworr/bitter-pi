@@ -540,7 +540,8 @@ test('failed handoff aborts the destination request and is not cached', async (t
 test('only an uncached handoff changes the working message while the source model runs', async (t) => {
   const working = [];
   const f = await fixture(t, codex, {
-    ui: { setWorkingMessage: (message) => working.push(message) },
+    // Direct SDK prompts bypass the editor even when the TUI supports preparation.
+    ui: { onPromptSubmit() {}, setWorkingMessage: (message) => working.push(message) },
     handoff() {
       working.push('source request');
     },
@@ -550,6 +551,48 @@ test('only an uncached handoff changes the working message while the source mode
   await next.prompt('Switch.');
   await next.prompt('Continue.');
   assert.deepEqual(working, [summarizing, 'source request', undefined]);
+});
+
+test('the editor can prepare a switch before committing the prompt, then reuse the handoff', async (t) => {
+  let submit;
+  const ui = {
+    onPromptSubmit(handler) {
+      submit = handler;
+    },
+    setWorkingMessage() {},
+    notify() {},
+  };
+  const options = { ui };
+  const f = await fixture(t, codex, options);
+  assert.equal(submit(), undefined);
+  await f.session.compact();
+  assert.equal(submit(), undefined);
+  const next = await f.reopen(anthropic);
+  const leaf = next.sessionManager.getLeafId();
+  const task = submit();
+  assert.equal(task.message, summarizing);
+  const controller = new AbortController();
+  const first = Promise.withResolvers();
+  options.handoff = () => first.promise;
+  const cancelled = task.prepare(controller.signal);
+  await new Promise((resolve) => setImmediate(resolve));
+  controller.abort();
+  const second = Promise.withResolvers();
+  options.handoff = () => second.promise;
+  const signal = new AbortController().signal;
+  const retry = submit().prepare(signal);
+  first.resolve();
+  assert.equal(await cancelled, false);
+  assert.equal(next.sessionManager.getLeafId(), leaf);
+  assert.equal(f.sent.length, 0);
+  const shared = submit().prepare(signal);
+  second.resolve();
+  assert.deepEqual(await Promise.all([retry, shared]), [true, true]);
+  assert.equal(submit(), undefined);
+  await next.prompt('Edited draft');
+  assert.equal(f.handoffs.length, 2);
+  assert.equal(f.sent.length, 1);
+  assert.match(JSON.stringify(f.sent[0]), /portable handoff.*Edited draft/);
 });
 
 test('concurrent readers share one handoff, but an edit during the request prevents persistence', async (t) => {
@@ -820,7 +863,7 @@ test('startup and recent recall never materialize or scan the whole branch', asy
       handlers[name] = handler;
     },
   });
-  const ctx = { sessionManager: sm };
+  const ctx = { sessionManager: sm, ui: {} };
   handlers.session_start({}, ctx);
   assert.equal(reads, 0);
   const read = async (args) => (await recall.execute('', args, undefined, undefined, ctx)).content[0].text;

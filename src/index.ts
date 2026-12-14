@@ -25,6 +25,14 @@ import { ancestors, recall } from './recall.ts';
 type Checkpoint = NonNullable<ReturnType<typeof checkpoint>>;
 type Replay = { leaf: string | null; saved: Checkpoint | null };
 const handoffType = 'native-compaction:handoff';
+const handoffLabel = 'Summarizing native checkpoint…';
+
+// Optional TUI hook. Stock Pi and non-interactive callers still use the request hook below.
+type PromptUI = ExtensionContext['ui'] & {
+  onPromptSubmit?(
+    handler: () => { message: string; prepare(signal: AbortSignal): Promise<boolean> } | undefined,
+  ): () => void;
+};
 
 // Walk back to the newest cut. Edits to the visible tail (including Pi hiding a
 // failed attempt) are safe. An edit still unresolved at the boundary is not.
@@ -123,7 +131,18 @@ export default function nativeCompaction(pi: ExtensionAPI) {
     cancel();
     active = undefined;
   }
-  pi.on('session_start', reset);
+  pi.on('session_start', (_, ctx) => {
+    reset();
+    const ui = ctx.ui as PromptUI;
+    ui.onPromptSubmit?.(() => {
+      const saved = current(ctx);
+      if (saved?.summary !== deferred || !ctx.model || saved.native === route(ctx.model)) return;
+      return {
+        message: handoffLabel,
+        prepare: async (signal) => Boolean(await portable(ctx, saved, signal, 'editor')),
+      };
+    });
+  });
   pi.on('session_tree', reset);
   pi.on('session_compact', reset);
   pi.on('session_shutdown', cancel);
@@ -136,18 +155,29 @@ export default function nativeCompaction(pi: ExtensionAPI) {
   }
 
   // Share work only between readers of the same branch snapshot.
-  const pending = new WeakMap<Checkpoint, Promise<string | undefined>>();
-  async function portable(ctx: ExtensionContext, saved: Checkpoint, signal?: AbortSignal) {
+  const pending = new WeakMap<Checkpoint, { signal?: AbortSignal; task: Promise<string | undefined> }>();
+  async function portable(
+    ctx: ExtensionContext,
+    saved: Checkpoint,
+    signal?: AbortSignal,
+    owner: 'editor' | 'request' = 'request',
+  ) {
+    if (signal?.aborted) return;
     if (saved.summary !== deferred) return saved.summary;
     const existing = pending.get(saved);
-    if (existing) return existing;
-    const task = generate(ctx, saved, signal).finally(() => pending.delete(saved));
-    pending.set(saved, task);
+    if (existing && !existing.signal?.aborted) return existing.task;
+    // Escape can be followed by a resubmission before the cancelled transport settles.
+    const ui = owner === 'request' ? ctx.ui : undefined;
+    ui?.setWorkingMessage(handoffLabel);
+    const task = generate(ctx, saved, signal).finally(() => {
+      if (pending.get(saved)?.task !== task) return;
+      pending.delete(saved);
+      ui?.setWorkingMessage();
+    });
+    pending.set(saved, { signal, task });
     return task;
   }
   async function generate(ctx: ExtensionContext, saved: Checkpoint, signal?: AbortSignal) {
-    if (signal?.aborted) return;
-    ctx.ui.setWorkingMessage('Summarizing native checkpoint…');
     try {
       const summary = await handoff(pi, ctx, saved, signal);
       if (signal?.aborted || current(ctx) !== saved) return;
@@ -157,8 +187,6 @@ export default function nativeCompaction(pi: ExtensionAPI) {
     } catch {
       if (!signal?.aborted)
         ctx.ui.notify('Could not read the native checkpoint. Check the original model and retry.', 'error');
-    } finally {
-      ctx.ui.setWorkingMessage();
     }
   }
 
