@@ -11,15 +11,6 @@ export function session(header, path = '') {
   return [meta.id, meta.session_id].find((id) => typeof id === 'string' && id) ?? basename(path, '.jsonl');
 }
 
-// Codex records harness input as user messages. Only unwrap leading envelopes;
-// the same text quoted inside a real question is part of the conversation.
-const envelope =
-  /^(?:# AGENTS\.md instructions(?: for [^\n]+)?\r?\n+\s*<INSTRUCTIONS>[\s\S]*?<\/INSTRUCTIONS>|<(environment_context|skill|turn_aborted|subagent_notification|system-reminder|memory-context|hermes-memory|blackhole-memory)>[\s\S]*?<\/\1>)(?:\r?\n)*/;
-function userText(text) {
-  while (envelope.test(text)) text = text.replace(envelope, '');
-  return text;
-}
-
 function prose(block) {
   if (typeof block === 'string') return block;
   if (['text', 'input_text', 'output_text', 'markdown'].includes(block?.type)) return block.text;
@@ -77,8 +68,7 @@ function toolRow(base, item, tools) {
 }
 
 export function* rows(entries, full = false) {
-  const seen = new Set(),
-    tools = full ? new Map() : null;
+  const tools = full ? new Map() : null;
   let line = 0;
   for (const record of entries) {
     line++;
@@ -88,33 +78,20 @@ export function* rows(entries, full = false) {
     const message = item.type === 'message';
     const { role, content } = item;
     if (message ? role !== 'user' && role !== 'assistant' : !full) continue;
-    const native = item.id ?? record.id;
-    const id = native ?? `line:${line}`;
+    const id = item.id ?? record.id ?? `line:${line}`;
     const timestamp = record.timestamp ?? entries[0]?.timestamp ?? entries[0]?.payload?.timestamp ?? null;
     const parentId = item.parent_id ?? item.parentId;
     const base = { id, timestamp, ...(parentId && { parentId }) };
     const parts = !message ? [item] : Array.isArray(content) ? content : [content];
     for (const [index, block] of parts.entries()) {
       const key = parts.length === 1 ? base : { ...base, id: `${id}:${index + 1}` };
-      let text = message ? prose(block) : undefined;
-      if (typeof text !== 'string') {
-        if (full && block) {
-          const row = toolRow(key, block, tools);
-          if (!row) continue;
-          const identity = row.callId && `${row.role}:${row.callId}`;
-          if (identity && seen.has(identity)) continue;
-          if (identity) seen.add(identity);
-          yield row;
-        }
-        continue;
+      const text = message ? prose(block) : undefined;
+      if (typeof text === 'string') {
+        if (text.trim()) yield { ...key, role, text };
+      } else if (full && block) {
+        const row = toolRow(key, block, tools);
+        if (row) yield row;
       }
-      if (role === 'user') text = userText(text);
-      if (!text.trim()) continue;
-      const identity =
-        native != null ? `${role}:${key.id}` : record.timestamp && `${timestamp}:${role}:${index}:${text}`;
-      if (identity && seen.has(identity)) continue;
-      if (identity) seen.add(identity);
-      yield { ...key, role, text };
     }
   }
 }

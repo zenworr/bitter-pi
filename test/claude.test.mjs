@@ -92,7 +92,7 @@ test('Claude preserves interleaving, original parent UUIDs and arbitrary tool in
   );
 });
 
-test('Claude excludes generated, sidechain and non-message records, not the surrounding conversation', () => {
+test('Claude filters by record fields, not wrapper-like user text', () => {
   const records = [
     prompt,
     ...['isMeta', 'isSidechain', 'isCompactSummary', 'isApiErrorMessage'].map((key) => ({
@@ -104,7 +104,8 @@ test('Claude excludes generated, sidechain and non-message records, not the surr
     ),
     { type: 'assistant', message: { role: 'assistant', model: '<synthetic>', content: 'placeholder' } },
     message('s', 'assistant', [{ type: 'redacted_thinking', text: 'hidden' }]),
-    message('t', 'user', '<system-reminder>hidden\ninfo</system-reminder>original'),
+    message('t', 'user', '<system-reminder>notes\ninfo</system-reminder>original'),
+    message('out', 'user', [text('<local-command-stdout>result</local-command-stdout>')]),
     message('v', 'user', '<task-notification>generated</task-notification>'),
     message('example', 'user', 'Example: <system-reminder>literal</system-reminder>'),
     message('q', 'assistant', '  original  '),
@@ -112,6 +113,13 @@ test('Claude excludes generated, sidechain and non-message records, not the surr
   for (const full of [false, true])
     assert.deepEqual(
       [...rows(records, full)].map((r) => r.text),
-      ['question', 'original', 'Example: <system-reminder>literal</system-reminder>', '  original  '],
+      [
+        'question',
+        '<system-reminder>notes\ninfo</system-reminder>original',
+        '<local-command-stdout>result</local-command-stdout>',
+        '<task-notification>generated</task-notification>',
+        'Example: <system-reminder>literal</system-reminder>',
+        '  original  ',
+      ],
     );
 });

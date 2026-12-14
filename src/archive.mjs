@@ -20,6 +20,7 @@ import * as claude from './claude.mjs';
 import * as codex from './codex.mjs';
 import { sessions } from './opencode.mjs';
 
+const cacheVersion = 3;
 const adapters = { pi, claude, codex };
 export function locations(home = homedir(), env = process.env) {
   const data = env.XDG_DATA_HOME || join(home, '.local/share');
@@ -288,13 +289,13 @@ function render(input, host, out, buffer, excluded, target, tail) {
 function readIndex(path) {
   try {
     const index = JSON.parse(readFileSync(path + '.meta', 'utf8'));
-    if (index.version === 2 && index.stamp && index.stamp === stamp(path)) return index;
+    if (index.version === cacheVersion && index.stamp && index.stamp === stamp(path)) return index;
   } catch {
     /* Missing or stale cache. */
   }
 }
 function publish(temp, path, index) {
-  const meta = { ...index, version: 2, stamp: stamp(temp) };
+  const meta = { ...index, version: cacheVersion, stamp: stamp(temp) };
   writeFileSync(temp + '.meta', JSON.stringify(meta), { mode: 0o600 });
   renameSync(temp, path);
   renameSync(temp + '.meta', path + '.meta');

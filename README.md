@@ -13,4 +13,6 @@ Restart Pi (1.10+, Node 24+). Remove any old memory extension separately.
 
 Paths expire at run end. The private prose cache lives in `~/.cache/pi-global-memory`. Excerpts sent to a model reach its provider.
 
+User messages can include instructions and sensitive file contents. If sharing, export only `local.jsonl`, not the combined view.
+
 Optional `~/.config/pi-global-memory/exclude.json`: `{"sessions":["pi:ID"],"labels":["private"]}`. Labels match Pi session names and OpenCode titles.

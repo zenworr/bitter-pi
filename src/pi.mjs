@@ -4,60 +4,6 @@ export function session(header, path = '') {
   return header.id;
 }
 
-// Pi joins stdin, all @files and the first prompt without separators. Text
-// files have a newline after the opening tag; images have only optional hints.
-// The CLI always resolves the path, including when importing Windows sessions.
-const FILE_START = /<file name="(?:\/|[A-Za-z]:[\\/]|\\\\)[^\n]*?">(?=\n|<\/file>|\[Image[: ])/;
-const SKILL_START = /^<skill name="[^"\n]+" location="[^\n]+">\nReferences are relative to [^\n]+\.\n\n/;
-
-function quoted(prefix) {
-  const line = prefix.slice(prefix.lastIndexOf('\n') + 1);
-  if (/^\s*>/.test(line)) return true;
-  let fence;
-  for (const match of prefix.matchAll(/^ {0,3}(`{3,}|~{3,})[^\n]*/gm)) {
-    if (!fence) fence = match[1];
-    else if (match[1].startsWith(fence) && match[0].trim() === match[1]) fence = undefined;
-  }
-  return fence !== undefined;
-}
-
-// Pi doesn't escape delimiters in payloads. Use the last framed close so a
-// literal closing tag in a file/skill can't expose the remainder of its body.
-function afterLast(text, pattern) {
-  let after = -1;
-  for (const end of text.matchAll(pattern)) after = end.index + end[0].length;
-  return after;
-}
-
-function piUserText(input) {
-  // Only strip framed harness prefixes. Quoted examples in ordinary prose are data.
-  if (input.startsWith('# AGENTS.md instructions')) {
-    input = input.replace(
-      /^# AGENTS\.md instructions(?: for [^\n]+)?\n+\s*<INSTRUCTIONS>[\s\S]*?<\/INSTRUCTIONS>\n*/,
-      '',
-    );
-  }
-  if (input.startsWith('<')) {
-    input = input.replace(
-      /^(?:<(environment_context|system-reminder|memory-context|hermes-memory|blackhole-memory)>[\s\S]*?<\/\1>\n*)+/,
-      '',
-    );
-  }
-  if (!input.includes('<file name="') && !input.startsWith('<skill name="')) return input;
-  let text = input.replaceAll('\r\n', '\n');
-  if (SKILL_START.test(text)) {
-    const after = afterLast(text, /\n<\/skill>(?=\n\n|$)/g);
-    if (after >= 0) text = text.slice(after).replace(/^\n\n/, '');
-  }
-  const start = FILE_START.exec(text);
-  if (!start) return text;
-  const before = text.slice(0, start.index);
-  if (before && quoted(before)) return text;
-  const after = afterLast(text, /(?:\n|">|\])<\/file>(?=\n|$)/g);
-  if (after < start.index + start[0].length) return text;
-  return before + text.slice(after).replace(/^\n/, '');
-}
-
 function contentText(content) {
   if (typeof content === 'string') return content;
   if (!Array.isArray(content)) return '';
@@ -88,7 +34,7 @@ export function* rows(entries, full = false) {
     if (e.type !== 'message' || !e.message) continue;
     const { role, content } = e.message;
     if (role === 'user') {
-      const text = piUserText(contentText(content));
+      const text = contentText(content);
       if (text.trim()) yield { id, parentId, timestamp, role, text };
     } else if (role === 'assistant') {
       if (typeof content === 'string' && content.trim())

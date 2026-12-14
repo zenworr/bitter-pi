@@ -13,7 +13,7 @@ import { Worker } from 'node:worker_threads';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { locations, materialize } from '../src/archive.mjs';
+import { locations, materialize, refresh } from '../src/archive.mjs';
 
 const lines = (...records) => records.map((r) => JSON.stringify(r) + '\n').join('');
 const header = { type: 'session', id: 'one', timestamp: '2026-02-01T12:00:00Z' };
@@ -97,6 +97,42 @@ test('combine sources and peer prose, expand only the named local session', (t) 
   rmSync(peer);
   appendFileSync(file, lines(message('v', 'second')));
   assert.deepEqual(view().texts.sort(), ['first', 'other', 'second']);
+});
+
+test('upgrade rebuilds unchanged sources; peer replacement never enters the local export', (t) => {
+  const { roots, file, view } = fixture(t);
+  const local = join(roots.cache, 'local.jsonl');
+  const peer = join(roots.cache, 'peer.jsonl');
+  const remote = { session: 'remote:pi:one', source: 'pi', role: 'user', text: 'old' };
+  writeFileSync(peer, lines(remote));
+  const prompt = '<file name="/project/note">\noriginal\n</file>\nquestion';
+  const user = message('u', prompt);
+  user.message.details = { internal: 'hidden' };
+  const system = message('s', 'hidden');
+  system.message.role = 'system';
+  writeFileSync(file, lines(header, user, system));
+  const before = view();
+  const inode = statSync(local).ino;
+  // Simulate the old projection version with otherwise valid stamps and byte ranges.
+  for (const name of ['local', 'global']) {
+    const path = join(roots.cache, name + '.jsonl.meta');
+    const meta = JSON.parse(readFileSync(path, 'utf8'));
+    writeFileSync(path, JSON.stringify({ ...meta, version: 2 }));
+  }
+  const after = view();
+  assert.notEqual(statSync(local).ino, inode);
+  assert.notDeepEqual(after.stamp, before.stamp);
+  assert.deepEqual(after.texts, [prompt, 'old']);
+  writeFileSync(peer, lines({ ...remote, text: 'fresh peer' }));
+  assert.deepEqual(view().texts, [prompt, 'fresh peer']);
+  appendFileSync(file, lines(message('again', prompt)));
+  const exported = refresh(roots, mkdtempSync(join(roots.cache, 'refresh-')));
+  assert.equal(exported.count, 2);
+  const data = readFileSync(local, 'utf8');
+  assert.doesNotMatch(data, /hidden|remote/);
+  const rows = data.trimEnd().split('\n').map(JSON.parse);
+  assert.deepEqual(rows.map((r) => r.text), [prompt, prompt]);
+  assert.deepEqual(view().texts, [prompt, prompt, 'fresh peer']);
 });
 
 test('Pi refresh appends, but rewriting the prefix, editing or relabeling invalidates cached rows', (t) => {

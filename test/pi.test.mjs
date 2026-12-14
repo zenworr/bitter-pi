@@ -99,8 +99,10 @@ test('Pi exports prose in storage order across branches with raw parent links an
   ]);
 });
 
-test('Pi strips framed harness prefixes, but preserves prose and original source positions', () => {
-  const context = '<environment_context>metadata</environment_context>\n';
+test('Pi keeps leading wrappers, quoted examples and original source positions', () => {
+  const context =
+    '# AGENTS.md instructions for /project\n<INSTRUCTIONS>notes</INSTRUCTIONS>\n' +
+    '<environment_context>metadata</environment_context>\n<memory-context>example</memory-context>\n';
   const records = [
     header,
     null,
@@ -110,7 +112,7 @@ test('Pi strips framed harness prefixes, but preserves prose and original source
   assert.deepEqual(
     [...rows(records)].map((r) => [r.id, r.text]),
     [
-      ['line:3', 'question'],
+      ['line:3', context + 'question'],
       ['u', 'Example: ' + context],
     ],
   );
@@ -145,14 +147,15 @@ test('Pi omits context-edited targets, internals and hidden commands in both vie
   );
 });
 
-test('Pi drops file, skill and image payloads but not ordinary references or quoted examples', () => {
+test('Pi keeps inline and standalone file and skill text verbatim, but not image blocks', () => {
   const file = '<file name="/project/file">\nbody\n</file>\nmore body\n</file>\n';
   const skill =
     '<skill name="demo" location="/demo">\nReferences are relative to /demo.\n\nbody\n</skill>\n\n';
   const quoted = '~~~\n' + file + '~~~';
+  const inline = 'stdin ' + file + 'between\r\n' + file + 'question';
   const records = [
     header,
-    message('u', 'user', [text('stdin ' + file + 'question'), { type: 'image', data: 'hidden' }]),
+    message('u', 'user', [text(inline), { type: 'image', data: 'hidden' }]),
     message('v', 'user', skill + 'task'),
     message('w', 'user', skill),
     message('x', 'user', quoted),
@@ -162,6 +165,6 @@ test('Pi drops file, skill and image payloads but not ordinary references or quo
   for (const full of [false, true])
     assert.deepEqual(
       [...rows(records, full)].map((r) => r.text),
-      ['stdin question', 'task', quoted, '<file name="relative">example</file>'],
+      [inline, skill + 'task', skill, quoted, '<file name="relative">example</file>', file],
     );
 });

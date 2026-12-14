@@ -7,14 +7,6 @@ export function session(header, path = '') {
   return typeof header?.sessionId === 'string' && header.sessionId ? header.sessionId : file || null;
 }
 
-function userText(text) {
-  if (!text.startsWith('<')) return text;
-  return text.replace(
-    /^(?:<(system-reminder|local-command-caveat|local-command-stdout|local-command-stderr|task-notification)>[\s\S]*?<\/\1>\n*)+/,
-    '',
-  );
-}
-
 function resultText(content) {
   if (typeof content === 'string') return content;
   if (!Array.isArray(content)) return '';
@@ -42,7 +34,7 @@ export function* rows(entries, full = false) {
     for (const [i, b] of blocks.entries()) {
       const id = blocks.length === 1 ? uuid : uuid + ':' + (i + 1);
       if (b?.type === 'text' && typeof b.text === 'string') {
-        const text = role === 'user' ? userText(b.text) : b.text;
+        const { text } = b;
         if (text.trim()) yield { id, parentId, timestamp, role, text };
       } else if (full && role === 'assistant' && b?.type === 'tool_use') {
         if (b.id) tools.set(b.id, b.name);

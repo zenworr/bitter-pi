@@ -20,14 +20,14 @@ test('Codex identifies rollouts, keeping forks and ambiguous sources', () => {
     assert.equal(id(meta), null);
 });
 
-test('Codex keeps original prose in line order without echoes or harness input', () => {
+test('Codex preserves wrappers and repeated response items, not event mirrors or internals', () => {
+  const prompt =
+    '# AGENTS.md instructions for /tmp\n\n<INSTRUCTIONS>notes</INSTRUCTIONS>\n' +
+    '<environment_context>context</environment_context>\n  Hi  ';
   const user = message(
     'user',
     [
-      {
-        type: 'input_text',
-        text: '# AGENTS.md instructions for /tmp\n\n<INSTRUCTIONS>hidden</INSTRUCTIONS>\n<environment_context>hidden</environment_context>\n  Hi  ',
-      },
+      { type: 'input_text', text: prompt },
       { type: 'input_image', image_url: 'hidden' },
     ],
     'u',
@@ -40,8 +40,8 @@ test('Codex keeps original prose in line order without echoes or harness input',
     { type: 'compacted', payload: { message: 'hidden' } },
     message('system', 'hidden'),
     message('developer', 'hidden'),
-    message('user', '<skill>hidden</skill>'),
-    message('user', '<turn_aborted>hidden</turn_aborted>'),
+    message('user', '<skill>example</skill>'),
+    message('user', '<turn_aborted>example</turn_aborted>'),
     record({ type: 'reasoning', text: 'hidden' }),
     record({
       type: 'message',
@@ -56,10 +56,19 @@ test('Codex keeps original prose in line order without echoes or harness input',
   const result = [...rows(data)];
   assert.deepEqual(
     result.map((r) => r.text),
-    ['  Hi  ', 'A <skill>quote</skill>', 'again', 'again'],
+    [
+      prompt,
+      prompt,
+      '<skill>example</skill>',
+      '<turn_aborted>example</turn_aborted>',
+      'A <skill>quote</skill>',
+      'again',
+      'again',
+      'again',
+    ],
   );
-  assert.equal(result[1].parentId, 'u');
-  assert.equal(result[1].id, 'line:11');
+  assert.equal(result[4].parentId, 'u');
+  assert.equal(result[4].id, 'line:11');
   assert.deepEqual([...rows(data, true)], result);
 });
 
@@ -89,7 +98,7 @@ test('Codex exposes ordered calls and public outputs only on request', () => {
     record({ type: 'web_search_call', action: { query: 'hello' } }),
     record({ type: 'function_call', arguments: '{' }),
   ];
-  data.push(data[1], data[2]); // duplicate call and output
+  data.push(data[1], data[2], record({ type: 'function_call_output', call_id: 'r', output: 'more' }));
   const result = [...rows(data, true)];
   assert.deepEqual(
     [...rows(data)].map((r) => r.text),
@@ -108,6 +117,9 @@ test('Codex exposes ordered calls and public outputs only on request', () => {
       'toolCall',
       'toolCall',
       'toolCall',
+      'toolCall',
+      'toolResult',
+      'toolResult',
     ],
   );
   assert.deepEqual(result[1].arguments, { n: 1 });
@@ -126,4 +138,7 @@ test('Codex exposes ordered calls and public outputs only on request', () => {
   assert.deepEqual(result[7].arguments.command, ['pwd']);
   assert.equal(result[8].arguments.query, 'hello');
   assert.equal(result[9].arguments, '{');
+  assert.deepEqual(result[10].arguments, result[3].arguments);
+  assert.equal(result[11].text, 'ok');
+  assert.equal(result[12].text, 'more');
 });
