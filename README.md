@@ -14,7 +14,11 @@ For native Claude Code checkpoints, use [this provider fork](https://github.com/
 
 ## Use
 
-Restart Pi and keep chatting. No configuration needed. Ask the agent to use `recall` to find earlier messages or tool output on the current branch. Use `/compact` to compact now, or `/compact <instructions>` for a plain text summary.
+Restart Pi and keep chatting. No configuration needed. Use `/compact` to compact now, or `/compact <instructions>` for a plain text summary.
+
+Each native checkpoint includes a reminder to check earlier work with `recall` when needed. It can search compacted messages and tool output on this branch by phrase, keywords or regex, then open a match by ID. A path filter finds recorded write and edit requests, not the current file or proof a change succeeded.
+
+Restarting Pi restores `recall` if an earlier session recorded its removal. To exclude it, use `--exclude-tools recall` (SDK: `excludeTools: ["recall"]`).
 
 Codex and OpenAI replay recent text prompts alongside the encrypted checkpoint. With a short `keepRecentTokens` tail, replay can use up to twice that budget. The extra allowance never takes replay above 20,000 estimated tokens or 10% of the context window. Set `keepRecentTokens` to zero to disable prompt replay.
 

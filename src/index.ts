@@ -4,6 +4,7 @@ import {
   calculateContextTokens,
   convertToLlm,
   estimateTokens,
+  parseArgs,
   SettingsManager,
   type CompactionEntry,
   type ExtensionAPI,
@@ -110,6 +111,26 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, model: Model<Api>, keep:
   return { controller, result, firstKeptEntryId: entries[cut].sourceEntry.id, route: route(model), anchor };
 }
 
+// Pi restores the branch's last tool selection, including stale removals.
+function restoreRecall(pi: ExtensionAPI, ctx: ExtensionContext) {
+  const active = pi.getActiveTools();
+  if (active.includes('recall') || !pi.getAllTools().some((t) => t.name === 'recall')) return;
+  if (
+    pi.getSettings().defaultTools?.includes('-recall') ||
+    parseArgs(process.argv.slice(2)).tools?.includes('-recall')
+  )
+    return;
+  for (const e of ancestors(ctx.sessionManager)) {
+    if (e.type !== 'message' || e.message.role !== 'system') continue;
+    // Pi processes additions last when the same message replaces a tool.
+    if (e.message.toolsAdded?.some((t) => t.name === 'recall')) return;
+    if (e.message.toolsRemoved?.some((t) => t.name === 'recall')) {
+      pi.setActiveTools([...active, 'recall']);
+      return;
+    }
+  }
+}
+
 export default function nativeCompaction(pi: ExtensionAPI) {
   pi.registerTool(recall);
   let active: Replay | undefined;
@@ -123,8 +144,12 @@ export default function nativeCompaction(pi: ExtensionAPI) {
     cancel();
     active = undefined;
   }
-  pi.on('session_start', reset);
-  pi.on('session_tree', reset);
+  function resume(_: unknown, ctx: ExtensionContext) {
+    reset();
+    restoreRecall(pi, ctx);
+  }
+  pi.on('session_start', resume);
+  pi.on('session_tree', resume);
   pi.on('session_compact', reset);
   pi.on('session_shutdown', cancel);
   pi.on('model_select', cancel);
@@ -168,12 +193,25 @@ export default function nativeCompaction(pi: ExtensionAPI) {
 
   pi.on('context_with_system', async ({ messages }, ctx) => {
     const saved = current(ctx);
-    if (!saved || !ctx.model || saved.native === route(ctx.model)) return;
+    if (!saved || !ctx.model) return;
     const message = messages.find((m) => m.role === 'compactionSummary');
-    if (message?.summary !== deferred) return;
-    const summary = await portable(ctx, saved, ctx.signal);
-    if (!summary) return ctx.abort();
-    message.summary = summary;
+    if (!message) return;
+    if (message.summary === deferred && saved.native !== route(ctx.model)) {
+      const summary = await portable(ctx, saved, ctx.signal);
+      if (!summary) return ctx.abort();
+      message.summary = summary;
+    }
+    // Keep a single note at the cut. A disappearing suffix breaks WebSocket prefix reuse.
+    if (pi.getActiveTools().includes('recall')) {
+      messages.splice(messages.indexOf(message) + 1, 0, {
+        role: 'custom',
+        customType: 'native-compaction:resume',
+        display: false,
+        content:
+          'Context was compacted. Check the latest user request and what already finished. Use recall for missing or conflicting details before repeating work or asking the user again.',
+        timestamp: message.timestamp,
+      });
+    }
   });
   // Pi 1.10 exposes the live selection, not the physical target, on ordinary requests.
   let turnRoute: string | undefined;

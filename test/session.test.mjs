@@ -261,6 +261,8 @@ for (const model of [codex, claude, anthropic]) {
       const session = await f.reopen(model);
       await session.prompt('Continue.');
       const wire = f.sent.at(-1);
+      assert.match(JSON.stringify(wire), /Context was compacted.*Use recall/);
+      assert.doesNotMatch(JSON.stringify(session.messages), /Context was compacted/);
       if (model === codex) {
         assert.deepEqual(wire.input[0].tools, ['recall']);
         assert.deepEqual(
@@ -275,6 +277,7 @@ for (const model of [codex, claude, anthropic]) {
       const other = await f.reopen(model === codex ? claude : codex);
       assert.equal(f.handoffs.length, 0);
       await other.prompt('Switch.');
+      assert.equal(JSON.stringify(f.sent.at(-1)).match(/Context was compacted/g)?.length, 1);
       if (model === codex) {
         assert.equal(f.handoffs[0].model.id, codex.id);
         assert.doesNotMatch(
@@ -432,7 +435,13 @@ for (const provider of ['openai', 'openai-codex']) {
     assert.deepEqual(sequence(f.native[1].request), [prompts[0], prompts[1], item, prompts[2], prompts[3]]);
     const next = await f.reopen(model);
     await next.prompt(prompts[2]);
-    assert.deepEqual(sequence(f.sent[0]), [...prompts, item, prompts[2]]);
+    const replay = sequence(f.sent[0]);
+    assert.match(replay[prompts.length + 1], /Context was compacted.*Use recall/);
+    assert.deepEqual(replay, [...prompts, item, replay[prompts.length + 1], prompts[2]]);
+    await next.prompt('Continue.');
+    const first = f.sent[0].input;
+    assert.deepEqual(f.sent[1].input.slice(0, first.length), first);
+    assert.equal(JSON.stringify(f.sent[1]).match(/Context was compacted/g)?.length, 1);
     assert.equal(f.handoffs.length, 0);
   });
 }
@@ -845,6 +854,7 @@ test('startup and recent recall never materialize or scan the whole branch', asy
   const handlers = {};
   extension({
     registerTool() {},
+    getActiveTools: () => ['recall'],
     on(name, handler) {
       handlers[name] = handler;
     },
