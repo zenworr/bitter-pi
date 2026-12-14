@@ -1,4 +1,5 @@
 import {
+  calculateCost,
   contentText,
   type Api,
   type AssistantMessage,
@@ -19,11 +20,21 @@ type Item = { type: 'compaction'; encrypted_content: string };
 type User = { role: 'user'; content: { type: string; text?: string }[] };
 type Input = (User | Item | { role?: string; type?: string })[];
 type Details = { native: string; window: { block: Block } | { item: Item; users: User[] } };
+type Turn = { content: { type: string; text?: string }[] };
 type Request = {
   model?: string;
   api?: string;
-  frames?: { message: { content: { type: string; text?: string }[] } }[];
+  frames?: { message: Turn }[];
+  messages?: Turn[];
+  betas?: string[];
   input?: Input;
+};
+type Iteration = {
+  input_tokens: number;
+  output_tokens: number;
+  cache_read_input_tokens?: number;
+  cache_creation_input_tokens?: number;
+  cache_creation?: { ephemeral_1h_input_tokens?: number };
 };
 
 export function route({ provider, api, baseUrl, id }: Model<Api>) {
@@ -43,6 +54,7 @@ export function nativeModel({ model, modelRegistry }: ExtensionContext) {
   }
   if (model.provider === 'openai-codex' && model.api === 'openai-codex-responses') return model;
   if (model.provider === 'openai' && model.api === 'openai-responses') return model;
+  if (model.provider === 'anthropic' && model.api === 'anthropic-messages') return model;
 }
 
 // Raw transcript readers need an honest fallback until a model needs the handoff.
@@ -58,6 +70,10 @@ export function checkpoint(entry: CompactionEntry) {
   return { ...saved, id: entry.id, text: contentText(summary.content), summary: entry.summary };
 }
 
+function addCompactionBeta(body: Request) {
+  body.betas = [...new Set(body.betas).add('compact-2026-09-04')];
+}
+
 function isUser(item: object): item is User {
   return 'role' in item && item.role === 'user';
 }
@@ -65,12 +81,15 @@ function isUser(item: object): item is User {
 // Match Pi's summary, not a user message another extension may have prepended.
 export function restore(payload: unknown, model: Model<Api>, saved: ReturnType<typeof checkpoint>) {
   if (!saved || saved.native !== route(model)) return;
-  const { frames, api, input, model: target } = payload as Request;
+  const body = payload as Request;
+  const { frames, messages, api, input, model: target } = body;
   if (target !== undefined && target !== model.id) return;
   const { window, text } = saved;
   if ('block' in window) {
-    const content = frames?.[0]?.message.content;
-    if (api === model.api && content?.[0]?.text === text) content[0] = window.block;
+    const content = (api === model.api ? frames?.[0]?.message : messages?.[0])?.content;
+    if (content?.[0]?.text !== text) return;
+    content[0] = window.block;
+    if (messages) addCompactionBeta(body);
   } else if (input) {
     const i = input.findIndex((u) => isUser(u) && u.content.length === 1 && u.content[0].text === text);
     if (i >= 0) input.splice(i, 1, ...window.users, window.item);
@@ -113,12 +132,14 @@ async function request(
   options: SimpleStreamOptions,
 ) {
   options.signal?.throwIfAborted();
+  let iterations: Iteration[] | undefined;
   const stream = ctx.modelRegistry.streamSimple(
     model,
     { messages },
     {
       transport: 'sse',
       maxRetries: 0,
+      disableContinuation: true,
       ...options,
       onPayload(payload, target) {
         const wireModel = (payload as Request).model;
@@ -126,11 +147,27 @@ async function request(
           throw new Error('Checkpoint route changed');
         return options.onPayload?.(payload, target);
       },
+      onProviderStreamEvent(data, target) {
+        const { type, usage } = data as { type: string; usage?: { iterations?: Iteration[] } };
+        if (type === 'message_delta') iterations = usage?.iterations;
+        return options.onProviderStreamEvent?.(data, target);
+      },
     },
   );
   const result = await stream.result();
   options.signal?.throwIfAborted();
   const { usage, provider, model: id } = result;
+  if (!usage.totalTokens && iterations) {
+    for (const step of iterations) {
+      usage.input += step.input_tokens;
+      usage.output += step.output_tokens;
+      usage.cacheRead += step.cache_read_input_tokens ?? 0;
+      usage.cacheWrite += step.cache_creation_input_tokens ?? 0;
+      usage.cacheWrite1h = (usage.cacheWrite1h ?? 0) + (step.cache_creation?.ephemeral_1h_input_tokens ?? 0);
+    }
+    usage.totalTokens = usage.input + usage.output + usage.cacheRead + usage.cacheWrite;
+    calculateCost(model, usage);
+  }
   if (usage.totalTokens) pi.appendUsage({ kind: 'native-compaction', provider, model: id, usage });
   return result;
 }
@@ -176,6 +213,7 @@ export async function compact(
   signal: AbortSignal,
 ) {
   let item: Item | undefined;
+  let block: Block | undefined;
   let users: User[] = [];
   const prefix = pi.getSettings().images?.blockImages ? messages.map(withoutImages) : messages;
   const result = await request(pi, ctx, model, prefix, {
@@ -185,13 +223,19 @@ export async function compact(
     onPayload(payload) {
       restore(payload, model, previous);
       const body = payload as Request;
-      if (body.frames) return { ...body, compaction: { type: 'summarize' } };
+      if (body.messages) addCompactionBeta(body);
+      if (body.frames || body.messages) return { ...body, compaction: { type: 'summarize' } };
       if (!body.input) throw new Error('Missing Responses input');
       users = recentUsers(body.input, keep);
       return { ...body, input: [...body.input, { type: 'compaction_trigger' }] };
     },
     onProviderStreamEvent(data) {
-      const { type, response } = data as { type: string; response?: { status: string; output?: Item[] } };
+      const { type, response, content_block } = data as {
+        type: string;
+        response?: { status: string; output?: Item[] };
+        content_block?: Block;
+      };
+      if (type === 'content_block_start' && content_block?.type === 'compaction') block = content_block;
       if (type !== 'response.completed' && type !== 'response.done') return;
       if (response?.status === 'completed' && response.output?.length === 1) item = response.output[0];
     },
@@ -201,21 +245,15 @@ export async function compact(
     ctx.ui.notify(result.errorMessage!, 'error');
     return { cancel: true as const };
   }
-  if (result.stopReason !== 'stop') return;
   const native = route(model);
-  if (model.provider === 'claude-code') {
+  // Pi 1.10 reports Anthropic's compaction stop reason as an error.
+  if (result.rawStopReason === 'compaction') {
     const diagnostic = result.diagnostics?.find((d) => d.type === 'claude-code.compaction');
-    const block = diagnostic?.details?.block as Block | undefined;
-    if (
-      result.rawStopReason !== 'compaction' ||
-      block?.type !== 'compaction' ||
-      !block.signature ||
-      !block.content.trim()
-    )
-      return;
+    block ??= diagnostic?.details?.block as Block | undefined;
+    if (block?.type !== 'compaction' || !block.signature || !block.content.trim()) return;
     return { summary: block.content, details: { native, window: { block } } };
   }
-  if (item?.type !== 'compaction' || !item.encrypted_content) return;
+  if (result.stopReason !== 'stop' || item?.type !== 'compaction' || !item.encrypted_content) return;
 
   return { summary: deferred, details: { native, window: { users, item } } };
 }

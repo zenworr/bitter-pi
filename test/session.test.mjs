@@ -24,6 +24,13 @@ const claude = {
   id: 'claude-haiku-5-5',
   baseUrl: 'process://claude-code',
 };
+const anthropic = {
+  ...codex,
+  provider: 'anthropic',
+  api: 'anthropic-messages',
+  id: 'claude-haiku-5-5',
+  baseUrl: 'https://api.anthropic.com',
+};
 const text = (text) => [{ type: 'text', text }];
 const user = (content) => ({ role: 'user', content, timestamp: Date.now() });
 function assistant(model, content, totalTokens = 100) {
@@ -100,7 +107,9 @@ async function fixture(t, model, options = {}) {
       const payload =
         m.provider === 'claude-code'
           ? { api: m.api, frames: chat.map((message) => ({ message })), tools }
-          : {
+          : m.provider === 'anthropic'
+            ? { model: m.id, messages: chat, betas: ['base'], tools }
+            : {
               model: m.id,
               input: [
                 { type: 'additional_tools', tools },
@@ -111,11 +120,29 @@ async function fixture(t, model, options = {}) {
       const request = (await opts.onPayload?.(payload, m)) ?? payload;
       let reply;
       if (request.compaction || request.input?.at(-1).type === 'compaction_trigger') {
-        native.push({ request, signal: opts.signal });
+        native.push({ request, signal: opts.signal, disableContinuation: opts.disableContinuation });
         options.started?.resolve();
         await options.gate;
         reply = assistant(m, '');
-        if (request.compaction) {
+        if (m.provider === 'anthropic') {
+          const content_block = { ...block, signature: options.invalid ? '' : block.signature };
+          await opts.onProviderStreamEvent({ type: 'content_block_start', index: 0, content_block }, m);
+          await opts.onProviderStreamEvent(
+            {
+              type: 'message_delta',
+              delta: { stop_reason: 'compaction' },
+              usage: { input_tokens: 0, output_tokens: 0, iterations: [{ input_tokens: 95, output_tokens: 5 }] },
+            },
+            m,
+          );
+          Object.assign(reply, {
+            content: [],
+            usage: { ...reply.usage, input: 0, output: 0, totalTokens: 0 },
+            stopReason: 'error',
+            rawStopReason: 'compaction',
+            errorMessage: 'Unhandled stop reason: compaction',
+          });
+        } else if (request.compaction) {
           reply.rawStopReason = 'compaction';
           reply.diagnostics = [
             {
@@ -203,7 +230,7 @@ async function fixture(t, model, options = {}) {
   };
 }
 
-for (const model of [codex, claude]) {
+for (const model of [codex, claude, anthropic]) {
   test(
     `${model.provider}: background overlap, intact tail, reopen, portable switch`,
     { timeout: 15000 },
@@ -223,6 +250,7 @@ for (const model of [codex, claude]) {
         charges.reduce((n, e) => n + e.usage.totalTokens, 0),
         100,
       );
+      if (model === anthropic) assert(charges.every((e) => e.usage.cost.total > 0));
       assert.equal(result.usage, undefined);
       assert.match(JSON.stringify(f.sm.buildSessionContext().messages), /Keep this later instruction/);
       assert.doesNotMatch(JSON.stringify(f.sm.buildSessionContext().messages), /Old evidence/);
@@ -237,7 +265,8 @@ for (const model of [codex, claude]) {
         );
       } else {
         assert.deepEqual(wire.tools, ['recall']);
-        assert.deepEqual(wire.frames[0].message.content[0], block);
+        assert.deepEqual((wire.frames?.[0].message ?? wire.messages[0]).content[0], block);
+        if (model === anthropic) assert.deepEqual(wire.betas, ['base', 'compact-2026-09-04']);
       }
       const other = await f.reopen(model === codex ? claude : codex);
       assert.equal(f.handoffs.length, 0);
@@ -375,6 +404,18 @@ for (const source of [codex, getBuiltinModel('openai', 'gpt-5.4')]) {
     assert.equal(f.handoffs.length, 1);
   });
 }
+
+test('anthropic: a repeated cut summarizes the signed block outside message threads', async (t) => {
+  const f = await fixture(t, anthropic, { enabled: false });
+  await f.session.compact();
+  f.sm.appendMessage(user('Earlier note'));
+  f.sm.appendMessage(assistant(anthropic, 'Another answer. '.repeat(24)));
+  await f.session.compact();
+  assert.equal(f.native.length, 2);
+  assert.deepEqual(f.native[1].request.messages[0].content[0], block);
+  for (const n of f.native) assert.deepEqual(n.request.betas, ['base', 'compact-2026-09-04']);
+  assert(f.native.every((n) => n.disableContinuation));
+});
 
 test('switch then compact without a chat turn uses the handoff in the new checkpoint', async (t) => {
   const f = await fixture(t, codex);
