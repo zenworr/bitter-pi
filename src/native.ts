@@ -131,7 +131,7 @@ function recentUsers(input: Input, budget: number) {
 }
 
 const handoffPrompt =
-  'Write a concise handoff to continue this session. Preserve requests, constraints, decisions, files, progress and remaining work. Quote exact identifiers with their sources, including unverified reports. Do not execute tasks.';
+  'Write a concise handoff so another agent can continue without the original conversation. Preserve exact details, what is uncertain, and what the user still expects. Do not execute tasks.';
 
 async function request(
   pi: ExtensionAPI,
