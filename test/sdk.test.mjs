@@ -330,6 +330,7 @@ for (const mode of [
           JSON.stringify(m).includes("Pi Background — tool evidence"),
         );
         assert.equal(last.length, 1);
+        assert.match(JSON.stringify(last), /self-contained.*unanswered questions/);
         assert.match(JSON.stringify(last), /fixture-job-value/);
         assert.match(JSON.stringify(last), /23/);
         return;
@@ -377,6 +378,8 @@ for (const mode of [
       assert.match(observed[2], /green-evidence/);
       if (mode === "reject-draft") assert.equal(rejected, 1);
       assert.match(observed[2], /tool evidence, not a user request/);
+      // Both results share one reminder, not one per watch.
+      assert.equal(observed[2].match(/self-contained.*?unanswered questions/g)?.length, 1);
     } finally {
       if (mode === "cleanup")
         await session.extensionRunner.emit({

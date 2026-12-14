@@ -46,9 +46,9 @@ test("a large batch stays within the context-sized budget; grace cannot retire a
   const {
     messages: [m],
   } = pi.handlers.get("context")({ messages: [{ ...token, role: "custom" }] });
-  // No model in this fixture: the default budget is 256 KiB for the whole batch.
+  // The header and all evidence share Pi's 50 KiB budget.
   assert(
-    Buffer.byteLength(m.content) <= 300 * 1024,
+    Buffer.byteLength(m.content) <= 50 * 1024,
     Buffer.byteLength(m.content),
   );
   for (const line of m.content.split("\n").slice(1)) {

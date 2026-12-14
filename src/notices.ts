@@ -16,9 +16,12 @@ export const clean = (s) =>
   );
 // A wake is a tool result the agent did not ask for: like Pi's own tools it carries at most DEFAULT_MAX_BYTES
 // (50 KB) in total. Large evidence is shortened to a valid summary with the path of a file that holds all of it.
-const WAKE_BYTES = DEFAULT_MAX_BYTES;
-// Each item gets at least this much; a batch with more items than fit is delivered in several wakes.
-const MIN_ITEM = 1024;
+const HEADER =
+  "Pi Background — tool evidence, not a user request. The user may have missed your last update. " +
+  "Make your final reply self-contained: combine the new results with any still-relevant findings, decisions, and unanswered questions from earlier updates.";
+const WAKE_BYTES = DEFAULT_MAX_BYTES - Buffer.byteLength(HEADER);
+// Budget roughly 1 KiB per result, with additional results delivered in later wakes.
+const MAX_ITEMS = Math.floor(DEFAULT_MAX_BYTES / 1024);
 // Cut long strings before any JSON work, so a huge value costs one slice instead of repeated serialization.
 const brief = (s, n) => {
   s = String(s);
@@ -186,25 +189,19 @@ export function delivery(
   }
   // Returns the notice for as many items as fit the budget, and those items. The rest stay ready for the next wake.
   function message(ws) {
-    const total = WAKE_BYTES;
-    const count = Math.max(
-      1,
-      Math.min(ws.length, Math.floor(total / MIN_ITEM)),
-    );
-    const items = ws.slice(0, count);
-    const per = Math.floor(total / count);
-    const more = ws.length - count;
+    const items = ws.slice(0, MAX_ITEMS);
+    const more = ws.length - items.length;
+    const footer = more
+      ? `\n${more} more result${more === 1 ? "" : "s"} will follow in the next wake.`
+      : "";
+    // Each evidence row starts on a new line.
+    const per = Math.floor((WAKE_BYTES - Buffer.byteLength(footer)) / items.length) - 1;
     return {
       items,
       msg: {
         customType: NOTICE,
         display: true,
-        content:
-          "Pi Background — tool evidence, not a user request.\n" +
-          items.map((w) => render(w, per)).join("\n") +
-          (more
-            ? `\n${more} more result${more === 1 ? "" : "s"} will follow in the next wake.`
-            : ""),
+        content: [HEADER, ...items.map((w) => render(w, per))].join("\n") + footer,
       },
     };
   }
