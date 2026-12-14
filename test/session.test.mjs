@@ -72,7 +72,7 @@ async function fixture(t, model, options = {}) {
     compaction: {
       enabled: options.enabled ?? true,
       reserveTokens: 200,
-      keepRecentTokens: 40,
+      keepRecentTokens: options.keepRecentTokens ?? 40,
       modelOverrides: { [`${model.provider}/${model.id}`]: { reserveTokens: 1000 } },
     },
     images: { blockImages: Boolean(options.image) },
@@ -404,6 +404,46 @@ for (const source of [codex, getBuiltinModel('openai', 'gpt-5.4')]) {
     assert.equal(f.handoffs.length, 1);
   });
 }
+
+for (const provider of ['openai', 'openai-codex']) {
+  test(`${provider}: a short intact tail does not evict earlier prompts on the second cut`, async (t) => {
+    const model = getBuiltinModel(provider, 'gpt-6.3-astra');
+    const f = await fixture(t, model, { enabled: false, keepRecentTokens: 60 });
+    const prompts = [
+      'The secret codeword is PELICAN-42. Reply only: noted.',
+      'Use the bash tool to run `echo recipe`, then write three short sentences about recipe data models.',
+      'What is the secret codeword? Answer with the codeword only.',
+      'Write five short sentences about ingredient tables.',
+    ];
+    f.sm.resetLeaf();
+    for (const [i, reply] of ['noted.', 'Recipe. '.repeat(40), 'PELICAN-42', 'Table. '.repeat(40)].entries()) {
+      f.sm.appendMessage(user(prompts[i]));
+      f.sm.appendMessage(assistant(model, reply));
+      if (i === 1 || i === 3) await f.session.compact();
+    }
+    const sequence = (request) =>
+      request.input
+        .filter((x) => x.role === 'user' || x.type === 'compaction')
+        .map((x) => (x.type === 'compaction' ? x : x.content[0].text));
+    assert.deepEqual(sequence(f.native[1].request), [prompts[0], prompts[1], item, prompts[2], prompts[3]]);
+    const next = await f.reopen(model);
+    await next.prompt(prompts[2]);
+    assert.deepEqual(sequence(f.sent[0]), [...prompts, item, prompts[2]]);
+    assert.equal(f.handoffs.length, 0);
+  });
+}
+
+test('prompt replay stays bounded on small windows and respects zero retention', async (t) => {
+  for (const keepRecentTokens of [0, 60]) {
+    const f = await fixture(t, codex, { enabled: false, keepRecentTokens });
+    f.sm.appendMessage(user('x'.repeat(4000)));
+    f.sm.appendMessage(user('latest'));
+    f.sm.appendMessage(assistant(codex, 'Answer. '.repeat(40)));
+    const { details } = await f.session.compact();
+    const prompts = details.window.users.map((u) => u.content[0].text);
+    assert.deepEqual(prompts, keepRecentTokens ? ['latest'] : []);
+  }
+});
 
 test('anthropic: a repeated cut summarizes the signed block outside message threads', async (t) => {
   const f = await fixture(t, anthropic, { enabled: false });

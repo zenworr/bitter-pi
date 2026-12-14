@@ -9,6 +9,7 @@ import {
 } from '@earendil-works/pi-ai';
 import {
   convertToLlm,
+  DEFAULT_COMPACTION_SETTINGS,
   sessionEntryToContextMessages,
   type CompactionEntry,
   type ExtensionAPI,
@@ -226,7 +227,14 @@ export async function compact(
       if (body.messages) addCompactionBeta(body);
       if (body.frames || body.messages) return { ...body, compaction: { type: 'summarize' } };
       if (!body.input) throw new Error('Missing Responses input');
-      users = recentUsers(body.input, keep);
+      // A short intact tail shouldn't also shrink the prompts replayed alongside the opaque item.
+      if (keep > 0) {
+        const allowance = Math.min(
+          DEFAULT_COMPACTION_SETTINGS.keepRecentTokens,
+          Math.floor(model.contextWindow / 10),
+        );
+        users = recentUsers(body.input, Math.max(keep, allowance));
+      }
       return { ...body, input: [...body.input, { type: 'compaction_trigger' }] };
     },
     onProviderStreamEvent(data) {
