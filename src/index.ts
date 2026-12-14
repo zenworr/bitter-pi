@@ -1957,7 +1957,7 @@ export default function (pi: ExtensionAPI) {
       console.warn('[pi-subagents] toolDescriptionMode is "custom" but no agent-tool-description.md found — using "full"');
     }
     const roster = mode === "compact" ? buildCompactTypeListText() : buildTypeListText();
-    return `Start or resume an agent. Background returns an ID and sends a completion preview; foreground returns the result. Profile pins override call parameters.\n${roster}`;
+    return `Start or resume an agent. Background: ID now, completion preview later. Foreground: result inline. Profile pins override arguments.\n${roster}`;
   })();
 
   // Held rather than registered inline: the mention clone reuses this exact
@@ -1974,7 +1974,7 @@ export default function (pi: ExtensionAPI) {
       description: Type.String({ description: "Short UI label." }),
       name: Type.Optional(Type.String({ description: "Handle: letters, digits, _ or -." })),
       subagent_type: Type.String({ description: "Profile name. Ignored on resume." }),
-      model: Type.Optional(Type.String({ description: "Model ID or provider/model ID." })),
+      model: Type.Optional(Type.String({ description: "Exact provider/model; unique shorthand only without a model list." })),
       thinking: Type.Optional(Type.String({ description: `Thinking level: ${THINKING_LEVELS.join(", ")}.` })),
       max_minutes: Type.Optional(Type.Number({
         description: "Minutes until wrap-up, then one minute of grace. No limit by default.",
@@ -1982,8 +1982,8 @@ export default function (pi: ExtensionAPI) {
       })),
       run_in_background: Type.Optional(Type.Boolean({ description: `Default: ${getBackgroundByDefault()}.` })),
       resume: Type.Optional(Type.String({ description: "Finished agent ID or handle. Reuses its session, model and thinking level." })),
-      isolated: Type.Optional(Type.Boolean({ description: "Built-in tools only." })),
-      inherit_context: Type.Optional(Type.Boolean({ description: "Grant a new agent parent_history_file at dispatch. Isolated agents get active text instead." })),
+      isolated: Type.Optional(Type.Boolean({ description: "Built-in tools only; no extensions, skills or delegation." })),
+      inherit_context: Type.Optional(Type.Boolean({ description: "Default: false. Grants parent_history_file at dispatch, not a transcript copy. Isolated agents get active text instead." })),
       ...isolationParam(isWorktreeIsolationEnabled()),
       ...scheduleParam,
     }),

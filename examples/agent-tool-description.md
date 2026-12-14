@@ -1,2 +1,2 @@
-Start or resume an agent. Background returns an ID and sends a completion preview; foreground returns the result. Profile pins override call parameters.
+Start or resume an agent. Background: ID now, completion preview later. Foreground: result inline. Profile pins override arguments.
 {{typeList}}

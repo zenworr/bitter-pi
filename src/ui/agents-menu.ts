@@ -421,35 +421,33 @@ export function createAgentsMenu(deps: AgentsMenuDeps): { showAgentsMenu(ctx: Ex
 
     ctx.ui.notify("Generating agent definition...", "info");
 
-    const generatePrompt = `Create a custom pi sub-agent definition file based on this description: "${description}"
+    const generatePrompt = `Create a custom pi sub-agent for: "${description}"
 
-Write a markdown file to: ${targetPath}
-
-The file format is a markdown file with YAML frontmatter and a system prompt body:
+Write ${targetPath} as Markdown with YAML frontmatter and a system prompt:
 
 \`\`\`markdown
 ---
 description: <one-line description shown in UI>
 color: <optional agent name badge color: red, blue, green, yellow, purple, orange, pink, cyan, an Agency Agents alias, or quoted "#RRGGBB">
-tools: <comma-separated built-in tools: read, bash, edit, write, grep, find, ls. Use "none" for no tools. Omit for all tools>
-model: <optional model as "provider/modelId", e.g. "anthropic/claude-haiku-4-5". Omit to inherit parent model>
+tools: <comma-separated built-in tools: read, bash, edit, write, grep, find, ls. Use "none" for no built-ins. Omit for all built-ins>
+model: <pin a provider/model or allow exact IDs [provider/model, provider/other] (first is default). Omit for caller choice or parent model>
 thinking: <optional thinking level: ${THINKING_LEVELS.join(", ")}. Omit to inherit>
-max_turns: <optional max agentic turns. 0 or omit for unlimited (default)>
-prompt_mode: <"replace" (body IS the full system prompt) or "append" (body is appended to default prompt). Default: replace>
+max_turns: <turn limit. 0 disables it; omit for the project default>
+prompt_mode: <"replace" for a standalone prompt (default); "append" to specialize the parent prompt>
 extensions: <true (inherit all MCP/extension tools), false (none), or comma-separated names. Default: true>
 skills: <true (inherit all), false (none), or comma-separated skill names to preload into prompt. Default: true>
 disallowed_tools: <comma-separated tool names to block, even if otherwise available. Omit for none>
-inherit_context: <true to fork parent conversation into agent so it sees chat history. Default: false>
-run_in_background: <pin this agent to background (true) or foreground (false). Omit to follow the backgroundByDefault setting, which is background>
-output_transcript: <false to write no transcript file or path for this agent. Independent of persist_session. Default: true>
-isolated: <true for no extension/MCP tools, only built-in tools. Default: false>
+inherit_context: <true grants parent_history_file at dispatch, not a transcript copy. Isolated agents get active text instead. Default: false>
+run_in_background: <pin background (true) or foreground (false). Omit for caller defaults>
+output_transcript: <true writes a separate .output transcript. Omit for outputTranscript (default: false)>
+isolated: <true for built-ins only: no extensions, MCP, skills or delegation. Default: false>
 memory: <"user" (global), "project" (per-project), or "local" (gitignored per-project) for persistent memory. Omit for none>${
       // Offering the field on a project that turned worktrees off would bake a
       // request that is refused at spawn time into a file that outlives the
       // session — the #231 pathology (models fill the fields they are shown)
       // one layer up. Built per invocation, so this read is live.
       isWorktreeIsolationEnabled()
-        ? `\nisolation: <"worktree" to run in isolated git worktree; "off" to refuse one even when the caller asks. Omit for normal>`
+        ? `\nisolation: <"worktree" for a temporary Git checkout; "off" to forbid one. Omit to let the caller choose>`
         : ""
     }
 ---
@@ -460,12 +458,9 @@ memory: <"user" (global), "project" (per-project), or "local" (gitignored per-pr
 Guidelines for choosing settings:
 - For read-only tasks (review, analysis): tools: read, bash, grep, find, ls
 - For code modification tasks: include edit, write
-- Use prompt_mode: append if the agent should keep the default system prompt and add specialization on top
-- Use prompt_mode: replace for fully custom agents with their own personality/instructions
-- Set inherit_context: true if the agent needs to know what was discussed in the parent conversation
-- Set isolated: true if the agent should NOT have access to MCP servers or other extensions
-- Set output_transcript: false to skip writing this agent's transcript; this alone doesn't keep the run off disk (persist_session, isolation: worktree commits, and memory still write) — set those too if that's the goal
-- Only include frontmatter fields that differ from defaults — omit fields where the default is fine
+- Use inherit_context: true when the agent needs parent history. Use isolated: true to exclude MCP and other extensions.
+- output_transcript: false skips only the .output file. Session persistence (persist_session), worktree commits and memory can still write to disk.
+- Omit unneeded fields. Explicit values such as inherit_context: false override Agent arguments.
 
 Write the file using the write tool. Only write the file, nothing else.`;
 

@@ -74,7 +74,7 @@ function* rows(entry) {
     }
 }
 const outputSchema = Type.Object({ path: Type.String(), count: Type.Integer() });
-const format = "Read-only JSONL, oldest first, including compacted messages. Returns path and row count. Path expires at run end.";
+const format = "Read-only JSONL of messages and tool activity, including compacted history. Oldest first. Returns path and row count. Path expires at run end.";
 const discard = (dir) => rm(dir, { recursive: true, force: true });
 // One lifetime per consuming run, including nested Code Mode calls.
 export function historyFiles() {
