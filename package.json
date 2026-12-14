@@ -1,0 +1,40 @@
+{
+  "name": "pi-global-memory",
+  "version": "0.1.0",
+  "description": "Local conversation history across Pi, Codex, Claude Code and OpenCode",
+  "type": "module",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/zenworr/pi-global-memory.git"
+  },
+  "keywords": [
+    "pi-package"
+  ],
+  "files": [
+    "src"
+  ],
+  "pi": {
+    "extensions": [
+      "./src/index.ts"
+    ]
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "check": "tsc --noEmit --target es2023 --module nodenext --strict --skipLibCheck src/index.ts",
+    "test": "node --test test/*.test.mjs"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": ">=1.10.0",
+    "typebox": "^1"
+  },
+  "devDependencies": {
+    "@earendil-works/pi-coding-agent": "1.10.0",
+    "@earendil-works/pi-ai": "1.10.0",
+    "@types/node": "24.13.3",
+    "typebox": "1.3.27",
+    "typescript": "5.9.3"
+  }
+}
