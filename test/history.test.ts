@@ -100,8 +100,13 @@ it("resolves on demand in the caller's scope and takes independent live snapshot
   expect(a.rows.map(r => r.text)).toEqual([long]);
   expect(b.rows.map(r => r.text)).toEqual([long, "new"]);
   expect(dirname(a.path)).not.toBe(dirname(b.path));
-  expect((await stat(a.path)).mode & 0o777).toBe(0o400);
-  expect((await stat(dirname(a.path))).mode & 0o777).toBe(0o700);
+  // Windows exposes the read-only attribute, not POSIX owner/group permissions.
+  const mode = (await stat(a.path)).mode & 0o777;
+  if (process.platform === "win32") expect(mode & 0o222).toBe(0);
+  else {
+    expect(mode).toBe(0o400);
+    expect((await stat(dirname(a.path))).mode & 0o777).toBe(0o700);
+  }
   await files.reset();
   for (const { path } of [a, b]) await expect(stat(dirname(path))).rejects.toMatchObject({ code: "ENOENT" });
 });
