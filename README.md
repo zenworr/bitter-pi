@@ -16,9 +16,15 @@ For native Claude Code checkpoints, use [this provider fork](https://github.com/
 
 Restart Pi and keep chatting. No configuration needed. Use `/compact` to compact now, or `/compact <instructions>` for a plain text summary.
 
-Each native checkpoint includes a reminder to check earlier work with `recall` when needed. It can search compacted messages and tool output on this branch by phrase, keywords or regex, then open a match by ID. A path filter finds recorded write and edit requests, not the current file or proof a change succeeded.
+### Conversation history
 
-Restarting Pi restores `recall` if an earlier session recorded its removal. To exclude it, use `--exclude-tools recall` (SDK: `excludeTools: ["recall"]`).
+`history_file({})` returns a read-only JSONL file of the current branch, oldest first. It includes recent and compacted messages, tool arguments and results. The path lasts until the agent run ends, or the script ends in Code Mode. No index or extra model call.
+
+**Upgrading from 0.2:** update the existing package and restart Pi. Resume sessions normally. No conversion or recompaction is needed. `history_file` replaces `recall`. Update tool lists and SDK exclusions to the new name (`--exclude-tools history_file` or `excludeTools: ["history_file"]`).
+
+History reads Pi’s saved text, not request-time redactions. Arguments and output can contain sensitive data. Hidden reasoning, private metadata, context-edited entries and other branches are omitted. One private temporary file may be cached for two minutes; a crash can leave it behind.
+
+### Checkpoints
 
 Codex and OpenAI replay recent text prompts alongside the encrypted checkpoint. With a short `keepRecentTokens` tail, replay can use up to twice that budget. The extra allowance never takes replay above 20,000 estimated tokens or 10% of the context window. Set `keepRecentTokens` to zero to disable prompt replay.
 
@@ -26,4 +32,4 @@ The first turn on a different model (or a text-only compaction) asks the origina
 
 When Pi shows “Summarizing native checkpoint…”, your message is already in the conversation. Escape cancels the handoff but doesn’t restore the message to the editor.
 
-Background requests use quota even if discarded. Raw checkpoint readers (such as exports) see a recall note for encrypted history. Compaction and recall read saved history, so request-only redaction filters do not protect it.
+Background requests use quota even if discarded. Exports show a placeholder for encrypted history until a text summary is needed.

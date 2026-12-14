@@ -1,7 +1,7 @@
 {
   "name": "pi-native-compaction",
-  "version": "0.2.1",
-  "description": "Provider-native compaction and branch-local recall for Pi",
+  "version": "0.3.0",
+  "description": "Provider-native compaction and branch history for Pi",
   "type": "module",
   "license": "MIT",
   "repository": "github:zenworr/pi-native-compaction",

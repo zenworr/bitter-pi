@@ -4,7 +4,6 @@ import {
   calculateContextTokens,
   convertToLlm,
   estimateTokens,
-  parseArgs,
   SettingsManager,
   type CompactionEntry,
   type ExtensionAPI,
@@ -17,11 +16,12 @@ import {
   compact,
   deferred,
   handoff,
+  isDeferred,
   nativeModel,
   restore,
   route,
 } from './native.ts';
-import { ancestors, recall } from './recall.ts';
+import { ancestors, registerHistory } from './history.ts';
 
 type Checkpoint = NonNullable<ReturnType<typeof checkpoint>>;
 type Replay = { leaf: string | null; saved: Checkpoint | null };
@@ -81,9 +81,12 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, model: Model<Api>, keep:
   const { entries } = buildSessionProjection(path.reverse());
   // Direct compaction requests bypass Pi's context hook. Never compact a placeholder.
   const summary = entries[0]?.messages.find((m) => m.role === 'compactionSummary');
-  if (summary?.summary === deferred && previous && previous.native !== route(model)) {
-    if (previous.summary === deferred) return;
-    summary.summary = previous.summary;
+  if (summary && isDeferred(summary.summary)) {
+    if (!previous) summary.summary = deferred;
+    else if (previous.native !== route(model)) {
+      if (isDeferred(previous.summary)) return;
+      summary.summary = previous.summary;
+    }
   }
   // Retain a whole assistant reply with its reasoning and tool results. If a
   // large result crosses the budget, keep the reply *after* it.
@@ -111,28 +114,8 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, model: Model<Api>, keep:
   return { controller, result, firstKeptEntryId: entries[cut].sourceEntry.id, route: route(model), anchor };
 }
 
-// Pi restores the branch's last tool selection, including stale removals.
-function restoreRecall(pi: ExtensionAPI, ctx: ExtensionContext) {
-  const active = pi.getActiveTools();
-  if (active.includes('recall') || !pi.getAllTools().some((t) => t.name === 'recall')) return;
-  if (
-    pi.getSettings().defaultTools?.includes('-recall') ||
-    parseArgs(process.argv.slice(2)).tools?.includes('-recall')
-  )
-    return;
-  for (const e of ancestors(ctx.sessionManager)) {
-    if (e.type !== 'message' || e.message.role !== 'system') continue;
-    // Pi processes additions last when the same message replaces a tool.
-    if (e.message.toolsAdded?.some((t) => t.name === 'recall')) return;
-    if (e.message.toolsRemoved?.some((t) => t.name === 'recall')) {
-      pi.setActiveTools([...active, 'recall']);
-      return;
-    }
-  }
-}
-
 export default function nativeCompaction(pi: ExtensionAPI) {
-  pi.registerTool(recall);
+  registerHistory(pi);
   let active: Replay | undefined;
   let job: ReturnType<typeof start>;
 
@@ -144,12 +127,8 @@ export default function nativeCompaction(pi: ExtensionAPI) {
     cancel();
     active = undefined;
   }
-  function resume(_: unknown, ctx: ExtensionContext) {
-    reset();
-    restoreRecall(pi, ctx);
-  }
-  pi.on('session_start', resume);
-  pi.on('session_tree', resume);
+  pi.on('session_start', reset);
+  pi.on('session_tree', reset);
   pi.on('session_compact', reset);
   pi.on('session_shutdown', cancel);
   pi.on('model_select', cancel);
@@ -164,7 +143,7 @@ export default function nativeCompaction(pi: ExtensionAPI) {
   const pending = new WeakMap<Checkpoint, { signal?: AbortSignal; task: Promise<string | undefined> }>();
   async function portable(ctx: ExtensionContext, saved: Checkpoint, signal?: AbortSignal) {
     if (signal?.aborted) return;
-    if (saved.summary !== deferred) return saved.summary;
+    if (!isDeferred(saved.summary)) return saved.summary;
     const existing = pending.get(saved);
     if (existing && !existing.signal?.aborted) return existing.task;
     // Escape can be followed by a resubmission before the cancelled transport settles.
@@ -192,26 +171,27 @@ export default function nativeCompaction(pi: ExtensionAPI) {
   }
 
   pi.on('context_with_system', async ({ messages }, ctx) => {
-    const saved = current(ctx);
-    if (!saved || !ctx.model) return;
-    const message = messages.find((m) => m.role === 'compactionSummary');
-    if (!message) return;
-    if (message.summary === deferred && saved.native !== route(ctx.model)) {
-      const summary = await portable(ctx, saved, ctx.signal);
-      if (!summary) return ctx.abort();
-      message.summary = summary;
+    const cut = messages.findIndex((m) => m.role === 'compactionSummary');
+    const message = messages[cut];
+    if (message?.role !== 'compactionSummary') return;
+    if (isDeferred(message.summary)) {
+      const saved = current(ctx);
+      if (!saved) message.summary = deferred;
+      else if (ctx.model && saved.native !== route(ctx.model)) {
+        const summary = await portable(ctx, saved, ctx.signal);
+        if (!summary) return ctx.abort();
+        message.summary = summary;
+      }
     }
-    // Keep a single note at the cut. A disappearing suffix breaks WebSocket prefix reuse.
-    if (pi.getActiveTools().includes('recall')) {
-      messages.splice(messages.indexOf(message) + 1, 0, {
+    // Keep the note at the cut so later requests share a stable prefix.
+    if (pi.getActiveTools().includes('history_file'))
+      messages.splice(cut + 1, 0, {
         role: 'custom',
         customType: 'native-compaction:resume',
         display: false,
-        content:
-          'Context was compacted. Check the latest user request and what already finished. Use recall for missing or conflicting details before repeating work or asking the user again.',
         timestamp: message.timestamp,
+        content: 'Conversation history is available through history_file.',
       });
-    }
   });
   // Pi 1.10 exposes the live selection, not the physical target, on ordinary requests.
   let turnRoute: string | undefined;
@@ -252,9 +232,11 @@ export default function nativeCompaction(pi: ExtensionAPI) {
       return { cancel: true };
     }
     const model = nativeModel(ctx);
-    const saved = preparation.previousSummary === deferred ? current(ctx) : null;
+    const pendingSummary = isDeferred(preparation.previousSummary);
+    const saved = pendingSummary ? current(ctx) : null;
+    if (pendingSummary && !saved) preparation.previousSummary = deferred;
     async function prepareText() {
-      if (!saved || preparation.previousSummary !== deferred) return;
+      if (!saved || !isDeferred(preparation.previousSummary)) return;
       const summary = await portable(ctx, saved, signal);
       if (!summary) {
         // Cancelling just pre-prompt compaction lets the same prompt request a second handoff.

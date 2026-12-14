@@ -59,7 +59,15 @@ export function nativeModel({ model, modelRegistry }: ExtensionContext) {
 }
 
 // Raw transcript readers need an honest fallback until a model needs the handoff.
-export const deferred = 'Earlier history is in a native checkpoint. Use recall to recover specific messages.';
+export const deferred = 'Earlier history is in a native checkpoint.';
+
+// The original marker is part of saved checkpoints. Never rewrite its wire text.
+export function isDeferred(summary: string | undefined) {
+  return (
+    summary === deferred ||
+    summary === 'Earlier history is in a native checkpoint. Use recall to recover specific messages.'
+  );
+}
 
 // Derive Pi's exact wire text once per checkpoint, not once per request.
 export function checkpoint(entry: CompactionEntry) {

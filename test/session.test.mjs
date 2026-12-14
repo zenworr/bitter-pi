@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { existsSync, readFileSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -14,7 +15,6 @@ import {
   SettingsManager,
 } from '@earendil-works/pi-coding-agent';
 import { deferred } from '../src/native.ts';
-import { recall } from '../src/recall.ts';
 
 const codex = { ...getBuiltinModel('openai-codex', 'gpt-6-luna'), contextWindow: 10000 };
 const claude = {
@@ -210,7 +210,7 @@ async function fixture(t, model, options = {}) {
       uiContext: options.ui,
       onError: (e) => errors.push(e.error),
     });
-    assert.deepEqual(session.getActiveToolNames(), ['recall']);
+    assert.deepEqual(session.getActiveToolNames(), ['history_file']);
     return session;
   };
   let session = await open(model, sm);
@@ -261,23 +261,23 @@ for (const model of [codex, claude, anthropic]) {
       const session = await f.reopen(model);
       await session.prompt('Continue.');
       const wire = f.sent.at(-1);
-      assert.match(JSON.stringify(wire), /Context was compacted.*Use recall/);
-      assert.doesNotMatch(JSON.stringify(session.messages), /Context was compacted/);
+      assert.match(JSON.stringify(wire), /Conversation history is available through history_file/);
+      assert.doesNotMatch(JSON.stringify(session.messages), /Conversation history is available/);
       if (model === codex) {
-        assert.deepEqual(wire.input[0].tools, ['recall']);
+        assert.deepEqual(wire.input[0].tools, ['history_file']);
         assert.deepEqual(
           wire.input.find((x) => x.type === 'compaction'),
           item,
         );
       } else {
-        assert.deepEqual(wire.tools, ['recall']);
+        assert.deepEqual(wire.tools, ['history_file']);
         assert.deepEqual((wire.frames?.[0].message ?? wire.messages[0]).content[0], block);
         if (model === anthropic) assert.deepEqual(wire.betas, ['base', 'compact-2026-09-04']);
       }
       const other = await f.reopen(model === codex ? claude : codex);
       assert.equal(f.handoffs.length, 0);
       await other.prompt('Switch.');
-      assert.equal(JSON.stringify(f.sent.at(-1)).match(/Context was compacted/g)?.length, 1);
+      assert.equal(JSON.stringify(f.sent.at(-1)).match(/Conversation history is available/g)?.length, 1);
       if (model === codex) {
         assert.equal(f.handoffs[0].model.id, codex.id);
         assert.doesNotMatch(
@@ -436,12 +436,12 @@ for (const provider of ['openai', 'openai-codex']) {
     const next = await f.reopen(model);
     await next.prompt(prompts[2]);
     const replay = sequence(f.sent[0]);
-    assert.match(replay[prompts.length + 1], /Context was compacted.*Use recall/);
+    assert.match(replay[prompts.length + 1], /Conversation history is available through history_file/);
     assert.deepEqual(replay, [...prompts, item, replay[prompts.length + 1], prompts[2]]);
     await next.prompt('Continue.');
     const first = f.sent[0].input;
     assert.deepEqual(f.sent[1].input.slice(0, first.length), first);
-    assert.equal(JSON.stringify(f.sent[1]).match(/Context was compacted/g)?.length, 1);
+    assert.equal(JSON.stringify(f.sent[1]).match(/Conversation history is available/g)?.length, 1);
     assert.equal(f.handoffs.length, 0);
   });
 }
@@ -721,11 +721,16 @@ test('switching back during request preparation cannot insert the previous route
 test('an absent tail boundary cannot make an archived edit look safe', async (t) => {
   const f = await fixture(t, codex);
   const { details } = await f.session.compact();
-  f.sm.appendCompaction(deferred, 'missing-id', 100, details);
+  f.sm.appendCompaction(
+    'Earlier history is in a native checkpoint. Use recall to recover specific messages.',
+    'missing-id',
+    100,
+    details,
+  );
   f.sm.appendContextEdit(f.old, null);
   const next = await f.reopen(codex);
   await next.prompt('continue');
-  assert.doesNotMatch(JSON.stringify(f.sent), /A820|encrypted-test/);
+  assert.doesNotMatch(JSON.stringify(f.sent), /A820|encrypted-test|Use recall/);
 });
 
 test('an edit after compaction invalidates detached user text on replay and subsequent cuts', async (t) => {
@@ -760,7 +765,7 @@ test('billing stop during background compaction stops tool-loop continuation', a
         return {
           ...assistant(m, '', 8150),
           stopReason: 'toolUse',
-          content: [{ type: 'toolCall', id: 'call1', name: 'recall', arguments: { query: 'old' } }],
+          content: [{ type: 'toolCall', id: 'call1', name: 'history_file', arguments: {} }],
         };
     },
   });
@@ -838,64 +843,53 @@ test('cancellation discards a pending background result', async (t) => {
   assert.equal(getLatestCompactionEntry(f.sm.getBranch()), null);
 });
 
-test('startup and recent recall never materialize or scan the whole branch', async () => {
-  const { default: extension } = await import('../src/index.ts');
-  const sm = SessionManager.inMemory();
-  for (let i = 0; i < 1000; i++) sm.appendMessage(user(`old ${i}`));
-  const id = sm.appendMessage(user('A.B [42]'));
-  sm.appendCompaction('checkpoint', null, 100);
-  sm.getBranch = () => assert.fail('unexpected branch scan');
-  let reads = 0;
-  const get = sm.getEntry.bind(sm);
-  sm.getEntry = (id) => {
-    reads++;
-    return get(id);
-  };
-  const handlers = {};
-  extension({
-    registerTool() {},
-    getActiveTools: () => ['recall'],
-    on(name, handler) {
-      handlers[name] = handler;
+test('direct calls refresh the same file within a run and revoke it at agent end', async (t) => {
+  const f = await fixture(t, codex, {
+    enabled: false,
+    answer(m, _, n) {
+      if (n <= 2)
+        return {
+          ...assistant(m, ''),
+          stopReason: 'toolUse',
+          content: [{ type: 'toolCall', id: 'history-' + n, name: 'history_file', arguments: {} }],
+        };
     },
   });
-  const ctx = { sessionManager: sm };
-  handlers.session_start({}, ctx);
-  assert.equal(reads, 0);
-  const read = async (args) => (await recall.execute('', args, undefined, undefined, ctx)).content[0].text;
-  assert.match(await read({ id }), /A.B/);
-  assert.equal(reads, 1);
-  assert.match(await read({ query: 'a.b [42]' }), /A.B/);
-  assert.match(await read({ query: '.*' }), /No matching/);
+  const reads = [];
+  f.session.subscribe((e) => {
+    if (e.type === 'tool_execution_end' && e.toolName === 'history_file' && !e.isError) {
+      const { path, count } = JSON.parse(e.result.content[0].text);
+      reads.push({ path, count, body: readFileSync(path, 'utf8') });
+    }
+  });
+  await f.session.prompt('recent request');
+  assert.equal(reads.length, 2);
+  assert.equal(reads[0].path, reads[1].path);
+  assert.match(reads[0].body, /Old evidence A820/);
+  assert.match(reads[0].body, /recent request/);
+  assert(reads[1].body.startsWith(reads[0].body));
+  assert(reads[1].count > reads[0].count);
+  assert(!existsSync(reads[1].path));
 });
 
-test('recall crosses cuts, not branches, edits, hidden reasoning or private tool metadata', async () => {
-  const sm = SessionManager.inMemory();
-  const root = sm.appendMessage(user('original 11'));
-  sm.appendMessage(user('secret other branch'));
-  sm.branch(root);
-  const redacted = sm.appendMessage(user('secret redacted'));
-  sm.appendContextEdit(redacted, null);
-  const a = assistant(codex, 'visible');
-  a.content.push({ type: 'thinking', thinking: 'secret thought' });
-  sm.appendMessage(a);
-  sm.appendMessage({
-    role: 'toolResult',
-    toolCallId: 'call',
-    toolName: 'fixture',
-    content: text('old tool'),
-    details: { secret: 1 },
-    timestamp: Date.now(),
-    isError: false,
-  });
-  const kept = sm.appendMessage(user('original 22'));
-  sm.appendCompaction('one', kept, 100);
-  const latest = sm.appendMessage(user('secret current'));
-  sm.appendCompaction('two', latest, 200);
-  const read = async (args) =>
-    (await recall.execute('', args, undefined, undefined, { sessionManager: sm })).content[0].text;
-  assert.match(await read({ id: root }), /original 11/);
-  assert.match(await read({ query: 'original' }), /original 22/);
-  assert.match(await read({ id: 'call' }), /old tool/);
-  assert.match(await read({ query: 'secret' }), /No matching/);
+test('old encrypted checkpoints survive native replay and a provider switch', async (t) => {
+  const f = await fixture(t, codex);
+  const { details } = await f.session.compact();
+  f.sm.appendCompaction(
+    'Earlier history is in a native checkpoint. Use recall to recover specific messages.',
+    null,
+    100,
+    details,
+  );
+  const same = await f.reopen(codex);
+  await same.prompt('continue');
+  assert.deepEqual(
+    f.sent.at(-1).input.find((x) => x.type === 'compaction'),
+    item,
+  );
+  assert.doesNotMatch(JSON.stringify(f.sent.at(-1)), /Use recall/);
+  const switched = await f.reopen(claude);
+  await switched.prompt('different provider');
+  assert.equal(f.handoffs.length, 1);
+  assert.match(JSON.stringify(f.sent.at(-1)), /portable handoff/);
 });
