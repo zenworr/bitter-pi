@@ -433,15 +433,22 @@ for (const provider of ['openai', 'openai-codex']) {
   });
 }
 
-test('prompt replay stays bounded on small windows and respects zero retention', async (t) => {
-  for (const keepRecentTokens of [0, 60]) {
-    const f = await fixture(t, codex, { enabled: false, keepRecentTokens });
-    f.sm.appendMessage(user('x'.repeat(4000)));
-    f.sm.appendMessage(user('latest'));
-    f.sm.appendMessage(assistant(codex, 'Answer. '.repeat(40)));
+test('prompt replay respects zero, short tails, small windows and the default budget', async (t) => {
+  // Fill the replay budget exactly. No older prompt should fit.
+  for (const [keep, contextWindow, budget] of [
+    [0, 500_000, 0],
+    [60, 500_000, 120],
+    [600, 10_000, 1000],
+    [20_000, 500_000, 20_000],
+  ]) {
+    const model = { ...codex, contextWindow };
+    const f = await fixture(t, model, { enabled: false, keepRecentTokens: keep });
+    f.sm.appendMessage(user('old'));
+    f.sm.appendMessage(user('x'.repeat(Math.max(1, budget * 4))));
+    f.sm.appendMessage(assistant(model, 'y'.repeat(keep * 4 + 1)));
     const { details } = await f.session.compact();
-    const prompts = details.window.users.map((u) => u.content[0].text);
-    assert.deepEqual(prompts, keepRecentTokens ? ['latest'] : []);
+    const lengths = details.window.users.map((u) => u.content[0].text.length);
+    assert.deepEqual(lengths, budget ? [budget * 4] : []);
   }
 });
 

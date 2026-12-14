@@ -227,9 +227,10 @@ export async function compact(
       if (body.messages) addCompactionBeta(body);
       if (body.frames || body.messages) return { ...body, compaction: { type: 'summarize' } };
       if (!body.input) throw new Error('Missing Responses input');
-      // A short intact tail shouldn't also shrink the prompts replayed alongside the opaque item.
+      // Allow one extra tail of prompts across cuts without inflating the default replay budget.
       if (keep > 0) {
         const allowance = Math.min(
+          2 * keep,
           DEFAULT_COMPACTION_SETTINGS.keepRecentTokens,
           Math.floor(model.contextWindow / 10),
         );
