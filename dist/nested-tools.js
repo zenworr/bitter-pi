@@ -91,6 +91,7 @@ export function createNestedSubagentTools(context) {
     const agentTool = defineTool({
         name: NESTED_TOOL_NAMES[0],
         label: "Agent",
+        promptSnippet: "Delegate a task to an allowed child agent or resume one",
         description: "Launch a child-safe nested subagent for bounded delegated work. " +
             "Only use agent types allowed by this parent agent; nesting is depth-limited.\n\n" +
             `Available agent types and the tools they have access to:\n${typeList}\n\n` +
@@ -290,6 +291,7 @@ export function createNestedSubagentTools(context) {
     const resultTool = defineTool({
         name: NESTED_TOOL_NAMES[1],
         label: "Get Nested Agent Result",
+        promptSnippet: "List your child agents, read results, or wait for any or all",
         description: "Check or wait for background nested agents owned by this parent: one agent_id or a list of them. Omit agent_id to list them all.",
         parameters: Type.Object({
             agent_id: Type.Optional(Type.Union([Type.String(), Type.Array(Type.String(), { minItems: 1 })])),
@@ -339,6 +341,7 @@ export function createNestedSubagentTools(context) {
     const steerTool = defineTool({
         name: NESTED_TOOL_NAMES[2],
         label: "Steer Nested Agent",
+        promptSnippet: "Redirect a running child agent without stopping it",
         description: "Send guidance to a running nested agent owned by this parent.",
         parameters: Type.Object({
             agent_id: Type.String(),
@@ -369,6 +372,7 @@ export function createNestedSubagentTools(context) {
     const stopTool = defineTool({
         name: NESTED_TOOL_NAMES[3],
         label: "Stop Nested Agent",
+        promptSnippet: "Stop a running or queued child agent and return its partial output",
         description: "Stop a running or queued nested agent owned by this parent now, and get its partial output.",
         parameters: Type.Object({
             agent_id: Type.String(),

@@ -3713,6 +3713,9 @@ Terse command-style prompts produce shallow, generic work.
       "Stop a running or queued agent now. Its current model call is cancelled and its running tool is sent an abort, and the result returns what it produced so far. " +
       "Use it when an agent works on the wrong thing, is stuck, or is no longer needed. To change its direction instead, use steer_subagent.",
     promptSnippet: "Stop a running or queued agent and retrieve its partial result",
+    promptGuidelines: [
+      "Use steer_subagent to redirect a running agent without cancelling its current tool call. Use stop_subagent to cancel the run and its child agents.",
+    ],
     parameters: Type.Object({
       agent_id: Type.String({
         description: "The agent ID to stop. The agent's handle also works — its `name` if you gave it one, otherwise its type (`explore`, `explore-2`).",

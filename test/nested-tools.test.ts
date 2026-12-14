@@ -101,6 +101,10 @@ afterEach(() => {
 });
 
 describe("child-safe nested Agent tools", () => {
+  it("describes each nested tool in one line scoped to the caller's children", () => {
+    for (const tool of tools()) expect(tool.promptSnippet).toMatch(/^.+child agents?.*$/i);
+  });
+
   // The runner keeps a parent's run open until its background children report,
   // so the parent must not hand in an answer that calls them still running —
   // the live failure was a child reporting "both are running" just before they

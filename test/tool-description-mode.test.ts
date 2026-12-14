@@ -279,6 +279,11 @@ describe("toolDescriptionMode", () => {
     }
   });
 
+  it("distinguishes steering from stopping a whole agent tree", () => {
+    const stop = setup().get("stop_subagent");
+    expect(stop.promptGuidelines).toContainEqual(expect.stringMatching(/steer_subagent.*stop_subagent.*child/));
+  });
+
   it("explains how to wait for results without prescribing when to delegate", () => {
     const tools = setup();
     const agent = tools.get("Agent").promptGuidelines.join("\n");
