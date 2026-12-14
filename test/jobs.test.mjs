@@ -71,10 +71,14 @@ test("a handle runs once, returns both streams and the exit code, and supports i
     (r) => r.output === "ready",
   );
   assert.equal(a.state, "running");
+  assert.ok(!Object.hasOwn(a, "durationMs"));
+  await delay(10);
+  assert.deepEqual(await p.read(id), a, "idle polls must not trigger a plain watch");
   assert.equal((await p.read(id, a.cursor)).output, "");
   await writeFile(join(p.cwd, "go"), "");
   assert.equal((await p.end(id)).exitCode, 7);
   const b = await p.read(id, a.cursor);
+  assert.equal(b.durationMs, b.endedAt - b.startedAt);
   assert.deepEqual(
     [b.output, b.truncated, b.signal],
     ["done", undefined, null],

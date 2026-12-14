@@ -370,7 +370,7 @@ def agent_prompt_describes_tools_without_recipes():
         lines = [l.strip() for l in system.splitlines()]
         for tool in ["background_run", "background_watch", "background_list", "background_read", "background_cancel"]:
             assert any(l.startswith(f"- {tool}:") and len(l) > len(tool) + 12 for l in lines), f"no snippet for {tool}"
-        assert "Open-ended monitoring requires a user request." in system
+        assert "Open-ended monitoring with background_watch requires a user request." in system
         assert not any(l.startswith("- Use background_") for l in lines)
     finally:
         pi.close()

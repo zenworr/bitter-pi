@@ -59,8 +59,6 @@ const outputs = {
     error: opt(str),
     reason: opt(str),
     source: opt(str),
-    noticeState: opt(str),
-    outcome: opt(str),
     evidence: opt(T.String()),
   }),
 };
@@ -124,7 +122,7 @@ export default function background(pi) {
     "background_run",
     "Start a background Bash job",
     "Run Bash in the background, optionally waking on exit",
-    "Run once in the session directory without stdin or a terminal. wakeOnExit adds a completion watch.",
+    "Start Bash in the session directory without stdin or a terminal. Returns a job ID; wakeOnExit also schedules a wake.",
     object({
       command: str,
       label,
@@ -136,11 +134,11 @@ export default function background(pi) {
   register(
     "background_watch",
     "Watch a job or tool result",
-    "Wake on job exit or a tool result",
-    "Wake on exit (one watch per jobId) or a change from the first tool result (tool, args; default 60s). Optional jq filter wakes on its first non-null output, including false.",
+    "Wake once on job exit or a tool result",
+    "Wake on jobId exit (reuses an existing watch unchanged), or poll tool with args now and every intervalSeconds (default 60). Wake once on change from the first result or on the first non-null jq filter output, even false.",
     object({
       jobId: opt(str),
-      tool: opt(T.String({ minLength: 1, description: "Repeatable result reader." })),
+      tool: opt(T.String({ minLength: 1, description: "Tool to run on each poll." })),
       args: opt(T.Object({}, { additionalProperties: true })),
       filter: opt(str),
       label,
@@ -157,7 +155,7 @@ export default function background(pi) {
     {
       reachesTools: (p) => typeof p.tool === "string" ? [p.tool] : [],
       promptGuidelines: [
-        "Open-ended monitoring requires a user request.",
+        "Open-ended monitoring with background_watch requires a user request.",
       ],
     },
   );
@@ -165,7 +163,7 @@ export default function background(pi) {
     "background_list",
     "List background activities",
     "List this branch’s jobs and watches",
-    "List active jobs and watches. Pass next as after to continue. Navigation or reload clears activities and files.",
+    "List this branch’s jobs and watches (active by default). Pass next as after. Navigation or reload clears activities and files.",
     object({ kind: opt(kind), includeFinished: opt(T.Boolean()), after: opt(str) }),
     c.list,
     { annotations: { readOnlyHint: true } },
@@ -174,7 +172,7 @@ export default function background(pi) {
     "background_read",
     "Read a background result",
     "Read job output or watch evidence",
-    "Job output tail or watch evidence head. Large results include a file path. Pass the previous byte cursor for newer output.",
+    "Job output tail or watch evidence preview. Pass a job’s byte cursor for new output. Large results include a file path. Reading does not cancel a wake.",
     object({
       id: str,
       cursor: opt(T.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER })),

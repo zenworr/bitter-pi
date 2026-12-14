@@ -469,7 +469,9 @@ export function controller(pi) {
         signal: x.signal ?? null,
         reason: x.reason,
         error: x.error,
-        durationMs: (x.endedAt ?? Date.now()) - x.startedAt,
+        ...(x.endedAt !== undefined
+          ? { durationMs: x.endedAt - x.startedAt }
+          : {}),
       };
     if (p.cursor !== undefined) fail("invalid: cursor only applies to jobs");
     return {
