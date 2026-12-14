@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { registerSessionResourceCleanup } from "@earendil-works/pi-ai";
 import { CHANGED, REQUEST } from "./status.mjs";
-import { delivery, clip } from "./notices.ts";
+import { delivery } from "./notices.ts";
 import { readOutput, headOf, fileFields, DEFAULT_MAX_BYTES } from "./output.ts";
 import { outputFiles } from "./files.ts";
 import { later, cancel as cancelTimer } from "./timer.ts";
@@ -25,7 +25,7 @@ const fail = (s) => {
   throw Error(s);
 };
 export function controller(pi) {
-  // Prevent a manager inspection (including nested tool composition) from managing its own scheduler. Other parent calls remain independent.
+  // Prevent a watch inspection (including nested tool composition) from managing its own scheduler. Other parent calls remain independent.
   const inspection = new AsyncLocalStorage();
   function externalControl() {
     if (inspection.getStore()) fail("invalid: recursive background control");
@@ -41,8 +41,7 @@ export function controller(pi) {
     samples = 0,
     projectors = 0,
     physicalJobs = 0,
-    uncertain = false,
-    warming = 0;
+    uncertain = false;
   let scheduledChecks = [],
     queuedProjects = [],
     closing = false;
@@ -84,7 +83,6 @@ export function controller(pi) {
         activation = undefined;
         notices.reset();
         for (const w of active("watch")) {
-          if (w.state === "waiting") warming--;
           w.state = "cancelled";
           w.endedAt = Date.now();
           stopWait(w);
@@ -177,7 +175,6 @@ export function controller(pi) {
       startedAt: Date.now(),
     };
     records.set(x.id, x);
-    warming++;
     changed();
     return x;
   }
@@ -225,7 +222,6 @@ export function controller(pi) {
     ready,
     take,
     changed,
-    () => all().filter((x) => live(x) && x.state !== "ready"),
   );
   function stopWait(w) {
     cancelTimer(w.timer);
@@ -236,34 +232,47 @@ export function controller(pi) {
     w.toolCtx = undefined;
     w.manager = undefined;
   }
-  function finish(w, outcome, evidence) {
-    if (records.get(w?.id) !== w || !w || w.state !== "waiting") return;
-    warming--;
-    w.state = "ready";
-    w.sequence = ++sequence;
-    w.outcome = outcome;
-    w.evidence = evidence ?? "";
-    // Evidence larger than one result (by bytes or lines) also goes to a file, so the agent can read or
-    // search all of it.
-    // Measured escaped, as the result carries it: quotes and backslashes can double the size.
-    if (
-      headOf(w.evidence).truncated ||
-      Buffer.byteLength(JSON.stringify(w.evidence)) > DEFAULT_MAX_BYTES - 4096
-    )
-      files.save(w, w.evidence);
+  async function finish(w, outcome, evidence = "") {
+    if (!w || records.get(w.id) !== w || w.state !== "waiting" || w.saving) return;
     stopWait(w);
+    // Measure escaped text: a single JSON line can double in size on delivery.
+    const h = headOf(evidence);
+    if (h.truncated || Buffer.byteLength(JSON.stringify(evidence)) > DEFAULT_MAX_BYTES - 4096) {
+      const artifact = { id: w.id };
+      w.saving = true;
+      await files.save(artifact, evidence);
+      w.saving = false;
+      if (records.get(w.id) !== w || w.state !== "waiting") {
+        files.remove(artifact.file);
+        return;
+      }
+      Object.assign(w, artifact);
+    }
+    // Job exits already contain a bounded tail. Keep that JSON intact for notices.
+    w.evidence = w.jobId && !w.intent ? evidence : h.content;
+    w.truncated = h.truncated;
+    w.outcome = outcome;
+    if (outcome === "finished") {
+      w.state = outcome;
+      w.endedAt = Date.now();
+      prune("watch");
+    } else {
+      w.state = "ready";
+      w.sequence = ++sequence;
+      notices.notify();
+    }
     changed();
-    notices.notify();
   }
   function finishLink(w, j) {
-    const latest = readOutput(j);
     w.jobFile = j.file;
-    if (w.state !== "waiting") return;
+    if (w.state !== "waiting" || w.saving) return;
+    const latest = readOutput(j);
     const evidence = JSON.stringify({
       jobId: j.id,
       exitCode: j.exitCode,
       signal: j.signal,
       reason: j.reason,
+      error: j.error,
       output: latest.output,
       ...(latest.truncated ? { truncated: true } : {}),
       ...fileFields(j, "output"),
@@ -301,12 +310,13 @@ export function controller(pi) {
     return w;
   }
   function deadline(w, s) {
-    if (s)
-      w.deadline = later(() => {
-        if (w.state === "waiting") w.unanswered = true;
-        if (w.manager) quiet(w, "blocked", "Watch deadline reached");
-        else finish(w, "timeout");
-      }, s * 1000);
+    if (!s) return;
+    w.deadlineAt = w.startedAt + s * 1000;
+    w.deadline = later(() => {
+      if (w.state === "waiting") w.unanswered = true;
+      if (w.manager) blocked(w, "Watch deadline reached");
+      else finish(w, "timeout");
+    }, s * 1000);
   }
   function drain() {
     while (samples < 16 && scheduledChecks.length) {
@@ -316,7 +326,8 @@ export function controller(pi) {
       void f().finally(() => {
         samples--;
         dirty = true;
-        if (!warming && !samples) changed();
+        // Publish the last occupied slot draining, not every unchanged poll.
+        if (!samples && !cache?.counts.waitingWatches) changed();
         drain();
       });
     }
@@ -337,38 +348,19 @@ export function controller(pi) {
       else go();
     });
   }
-  // A blocked watch ends, so hand the creator everything needed to continue: why it stopped, what it was for,
-  // and the manager's last note and probe. The creator can then recreate it, switch to a model-free watch, or ask.
-  function blocked(w, reason) {
+  // Preserve the goal, observation and failing probe, never the private baseline.
+  function blocked(w, reason, inspection) {
     w.unanswered = true;
     const m = w.manager;
-    const text = (v) =>
-      v === undefined
-        ? undefined
-        : typeof v === "string"
-          ? v
-          : JSON.stringify(v);
     const evidence = JSON.stringify({
-      reason: text(reason) ?? "",
+      reason: typeof reason === "string" ? reason : JSON.stringify(reason),
       intent: w.intent,
+      observation: m?.evidence ?? inspection,
       lastNote: m?.note,
-      lastProbe: m?.probe
-        ? { tool: m.probe.tool, args: m.probe.args, filter: m.probe.filter }
-        : undefined,
+      lastProbe: m?.probe,
       jobId: w.jobId,
     });
     return finish(w, "blocked", evidence);
-  }
-  function quiet(w, outcome, evidence) {
-    if (outcome === "blocked") return blocked(w, evidence);
-    warming--;
-    w.state = outcome;
-    w.outcome = outcome;
-    w.evidence = evidence;
-    w.endedAt = Date.now();
-    stopWait(w);
-    prune("watch");
-    changed();
   }
   async function manage(w) {
     const m = w.manager,
@@ -402,26 +394,30 @@ export function controller(pi) {
         }),
       );
       if (signal.aborted) return;
-      if (d.action === "wake") return finish(w, "escalated", d.note);
-      if (d.action !== "rearm")
-        return quiet(w, d.action === "finish" ? "finished" : "blocked", d.note);
+      if (d.action === "wake" || d.action === "finish")
+        return finish(
+          w,
+          d.action === "wake" ? "escalated" : "finished",
+          JSON.stringify({
+            note: d.note,
+            intent: w.intent,
+            observation: m.evidence ?? d.inspection,
+          }),
+        );
+      if (d.action !== "rearm") return blocked(w, d.note, d.inspection);
       m.note = d.note;
       m.evidence = undefined;
       if (d.tool) {
         // A validated nonmatch during inspection breaks the streak just like a scheduled poll.
         if (d.observedNonMatch) m.lastHit = undefined;
-        w.params = { args: d.args, filter: d.filter };
+        w.params = { args: d.args, filter: d.filter, baseline: d.baseline };
         w.probe = d.tool;
         m.probe = { tool: d.tool, args: d.args, filter: d.filter };
       } else m.probe = undefined;
       queue(w, (d.afterSeconds ?? w.interval) * 1000);
     } catch (e) {
       if (!signal.aborted)
-        quiet(
-          w,
-          "blocked",
-          `Manager evaluation failed: ${String(e?.message || e)}`,
-        );
+        blocked(w, `Manager evaluation failed: ${String(e?.message || e)}`);
     } finally {
       clearTimeout(guard);
     }
@@ -437,18 +433,22 @@ export function controller(pi) {
         w.toolCtx.executeTool(w.probe ?? w.source, args, {
           signal,
         });
-      const { result, isError } = await (w.manager
-        ? inspection.run(true, inspect)
-        : inspect());
+      const { result, isError } = await inspection.run(true, inspect);
       if (signal.aborted) return;
+      const { sampleValue, project, changed: changeFrom } =
+        await import("./sample.ts");
+      signal.throwIfAborted();
+      const value = sampleValue(result, isError);
       if (isError)
         return w.manager
-          ? quiet(w, "blocked", "Probe tool returned an error")
-          : finish(w, "tool_error", "Source tool returned an error");
-      const { sampleValue, project } = await import("./sample.ts");
-      signal.throwIfAborted();
-      const value = sampleValue(result);
-      const hit = await projectSlot(() => project(filter, value, signal));
+          ? blocked(w, value)
+          : finish(w, "tool_error", typeof value === "string" ? value : JSON.stringify(value));
+      let hit;
+      if (filter !== undefined)
+        hit = await projectSlot(() => project(filter, value, signal));
+      else if (w.params.baseline === undefined)
+        w.params.baseline = JSON.stringify(value);
+      else hit = changeFrom(value, w.params.baseline);
       if (signal.aborted) return;
       if (hit && w.manager) {
         // A broad predicate may remain true for hours. Don't buy another evaluation for the same observation
@@ -462,7 +462,7 @@ export function controller(pi) {
         w.manager.evidence = hit;
         w.params = undefined;
         await manage(w);
-      } else if (hit) finish(w, "match", hit);
+      } else if (hit) return finish(w, "match", hit);
       else {
         if (w.manager) w.manager.lastHit = undefined;
         queue(w, w.interval * 1000);
@@ -470,8 +470,8 @@ export function controller(pi) {
     } catch (e) {
       if (!signal.aborted)
         w.manager
-          ? quiet(w, "blocked", `Probe failed: ${String(e?.message)}`)
-          : finish(w, "check_error", String(e.message));
+          ? blocked(w, `Probe failed: ${String(e?.message ?? e)}`)
+          : finish(w, "check_error", String(e?.message ?? e));
     }
   }
   function queue(w, ms) {
@@ -514,7 +514,6 @@ export function controller(pi) {
       j.resolve();
       if (j.reason === "cleanup_error") uncertain = true;
       if (records.has(j.id)) {
-        warming--;
         const watch = records.get(j.link);
         if (watch) finishLink(watch, j);
         prune("job");
@@ -579,12 +578,12 @@ export function controller(pi) {
     let matches = names.includes(p.tool)
       ? [p.tool]
       : names.filter((n) => alias(n) === p.tool);
-    if (matches.length !== 1 || matches[0] === "background_watch")
+    if (matches.length !== 1 || ["background_run", "background_watch", "background_cancel"].includes(matches[0]))
       fail("invalid: ambiguous, recursive or unavailable source");
     const w = add("watch", p.label);
     Object.assign(w, {
       source: matches[0],
-      params: p,
+      params: { args: p.args, filter: p.filter },
       interval: p.intervalSeconds ?? 60,
       ctrl: new AbortController(),
       toolCtx: c,
@@ -600,6 +599,7 @@ export function controller(pi) {
       return {
         ...base,
         ...readOutput(x, p.cursor),
+        watchId: records.has(x.link) ? x.link : undefined,
         exitCode: x.exitCode ?? null,
         signal: x.signal ?? null,
         reason: x.reason,
@@ -607,15 +607,15 @@ export function controller(pi) {
         durationMs: (x.endedAt ?? Date.now()) - x.startedAt,
       };
     if (p.cursor !== undefined) fail("invalid: cursor only applies to jobs");
-    // Like Pi's own tools: at most one result's worth, with the full evidence in a file.
-    const h = headOf(x.evidence ?? "");
     return {
       ...base,
       source: x.source,
       noticeState: x.state,
       outcome: x.outcome,
-      evidence: h.content,
-      ...(h.truncated ? { truncated: true } : {}),
+      intervalSeconds: x.interval,
+      deadlineAt: x.deadlineAt,
+      evidence: x.evidence ?? "",
+      ...(x.truncated ? { truncated: true } : {}),
       ...fileFields(x, "evidence"),
       ...(x.deliveryError ? { error: x.deliveryError } : {}),
     };
@@ -625,7 +625,6 @@ export function controller(pi) {
     const x = get(p.id);
     let did = false;
     if (x.kind === "watch" && live(x) && !x.proposed) {
-      if (x.state === "waiting") warming--;
       stopWait(x);
       x.state = "cancelled";
       x.endedAt = Date.now();
@@ -646,7 +645,6 @@ export function controller(pi) {
     notices.reset();
     for (const x of records.values()) if (x.kind === "watch") stopWait(x);
     records.clear();
-    warming = 0;
     const work = [...jobs];
     for (const j of work) j.stop?.("cancelled");
     changed();
@@ -689,9 +687,6 @@ export function controller(pi) {
     offDispose = undefined;
     return reset(true);
   });
-  pi.on("cache_warming_decision", () =>
-    warming > 0 ? { action: "warm" } : undefined,
-  );
   return {
     start,
     retry: notices.retry,
@@ -699,18 +694,16 @@ export function controller(pi) {
     read,
     cancel,
     snapshot,
-    list: ({ kind, includeFinished }) => ({
-      ...(uncertain
-        ? {
-            warning:
-              "Process group cleanup could not be confirmed; inspect the host before a manual reload.",
-          }
-        : {}),
-      items: all()
-        .filter(
-          (x) => (!kind || x.kind === kind) && (includeFinished || live(x)),
-        )
-        .map((x) => ({ ...metadata(x), label: x.label })),
-    }),
+    list: ({ kind, includeFinished, after }) => {
+      const rows = all();
+      return {
+        ...(uncertain
+          ? { warning: "Process group cleanup could not be confirmed; inspect the host before a manual reload." }
+          : {}),
+        items: (after ? rows.slice(rows.indexOf(get(after)) + 1) : rows)
+          .filter((x) => (!kind || x.kind === kind) && (includeFinished || live(x)))
+          .map((x) => ({ ...metadata(x), label: x.label })),
+      };
+    },
   };
 }

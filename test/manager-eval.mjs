@@ -13,7 +13,7 @@ import {
   SessionManager,
 } from "@earendil-works/pi-coding-agent";
 import { evaluate, resolveSelection } from "../src/manager.ts";
-import { project } from "../src/sample.ts";
+import { changed, project } from "../src/sample.ts";
 const cwd = await mkdtemp(join(tmpdir(), "pi-bg-manager-eval-"));
 const providerPath = process.env.BACKGROUND_EVAL_EXTENSION;
 assert(
@@ -161,34 +161,22 @@ try {
       usage: (r) => bills.push(r.usage),
     });
     let probeOK = true;
-    if (want === "rearm" && details)
+    if (want === "rearm") {
+      const check = (v) =>
+        decision.filter === undefined
+          ? changed(v, decision.baseline)
+          : project(decision.filter, v, signal);
+      const current = details ? JSON.parse(details) : { id: 42, state: status };
+      const failed = details
+        ? { tests: "failed", failure: "assertion", retry: null }
+        : { id: 42, state: "failed: code error" };
       probeOK =
         decision.action === "rearm" &&
-        decision.tool === "build_details" &&
-        !!(await project(
-          decision.filter,
-          { tests: "failed", failure: "assertion", retry: null },
-          signal,
-        )) &&
+        decision.tool === (details ? "build_details" : tool.name) &&
         Number(decision.args?.id) === 42 &&
-        !(await project(
-          decision.filter,
-          decision.tool === "build_details"
-            ? JSON.parse(details)
-            : { id: 42, state: status },
-          signal,
-        ));
-    if (want === "rearm" && !details)
-      probeOK =
-        decision.action === "rearm" &&
-        decision.tool === tool.name &&
-        Number(decision.args?.id) === 42 &&
-        !(await project(decision.filter, { id: 42, state: status }, signal)) &&
-        !!(await project(
-          decision.filter,
-          { id: 42, state: "failed: code error" },
-          signal,
-        ));
+        !(await check(current)) &&
+        !!(await check(failed));
+    }
     const ok =
       decision.action === want &&
       probeOK &&

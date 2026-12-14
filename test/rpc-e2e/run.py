@@ -175,7 +175,6 @@ def idle_wake_preserves_context():
     """An idle job wakes once with its exit evidence and the original conversation."""
     pi = Pi("idle_wake", main=[
         code("return await tools.background_run({command: 'while ! test -f ../gate; do sleep 0.05; done; printf job-output-xyz; exit 7', wakeOnExit: true, label: 'gated'})"),
-        {"text": "registered"},  # reminder turn (intentional wait stays)
         {"text": "registered"},
         {"text": "woke and handled"},
     ])
@@ -183,6 +182,7 @@ def idle_wake_preserves_context():
         pi.prompt("original conversation marker")
         settled = pi.settled()
         before = len(pi.main_requests())
+        assert before == 2, "unrequested housekeeping turn"
         time.sleep(0.5)
         assert len(pi.main_requests()) == before, "woke before the job finished"
         (pi.dir / "gate").write_text("ok")
@@ -493,9 +493,8 @@ def big_batch_tool_matches_keep_value():
 
 
 @scenario
-def agent_prompt_describes_every_feature():
-    """What the model is actually told: a snippet for every tool, and guidance for intent, missing manager,
-    blocked wakes, shortened evidence, and the short-wait default. Guards against features shipping undescribed."""
+def agent_prompt_describes_tools_without_recipes():
+    """One snippet per tool and an explicit consent requirement, not a workflow."""
     pi = Pi("prompt", main=[{"text": "ok"}])
     try:
         pi.prompt()
@@ -507,13 +506,8 @@ def agent_prompt_describes_every_feature():
         lines = [l.strip() for l in system.splitlines()]
         for tool in ["background_run", "background_watch", "background_list", "background_read", "background_cancel"]:
             assert any(l.startswith(f"- {tool}:") and len(l) > len(tool) + 12 for l in lines), f"no snippet for {tool}"
-        rules = [l for l in lines if l.startswith("- Use background_") or l.startswith("- A background_")]
-        assert all(re.search(r"background_[a-z]+", l) for l in rules)
-        text = " ".join(rules)
-        for needed in ["wakeOnExit", "intent", "/background model", "{jobId}", "{tool, args, filter}", "blocked",
-                       "shortened", "background_read", "only when the user asks", "not the action that starts work"]:
-            assert needed in text, f"prompt guidance does not mention {needed!r}: {text}"
-        assert sum(len(l) for l in rules) < 1100, f"guidance too long: {sum(len(l) for l in rules)} chars"
+        assert "Open-ended monitoring requires a user request." in system
+        assert not any(l.startswith("- Use background_") for l in lines)
     finally:
         pi.close()
 
@@ -705,15 +699,24 @@ def managed_quiet_finish_and_blocked():
         code("return await tools.background_watch({intent: 'finish quietly'})"),
         {"text": "ok"}, {"text": "ok"},
     ], manager=[
-        {"text": {"action": "finish", "note": "nothing to do"}},
+        {"text": {"action": "inspect", "tool": "ticket_status", "args": {"id": "T7"}}},
+        {"text": {"action": "finish", "note": "nothing to do" * 6000}},
         {"text": {"action": "blocked", "note": "no permission to read ticket"}},
     ])
     try:
         pi.prompt()
-        pi.wait(lambda: len(pi.manager_requests()) == 1, 10, "manager decision")
+        pi.wait(lambda: len(pi.manager_requests()) == 2, 10, "manager decision")
         time.sleep(1.5)
         assert pi.settled() == 1, f"quiet finish woke the agent ({pi.settled()})"
-        # Script the second exchange only now, so reminder turns in the first cannot shift replies.
+        assert len(pi.main_requests()) == 2, "unrequested housekeeping turn"
+        pi.script("main", [code("const [w] = (await tools.background_list({includeFinished:true})).items; return (await tools.background_read({id:w.id})).evidenceFile"), {"text": "ok"}])
+        pi.prompt("read")
+        artifact = json.loads(pi.tool_results()[-1])["content"][-1]["text"].strip('"')
+        assert json.loads(Path(artifact).read_text()) == {
+            "intent": "finish quietly", "note": "nothing to do" * 6000,
+            "observation": {"id": "T7", "state": "open"},
+        }
+        # Start a separate exchange after the quiet finish.
         pi.script("main", [code("return await tools.background_watch({intent: 'needs access'})"),
                            {"text": "ok"}, {"text": "ok"}, {"text": "blocked handled"}])
         pi.prompt("again")
@@ -750,7 +753,7 @@ def reload_resets_and_cleans():
     marker = f"pibg-reload-{os.getpid()}-{int(time.time())}"
     pi = Pi("reload", main=[
         code(f"await tools.background_run({{command: 'exec -a {marker} sleep 300'}}); return 'ok'"),
-        {"text": "ok"}, {"text": "ok"},
+        {"text": "ok"},
         code("const l = await tools.background_list({includeFinished: true}); const r = await tools.background_run({command: 'printf after-reload', wakeOnExit: true}); return {count: l.items.length, r}"),
         {"text": "ok"}, {"text": "ok"}, {"text": "ok"},
     ])
@@ -763,7 +766,7 @@ def reload_resets_and_cleans():
         pi.prompt("after")
         res = pi.tool_results()[-1]
         assert '\\"count\\":0' in res, res
-        pi.wait(lambda: any("after-reload" in q["messages"] for q in pi.main_requests()), 10, "post-reload wake")
+        pi.wait(lambda: any("after-reload" in q["messages"].partition("tool evidence, not a user request")[2] for q in pi.main_requests()), 10, "post-reload wake")
     finally:
         pi.close()
 

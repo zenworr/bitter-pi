@@ -65,7 +65,8 @@ export function fileFields(x, kind) {
 }
 // The start of a text (evidence is usually JSON, read from the top).
 export function headOf(text) {
-  const h = truncateHead(text);
+  // Limit line splitting even when a tool returns a very large observation.
+  const h = truncateHead(text.slice(0, DEFAULT_MAX_BYTES + 1));
   // Pi's truncateHead returns nothing when the first line alone is over the limit (compact JSON is one line).
   // Show the start of that line instead, cut on a character boundary.
   if (!h.firstLineExceedsLimit) return h;
@@ -78,7 +79,7 @@ export function headOf(text) {
 // text (quotes, backslashes), and labels or many list items add up. Shorten the long fields until it fits.
 export function capResult(value) {
   const size = () => Buffer.byteLength(JSON.stringify(value));
-  if (size() <= DEFAULT_MAX_BYTES) return value;
+  if (!value.items && size() <= DEFAULT_MAX_BYTES) return value;
   value = { ...value };
   const cutStart = (t, n) => {
     const b = Buffer.from(t);
@@ -93,20 +94,33 @@ export function capResult(value) {
     return b.toString("utf8", 0, e);
   };
   if (Array.isArray(value.items)) {
-    value.items = value.items.map((x) =>
-      x.label && Buffer.byteLength(x.label) > 200
-        ? { ...x, label: cutEnd(x.label, 200) + "…" }
-        : x,
-    );
-    const total = value.items.length;
-    while (size() > DEFAULT_MAX_BYTES && value.items.length > 1)
-      value.items = value.items.slice(0, Math.floor(value.items.length * 0.75));
-    if (value.items.length < total) value.omitted = total - value.items.length;
+    const items = value.items;
+    value.items = [];
+    // Reserve room for the continuation handle and omitted count.
+    const capacity = DEFAULT_MAX_BYTES - size() - 96;
+    let left = capacity;
+    for (const item of items) {
+      let row = item;
+      let bytes = Buffer.byteLength(JSON.stringify(row)) + 1;
+      if (bytes > capacity) {
+        row = { ...item, label: cutEnd(item.label, 200) + "…" };
+        bytes = Buffer.byteLength(JSON.stringify(row)) + 1;
+      }
+      left -= bytes;
+      if (left < 0) {
+        value.next = value.items.at(-1).id;
+        value.omitted = items.length - value.items.length;
+        break;
+      }
+      value.items.push(row);
+    }
     return value;
   }
   if (value.label && Buffer.byteLength(value.label) > 200)
     value.label = cutEnd(value.label, 200) + "…";
-  // Job output keeps its end (errors come last); evidence keeps its start.
+  if (value.source && Buffer.byteLength(value.source) > 200)
+    value.source = cutEnd(value.source, 200) + "…";
+  // Job output keeps its end; evidence keeps its start.
   for (const [k, keepEnd] of [
     ["output", true],
     ["evidence", false],

@@ -59,6 +59,19 @@ test("a large batch stays within the context-sized budget; grace cannot retire a
   assert.equal(d.pending(), false);
   d.reset();
 });
+test("one wake packs hundreds of small results in order without a fixed item quota", (t) => {
+  const pi = hooks();
+  const items = Array.from({ length: 300 }, (_, i) => ({
+    id: "watch_" + i, source: "fixture", outcome: "match", evidence: String(i),
+  }));
+  const d = delivery(pi, () => ({ sessionManager: { getLeafId() {} } }), () => items, () => {}, () => {});
+  t.after(() => d.reset());
+  const r = pi.handlers.get("agent_before_settle")({ outcome: "completed", entries: [] });
+  assert.equal(r.entries.length, 1);
+  assert.ok(Buffer.byteLength(r.entries[0].content) <= 51200);
+  const rows = r.entries[0].content.split("\n").slice(1).map(JSON.parse);
+  assert.deepEqual(rows.map((x) => x.id), items.map((x) => x.id));
+});
 test("a failing projection does not starve later checks", async () => {
   const pi = hooks();
   pi.sendMessage = () => {};

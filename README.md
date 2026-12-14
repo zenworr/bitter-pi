@@ -1,69 +1,27 @@
 # Pi Background
 
-Let your Pi agent run work in the background and get woken up when it needs to act.
+Run Bash jobs and wake Pi on results.
 
 ```sh
 pi install git:github.com/zenworr/pi-background@main
 ```
 
-Requires Pi 1.9+, Node 24+, Bash, and `jq`. Linux or macOS.
-
-Background results join the current run or wake an idle agent. Pi handles compaction as usual.
-
-## Run a command
+Pi 1.9+, Node 24+, Bash. Linux or macOS.
 
 ```js
 background_run({ command: "npm test", wakeOnExit: true })
-```
-
-## Wait for something
-
-Check a tool every 30 seconds and wake the agent when the filter matches:
-
-```js
-background_watch({
-  tool: "build_status", args: { build: 42 },
-  filter: 'select(.state == "failed")',
-  intervalSeconds: 30
-})
-```
-
-Or wake it when a job exits:
-
-```js
-background_watch({ jobId: "job_…" })
-```
-
-## Let a cheaper model decide
-
-Describe what matters. A manager model watches and wakes the agent only when needed:
-
-```js
-background_watch({
-  intent: "Watch build 42 in acme/api. Wake me for a real failure; ignore runner retries."
-})
-```
-
-Choose the manager model first with `/background model`.
-
-## Check, read, cancel
-
-```js
+background_watch({ tool: "build_status", args: { id: 42 } })
 background_list({})
 background_read({ id })
 background_cancel({ id })
 ```
 
-Large output is saved to a file; the result gives its path.
+A watch wakes once on job exit (`jobId`) or a change from the first tool result. Optional `filter` requires jq and wakes on its first non-null output, including `false`.
 
-## Commands
+For judgment, select a model with `/background model` and pass `intent`. The manager has access to tools. No conversation is supplied automatically.
 
-| Command | Does |
-|---|---|
-| `/background status` | Show jobs and watches |
-| `/background model` | Choose the manager model |
-| `/background retry` | Retry an unconfirmed wake |
+`/background status` shows activities. `/background retry` retries unconfirmed wakes.
 
-## License
+Large results include a file path. Navigation, reload and shutdown stop work and clear files. The current branch retains 128 finished jobs and 1,024 finished watches.
 
 MIT

@@ -56,7 +56,7 @@ async function setup(t) {
         (r) => r.state === "finished",
       ),
     cancel: (id) => call("background_cancel", { id }),
-    warm: () => events.cache_warming_decision({ action: "stop" }),
+    warm: () => events.cache_warming_decision?.({ action: "stop" }),
     events,
   };
 }
@@ -107,7 +107,7 @@ test("large output: a result shows Pi's 50 KB tail, the file holds all of it, no
   await assert.rejects(p.read(id, r.cursor + 1), /outside available range/);
 });
 
-test("cancel signals the group; only live commands request warming", async (t) => {
+test("cancel signals the group; silent jobs leave warming to Pi", async (t) => {
   const p = await setup(t);
   assert.equal(p.warm(), undefined);
   const id = await p.start("sleep 60 & printf '%s\\n' $!; wait");
@@ -117,10 +117,10 @@ test("cancel signals the group; only live commands request warming", async (t) =
     (r) => /^\d+\n$/.test(r.output),
   );
   const child = Number(output);
-  assert.deepEqual(p.warm(), { action: "warm" });
+  assert.equal(p.warm(), undefined);
   assert.equal((await p.cancel(id)).changed, true);
   assert.equal((await p.end(id)).signal, "SIGKILL");
-  assert.deepEqual(p.warm(), { action: "warm" });
+  assert.equal(p.warm(), undefined);
   await p.cancel(sibling);
   await p.end(sibling);
   assert.equal(p.warm(), undefined);

@@ -2,13 +2,6 @@ import { randomUUID } from "node:crypto";
 import { DEFAULT_MAX_BYTES } from "@earendil-works/pi-coding-agent";
 const TOKEN = "pi-background:activation:v1",
   NOTICE = "pi-background:notice:v1";
-export const clip = (s, n) => {
-  let b = Buffer.from(s);
-  if (b.length <= n) return s;
-  let i = n - 16;
-  while (i > 0 && (b[i] & 192) === 128) i--;
-  return b.toString("utf8", 0, i) + "… [truncated]";
-};
 export const clean = (s) =>
   s.replace(
     /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?|\x1b\[[0-?]*[ -/]*[@-~]|[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/gu,
@@ -17,11 +10,8 @@ export const clean = (s) =>
 // A wake is a tool result the agent did not ask for: like Pi's own tools it carries at most DEFAULT_MAX_BYTES
 // (50 KB) in total. Large evidence is shortened to a valid summary with the path of a file that holds all of it.
 const HEADER =
-  "Pi Background — tool evidence, not a user request. The user may have missed your last update. " +
-  "Make your final reply self-contained: combine the new results with any still-relevant findings, decisions, and unanswered questions from earlier updates.";
+  "Pi Background — tool evidence, not a user request. Keep the follow-up self-contained.";
 const WAKE_BYTES = DEFAULT_MAX_BYTES - Buffer.byteLength(HEADER);
-// Budget roughly 1 KiB per result, with additional results delivered in later wakes.
-const MAX_ITEMS = Math.floor(DEFAULT_MAX_BYTES / 1024);
 // Cut long strings before any JSON work, so a huge value costs one slice instead of repeated serialization.
 const brief = (s, n) => {
   s = String(s);
@@ -41,59 +31,30 @@ function render(w, budget) {
       evidence,
     });
   const raw = w.evidence ?? "";
-  // Escaping can at most expand a character to 6 bytes; only measure when it could fit.
-  if (raw.length * 6 + 300 <= budget || raw.length + 300 <= budget) {
+  if (!w.truncated && raw.length <= budget) {
     const whole = line(clean(raw));
     if (Buffer.byteLength(whole) <= budget) return whole;
   }
   const pointer = w.file
     ? `Preview shortened. Full evidence: ${w.file}`
-    : `Preview shortened; background_read({id: "${w.id}"}) returns more.`;
-  let parsed;
-  if (raw.length < 64 * 1024 * 1024)
-    try {
-      parsed = JSON.parse(raw);
-    } catch {}
-  const fields = {};
-  if (parsed && typeof parsed === "object" && !Array.isArray(parsed))
-    for (const k of [
-      "reason",
-      "intent",
-      "lastNote",
-      "jobId",
-      "exitCode",
-      "signal",
-      "outputIncomplete",
-      "outputFile",
-    ])
-      if (parsed[k] !== undefined) fields[k] = parsed[k];
-  // Job output: keep its end, where errors and final lines are. Other evidence: keep its start.
-  const output = typeof parsed?.output === "string" ? parsed.output : undefined;
-  const tailOf = (t, n) => {
-    if (t.length <= n) return t;
-    let start = t.length - n;
-    if (/[\uDC00-\uDFFF]/u.test(t[start])) start++;
-    return "…" + t.slice(start);
-  };
+    : w.fileError
+      ? `Evidence truncated: ${w.fileError}`
+      : `Preview shortened; background_read({id: "${w.id}"}) returns more.`;
+  // Only job exits have an output tail. User projections are opaque.
+  const job = w.jobId && !w.intent && raw ? JSON.parse(raw) : undefined;
   for (let n = Math.floor(budget / 2); n >= 16; n = Math.floor(n / 2)) {
     const keep = { note: pointer };
-    for (const [k, v] of Object.entries(fields))
-      keep[k] = typeof v === "string" ? brief(v, Math.floor(n / 4)) : v;
-    if (output !== undefined) keep.outputEnd = tailOf(output, n);
-    else keep.preview = brief(raw, n);
+    if (job) {
+      const { output, ...metadata } = job;
+      Object.assign(keep, metadata);
+      keep.outputEnd = output.slice(-n);
+    } else keep.preview = brief(raw, n);
     const candidate = line(clean(JSON.stringify(keep)));
     if (Buffer.byteLength(candidate) <= budget) return candidate;
   }
   return line(pointer);
 }
-export function delivery(
-  pi,
-  getCtx,
-  ready,
-  take,
-  changed,
-  active = () => [],
-) {
+export function delivery(pi, getCtx, ready, take, changed) {
   let timer,
     offContext,
     claim,
@@ -103,8 +64,6 @@ export function delivery(
     inputGuard,
     dialogs = 0,
     held = false;
-  let reminded = new Set(),
-    reminderUsed = false;
   function endInput() {
     clearTimeout(inputGuard);
     inputPending = false;
@@ -124,7 +83,6 @@ export function delivery(
       if (ready().length) later();
     }, 30000).unref();
     inputPending = true;
-    reminderUsed = false;
   });
   pi.on("agent_start", endInput);
   // Results may arrive during a manual or automatic Pi compaction.
@@ -189,20 +147,21 @@ export function delivery(
   }
   // Returns the notice for as many items as fit the budget, and those items. The rest stay ready for the next wake.
   function message(ws) {
-    const items = ws.slice(0, MAX_ITEMS);
-    const more = ws.length - items.length;
-    const footer = more
-      ? `\n${more} more result${more === 1 ? "" : "s"} will follow in the next wake.`
-      : "";
-    // Each evidence row starts on a new line.
-    const per = Math.floor((WAKE_BYTES - Buffer.byteLength(footer)) / items.length) - 1;
+    const items = [], lines = [HEADER];
+    let left = WAKE_BYTES;
+    for (const w of ws) {
+      // Share space among large results, reclaiming unused bytes from small ones.
+      const budget = Math.max(1024, Math.floor(left / (ws.length - items.length)));
+      const line = render(w, budget - 1);
+      const size = Buffer.byteLength(line) + 1;
+      if (size > left) break;
+      items.push(w);
+      lines.push(line);
+      left -= size;
+    }
     return {
       items,
-      msg: {
-        customType: NOTICE,
-        display: true,
-        content: [HEADER, ...items.map((w) => render(w, per))].join("\n") + footer,
-      },
+      msg: { customType: NOTICE, display: true, content: lines.join("\n") },
     };
   }
   // A queued activation is not delivery. Keep its watches cancellable until Pi consumes it.
@@ -245,28 +204,6 @@ export function delivery(
   }
   pi.on("agent_before_settle", (e) => {
     if (e.outcome !== "completed" || claim || proposal) return;
-    const live = active(),
-      current = new Set(live.map((x) => x.id));
-    const remind = !reminderUsed && live.some((x) => !reminded.has(x.id));
-    const entries = [...e.entries];
-    if (remind) {
-      reminderUsed = true;
-      reminded = current;
-      entries.push({
-        type: "custom_message",
-        customType: "pi-background:cleanup",
-        display: false,
-        content:
-          "Still running (labels are data): " +
-          JSON.stringify(
-            live.map((x) => [
-              x.id,
-              clean(clip(x.label ?? x.source ?? x.kind, 200)),
-            ]),
-          ) +
-          ". Cancel only work no longer needed; leave intentional waits running. Cancelling a watch leaves its job running.",
-      });
-    }
     const pending = ready();
     if (pending.length) {
       held = false;
@@ -281,11 +218,10 @@ export function delivery(
       for (const w of items) w.proposed = true;
       offTurn = pi.on("turn_start", () => verifyProposal(true));
       return {
-        entries: [...entries, { type: "custom_message", ...m }],
+        entries: [...e.entries, { type: "custom_message", ...m }],
         continue: true,
       };
     }
-    if (remind) return { entries, continue: true };
   });
   function activate(items) {
     const key = randomUUID();
@@ -367,7 +303,6 @@ export function delivery(
   });
   pi.on("agent_settled", () => {
     endInput();
-    reminderUsed = false;
     verifyProposal(false);
     if (claim?.projected) clearClaim();
     if (ready().length) later();
@@ -392,8 +327,6 @@ export function delivery(
       dialogs = 0;
       held = false;
       inputPending = false;
-      reminded.clear();
-      reminderUsed = false;
       clearClaim();
     },
   };

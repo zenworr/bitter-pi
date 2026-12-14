@@ -1,4 +1,5 @@
 import test from "node:test";
+import { readFile, stat } from "node:fs/promises";
 import assert from "node:assert/strict";
 import { setTimeout as delay } from "node:timers/promises";
 import extension from "../src/index.ts";
@@ -83,6 +84,8 @@ test("attach to retained exit once; queued activation projects evidence only for
   assert.equal(f.sent.length, 0);
   const a = await f.call("watch", { jobId: id });
   assert.deepEqual(a, await f.call("watch", { jobId: id }));
+  assert.equal((await f.call("read", { id })).watchId, a.id);
+  assert.equal((await f.call("read", a)).linkedJobId, id);
   await until(() => f.sent.length);
   let token = f.sent[0];
   assert.ok(!JSON.stringify(token).includes("needle"));
@@ -165,4 +168,72 @@ test("invalid watch parameters are rejected; large arguments are accepted", asyn
     filter: "empty",
   });
   assert.match(w.id, /^watch_/);
+});
+test("no filter: first sample is private, identical samples wait, null and false wake without jq", async (t) => {
+  const old = process.env.PATH;
+  process.env.PATH = "";
+  t.after(() => { process.env.PATH = old; });
+  const calls = [0, 0];
+  const f = fixture(t, async (_, { i }) => ({
+    result: { structuredContent: ++calls[i] < 3 ? { key: "baseline" } : [null, false][i] },
+  }));
+  f.busy();
+  const watches = await Promise.all([0, 1].map((i) => f.call("watch", {
+    tool: "read-fake", args: { i }, intervalSeconds: 1, timeoutSeconds: 5,
+  })));
+  await until(() => calls.every((n) => n >= 2));
+  for (const w of watches) {
+    const r = await f.call("read", w);
+    assert.equal(r.state, "waiting");
+    assert.equal(r.deadlineAt - r.startedAt, 5000);
+    assert.equal(r.intervalSeconds, 1);
+    assert.doesNotMatch(JSON.stringify(r), /baseline/);
+  }
+  await until(() => f.snapshot().counts.readyNotices === 2);
+  const results = await Promise.all(watches.map((w) => f.call("read", w)));
+  assert.deepEqual(results.map((r) => r.evidence), ["null", "false"]);
+  assert.deepEqual(calls, [3, 3]);
+});
+test("source failures preserve the tool's message, including oversized evidence", async (t) => {
+  const reason = "fixture missing key 42\n".repeat(5000);
+  const f = fixture(t, async () => ({
+    isError: true, result: { content: [{ type: "text", text: reason }], structuredContent: {} },
+  }));
+  const w = await f.call("watch", { tool: "read-fake", args: {} });
+  await until(() => f.sent.length);
+  const r = await f.call("read", w);
+  assert.equal(r.outcome, "tool_error");
+  assert.equal(r.truncated, true);
+  assert.match(r.evidence, /missing key 42/);
+  assert.equal(await readFile(r.evidenceFile, "utf8"), reason);
+  assert.equal((await stat(r.evidenceFile)).mode & 0o777, 0o600);
+  await f.emit("session_tree", {});
+  await assert.rejects(stat(r.evidenceFile), { code: "ENOENT" });
+});
+test("background controls cannot be scheduled, directly or through a reader", async (t) => {
+  const f = fixture(t, () => f.call("run", { command: "true" }));
+  for (const tool of ["background_run", "background_watch", "background_cancel"]) {
+    f.ctx.tools.push({ name: tool });
+    await assert.rejects(f.call("watch", { tool, args: {} }), /recursive/);
+  }
+  const w = await f.call("watch", { tool: "read-fake", args: {} });
+  await until(() => f.sent.length);
+  assert.match((await f.call("read", w)).evidence, /recursive/);
+  assert.equal(f.snapshot().counts.runningJobs, 0);
+});
+test("list continuations enumerate every handle even if a previous page stops", async (t) => {
+  const f = fixture(t, async () => ({ result: { structuredContent: 0 } }));
+  const ids = await Promise.all(Array.from({ length: 500 }, async () =>
+    (await f.call("watch", { tool: "read-fake", args: {}, label: "a".repeat(200) })).id));
+  const seen = [];
+  let after;
+  do {
+    const page = await f.call("list", { after });
+    assert.ok(Buffer.byteLength(JSON.stringify(page)) <= 51200);
+    seen.push(...page.items.map((x) => x.id));
+    assert.equal(page.omitted ?? 0, ids.length - seen.length);
+    after = page.next;
+    if (after) await f.call("cancel", { id: after });
+  } while (after);
+  assert.deepEqual(seen, ids);
 });

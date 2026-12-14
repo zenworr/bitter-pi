@@ -33,7 +33,7 @@ const child = execFile(
         ? {
             error:
               err.code === "ENOENT"
-                ? "jq is required for tool watches"
+                ? "jq is required for explicit filters"
                 : err.killed
                   ? "jq filter did not finish within 5 minutes"
                   : `jq failed: ${String(err.message).trim()}`,

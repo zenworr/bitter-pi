@@ -247,28 +247,30 @@ for (const mode of [
     try {
       if (mode === "cleanup") {
         await prompt;
+        assert.equal(calls, 2); // No housekeeping inference.
+        await session.prompt("Cancel the temporary job");
         assert.equal(calls, 4);
-        assert.match(observed[2], /Still running/);
+        assert.doesNotMatch(observed[2], /Still running/);
         assert.match(observed[3], /cancelled.{0,8}:true/);
         assert.match(observed[3], /kept.{0,8}:.{0,8}intentional/);
         return;
       }
       if (mode === "managed-exit") {
         await prompt;
-        assert.equal(calls, 3);
+        assert.equal(calls, 2);
         assert.equal(managerCalls, 0);
         writeFileSync(join(cwd, "gate"), "ok");
-        await until(() => calls >= 4);
+        await until(() => calls >= 3);
         assert.equal(managerCalls, 2);
         assert.equal(hits, 1);
         assert.equal(compactions, 0);
-        assert.match(observed[3], /code regression/);
-        assert.match(observed[3], /parent-secret/);
+        assert.match(observed[2], /code regression/);
+        assert.match(observed[2], /parent-secret/);
         return;
       }
       if (mode === "mcp") {
         await prompt;
-        assert.equal(calls, 3); // includes one pre-settle cleanup reminder
+        assert.equal(calls, 2);
         await delay(200);
         writeFileSync(
           inbox,
@@ -279,10 +281,10 @@ for (const mode of [
             ],
           }),
         );
-        await until(() => calls >= 4);
-        assert.equal(calls, 4);
-        assert.match(observed[3], /mcp-nonce/);
-        assert.doesNotMatch(observed[3], /not-for-provider/);
+        await until(() => calls >= 3);
+        assert.equal(calls, 3);
+        assert.match(observed[2], /mcp-nonce/);
+        assert.doesNotMatch(observed[2], /not-for-provider/);
         await session.extensionRunner.emit({
           type: "session_shutdown",
           reason: "quit",
@@ -291,7 +293,7 @@ for (const mode of [
       }
       if (["idle-job", "cancel-tree", "stale-token"].includes(mode)) {
         await prompt;
-        assert.equal(calls, 3); // includes one pre-settle cleanup reminder
+        assert.equal(calls, 2);
         assert.equal(first, true);
         if (mode === "stale-token")
           await session.extensionRunner.emit({
@@ -316,21 +318,21 @@ for (const mode of [
           });
           assert.equal(result.cancelled, true);
           assert.equal(ready, true);
-          assert.equal(calls, 3);
+          assert.equal(calls, 2);
         } else writeFileSync(join(cwd, "gate"), "ok");
         if (mode === "stale-token") {
           await delay(200);
-          assert.equal(calls, 3);
+          assert.equal(calls, 2);
           return;
         }
-        await until(() => calls >= 4);
+        await until(() => calls >= 3);
         await delay(200);
-        assert.equal(calls, 4);
-        const last = JSON.parse(observed[3]).filter((m) =>
+        assert.equal(calls, 3);
+        const last = JSON.parse(observed[2]).filter((m) =>
           JSON.stringify(m).includes("Pi Background — tool evidence"),
         );
         assert.equal(last.length, 1);
-        assert.match(JSON.stringify(last), /self-contained.*unanswered questions/);
+        assert.match(JSON.stringify(last), /self-contained/);
         assert.match(JSON.stringify(last), /fixture-job-value/);
         assert.match(JSON.stringify(last), /23/);
         return;
@@ -379,7 +381,7 @@ for (const mode of [
       if (mode === "reject-draft") assert.equal(rejected, 1);
       assert.match(observed[2], /tool evidence, not a user request/);
       // Both results share one reminder, not one per watch.
-      assert.equal(observed[2].match(/self-contained.*?unanswered questions/g)?.length, 1);
+      assert.equal(observed[2].match(/self-contained/g)?.length, 1);
     } finally {
       if (mode === "cleanup")
         await session.extensionRunner.emit({

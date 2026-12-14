@@ -1,4 +1,5 @@
-import { mkdtempSync, createWriteStream, writeFileSync, rmSync } from "node:fs";
+import { mkdtempSync, createWriteStream, rmSync } from "node:fs";
+import { writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
@@ -54,14 +55,15 @@ export function outputFiles({ open = createWriteStream } = {}) {
       };
     },
     // Save text to a file and record its path on x (for evidence larger than one result).
-    save(x, text) {
+    async save(x, text) {
       try {
         x.file = path(
           x.id,
           text.trimStart().startsWith("{") ? ".json" : ".txt",
         );
-        writeFileSync(x.file, text, { mode: 0o600, flag: "wx" });
+        await writeFile(x.file, text, { mode: 0o600, flag: "wx" });
       } catch (e) {
+        if (x.file) rmSync(x.file, { force: true });
         x.file = undefined;
         x.fileError = e.message;
       }

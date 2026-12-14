@@ -38,9 +38,13 @@ const outputs = {
     items: T.Array(object(meta)),
     warning: opt(str),
     omitted: opt(T.Integer()),
+    next: opt(str),
   }),
   background_read: T.Object({
     ...meta,
+    watchId: opt(str),
+    intervalSeconds: opt(T.Number()),
+    deadlineAt: opt(T.Number()),
     output: opt(T.String()),
     cursor: opt(T.Integer()),
     truncated: opt(T.Boolean()),
@@ -119,8 +123,8 @@ export default function background(pi) {
   register(
     "background_run",
     "Start a background Bash job",
-    "Run Bash without blocking this turn; optionally wake on exit",
-    "Run once in the session directory. Optional wakeOnExit creates an event-driven completion watch. No stdin or terminal.",
+    "Run Bash in the background, optionally waking on exit",
+    "Run once in the session directory without stdin or a terminal. wakeOnExit adds a completion watch.",
     object({
       command: str,
       label,
@@ -128,27 +132,22 @@ export default function background(pi) {
       timeoutSeconds: sec,
     }),
     c.start,
-    {
-      promptGuidelines: [
-        "Use background_run with wakeOnExit for a finite job whose result should resume this session; omit it for no exit wake. For a managed exit check, omit wakeOnExit and use background_watch {jobId, intent}. Use ordinary Bash when you need the result now.",
-      ],
-    },
   );
   register(
     "background_watch",
-    "Wake on a job exit or a matching tool result",
-    "Wake this session when a job exits, a checked result matches, or a manager judges it needed",
-    "Watch a fact with tool, args and jq filter (false matches; null waits), or delegate judgment with intent. A managed watch investigates and selects its own model-free rearm condition. jobId delays checking until the job exits. Polls never overlap; default interval 60 s.",
+    "Watch a job or tool result",
+    "Wake on job exit, a tool result or a manager decision",
+    "Wake on exit (one watch per jobId) or a change from the first tool result (tool, args; default 60s). Optional jq filter wakes on its first non-null output, including false. intent delegates judgment to the manager, after exit if jobId is set.",
     object({
       jobId: opt(str),
       intent: opt(
         T.String({
           minLength: 1,
           description:
-            "Self-contained goal: name the resource and when to wake you. The manager does not see this conversation.",
+            "Self-contained goal. The manager has tools. No conversation is supplied automatically.",
         }),
       ),
-      tool: opt(str),
+      tool: opt(T.String({ minLength: 1, description: "Repeatable result reader." })),
       args: opt(T.Object({}, { additionalProperties: true })),
       filter: opt(str),
       label,
@@ -175,9 +174,9 @@ export default function background(pi) {
             p.args !== undefined ||
             p.filter !== undefined ||
             p.intervalSeconds !== undefined
-          : !p.tool || !p.args || !p.filter
+          : !p.tool || !p.args
       )
-        throw Error("invalid: choose jobId or tool, args and filter");
+        throw Error("invalid: choose jobId or tool and args");
       return c.watch(p, ctx, s);
     },
     {
@@ -188,26 +187,24 @@ export default function background(pi) {
             ? [p.tool]
             : [],
       promptGuidelines: [
-        "Use background_watch by default for waits expected to end soon and predictably; watch open-ended waits (reviews, other people) only when the user asks. Watch a repeatable result reader, not the action that starts work.",
-        "Use background_watch intent when judging the result needs a model; a manager model the user picked with /background model checks it and wakes you only if needed. If no manager is set, ask the user or use {jobId} or {tool, args, filter}.",
-        "A background_watch wake with outcome blocked means the watch stopped; its evidence gives the reason (such as a manager quota or auth error) and intent. Once the cause is fixed, recreate it; otherwise use a model-free watch or tell the user. When a wake or background_read is shortened, read or search the file it names.",
+        "Open-ended monitoring requires a user request.",
       ],
     },
   );
   register(
     "background_list",
     "List background activities",
-    "List this branch's background jobs and watches",
-    "List this branch’s jobs and watches. Finished records are opt-in.",
-    object({ kind: opt(kind), includeFinished: opt(T.Boolean()) }),
+    "List this branch’s jobs and watches",
+    "List active jobs and watches. Pass next as after to continue. Navigation or reload clears activities and files.",
+    object({ kind: opt(kind), includeFinished: opt(T.Boolean()), after: opt(str) }),
     c.list,
     { annotations: { readOnlyHint: true } },
   );
   register(
     "background_read",
     "Read a background result",
-    "Read job output or watch evidence (large results point to a file)",
-    "Read job output and exit state, or watch evidence. Like bash, a result shows at most 50 KB / 2000 lines (the end of job output, the start of evidence); when truncated, outputFile or evidenceFile holds all of it. Pass the last cursor to read only newer job output.",
+    "Read job output or watch evidence",
+    "Job output tail or watch evidence head. Large results include a file path. Pass the previous byte cursor for newer output.",
     object({
       id: str,
       cursor: opt(T.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER })),
@@ -218,7 +215,7 @@ export default function background(pi) {
   register(
     "background_cancel",
     "Stop a job or cancel an unsent wake",
-    "Stop a job or a watch that is no longer needed",
+    "Stop a job or cancel a watch",
     "A watch ID stops waiting, not the job. A job ID stops its process group and suppresses its unsent exit wake.",
     object({ id: str }),
     c.cancel,

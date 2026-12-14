@@ -33,7 +33,6 @@ function hooks() {
 function fixture(t) {
   const pi = hooks(),
     items = [],
-    active = [],
     sent = [];
   let idle = true,
     draft = "";
@@ -50,7 +49,6 @@ function fixture(t) {
     () => items.filter((x) => !x.sent),
     (x) => (x.sent = true),
     () => {},
-    () => active,
   );
   const add = () => {
     items.push({
@@ -66,7 +64,6 @@ function fixture(t) {
   return {
     pi,
     d,
-    active,
     add,
     sent,
     items,
@@ -80,7 +77,8 @@ test("idle results wake once in a batch and reset invalidates a queued activatio
   for (let n = 0; n < 13; n++) f.add();
   t.mock.timers.tick(1);
   assert.equal(f.sent.length, 1);
-  const consume = (message) => f.pi.emit("before_agent_start", { messageType: "custom", message });
+  const consume = (message) =>
+    f.pi.emit("before_agent_start", { messageType: "custom", message });
   assert.equal(consume(f.sent[0]).message.content.split("\n").length, 14);
   assert(f.items.every((x) => x.sent));
   f.add();
@@ -132,7 +130,7 @@ test("idle rechecks respect drafts, cancellation and reset", (t) => {
   tick();
   assert.equal(f.sent.length, 0);
 });
-test("input preflight and draft take priority; busy result and cleanup use a single continuation", (t) => {
+test("input preflight and draft take priority; busy result uses a single continuation", (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const f = fixture(t);
   f.setDraft("draft");
@@ -145,7 +143,6 @@ test("input preflight and draft take priority; busy result and cleanup use a sin
   assert.equal(f.sent.length, 0);
   f.setIdle(false);
   f.pi.emit("agent_start", {});
-  f.active.push({ id: "j", kind: "job" });
   assert.equal(
     f.pi.emit("agent_before_settle", { outcome: "aborted", entries: [] }),
     undefined,
@@ -155,7 +152,7 @@ test("input preflight and draft take priority; busy result and cleanup use a sin
     entries: [],
   });
   assert(r.continue);
-  assert.equal(r.entries.length, 2);
+  assert.equal(r.entries.length, 1);
   assert.equal(f.sent.length, 0);
 });
 test("managed probes use no model on unchanged polls, then investigate once; no fallback or parent transcript", async (t) => {
@@ -220,6 +217,11 @@ test("managed probes use no model on unchanged polls, then investigate once; no 
     c.watch({ intent: "monitor status" }, ctx),
     /no background manager model is selected.*Ask the user.*\{jobId\}/,
   );
+  await writeFile(join(dir, "background-manager.json"), "not JSON");
+  await assert.rejects(
+    c.watch({ intent: "monitor status" }, ctx),
+    /background-manager\.json:/,
+  );
   assert.equal(requests, 0);
   await writeFile(
     join(dir, "background-manager.json"),
@@ -273,6 +275,31 @@ test("managed probes use no model on unchanged polls, then investigate once; no 
   await wait(() => checks >= 7);
   assert.equal(requests, 5, "initial decision and first match only");
   c.cancel(overbroad);
+  const reader = { tool: "read_status", args: {} };
+  const steps = [
+    { action: "inspect", ...reader },
+    { action: "rearm", ...reader, note: "open" },
+    { action: "wake", note: "changed to null" },
+  ];
+  let samples = 0;
+  ctx.executeTool = async () => ({
+    result: { structuredContent: ++samples < 3 ? "open" : null },
+  });
+  ctx.modelRegistry.streamSimple = () => ({
+    result: async () => ({
+      stopReason: "stop",
+      content: [{ type: "text", text: JSON.stringify(steps.shift()) }],
+    }),
+  });
+  const change = await c.watch(
+    { intent: "follow changes", intervalSeconds: 1 },
+    ctx,
+  );
+  await wait(() => c.read(change).state === "ready");
+  assert.equal(c.read(change).outcome, "escalated");
+  assert.equal(JSON.parse(c.read(change).evidence).observation, "null");
+  assert.equal(samples, 3);
+  assert.equal(steps.length, 0);
   ctx.modelRegistry.streamSimple = () => ({
     result: async () => ({ stopReason: "error", content: [] }),
   });
@@ -349,7 +376,9 @@ test("a verified running retry between identical failure polls permits a new eva
       streamSimple: () => ({
         result: async () => ({
           stopReason: "stop",
-          content: [{ type: "text", text: JSON.stringify(decisions[requests++]) }],
+          content: [
+            { type: "text", text: JSON.stringify(decisions[requests++]) },
+          ],
         }),
       }),
     },
@@ -362,7 +391,9 @@ test("a verified running retry between identical failure polls permits a new eva
   );
   await wait(() => c.read(watch).state === "ready" || reads > 3);
   assert.equal(c.read(watch).outcome, "escalated");
-  assert.equal(c.read(watch).evidence, "retry failed");
+  const result = JSON.parse(c.read(watch).evidence);
+  assert.equal(result.note, "retry failed");
+  assert.deepEqual(JSON.parse(result.observation), { state: "failed" });
   assert.equal(requests, 4);
   assert.equal(reads, 3);
 });
@@ -417,7 +448,7 @@ test("an unsent wake keeps its job's output file; line-truncated evidence gets a
   const f = outputFiles();
   t.after(() => f.clear());
   const x = { id: "watch_test" };
-  f.save(x, text);
+  await f.save(x, text);
   const { readFile } = await import("node:fs/promises");
   assert.equal(await readFile(x.file, "utf8"), text);
 });
