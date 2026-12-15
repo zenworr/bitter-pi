@@ -8,6 +8,10 @@ node evals/run.mjs
 
 This **offline check** exercises both splits, reference answers, negative cases and native checkpoint hooks with synthetic replies. It checks wiring and scoring, not model quality. Use `design` for iteration; reserve `holdout` for comparison. Inputs and answer keys are public; only inputs go to models.
 
+## Multi-turn evidence
+
+`node evals/evidence.mjs` (included in `npm run eval`) runs two offline tasks with real Pi, Jobs, QuickJS and History. A probe identifies a failing suite. A second turn reconstructs its first failure and first later success, if any, from over 2,000 entries across two compactions. Calls complete out of order; an abandoned branch contains a misleading success. Four wrong answers must fail. Checks that an expected nonzero command is marked without corrupting JSON. Reports exact outcomes, tool calls, answer bytes and peak serialized provider messages (24 KiB cap, not token counts or the full request). The provider emits fixed scripts, not model-generated code: this tests the execution path, **not** an LLM's ability to solve the task.
+
 ## Watch scoring
 
 `gate`, `code` and `backlog` check the filter only after the direct call, schemas, target, nested arguments and timing match. Nested tool arguments pass through Pi’s runtime validator, including its handling of optional nulls. Each synthetic input is an independent first poll. Null or no output means wait. Otherwise the evidence must match in both type and value:

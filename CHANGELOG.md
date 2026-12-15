@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.0]
+
+- Receipts annotates Code Mode's header with nested errors, cancellations and the longest call in slow batches. Filtered installs can add `extensions/receipts.ts`. Unfiltered installs load it by default.
+- Jobs keeps a bounded byte ring instead of copying the whole tail on every output chunk. The file, UTF-8 cursors and read API are unchanged.
+- Archive skips unnecessary JSON parsing when checking fork titles, including escaped `session_info` names. No cache invalidation or new workers.
+- Add a local session timing report and an offline two-turn evidence evaluation. CI budgets declaration growth and evidence-task message size.
+
 ## [0.2.0]
 
 - Jobs steer busy agents and their children after the current tools, rather than waiting for the whole run to end. Preserve user steering, avoid duplicate notices and don't restart aborted work.

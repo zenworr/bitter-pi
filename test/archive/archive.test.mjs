@@ -178,6 +178,20 @@ test('a renamed fork is classified by its last title in both views', (t) => {
   assert.deepEqual(view('local:pi:one').texts, ['kept']);
 });
 
+test('fork prefilter recognizes escaped title records even without a literal suffix', (t) => {
+  const { file, view } = fixture(t);
+  const fork = { ...header, parentSession: 'original' };
+  const agent = { type: 'session_info', name: 'subagent-old' };
+  writeFileSync(file, lines(fork, agent, message('u', 'kept')));
+  assert.deepEqual(view().texts, []);
+  for (const type of [String.raw`session\u005Finfo`, String.raw`session_inf\u006f`]) {
+    appendFileSync(file, '{"type":"custom","type":"' + type + '","name":"ordinary"}\n');
+    assert.deepEqual(view().texts, ['kept']);
+    appendFileSync(file, lines(agent));
+    assert.deepEqual(view().texts, []);
+  }
+});
+
 test('escaped fork renames, UTF-8 edits and block positions survive both views', (t) => {
   const { file, roots, view } = fixture(t);
   const text = '🪶\n字\r\n"quoted"\\\u0000';

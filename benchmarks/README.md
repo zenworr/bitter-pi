@@ -1,5 +1,11 @@
 # Offline Pi benchmarks
 
+## Diagnose an actual run
+
+`node benchmarks/session.mjs /path/to/session.jsonl --since 2026-01-01T00:00:00Z` streams one explicitly selected Pi file. Omit `--since` for the whole file, including other branches. Output is local JSON: recorded top-level and nested durations, error counts, returned text size, and the five slowest timed scripts with their longest nested call. No tool arguments, outputs or error strings. Timestamps and entry IDs are local metadata; keep the report private.
+
+A successful script can include deliberate nonzero exits. Durations overlap, so don't sum them. No provider or pre-dispatch time is inferred. Character counts measure text, not tokens or the full content read by a script.
+
 ## Delegation
 
 Run `node benchmarks/delegate.mjs` or pass a different trusted Agents entry file as its one argument. This exercises the real Agent tool against a faux provider in a temporary project. Each of 12 rounds launches one child, resumes its session, then launches four more concurrently. The four must all reach the provider before any can finish. The benchmark checks the saved messages, result identity, per-request usage and lifetime totals. It runs in a separate process with filesystem permissions and no provider credentials or network requests.
@@ -16,7 +22,7 @@ npm run bench
 node benchmarks/turns.mjs ../other/src/index.ts ./extensions/store.ts
 ```
 
-This is optional, separate from tests. Use `npm run --silent bench` for JSON Lines only. Each run compares core with the six suite entries or the supplied baseline. Each profile/size starts a separate process with an empty temporary home, project and transform cache. The SDK binds TUI extension hooks without rendering a terminal. No profile discovery, personal settings, credentials or live provider are needed. Node permissions limit file access and block subprocesses; the runner also blocks fetch and socket connects. This is not a sandbox for untrusted extensions. Package entries should be at the package root or one directory below it; standalone files get read access to the file itself.
+CI runs the default suite alongside the tests. Use `npm run --silent bench` for JSON Lines only. Each run compares core with the suite entries or the supplied baseline. Each profile/size starts a separate process with an empty temporary home, project and transform cache. The SDK binds TUI extension hooks without rendering a terminal. No profile discovery, personal settings, credentials or live provider are needed. Node permissions limit file access and block subprocesses; the runner also blocks fetch and socket connects. This is not a sandbox for untrusted extensions. Package entries should be at the package root or one directory below it; standalone files get read access to the file itself.
 
 - **fresh** starts empty. **long** reopens 1,024 synthetic four-message exchanges plus a compaction retaining eight exchanges (4,097 entries, 33 visible messages).
 - **startup** is a single cold measurement in ms: loader setup and reload, session open, SDK session creation and extension binding. It excludes process start, SDK imports, model setup and fixture construction.
@@ -24,4 +30,4 @@ This is optional, separate from tests. Use `npm run --silent bench` for JSON Lin
 - **declared** lists first-request tool names. `bytes` measures their complete declarations as UTF-8 JSON, not tokens or total prompt size. Compare against the paired core run: SDK descriptions can include installation paths. `indirect` lists callable tools not declared directly.
 - **projections** counts main session manager projections; `previews` counts projections on other managers, including Pi's temporary boundary previews. `projectionMs` includes both. `branches`, `copies` and `lookups` count main manager calls to `getBranch`, `getEntries` and `getEntry`.
 
-The runner checks extension loading, fixture shape, faux request counts, replies and tool results. The default suite also checks key tool exposure and every individual sample, including warm-ups: no extra projections or entry copies over core, no preview projections, at most eight lookups, and no extra branch reads except one each at startup and on the first text prompt. Custom baselines report the same metrics without suite-specific gates. Timings are descriptive, not pass/fail thresholds.
+The runner checks extension loading, fixture shape, faux request counts, replies and tool results. The default suite also checks key tool exposure and every individual sample, including warm-ups: no extra projections or entry copies over core, no preview projections, at most eight lookups, and no extra branch reads except one each at startup and on the first text prompt. Custom baselines report the same metrics without suite-specific gates. Additional model-facing tool declarations are capped at 10 KiB over core. Timings are descriptive, not pass/fail thresholds.

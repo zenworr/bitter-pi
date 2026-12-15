@@ -7,10 +7,19 @@ const TAIL_BYTES = 4 * DEFAULT_MAX_BYTES;
 
 /** @param {JobOutput} j @param {Buffer} chunk */
 function appendTail(j, chunk) {
-  j.bytes += chunk.length;
-  const room = TAIL_BYTES - chunk.length;
-  j.tail = room <= 0 ? Buffer.from(chunk.subarray(-TAIL_BYTES))
-    : Buffer.concat([j.tail.length > room ? j.tail.subarray(-room) : j.tail, chunk]);
+  // Grow on demand, then overwrite a fixed ring. Never recopy a full tail for
+  // every progress line. Absolute byte offsets double as ring positions.
+  const end = j.bytes + chunk.length;
+  if (j.tail.length < TAIL_BYTES && end > j.tail.length) {
+    const next = Buffer.allocUnsafe(Math.min(TAIL_BYTES, Math.max(end, 2 * j.tail.length)));
+    if (chunk.length < TAIL_BYTES) j.tail.copy(next, 0, 0, j.bytes);
+    j.tail = next;
+  }
+  j.bytes = end;
+  if (chunk.length > TAIL_BYTES) chunk = chunk.subarray(-TAIL_BYTES);
+  const start = (end - chunk.length) % TAIL_BYTES;
+  const written = chunk.copy(j.tail, start);
+  if (written < chunk.length) chunk.copy(j.tail, 0, written);
 }
 
 /** @param {Artifact} x @param {'output' | 'evidence'} kind */
@@ -32,8 +41,11 @@ function decode(buf) {
 function readOutput(j, cursor) {
   if (cursor !== undefined && (!Number.isSafeInteger(cursor) || cursor < 0 || cursor > j.bytes))
     throw Error('invalid: cursor outside available range');
-  const from = cursor ?? 0, tailStart = j.bytes - j.tail.length;
-  const slice = j.tail.subarray(Math.max(0, from - tailStart));
+  const from = cursor ?? 0, tailStart = Math.max(0, j.bytes - TAIL_BYTES);
+  const first = Math.max(from, tailStart);
+  const start = first % TAIL_BYTES, stop = start + (j.bytes - first);
+  const slice = stop <= TAIL_BYTES ? j.tail.subarray(start, stop)
+    : Buffer.concat([j.tail.subarray(start), j.tail.subarray(0, stop - TAIL_BYTES)]);
   // Leave an incomplete trailing character for the next byte cursor.
   let i = slice.length - 1;
   while (i >= 0 && i >= slice.length - 4 && (slice[i] & 0xc0) === 0x80) i--;
@@ -43,7 +55,7 @@ function readOutput(j, cursor) {
   const t = truncateTail(decode(slice.subarray(0, end)));
   return {
     output: t.content,
-    cursor: Math.max(from, tailStart) + end,
+    cursor: first + end,
     ...(t.truncated || from < tailStart ? { truncated: true } : {}),
     ...fileFields(j, 'output'),
     outputIncomplete: j.incomplete,
