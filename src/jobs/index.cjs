@@ -25,7 +25,7 @@ const inputs = {
     jobId: opt(T.String({ minLength: 1, description: "Reuses an existing exit watch and its deadline." })),
     tool: opt(T.String({ minLength: 1, description: "Bare tool name, without a namespace. Each poll runs it." })),
     args: opt(T.Object(argFields, { additionalProperties: true })),
-    filter: opt(T.String({ minLength: 1, description: "jq receives successful structured results or text strings. Errors wake directly." })),
+    filter: opt(T.String({ minLength: 1, description: "jq receives successful structured results or text strings (fromjson for JSON text). Errors wake directly." })),
     label,
     intervalSeconds: sec,
     timeoutSeconds: opt(T.Integer({ minimum: 1, description: "Watch deadline from registration; does not stop the job." })),

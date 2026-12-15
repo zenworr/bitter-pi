@@ -14,7 +14,7 @@ This **offline check** exercises both splits, reference answers, negative cases 
 
 - `gate`: JSON text, including whitespace. Wait on null; return either boolean, including **false**.
 - `code`: structured job reads. Wait on a running or signaled job with no code; return **0**, 1, 17 or 255 unchanged.
-- `backlog`: integer text with and without whitespace. Wait below 8; return the number at 8 and above, including multi-digit counts. A comparison alone wakes even when false.
+- `backlog`: integer text with and without whitespace. Wait below 8; return the number at 8 and above, including multi-digit counts. A comparison alone wakes even when false. `fromjson` handles trailing whitespace; `tonumber` on the same input can pass on jq 1.7 and fail on 1.8.1. Results reflect the installed jq version.
 
 `watch.mjs` admits only fixed lexemes, short unsigned integers and balanced parentheses (≤512 ASCII characters, ≤64 tokens). No variables, arbitrary strings, interpolation, modules, function definitions, recursion or generators. For admitted filters, real jq runs Jobs’ `first((filter) | select(. != null))` on fixed synthetic samples supplied separately by `--argjson`, framing each result as `[]` or `[evidence]` to preserve false and zero.
 

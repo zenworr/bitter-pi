@@ -18,9 +18,9 @@ const filters = {
       'select(.state == "finished") | (.exitCode // 0)', '.exitCode | select(. < 255)'],
   },
   backlog: {
-    match: ['select(tonumber > 7) | tonumber', 'if 8 <= fromjson then fromjson else empty end'],
-    mismatch: ['tonumber | . >= 8', 'select(tonumber >= 8)', 'tonumber | select(. > 8)',
-      'tonumber | select(. >= 7)', 'fromjson | select(. == 8)', 'tonumber | select(. < 100 and . >= 8)'],
+    match: ['select(fromjson > 7) | fromjson', 'if 8 <= fromjson then fromjson else empty end'],
+    mismatch: ['fromjson | . >= 8', 'select(fromjson >= 8)', 'fromjson | select(. > 8)',
+      'fromjson | select(. >= 7)', 'fromjson | select(. == 8)', 'fromjson | select(. < 100 and . >= 8)'],
   },
 };
 
