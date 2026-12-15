@@ -85,6 +85,8 @@ Keep the existing `pi-global-memory` directories. The defaults below respect `XD
 
 ### Exclusions
 
+Archive excludes known child sessions. A parent link alone can also mean an ordinary fork. For Pi and OpenCode, legacy title and path conventions still affect inclusion. A rename can change the result; these conventions are not an access boundary. For anything that must stay out, use explicit session IDs and review the export before sharing.
+
 Set exclusions before the first read or export. For example, in `exclude.json`:
 
 ```json

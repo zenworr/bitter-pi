@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
 import { ModelRuntime } from '@earendil-works/pi-coding-agent';
-import { pair, user } from './continuation.mjs';
+import { expand, pair, user } from './continuation.mjs';
 import { scoreChoice } from './score.mjs';
 
 function surfaces() {
@@ -26,7 +26,10 @@ function surfaces() {
   }
 }
 
-const load = (suite, split) => JSON.parse(readFileSync(new URL(split + '/' + suite + '.json', import.meta.url)));
+const load = (suite, split) => {
+  const rows = JSON.parse(readFileSync(new URL(split + '/' + suite + '.json', import.meta.url)));
+  return split === 'long' ? rows.map(expand) : rows;
+};
 const { values, positionals } = parseArgs({ allowPositionals: true, options: {
   live: { type: 'string' }, reader: { type: 'string' },
 } });
@@ -35,9 +38,9 @@ if (!positionals.length && !Object.keys(values).length) {
   const { check } = await import('./check.mjs');
   await check(load, surfaces());
 } else {
-  assert(['tools', 'continuation'].includes(suite) && ['design', 'holdout'].includes(split) && values.live &&
+  assert(['tools', 'continuation'].includes(suite) && (['design', 'holdout'].includes(split) || (suite === 'continuation' && split === 'long')) && values.live &&
     (suite === 'continuation' || !values.reader),
-    'Usage: node evals/run.mjs [tools|continuation design|holdout --live provider/model [--reader provider/model] [ids...]]');
+    'Usage: node evals/run.mjs [tools|continuation design|holdout|long --live provider/model [--reader provider/model] [ids...]]');
   const rows = load(suite, split).filter(c => !ids.length || ids.includes(c.id));
   assert(rows.length && (!ids.length || rows.length === ids.length), 'Unknown or duplicate case');
   const surface = suite === 'tools' && surfaces();

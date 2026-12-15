@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.4.1]
+
+- Add an opt-in autonomous History comparison. Models can choose whether to read synthetic evidence. Scoring checks the answer rather than a specific sequence of calls.
+- Add six longer paired handoff cases and distinguish uncertainty from contradictory yes/no answers. Keep the existing runtime prompt, checkpoint replay, History reminder and prefetch behavior.
+- Clarify Archive's handling of child sessions and ordinary forks. No changes to data visibility or installed tools.
+
 ## [0.4.0]
 
 - Remove Receipts and its automatic Code Mode annotations. Keep offline profiling. [Upgrade notes](docs/migration.md#from-03).

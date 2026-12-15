@@ -1,6 +1,6 @@
 {
   "name": "bitter-pi",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "private": true,
   "description": "Independent tools for delegation, jobs, checkpoints and history in Pi",
   "license": "MIT",
@@ -31,7 +31,7 @@
   ],
   "scripts": {
     "check": "npm run typecheck && npm test && npm run eval",
-    "eval": "node evals/run.mjs && node evals/evidence.mjs",
+    "eval": "node evals/run.mjs && node evals/evidence.mjs && node evals/recovery.mjs",
     "typecheck": "tsc --noEmit",
     "test": "npm run test:core && npm run test:agents",
     "test:core": "node --test --test-concurrency=3 test/*/*.test.mjs",

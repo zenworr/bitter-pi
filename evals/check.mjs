@@ -44,7 +44,12 @@ async function checkPair(row) {
   const source = { provider: 'openai', api: 'openai-responses', id: 'fixture', contextWindow: 128000 };
   const reader = {}, prompts = [], item = { type: 'compaction', encrypted_content: 'fixture' };
   const answer = JSON.stringify(row.expected);
-  assert(row.question.includes(Object.keys(row.expected).join(', ')));
+  const keys = Object.keys(row.expected);
+  assert(row.question.includes(keys.join(', ')) || keys.every(k => row.question.includes(k + ':')));
+  for (const key of keys) {
+    const changed = grade(row.expected, JSON.stringify({ ...row.expected, [key]: null }));
+    assert.deepEqual(changed.missed, [key]);
+  }
   assert.equal(grade(row.expected, '[]').malformed, true);
   assert.equal(grade(row.expected, JSON.stringify({ ...row.expected, extra: true })).exact, false);
   assert.equal(grade(row.expected, '{}').correct, 0);
@@ -71,6 +76,7 @@ async function checkPair(row) {
     return fauxAssistantMessage('fixture summary');
   });
   assert.equal(new Set(prompts).size, 2);
+  if (row.comparator) assert(prompts.includes(row.comparator));
   assert.equal(Object.values(scores).filter(s => s.exact).length, 1);
   assert.equal(Object.values(scores).filter(s => s.malformed).length, 1);
 }
@@ -88,7 +94,18 @@ export async function check(load, surface) {
   assert.equal(partial.correct, 1);
   assert.deepEqual(partial.missed, ['action']);
   assert(!grade({ count: '2' }, '{"count":2}').exact);
+  const decision = grade({ sent: 'no', ready: 'yes', code: 'X' }, '{"sent":"unknown","ready":"no","code":"wrong"}');
+  assert.deepEqual(decision.unknown, ['sent']);
+  assert.deepEqual(decision.contradicted, ['ready']);
   const ids = new Set();
+  const long = load('continuation', 'long');
+  assert.equal(long.length, 6);
+  for (const row of long) {
+    assert(JSON.stringify(row.turns).length >= 20_000 && !ids.has(row.id));
+    ids.add(row.id);
+    await checkPair(row);
+  }
+  console.log('long: checked ' + long.length + ' continuation pairs offline');
   for (const split of ['design', 'holdout']) {
     const tools = load('tools', split), pairs = load('continuation', split);
     assert.deepEqual([tools.length, pairs.length], split === 'design' ? [16, 6] : [15, 4]);
