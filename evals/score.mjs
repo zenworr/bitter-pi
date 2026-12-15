@@ -78,5 +78,8 @@ export function grade(expected, text) {
     !['string', 'number'].includes(typeof value[k]) || String(value[k]).trim() !== expected[k]);
   const extra = malformed ? 0 : Object.keys(value).filter(k => !Object.hasOwn(expected, k)).length;
   return { exact: isDeepStrictEqual(value, expected), correct: fields.length - missed.length, total: fields.length,
-    missed, extra, malformed };
+    missed, extra, malformed,
+    unknown: missed.filter(k => !malformed && value[k] === 'unknown'),
+    contradicted: missed.filter(k => !malformed && ((expected[k] === 'yes' && value[k] === 'no') ||
+      (expected[k] === 'no' && value[k] === 'yes'))) };
 }

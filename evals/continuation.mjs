@@ -1,10 +1,26 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { contentText, fauxAssistantMessage, fauxText, fauxToolCall } from '@earendil-works/pi-ai';
 import { compact, handoff } from '../src/checkpoints/native.ts';
 import { grade } from './score.mjs';
 
+const minimal = 'Write a concise handoff so another agent can continue without the original conversation. Do not execute tasks.';
 const baseline = 'Write a concise handoff to continue this session. Preserve requests, constraints, decisions, files, progress and remaining work. Quote exact identifiers with their sources, including unverified reports. Do not execute tasks.';
 export const user = content => ({ role: 'user', content, timestamp: Date.now() });
+
+// Reproduce unrelated comparison logs without checking in 120 KB of repetition.
+export function expand(row) {
+  const turns = row.turns.flatMap(turn => {
+    if (turn.drill === undefined) return [turn];
+    const seed = n => createHash('sha256').update(`${row.id}-${turn.drill}-${n}`).digest('hex').slice(0, 10);
+    const result = Array.from({ length: 44 }, (_, n) =>
+      `test-${seed(n)} copied ${n + 13} records to scratch; run ${seed(n + 100)}: ${n % 3 ? 'compared' : 'skipped'}; historical only`).join('\n');
+    return [
+      { assistant: 'Checking the offline comparison archive; these are unrelated completed drills.' },
+      { tool: 'bash', args: { command: 'catalog compare --offline ' + turn.drill }, result, error: false },
+    ];
+  });
+  return { ...row, turns, comparator: minimal };
+}
 
 // Expand synthetic history as messages, never as executable tools.
 function messages({ id, turns }) {
@@ -30,7 +46,7 @@ export async function pair(row, source, reader, request) {
         // Both handoffs use the real request hooks and the same checkpoint.
         // Responses rejects a compaction trigger below its 20k output limit.
         if (!arm) options = { ...options, maxTokens: 20000 };
-        if (arm === 'baseline') context = { messages: [user(baseline)] };
+        if (arm === 'baseline') context = { messages: [user(row.comparator ?? baseline)] };
         return { result: () => request(model, context, options) };
       },
     },
