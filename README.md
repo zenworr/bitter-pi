@@ -1,3 +1,75 @@
 # Bitter Pi
 
-Give the model capabilities, not strategies.
+**Give the model capabilities, not strategies.**
+
+Bitter Pi takes its cue from the Bitter Lesson. As models improve, access to computation, time, evidence and state should matter more than our guesses about how to use them. Prefer original records to inferred relevance, ordinary code to fixed workflows, explicit permissions to hidden decisions, and no extra model calls for orchestration. Measure what unused tools cost. Delete what better models make unnecessary.
+
+One Git package, six independent [Pi](https://pi.dev) extensions. Requires Pi 1.10+, Node.js 24+ and Git. No build step or external npm runtime dependencies.
+
+## Install
+
+Already using a standalone extension? [Migrate first](docs/migration.md) to avoid registering it twice.
+
+```bash
+pi install git:github.com/zenworr/bitter-pi
+# Or, for this project only:
+pi install --local git:github.com/zenworr/bitter-pi
+```
+
+Either command enables **all six**, including cross-project Archive and provider-backed Checkpoints. For just History and Jobs, add this package object **instead** to `~/.pi/agent/settings.json` or a trusted project's `.pi/settings.json`, then start Pi:
+
+```json
+{
+  "packages": [
+    {
+      "source": "git:github.com/zenworr/bitter-pi",
+      "extensions": ["extensions/history.ts", "extensions/jobs.ts"]
+    }
+  ]
+}
+```
+
+Use plain `extensions/<name>.ts` paths. **A `+path` alone still loads everything.** Omit `extensions` for all or use `[]` for none.
+
+## History, Checkpoints and Archive
+
+- **History** (`history`) reads the current branch. `history_file({})` returns `{path, count}` for read-only JSONL, oldest first, including messages, tool arguments and results from before compaction. Read it in the same run (same script in Code Mode).
+- **Checkpoints** (`checkpoints`) changes what the model carries forward. Pi decides when to compact. `/compact` requests it now; `/compact <instructions>` requests a text summary. Supported OpenAI, Codex and Anthropic models can use native checkpoints. **Background compaction and model-switch handoffs consume provider quota.** History works without Checkpoints and vice versa.
+- **Archive** (`archive`) spans projects. `global_history_file({})` returns a JSONL path and row count for user and assistant text from Pi, Codex, Claude Code and OpenCode. Pass a row’s `session` value for local tool details. The path expires at run end; the local text cache persists. Excerpts sent to a model reach its provider. [Exclude sources or sessions before sharing](docs/migration.md#archive-privacy-and-sync).
+
+## Agents (`agents`)
+
+Open `/agents` to inspect runs and manage [profiles](docs/agents.md). In `~/.pi/agent/agents/` or `.pi/agents/`, Markdown frontmatter can pin `model: provider/id` or allow `model: [provider/id, provider/other]` (first is default).
+
+```js
+// Code Mode (pi --tools +codemode). Set run_in_background: false for an inline result.
+const { id } = await tools.Agent({
+  subagent_type: "Explore", description: "Find callers", prompt: "Where is parseConfig called?"
+})
+return await tools.get_subagent_result({ agent_id: id, wait: true, timeout_ms: 5000 })
+```
+
+Top-level agents default to background. A timeout ends the wait, not the agent. Use `steer_subagent` to redirect, `stop_subagent` to cancel, or `Agent` with `resume` to continue a finished run. `subagent_history_file({agent_id})` reads its conversation.
+
+## Jobs (`jobs`)
+
+```js
+const { id } = await tools.background_run({ command: "npm test", wakeOnExit: true })
+return await tools.background_read({ id, waitSeconds: 5 })
+```
+
+`background_watch` wakes once on job exit or a change in a polled tool result. `background_list` or `/background status` shows activity. `background_cancel` takes a watch ID to cancel just the wake, or a job ID to stop the process group. Navigation, reload and shutdown clear work and files.
+
+Bash jobs require POSIX process groups (Linux or macOS, not native Windows). Only explicit watch filters require `jq`.
+
+## Store (`store`)
+
+In Code Mode (`pi --tools +codemode`), `await tools.store_keys({})` lists committed keys and character counts on this branch. Use Pi's `load(key)` to read a value.
+
+## Verification
+
+Run `npm ci --ignore-scripts`, then `npm run check` for type checks, tests and offline evaluation. `npm run bench` compares a fresh Pi and a restored long session with and without the suite. See [benchmarks](benchmarks/README.md) and [synthetic model evaluations](evals/README.md). Live model requests are opt-in.
+
+[Migration and rollback](docs/migration.md) · [Changelog](CHANGELOG.md) · [MIT](LICENSE)
+
+The Agents extension builds on [tintinweb/pi-subagents](https://github.com/tintinweb/pi-subagents) via the [zenworr fork](https://github.com/zenworr/pi-subagents). [Upstream MIT notice](licenses/pi-subagents.txt).
