@@ -19,24 +19,34 @@ const argFields = {};
 const str = T.String({ minLength: 1 }), opt = T.Optional, label = opt(T.String());
 const sec = opt(T.Integer({ minimum: 1 })), kind = T.Union([T.Literal("job"), T.Literal("watch")]);
 const namespace = { name: "background", description: "Session-local jobs and one-shot result watches." };
-const wake = "Wakes steer after tools or start a turn if idle.";
 const inputs = {
-  run: object({ command: str, label, wakeOnExit: opt(T.Boolean()), timeoutSeconds: sec }),
+  run: object({
+    command: str, label,
+    wakeOnExit: opt(T.Boolean({ description: "Notify when the command finishes. Default false." })),
+    timeoutSeconds: sec,
+  }),
   watch: object({
     jobId: opt(T.String({ minLength: 1, description: "Reuses any exit watch and deadline." })),
     tool: opt(T.String({ minLength: 1, description: "Bare tool name, called each poll." })),
     args: opt(T.Object(argFields, { additionalProperties: true })),
-    filter: opt(T.String({ minLength: 1, description: "jq on structured results or strings (fromjson for JSON text). Errors wake directly." })),
+    filter: opt(T.String({ minLength: 1, description: "jq on each result (fromjson for JSON text). The first non-null output triggers notification, even false or zero. Errors notify directly." })),
     label,
     intervalSeconds: sec,
     timeoutSeconds: opt(T.Integer({ minimum: 1, description: "From registration; stops only the watch." })),
   }),
-  list: object({ kind: opt(kind), includeFinished: opt(T.Boolean()), after: opt(str) }),
+  list: object({
+    kind: opt(kind), includeFinished: opt(T.Boolean()),
+    after: opt(T.String({ minLength: 1, description: "Pagination cursor returned as next by the previous call." })),
+  }),
   read: object({
     id: str,
-    view: opt(T.Union([T.Literal("status"), T.Literal("new")])),
-    cursor: opt(T.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER })),
-    waitSeconds: opt(T.Integer({ minimum: 1, description: "Jobs only: max wait for exit." })),
+    view: opt(T.Union([T.Literal("status"), T.Literal("new")], {
+      description: '"status": metadata only. "new": job output since the previous "new" read, shared by all readers.',
+    })),
+    cursor: opt(T.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER,
+      description: "Independent byte offset for job output. Mutually exclusive with view." })),
+    waitSeconds: opt(T.Integer({ minimum: 1,
+      description: "Wait up to this many seconds for the job to finish before reading. Default: return immediately." })),
   }),
   cancel: object({ id: str }),
 };
@@ -93,19 +103,19 @@ function background(pi) {
     });
   }
   register("run", "Run Bash with an optional exit wake",
-    `Bash in session cwd, no stdin/TTY. Returns job ID; wakeOnExit adds an exit watch. ${wake}`,
+    "Run a Bash command asynchronously in the session working directory without stdin or a TTY. Returns a job ID. Set wakeOnExit for an exit notification.",
     c.start);
   register("watch", "Wake once on job exit or a tool result",
-    `Watch jobId exit or poll tool + args immediately then every intervalSeconds (default 60). Wake once on any change from first result (including timings) or first non-null jq output (even false/0). ${wake}`,
+    "Notify once on job exit (jobId) or a change in a polled result (tool and args). Poll immediately, then every 60 seconds by default. Without a filter, compare the entire result to the first sample, including timings. Notifications arrive after current tools finish or start a turn if idle.",
     c.watch, {
       reachesTools: (p) => typeof p.tool === "string" ? [p.tool] : [],
       promptGuidelines: ["Open-ended monitoring with background_watch requires a user request."],
     });
   register("list", "List background jobs and watches",
-    "Branch jobs and watches (default active). Pass next as after. Navigation or reload clears work and files.",
+    "List jobs and watches on the current session branch. Active items only by default. Navigation or reload clears jobs, watches and their files.",
     c.list, { annotations: { readOnlyHint: true } });
   register("read", "Read job output or watch evidence",
-    "Job tail or watch evidence. view: status omits output; new advances one shared job cursor. Or pass an independent byte cursor. Never cancels wakes.",
+    "Read a job's latest output or a watch's evidence. Returns the output tail by default. Reading does not suppress notifications.",
     c.read);
   register("cancel", "Stop a job or cancel an unsent wake",
     "Watch ID: stop waiting only. Job ID: stop process group and suppress unsent exit wake.",

@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.7.2]
+
+- Clarify delegation, resuming, inherited context and waiting for results. Omit ambiguous extension labels from agent profiles.
+- Describe background notifications, polling, pagination and output cursors alongside their parameters.
+- Explain where to get an optional archive session ID, what history includes and how Code Mode storage persists. No tool behavior changes.
+
 ## [0.7.1]
 
 - Reuse the last rendered width of compact Jobs cards and agent notifications. Resizing or invalidating the component refreshes the line.
