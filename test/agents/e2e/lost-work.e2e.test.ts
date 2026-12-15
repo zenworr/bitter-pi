@@ -68,15 +68,17 @@ it('notifies the reopened parent, resumes the same child history and returns its
         childContexts.push(transcript);
         return 'RESUMED-REPORT';
       }
-      parentContexts.push(transcript);
+      parentContexts.push(ctx.messages.flatMap(m => m.role !== 'user' ? [] : typeof m.content === 'string'
+        ? [m.content] : m.content.flatMap(b => b.type === 'text' ? [b.text] : [])).join('\n'));
       if (transcript.includes('RESUMED-REPORT')) return 'the audit is back on track';
       return agentCall({
         prompt: 'Status report, then continue.', description: 'Audit the parser', resume: id, run_in_background: false,
       });
     },
   });
-  expect(parentContexts[0]).toMatch(/didn't finish before the previous session ended/i);
-  expect(parentContexts[0]).toContain(`<task-id>${id}</task-id>`);
+  expect(parentContexts[0]).toContain('"stopReason":"session_end"');
+  expect(parentContexts[0]).toContain('"resumable":true');
+  expect(parentContexts[0]).toContain(`"id":"${id}"`);
   expect(childContexts.some(context => context.includes('LOST-AGENT-MARKER'))).toBe(true);
   expect(run.responseText).toBe('the audit is back on track');
   const reply = await getAgent(eventBus, id);

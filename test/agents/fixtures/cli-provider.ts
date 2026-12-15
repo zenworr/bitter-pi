@@ -28,8 +28,9 @@ function reply({ messages }: TranscriptContext) {
     return fauxAssistantMessage(token);
   }
   // A background receipt is not an answer: only relay the subsequent completion.
-  const result = text.match(/<result>([^<]+)<\/result>/)?.[1];
-  if (result) {
+  if (text.startsWith('{')) {
+    const { status, result } = JSON.parse(text);
+    if (status !== 'completed' || typeof result !== 'string') throw Error('Expected inline completion: ' + text);
     const previous = messages.findLast(m => m.role === 'assistant');
     if (!previous || contentText(previous.content) !== 'started') throw Error('Missing initial reply');
     return fauxAssistantMessage(result);

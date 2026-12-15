@@ -53,7 +53,7 @@ export async function checkout(pi: ExtensionAPI, base: string, id: string) {
       if (head !== start) {
         const branch = `pi-agent-${id.replace(/[^\w-]/g, '-').slice(0, 100)}-${path.slice(-6)}`;
         await git(path, 'branch', branch, head);
-        note = `\n\nChanges saved to branch \`${branch}\` in \`${base}\`. Merge with: \`git merge ${branch}\`.`;
+        note = `\n\nChanges saved to branch \`${branch}\` in \`${base}\`.`;
       }
       await git(base, 'worktree', 'remove', path);
       return { lost: head !== start, note };

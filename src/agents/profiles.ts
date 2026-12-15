@@ -29,11 +29,11 @@ export function settings(cwd: string): Settings {
     maxConcurrentNested: integer('maxConcurrentNested', 0, 1024, 10),
     maxSubagentDepth: integer('maxSubagentDepth', 0, 16, 2),
     defaultMaxTurns: integer('defaultMaxTurns', 0, 10_000, 0),
-    graceTurns: integer('graceTurns', 1, 1000, 5),
+    graceTurns: integer('graceTurns', 0, 1000, 0),
     headlessWaitMinutes: integer('headlessWaitMinutes', 0, 1440, 0),
-    defaultJoinMode: get('defaultJoinMode', v => oneOf(v, 'async', 'group', 'smart')) ?? 'smart',
+    defaultJoinMode: get('defaultJoinMode', v => v === 'smart' ? 'async' : oneOf(v, 'async', 'group')) ?? 'async',
     sessionLayout: get('sessionLayout', v => oneOf(v, 'flat', 'per-parent')) ?? 'per-parent',
-    toolDescriptionMode: get('toolDescriptionMode', v => oneOf(v, 'compact', 'custom', 'full')) ?? 'full',
+    toolDescriptionMode: get('toolDescriptionMode', v => oneOf(v, 'custom', 'full')) ?? 'full',
     cacheRetention: get('cacheRetention', v => oneOf(v, 'short', 'long', 'none', 'inherit')) ?? 'inherit',
     widgetMode: get('widgetMode', v => oneOf(v, 'off', 'all', 'background')) ?? 'background',
     agentMentions: get('agentMentions', v => v === false ? 'off' : v === true || v === 'model' ? 'direct'
@@ -54,24 +54,6 @@ export function settings(cwd: string): Settings {
     showCost: get('showCost', flag) ?? false,
     reportUsage: get('reportUsage', flag) ?? false,
   };
-}
-
-function defaults(): Profile[] {
-  const tools = ['read', 'bash', 'grep', 'find', 'ls'];
-  const readOnly = ' READ-ONLY: do not create, change, move or delete files, including temporary files,' +
-    ' or run tools that change state.';
-  return [
-    { name: 'general-purpose', extensions: true, skills: true, allowedSubagents: 'all', promptMode: 'append',
-      description: 'General-purpose research, code search and multi-step execution.', prompt: '' },
-    { name: 'Explore', tools, extensions: true, skills: true, promptMode: 'replace',
-      description: 'Fast read-only search agent for files, symbols and references.',
-      prompt: 'You are a file search specialist. Locate relevant code and report findings with precise file references.'
-        + readOnly },
-    { name: 'Plan', tools: [...tools], extensions: true, skills: true, promptMode: 'replace',
-      description: 'Step-by-step implementation plans with critical files and architectural trade-offs.',
-      prompt: 'You are a software architect. Propose an implementation plan grounded in this codebase, including'
-        + ' dependencies and trade-offs.' + readOnly },
-  ];
 }
 
 function markdown(dir: string): string[] {
@@ -171,7 +153,7 @@ function parse(path: string, fm: Record<string, unknown>, body: string): Profile
     maxTurns: typeof fm.max_turns === 'number' && fm.max_turns >= 0 ? fm.max_turns : undefined,
     persistSession: flag(fm.persist_session), sessionDir: string(fm.session_dir),
     inheritContext: flag(fm.inherit_context), runInBackground: flag(fm.run_in_background), isolated: flag(fm.isolated),
-    cacheRetention: oneOf(fm.cache_retention, 'none', 'short', 'long'), memory: oneOf(fm.memory, 'user', 'local', 'project'),
+    cacheRetention: oneOf(fm.cache_retention, 'none', 'short', 'long'),
     isolation: fm.isolation === false || oneOf(fm.isolation, 'none', 'no') ? 'off' : oneOf(fm.isolation, 'off', 'worktree'),
   };
 }
@@ -179,7 +161,11 @@ function parse(path: string, fm: Record<string, unknown>, body: string): Profile
 let lastWarnings = new Set<string>();
 export function profiles(cwd: string, opts: Settings, trusted: boolean, strict = false): Map<string, Profile> {
   const registry = new Map<string, Profile>();
-  if (!opts.disableDefaultAgents) for (const p of defaults()) registry.set(p.name, p);
+  if (!opts.disableDefaultAgents) {
+    const name = 'general-purpose';
+    registry.set(name, { name, extensions: true, skills: true, allowedSubagents: 'all', promptMode: 'append',
+      description: 'General-purpose research, code search and multi-step execution.', prompt: '' });
+  }
   const warnings = new Set<string>();
   function warn(message: string) {
     if (!lastWarnings.has(message) && !warnings.has(message)) console.warn(`[pi-subagents] ${message}`);
@@ -232,23 +218,23 @@ export function select(registry: Map<string, Profile>, name: string, fallback?: 
     return profile?.enabled === false ? undefined : profile;
   }
   const raw = string(name)?.trim() ?? '';
-  const target = fallback?.trim() ?? 'general-purpose';
-  const strict = target.toLowerCase() === 'none';
-  const profile = lookup(raw) ?? (strict ? undefined : lookup(target));
+  const target = fallback?.trim();
+  const useFallback = target && target.toLowerCase() !== 'none';
+  const profile = lookup(raw) ?? (useFallback ? lookup(target) : undefined);
   if (profile) return profile;
   const available = [...registry.values()].filter(p => p.enabled !== false).map(p => p.name);
   let reason = raw ? `Unknown or disabled agent type: "${raw}".` : 'No agent type given.';
-  if (fallback !== undefined && !strict) reason += ` The configured fallbackSubagent "${target}" is itself unknown or disabled.`;
+  if (useFallback) reason += ` The configured fallbackSubagent "${target}" is itself unknown or disabled.`;
   throw new Error(`${reason} Available: ${available.join(', ') || '(none)'}.`);
 }
 
 type ModelId = { provider: string; id: string };
 const fullId = (model: ModelId) => `${model.provider}/${model.id}`;
 
-function resolveModel(registry: Context['modelRegistry'], input: string, exact: boolean, available?: AgentModel[]) {
-  const query = string(input)?.trim() ?? '';
+function resolveModel(registry: Context['modelRegistry'], input: string, listed: boolean, available?: AgentModel[]) {
+  const query = string(input) ?? '';
   const missing = new Error(`Model not found: "${input}".`);
-  if (!query || /[*?]/.test(query) || (exact && !available)) throw missing;
+  if (!query || /[*?]/.test(query) || (listed && !available)) throw missing;
   const slash = query.indexOf('/');
   let candidate: ModelId;
   if (slash >= 0) {
@@ -257,26 +243,22 @@ function resolveModel(registry: Context['modelRegistry'], input: string, exact: 
     if (!provider || !id || (available && !available.some(m => m.provider === provider && m.id === id))) throw missing;
     candidate = { provider, id };
   } else {
-    if (exact) throw missing;
-    const key = query.toLowerCase();
-    const models = available ?? registry.getAll();
-    let matches = models.filter(m => m.id.toLowerCase() === key);
-    if (!matches.length) matches = models.filter(m => m.id.toLowerCase().includes(key) || m.name?.toLowerCase().includes(key));
+    if (listed) throw missing;
+    const matches = (available ?? registry.getAll()).filter(m => m.id === query);
     if (!matches.length) throw missing;
     if (matches.length > 1) throw new Error(`Ambiguous model "${input}": ${matches.map(fullId).sort().join(', ')}.`);
     candidate = matches[0];
   }
   const model = registry.find(candidate.provider, candidate.id);
   if (!model || model.provider !== candidate.provider || model.id !== candidate.id) throw missing;
-  if (exact && model.api === 'pi-virtual') throw missing; // routers can dispatch outside an exact allowlist
+  if (listed && model.api === 'pi-virtual') throw missing; // routers can dispatch outside an exact allowlist
   return model;
 }
 
-function enabledModels(cwd: string, available: AgentModel[]) {
+function enabledModels(cwd: string) {
   const project = json(join(cwd, '.pi', 'settings.json')).enabledModels;
   const scope = Array.isArray(project) ? project : json(join(getAgentDir(), 'settings.json')).enabledModels;
-  const configured = new Set(Array.isArray(scope) ? scope.map(v => string(v)?.trim().toLowerCase()) : []);
-  return new Set(available.map(m => fullId(m).toLowerCase()).filter(id => configured.has(id)));
+  return new Set<string>(Array.isArray(scope) ? scope.filter(v => typeof v === 'string' && v.includes('/') && !/[*?]/.test(v)) : []);
 }
 
 export function choose(
@@ -298,10 +280,10 @@ export function choose(
     throw new Error(`Model not allowed: "${fullId(resume)}". Profile pinned to "${pin}".`);
   }
   if (!opts.scopeModels || !model) return model;
-  const enabled = enabledModels(cwd, available ?? ctx.modelRegistry.getAll());
-  if (enabled.size && !enabled.has(fullId(model).toLowerCase())) {
+  const enabled = enabledModels(cwd);
+  if (enabled.size && !enabled.has(fullId(model))) {
     // Scope restricts caller choices, not a user's pin, authored default or inherited model.
-    const explicit = resume ? allowed && input !== allowed[0] : requested !== undefined;
+    const explicit = resume ? !allowed || input !== allowed[0] : requested !== undefined;
     if (!pin && explicit) {
       const list = [...enabled].sort().join('\n  ');
       throw new Error(`Model not in scope: "${input}".\n\nAllowed models (from enabledModels):\n  ${list}`);
@@ -311,7 +293,7 @@ export function choose(
   return model;
 }
 
-export function roster(profiles: Profile[], opts: Settings): string {
+export function roster(profiles: Profile[]): string {
   return profiles.filter(p => p.enabled !== false).map(p => {
     const entries = p.tools ?? builtins;
     const tools = new Set(entries.some(wildcard) ? builtins : []);
@@ -328,8 +310,6 @@ export function roster(profiles: Profile[], opts: Settings): string {
       run_in_background: p.runInBackground, isolated: p.isolated, isolation: p.isolation })
       .filter(([, value]) => value !== undefined).map(([key, value]) => `${key}=${value}`);
     if (pins.length) parts.push(`pinned: ${pins.join(', ')}`);
-    const description = opts.toolDescriptionMode === 'compact'
-      ? (p.description.match(/^.*?[.!?](?=\s|$)/s)?.[0] ?? p.description).replace(/\s+/g, ' ').trim() : p.description;
-    return `- ${p.name}: ${description} (${parts.join('; ')})`;
+    return `- ${p.name}: ${p.description} (${parts.join('; ')})`;
   }).join('\n');
 }

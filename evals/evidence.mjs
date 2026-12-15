@@ -101,7 +101,7 @@ async function evaluate() {
     const resourceLoader = new DefaultResourceLoader({ cwd, agentDir, settingsManager, noExtensions: true,
       noSkills: true, noContextFiles: true, noThemes: true, noPromptTemplates: true,
       extensionFactories: [createCodemodeExtension({ models: false })],
-      additionalExtensionPaths: ['history', 'jobs', 'receipts'].map(name => join(import.meta.dirname, `../extensions/${name}.ts`)),
+      additionalExtensionPaths: ['history', 'jobs'].map(name => join(import.meta.dirname, `../extensions/${name}.ts`)),
     });
     await resourceLoader.reload();
     assert.deepEqual(resourceLoader.getExtensions().errors, []);
@@ -126,7 +126,6 @@ async function evaluate() {
           const last = messages.findLast(m => m.role === 'toolResult');
           const text = contentText(last.content);
           assert(!last.isError, text.slice(-500));
-          if (code === probe) assert.match(text, /\[Nested: #1 bash error/);
           const answer = text.split('\nOutput:\n').at(-1).trim();
           returnBytes += Buffer.byteLength(answer);
           return reply(answer);

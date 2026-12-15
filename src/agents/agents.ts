@@ -78,7 +78,7 @@ export class Agents {
     return { handle, alias: alias && alias !== handle ? reserve(alias) : undefined };
   }
 
-  spawn(ctx: Context, a: Args, owner?: Job, call?: string, cwd = ctx.cwd, external = false) {
+  spawn(ctx: Context, a: Args, owner?: Job, cwd = ctx.cwd, external = false) {
     if (this.closing || owner?.controller.signal.aborted || owner?.settled) throw Error('Agent owner is no longer active.');
     if (cwd !== ctx.cwd && (!isAbsolute(cwd) || !statSync(cwd).isDirectory())) throw Error('Expected an absolute working directory.');
     const old = a.resume !== undefined ? this.find(a.resume, owner) : undefined;
@@ -97,6 +97,7 @@ export class Agents {
     const type = old?.type ?? a.subagent_type;
     if (!type?.trim()) throw Error('A new agent requires subagent_type.');
     const profile = select(this.registry, type, old || owner ? 'none' : opts.fallbackSubagent);
+    if (old && profile.name !== old.type) throw Error(`Saved agent profile unavailable: ${old.type}`);
     const disallowedTools = old?.disallowedTools ?? a.disallowedTools;
     const p = disallowedTools?.length ? { ...profile, disallowedTools: [...(profile.disallowedTools ?? []), ...disallowedTools] } : profile;
     const depth = (owner?.depth ?? 0) + 1;
@@ -112,7 +113,7 @@ export class Agents {
       if (capabilities(live.profile) !== capabilities(p)) throw Error('Agent permissions changed. Start a new agent.');
     }
     const model = !old ? choose(ctx, p, a.model, opts, undefined, this.cwd) : live?.session?.model;
-    if (model && old && p.model) choose(ctx, p, undefined, opts, model, this.cwd);
+    if (model && old && (p.model || opts.scopeModels)) choose(ctx, p, undefined, opts, model, this.cwd);
     const inheritContext = live?.inheritContext ?? (!old && (p.inheritContext ?? a.inherit_context ?? false));
     const isolated = old ? !!(old.isolated || p.isolated) : p.isolated ?? !!a.isolated;
     const background = external || ((old ? a.run_in_background : p.runInBackground ?? a.run_in_background) ?? (!owner && opts.backgroundByDefault));
@@ -123,7 +124,7 @@ export class Agents {
       id: old?.id ?? randomUUID().slice(0, 17), type: p.name, profile: p, owner, depth, disallowedTools, interrupted: old?.interrupted,
       ...(!owner && (live ? { handle: live.handle, alias: live.alias } : this.names(p, old, a.name))),
       status: 'queued', startedAt: Date.now(), description: a.description,
-      toolCallId: call, anchor: owner ? owner.anchor : this.records.anchor(ctx), isolated, background, inheritContext,
+      anchor: owner ? owner.anchor : this.records.anchor(ctx), isolated, background, inheritContext,
       parentHistory: live?.parentHistory ?? (!old && inheritContext ? captureHistory(ctx.sessionManager) : undefined),
       model, thinking: live?.thinking ?? p.thinking ?? (!old ? a.thinking : undefined) ?? ctx.thinkingLevel ?? this.pi.getThinkingLevel(),
       maxMinutes: a.max_minutes, maxTurns: p.maxTurns ?? a.maxTurns ?? (opts.defaultMaxTurns || undefined),
@@ -141,6 +142,8 @@ export class Agents {
       }
       this.watch(j);
     }
+    // A resumed ID now identifies the new invocation, not the unread old answer.
+    if (live) this.pending.delete(live);
     this.jobs.set(j.id, j);
     const begin = () => {
       this.queue.delete(j);
@@ -187,6 +190,7 @@ export class Agents {
       }, text, {
         child,
         ready: () => {
+          if (reopen) this.consume(old);
           this.records.save(j); started(); this.emit('started', j); this.refresh();
         },
         children: () => j.profile.allowedSubagents ? this.list(j) : [], update: this.refresh,
@@ -240,7 +244,15 @@ export class Agents {
     this.pump();
     return true;
   }
-  consume(j: Job) {
+  consume(j: RecordData) {
+    if (!isLive(j)) {
+      this.records.read.add(j);
+      // A completion can outlive its live session while parked on another branch.
+      for (const prior of this.pending) {
+        if (prior.id === j.id && prior.startedAt === j.startedAt && this.records.here(prior)) this.pending.delete(prior);
+      }
+      return true;
+    }
     if (!j.settled) return false;
     j.consumed = true;
     this.pending.delete(j);
@@ -259,7 +271,7 @@ export class Agents {
     const p = this.reload().find(p => slug(p.name) === handle.toLowerCase());
     if (!r && !p) throw Error(`Unknown agent: ${handle}`);
     this.spawn(ctx, { description: message.slice(0, 80), prompt: message, resume: r?.id,
-      subagent_type: p?.name ?? r!.type }, undefined, undefined, ctx.cwd, true);
+      subagent_type: p?.name ?? r!.type }, undefined, ctx.cwd, true);
   }
   private usage(job: Job, usage: Usage) {
     job.ownUsage = add(job.ownUsage, usage);

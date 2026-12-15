@@ -182,6 +182,21 @@ it('requires a profile only when creating a conversation', async () => {
   expect(next).toMatchObject({ id: first.id, type: 'audit', model: 'faux/reviewer', result: 'second' });
 });
 
+it('does not send an old completion pointing at a resumed ID after the tool batch', async () => {
+  const { script } = await setup();
+  const answer = await script(`
+    const first = await tools.Agent({ ...task, run_in_background: true });
+    for (let i = 0; i < 100; i++) {
+      const [row] = await tools.get_subagent_result({});
+      if (row?.status === 'completed') break;
+      await tools.read({ path: '.pi/subagents.json' });
+    }
+    const next = await tools.Agent({ resume: first.id, description: 'continue', prompt: 'next', run_in_background: false });
+    return { reused: next.id === first.id, result: next.result };
+  `, reply('prior'.repeat(600)), reply('new answer'));
+  expect(answer).toEqual({ reused: true, result: 'new answer' });
+});
+
 it('gates parent history, resumes by alias and exports only visible child history inside QuickJS', async () => {
   const { script, sessionManager } = await setup();
   sessionManager.appendCustomMessageEntry('private', 'HIDDEN_PARENT', false);

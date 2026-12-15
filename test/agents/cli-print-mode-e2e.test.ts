@@ -64,6 +64,12 @@ it('JSON: streams the parent’s initial reply and its follow-up after backgroun
   const { stdout, stderr } = runPi('--mode', 'json', 'json');
   expect(stderr).toContain('Waiting for background work to finish');
   const events = stdout.split('\n').filter(Boolean).map(line => JSON.parse(line));
+  const receipt = events.find(e => e.type === 'tool_execution_end' && e.toolName === 'Agent');
+  const notices = events.filter(e => e.type === 'entry_appended' && e.entry.type === 'custom_message'
+    && e.entry.customType === 'subagent-notification');
+  expect(notices.map(e => JSON.parse(e.entry.content))).toMatchObject([
+    { id: receipt.result.structuredContent.id, status: 'completed', result: 'JSON_TOKEN_84' },
+  ]);
   const replies = events.filter(e => e.type === 'message_end' && e.message.role === 'assistant');
   expect(replies.map(e => e.message.content[0])).toMatchObject([
     { type: 'toolCall', name: 'Agent', arguments: { run_in_background: true } },

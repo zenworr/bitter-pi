@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs';
 import type { Usage } from '@earendil-works/pi-ai';
-import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
+import { DEFAULT_MAX_BYTES, type ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import type { Context, Job, RecordData } from './types.ts';
 
 const recordType = 'subagents:record';
@@ -8,7 +8,6 @@ export const noticeType = 'subagent-notification';
 export const active = (r: RecordData) => r.status === 'queued' || r.status === 'running';
 export const isLive = (r: RecordData): r is Job => 'done' in r;
 export const errorText = (e: unknown) => e instanceof Error ? e.message : String(e);
-export const escape = (text: string) => text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 
 export function add(total: Usage | undefined, delta: Usage) {
   if (!total) return { ...delta, cost: { ...delta.cost } };
@@ -45,16 +44,33 @@ export function snapshot(j: Job): RecordData {
     disallowedTools: j.disallowedTools, cwd: j.cwd, sessionLeaf: sessionFile ? j.session?.sessionManager.getLeafId() ?? j.sessionLeaf : undefined };
 }
 
-export function notice(r: RecordData, note?: string) {
-  const title = note ? `Background agent "${r.description}" didn't finish before the previous session ended` : r.description;
-  const result = [r.error, r.result].filter(Boolean).join('\n');
-  const preview = result.length > 500 ? result.slice(0, 500) + '… [truncated]' : result;
-  return ['<task-notification>', `<task-id>${escape(r.id)}</task-id>`,
-    isLive(r) && r.toolCallId && `<tool-use-id>${escape(r.toolCallId)}</tool-use-id>`,
-    note && r.outputFile && existsSync(r.outputFile) && `<output-file>${escape(r.outputFile)}</output-file>`,
-    `<status>${r.status === 'completed' ? 'Done' : r.status[0].toUpperCase() + r.status.slice(1)}</status>`,
-    `<summary>${escape(title)}</summary>`, note && `<note>${escape(note)}</note>`,
-    preview && `<result>${escape(preview)}</result>`, '</task-notification>'].filter(Boolean).join('\n');
+// A completion is evidence, not a new task. Inline complete small answers only.
+// IDs remain readable even when a batch exceeds the inline budget.
+export function completion(jobs: Job[]) {
+  const budget = Math.min(1024, Math.floor(DEFAULT_MAX_BYTES / jobs.length));
+  let content = jobs.map(({ id, type, handle, alias, status, partial, result, error }) => {
+    const base = { agent: alias ?? handle ?? type, id, status, partial: partial || undefined };
+    if ((result?.length ?? 0) + (error?.length ?? 0) <= budget) {
+      const row = JSON.stringify({ ...base, result, error });
+      if (Buffer.byteLength(row) < budget) return row;
+    }
+    if (error && error.length < budget) {
+      const failure = JSON.stringify({ ...base, error, truncated: true });
+      if (Buffer.byteLength(failure) < budget) return failure;
+    }
+    return JSON.stringify({ ...base, truncated: true });
+  }).join('\n');
+  if (Buffer.byteLength(content) > DEFAULT_MAX_BYTES) {
+    content = JSON.stringify({ agents: jobs.map(j => j.id), truncated: true });
+    if (Buffer.byteLength(content) > DEFAULT_MAX_BYTES)
+      content = JSON.stringify({ finished: jobs.length, truncated: true, list: 'get_subagent_result' });
+  }
+  const [first, ...others] = jobs.map(j => ({
+    id: j.id, type: j.type, name: j.alias ?? j.handle, description: j.description, status: j.status,
+    resultPreview: (j.error || j.result)?.slice(0, 500), toolUses: j.toolUses, turnCount: j.turns,
+    durationMs: j.completedAt! - j.startedAt, totalTokens: j.usage?.totalTokens ?? 0,
+  }));
+  return { customType: noticeType, content, display: true, details: { ...first, others } };
 }
 
 // Only rebuild on branch navigation. A parked completion is not a grant to open a child file.
@@ -113,8 +129,11 @@ export class Records {
   lostMessage() {
     if (!this.lost.size) return;
     const records = [...this.lost].map(id => this.saved.get(id)!);
-    const content = records.map(r => notice(r, !r.sessionFile ? 'cannot be resumed: conversation was not saved'
-      : r.worktreeLost || !existsSync(r.sessionFile) ? 'cannot be resumed: session or worktree gone' : 'resumable')).join('\n\n');
+    const content = records.map(r => JSON.stringify({
+      agent: r.alias ?? r.handle ?? r.type, id: r.id, status: r.status, stopReason: 'session_end',
+      resumable: !!r.sessionFile && !r.worktreeLost && existsSync(r.sessionFile),
+      outputFile: r.outputFile && existsSync(r.outputFile) ? r.outputFile : undefined,
+    })).join('\n');
     const [first, ...others] = records.map(({ id, type, description, status }) => ({ id, type, description, status, lostWork: true }));
     this.lost.clear();
     return { message: { customType: noticeType, content, display: true, details: { ...first, others } } };

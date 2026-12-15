@@ -36,7 +36,7 @@ it.each([true, false])('isolates a real bash edit only when worktreeIsolation is
   expect(existsSync(join(cwd, marker))).toBe(!enabled);
   expect(git('worktree', 'list').split('\n')).toHaveLength(1);
   if (enabled) {
-    const branch = /git merge (pi-agent-[\w.-]+)/.exec(result)?.[1];
+    const branch = /Changes saved to branch `(pi-agent-[\w.-]+)`/.exec(result)?.[1];
     expect(branch).toBeTruthy();
     expect(result).toContain(`Changes saved to branch \`${branch}\``);
     expect(git('branch', '--list', branch!)).toContain(branch!);

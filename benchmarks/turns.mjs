@@ -7,7 +7,7 @@ import { dirname, join, resolve } from 'node:path';
 import { setImmediate as tick } from 'node:timers/promises';
 
 const root = resolve(import.meta.dirname, '..');
-const suite = ['agents', 'jobs', 'checkpoints', 'history', 'archive', 'store', 'receipts'];
+const suite = ['agents', 'jobs', 'checkpoints', 'history', 'archive', 'store'];
 const rounds = 7;
 const now = () => performance.now();
 

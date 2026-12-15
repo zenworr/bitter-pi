@@ -23,7 +23,7 @@ export function rpc(app: Agents) {
       name: opts?.name, thinking: opts?.thinkingLevel ?? opts?.thinking, max_minutes: opts?.maxMinutes, isolated: opts?.isolated,
       disallowedTools: opts?.disallowedTools, maxTurns: opts?.maxTurns,
       isolation: opts?.isolation, model: typeof model === 'object' ? `${model.provider}/${model.id}` : model,
-    }, undefined, undefined, opts?.cwd, true);
+    }, undefined, opts?.cwd, true);
     if (opts?.signal) {
       const stop = () => app.stop(j);
       opts.signal.addEventListener('abort', stop, { once: true });

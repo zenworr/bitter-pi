@@ -219,7 +219,23 @@ it.each([false, true])('handles one direct activation, then reopens only on resu
   expect(run.responseText).toContain('resumed');
 });
 
-it.each(['provider failure', 'turn limit'])('closes the bridge without taking a wake after %s', async reason => {
+it.each([0, 1])('does not turn a final answer at the cap into another request (grace: %i)', async graceTurns => {
+  let polls = 0;
+  const workspace = fixture((_pi, attach) => attach({
+    open() {}, close() {}, poll() {
+      if (++polls === 1) return { message: { customType: 'test:wake', content: 'late result', display: true } };
+    },
+  }), [], { defaultMaxTurns: 1, graceTurns });
+  let requests = 0;
+  const run = await runPrintMode({ workspace, respond: delegate(launch(), () => { requests++; return 'final answer'; }) });
+  // With grace there is room for the late wake, but no additional wrap-up after it.
+  expect(requests).toBe(1 + graceTurns);
+  expect(polls).toBe(graceTurns);
+  expect(run.results[0]).toContain('final answer');
+  expect(run.results[0]).toContain('Status: completed');
+});
+
+it.each(['provider failure', 'turn limit', 'no grace'])('closes the bridge without taking a wake after %s', async reason => {
   const failed = reason === 'provider failure';
   const events: string[] = [];
   const workspace = fixture((_pi, attach) => {
@@ -228,16 +244,16 @@ it.each(['provider failure', 'turn limit'])('closes the bridge without taking a 
       close() { events.push('close'); },
       poll() { events.push('poll'); return undefined; },
     });
-  }, [], failed ? {} : { defaultMaxTurns: 1, graceTurns: 1 });
+  }, [], failed ? {} : { defaultMaxTurns: 1, ...(reason === 'turn limit' && { graceTurns: 1 }) });
   let requests = 0;
   const run = await runPrintMode({
     workspace,
     respond: delegate(launch(), () => {
       requests++;
-      return failed ? fauxAssistantMessage([], { stopReason: 'error', errorMessage: 'test rejection' }) : 'working';
+      return failed ? fauxAssistantMessage([], { stopReason: 'error', errorMessage: 'test rejection' }) : fauxToolCall('read', { path: '.pi/subagents.json' });
     }),
   });
-  expect(requests).toBe(failed ? 1 : 2);
+  expect(requests).toBe(reason === 'turn limit' ? 2 : 1);
   expect(run.results[0]).toMatch(failed ? /test rejection/ : /aborted/i);
   expect(events).toEqual(['open', 'close']);
 });

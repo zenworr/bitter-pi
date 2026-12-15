@@ -1,6 +1,6 @@
 # Migrating to Bitter Pi
 
-The seven entries ship in one Git repository. The package filter controls what Pi loads. Agent profiles separately control what a child can use.
+The six entries ship in one Git repository. The package filter controls what Pi loads. Agent profiles separately control what a child can use.
 
 ## Replace the old registrations
 
@@ -18,18 +18,24 @@ pi remove git:github.com/zenworr/pi-global-memory@main
 
 If you installed upstream Subagents, remove `npm:@tintinweb/pi-subagents` instead of the fork. Also check explicit `extensions` paths, startup `-e` flags and auto-discovered files under `~/.pi/agent/extensions/` and `.pi/extensions/`. Move old copies and symlinks, including a standalone `codemode-store` extension, outside discovery. Don't load two compaction handlers.
 
-4. Choose **one** installation. For all seven entries, including Archive:
+4. Choose **one** installation. For all six entries, including Archive:
 
 ```bash
 pi install git:github.com/zenworr/bitter-pi
 pi list
 ```
 
-For a subset, merge the [filtered package entry](../README.md#install) into the existing `packages` array **instead**. Replace any unfiltered entry rather than appending another. For example, the old native compaction package corresponds to `["extensions/checkpoints.ts", "extensions/history.ts"]`. Use only `["extensions/history.ts"]` for branch access without native compaction. A lone `+extensions/history.ts` adds to the default set and leaves all seven enabled.
+For a subset, merge the [filtered package entry](../README.md#install) into the existing `packages` array **instead**. Replace any unfiltered entry rather than appending another. For example, the old native compaction package corresponds to `["extensions/checkpoints.ts", "extensions/history.ts"]`. Use only `["extensions/history.ts"]` for branch access without native compaction. A lone `+extensions/history.ts` adds to the default set and leaves all six enabled.
 
 5. Check `pi config` in the relevant scope, then start Pi. Look for duplicate registrations at startup. If enabled, try `/agents` and `/background status`.
 
-If you use an explicit filter from 0.1 or 0.2, add `extensions/receipts.ts` for Code Mode status and timing annotations. Omit it to preserve the original result text.
+### From 0.3
+
+Remove `extensions/receipts.ts` from filters. Code Mode returns Pi’s original output, with no added annotations. The local [session profiler](../benchmarks/README.md) still measures nested calls.
+
+The only built-in agent is `general-purpose`. Define [profiles](agents.md) named `Explore` or `Plan` before dispatching or resuming those types. Unknown or disabled profiles now fail unless you explicitly set `fallbackSubagent`. Use full provider/model IDs or a unique exact model ID where the profile permits. Compact descriptions now display as authored; the legacy `smart` join mode is called `async`. Profile `memory` no longer injects the first 200 lines of a file. No memory files are deleted. The implicit five-turn extension of legacy turn caps is gone; set `graceTurns: 5` explicitly if desired. Put required instructions in the profile itself.
+
+Background agent messages keep the `subagent-notification` type. New content is JSONL, not XML. A row marked `truncated` omits the answer; use `get_subagent_result` with its ID for the complete record. Previously saved messages are not rewritten.
 
 ## Agent profiles and selectors
 
@@ -45,7 +51,6 @@ Use **selectors** in profiles and **entry paths** in Pi's package filter. The le
 | `extensions/history.ts` | `history` | `pi-native-compaction`, `src` |
 | `extensions/archive.ts` | `archive` | `pi-global-memory`, `src` |
 | `extensions/store.ts` | `store` | `codemode-store` |
-| `extensions/receipts.ts` | `receipts` | — |
 
 `bitter-pi` matches the whole discovered package. Prefer specific selectors: `src` matches four entries, and `pi-native-compaction` matches two. For example, to give a profile branch history but not Archive or Checkpoints:
 

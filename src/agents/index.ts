@@ -2,7 +2,7 @@ import { type AgentBeforeSettleEvent, type ExtensionAPI } from '@earendil-works/
 import { stripTerminalSequences, Text, TruncatedText } from '@earendil-works/pi-tui';
 import { Agents, child } from './agents.ts';
 import { controls } from './controls.ts';
-import { notice, noticeType } from './records.ts';
+import { completion, noticeType } from './records.ts';
 import { settings } from './profiles.ts';
 import { rpc } from './rpc.ts';
 import type { Job } from './types.ts';
@@ -63,14 +63,8 @@ export default function agents(pi: ExtensionAPI) {
     }
     const ready = [...pending].filter(j => !j.consumed && app.records.here(j) && !held.has(j));
     if (!ready.length) return;
-    const content = (ready.length > 1 ? `${ready.length} background tasks finished.\n\n` : '') + ready.map(j => notice(j)).join('\n\n');
-    const [first, ...others] = ready.map(j => {
-      pending.delete(j);
-      return { id: j.id, type: j.type, name: j.alias ?? j.handle, description: j.description, status: j.status,
-        resultPreview: (j.error || j.result)?.slice(0, 500),
-        toolUses: j.toolUses, turnCount: j.turns, durationMs: j.completedAt! - j.startedAt, totalTokens: j.usage?.totalTokens ?? 0 };
-    });
-    return { customType: noticeType, content, display: true, details: { ...first, others } };
+    for (const j of ready) pending.delete(j);
+    return completion(ready);
   }
   function flush() {
     const message = take();
@@ -128,9 +122,6 @@ export default function agents(pi: ExtensionAPI) {
   pi.on('agent_start', (_, ctx) => {
     busy = true;
     if (ctx.mode === 'print' || ctx.mode === 'json') offDrain ??= pi.on('agent_before_settle', drain);
-  });
-  pi.on('cache_warming_decision', () => {
-    if (!closing && app.running().some(j => !j.owner && j.background)) return { action: 'warm' };
   });
   pi.on('agent_end', () => app.files.reset());
   pi.on('agent_settled', () => {
