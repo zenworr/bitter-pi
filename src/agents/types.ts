@@ -17,16 +17,16 @@ export interface Profile {
   extensions?: Selection; excludeExtensions?: string[]; skills?: Selection; allowedSubagents?: 'all' | string[];
   promptMode?: 'append' | 'replace'; maxTurns?: number; runInBackground?: boolean; inheritContext?: boolean;
   isolated?: boolean; isolation?: 'worktree' | 'off'; cacheRetention?: 'short' | 'long' | 'none';
-  persistSession?: boolean; sessionDir?: string; memory?: 'user' | 'project' | 'local';
+  persistSession?: boolean; sessionDir?: string;
 }
 export interface Settings {
   maxConcurrent: number; maxConcurrentForeground: number; maxConcurrentNested: number; maxSubagentDepth: number;
-  defaultMaxTurns: number; graceTurns: number; headlessWaitMinutes: number; defaultJoinMode: 'async' | 'smart' | 'group';
+  defaultMaxTurns: number; graceTurns: number; headlessWaitMinutes: number; defaultJoinMode: 'async' | 'group';
   backgroundByDefault: boolean; worktreeIsolation: boolean; rememberAgents: boolean; sessionLayout: 'per-parent' | 'flat';
   disableDefaultAgents: boolean; strictAgentFiles: boolean; fallbackSubagent?: string; packageAgents?: Selection;
   agentMentions: 'direct' | 'off'; fleetView: boolean; widgetMode: 'all' | 'background' | 'off';
   showModel: boolean; showCost: boolean; reportUsage: boolean; scopeModels: boolean;
-  cacheRetention: 'inherit' | 'none' | 'long' | 'short'; toolDescriptionMode: 'full' | 'compact' | 'custom';
+  cacheRetention: 'inherit' | 'none' | 'long' | 'short'; toolDescriptionMode: 'full' | 'custom';
 }
 export type State = 'queued' | 'running' | 'completed' | 'stopped' | 'steered' | 'aborted' | 'error';
 export interface RecordData {
@@ -37,7 +37,7 @@ export interface RecordData {
   isolated?: boolean; interrupted?: boolean; disallowedTools?: string[]; cwd?: string;
 }
 export interface Job extends RecordData {
-  owner?: Job; depth: number; anchor: string | null; toolCallId?: string; profile: Profile;
+  owner?: Job; depth: number; anchor: string | null; profile: Profile;
   session?: AgentSession; model?: AgentModel; thinking?: ThinkingLevel; parentHistory?: HistoryAnchor;
   isolated: boolean; inheritContext: boolean; maxMinutes?: number; maxTurns?: number;
   toolUses: number; turns: number; lastTool?: string; usage?: Usage; ownUsage?: Usage;

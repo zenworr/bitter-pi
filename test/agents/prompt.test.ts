@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { SessionManager } from '@earendil-works/pi-coding-agent';
@@ -75,16 +75,14 @@ it('preloads only named skills in order from config roots, respecting precedence
   expect(prompt(o)).not.toContain('Preloaded Skill');
 });
 
-it('does not inject untrusted project data in place of a user skill or scoped notes', () => {
+it('does not inject untrusted project data in place of a user skill', () => {
   put(join(project, '.pi/skills/topic.md'), 'untrusted skill');
-  put(join(project, '.pi/agent-memory/review/MEMORY.md'), 'untrusted notes');
   put(join(agent, 'skills/topic.md'), 'user skill');
-  const o = options({ skills: ['topic'], memory: 'project' });
+  const o = options({ skills: ['topic'] });
   o.ctx.isProjectTrusted = () => false;
   const text = prompt(o);
   expect(text).toContain('user skill');
   expect(text).not.toContain('untrusted');
-  expect(text).not.toContain('MEMORY.md');
 });
 
 it('rejects escapes, symlinked roots, files and directories, hidden and nested skills', () => {
@@ -101,47 +99,11 @@ it('rejects escapes, symlinked roots, files and directories, hidden and nested s
   expect(text).toContain('not found');
 });
 
-it('offers scoped memory only through existing permissions and never writes notes automatically', () => {
-  const file = join(project, '.pi/agent-memory/review/MEMORY.md');
-  const o = options({ memory: 'project', tools: ['read', 'edit'], disallowedTools: ['write'] });
-  expect(prompt(o)).toContain(file);
-  expect(existsSync(file)).toBe(false);
-  put(file, Array.from({ length: 201 }, (_, n) => `note ${n + 1}`).join('\n'));
-  o.job.profile.disallowedTools!.push('edit');
-  const text = prompt(o);
-  expect(text).toMatch(/read-only/i);
-  expect(text).toContain('note 200');
-  expect(text).not.toContain('note 201');
-  expect(text).not.toContain(file);
-  expect(o.job.profile.tools).toEqual(['read', 'edit']);
-  o.job.profile.disallowedTools!.push('read');
-  expect(prompt(o)).not.toContain('note 1');
-  expect(prompt(options({ memory: 'local', tools: [] }))).toMatch(/read-only/i);
-  expect(existsSync(join(project, '.pi/agent-memory-local'))).toBe(false);
-});
-
-it('does not inject memory or claim writable access for case-insensitively denied built-ins', () => {
-  put(join(project, '.pi/agent-memory/review/MEMORY.md'), 'denied notes');
-  const text = prompt(options({ memory: 'project', disallowedTools: ['Read', 'EDIT', 'Write'] }));
-  expect(text).not.toContain('denied notes');
-  expect(text).toContain('(read-only)');
-});
-
-it('uses legacy user memory only until current memory exists, never following links', () => {
-  const o = options({ memory: 'user' });
-  const legacy = join(home, '.pi/agent-memory/review/MEMORY.md');
-  const current = join(agent, 'agent-memory/review/MEMORY.md');
-  put(legacy, 'legacy notes');
-  expect(prompt(o)).toContain('legacy notes');
-  put(current, 'current notes');
-  expect(prompt(o)).toContain('current notes');
-  rmSync(current);
-  symlinkSync(legacy, current);
-  expect(prompt(o)).not.toContain('legacy notes');
-  mkdirSync(join(project, '.pi'), { recursive: true });
-  symlinkSync(join(home, '.pi/agent-memory'), join(project, '.pi/agent-memory-local'));
-  expect(prompt(options({ memory: 'local' }))).not.toContain('legacy notes');
-  expect(() => prompt(options({ name: '../other', memory: 'user' }))).toThrow(/unsafe/i);
+it('ignores legacy profile memory even in a trusted project', () => {
+  put(join(project, '.pi/agent-memory/review/MEMORY.md'), 'private notes');
+  const o = options();
+  Object.assign(o.job.profile, { memory: 'project' });
+  expect(prompt(o)).toBe(prompt(options()));
 });
 
 function grant(manager: SessionManager) {

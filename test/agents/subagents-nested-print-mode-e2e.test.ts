@@ -1,5 +1,6 @@
 import { setTimeout as sleep } from 'node:timers/promises';
-import { fauxToolCall } from '@earendil-works/pi-ai';
+import { contentText, fauxToolCall, type Context } from '@earendil-works/pi-ai';
+import { SessionManager } from '@earendil-works/pi-coding-agent';
 import { expect, it, vi } from 'vitest';
 import {
   agentCall, firstUserText, poll, project, receiptId, runPrintMode, toolResults, tools,
@@ -9,6 +10,12 @@ const nested = ['Agent', 'get_subagent_result', 'steer_subagent', 'stop_subagent
 
 function spawn(type: string, prompt: string, background = false) {
   return agentCall({ subagent_type: type, description: prompt, prompt, run_in_background: background });
+}
+
+// Pi projects custom messages as user text for providers. The first is the original task.
+function completions(ctx: Context) {
+  return ctx.messages.flatMap(m => m.role === 'user' ? [contentText(m.content)] : []).slice(1)
+    .flatMap(body => body.split('\n').map(line => JSON.parse(line)));
 }
 
 it('does not inject nested orchestration tools into a custom agent by default', async () => {
@@ -29,24 +36,28 @@ it('does not inject nested orchestration tools into a custom agent by default', 
   expect(offered?.filter(name => nested.includes(name))).toEqual([]);
 });
 
-it('gives general-purpose the nested tools but Explore none', async () => {
+it('gives general-purpose the nested tools but an authored inspector none', async () => {
+  const workspace = project();
+  workspace.profile('inspector', 'tools: read, grep, find, ls', 'Inspect files without making changes.');
   const observed = new Map<string, string[]>();
   const run = await runPrintMode({
+    workspace,
     respond(ctx) {
       const task = firstUserText(ctx);
-      if (task === 'gp-child' || task === 'explore-child') {
+      if (task === 'gp-child' || task === 'inspect-child') {
         observed.set(task, tools(ctx));
         return task + ' done';
       }
       const results = toolResults(ctx);
       if (!results.length) return spawn('general-purpose', 'gp-child');
-      if (results.length === 1) return spawn('Explore', 'explore-child');
+      if (results.length === 1) return spawn('inspector', 'inspect-child');
       return 'both done';
     },
   });
   expect(run.responseText).toContain('both done');
   expect(observed.get('gp-child')).toEqual(expect.arrayContaining(nested));
-  expect(observed.get('explore-child')?.filter(name => nested.includes(name))).toEqual([]);
+  expect(observed.get('inspect-child')).toContain('read');
+  expect(observed.get('inspect-child')?.filter(name => nested.includes(name))).toEqual([]);
 });
 
 it('strips all nested tools at the default depth cap, even with an allowlist', async () => {
@@ -118,7 +129,7 @@ it('keeps a child open for both background grandchildren and returns its revised
       }
       if (task === 'fan out') {
         if (!toolResults(ctx).length) return [spawn('worker', 'worker-a', true), spawn('worker', 'worker-b', true)];
-        const seen = JSON.stringify(ctx.messages);
+        const seen = completions(ctx).map(row => row.result);
         return seen.includes('NUMBER_A_17') && seen.includes('NUMBER_B_42')
           ? 'FAN_OUT_FINAL NUMBER_A_17 NUMBER_B_42'
           : 'FAN_OUT_STARTED both running';
@@ -134,8 +145,9 @@ it('delivers only the unread nested result, in one drain turn', async () => {
   const workspace = project();
   workspace.profile('collector', 'allowed_subagents: worker');
   workspace.profile('worker');
-  const drains: string[] = [];
+  const drains: unknown[] = [];
   let fetched: string | undefined;
+  let unreadId: string | undefined;
   const run = await runPrintMode({
     workspace,
     async respond(ctx) {
@@ -150,17 +162,49 @@ it('delivers only the unread nested result, in one drain turn', async () => {
       if (!receipt) return [spawn('worker', 'worker-read', true), spawn('worker', 'worker-unread', true)];
       [fetched] = toolResults(ctx, 'get_subagent_result');
       if (!fetched) return poll(receipt, true);
-      const last = ctx.messages.at(-1);
-      if (last?.role !== 'user') return 'COLLECTOR_DONE_EARLY';
-      drains.push(JSON.stringify(last.content));
+      const rows = completions(ctx);
+      if (!rows.length) return 'COLLECTOR_DONE_EARLY';
+      unreadId = receiptId(toolResults(ctx)[1], true);
+      drains.push(...rows);
       return 'COLLECTOR_FINAL';
     },
   });
   expect(fetched).toContain('READ_RESULT_5');
   expect(run.responseText).toContain('COLLECTOR_FINAL');
-  expect(drains).toHaveLength(1);
-  expect(drains[0]).toContain('UNREAD_RESULT_9');
-  expect(drains[0]).not.toContain('READ_RESULT_5');
+  expect(drains).toMatchObject([{ id: unreadId, status: 'completed', result: 'UNREAD_RESULT_9' }]);
+  expect(JSON.stringify(drains)).not.toContain('READ_RESULT_5');
+});
+
+it('delivers an oversized nested completion once and leaves its full result unread for wait:any', async () => {
+  const workspace = project();
+  workspace.profile('collector', `allowed_subagents: worker\npersist_session: true\nsession_dir: ${workspace.sessionDir}`);
+  workspace.profile('worker');
+  const answer = 'BEGIN_' + 'x'.repeat(4096) + '_END';
+  let id: string | undefined;
+  const run = await runPrintMode({
+    workspace,
+    respond(ctx) {
+      const task = firstUserText(ctx);
+      if (task === 'long report') return answer;
+      const [receipt] = toolResults(ctx);
+      if (task !== 'collect') return receipt ?? spawn('collector', 'collect');
+      if (!receipt) return spawn('worker', 'long report', true);
+      id = receiptId(receipt, true);
+      const [notice] = completions(ctx);
+      if (!notice) return 'Waiting for the report.';
+      const [fetched] = toolResults(ctx, 'get_subagent_result');
+      if (!fetched) return fauxToolCall('get_subagent_result', { agent_id: notice.id, wait: 'any' });
+      return fetched.includes(answer) ? 'FULL_REPORT_RECEIVED' : 'Missing report';
+    },
+  });
+  expect(run.responseText).toContain('FULL_REPORT_RECEIVED');
+  // Check provenance before the SDK converts custom messages for the model.
+  const [session] = await SessionManager.list(workspace.cwd, workspace.sessionDir);
+  const branch = SessionManager.open(session.path).getBranch();
+  expect(branch.filter(e => e.type === 'message' && e.message.role === 'user')).toHaveLength(1);
+  const notices = branch.flatMap(e => e.type === 'custom_message' && e.customType === 'subagent-notification'
+    ? [JSON.parse(String(e.content))] : []);
+  expect(notices).toEqual([{ agent: 'worker', id, status: 'completed', truncated: true }]);
 });
 
 it('denies get and steer to a sibling while the nested agent and its owner are still running', async () => {

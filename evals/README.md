@@ -10,7 +10,7 @@ This **offline check** exercises both splits, reference answers, negative cases 
 
 ## Multi-turn evidence
 
-`node evals/evidence.mjs` (included in `npm run eval`) runs two offline tasks with real Pi, Jobs, QuickJS and History. A probe identifies a failing suite. A second turn reconstructs its first failure and first later success, if any, from over 2,000 entries across two compactions. Calls complete out of order; an abandoned branch contains a misleading success. Four wrong answers must fail. Checks that an expected nonzero command is marked without corrupting JSON. Reports exact outcomes, tool calls, answer bytes and peak serialized provider messages (24 KiB cap, not token counts or the full request). The provider emits fixed scripts, not model-generated code: this tests the execution path, **not** an LLM's ability to solve the task.
+`node evals/evidence.mjs` (included in `npm run eval`) runs two offline tasks with real Pi, Jobs, QuickJS and History. A probe identifies a failing suite. A second turn reconstructs its first failure and first later success, if any, from over 2,000 entries across two compactions. Calls complete out of order; an abandoned branch contains a misleading success. Four wrong answers must fail. The first script explicitly reads a nonzero exit code. Reports exact outcomes, tool calls, answer bytes and peak serialized provider messages (24 KiB cap, not token counts or the full request). The provider emits fixed scripts, not model-generated code: this tests the execution path, **not** an LLM's ability to solve the task.
 
 ## Watch scoring
 

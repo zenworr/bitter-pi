@@ -66,7 +66,7 @@ it('saves edits and existing commits on distinct branches, without changing the 
   const saved = await a.finish('literal $(echo hi) "quoted"', false);
   expect(saved.lost).toBe(true);
   const branch = /Changes saved to branch `(pi-agent-same-[\w-]+)`/.exec(saved.note)![1];
-  expect(saved.note).toContain(`git merge ${branch}`);
+  expect(saved.note).not.toContain('git merge');
   expect(git(repo, 'show', `${branch}:pkg/extra`)).toBe('new');
   expect(git(repo, 'log', '-1', '--format=%s', branch)).toBe('pi-agent: literal $(echo hi) "quoted"');
   expect(existsSync(a.path)).toBe(false);
@@ -78,7 +78,7 @@ it('saves edits and existing commits on distinct branches, without changing the 
   const sha = git(b.path, 'rev-parse', 'HEAD');
   const result = await b.finish('done', false);
   expect(result.lost).toBe(true);
-  const other = /git merge ([\w-]+)/.exec(result.note)![1];
+  const other = /Changes saved to branch `(pi-agent-same-[\w-]+)`/.exec(result.note)![1];
   expect(other).not.toBe(branch);
   expect(git(repo, 'rev-parse', other)).toBe(sha);
   expect(git(repo, 'rev-parse', 'pi-agent-same')).toBe(git(repo, 'rev-parse', 'HEAD'));
@@ -184,6 +184,6 @@ it('reports both branch and retained path when removal is refused', async () => 
   const result = await tree.finish('locked', false);
   expect(result.lost).toBe(true);
   expect(result.note).toContain(tree.path);
-  expect(result.note).toContain('git merge pi-agent-locked-');
+  expect(result.note).toContain('Changes saved to branch `pi-agent-locked-');
   expect(existsSync(tree.path)).toBe(true);
 });

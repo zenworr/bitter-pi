@@ -24,7 +24,7 @@ import { sessions } from './opencode.mjs';
 /** @import { Entry, Row, Doc, Source, Input, Saved, Snapshot, Meta, Local, Combined, View, ExcludeRow } from './types.ts' */
 /** @typedef {ReturnType<typeof locations>} Roots */
 
-const cacheVersion = 6;
+const cacheVersion = 7;
 const adapters = { pi, claude, codex };
 export function locations(home = homedir(), env = process.env) {
   const data = env.XDG_DATA_HOME || join(home, '.local/share');

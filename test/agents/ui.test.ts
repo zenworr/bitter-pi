@@ -79,26 +79,26 @@ function setup(jobs: Job[] = [], mode: Context['mode'] = 'tui') {
 describe('TUI mentions', () => {
   it('sends direct multiline messages to known aliases, handles, IDs and profiles only', async () => {
     const { app, input, ctx } = setup([job({ alias: 'scout' })]);
-    for (const handle of ['scout', 'explore', 'job-1', 'plan']) {
+    for (const handle of ['scout', 'explore', 'job-1', 'general-purpose']) {
       expect(await input(`@${handle.toUpperCase()} first\nsecond  `)).toEqual({ action: 'handled' });
       expect(app.mention).toHaveBeenLastCalledWith(ctx, handle, 'first\nsecond');
     }
     await input('@agent-scout next');
     expect(app.mention).toHaveBeenLastCalledWith(ctx, 'scout', 'next');
-    for (const prompt of ['@src/path look', '@README look', '@plan', '@plan   ', 'ask @plan please']) {
+    for (const prompt of ['@src/path look', '@README look', '@general-purpose', '@general-purpose   ', 'ask @general-purpose please']) {
       expect(await input(prompt)).toBeUndefined();
     }
-    await input('@plan x', { source: 'extension' });
-    await input('@plan x', { source: 'rpc' });
+    await input('@general-purpose x', { source: 'extension' });
+    await input('@general-purpose x', { source: 'rpc' });
     expect(app.mention).toHaveBeenCalledTimes(5);
   });
 
   it('preserves @main attachments and consumes dispatch failures without a main-model fallback', async () => {
     const { app, input, screen } = setup();
     const images = [{ type: 'image' as const, data: '', mimeType: 'image/png' }];
-    expect(await input('@Main @plan here', { images })).toEqual({ action: 'transform', text: '@plan here', images });
+    expect(await input('@Main @general-purpose here', { images })).toEqual({ action: 'transform', text: '@general-purpose here', images });
     app.mention.mockRejectedValueOnce(new Error('Unavailable'));
-    expect(await input('@plan help')).toEqual({ action: 'handled' });
+    expect(await input('@general-purpose help')).toEqual({ action: 'handled' });
     expect(screen.notify).toHaveBeenCalledWith(expect.stringContaining('Unavailable'), 'error');
   });
 
@@ -407,12 +407,12 @@ describe('configuration', () => {
   it('shadows built-ins without editing installed files and restores them on delete', async () => {
     const { app, ctx, menu } = setup();
     const dir = join(ctx.cwd, 'global');
-    await menu('Explore', 'Disable', dir);
-    const explore = () => app.profiles().find(p => p.name === 'Explore');
-    expect(explore()?.enabled).toBe(false);
-    expect(explore()?.tools).toContain('read');
-    await menu('Explore', 'Delete');
-    expect(explore()?.path).toBeUndefined();
+    await menu('general-purpose', 'Disable', dir);
+    const profile = () => app.profiles().find(p => p.name === 'general-purpose');
+    expect(profile()).toMatchObject({ enabled: false, promptMode: 'append' });
+    await menu('general-purpose', 'Delete');
+    expect(profile()).toMatchObject({ promptMode: 'append' });
+    expect(profile()?.path).toBeUndefined();
     expect(existsSync(join(ctx.cwd, '.pi'))).toBe(false);
   });
 
@@ -422,11 +422,11 @@ describe('configuration', () => {
     screen.editor.mockResolvedValueOnce('{"agentMentions":"off","widgetMode":"all"}');
     await menu('Settings', dir);
     expect(app.settings.widgetMode).toBe('all');
-    await input('@plan ignored');
+    await input('@general-purpose ignored');
     expect(app.mention).not.toHaveBeenCalled();
     screen.editor.mockResolvedValueOnce('prepare a plan');
-    await menu('Plan', 'Message');
-    expect(app.mention).toHaveBeenCalledWith(ctx, 'plan', 'prepare a plan');
+    await menu('general-purpose', 'Message');
+    expect(app.mention).toHaveBeenCalledWith(ctx, 'general-purpose', 'prepare a plan');
   });
 
   it('rejects unsafe names, invalid settings and overwriting a concurrent change', async () => {

@@ -42,6 +42,9 @@ it.each([false, true])('keeps the parent open for a late background report (host
     },
   });
   expect(run.results[0]).toMatch(/background/i);
+  const notices = run.parentSession.messages.flatMap(m => m.role === 'custom' && m.customType === 'subagent-notification'
+    ? [JSON.parse(String(m.content))] : []);
+  expect(notices).toMatchObject([{ id: receiptId(run.results[0]), status: 'completed', result: 'CHILD_BG_RAN' }]);
   expect(run.modelCalls).toBeGreaterThanOrEqual(4);
   expect(run.responseText).toContain('Parent relays: CHILD_BG_RAN');
 });
@@ -63,7 +66,7 @@ it.each(['.pi', '.agents'])('loads a profile body from %s/agents into the child 
 it('keeps colored badges out of the parent transcript', async () => {
   const workspace = project();
   workspace.profile('painted', 'name: Painted Agent\ncolor: purple');
-  const call = agentCall({ subagent_type: 'painted', description: 'paint', prompt: 'Report.', run_in_background: false });
+  const call = agentCall({ subagent_type: 'Painted Agent', description: 'paint', prompt: 'Report.', run_in_background: false });
   const run = await runPrintMode({ workspace, respond: delegate(call, () => 'Painted Agent reporting in.') });
   expect(run.results[0]).toContain('Painted Agent reporting in.');
   expect(run.results[0]).not.toContain('\u001b');
@@ -108,12 +111,15 @@ it.each(['short', 'long'])('sends %s cache retention only to the child provider'
 });
 
 // Exercise the combined smoke scenario without requiring a login or a live model.
-it('delegates foreground, retrieves background output by ID, then dispatches Explore in one session', async () => {
+it('delegates foreground, retrieves background output by ID, then dispatches an authored profile in one session', async () => {
+  const workspace = project();
+  workspace.profile('inspector', 'tools: read, grep, find, ls', 'Inspect files without making changes.');
   const run = await runPrintMode({
+    workspace,
     respond(ctx: Context) {
       if (isSubagentContext(ctx)) {
         const task = firstUserText(ctx);
-        if (task === 'Inspect') return 'EXPLORED';
+        if (task === 'Inspect') return 'INSPECTED';
         return task === 'Foreground' ? 'FG_OK' : 'BG_OK';
       }
       const receipts = toolResults(ctx);
@@ -122,7 +128,7 @@ it('delegates foreground, retrieves background output by ID, then dispatches Exp
       const fetched = toolResults(ctx, 'get_subagent_result');
       if (!fetched.length) return poll(receipts[1]);
       if (receipts.length === 2) {
-        return agentCall({ prompt: 'Inspect', description: 'third', subagent_type: 'Explore', run_in_background: false });
+        return agentCall({ prompt: 'Inspect', description: 'third', subagent_type: 'inspector', run_in_background: false });
       }
       return `SELF-SMOKE COMPLETE: ${receipts[0]} ${fetched[0]} ${receipts[2]}`;
     },
@@ -131,9 +137,9 @@ it('delegates foreground, retrieves background output by ID, then dispatches Exp
     ? message.content.flatMap(block => block.type === 'toolCall' && block.name === 'Agent' ? [block.arguments] : [])
     : []);
   expect(calls).toMatchObject([
-    { run_in_background: false }, { run_in_background: true }, { subagent_type: 'Explore' },
+    { run_in_background: false }, { run_in_background: true }, { subagent_type: 'inspector' },
   ]);
   expect(run.results[1]).toMatch(/background/i);
   expect(toolResults(run.parentSession, 'get_subagent_result')[0]).toContain('BG_OK');
-  expect(run.responseText).toMatch(/SELF-SMOKE COMPLETE.*FG_OK.*BG_OK.*EXPLORED/s);
+  expect(run.responseText).toMatch(/SELF-SMOKE COMPLETE.*FG_OK.*BG_OK.*INSPECTED/s);
 });

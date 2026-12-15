@@ -14,8 +14,8 @@ const texts = (file: string) => read(file).trim().split('\n').map(line => JSON.p
 const user = (sm: SessionManager, content: string) => sm.appendMessage({ role: 'user', content, timestamp: 1 });
 
 // Only the child talks to the scripted provider. Drive the real parent extension's registered tools.
-async function setup() {
-  const { cwd, agentDir, sessionDir, profile } = project();
+async function setup(settings = {}) {
+  const { cwd, agentDir, sessionDir, profile } = project(settings);
   const previous = process.cwd();
   let parent: AgentSession;
   async function close() {
@@ -75,6 +75,17 @@ async function setup() {
   faux.setResponses(['answer one', 'answer two', 'answer three'].map(text => fauxAssistantMessage(text)));
   return { agent, result, history, restart, records, saved, configure, faux, cwd, sessionDir, profile, call, get parent() { return parent; } };
 }
+
+it.each([false, true])('revalidates model scope on unpinned resume (cold: %s)', async cold => {
+  const t = await setup({ scopeModels: true });
+  t.profile('audit', 'tools: read\nextensions: false\nskills: false');
+  const { id } = await t.agent();
+  writeFileSync(join(t.cwd, '.pi/settings.json'), JSON.stringify({ enabledModels: ['faux/reviewer'] }));
+  if (cold) await t.restart();
+  expect(await t.agent('refuse', id)).toMatchObject({ status: 'error', error: expect.stringContaining('not in scope') });
+  expect(t.faux.state.callCount).toBe(1);
+  expect(await t.result(id)).toMatchObject({ result: 'answer one' });
+});
 
 it('scopes live and cold ID, handle and alias lookups to the dispatch branch', async () => {
   const t = await setup();
@@ -309,13 +320,14 @@ it.each(['before_agent_start', 'tool_result'])('blocks a model switch at %s on l
   expect(models).toEqual([...allowed, 'reviewer']);
 });
 
-it.each(['missing profile', 'unavailable model', 'disallowed model', 'post-bind switch'])(
+it.each(['missing profile', 'different case', 'unavailable model', 'disallowed model', 'post-bind switch'])(
   'preserves the checkpoint and retries immediately after %s', async reason => {
     const t = await setup();
     const { id } = await t.agent();
     await t.restart();
     const before = t.records();
     if (reason === 'missing profile') rmSync(join(t.cwd, '.pi/agents/audit.md'));
+    if (reason === 'different case') t.profile('audit', 'name: Audit\nmodel: [faux/reviewer]\ntools: read,write\nextensions: false');
     if (reason === 'unavailable model') t.configure('missing');
     if (reason === 'disallowed model') t.configure('parent');
     if (reason === 'post-bind switch') {

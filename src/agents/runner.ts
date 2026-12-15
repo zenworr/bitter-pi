@@ -8,6 +8,7 @@ import { createAgentSession, SessionManager, type AgentSession, type ModelRuntim
 import { choose } from './profiles.ts';
 import { readSaved } from './history.ts';
 import { inherited } from './prompt.ts';
+import { completion } from './records.ts';
 import { scope } from './scope.ts';
 import type { Bridge, ChildOptions, Job } from './types.ts';
 
@@ -66,7 +67,7 @@ async function open(o: ChildOptions) {
   signal.throwIfAborted();
   const manager = await sessions(o, process.env.PI_CODING_AGENT_SESSION_DIR ?? loader.settingsManager.getSessionDir());
   signal.throwIfAborted();
-  if (resumeFile && job.profile.model) {
+  if (resumeFile && (job.profile.model || settings.scopeModels)) {
     const pin = typeof job.profile.model === 'string' && choose(ctx, job.profile, undefined, settings);
     let entry = manager.getLeafEntry();
     while (entry) {
@@ -106,7 +107,7 @@ async function open(o: ChildOptions) {
     if (!resumeFile) session.setSessionName(`subagent-${job.type}#${job.id.slice(0, 8)}`);
     await session.bindExtensions({ onError: e => ctx.ui.notify(e.error, 'warning') });
     signal.throwIfAborted();
-    if (job.profile.model && (!session.model || session.model.provider !== job.model?.provider ||
+    if ((job.profile.model || settings.scopeModels) && (!session.model || session.model.provider !== job.model?.provider ||
       session.model.id !== job.model.id || (Array.isArray(job.profile.model) && session.model.api === 'pi-virtual')))
       throw Error('Agent session did not select the authorized model.');
     narrow(session);
@@ -128,10 +129,10 @@ interface Hooks {
 }
 
 // Abort during a slow preflight must not start a provider request after the hook returns.
-function guardRequests(session: AgentSession, job: Job) {
+function guardRequests(session: AgentSession, job: Job, scoped: boolean) {
   const { signal: stop } = job.controller;
   const agent = session.agent, original = agent.transformContext, prepare = agent.prepareRequest;
-  const expected = job.profile.model ? job.model : undefined;
+  const expected = job.profile.model || scoped ? job.model : undefined;
   const matches = (m: Job['model']) => !expected || (m?.provider === expected.provider && m.id === expected.id && m.api === expected.api);
   // Check the selection before virtual routing and the effective physical model after it.
   const checked: NonNullable<typeof prepare> = async (request, signal) => {
@@ -172,8 +173,10 @@ async function drive(o: ChildOptions, task: string, hooks: Hooks) {
   job.thinking = session.thinkingLevel;
   const bridge = bridges.get(session);
   let grace: NodeJS.Timeout | undefined, clock: NodeJS.Timeout | undefined;
+  const atCap = () => job.maxTurns && job.turns >= job.maxTurns + settings.graceTurns;
   let delta = '', progress = '';
-  const pending = new Set<string>();
+  let answer: string | undefined;
+  const delivered = new Set<Job>();
   function limit(kind: 'time' | 'turns') {
     if (job.limit || signal.aborted) return;
     job.limit = kind;
@@ -187,37 +190,48 @@ async function drive(o: ChildOptions, task: string, hooks: Hooks) {
     if (job.abandoned) return;
     if (e.type === 'tool_execution_start') { job.toolUses++; job.lastTool = e.toolName; hooks.update(); }
     // Never leave an old tool looking hung while the provider generates the next response.
-    if (e.type === 'turn_start' && job.lastTool) { job.lastTool = undefined; hooks.update(); }
+    if (e.type === 'turn_start') {
+      // A completed answer on the last allowed turn needs no wrap-up request.
+      if (atCap()) {
+        job.limit ??= 'turns';
+        job.controller.abort();
+        return;
+      }
+      answer = undefined;
+      if (job.lastTool) { job.lastTool = undefined; hooks.update(); }
+    }
     if (e.type === 'message_start' && e.message.role === 'assistant') delta = '';
     if (e.type === 'message_update' && e.assistantMessageEvent.type === 'text_delta') delta += e.assistantMessageEvent.delta;
     if (e.type === 'turn_end') {
       job.turns++;
-      if (job.maxTurns && job.turns >= job.maxTurns + settings.graceTurns) job.controller.abort();
-      else if (job.maxTurns && job.turns >= job.maxTurns) limit('turns');
+      if (settings.graceTurns && job.turns === job.maxTurns && job.modelStopReason === 'toolUse') limit('turns');
     }
     if (e.type === 'compaction_end' && !e.aborted && e.result) hooks.compact(e.reason, e.result.tokensBefore);
     if (e.type === 'agent_settled' && e.aborted) job.error ??= 'Agent run was aborted';
     if (e.type !== 'message_end') return;
     const m = e.message;
-    if (m.role === 'toolResult' && pending.delete(m.toolCallId) && !pending.size) job.error = undefined;
     if (m.role !== 'assistant') return;
     if (m.usage) hooks.usage(m.usage);
-    if (!job.error && job.result) progress = job.result;
-    const text = contentText(m.content, '').trim() || delta.trim();
-    job.result = text || progress;
+    const text = contentText(m.content, '').trim();
+    const calls = m.content.some(b => b.type === 'toolCall');
+    // Even an empty stop supersedes progress. Only interrupted turns can fall back to it.
+    answer = m.stopReason === 'stop' && !calls ? text : undefined;
+    progress = answer ?? (text || delta.trim() || progress);
     job.modelStopReason = m.stopReason;
-    job.partial = !!(!text && progress) || m.stopReason === 'length' || undefined;
-    pending.clear();
-    for (const b of m.content) if (b.type === 'toolCall') pending.add(b.id);
     job.error = m.stopReason === 'error' ? m.errorMessage || 'provider error with no output'
       : m.stopReason === 'length' ? 'run hit the output token limit; answer truncated'
-      : m.stopReason === 'aborted' ? 'Request was aborted'
-      : m.stopReason === 'toolUse' ? 'run ended before the tool returned a result' : undefined;
+      : m.stopReason === 'aborted' ? m.errorMessage || 'Request was aborted'
+      : m.stopReason === 'toolUse' && !calls ? 'run ended before the tool returned a result' : undefined;
     delta = '';
   });
-  const restore = guardRequests(session, job);
-  const closeBridge = () => bridge?.close();
-  signal.addEventListener('abort', closeBridge, { once: true });
+  const restore = guardRequests(session, job, settings.scopeModels);
+  function partial() {
+    const text = delta.trim() || progress;
+    if (text) { job.result = text; job.partial = true; }
+  }
+  // Capture evidence even if the SDK doesn't settle before the cancellation deadline.
+  const onAbort = () => { partial(); bridge?.close(); };
+  signal.addEventListener('abort', onAbort, { once: true });
   try {
     bridge?.open();
     hooks.ready();
@@ -229,16 +243,15 @@ async function drive(o: ChildOptions, task: string, hooks: Hooks) {
     }
     await start;
     // Pi settles the child prompt before detached grandchildren or Jobs may be ready.
-    while (!signal.aborted && !job.error) {
+    while (!signal.aborted && !job.error && !atCap()) {
       const wake = bridge?.poll();
       if (wake && 'message' in wake) { await session.sendCustomMessage(wake.message, { triggerTurn: true }); continue; }
       const kids = hooks.children();
-      const ready = kids.filter(k => k.settled && !k.consumed && k.background);
+      // A notice is not a read. Live resumes share the owner's ID, not its Job.
+      const ready = kids.filter(k => k.owner === job && k.background && k.settled && !k.consumed && !delivered.has(k));
       if (ready.length) {
-        for (const k of ready) k.consumed = true;
-        const reports = ready.map(k => `Agent ${k.id} (${k.description}):\n${k.error ?? k.result ?? k.status}`);
-        const title = ready.length === 1 ? 'A background nested agent you started finished:' : `${ready.length} background nested agents you started finished:`;
-        await session.prompt([title, ...reports].join('\n\n'), { expandPromptTemplates: false });
+        for (const k of ready) delivered.add(k);
+        await session.sendCustomMessage(completion(ready), { triggerTurn: true });
         continue;
       }
       if (session.getSteeringMessages().length) {
@@ -256,12 +269,16 @@ async function drive(o: ChildOptions, task: string, hooks: Hooks) {
       try { await Promise.race([...waits, changed.promise]); }
       finally { onQueue(); clearInterval(keepAlive); signal.removeEventListener('abort', stop); }
     }
+    if (!signal.aborted && !job.error) {
+      if (answer) job.result = answer;
+      else job.error = 'Agent ended without a final answer.';
+    }
   } finally {
     off(); clearTimeout(clock); clearTimeout(grace);
+    if (!job.abandoned && !job.result) partial();
     if (signal.aborted || job.error) session.clearQueue();
-    signal.removeEventListener('abort', closeBridge);
-    if (!signal.aborted) closeBridge();
-    if (!job.abandoned && delta.trim()) { job.result = delta.trim(); job.partial = true; }
+    signal.removeEventListener('abort', onAbort);
+    if (!signal.aborted) bridge?.close();
     await restore();
   }
 }

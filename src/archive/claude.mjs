@@ -27,7 +27,7 @@ export function* rows(entries, full = false) {
   let line = 0, first;
   for (const e of entries) {
     if (++line === 1) first = e;
-    if (!e || e.isSidechain || e.isMeta || e.isCompactSummary || e.isApiErrorMessage) continue;
+    if (!e || e.isSidechain || e.agentId || e.isMeta || e.isCompactSummary || e.isApiErrorMessage) continue;
     if (e.message?.model === '<synthetic>') continue;
     const role = e.message?.role;
     if ((role !== 'user' && role !== 'assistant') || e.type !== role) continue;

@@ -46,7 +46,7 @@ afterEach(() => {
 describe('effective settings', () => {
   it('returns a fresh serializable view, validating project values before overriding user settings', () => {
     expect(opts).toMatchObject({ maxConcurrent: 10, maxConcurrentForeground: 0, maxConcurrentNested: 10,
-      maxSubagentDepth: 2, defaultMaxTurns: 0, graceTurns: 5, headlessWaitMinutes: 0, defaultJoinMode: 'smart',
+      maxSubagentDepth: 2, defaultMaxTurns: 0, graceTurns: 0, headlessWaitMinutes: 0, defaultJoinMode: 'async',
       backgroundByDefault: true, worktreeIsolation: true, rememberAgents: true, sessionLayout: 'per-parent',
       disableDefaultAgents: false, strictAgentFiles: false, agentMentions: 'direct', fleetView: true,
       widgetMode: 'background', showModel: false, showCost: false, reportUsage: false, scopeModels: false,
@@ -54,7 +54,7 @@ describe('effective settings', () => {
     write('home/subagents.json', { maxConcurrent: 1, graceTurns: 2, defaultJoinMode: 'group',
       backgroundByDefault: false, sessionLayout: 'flat', agentMentions: false, packageAgents: '  Team ' });
     write('.pi/subagents.json', { maxConcurrent: 0, maxConcurrentNested: 0, maxConcurrentForeground: 1024,
-      maxSubagentDepth: 17, defaultMaxTurns: 0.5, graceTurns: 0, headlessWaitMinutes: 1441,
+      maxSubagentDepth: 17, defaultMaxTurns: 0.5, graceTurns: -1, headlessWaitMinutes: 1441,
       defaultJoinMode: 'bad', backgroundByDefault: 'true', showCost: true, fleetView: false,
       packageAgents: [null, 8, '', ' team '], fallbackSubagent: false, extra: true });
     const view = JSON.parse(JSON.stringify(settings(cwd)));
@@ -63,6 +63,12 @@ describe('effective settings', () => {
       agentMentions: 'off', packageAgents: ['team'], fallbackSubagent: 'none', showCost: true, fleetView: false });
     write('.pi/subagents.json', { agentMentions: 'model', fallbackSubagent: ' Plan ' });
     expect(settings(cwd)).toMatchObject({ agentMentions: 'direct', fallbackSubagent: 'Plan', packageAgents: ['Team'] });
+  });
+
+  it('maps legacy smart joins to async even over a global group setting and keeps custom descriptions', () => {
+    write('home/subagents.json', { defaultJoinMode: 'group', toolDescriptionMode: 'custom' });
+    write('.pi/subagents.json', { defaultJoinMode: 'smart' });
+    expect(settings(cwd)).toMatchObject({ defaultJoinMode: 'async', toolDescriptionMode: 'custom' });
   });
 
   it('isolates malformed settings and reports the path', () => {
@@ -75,20 +81,27 @@ describe('effective settings', () => {
 });
 
 describe('profile discovery and dispatch', () => {
-  it('keeps defaults fresh, with nesting only on general-purpose and no implicit model or delivery pins', () => {
+  it('ships only general-purpose, with nesting and no implicit model or delivery pins', () => {
     const registry = load();
-    expect([...registry.keys()]).toEqual(['general-purpose', 'Explore', 'Plan']);
-    const fallback = select(registry, 'missing');
-    expect(fallback).toMatchObject({ name: 'general-purpose', allowedSubagents: 'all', promptMode: 'append' });
-    expect(fallback.tools).toBeUndefined();
-    const explore = select(registry, ' EXPLORE ');
-    expect(explore.model).toBeUndefined();
-    expect(explore.allowedSubagents).toBeUndefined();
-    expect(explore.runInBackground).toBeUndefined();
-    explore.tools!.push('write');
-    expect(load().get('Explore')?.tools).toEqual(['read', 'bash', 'grep', 'find', 'ls']);
+    expect([...registry.keys()]).toEqual(['general-purpose']);
+    const general = select(registry, ' GENERAL-PURPOSE ');
+    expect(general).toMatchObject({ name: 'general-purpose', allowedSubagents: 'all', promptMode: 'append' });
+    expect(general.tools).toBeUndefined();
+    expect(general.model).toBeUndefined();
+    expect(general.runInBackground).toBeUndefined();
+    expect(load().get('general-purpose')).not.toBe(general);
     opts.disableDefaultAgents = true;
     expect(() => select(load(), 'missing')).toThrow('Available: (none)');
+  });
+
+  it('rejects unknown and disabled types unless a fallback is configured', () => {
+    agent('enabled: false', 'retired');
+    const registry = load();
+    for (const name of ['missing', 'retired']) {
+      expect(() => select(registry, name)).toThrow('Unknown or disabled');
+      expect(select(registry, name, ' General-Purpose ')).toBe(registry.get('general-purpose'));
+      expect(() => select(registry, name, 'retired')).toThrow('fallbackSubagent');
+    }
   });
 
   it('applies file precedence, retained disables, exact names and ambiguity to both lookup and fallback', () => {
@@ -101,14 +114,14 @@ describe('profile discovery and dispatch', () => {
     const registry = load();
     expect(select(registry, 'Audit')).toMatchObject({ path, description: 'local' });
     expect(select(registry, 'audit').name).toBe('audit');
-    expect(select(registry, 'AUDIT', ' plan ').name).toBe('Plan');
+    expect(select(registry, 'AUDIT', ' audit ').name).toBe('audit');
     expect(() => select(registry, 'AUDIT', ' NONE ')).toThrow('Unknown or disabled');
     expect(() => select(registry, 'missing', 'AUDIT')).toThrow('fallbackSubagent');
-    expect(() => select(registry, 'missing')).toThrow('Available: Explore, Plan, Audit, audit');
+    expect(() => select(registry, 'missing')).toThrow('Available: Audit, audit');
     expect(() => select(registry, 'general-purpose')).toThrow('disabled');
-    expect(roster([...registry.values()], opts)).not.toContain('general-purpose');
+    expect(roster([...registry.values()])).not.toContain('general-purpose');
     agent('enabled: true', 'general-purpose');
-    expect(select(load(), 'missing').allowedSubagents).toBeUndefined();
+    expect(select(load(), 'general-purpose').allowedSubagents).toBeUndefined();
   });
 
   it('normalizes YAML fields and preserves false, zero, extension-only tools, and raw selectors', () => {
@@ -131,12 +144,14 @@ isolated: false
 isolation: no
 memory: local
 cache_retention: long`);
-    expect(load().get('Code Reviewer')).toMatchObject({ path, description: 'Code Reviewer', color: 'blue',
+    const reviewer = load().get('Code Reviewer');
+    expect(reviewer).not.toHaveProperty('memory');
+    expect(reviewer).toMatchObject({ path, description: 'Code Reviewer', color: 'blue',
       prompt: 'Do the work.', tools: ['Read', 'Glob', 'MultiEdit', 'LS', 'ext:git', 'mcp__a', 'mcp__b__list*', 'weird'],
       disallowedTools: ['Glob', 'Read'], extensions: ['alpha', 'beta'], excludeExtensions: ['beta'],
       skills: false, allowedSubagents: ['Plan', 'Explore'], thinking: 'max', maxTurns: 0, promptMode: 'append',
       persistSession: false, sessionDir: '.state', inheritContext: true, runInBackground: false, isolated: false,
-      isolation: 'off', memory: 'local', cacheRetention: 'long' });
+      isolation: 'off', cacheRetention: 'long' });
     agent('tools: ext:git\nallowed_subagents: true');
     expect(load().get('review')).toMatchObject({ tools: ['ext:git'], allowedSubagents: 'all' });
     write('.pi/agents/review.md', '\uFEFF---\r\ntools: none\r\nextensions: none\r\n---\r\n Text ');
@@ -209,7 +224,7 @@ describe('installed package resources', () => {
 });
 
 describe('model policy', () => {
-  it('keeps every choice and explicit false pin visible in both rosters', () => {
+  it('shows the authored description, every model choice and explicit false pins', () => {
     agent(`name: audit
 description: Check. Report.
 model: ${JSON.stringify([...ids, ids[0]])}
@@ -219,20 +234,18 @@ run_in_background: false`);
     const profile = load().get('audit')!;
     expect(profile.model).toEqual(ids);
     const suffix = '(built-ins: read; extensions: dynamic; models (exact, first is default): local/org/fast | local/other:free; pinned: run_in_background=false)';
-    expect(roster([profile], opts)).toBe(`- audit: Check. Report. ${suffix}`);
-    opts.toolDescriptionMode = 'compact';
-    expect(roster([profile], opts)).toBe(`- audit: Check. ${suffix}`);
-    expect(roster([{ ...audit, model: 'Other', thinking: 'max', inheritContext: false, isolated: true, isolation: 'off' }], opts))
-      .toBe('- audit: Check. (built-ins: *; extensions: off; pinned: model=Other, thinking=max, inherit_context=false, isolated=true, isolation=off)');
+    expect(roster([profile])).toBe(`- audit: Check. Report. ${suffix}`);
+    expect(roster([{ ...audit, model: 'other:free', thinking: 'max', inheritContext: false, isolated: true, isolation: 'off' }]))
+      .toBe('- audit: Check. Report. (built-ins: *; extensions: off; pinned: model=other:free, thinking=max, inherit_context=false, isolated=true, isolation=off)');
   });
 
   it.each(['[]', 'null', 'false', '42', '{}', "''", "'*'", '[local/org/fast, bad]', '[local/org/fast, null]',
     '[local/org/fast, local/]', '[local/org/fast, /id]', '[local/org/fast, *]', '[local/org/fast',
     '[local/org/fast]\nmodel: local/other:free'])('denies the entire invalid policy %s, including explicit requests', raw => {
     silent();
-    agent(`name: 'Explore' # override\nmodel: ${raw}`);
-    const p = select(load(), 'Explore');
-    expect(roster([p], opts)).toContain('invalid model list — cannot run');
+    agent(`name: 'general-purpose' # override\nmodel: ${raw}`);
+    const p = select(load(), 'general-purpose');
+    expect(roster([p])).toContain('invalid model list — cannot run');
     for (const input of [undefined, ids[0]]) expect(() => choose(context(), p, input, opts)).toThrow('Invalid model');
   });
 
@@ -240,8 +253,8 @@ run_in_background: false`);
     agent('tools: ALL, ext:git, mcp__db\ndisallowedTools: Glob, MultiEdit');
     const p = load().get('review')!;
     expect(p.tools).toEqual(['ALL', 'ext:git', 'mcp__db']);
-    expect(roster([p], opts)).toBe('- review: review (built-ins: read, bash, write, grep, ls; extensions: dynamic)');
-    expect(roster([{ ...audit, tools: ['Glob', 'ext:x', 'mcp__db'] }], opts)).toContain('built-ins: find;');
+    expect(roster([p])).toBe('- review: review (built-ins: read, bash, write, grep, ls; extensions: dynamic)');
+    expect(roster([{ ...audit, tools: ['Glob', 'ext:x', 'mcp__db'] }])).toContain('built-ins: find;');
   });
 
   it('holds a malformed override in place and recovers on edit; resumes must match the new policy', () => {
@@ -251,7 +264,7 @@ run_in_background: false`);
     expect(() => load(true, true)).toThrow(path);
     expect(select(load(), 'Explore').model).toEqual([]);
     expect(warn).toHaveBeenCalledWith(expect.stringContaining(path));
-    agent('name: Explore\nmodel: Other');
+    agent('name: Explore\nmodel: other:free');
     const pinned = select(load(), 'Explore');
     expect(choose(ctx, pinned, ids[0], opts)).toBe(other);
     expect(() => choose(ctx, pinned, undefined, opts, fast)).toThrow('not allowed');
@@ -281,20 +294,35 @@ run_in_background: false`);
     }
   });
 
-  it('inherits or resolves unique shorthand only after checking for exact IDs', () => {
+  it('inherits or resolves exact provider/model and unique exact IDs, never names or fragments', () => {
     const ctx = context([...models, { ...other, id: 'other:free-latest', name: 'New Other' }]);
     expect(choose(ctx, audit, undefined, opts)).toBe(mirror);
-    expect(choose(ctx, audit, 'OTHER:FREE', opts)).toBe(other);
-    expect(choose(context([fast]), audit, 'fast 2', opts)).toBe(fast);
-    expect(() => choose(ctx, audit, 'fast', opts)).toThrow(/Ambiguous.*gateway\/org\/fast, local\/org\/fast/);
-    expect(() => choose(ctx, audit, 'local/fast', opts)).toThrow('not found');
+    expect(choose(ctx, audit, 'local/org/fast', opts)).toBe(fast);
+    expect(choose(ctx, audit, 'other:free', opts)).toBe(other);
+    for (const input of ['OTHER:FREE', ' other:free ', 'Other', 'Fast 2', 'free', 'fast', 'local/fast', 'local/OTHER:free']) {
+      expect(() => choose(ctx, audit, input, opts)).toThrow('not found');
+      expect(() => choose(ctx, { ...audit, model: input }, ids[0], opts)).toThrow(/not found|Invalid model/);
+    }
+    const ambiguous = context([...models, { ...other, provider: 'gateway' }]);
+    expect(() => choose(ambiguous, audit, 'other:free', opts)).toThrow(/Ambiguous.*gateway\/other:free, local\/other:free/);
+    expect(choose(ambiguous, audit, ids[1], opts)).toBe(other);
+  });
+
+  it('keeps differently cased model IDs distinct even if a configured ID is unavailable', () => {
+    opts.scopeModels = true;
+    const upper = { ...other, id: other.id.toUpperCase() };
+    write('.pi/settings.json', { enabledModels: ['local/' + upper.id] });
+    for (const ctx of [context([...models, upper]), context()]) {
+      expect(() => choose(ctx, audit, ids[1], opts)).toThrow('not in scope');
+      expect(() => choose(ctx, audit, undefined, opts, other)).toThrow('not in scope');
+    }
   });
 
   it('errors on explicit out-of-scope choices, warns for authored defaults and inheritance, and reloads scope', () => {
     const ctx = context();
     const p = { ...audit, model: ids };
     write('home/settings.json', { enabledModels: [ids[0]] });
-    write('.pi/settings.json', { enabledModels: [ids[1].toUpperCase()] });
+    write('.pi/settings.json', { enabledModels: [ids[1]] });
     expect(choose(ctx, p, ids[0], opts)).toBe(fast);
     opts.scopeModels = true;
     expect(() => choose(ctx, p, ids[0], opts)).toThrow(/not in scope[\s\S]*local\/other:free/);

@@ -124,7 +124,7 @@ export async function scope(o: ChildOptions, systemPrompt?: string) {
   const noSkills = isolated || profile.skills === false || Array.isArray(profile.skills);
   const extensions = isolated || profile.extensions === false ? [] : profile.extensions;
   const disabled = Array.isArray(extensions) && !extensions.length;
-  systemPrompt ??= prompt(o, tools);
+  systemPrompt ??= prompt(o);
   if (disabled) systemPrompt = scopedRules(systemPrompt, o.parentTools, tools);
   const include = new Set<string>();
   let paths: string[] = [];

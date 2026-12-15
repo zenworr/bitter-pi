@@ -3,7 +3,7 @@ import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { contentText } from '@earendil-works/pi-ai';
 import { buildSessionContext, getAgentDir } from '@earendil-works/pi-coding-agent';
-import type { ChildOptions, Context, Job, Profile } from './types.ts';
+import type { ChildOptions, Context, Job } from './types.ts';
 
 // A forced prompt without Pi's cwd boundary is opaque. Never strip examples in project policy.
 function parent(ctx: Context) {
@@ -61,23 +61,7 @@ function skill(name: string, cwd?: string) {
   return `(Skill "${name}" not found)`;
 }
 
-function memory({ name, memory, tools, disallowedTools = [] }: Profile, cwd: string, effective?: string[]) {
-  if (!valid(name)) throw Error('Unsafe agent name for memory');
-  const root = memory === 'user' ? getAgentDir() : join(cwd, '.pi');
-  let dir = join(root, memory === 'local' ? 'agent-memory-local' : 'agent-memory', name);
-  const legacy = join(homedir(), '.pi', 'agent-memory', name);
-  if (memory === 'user' && !stat(dir) && unlinked(legacy) && stat(legacy)?.isDirectory()) dir = legacy;
-  const file = join(dir, 'MEMORY.md');
-  if (!unlinked(file)) return '';
-  const allowed = (name: string) => effective ? effective.includes(name) :
-    !disallowedTools.some(t => t.toLowerCase() === name) && (!tools || tools.includes('*') || tools.includes(name));
-  const mode = allowed('edit') || allowed('write') ? `Persistent memory: ${file} (first 200 lines)` : '(read-only)';
-  const notes = !allowed('read') || !stat(file)?.isFile() ? [] : readFileSync(file, 'utf8').split('\n', 201);
-  if (notes.length > 200) notes[200] = '... (truncated at 200 lines)';
-  return ['# Agent Memory', `Memory scope: ${memory}`, mode, ...notes].join('\n');
-}
-
-export function prompt({ ctx, job, cwd, configCwd, worktreeBase }: ChildOptions, effective?: string[]): string {
+export function prompt({ ctx, job, cwd, configCwd, worktreeBase }: ChildOptions): string {
   const { profile } = job;
   const { prompt: role, skills, name } = profile;
   const append = profile.promptMode === 'append';
@@ -87,7 +71,6 @@ export function prompt({ ctx, job, cwd, configCwd, worktreeBase }: ChildOptions,
 Work only in ${cwd}, never in ${worktreeBase}, even if other instructions name that path.\n</worktree_isolation>`);
   if (role.trim()) parts.push(append ? `<agent_instructions>\n${role}\n</agent_instructions>` : role);
   const project = ctx.isProjectTrusted?.() === false ? undefined : configCwd;
-  if (profile.memory && (project || profile.memory === 'user')) parts.push(memory(profile, configCwd, effective));
   if (!job.isolated && Array.isArray(skills)) {
     for (const id of skills.filter(valid)) parts.push(`# Preloaded Skill: ${id}\n${skill(id, project)}`);
   }

@@ -64,7 +64,12 @@ it.each([1, 2])('delivers %i completion(s) together after the blocking tool batc
     expect(atExit?.aborted).toBe(false);
     expect(children).toBe(count);
     expect(calls[1]).toHaveLength(1);
-    for (const description of descriptions) expect(calls[1][0]).toContain(description);
+    const rows = calls[1][0].split('\n').map(line => JSON.parse(line));
+    expect(rows).toHaveLength(count);
+    expect(new Set(rows.map(r => r.id)).size).toBe(count);
+    for (const event of events) expect(rows).toContainEqual(expect.objectContaining({
+      id: (event as { id: string }).id, result: marker, status: 'completed',
+    }));
   } finally {
     unblock();
     Reflect.deleteProperty(globalThis, control);

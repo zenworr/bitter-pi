@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.4.0]
+
+- Remove Receipts and its automatic Code Mode annotations. Keep offline profiling. [Upgrade notes](docs/migration.md#from-03).
+- Agents uses exact model IDs and the authored profile description. Unknown profiles fail by default. The only built-in is `general-purpose`. Remove automatic profile memory injection, cache-warming overrides and merge advice.
+- Explicit turn caps no longer force another inference after a final answer. Extra grace turns are opt-in.
+- Archive excludes Claude agent-marked messages after session preambles. Existing caches rebuild on first use.
+- Root and nested completions use the same JSONL records. Small results are intact; larger ones remain available by ID. An empty successful final answer no longer substitutes earlier progress.
+
 ## [0.3.0]
 
 - Receipts annotates Code Mode's header with nested errors, cancellations and the longest call in slow batches. Filtered installs can add `extensions/receipts.ts`. Unfiltered installs load it by default.

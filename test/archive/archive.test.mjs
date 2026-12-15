@@ -101,6 +101,25 @@ test('combine sources and peer prose, expand only the named local session', (t) 
   assert.deepEqual(view().texts.sort(), ['first', 'other', 'second']);
 });
 
+test('Claude agent records after a preamble stay out of prose and tool details', (t) => {
+  const { roots, view } = fixture(t);
+  const sessionId = 'mixed';
+  const content = [
+    { type: 'text', text: 'private' },
+    { type: 'tool_use', id: 'call', name: 'demo', input: { text: 'private' } },
+  ];
+  writeFileSync(
+    join(roots.claude, 'mixed.jsonl'),
+    lines(
+      { type: 'queue-operation', sessionId },
+      { type: 'user', sessionId, message: { role: 'user', content: 'main' } },
+      { type: 'assistant', sessionId, agentId: 'child', message: { role: 'assistant', content } },
+    ),
+  );
+  assert.deepEqual(view().texts.sort(), ['first', 'main']);
+  assert.deepEqual(view('local:claude:mixed').texts, ['main']);
+});
+
 test('upgrade rebuilds unchanged sources; peer replacement never enters the local export', (t) => {
   const { roots, file, view } = fixture(t);
   const local = join(roots.cache, 'local.jsonl');
@@ -119,7 +138,7 @@ test('upgrade rebuilds unchanged sources; peer replacement never enters the loca
   for (const name of ['local', 'global']) {
     const path = join(roots.cache, name + '.jsonl.meta');
     const meta = JSON.parse(readFileSync(path, 'utf8'));
-    writeFileSync(path, JSON.stringify({ ...meta, version: 2 }));
+    writeFileSync(path, JSON.stringify({ ...meta, version: 6 }));
   }
   const after = view();
   assert.notEqual(statSync(local).ino, inode);

@@ -53,7 +53,7 @@ async function wait(records: RecordData[], any: boolean, timeout?: number, signa
 function description(app: Agents, owner?: Job) {
   const allowed = owner?.profile.allowedSubagents;
   const profiles = [...app.registry.values()].filter(p => !allowed || allowed === 'all' || allowed.some(n => n.toLowerCase() === p.name.toLowerCase()));
-  const types = roster(profiles, app.settings);
+  const types = roster(profiles);
   if (!owner && app.settings.toolDescriptionMode === 'custom') {
     for (const dir of [join(app.cwd, '.pi'), getAgentDir()]) {
       try {
@@ -62,7 +62,7 @@ function description(app: Agents, owner?: Job) {
       } catch { /* use built-in text */ }
     }
   }
-  return `Start or resume an agent. Background: ID now, completion preview later. Foreground: result inline. Profile pins override arguments.\n${types}`;
+  return `Start or resume an agent. Background: ID now, status and small results later. Foreground: result inline. Profile pins override arguments.\n${types}`;
 }
 
 export function controls(app: Agents, initial?: Job): ToolDefinition[] {
@@ -81,7 +81,7 @@ export function controls(app: Agents, initial?: Job): ToolDefinition[] {
       prompt: field('Task or follow-up.'), description: field('Short UI label.'),
       ...(!initial && { name: Type.Optional(field('Handle: letters, digits, _ or -.')) }),
       subagent_type: Type.Optional(field('Required for a new agent. Omit on resume.')),
-      model: Type.Optional(field('Exact provider/model; unique shorthand only without a model list.')),
+      model: Type.Optional(field('Exact provider/model; unique model ID also accepted without a list.')),
       thinking: Type.Optional(field('Thinking level: off, minimal, low, medium, high, xhigh, max.')),
       max_minutes: Type.Optional(Type.Number({ exclusiveMinimum: 0, description: 'Minutes until wrap-up, then one minute of grace. No limit by default.' })),
       run_in_background: bool(`Default: ${!initial && app.settings.backgroundByDefault}.`),
@@ -91,12 +91,12 @@ export function controls(app: Agents, initial?: Job): ToolDefinition[] {
       ...(app.settings.worktreeIsolation && { isolation: Type.Optional(StringEnum(['off', 'worktree'],
         { description: 'Run in a separate Git worktree. Changes are saved to a branch.' })) }),
     }),
-    async execute(call, args, signal, update, ctx) {
+    async execute(_, args, signal, update, ctx) {
       signal?.throwIfAborted();
       let j: Job;
       try {
         if (args.thinking && !['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'].includes(args.thinking)) throw Error('Invalid thinking level.');
-        j = app.spawn(ctx, args as Args, owner(), call);
+        j = app.spawn(ctx, args as Args, owner());
       } catch (e) { return fail(e); }
       if (j.background && args.resume && j.sessionFile && !j.session && j.status !== 'queued') {
         await j.started;
@@ -153,8 +153,7 @@ export function controls(app: Agents, initial?: Job): ToolDefinition[] {
         const wasRead = isLive(r) ? r.consumed : read.has(r);
         const d: Data = summary(r, !(mode === 'any' && wasRead));
         if (wasRead) d.alreadyRead = true;
-        if (!isLive(r)) read.add(r);
-        else if (!app.consume(r) && timeout) d.timedOut = true;
+        if (!app.consume(r) && timeout) d.timedOut = true;
         return d;
       });
       return result(data.map(report).join('\n\n---\n\n'), Array.isArray(agent_id) ? data : data[0], !found.length);
