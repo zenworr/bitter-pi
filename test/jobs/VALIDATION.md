@@ -1,0 +1,9 @@
+# Checking a release
+
+`npm test` covers jobs, watches, notice delivery, cancellation, retention and real Pi SDK sessions. `npm run e2e` drives Pi offline with a scripted RPC provider and a TUI in a pseudo-terminal. It exercises tool routing, idle and busy wakes, compaction, the status bus, commands and reload. Both suites require Bash and jq, not model credentials. CI tests source and bundled CLIs and repeats the SDK scenarios with the packed extension on Linux and macOS.
+
+## Known limits
+
+The extension defers wakes during observed input, editor drafts and extension UI prompts. Pi's built-in selectors (for example `/model`) do not emit prompt events, so a background wake can start while one is open; it does not take keyboard focus from the selector. An earlier input hook can hold a user submission before Pi reports it as busy, so a wake can start in that window. Other extensions can consume input without starting a run; a guard releases that reservation and rechecks state. RPC clients still have to handle Pi's own refusal of input during compaction. If the user presses Escape while settlement handlers run, ready results are not treated as delivered; the next idle wake delivers them. If another extension stops a run after the notice was appended, the notice can appear twice: once unread in history and once in the idle wake that delivers it.
+
+There are no caps on how many jobs or watches run, or on command, filter, label, argument or timeout sizes. Commands and jq filters over 64 KiB run from private temporary files (Linux limits one argument to 128 KiB), and timers longer than Node's 24.8-day maximum are chained. Like Pi's own tools, a result or wake carries at most 50 KB / 2,000 lines; full job output and large evidence are written to private per-session files whose paths are returned, with write errors surfaced in the result. Oversized lists continue by handle (pass `next` as `after`). A jq check stops after 5 minutes.
