@@ -13,6 +13,7 @@ beforeEach(() => {
   project = join(home, 'project');
   agent = join(home, 'agent');
   vi.stubEnv('HOME', home);
+  vi.stubEnv('USERPROFILE', home);
   vi.stubEnv('PI_CODING_AGENT_DIR', agent);
 });
 afterEach(() => {
@@ -35,7 +36,7 @@ it('retains the parent policy prefix and examples, dropping only Pi inventory an
   const policy = '<rules>\nSafeguards.\n</rules>\n\n<project_context>\n<tools>\nExamples\n</tools>\n</project_context>';
   const custom = '<model>\nProject model rules.\n</model>';
   const suffix = ['<skills>\n<available_skills>\nprivate list\n</available_skills>\n</skills>',
-    '<model>\nYou are powered by the model M (provider: p).\n</model>', `<cwd>\n${project}\n</cwd>`, '<ext>\nParent only\n</ext>'];
+    '<model>\nYou are powered by the model M (provider: p).\n</model>', `<cwd>\n${project.replaceAll('\\', '/')}\n</cwd>`, '<ext>\nParent only\n</ext>'];
   const o = options({ promptMode: 'append', skills: false }, [intro, inventory, policy, custom, ...suffix].join('\n\n'));
   const text = prompt(o);
   expect(text.split('\n\n<active_agent name="review"/>')[0]).toBe([intro, policy, custom].join('\n\n'));
@@ -116,6 +117,13 @@ it('offers scoped memory only through existing permissions and never writes note
   expect(prompt(o)).not.toContain('note 1');
   expect(prompt(options({ memory: 'local', tools: [] }))).toMatch(/read-only/i);
   expect(existsSync(join(project, '.pi/agent-memory-local'))).toBe(false);
+});
+
+it('does not inject memory or claim writable access for case-insensitively denied built-ins', () => {
+  put(join(project, '.pi/agent-memory/review/MEMORY.md'), 'denied notes');
+  const text = prompt(options({ memory: 'project', disallowedTools: ['Read', 'EDIT', 'Write'] }));
+  expect(text).not.toContain('denied notes');
+  expect(text).toContain('(read-only)');
 });
 
 it('uses legacy user memory only until current memory exists, never following links', () => {

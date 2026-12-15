@@ -17,6 +17,21 @@ function parent(ctx: Context) {
   return head.replace(/^([^\n]*)\n\n<tools>\n(?:- |\(none\)).*?\n<\/tools>/s, '$1');
 }
 
+// Pi appends tool guidance to its own rules section. Do not copy a parent's unavailable
+// tools into that section, and never search or rewrite project files or role instructions.
+export function scopedRules(text: string, tools: ChildOptions['parentTools'], active: readonly string[]) {
+  if (!tools || !text.startsWith('You are a coding assistant running inside pi,')) return text;
+  const rules = /^([^\n]*\n\n<rules>\n)([\s\S]*?)(\n<\/rules>)/;
+  return text.replace(rules, (_, prefix, body: string, suffix) => {
+    const retained = new Set<string>(), unavailable = new Set<string>();
+    for (const t of tools) for (const line of t.promptGuidelines ?? [])
+      (active.includes(t.name) ? retained : unavailable).add(line.trim());
+    if (!active.includes('bash')) unavailable.add('Use bash for file operations like ls, rg, find');
+    const bullets = body.split(/\n(?=- )/).filter(b => !b.startsWith('- ') || retained.has(b.slice(2)) || !unavailable.has(b.slice(2)));
+    return prefix + bullets.join('\n') + suffix;
+  });
+}
+
 const valid = (name: string) => /^[a-z0-9][a-z0-9._-]{0,127}$/i.test(name);
 const stat = (path: string) => lstatSync(path, { throwIfNoEntry: false });
 function unlinked(path: string): boolean {
@@ -46,7 +61,7 @@ function skill(name: string, cwd?: string) {
   return `(Skill "${name}" not found)`;
 }
 
-function memory({ name, memory, tools, disallowedTools = [] }: Profile, cwd: string) {
+function memory({ name, memory, tools, disallowedTools = [] }: Profile, cwd: string, effective?: string[]) {
   if (!valid(name)) throw Error('Unsafe agent name for memory');
   const root = memory === 'user' ? getAgentDir() : join(cwd, '.pi');
   let dir = join(root, memory === 'local' ? 'agent-memory-local' : 'agent-memory', name);
@@ -54,15 +69,15 @@ function memory({ name, memory, tools, disallowedTools = [] }: Profile, cwd: str
   if (memory === 'user' && !stat(dir) && unlinked(legacy) && stat(legacy)?.isDirectory()) dir = legacy;
   const file = join(dir, 'MEMORY.md');
   if (!unlinked(file)) return '';
-  const writable = ['edit', 'write'].some(t => !disallowedTools.includes(t) &&
-    (!tools || tools.includes('*') || tools.includes(t)));
-  const mode = writable ? `Persistent memory: ${file} (first 200 lines)` : '(read-only)';
-  const notes = disallowedTools.includes('read') || !stat(file)?.isFile() ? [] : readFileSync(file, 'utf8').split('\n', 201);
+  const allowed = (name: string) => effective ? effective.includes(name) :
+    !disallowedTools.some(t => t.toLowerCase() === name) && (!tools || tools.includes('*') || tools.includes(name));
+  const mode = allowed('edit') || allowed('write') ? `Persistent memory: ${file} (first 200 lines)` : '(read-only)';
+  const notes = !allowed('read') || !stat(file)?.isFile() ? [] : readFileSync(file, 'utf8').split('\n', 201);
   if (notes.length > 200) notes[200] = '... (truncated at 200 lines)';
   return ['# Agent Memory', `Memory scope: ${memory}`, mode, ...notes].join('\n');
 }
 
-export function prompt({ ctx, job, cwd, configCwd, worktreeBase }: ChildOptions): string {
+export function prompt({ ctx, job, cwd, configCwd, worktreeBase }: ChildOptions, effective?: string[]): string {
   const { profile } = job;
   const { prompt: role, skills, name } = profile;
   const append = profile.promptMode === 'append';
@@ -72,7 +87,7 @@ export function prompt({ ctx, job, cwd, configCwd, worktreeBase }: ChildOptions)
 Work only in ${cwd}, never in ${worktreeBase}, even if other instructions name that path.\n</worktree_isolation>`);
   if (role.trim()) parts.push(append ? `<agent_instructions>\n${role}\n</agent_instructions>` : role);
   const project = ctx.isProjectTrusted?.() === false ? undefined : configCwd;
-  if (profile.memory && (project || profile.memory === 'user')) parts.push(memory(profile, configCwd));
+  if (profile.memory && (project || profile.memory === 'user')) parts.push(memory(profile, configCwd, effective));
   if (!job.isolated && Array.isArray(skills)) {
     for (const id of skills.filter(valid)) parts.push(`# Preloaded Skill: ${id}\n${skill(id, project)}`);
   }

@@ -7,7 +7,7 @@ import { contentText, type Usage } from '@earendil-works/pi-ai';
 import { createAgentSession, SessionManager, type AgentSession, type ModelRuntime } from '@earendil-works/pi-coding-agent';
 import { choose } from './profiles.ts';
 import { readSaved } from './history.ts';
-import { prompt, inherited } from './prompt.ts';
+import { inherited } from './prompt.ts';
 import { scope } from './scope.ts';
 import type { Bridge, ChildOptions, Job } from './types.ts';
 
@@ -64,7 +64,7 @@ async function sessions({ ctx, job, settings, resumeFile, cwd }: ChildOptions, d
 async function open(o: ChildOptions) {
   const { ctx, job, settings, cwd, resumeFile, customTools } = o;
   const { signal } = job.controller;
-  const { bind, narrow, ...loader } = await scope(o, prompt(o));
+  const { bind, narrow, ...loader } = await scope(o);
   signal.throwIfAborted();
   const manager = await sessions(o, process.env.PI_CODING_AGENT_SESSION_DIR ?? loader.settingsManager.getSessionDir());
   signal.throwIfAborted();
@@ -129,8 +129,21 @@ interface Hooks {
 }
 
 // Abort during a slow preflight must not start a provider request after the hook returns.
-function guardRequests(session: AgentSession, stop: AbortSignal) {
-  const agent = session.agent, original = agent.transformContext;
+function guardRequests(session: AgentSession, job: Job) {
+  const { signal: stop } = job.controller;
+  const agent = session.agent, original = agent.transformContext, prepare = agent.prepareRequest;
+  const expected = job.profile.model ? job.model : undefined;
+  const matches = (m: Job['model']) => !expected || (m?.provider === expected.provider && m.id === expected.id && m.api === expected.api);
+  // Check the selection before virtual routing and the effective physical model after it.
+  const checked: NonNullable<typeof prepare> = async (request, signal) => {
+    stop.throwIfAborted();
+    if (!matches(session.model)) throw Error('Agent model changed outside the selected profile.');
+    const update = await prepare?.(request, signal);
+    if (expected?.api !== 'pi-virtual' && !matches(update?.model ?? request.model))
+      throw Error('Agent request routed to a different model.');
+    return update || undefined;
+  };
+  if (expected) agent.prepareRequest = checked;
   const guard: NonNullable<typeof original> = async (messages, signal) => {
     stop.throwIfAborted();
     const result = original ? await original(messages, signal) : messages;
@@ -138,7 +151,14 @@ function guardRequests(session: AgentSession, stop: AbortSignal) {
     return result;
   };
   agent.transformContext = guard;
-  return () => { if (agent.transformContext === guard) agent.transformContext = original; };
+  return async () => {
+    if (agent.transformContext === guard) agent.transformContext = original;
+    if (agent.prepareRequest === checked) agent.prepareRequest = prepare;
+    if (expected && !matches(session.model)) {
+      await session.setModel(expected);
+      if (job.thinking) session.setThinkingLevel(job.thinking);
+    }
+  };
 }
 
 async function drive(o: ChildOptions, task: string, hooks: Hooks) {
@@ -194,7 +214,7 @@ async function drive(o: ChildOptions, task: string, hooks: Hooks) {
       : m.stopReason === 'toolUse' ? 'run ended before the tool returned a result' : undefined;
     delta = '';
   });
-  const restore = guardRequests(session, signal);
+  const restore = guardRequests(session, job);
   const closeBridge = () => bridge?.close();
   signal.addEventListener('abort', closeBridge, { once: true });
   try {
@@ -236,10 +256,12 @@ async function drive(o: ChildOptions, task: string, hooks: Hooks) {
       finally { onQueue(); clearInterval(keepAlive); signal.removeEventListener('abort', stop); }
     }
   } finally {
-    off(); restore(); clearTimeout(clock); clearTimeout(grace);
+    off(); clearTimeout(clock); clearTimeout(grace);
+    if (signal.aborted || job.error) session.clearQueue();
     signal.removeEventListener('abort', closeBridge);
     if (!signal.aborted) closeBridge();
     if (!job.abandoned && delta.trim()) { job.result = delta.trim(); job.partial = true; }
+    await restore();
   }
 }
 
@@ -258,9 +280,7 @@ export async function run(o: ChildOptions, task: string, hooks: Hooks) {
   const work = drive(o, task, hooks).finally(() => { finished = true; });
   try {
     await Promise.race([work, deadline.promise]);
-    if (!finished) {
-      j.abandoned = work.catch(() => {}).then(() => { j.abandoned = undefined; });
-    }
+    if (!finished) j.abandoned = work.catch(() => {});
   } finally {
     signal.removeEventListener('abort', stop);
     clearTimeout(timer);

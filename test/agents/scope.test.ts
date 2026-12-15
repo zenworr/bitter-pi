@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from '@earendil-works/pi-ai';
@@ -171,6 +171,18 @@ it('uses declared package and migration aliases only for their own entries, with
   expect(second.active()).toEqual(['loose', 'store']);
 });
 
+it('checks the nearest manifest anew for each child, including a newly nested package', async () => {
+  const path = plugin('entry', `add('owned')`);
+  file(join(cwd, 'package.json'), { name: 'outer', pi: { extensions: ['.pi/extensions'] } });
+  const first = await open({ extensions: [path], tools: ['ext:outer'] });
+  expect(first.active()).toEqual(['owned']);
+  file(join(cwd, '.pi/package.json'), { name: 'inner', pi: { extensions: ['./extensions/entry.js'] } });
+  const second = await open({ extensions: [path], tools: ['ext:inner'] });
+  expect(second.active()).toEqual(['owned']);
+  const excluded = await open({ extensions: [path], tools: [], excludeExtensions: ['inner'] });
+  expect(excluded.session.getToolDefinition('owned')).toBeUndefined();
+});
+
 it('attaches real Jobs before session_start and expires history on lifecycle boundaries', async () => {
   const child = await open({ extensions: [extension('jobs')], tools: ['ext:pi-background/background_list'] });
   expect(child.active()).toEqual(['background_list']);
@@ -249,7 +261,9 @@ it('keeps direct opt-ins, deferred activations and late denials without filesyst
   const path = plugin('lib', `add('optional', { defaultActive: false }); add('off', { defaultActive: false });
     pi.on('session_start', () => add('later', { exposure: 'deferred' }));
     pi.on('before_agent_start', () => { add('unwanted'); add('allowed', {defaultActive: false}); });`);
-  const manifest = file(join(cwd, '.pi/package.json'), { name: '@test/pkg', pi: { extensions: ['./extensions'] } });
+  const manifest = realpathSync.native(file(join(cwd, '.pi/package.json'), {
+    name: '@test/pkg', pi: { extensions: ['./extensions'] },
+  }));
   const reads = () => vi.mocked(readFileSync).mock.calls.filter(([file]) => file === manifest).length;
   await open();
   expect(reads()).toBe(0);

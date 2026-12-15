@@ -1,6 +1,6 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import {
-  fauxAssistantMessage as reply, fauxProvider, fauxText, fauxThinking, fauxToolCall, type FauxResponseFactory, type FauxResponseStep,
+  fauxAssistantMessage as reply, fauxProvider, fauxText, fauxThinking, fauxToolCall, getCurrentSystemPrompt, type FauxResponseFactory, type FauxResponseStep,
 } from '@earendil-works/pi-ai';
 import {
   createAgentSession, createCodemodeExtension, createEventBus, DefaultResourceLoader, ModelRuntime,
@@ -16,6 +16,8 @@ const callTool = (name: string, args = {}) => reply(fauxToolCall(name, args), { 
 async function setup(maxConcurrent = 2) {
   const { cwd, agentDir, profile, sessionDir } = project({ maxConcurrent });
   profile('audit', 'model: [faux/reviewer]\ntools: read\nextensions: false\nskills: false');
+  profile('append', 'tools: read\nprompt_mode: append');
+  writeFileSync(agentDir + '/settings.json', JSON.stringify({ defaultTools: ['+codemode'] }));
   const previous = process.cwd();
   onTestFinished(() => { process.chdir(previous); vi.unstubAllEnvs(); });
   process.chdir(cwd);
@@ -61,6 +63,22 @@ async function setup(maxConcurrent = 2) {
   }
   return { direct, script, faux, eventBus, sessionManager };
 }
+
+it.each([true, false])('keeps generated tool guidance aligned with the actual grant (isolated: %s)', async isolated => {
+  const { direct, faux } = await setup();
+  let content = '', available: string[] = [];
+  faux.setResponses([ctx => {
+    available = tools(ctx);
+    content = getCurrentSystemPrompt(ctx.messages);
+    return reply('ok');
+  }]);
+  const result = await direct('Agent', { ...task, subagent_type: 'append', run_in_background: false, isolated });
+  expect(result.structuredContent).toMatchObject({ result: 'ok' });
+  expect(available.includes('codemode')).toBe(!isolated);
+  expect(content.includes('Use codemode to batch')).toBe(!isolated);
+  expect(content).toContain('Use read to examine files');
+  expect(content).not.toContain('Use edit for targeted changes');
+});
 
 it('joins parallel Code Mode launches in one ordered batch, deduplicating aliases and retaining missing IDs', async () => {
   const { script } = await setup();

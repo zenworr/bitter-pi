@@ -173,6 +173,7 @@ export class Agents {
       }
       await run({ job: j, ctx, configCwd: this.cwd, cwd: work?.cwd ?? cwd, worktreeBase: work && cwd,
         resumeFile: reopen ? old?.sessionFile : undefined, settings: this.settings,
+        parentTools: !j.session && j.profile.promptMode === 'append' ? (j.owner?.session ?? this.pi).getAllTools() : undefined,
         customTools: customTools.filter(t => !j.profile.disallowedTools?.includes(t.name)), resetHistory: j.files.reset,
       }, text, {
         ready: () => {
@@ -186,7 +187,7 @@ export class Agents {
     for (const k of children) if (!k.settled) this.stop(k);
     if (children.some(k => !k.settled || k.abandoned)) {
       const rest = Promise.all(children.map(async k => { await k.done; await k.abandoned; }));
-      j.abandoned = Promise.all([j.abandoned, rest]).then(() => { j.abandoned = undefined; });
+      j.abandoned = Promise.all([j.abandoned, rest]);
     }
     if (work) {
       const { note } = await work.finish(j.description, !!j.abandoned || !!j.error || signal.aborted);
@@ -197,6 +198,13 @@ export class Agents {
       : j.error ? 'error' : j.limit ? 'steered' : 'completed';
     if (signal.aborted) { j.partial = true; j.stopReason ??= j.limit ?? 'caller'; }
     j.settled = true;
+    // A tool that ignored cancellation can append its result after the bounded stop returned.
+    if (j.abandoned) {
+      const leaf = j.session?.sessionManager.getLeafId();
+      j.abandoned = j.abandoned.then(() => {
+        if (this.jobs.get(j.id) === j && j.sessionFile && leaf !== j.session?.sessionManager.getLeafId()) this.records.save(j);
+      }).catch(e => this.ctx?.ui.notify(errorText(e), 'warning')).finally(() => { j.abandoned = undefined; });
+    }
     if (reopen && !j.session) {
       this.jobs.delete(j.id); // preserve the original conversation, including its result
       if (old?.sessionFile && !existsSync(old.sessionFile)) this.released.add(j.id);
