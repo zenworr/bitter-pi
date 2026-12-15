@@ -228,10 +228,9 @@ export default function history(pi: ExtensionAPI) {
   pi.registerTool({
     name: 'history_file',
     label: 'History',
-    promptSnippet: 'Current branch messages and tool activity as chronological JSONL',
     promptGuidelines: ['The history_file path expires at the end of the run (in Code Mode, at script end).'],
     description:
-      'Read-only JSONL of this branch, oldest first, including compacted history. Rows: id, timestamp, role, text or tool arguments. callId pairs tool calls with results. Returns path and row count.',
+      'Read-only JSONL of this branch, oldest first, including compacted history. Rows: id, timestamp, role, text or tool arguments. callId links calls/results. Returns path and row count.',
     parameters: Type.Object({}),
     outputSchema: Type.Object({ path: Type.String(), count: Type.Integer() }),
     async execute(call, _args, signal, _update, ctx) {

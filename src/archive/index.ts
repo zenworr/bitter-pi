@@ -42,15 +42,14 @@ export default function archive(pi: ExtensionAPI) {
   pi.registerTool({
     name: 'global_history_file',
     label: 'Global history',
-    promptSnippet: 'User and assistant text across projects and coding agents',
     promptGuidelines: ['The global_history_file path expires when this run ends.'],
     description:
-      'Read-only JSONL across Pi, Codex, Claude Code and OpenCode. By default: user and assistant text grouped by session, with source, timestamp and role. Returns path and row count.',
+      'Read-only JSONL across projects (Pi, Codex, Claude Code, OpenCode). Default: user/assistant text by session with source, timestamp and role. Returns path and row count.',
     parameters: Type.Object({
       session: Type.Optional(
         Type.String({
           minLength: 1,
-          description: 'Exact session value (host:source:id). Adds tool calls and results on the original host only.',
+          description: 'Exact host:source:id. Adds tool calls/results on original host only.',
         }),
       ),
     }),

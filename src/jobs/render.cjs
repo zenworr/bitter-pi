@@ -105,12 +105,17 @@ function row(theme, status, name, fields = []) {
   const suffix = fields.length ? theme.fg("dim", " · " + fields.join(" · ")) : "";
   const prefix = theme.fg(color, icon) + " ";
   const reserved = visibleWidth(prefix + suffix);
+  let columns = -1;
+  /** @type {string[] | undefined} */ let lines;
   return {
-    invalidate() {},
+    invalidate() { lines = undefined; },
     /** @param {number} width */
     render(width) {
+      if (lines && width === columns) return lines;
       const label = truncateToWidth(name, Math.max(8, width - reserved), "…");
-      return [truncateToWidth(prefix + theme.fg("muted", label) + suffix, width)];
+      lines = [truncateToWidth(prefix + theme.fg("muted", label) + suffix, width)];
+      columns = width;
+      return lines;
     },
   };
 }
