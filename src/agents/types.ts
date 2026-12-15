@@ -41,6 +41,7 @@ export interface Job extends RecordData {
   session?: AgentSession; model?: AgentModel; thinking?: ThinkingLevel; parentHistory?: HistoryAnchor;
   isolated: boolean; inheritContext: boolean; maxMinutes?: number; maxTurns?: number;
   toolUses: number; turns: number; lastTool?: string; usage?: Usage; ownUsage?: Usage;
+  runTools?: number; runTokens?: number; contextPercent?: number;
   controller: AbortController; done: Promise<void>; settled: boolean; consumed: boolean; detached?: () => void;
   abandoned?: Promise<unknown>; steering: string[]; files: ReturnType<typeof import('./history.ts').historyFiles>;
   started: Promise<void>;

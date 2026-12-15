@@ -17,10 +17,24 @@ def main():
         cmd, env = jobs_cli(home)
         env["TERM"] = "xterm-256color"
         marker = home / "ready.ts"
-        marker.write_text("export default (pi) => pi.on('session_start', (e, ctx) => ctx.ui.setWidget('t', ['TUI-READY:' + e.reason]));\n")
+        marker.write_text('''
+import { fauxProvider, fauxAssistantMessage as reply, fauxToolCall as call } from '@earendil-works/pi-ai';
+export default (pi) => {
+  const provider = fauxProvider({ tokensPerSecond: 100000 });
+  provider.setResponses([
+    reply(call('background_run', {label: 'Format check', wakeOnExit: true, timeoutSeconds: 30,
+      command: 'while ! test -f gate; do sleep .05; done; exit 7'}), {stopReason: 'toolUse'}),
+    reply('WAITING'), reply('RESUMED'),
+  ]);
+  pi.registerProvider(provider.provider);
+  pi.on('session_start', (e, ctx) => ctx.ui.setWidget('t', ['TUI-READY:' + e.reason]));
+  pi.on('agent_settled', (_, ctx) => ctx.ui.setWidget('t', ['TUI-IDLE']));
+}
+''')
         fd, slave = pty.openpty()
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 50, 140, 0, 0))
-        proc = subprocess.Popen([*cmd, "--no-extensions", "-e", str(marker)],
+        proc = subprocess.Popen([*cmd, "--no-extensions", "-e", str(marker),
+                                 "--provider", "faux", "--model", "faux-1", "--api-key", "offline-test-only"],
                                 stdin=slave, stdout=slave, stderr=slave, start_new_session=True, cwd=d, env=env)
         os.close(slave)
         seen = bytearray()
@@ -91,7 +105,16 @@ def main():
             m = command("/background status")
             until("No activity on this branch", m)
             send(ESC, 0.4)
-            print("tui-e2e: ok (6 scenarios)")
+            # 7. A real idle wake updates the display as well as resuming the model.
+            m = command("Run the gated formatter")
+            until("registered · job_", m)
+            until("TUI-IDLE", m)
+            m = len(seen)
+            (home / "gate").touch()
+            until("✗ Format check", m)
+            until("RESUMED", m)
+            assert "Format check exit 7" not in screen_since(m)
+            print("tui-e2e: ok (7 scenarios)")
         finally:
             os.killpg(proc.pid, signal.SIGKILL)
             proc.wait()

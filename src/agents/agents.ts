@@ -129,7 +129,8 @@ export class Agents {
       model, thinking: live?.thinking ?? p.thinking ?? (!old ? a.thinking : undefined) ?? ctx.thinkingLevel ?? this.pi.getThinkingLevel(),
       maxMinutes: a.max_minutes, maxTurns: p.maxTurns ?? a.maxTurns ?? (opts.defaultMaxTurns || undefined),
       files: live?.files ?? historyFiles(), session: live?.session, sessionFile: old?.sessionFile, sessionLeaf: old?.sessionLeaf,
-      turns: 0, toolUses: live?.toolUses ?? 0, cwd: cwd !== ctx.cwd ? cwd : undefined, worktreeLost: tree || undefined,
+      turns: 0, runTools: 0, runTokens: 0, toolUses: live?.toolUses ?? 0,
+      cwd: cwd !== ctx.cwd ? cwd : undefined, worktreeLost: tree || undefined,
       usage: live?.usage && add(undefined, live.usage), ownUsage: live?.ownUsage && add(undefined, live.ownUsage),
       controller: new AbortController(), done: done.promise, started: started.promise,
       settled: false, consumed: false, steering: [],
@@ -154,6 +155,7 @@ export class Agents {
         this.slots[key]--;
         done.resolve(); started.resolve();
         this.pump();
+        this.refresh();
       });
     };
     this.queue.set(j, begin);
@@ -226,7 +228,7 @@ export class Agents {
     } else this.records.save(j);
     if (j.background && !j.owner && !this.closing && !j.consumed && !j.stoppedByCaller) this.pending.add(j);
     this.emit(j.status === 'completed' || j.status === 'steered' ? 'completed' : 'failed', j);
-    this.refresh(); this.notify();
+    this.notify();
   }
 
   steer(j: Job | undefined, message: string) {
@@ -275,7 +277,6 @@ export class Agents {
   }
   private usage(job: Job, usage: Usage) {
     job.ownUsage = add(job.ownUsage, usage);
-    if (this.settings.showCost) this.refresh();
     for (let r: Job | undefined = job; r; r = r.owner) r.usage = add(r.usage, usage);
     if (this.settings.reportUsage && job.model && this.records.here(job)) this.pi.appendUsage({
       kind: 'subagent', provider: job.model.provider, model: job.model.id, note: job.type, usage });

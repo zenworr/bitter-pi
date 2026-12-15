@@ -26,7 +26,11 @@ A profile body replaces the parent instructions by default. `prompt_mode: append
 - `isolation: worktree` runs a new agent in a separate Git checkout. This differs from `isolated`. Dirty changes are committed on a separate branch, or the checkout is retained on failure. Worktree runs cannot be resumed after cleanup.
 - **Not a sandbox.** Bash can still access local files. Tool restrictions aren't OS permissions. Trust profiles, extensions, project instructions and the models receiving context accordingly.
 
-The live roster shows names and elapsed time on one line. Tool names stay in the `/agents` menu so the row doesn't shift during calls. `+N` counts agents that did not fit. Expand a completion for the result preview. Use `/agents` to inspect the fleet, stop, steer, detach, open a conversation or edit profiles. With direct mentions enabled, `@handle message` addresses an existing agent or starts a named profile without another model deciding where to route it. Ctrl+B detaches foreground work in the terminal. Reload after configuration changes to refresh the advertised roster and settings.
+The terminal roster sits above the editor. It shows up to four running (●) or queued (○) agents, fewer on short terminals. `+N more` counts the rest. By default background agents show details and foreground agents show their names until detached. Use `widgetMode: "all"` for details on both. The title shortens before the statistics disappear. On narrow screens ↻ is turns and ⚙ is tool calls. Tool names stay in `/agents`.
+
+Turns, tool calls, own tokens and elapsed time refer to this invocation, not the agent’s lifetime or its children. The context percentage uses the latest valid model response, not accumulated tokens. It may lag pending tool results. A dash means unknown, including immediately after compaction. These display counters do not change usage reports.
+
+Completion markers distinguish success (✓), error (✗), limit (◷) and stopped work (○). Expand a completion for the result preview. Use `/agents` to inspect the fleet, stop, steer, detach, open a conversation or edit profiles. With direct mentions enabled, `@handle message` addresses an existing agent or starts a named profile without another model deciding where to route it. Ctrl+B detaches foreground work in the terminal. Reload after configuration changes to refresh the advertised roster and settings.
 
 ## Results and evidence
 

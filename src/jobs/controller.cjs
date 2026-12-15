@@ -34,8 +34,8 @@ function fail(message) { throw Error(message); }
 /** @returns {PromiseWithResolvers<void>} */
 const latch = () => Promise.withResolvers();
 
-/** @param {ExtensionAPI} pi */
-function controller(pi) {
+/** @param {ExtensionAPI} pi @param {Parameters<typeof delivery>[5]} [showIdle] */
+function controller(pi, showIdle) {
   // Block recursive control from a tool inspection, not independent calls from the parent.
   /** @type {AsyncLocalStorage<boolean>} */ const inspection = new AsyncLocalStorage();
   function externalControl() {
@@ -213,7 +213,7 @@ function controller(pi) {
         changed();
       }
     },
-  }, () => ctx, ready, take, changed);
+  }, () => ctx, ready, take, changed, showIdle);
 
   /** @param {Watch} w */
   function stopWait(w) {
