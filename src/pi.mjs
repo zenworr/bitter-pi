@@ -1,3 +1,5 @@
+import { isAscii } from 'node:buffer';
+
 export function session(header, path = '') {
   if (header?.type !== 'session' || typeof header.id !== 'string' || !header.id) return null;
   if (/(?:^|\/)run-\d+\/session\.jsonl$/.test(path)) return null;
@@ -15,64 +17,90 @@ function contentText(content) {
 
 export const isAgentName = (name) => /^(?:subagent-|[a-z][a-z0-9_-]*#[0-9a-f]{8}$)/i.test(name);
 
-export function* rows(entries, full = false) {
-  // Ordinary forks have parentSession too. Only exclude a generated agent name in combination.
-  if (entries[0]?.parentSession) {
-    const name = entries.findLast((e) => e?.type === 'session_info')?.name;
-    if (isAgentName(name)) return;
-  }
-  const edited = new Set();
-  for (const e of entries) if (e?.type === 'context_edit' && e.targetId) edited.add(e.targetId);
+// JSON syntax and Pi discriminators are ASCII. Parse the entire record as
+// bytes first, including discarded payloads. Decode retained non-ASCII
+// records from the original UTF-8 before using any IDs, titles or text.
+export function prose(line) {
+  const e = JSON.parse(line.toString('latin1'));
+  if (e.type === 'message') {
+    const m = e.message;
+    if (m?.role !== 'assistant' && m?.role !== 'user') return null;
+    if (Array.isArray(m.content) && !m.content.some((b) => b?.type === 'text')) return null;
+  } else if (e.type !== 'session_info' && e.type !== 'context_edit') return null;
+  return isAscii(line) ? e : JSON.parse(line.toString());
+}
 
-  for (const [index, e] of entries.entries()) {
-    if (!e || edited.has(e.id)) continue;
-    const { id = 'line:' + (index + 1), parentId, timestamp = null } = e;
-    if (full && e.type === 'custom_message' && e.display) {
-      const text = contentText(e.content);
-      if (text) yield { id, parentId, timestamp, role: 'custom', text };
-    }
-    if (e.type !== 'message' || !e.message) continue;
-    const { role, content } = e.message;
-    if (role === 'user') {
-      const text = contentText(content);
-      if (text.trim()) yield { id, parentId, timestamp, role, text };
-    } else if (role === 'assistant') {
-      if (typeof content === 'string' && content.trim())
-        yield { id, parentId, timestamp, role, text: content };
-      if (!Array.isArray(content)) continue;
-      for (const [i, block] of content.entries()) {
-        const key = content.length === 1 ? id : id + ':' + (i + 1);
-        if (block?.type === 'text' && typeof block.text === 'string' && block.text.trim()) {
-          yield { id: key, parentId, timestamp, role, text: block.text };
-        } else if (full && block?.type === 'toolCall') {
-          yield {
-            id: key,
-            parentId,
-            timestamp,
-            role: 'toolCall',
-            tool: block.name,
-            namespace: block.namespace,
-            callId: block.id,
-            arguments: block.arguments,
-            argumentsError: block.argumentsError,
-          };
-        }
+// A rename or edit can come last. Hold only projected values, keyed by
+// original entry ID, not the derived block or fallback line ID.
+export function project(entries, full, encode = (row) => row) {
+  const edited = new Set();
+  const pending = [];
+  let title, parent, line = 0;
+  for (const e of entries) {
+    if (++line === 1) parent = e?.parentSession;
+    if (!e) continue;
+    if (e.type === 'session_info') title = e.name;
+    if (e.type === 'context_edit' && e.targetId) edited.add(e.targetId);
+    for (const row of messageRows(e, line, full)) pending.push({ id: e.id, value: encode(row) });
+  }
+  function* visible() {
+    if (parent && isAgentName(title)) return;
+    for (const { id, value } of pending) if (!edited.has(id)) yield value;
+  }
+  return { title, edited, rows: visible() };
+}
+
+export function rows(entries, full = false) {
+  return project(entries, full).rows;
+}
+
+function* messageRows(e, line, full) {
+  const { id = 'line:' + line, parentId, timestamp = null } = e;
+  if (full && e.type === 'custom_message' && e.display) {
+    const text = contentText(e.content);
+    if (text) yield { id, parentId, timestamp, role: 'custom', text };
+  }
+  if (e.type !== 'message' || !e.message) return;
+  const { role, content } = e.message;
+  if (role === 'user') {
+    const text = contentText(content);
+    if (text.trim()) yield { id, parentId, timestamp, role, text };
+  } else if (role === 'assistant') {
+    if (typeof content === 'string' && content.trim())
+      yield { id, parentId, timestamp, role, text: content };
+    if (!Array.isArray(content)) return;
+    for (const [i, block] of content.entries()) {
+      const key = content.length === 1 ? id : id + ':' + (i + 1);
+      if (block?.type === 'text' && typeof block.text === 'string' && block.text.trim()) {
+        yield { id: key, parentId, timestamp, role, text: block.text };
+      } else if (full && block?.type === 'toolCall') {
+        yield {
+          id: key,
+          parentId,
+          timestamp,
+          role: 'toolCall',
+          tool: block.name,
+          namespace: block.namespace,
+          callId: block.id,
+          arguments: block.arguments,
+          argumentsError: block.argumentsError,
+        };
       }
-    } else if (full && role === 'toolResult') {
-      const { toolName, toolCallId, isError } = e.message;
-      yield {
-        id,
-        parentId,
-        timestamp,
-        role,
-        tool: toolName,
-        callId: toolCallId,
-        error: isError,
-        text: contentText(content),
-      };
-    } else if (full && role === 'bashExecution' && !e.message.excludeFromContext) {
-      const { command, output, exitCode, cancelled, truncated } = e.message;
-      yield { id, parentId, timestamp, role, command, text: output, exitCode, cancelled, truncated };
     }
+  } else if (full && role === 'toolResult') {
+    const { toolName, toolCallId, isError } = e.message;
+    yield {
+      id,
+      parentId,
+      timestamp,
+      role,
+      tool: toolName,
+      callId: toolCallId,
+      error: isError,
+      text: contentText(content),
+    };
+  } else if (full && role === 'bashExecution' && !e.message.excludeFromContext) {
+    const { command, output, exitCode, cancelled, truncated } = e.message;
+    yield { id, parentId, timestamp, role, command, text: output, exitCode, cancelled, truncated };
   }
 }

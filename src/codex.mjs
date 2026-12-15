@@ -69,9 +69,9 @@ function toolRow(base, item, tools) {
 
 export function* rows(entries, full = false) {
   const tools = full ? new Map() : null;
-  let line = 0;
+  let line = 0, first;
   for (const record of entries) {
-    line++;
+    if (++line === 1) first = record;
     // event_msg mirrors response_item; compacted records may replay earlier turns.
     if (record?.type !== 'response_item' || !record.payload) continue;
     const item = record.payload;
@@ -79,7 +79,7 @@ export function* rows(entries, full = false) {
     const { role, content } = item;
     if (message ? role !== 'user' && role !== 'assistant' : !full) continue;
     const id = item.id ?? record.id ?? `line:${line}`;
-    const timestamp = record.timestamp ?? entries[0]?.timestamp ?? entries[0]?.payload?.timestamp ?? null;
+    const timestamp = record.timestamp ?? first?.timestamp ?? first?.payload?.timestamp ?? null;
     const parentId = item.parent_id ?? item.parentId;
     const base = { id, timestamp, ...(parentId && { parentId }) };
     const parts = !message ? [item] : Array.isArray(content) ? content : [content];

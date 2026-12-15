@@ -18,15 +18,17 @@ function resultText(content) {
 
 export function* rows(entries, full = false) {
   const tools = full ? new Map() : null;
-  for (const [index, e] of entries.entries()) {
+  let line = 0, first;
+  for (const e of entries) {
+    if (++line === 1) first = e;
     if (!e || e.isSidechain || e.isMeta || e.isCompactSummary || e.isApiErrorMessage) continue;
     if (e.message?.model === '<synthetic>') continue;
     const role = e.message?.role;
     if ((role !== 'user' && role !== 'assistant') || e.type !== role) continue;
     const {
-      uuid = 'line:' + (index + 1),
+      uuid = 'line:' + line,
       parentUuid: parentId,
-      timestamp = entries[0]?.timestamp ?? null,
+      timestamp = first?.timestamp ?? null,
     } = e;
     const content = e.message.content;
     const blocks = typeof content === 'string' ? [{ type: 'text', text: content }] : content;

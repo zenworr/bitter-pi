@@ -1,6 +1,7 @@
 // All filesystem and JSON work runs off Pi's main thread. The cache holds prose only.
 import {
   closeSync,
+  fstatSync,
   linkSync,
   openSync,
   readFileSync,
@@ -20,7 +21,7 @@ import * as claude from './claude.mjs';
 import * as codex from './codex.mjs';
 import { sessions } from './opencode.mjs';
 
-const cacheVersion = 4;
+const cacheVersion = 5;
 const adapters = { pi, claude, codex };
 export function locations(home = homedir(), env = process.env) {
   const data = env.XDG_DATA_HOME || join(home, '.local/share');
@@ -51,18 +52,24 @@ function* files(dir) {
   }
 }
 function stamp(path) {
-  const s = statSync(path, { bigint: true, throwIfNoEntry: false });
+  const s =
+    typeof path === 'number'
+      ? fstatSync(path, { bigint: true })
+      : statSync(path, { bigint: true, throwIfNoEntry: false });
   return s && `${s.dev}:${s.ino}:${s.size}:${s.mtimeNs}`;
 }
 
 // A writer can be partway through its final record. Keep a complete unterminated line.
-function* lines(path, buffer, offset = 0, input) {
-  const fd = openSync(path, 'r');
+function* lines(path, buffer, file, offset = 0) {
+  const fd = file?.fd ?? openSync(path, 'r');
+  const limit = file?.size ?? Infinity;
   let rest = [];
   try {
     for (;;) {
       // Most excluded sessions can be identified in the first few KiB.
-      const n = readSync(fd, buffer, 0, offset ? buffer.length : 8192, offset);
+      const length = Math.min(offset ? buffer.length : 8192, limit - offset);
+      const n = length && readSync(fd, buffer, 0, length, offset);
+      if (!n && file && offset < limit) throw Error('Session shortened during read.');
       offset += n;
       if (!n) {
         if (rest.length) {
@@ -77,7 +84,7 @@ function* lines(path, buffer, offset = 0, input) {
         return;
       }
       const chunk = buffer.subarray(0, n);
-      if (input) input.crc = crc32(chunk, input.crc);
+      if (file) file.crc = crc32(chunk, file.crc);
       let start = 0,
         end;
       while ((end = chunk.indexOf(10, start)) !== -1) {
@@ -93,7 +100,7 @@ function* lines(path, buffer, offset = 0, input) {
       if (start < n) rest.push(Buffer.from(chunk.subarray(start)));
     }
   } finally {
-    closeSync(fd);
+    if (!file) closeSync(fd);
   }
 }
 
@@ -103,84 +110,85 @@ function exclusions(roots) {
   const ids = new Set(sessions);
   const normalize = (s) => s.normalize('NFKC').trim().toLowerCase();
   const names = new Set(labels.map(normalize));
-  return (source, id, title) =>
+  const excluded = (source, id, title) =>
     ids.has(source + ':' + id) || (typeof title === 'string' && names.has(normalize(title)));
+  excluded.labels = names.size;
+  return excluded;
 }
 
 // Most Pi files are children. Check the latest fork title without decoding tool payloads.
 function child(stream) {
   let name;
   for (const line of stream) {
-    if (!line.includes('"session_info"')) continue;
+    if (!line.includes('"session_info"') && !line.includes('\\u')) continue;
     const entry = JSON.parse(line.toString());
     if (entry.type === 'session_info') name = entry.name;
   }
   return pi.isAgentName(name);
 }
 
-// Preserve array positions when skipping bulky records: some harnesses use line IDs.
-function* documents(input, buffer, target, excluded, checked = false) {
+function* records(first, stream, parse = (line) => JSON.parse(line.toString())) {
+  yield first;
+  for (const line of stream) yield parse(line);
+}
+
+function* documents(input, buffer, target, excluded, host, saved) {
   const { source, path } = input;
   if (source === 'opencode') {
     yield* sessions(path, target);
     return;
   }
-  const adapter = adapters[source];
-  const entries = [];
-  let id, cwd;
-  const checksum = !target && source === 'pi' ? input : undefined;
-  const stream = lines(path, buffer, 0, checksum);
-  for (const line of stream) {
-    const entry = JSON.parse(line.toString());
-    if (!entries.length) {
-      id = adapter.session(entry, path);
+  if (source === 'pi') {
+    const doc = snapshot(input, buffer, (file) => {
+      const tail = appended(input, saved, buffer, file);
+      if (tail) return tail;
+      // A late edit or rename invalidates reuse, not the pinned byte range.
+      file.crc = 0;
+      let stream = lines(path, buffer, file);
+      const line = stream.next().value;
+      if (!line) return;
+      const first = JSON.parse(line.toString());
+      const id = pi.session(first, path);
       if (!id || (target && id !== target)) return;
       input.id = id;
       if (excluded(source, id)) return;
-      if (!checked && !target && source === 'pi' && entry.parentSession) {
+      let forkCrc;
+      if (!target && first.parentSession) {
         if (child(stream)) return;
-        input.crc = 0;
-        // Only ordinary forks need a second pass for their messages.
-        yield* documents(input, buffer, target, excluded, true);
-        return;
+        forkCrc = file.crc;
+        file.crc = 0;
+        stream = lines(path, buffer, file);
+        stream.next(); // Header already parsed above.
       }
-      cwd = entry.cwd ?? entry.payload?.cwd;
-    } else if (source === 'pi') {
-      const message = entry.message;
-      if (entry.type === 'message') {
-        if (!target && !['user', 'assistant'].includes(message?.role)) {
-          entries.push(null);
-          continue;
-        }
-        if (Array.isArray(message?.content))
-          message.content = message.content.map((b) =>
-            b?.type === 'text' || (target && b?.type === 'toolCall') ? b : null,
-          );
-        if (message) delete message.details;
-      } else if (
-        entry.type !== 'session_info' &&
-        entry.type !== 'context_edit' &&
-        !(target && entry.type === 'custom_message' && entry.display)
-      ) {
-        entries.push(null);
-        continue;
-      }
-    } else if (
-      source === 'codex' &&
-      (entry.type !== 'response_item' || (!target && entry.payload?.type !== 'message'))
-    ) {
-      entries.push(null);
-      continue;
-    }
-    entries.push(entry);
+      const cwd = first.cwd ?? first.payload?.cwd;
+      const session = host + ':pi:' + id;
+      const encode = (row) => Buffer.from(JSON.stringify({ session, source, cwd, ...row }) + '\n');
+      const entries = records(first, stream, target ? undefined : pi.prose);
+      const doc = pi.project(entries, !!target, target ? encode : undefined);
+      if (forkCrc !== undefined && forkCrc !== file.crc) throw Error('Fork rewritten during read.');
+      if (doc.edited.size) input.edited = [...doc.edited];
+      return { id, cwd, ...doc };
+    });
+    if (doc) yield doc;
+    return;
   }
-  if (id)
-    yield {
-      id,
-      cwd,
-      title: entries.findLast((e) => e?.type === 'session_info')?.name,
-      rows: adapter.rows(entries, !!target),
-    };
+  const stream = lines(path, buffer);
+  for (const line of stream) {
+    const first = JSON.parse(line.toString());
+    const id = adapters[source].session(first, path);
+    if (!id || (target && id !== target)) return;
+    input.id = id;
+    if (excluded(source, id)) return;
+    const cwd = first.cwd ?? first.payload?.cwd;
+    let entries = records(first, stream);
+    let title;
+    if (source === 'claude' && excluded.labels) {
+      entries = Array.from(entries);
+      title = entries.findLast((e) => e?.type === 'session_info')?.name;
+    } else if (first.type === 'session_info') title = first.name;
+    yield { id, cwd, title, rows: adapters[source].rows(entries, !!target) };
+    return;
+  }
 }
 
 function inputs(roots) {
@@ -214,46 +222,59 @@ function copy(from, to, buffer, offset, size) {
   }
 }
 
-// Pi appends JSONL turns. Verify the old bytes before reusing their projection:
-// edits, relabeling, and rewritten files require a new pass over that session.
-function appended(input, old, buffer) {
-  // CRC is a fast change detector for local append-only files, not a trust check.
-  if (old?.crc === undefined || !old.count || input.source !== 'pi') return;
-  const [dev, ino, length] = old.version.split(':');
+// Verify the exact prefix, never just a matching inode and a larger size.
+function unchangedPrefix(file, buffer, before, after, expected, requireNewline = false) {
+  const [dev, ino, length] = before.split(':');
   const size = Number(length);
-  if (
-    !input.version.startsWith(dev + ':' + ino + ':') ||
-    !size ||
-    size >= Number(input.version.split(':')[2])
-  )
-    return;
+  if (!after?.startsWith(dev + ':' + ino + ':') || size >= Number(after.split(':')[2])) return false;
   let crc = 0;
-  const fd = openSync(input.path, 'r');
-  try {
-    for (let i = 0; i < size; ) {
-      const n = readSync(fd, buffer, 0, Math.min(buffer.length, size - i), i);
-      if (!n || (i + n === size && buffer[n - 1] !== 10)) return;
-      crc = crc32(buffer.subarray(0, n), crc);
-      i += n;
-    }
-  } finally {
-    closeSync(fd);
+  for (let i = 0; i < size; ) {
+    const n = readSync(file.fd, buffer, 0, Math.min(buffer.length, size - i), i);
+    if (!n || (requireNewline && i + n === size && buffer[n - 1] !== 10)) return false;
+    crc = crc32(buffer.subarray(0, n), crc);
+    i += n;
   }
-  if (crc !== old.crc) return;
-  const next = { crc };
-  const entries = [];
-  for (const line of lines(input.path, buffer, size, next)) {
-    const e = JSON.parse(line.toString());
-    if (e.type === 'context_edit' || e.type === 'session_info' || !e.id) return;
-    if (e.type === 'message' && ['user', 'assistant'].includes(e.message?.role)) entries.push(e);
-  }
-  input.crc = next.crc;
-  input.id = old.id;
-  input.cwd = old.cwd;
-  return { id: old.id, cwd: old.cwd, rows: pi.rows(entries) };
+  return crc === expected;
 }
 
-function render(input, host, out, buffer, excluded, target, tail) {
+// Pin one descriptor and byte range for prefix validation, fork checks and
+// projection. A concurrent append belongs to the next view, not this CRC.
+function snapshot(input, buffer, read) {
+  const file = { fd: openSync(input.path, 'r'), crc: 0 };
+  try {
+    input.version = stamp(file.fd);
+    file.size = Number(input.version.split(':')[2]);
+    const result = read(file);
+    if (!result) return;
+    const after = stamp(input.path);
+    if (after !== input.version && !unchangedPrefix(file, buffer, input.version, after, file.crc))
+      throw Error('Session rewritten during read.');
+    input.crc = file.crc;
+    return result;
+  } finally {
+    closeSync(file.fd);
+  }
+}
+
+function appended(input, old, buffer, file) {
+  if (old?.crc === undefined || !old.count) return;
+  if (!unchangedPrefix(file, buffer, old.version, input.version, old.crc, true)) return;
+  file.crc = old.crc;
+  // An old edit still applies if a later record reuses its target ID.
+  const edited = new Set(old.edited);
+  const entries = [];
+  for (const line of lines(input.path, buffer, file, Number(old.version.split(':')[2]))) {
+    const e = JSON.parse(line.toString());
+    if (e.type === 'context_edit' || e.type === 'session_info' || !e.id) return;
+    if (e.type === 'message' && !edited.has(e.id) && ['user', 'assistant'].includes(e.message?.role)) entries.push(e);
+  }
+  input.id = old.id;
+  input.cwd = old.cwd;
+  input.edited = old.edited;
+  return { append: true, id: old.id, cwd: old.cwd, rows: pi.rows(entries) };
+}
+
+function render(input, host, out, buffer, excluded, target, saved, prior) {
   let count = 0,
     size = 0,
     text = '';
@@ -266,15 +287,27 @@ function render(input, host, out, buffer, excluded, target, tail) {
     }
     return { size: write(out, text), count };
   }
-  for (const { id, cwd, title, rows } of tail ? [tail] : documents(input, buffer, target, excluded)) {
+  const docs = documents(input, buffer, target, excluded, host, saved);
+  for (const { id, cwd, title, rows, append } of docs) {
     if (excluded(input.source, id, title)) continue;
+    if (append) {
+      copy(prior, out, buffer, saved.offset, saved.size);
+      size = saved.size;
+      count = saved.count;
+    }
     if (input.source === 'pi') input.cwd = cwd;
     const source = input.source,
       session = `${host}:${source}:${id}`;
     for (const row of rows) {
+      if (Buffer.isBuffer(row)) {
+        size += write(out, row);
+        count++;
+        continue;
+      }
       text += JSON.stringify({ session, source, cwd, ...row }) + '\n';
       count++;
-      if (text.length >= 128 * 1024) {
+      // A Unicode row widens its whole batch during UTF-8 conversion.
+      if (text.length >= 8 * 1024) {
         size += write(out, text);
         text = '';
       }
@@ -284,7 +317,7 @@ function render(input, host, out, buffer, excluded, target, tail) {
   return { size, count };
 }
 
-// The index only records input fingerprints and byte ranges. Never reuse offsets from
+// The index holds source metadata, edit IDs and byte ranges. Never reuse offsets from
 // an interrupted/concurrent refresh against a different output inode.
 function readIndex(path) {
   try {
@@ -328,13 +361,7 @@ function local(roots, work) {
           copy(prior, out, buffer, saved.offset, saved.size);
           Object.assign(input, saved);
         } else {
-          const tail = appended(input, saved, buffer);
-          if (tail) copy(prior, out, buffer, saved.offset, saved.size);
-          Object.assign(input, render(input, roots.host, out, buffer, excluded, undefined, tail));
-          if (tail) {
-            input.size += saved.size;
-            input.count += saved.count;
-          }
+          Object.assign(input, render(input, roots.host, out, buffer, excluded, undefined, saved, prior));
         }
       } catch (e) {
         throw Error(`Cannot read ${input.source} session: ${input.path} (${e.code || e.name})`);

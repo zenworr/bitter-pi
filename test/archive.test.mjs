@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {
+import fs, {
   appendFileSync,
   mkdirSync,
   mkdtempSync,
@@ -9,6 +9,8 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { once } from 'node:events';
+import { syncBuiltinESMExports } from 'node:module';
+import { crc32 } from 'node:zlib';
 import { Worker } from 'node:worker_threads';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -145,8 +147,25 @@ test('Pi refresh appends, but rewriting the prefix, editing or relabeling invali
   assert.deepEqual(view().texts, ['other', 'second', 'third']);
   appendFileSync(file, lines({ id: 'edit', type: 'context_edit', targetId: 'u' }));
   assert.deepEqual(view().texts, ['second', 'third']);
+  appendFileSync(file, lines(message('u', 'still redacted')));
+  assert.deepEqual(view().texts, ['second', 'third']);
   appendFileSync(file, lines({ id: 'rename', type: 'session_info', name: 'Blocked' }));
   assert.deepEqual(view().texts, []);
+});
+
+test('edited sessions reuse the prefix without resurrecting a redacted ID', (t) => {
+  const { file, view } = fixture(t);
+  appendFileSync(file, lines(
+    { type: 'message', id: 'tool', message: { role: 'toolResult', content: 'old payload' } },
+    { type: 'context_edit', id: 'edit', targetId: 'π' },
+  ));
+  assert.deepEqual(view().texts, ['first']);
+  const parse = t.mock.method(JSON, 'parse');
+  for (const id of ['b', 'c']) {
+    appendFileSync(file, lines(message(id, id), message('π', 'still redacted')));
+    assert.equal(view().texts.at(-1), id);
+  }
+  assert.equal(parse.mock.calls.some((c) => String(c.arguments[0]).includes('old payload')), false);
 });
 
 test('a renamed fork is classified by its last title in both views', (t) => {
@@ -157,6 +176,110 @@ test('a renamed fork is classified by its last title in both views', (t) => {
   appendFileSync(file, lines({ ...info, name: 'ordinary' }));
   assert.deepEqual(view().texts, ['kept']);
   assert.deepEqual(view('local:pi:one').texts, ['kept']);
+});
+
+test('escaped fork renames, UTF-8 edits and block positions survive both views', (t) => {
+  const { file, roots, view } = fixture(t);
+  const text = '🪶\n字\r\n"quoted"\\\u0000';
+  const call = { type: 'toolCall', id: '调用', arguments: { text } };
+  const mixed = {
+    type: 'message',
+    parentId: 'π',
+    message: { role: 'assistant', content: [{ type: 'thinking' }, call, { type: 'text', text }] },
+  };
+  const rename = String.raw`{"type":"session_\u0069nfo","name":"公開"}`;
+  const records = lines(
+    { ...header, parentSession: 'original' },
+    { type: 'session_info', name: 'subagent-old' },
+    message('π', 'gone'),
+    mixed,
+    { type: 'context_edit', targetId: 'π' },
+  );
+  writeFileSync(file, records + rename + '\n');
+  const session = 'local:pi:one';
+  assert.deepEqual(view().rows.map((r) => [r.id, r.parentId, r.text]), [['line:4:3', 'π', text]]);
+  const full = view(session).rows;
+  assert.deepEqual(full.map((r) => r.id), ['line:4:2', 'line:4:3']);
+  assert.deepEqual(full[0].arguments, { text });
+  assert.equal(full[0].callId, call.id);
+  writeFileSync(roots.exclude, JSON.stringify({ labels: ['公開'] }));
+  assert.deepEqual(view().rows, []);
+  assert.throws(() => view(session), /not found/i);
+});
+
+test('Pi consumes complete JSON even for discarded tool results and repeated keys', (t) => {
+  const { file, view } = fixture(t);
+  const start = '{"type":"message","message":{"role":"toolResult","content":"' + '中'.repeat(4096);
+  writeFileSync(file, lines(header) + start + '","role":"user","content":"kept"}}\n');
+  assert.deepEqual(view().texts, ['kept']);
+  writeFileSync(file, lines(header) + start + '","details":bad}}\n');
+  assert.throws(() => view(), /session/i);
+  assert.throws(() => view('local:pi:one'), SyntaxError);
+});
+
+// Change the input immediately after its first read; no polling or timing assumptions.
+function duringRead(file, mutate, read) {
+  const { readSync } = fs;
+  const inode = statSync(file).ino;
+  let changed = false;
+  fs.readSync = (fd, ...args) => {
+    const n = readSync(fd, ...args);
+    if (!changed && fs.fstatSync(fd).ino === inode) {
+      changed = true;
+      mutate();
+    }
+    return n;
+  };
+  syncBuiltinESMExports();
+  try {
+    return read();
+  } finally {
+    fs.readSync = readSync;
+    syncBuiltinESMExports();
+    assert.ok(changed);
+  }
+}
+
+test('fork, incremental and full reads pin one prefix across concurrent appends', (t) => {
+  const { file, roots, view } = fixture(t);
+  writeFileSync(file, lines({ ...header, parentSession: 'fork' }, message('u', 'first')));
+  function append(record, session) {
+    const before = readFileSync(file);
+    const result = duringRead(file, () => appendFileSync(file, lines(record)), () => view(session));
+    if (!session) {
+      const [input] = JSON.parse(readFileSync(join(roots.cache, 'local.jsonl.meta'), 'utf8')).inputs;
+      assert.equal(Number(input.version.split(':')[2]), before.length);
+      assert.equal(input.crc, crc32(before));
+    }
+    return result.texts;
+  }
+  assert.deepEqual(append(message('v', '第二')), ['first']);
+  assert.deepEqual(append(message('w', 'third')), ['first', '第二']);
+  // A rename in the indexed tail forces a full projection. The concurrent
+  // append still belongs to the next view, not the fallback's CRC.
+  appendFileSync(file, lines({ type: 'session_info', name: 'renamed', id: 'name' }));
+  assert.deepEqual(append({ type: 'session_info', name: 'later' }), ['first', '第二', 'third']);
+  const edit = { type: 'context_edit', targetId: 'u' };
+  assert.deepEqual(append(edit, 'local:pi:one'), ['first', '第二', 'third']);
+  assert.deepEqual(view('local:pi:one').texts, ['第二', 'third']);
+  assert.deepEqual(view().texts, ['第二', 'third']);
+});
+
+test('replacement or rewrite plus growth cannot publish a stale projection', (t) => {
+  const { file, view } = fixture(t);
+  const replacement = lines(header, message('u', 'secret'), { type: 'context_edit', targetId: 'u' });
+  const overwrite = () => writeFileSync(file, replacement);
+  assert.throws(() => duringRead(file, overwrite, () => view('local:pi:one')), /rewritten/);
+  assert.deepEqual(view().texts, []);
+  writeFileSync(file, lines(header, message('u', 'secret')));
+  view();
+  appendFileSync(file, lines(message('v', 'second')));
+  const replace = () => {
+    writeFileSync(file + '.new', replacement);
+    fs.renameSync(file + '.new', file);
+  };
+  assert.throws(() => duringRead(file, replace, view), /session/i);
+  assert.deepEqual(view().texts, []);
 });
 
 test('an active session resolves directly after an append and still verifies its identity', (t) => {
