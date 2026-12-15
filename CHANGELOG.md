@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.7.1]
+
+- Reuse the last rendered width of compact Jobs cards and agent notifications. Resizing or invalidating the component refreshes the line.
+- Remove duplicate tool-list snippets and shorten tool descriptions. No changes to tool availability, arguments, results or Code Mode access.
+
 ## [0.7.0]
 
 - Checkpoints tolerate tool removal, schema changes and renames without changing saved sessions or signed blocks.

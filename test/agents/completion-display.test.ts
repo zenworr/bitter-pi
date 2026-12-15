@@ -48,6 +48,7 @@ it('prefers run counters and keeps a clean, single row through resizes', () => {
   const row = render(msg, { expanded: false } as MessageRenderOptions, theme)!;
   for (let width = 0; width <= 90; width++) {
     const lines = row.render(width);
+    expect(row.render(width)).toBe(lines);
     expect(lines).toHaveLength(1);
     expect(visibleWidth(lines[0])).toBeLessThanOrEqual(width);
     const plain = stripTerminalSequences(lines[0]);
@@ -56,7 +57,11 @@ it('prefers run counters and keeps a clean, single row through resizes', () => {
     if (width >= 8) expect(plain.startsWith('✓ @scout')).toBe(true);
   }
   expect(stripTerminalSequences(row.render(80)[0])).toMatch(/^✓ @scout  Investigate reload behavior 🔎 +1 tool  68k tok  2:14$/);
-  expect(stripTerminalSequences(row.render(24)[0])).toBe('✓ @scout  Investi…  2:14');
+  const narrow = row.render(24);
+  expect(stripTerminalSequences(narrow[0])).toBe('✓ @scout  Investi…  2:14');
+  row.invalidate();
+  expect(row.render(24)).not.toBe(narrow);
+  expect(row.render(24)).toEqual(narrow);
 });
 
 it('marks interrupted work without hiding the recovery evidence', () => {

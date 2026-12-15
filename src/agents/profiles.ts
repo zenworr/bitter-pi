@@ -301,11 +301,11 @@ export function roster(profiles: Profile[]): string {
       if (!wildcard(item) && !item.startsWith('ext:') && !item.startsWith('mcp__')) tools.add(tool(item));
     }
     for (const denied of p.disallowedTools ?? []) tools.delete(tool(denied));
-    const names = builtins.every(t => tools.has(t)) ? '*' : [...tools].join(', ') || 'none';
+    const names = builtins.every(t => tools.has(t)) ? '*' : [...tools].join(',') || 'none';
     const extensions = p.isolated || p.extensions === false ? 'off' : 'dynamic';
-    const parts = [`built-ins: ${names}`, `extensions: ${extensions}`];
+    const parts = [`built-ins: ${names}`, `ext: ${extensions}`];
     if (Array.isArray(p.model)) parts.push(p.model.length
-      ? `models (exact, first is default): ${p.model.join(' | ')}` : 'invalid model list — cannot run');
+      ? `exact models (default first): ${p.model.join(' | ')}` : 'invalid model list — cannot run');
     const pins = Object.entries({ model: string(p.model), thinking: p.thinking, inherit_context: p.inheritContext,
       run_in_background: p.runInBackground, isolated: p.isolated, isolation: p.isolation })
       .filter(([, value]) => value !== undefined).map(([key, value]) => `${key}=${value}`);

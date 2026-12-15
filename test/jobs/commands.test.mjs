@@ -93,6 +93,20 @@ test("one compact row replaces the pending call; expansion keeps raw arguments a
 const live = { id: "job_opaque", kind: "job", label: "Verify", state: "running" };
 const read = (v, args = {}, options) => card("read", { id: v.id, ...args }, v, options);
 
+test("collapsed job rows reuse only the last width and respect invalidation", () => {
+  const result = sdkResult(JSON.stringify({ ...live, label: "Verify dashboard layout" }));
+  const row = tools.background_read.renderResult(result, {}, plain, { args: {}, state: {} });
+  const wide = row.render(80);
+  assert.equal(row.render(80), wide);
+  assert.notDeepEqual(row.render(12), wide);
+  assert.notEqual(row.render(80), wide);
+  assert.deepEqual(row.render(80), wide);
+  const again = row.render(80);
+  row.invalidate();
+  assert.notEqual(row.render(80), again);
+  assert.deepEqual(row.render(80), wide);
+});
+
 test("read snapshots use job time and byte metadata, not tool latency or preview length", () => {
   const status = { ...live, startedAt: 1000, bytes: 1536 };
   assert.equal(read(status, { view: "status" }, { durationMs: 90000 }), "▶ Verify · 1.5 KiB");

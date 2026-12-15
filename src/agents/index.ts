@@ -14,14 +14,21 @@ function compact(names: string, title = '', stats = '', time = '') {
   const tails = [[stats, time].filter(Boolean).join('  '), time].filter(Boolean).map(s => '  ' + s);
   const reserve = title ? Math.min(visibleWidth(title), 8) + 2 : 0;
   const nameWidth = visibleWidth(names);
+  let columns: number, lines: string[] | undefined;
   return {
-    invalidate() {},
+    invalidate() { lines = undefined; },
     render(width: number) {
+      if (lines && width === columns) return lines;
       const room = width - nameWidth;
-      if (room <= 0) return [truncateToWidth(names, width, width < 5 ? '' : '…', true)];
-      const tail = tails.find(s => visibleWidth(s) + reserve <= room) ?? '';
-      const space = room - visibleWidth(tail);
-      return [names + cell(title && space >= 5 ? '  ' + title : '', space) + tail];
+      if (room <= 0) {
+        lines = [truncateToWidth(names, width, width < 5 ? '' : '…', true)];
+      } else {
+        const tail = tails.find(s => visibleWidth(s) + reserve <= room) ?? '';
+        const space = room - visibleWidth(tail);
+        lines = [names + cell(title && space >= 5 ? '  ' + title : '', space) + tail];
+      }
+      columns = width;
+      return lines;
     },
   };
 }

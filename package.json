@@ -1,6 +1,6 @@
 {
   "name": "bitter-pi",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "private": true,
   "description": "Independent tools for delegation, jobs, checkpoints and history in Pi",
   "license": "MIT",

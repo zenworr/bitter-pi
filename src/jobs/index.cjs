@@ -24,9 +24,9 @@ const inputs = {
   run: object({ command: str, label, wakeOnExit: opt(T.Boolean()), timeoutSeconds: sec }),
   watch: object({
     jobId: opt(T.String({ minLength: 1, description: "Reuses any exit watch and deadline." })),
-    tool: opt(T.String({ minLength: 1, description: "Bare tool name; runs on every poll." })),
+    tool: opt(T.String({ minLength: 1, description: "Bare tool name, called each poll." })),
     args: opt(T.Object(argFields, { additionalProperties: true })),
-    filter: opt(T.String({ minLength: 1, description: "jq receives successful structured results or text strings (fromjson for JSON text). Errors wake directly." })),
+    filter: opt(T.String({ minLength: 1, description: "jq on structured results or strings (fromjson for JSON text). Errors wake directly." })),
     label,
     intervalSeconds: sec,
     timeoutSeconds: opt(T.Integer({ minimum: 1, description: "From registration; stops only the watch." })),
@@ -36,7 +36,7 @@ const inputs = {
     id: str,
     view: opt(T.Union([T.Literal("status"), T.Literal("new")])),
     cursor: opt(T.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER })),
-    waitSeconds: opt(T.Integer({ minimum: 1, description: "Jobs only: wait up to this long for exit." })),
+    waitSeconds: opt(T.Integer({ minimum: 1, description: "Jobs only: max wait for exit." })),
   }),
   cancel: object({ id: str }),
 };
@@ -78,7 +78,7 @@ function background(pi) {
    */
   function register(key, title, description, fn, extras) {
     pi.registerTool({
-      name: `background_${key}`, namespace, label: title, promptSnippet: title, description,
+      name: `background_${key}`, namespace, label: title, description,
       parameters: inputs[key], outputSchema: outputs[key], ...extras,
       ...renderers(key, c.label),
       async execute(_, p, signal, _update, ctx) {
@@ -93,10 +93,10 @@ function background(pi) {
     });
   }
   register("run", "Run Bash with an optional exit wake",
-    `Run Bash in session cwd without stdin or TTY. Returns job ID; wakeOnExit adds an exit watch. ${wake}`,
+    `Bash in session cwd, no stdin/TTY. Returns job ID; wakeOnExit adds an exit watch. ${wake}`,
     c.start);
   register("watch", "Wake once on job exit or a tool result",
-    `Watch jobId for exit or poll tool + args now and every intervalSeconds (default 60). Wake once on change to the whole first result (including timings), or on the first non-null jq output, even false or zero. ${wake}`,
+    `Watch jobId exit or poll tool + args immediately then every intervalSeconds (default 60). Wake once on any change from first result (including timings) or first non-null jq output (even false/0). ${wake}`,
     c.watch, {
       reachesTools: (p) => typeof p.tool === "string" ? [p.tool] : [],
       promptGuidelines: ["Open-ended monitoring with background_watch requires a user request."],
@@ -105,10 +105,10 @@ function background(pi) {
     "Branch jobs and watches (default active). Pass next as after. Navigation or reload clears work and files.",
     c.list, { annotations: { readOnlyHint: true } });
   register("read", "Read job output or watch evidence",
-    "Job tail or watch evidence. view: status skips output; new advances one shared job cursor. Or pass an independent byte cursor. Reads never cancel wakes.",
+    "Job tail or watch evidence. view: status omits output; new advances one shared job cursor. Or pass an independent byte cursor. Never cancels wakes.",
     c.read);
   register("cancel", "Stop a job or cancel an unsent wake",
-    "A watch ID stops waiting, not the job. A job ID stops its process group and suppresses its unsent exit wake.",
+    "Watch ID: stop waiting only. Job ID: stop process group and suppress unsent exit wake.",
     c.cancel);
 
   pi.registerMessageRenderer?.("pi-background:notice:v1", (message, options, theme) => {

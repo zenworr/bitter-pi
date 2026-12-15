@@ -53,7 +53,7 @@ export async function readSaved({ file, leafId, parent }: Omit<Saved, 'leafId'> 
 }
 
 const outputSchema = Type.Object({ path: Type.String(), count: Type.Integer() });
-const format = "Read-only JSONL: messages, tool calls and results, including compacted history. Oldest first. Returns path and row count. Path expires at run end.";
+const format = "Read-only JSONL, oldest first, including compacted messages, tool calls and results. Returns path and row count. Path expires at run end.";
 const discard = (dir: string) => rm(dir, { recursive: true, force: true });
 
 // One lifetime per consuming run, including nested Code Mode calls.
@@ -113,7 +113,6 @@ export function historyFiles() {
     parentTool(anchor: HistoryAnchor): ToolDefinition {
       return defineTool({
         name: "parent_history_file", label: "Parent history",
-        promptSnippet: "Parent branch history at delegation",
         description: `Parent branch at delegation. ${format}`,
         parameters: Type.Object({}), outputSchema,
         execute: (_call, _args, signal) => result(anchor, signal),
@@ -123,8 +122,7 @@ export function historyFiles() {
       const ref = nested ? "ID" : "ID or handle";
       return defineTool({
         name: "subagent_history_file", label: "Subagent history",
-        promptSnippet: `Subagent transcript by ${ref}`,
-        description: `A subagent’s own transcript by ${ref}. ${format}`,
+        description: `Subagent transcript by ${ref}. ${format}`,
         parameters: Type.Object({ agent_id: Type.String({ description: `Agent ${ref}` }) }), outputSchema,
         async execute(_call, { agent_id }, signal, _update, ctx) {
           signal?.throwIfAborted();

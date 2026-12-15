@@ -62,7 +62,7 @@ function description(app: Agents, owner?: Job) {
       } catch { /* use built-in text */ }
     }
   }
-  return `Start or resume an agent. Background: ID now, status and small results later. Foreground: result inline. Profile pins override arguments.\n${types}`;
+  return `Start/resume an agent. Background: ID now, status and small results later. Foreground: inline result. Pins override arguments.\n${types}`;
 }
 
 export function controls(app: Agents, initial?: Job): ToolDefinition[] {
@@ -80,16 +80,16 @@ export function controls(app: Agents, initial?: Job): ToolDefinition[] {
     parameters: Type.Object({
       prompt: field('Task or follow-up.'), description: field('Short UI label.'),
       ...(!initial && { name: Type.Optional(field('Handle: letters, digits, _ or -.')) }),
-      subagent_type: Type.Optional(field('Required for a new agent. Omit on resume.')),
-      model: Type.Optional(field('Exact provider/model; unique model ID also accepted without a list.')),
-      thinking: Type.Optional(field('Thinking level: off, minimal, low, medium, high, xhigh, max.')),
-      max_minutes: Type.Optional(Type.Number({ exclusiveMinimum: 0, description: 'Minutes until wrap-up, then one minute of grace. No limit by default.' })),
+      subagent_type: Type.Optional(field('Required for launch; omit on resume.')),
+      model: Type.Optional(field('Exact provider/model; unique model ID only if no list.')),
+      thinking: Type.Optional(field('off, minimal, low, medium, high, xhigh, max.')),
+      max_minutes: Type.Optional(Type.Number({ exclusiveMinimum: 0, description: 'Minutes to wrap-up, plus 1 minute grace. Default unlimited.' })),
       run_in_background: bool(`Default: ${!initial && app.settings.backgroundByDefault}.`),
-      resume: Type.Optional(field(`Finished agent ${ref}. Reuses its session, model and thinking level.`)),
+      resume: Type.Optional(field(`Finished agent ${ref}. Keeps session, model and thinking.`)),
       isolated: bool('Built-in tools only; no extensions, skills or delegation.'),
-      inherit_context: bool('Default: false. Grants parent_history_file at dispatch, not a transcript copy. Isolated agents get active text instead.'),
+      inherit_context: bool('Default false. Grants parent_history_file (dispatch snapshot), not a copy. Isolated agents get active text instead.'),
       ...(app.settings.worktreeIsolation && { isolation: Type.Optional(StringEnum(['off', 'worktree'],
-        { description: 'Run in a separate Git worktree. Changes are saved to a branch.' })) }),
+        { description: 'Separate Git worktree; saves changes to a branch.' })) }),
     }),
     async execute(_, args, signal, update, ctx) {
       signal?.throwIfAborted();
@@ -124,13 +124,13 @@ export function controls(app: Agents, initial?: Job): ToolDefinition[] {
   });
   const get = defineTool({
     name: 'get_subagent_result', label: 'Agent results', outputSchema: Type.Union([output, Type.Array(output)]),
-    description: 'Read agent results or list active and recent agents. One ID returns one record; lists and batches return arrays. Reading a finished result suppresses its pending notification.',
+    description: 'Read agent results (one ID: record; batch/list: array). Reading a finished result suppresses its pending notification.',
     parameters: Type.Object({
       agent_id: Type.Optional(Type.Union([Type.String(), Type.Array(Type.String(), { minItems: 1 })],
-        { description: `${ref}, or array. Omit to list without reading results.` })),
+        { description: `${ref}, or array. Omit to list active/recent agents without consuming results.` })),
       wait: Type.Optional(Type.Union([Type.Boolean(), Type.Literal('all'), Type.Literal('any')],
-        { description: 'Default false. true or "all" waits for all. "any" waits for an unread result; previously read agents return status only. Direct waits leave Code Mode workers free.' })),
-      timeout_ms: Type.Optional(Type.Integer({ minimum: 0, maximum: 3_600_000, description: 'Limit the wait, not the agents. No timeout by default.' })),
+        { description: 'Default false. true/"all": wait for all. "any": wait for an unread result; status only for prior reads. Direct waits keep Code Mode workers free.' })),
+      timeout_ms: Type.Optional(Type.Integer({ minimum: 0, maximum: 3_600_000, description: 'Wait limit only; default unlimited.' })),
     }),
     async execute(_, { agent_id, wait: mode, timeout_ms }, signal) {
       if (agent_id === undefined) {
@@ -162,7 +162,7 @@ export function controls(app: Agents, initial?: Job): ToolDefinition[] {
   const steer = defineTool({
     name: 'steer_subagent', label: 'Steer agent',
     outputSchema: Type.Object({ status: Type.String(), id: str, error: str }),
-    description: 'Send a message to a running agent without cancelling its current tool call.',
+    description: 'Message a running agent without interrupting its tool call.',
     parameters: Type.Object({ agent_id: id, message: Type.String() }),
     async execute(_, { agent_id, message }) {
       const j = find(agent_id);
@@ -173,7 +173,7 @@ export function controls(app: Agents, initial?: Job): ToolDefinition[] {
   });
   const stop = defineTool({
     name: 'stop_subagent', label: 'Stop agent', outputSchema: output,
-    description: 'Cancel a running or queued agent and its children. Returns available partial output.',
+    description: 'Cancel running/queued agent and children. Returns available partial output.',
     parameters: Type.Object({ agent_id: id }),
     async execute(_, { agent_id }, signal) {
       signal?.throwIfAborted();

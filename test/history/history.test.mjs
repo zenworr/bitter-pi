@@ -88,7 +88,7 @@ test('a single factual availability note, without legacy recall instructions or 
   const prompt = f.session.systemPrompt + JSON.stringify(sent);
   assert.doesNotMatch(prompt, /Use recall|Search by query/);
   assert.equal(prompt.match(/history_file includes messages and tool results from before compaction/g)?.length, 1);
-  assert.match(prompt, /chronological JSONL/);
+  assert.match(text, /oldest first/);
   assert.match(prompt, /history_file path expires/);
   assert.match(text, /Read-only JSONL/);
   assert.doesNotMatch(text, /\b(?:python|jq|node|rg|bash)\b/i);
