@@ -1,12 +1,30 @@
 import { type AgentBeforeSettleEvent, type ExtensionAPI } from '@earendil-works/pi-coding-agent';
-import { stripTerminalSequences, Text, TruncatedText } from '@earendil-works/pi-tui';
+import { stripTerminalSequences, Text, truncateToWidth, visibleWidth } from '@earendil-works/pi-tui';
+import { cell, elapsed, short } from '../shared/activity.ts';
 import { Agents, child } from './agents.ts';
 import { controls } from './controls.ts';
 import { completion, noticeType } from './records.ts';
 import { settings } from './profiles.ts';
 import { rpc } from './rpc.ts';
 import type { Job } from './types.ts';
-import { ui } from './ui.ts';
+import { line, ui } from './ui.ts';
+
+// Keep the marker and name even when there isn't room for a complete stat.
+function compact(names: string, title = '', stats = '', time = '') {
+  const tails = [[stats, time].filter(Boolean).join('  '), time].filter(Boolean).map(s => '  ' + s);
+  const reserve = title ? Math.min(visibleWidth(title), 8) + 2 : 0;
+  const nameWidth = visibleWidth(names);
+  return {
+    invalidate() {},
+    render(width: number) {
+      const room = width - nameWidth;
+      if (room <= 0) return [truncateToWidth(names, width, width < 5 ? '' : '…', true)];
+      const tail = tails.find(s => visibleWidth(s) + reserve <= room) ?? '';
+      const space = room - visibleWidth(tail);
+      return [names + cell(title && space >= 5 ? '  ' + title : '', space) + tail];
+    },
+  };
+}
 
 export default function agents(pi: ExtensionAPI) {
   if (child.getStore()) return;
@@ -39,15 +57,21 @@ export default function agents(pi: ExtensionAPI) {
   app.refresh = panel.refresh;
   const initial = controls(app);
   for (const tool of initial) pi.registerTool(tool);
-  type Receipt = { id: string; name?: string; description: string; status: string; resultPreview?: string };
+  type Receipt = {
+    id: string; name?: string; description: string; status: string; resultPreview?: string;
+    runTools?: number; runTokens?: number; toolUses?: number; totalTokens?: number; durationMs?: number;
+  };
   pi.registerMessageRenderer<Receipt & { others?: Receipt[]; lostWork?: boolean }>(noticeType, (message, { expanded }, theme) => {
     const first = message.details;
     if (!first || first.lostWork) {
       const marker = first?.lostWork ? theme.fg('warning', '○ ') : '';
-      return new Text(marker + stripTerminalSequences(String(message.content)), 0, 0);
+      if (expanded) return new Text(marker + stripTerminalSequences(String(message.content)), 0, 0);
+      if (!first) return compact(theme.fg('muted', 'Agent notification'));
+      const work = [first, ...(first.others ?? [])].map(r => r.description).filter(Boolean);
+      return compact(marker + line(work.length ? 'Interrupted: ' + work.join(' · ') : String(message.content)));
     }
     const all = [first, ...(first.others ?? [])];
-    const label = (r: Receipt) => stripTerminalSequences(r.name ? `@${r.name}` : r.description).replace(/\s+/gu, ' ');
+    const label = (r: Receipt) => line(r.name ? `@${r.name}` : r.description ?? '');
     // A steered wrap-up succeeded; aborted means a time or turn limit cut it short.
     const mark = ({ status }: Receipt) => status === 'completed' || status === 'steered' ? '✓'
       : status === 'aborted' ? '◷' : status === 'stopped' ? '○' : '✗';
@@ -59,7 +83,19 @@ export default function agents(pi: ExtensionAPI) {
     // Put incomplete agents first so a truncated row still names the one needing attention.
     const order = ['✗', '◷', '○', '✓'];
     const items = all.sort((a, b) => order.indexOf(mark(a)) - order.indexOf(mark(b)));
-    return new TruncatedText(items.map(r => icon(mark(r)) + ' ' + theme.fg('muted', label(r))).join('  '));
+    const names = items.map(r => icon(mark(r)) + ' ' + theme.fg('accent', label(r))).join('  ');
+    if (items.length > 1) return compact(names);
+
+    // Older receipts carry cumulative counts across resumes, but duration is always per run.
+    const lifetime = first.runTools == null && first.runTokens == null;
+    const tools = lifetime ? first.toolUses : first.runTools;
+    const tokens = lifetime ? first.totalTokens : first.runTokens;
+    const counts = [tools != null && short(tools) + (tools === 1 ? ' tool' : ' tools'),
+      tokens != null && short(tokens) + ' tok'].filter(Boolean).join('  ');
+    const stats = counts && theme.fg('muted', counts + (lifetime ? ' (lifetime)' : ''));
+    const time = first.durationMs != null && Number.isFinite(first.durationMs) ? theme.fg('dim', elapsed(first.durationMs)) : '';
+    const title = first.name && first.description ? theme.fg('text', line(first.description).trim()) : '';
+    return compact(names, title, stats, time);
   });
 
   function take() {

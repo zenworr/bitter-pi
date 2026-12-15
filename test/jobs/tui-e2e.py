@@ -21,9 +21,17 @@ def main():
 import { fauxProvider, fauxAssistantMessage as reply, fauxToolCall as call } from '@earendil-works/pi-ai';
 export default (pi) => {
   const provider = fauxProvider({ tokensPerSecond: 100000 });
+  let id;
+  pi.on('tool_execution_end', e => {
+    if (e.toolName === 'background_run') id = JSON.parse(e.result.content[0].text).id;
+  });
   provider.setResponses([
-    reply(call('background_run', {label: 'Format check', wakeOnExit: true, timeoutSeconds: 30,
-      command: 'while ! test -f gate; do sleep .05; done; exit 7'}), {stopReason: 'toolUse'}),
+    reply(call('background_run', {label: 'Format check', timeoutSeconds: 30,
+      command: 'printf done; while ! test -f gate; do sleep .05; done; exit 7'}), {stopReason: 'toolUse'}),
+    () => reply(call('background_watch', {jobId: id}), {stopReason: 'toolUse'}),
+    () => reply(call('background_read', {id, view: 'status', waitSeconds: 1}), {stopReason: 'toolUse'}),
+    () => reply(call('background_read', {id, view: 'new'}), {stopReason: 'toolUse'}),
+    () => reply(call('background_read', {id, view: 'new'}), {stopReason: 'toolUse'}),
     reply('WAITING'), reply('RESUMED'),
   ]);
   pi.registerProvider(provider.provider);
@@ -105,16 +113,35 @@ export default (pi) => {
             m = command("/background status")
             until("No activity on this branch", m)
             send(ESC, 0.4)
-            # 7. A real idle wake updates the display as well as resuming the model.
+            # 7. Both renderer slots together show one named row per tool, not raw arguments.
             m = command("Run the gated formatter")
-            until("registered · job_", m)
+            until("↗ Format check", m)
+            until("◉ Format check", m)
+            until("4 B · +4 B", m)
+            until("4 B · no new output", m)
             until("TUI-IDLE", m)
+            compact = screen_since(m)
+            assert re.search(r"▶ Format check · \d+:\d\d · 4 B", compact), compact[-1500:]
+            assert not any(s in compact for s in ("printf done", "job_", "watch_", "background_run"))
+            m = len(seen)
+            send("\x0f")  # Ctrl+O: raw command, arguments and JSON
+            until("command: printf done; while ! test -f gate", m)
+            until("jobId: job_", m)
+            until('{"id":"watch_', m)
+            until('"bytes":4', m)
+            m = len(seen)
+            send("\x0f")
+            until("↗ Format check", m)
+            assert "printf done" not in screen_since(m)
+            # 8. An idle wake shows the actual job duration and resumes the model.
             m = len(seen)
             (home / "gate").touch()
-            until("✗ Format check", m)
+            until("✗ Format check · ", m)
             until("RESUMED", m)
-            assert "Format check exit 7" not in screen_since(m)
-            print("tui-e2e: ok (7 scenarios)")
+            wake = screen_since(m)
+            assert re.search(r"✗ Format check · 0:[0-5]\d", wake) and "✗ Format check · 0:00" not in wake
+            assert "Format check exit 7" not in wake
+            print("tui-e2e: ok (8 scenarios)")
         finally:
             os.killpg(proc.pid, signal.SIGKILL)
             proc.wait()

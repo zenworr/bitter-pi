@@ -1,8 +1,9 @@
 "use strict";
 const { randomUUID } = require("node:crypto");
 const { AsyncLocalStorage } = require("node:async_hooks");
-const { DEFAULT_MAX_BYTES, registerSessionResourceCleanup } = require("./host.cjs");
+const { DEFAULT_MAX_BYTES, registerSessionResourceCleanup, loadActivity } = require("./host.cjs");
 const { CHANGED, REQUEST } = require("./status.cjs");
+const { roster } = require("./roster.cjs");
 const { delivery } = require("./notices.cjs");
 const { readOutput, headOf, fileFields } = require("./output.cjs");
 const { outputFiles } = require("./files.cjs");
@@ -51,6 +52,7 @@ function controller(pi, showIdle) {
   /** @type {Parameters<ExtensionAPI["sendMessage"]>[0] | undefined} */ let activation;
   /** @type {PromiseWithResolvers<void> | undefined} */ let waiter;
   const files = outputFiles();
+  /** @type {ReturnType<typeof roster> | undefined} */ let panel;
   let generation = randomUUID(), revision = 0, sequence = 0;
   let samples = 0, projectors = 0, physicalJobs = 0;
   let dirty = false, scheduled = false, closing = false, uncertain = false;
@@ -123,11 +125,25 @@ function controller(pi, showIdle) {
     dirty = false;
     return cache = Object.freeze({
       version: 1, sessionId, generation, revision, counts,
+      ...(panel && (js.length || ws.length) ? { rosterVisible: /** @type {const} */ (true) } : {}),
       // A queued activation is still work even if its notices were cancelled.
       quiescence: uncertain || closing ? "unknown"
         : Object.values(counts).some(Boolean) || notices.pending() ? "busy" : "idle",
       items: Object.freeze([...js, ...ws].map(x => Object.freeze(metadata(x)))),
     });
+  }
+  // A disappearing terminal must not cancel processes or invalidate readable handles.
+  /** @param {BackgroundStatusV1['items']} items */
+  function display(items) {
+    if (!panel) return;
+    try { panel.update(items); }
+    catch {
+      const failed = panel;
+      panel = undefined;
+      dirty = true;
+      try { failed.update([]); } catch { /* The host may already have disposed the UI. */ }
+      failed.release();
+    }
   }
   function changed() {
     dirty = true;
@@ -145,7 +161,8 @@ function controller(pi, showIdle) {
       try {
         const status = snapshot();
         if (!status.counts.readyNotices) notices.unwatch(!!status.counts.waitingWatches);
-        pi.events.emit(CHANGED, status);
+        display(status.items);
+        pi.events.emit(CHANGED, dirty ? snapshot() : status);
       } catch {
         ctx = undefined;
         void reset(true);
@@ -243,6 +260,7 @@ function controller(pi, showIdle) {
     // Job exits already contain a bounded tail. Keep that JSON intact for notices.
     w.evidence = w.jobId ? evidence : h.content;
     w.truncated = h.truncated;
+    w.durationMs ??= Date.now() - w.startedAt;
     w.outcome = outcome;
     w.state = "ready";
     w.sequence = ++sequence;
@@ -253,6 +271,7 @@ function controller(pi, showIdle) {
   function finishLink(w, j) {
     w.jobFile = j.file;
     if (w.state !== "waiting" || w.saving) return;
+    w.durationMs = (j.endedAt ?? Date.now()) - j.startedAt;
     const latest = readOutput(j);
     finish(w, j.reason, JSON.stringify({
       jobId: j.id, exitCode: j.exitCode, signal: j.signal, reason: j.reason, error: j.error,
@@ -375,6 +394,7 @@ function controller(pi, showIdle) {
       state: "starting", startedAt: Date.now(), done: promise,
       tail: Buffer.alloc(0), bytes: 0, incomplete: false,
     };
+    if (p.timeoutSeconds) j.deadlineAt = j.startedAt + p.timeoutSeconds * 1000;
     add(j);
     const w = p.wakeOnExit ? link(j, {}) : null;
     physicalJobs++;
@@ -422,8 +442,10 @@ function controller(pi, showIdle) {
       : names.filter(n => n.replace(/^[0-9]|[^a-zA-Z0-9_$]/gu, "_") === p.tool);
     if (matches.length !== 1 || ["background_run", "background_watch", "background_cancel"].includes(matches[0]))
       fail("invalid: ambiguous, recursive or unavailable source");
-    if (matches[0] === "background_read" && p.args.waitSeconds !== undefined)
-      fail("invalid: tool watches cannot use waitSeconds");
+    if (matches[0] === "background_read") {
+      if (p.args.waitSeconds !== undefined) fail("invalid: tool watches cannot use waitSeconds");
+      if (p.args.view === "new") fail("invalid: tool watches cannot use view:new");
+    }
     const w = addWatch(matches[0], p.label);
     w.interval = p.intervalSeconds ?? 60;
     w.params = { args: p.args, filter: p.filter, ctrl: new AbortController(), toolCtx: c };
@@ -434,8 +456,6 @@ function controller(pi, showIdle) {
 
   /** @param {Params<"read">} p @param {number} seconds @param {AbortSignal} [signal] */
   async function waitAndRead(p, seconds, signal) {
-    externalControl();
-    signal?.throwIfAborted();
     const j = get(p.id);
     if (j.kind !== "job") fail("invalid: waitSeconds only applies to jobs");
     if (!live(j)) return read(p);
@@ -455,12 +475,31 @@ function controller(pi, showIdle) {
   }
   /** @param {Params<"read">} p */
   function read(p) {
-    const x = get(p.id), base = { ...metadata(x), label: x.label };
-    if (x.kind === "job") return {
-      ...base, ...readOutput(x, p.cursor), watchId: linked(x)?.id,
-      exitCode: x.exitCode ?? null, signal: x.signal ?? null, reason: x.reason, error: x.error,
-      ...(x.endedAt !== undefined ? { durationMs: x.endedAt - x.startedAt } : {}),
-    };
+    const x = get(p.id);
+    if (p.view === "status") {
+      const { id, kind, state, startedAt, endedAt } = x;
+      const status = { id, kind, state, startedAt, ...(endedAt !== undefined ? { endedAt } : {}) };
+      if (x.kind === "watch") return { ...status, ...(x.outcome ? { outcome: x.outcome } : {}) };
+      return {
+        ...status, bytes: x.bytes,
+        ...(x.reason ? { reason: x.reason } : {}),
+        ...(x.exitCode != null ? { exitCode: x.exitCode } : {}),
+        ...(x.signal ? { signal: x.signal } : {}),
+        ...(x.error ? { error: x.error } : {}),
+      };
+    }
+    const base = { ...metadata(x), label: x.label };
+    if (x.kind === "job") {
+      // Resolve and advance only after any wait, at the last complete UTF-8 byte.
+      const output = readOutput(x, p.view === "new" ? x.newCursor ?? 0 : p.cursor);
+      if (p.view === "new") x.newCursor = output.cursor;
+      return {
+        ...base, ...output, watchId: linked(x)?.id,
+        exitCode: x.exitCode ?? null, signal: x.signal ?? null, reason: x.reason, error: x.error,
+        ...(x.endedAt !== undefined ? { durationMs: x.endedAt - x.startedAt } : {}),
+      };
+    }
+    if (p.view === "new") fail("invalid: view:new only applies to jobs");
     if (p.cursor !== undefined) fail("invalid: cursor only applies to jobs");
     return {
       ...base, source: x.source, noticeState: x.state, outcome: x.outcome,
@@ -474,6 +513,14 @@ function controller(pi, showIdle) {
   /** @overload @param {Params<"read">} p @param {ExtensionToolContext} [ctx] @param {AbortSignal} [signal] @returns {Result | Promise<Result>} */
   /** @param {Params<"read">} p @param {ExtensionToolContext} [_] @param {AbortSignal} [signal] */
   function readResult(p, _, signal) {
+    if (p.waitSeconds !== undefined || p.view === "new") {
+      externalControl();
+      signal?.throwIfAborted();
+    }
+    if (p.view !== undefined) {
+      if (p.view !== "status" && p.view !== "new") fail("invalid: unsupported view");
+      if (p.cursor !== undefined) fail("invalid: choose view or cursor");
+    }
     return p.waitSeconds === undefined ? read(p) : waitAndRead(p, p.waitSeconds, signal);
   }
   /** @param {Params<"list">} p */
@@ -512,6 +559,8 @@ function controller(pi, showIdle) {
     notices.reset();
     for (const x of records.values()) if (x.kind === "watch") stopWait(x);
     records.clear();
+    display([]);
+    if (shutdown) { panel?.release(); panel = undefined; }
     const work = [...jobs];
     for (const j of work) j.stop?.("cancelled");
     changed();
@@ -530,7 +579,7 @@ function controller(pi, showIdle) {
   }
   // SDK hosts can dispose a session without emitting session_shutdown.
   /** @type {(() => void) | undefined} */ let offDispose;
-  pi.on("session_start", (_, c) => {
+  pi.on("session_start", async (_, c) => {
     ctx = c;
     sessionId = c.sessionManager.getSessionId();
     closing = false;
@@ -543,6 +592,11 @@ function controller(pi, showIdle) {
       ctx = undefined;
       void reset(true);
     });
+    if (!child && c.mode === 'tui' && c.hasUI && !panel) {
+      const layout = await loadActivity();
+      if (ctx !== c) return;
+      panel = roster(pi, c.ui, records, layout);
+    }
     changed();
   });
   pi.on("session_tree", () => reset(false));
@@ -551,7 +605,9 @@ function controller(pi, showIdle) {
     offDispose = undefined;
     return reset(true);
   });
-  return { start, retry: notices.retry, watch, read: readResult, cancel, snapshot, list };
+  /** @param {string} id */
+  const label = id => records.get(id)?.label;
+  return { start, retry: notices.retry, watch, read: readResult, cancel, snapshot, list, label };
 }
 
 exports.controller = controller;

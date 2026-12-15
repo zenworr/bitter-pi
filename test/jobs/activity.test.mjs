@@ -76,6 +76,25 @@ async function until(fn) {
   }
   assert.fail("Timed out");
 }
+for (const onMount of [true, false]) test('widget failure cannot destroy handles or prevent cleanup: mount=' + onMount, async t => {
+  const f = fixture(t, async () => ({ result: { structuredContent: 'unchanged' } }));
+  let called = false;
+  Object.assign(f.ctx, { mode: 'tui', hasUI: true, ui: { setWidget(_, factory) {
+    if (!!factory === onMount) { called = true; throw Error('UI disposed'); }
+  } } });
+  await f.emit('session_start', {});
+  f.busy();
+  const {id} = await f.call('watch', {tool: 'read-fake', args: {}, label: 'private label'});
+  const status = f.snapshot();
+  assert.equal(status.rosterVisible, onMount ? undefined : true);
+  assert.doesNotMatch(JSON.stringify(status), /private label/);
+  assert.equal((await f.call('read', {id, view:'status'})).state, 'waiting');
+  await f.emit('session_tree', {});
+  assert.equal(called, true);
+  assert.equal(f.snapshot().rosterVisible, undefined);
+  assert.equal(f.snapshot().items.length, 0);
+});
+
 test("attach to retained exit once; queued activation projects evidence only for its owner", async (t) => {
   const f = fixture(t);
   const { id } = await f.call("run", {

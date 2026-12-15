@@ -69,6 +69,7 @@ export function completion(jobs: Job[]) {
     id: j.id, type: j.type, name: j.alias ?? j.handle, description: j.description, status: j.status,
     resultPreview: (j.error || j.result)?.slice(0, 500), toolUses: j.toolUses, turnCount: j.turns,
     durationMs: j.completedAt! - j.startedAt, totalTokens: j.usage?.totalTokens ?? 0,
+    runTools: j.runTools, runTokens: j.runTokens,
   }));
   return { customType: noticeType, content, display: true, details: { ...first, others } };
 }

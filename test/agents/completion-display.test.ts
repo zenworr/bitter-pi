@@ -15,7 +15,8 @@ const render = registerMessageRenderer.mock.calls.find(([name]) => name === noti
 
 function notice(...statuses: Job['status'][]) {
   const message = completion(statuses.map((status, i) => ({
-    id: `id-${i}`, handle: `worker-${i}`, status, description: 'Review', result: 'Preview', startedAt: 1, completedAt: 2,
+    id: `id-${i}`, handle: `worker-${i}`, status, description: 'Review', result: 'Preview', startedAt: 1, completedAt: 134001,
+    toolUses: 24, usage: { totalTokens: 68000 },
   } as Job)));
   const receipt = { ...message, role: 'custom' as const, timestamp: 2 };
   return (expanded: boolean, width = 100) => render(receipt, { expanded } as MessageRenderOptions, theme)!.render(width);
@@ -31,7 +32,7 @@ it.each([
   const draw = notice(status);
   const [line] = draw(false);
   expect(line.startsWith(theme.fg(color, symbol))).toBe(true);
-  expect(stripTerminalSequences(line).trimEnd()).toBe(`${symbol} @worker-0`);
+  expect(stripTerminalSequences(line)).toMatch(new RegExp(`^${symbol} @worker-0  Review +24 tools  68k tok \\(lifetime\\)  2:14$`));
   const expanded = draw(true);
   expect(expanded[0].startsWith(theme.fg(color, symbol))).toBe(true);
   expect(expanded.map(s => stripTerminalSequences(s).trimEnd())).toEqual([
@@ -39,11 +40,34 @@ it.each([
   ]);
 });
 
+it('prefers run counters and keeps a clean, single row through resizes', () => {
+  const details = { name: 'scout', id: '01234567-1234-567', status: 'completed', resultPreview: 'private preview',
+    description: 'Investigate\n\x1b[31mreload\x1b[0m\tbehavior 🔎', durationMs: 134000,
+    runTools: 1, runTokens: 68000, toolUses: 42, totalTokens: 99000 };
+  const msg = { role: 'custom' as const, customType: noticeType, timestamp: 2, display: true, content: details.id, details };
+  const row = render(msg, { expanded: false } as MessageRenderOptions, theme)!;
+  for (let width = 0; width <= 90; width++) {
+    const lines = row.render(width);
+    expect(lines).toHaveLength(1);
+    expect(visibleWidth(lines[0])).toBeLessThanOrEqual(width);
+    const plain = stripTerminalSequences(lines[0]);
+    expect(plain).not.toMatch(/[\r\n\t]|01234567|preview|42 tools|99k|lifetime/);
+    if (width) expect(plain.startsWith('✓')).toBe(true);
+    if (width >= 8) expect(plain.startsWith('✓ @scout')).toBe(true);
+  }
+  expect(stripTerminalSequences(row.render(80)[0])).toMatch(/^✓ @scout  Investigate reload behavior 🔎 +1 tool  68k tok  2:14$/);
+  expect(stripTerminalSequences(row.render(24)[0])).toBe('✓ @scout  Investi…  2:14');
+});
+
 it('marks interrupted work without hiding the recovery evidence', () => {
   const msg = { role: 'custom' as const, customType: noticeType, timestamp: 2, display: true,
     content: 'Interrupted: job-2. Resume with its ID.', details: { lostWork: true } };
   const [line] = render(msg, { expanded: false } as MessageRenderOptions, theme)!.render(80);
   expect(stripTerminalSequences(line).trim()).toBe('○ ' + msg.content);
+  const saved = { ...msg, content: '{"id":"01234567-1234-567"}', details: { lostWork: true, description: 'Review' } };
+  const draw = (expanded: boolean) => render(saved, { expanded } as MessageRenderOptions, theme)!.render(80);
+  expect(stripTerminalSequences(draw(false)[0]).trim()).toBe('○ Interrupted: Review');
+  expect(stripTerminalSequences(draw(true)[0])).toContain(saved.content);
 });
 
 it('marks each agent, with non-successes first, and expands in agent order', () => {
