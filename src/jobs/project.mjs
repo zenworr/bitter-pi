@@ -2,13 +2,16 @@ import { execFile } from "node:child_process";
 import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { parentPort, workerData } from "node:worker_threads";
+import { parentPort as port, workerData } from "node:worker_threads";
+const parentPort = port;
+if (!parentPort) throw Error("A filter requires a worker port");
 const { filter, value } = workerData;
 // The newline keeps a trailing jq comment in the filter from swallowing the closing parenthesis.
 const program = `first((${filter}
 ) | select(. != null))`;
 // Linux refuses a single argument over 128 KiB, so long filters go through a private file.
-let dir, args;
+/** @type {string | undefined} */ let dir;
+let args;
 try {
   if (Buffer.byteLength(program) > 65536) {
     dir = mkdtempSync(join(tmpdir(), "pi-background-"));
@@ -17,7 +20,7 @@ try {
   } else args = ["-c", "--", program];
 } catch (e) {
   if (dir) rmSync(dir, { recursive: true, force: true });
-  parentPort.postMessage({ error: `jq setup failed: ${e.message}` });
+  parentPort.postMessage({ error: `jq setup failed: ${e instanceof Error ? e.message : e}` });
   parentPort.close();
   process.exit(0);
 }
@@ -44,5 +47,5 @@ const child = execFile(
   },
 );
 parentPort.once("message", () => child.kill("SIGKILL"));
-child.stdin.on("error", () => {});
-child.stdin.end(JSON.stringify(value));
+child.stdin?.on("error", () => {});
+child.stdin?.end(JSON.stringify(value));

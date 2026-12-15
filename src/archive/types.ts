@@ -1,0 +1,49 @@
+// Fields consumed from the three JSONL formats. Tool payloads stay opaque.
+export type Block = {
+  type: string; id?: string; text?: string; name?: string; content?: unknown;
+  namespace?: string; arguments?: unknown; argumentsError?: string; input?: unknown;
+  is_error?: boolean; tool_use_id?: string;
+};
+export type Item = Block & {
+  role?: string; parent_id?: string; parentId?: string; call_id?: string; tool_name?: string;
+  content?: string | Item[];
+  output?: unknown; tools?: unknown; status?: string; parameters?: unknown; action?: unknown;
+  function?: { name?: string; arguments?: unknown };
+};
+export type Entry = {
+  type: string; id?: string; parentId?: string; timestamp?: string; cwd?: string;
+  parentSession?: string; name?: string; targetId?: string; display?: boolean; content?: unknown;
+  uuid?: string; parentUuid?: string; sessionId?: string; agentId?: string; isSidechain?: boolean;
+  isMeta?: boolean; isCompactSummary?: boolean; isApiErrorMessage?: boolean;
+  message?: {
+    role: string; content?: string | Block[]; model?: string; toolName?: string; toolCallId?: string;
+    isError?: boolean; excludeFromContext?: boolean; command?: string; output?: string;
+    exitCode?: number; cancelled?: boolean; truncated?: boolean;
+  };
+  payload?: Item & {
+    cwd?: string; timestamp?: string; session_id?: string; thread_source?: string;
+    source?: string | { subagent?: unknown };
+  };
+};
+export type Part = {
+  type: string; synthetic?: boolean; ignored?: boolean; text?: string; tool?: string; name?: string;
+  callID?: string; call_id?: string; input?: unknown; output?: unknown;
+  state?: { input?: unknown; raw?: unknown; error?: unknown; output?: unknown; status?: string };
+};
+export type Base = { id: string; timestamp: string | null; parentId?: string | null };
+export type Row = Base & { role: string; text?: string; tool?: string; callId?: string; [field: string]: unknown };
+export type Doc = { id: string; cwd?: string; title?: string | null; append?: boolean; rows: Iterable<Row | Buffer> };
+
+export type View = { path: string; count: number };
+export type Source = 'pi' | 'claude' | 'codex' | 'opencode';
+export type Input = ({ source: Source } | { source: 'fallback' }) & {
+  path: string; version?: string; id?: string;
+  cwd?: string; crc?: number; edited?: string[];
+};
+export type Saved = Input & { version: string; offset: number; size: number; count: number }
+  & ({ crc: number; id: string } | { crc?: undefined });
+export type Local = { host: string; policy?: string; inputs: Saved[]; count: number };
+export type Combined = { local: string; peer: string; count: number };
+export type Meta = { stamp: string; version: number };
+export type Snapshot = { fd: number; size: number; crc: number };
+export type ExcludeRow = ((source: string, id: string, title?: string | null) => boolean) & { labels?: number };

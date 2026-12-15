@@ -1,7 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { setTimeout as delay } from "node:timers/promises";
-import { controller } from "../../src/jobs/controller.mjs";
+import '../../extensions/jobs.ts';
+import { controller } from "../../src/jobs/controller.cjs";
 
 function child(t, patch) {
   const handlers = new Map(),
@@ -64,8 +65,9 @@ test("an idle child wake is delivered only through the tracked runner", async (t
   const message = await until(() => owner.poll()?.message);
   await changed;
   assert.deepEqual(sent, []);
-  const result = handlers.get("before_agent_start")({ messageType: "custom", message });
+  const result = handlers.get("message_end")({ message: { ...message, role: "custom" } });
   assert.match(result.message.content, /proof/);
+  handlers.get("context_with_system")({ messages: [result.message] });
   assert.equal(bg.read({ id: watchId }).state, "submitted");
   assert.equal(owner.poll(), undefined);
   owner.close();
@@ -110,7 +112,7 @@ test("stop invalidates prepared activations and cancels jobs without a wake", as
   const message = await until(() => owner.poll()?.message);
   owner.close();
   owner.open();
-  assert.equal(handlers.get("before_agent_start")({ messageType: "custom", message }), undefined);
+  assert.equal(handlers.get("message_end")?.({ message: { ...message, role: "custom" } }), undefined);
   await until(() => bg.read({ id }).state === "finished");
   assert.equal(bg.read({ id }).reason, "cancelled");
   assert.equal(bg.read({ id: watchId }).state, "cancelled");

@@ -1,11 +1,10 @@
 import { type AgentBeforeSettleEvent, type ExtensionAPI } from '@earendil-works/pi-coding-agent';
-import { Text } from '@earendil-works/pi-tui';
-import { Agents } from './agents.ts';
+import { stripTerminalSequences, Text, TruncatedText } from '@earendil-works/pi-tui';
+import { Agents, child } from './agents.ts';
 import { controls } from './controls.ts';
 import { notice, noticeType } from './records.ts';
 import { settings } from './profiles.ts';
 import { rpc } from './rpc.ts';
-import { child } from './runner.ts';
 import type { Job } from './types.ts';
 import { ui } from './ui.ts';
 
@@ -40,13 +39,19 @@ export default function agents(pi: ExtensionAPI) {
   app.refresh = panel.refresh;
   const initial = controls(app);
   for (const tool of initial) pi.registerTool(tool);
-  pi.registerMessageRenderer(noticeType, (message, { expanded }, theme) => {
-    const details = message.details as { id: string; description: string; status: string; others?: unknown[]; lostWork?: boolean };
-    if (!expanded && details && !details.lostWork) {
-      const more = details.others?.length ? ` (+${details.others.length})` : '';
-      return new Text(theme.fg('muted', `Agent ${details.id} · ${details.status} · ${details.description}${more}`), 0, 0);
-    }
-    return new Text(String(message.content), 0, 0);
+  type Receipt = { id: string; name?: string; description: string; status: string; resultPreview?: string };
+  pi.registerMessageRenderer<Receipt & { others?: Receipt[]; lostWork?: boolean }>(noticeType, (message, { expanded }, theme) => {
+    const first = message.details;
+    if (!first || first.lostWork) return new Text(stripTerminalSequences(String(message.content)), 0, 0);
+    const all = [first, ...(first.others ?? [])];
+    const label = (r: Receipt) => stripTerminalSequences(r.name ? `@${r.name}` : r.description).replace(/\s+/gu, ' ');
+    if (expanded) return new Text(all.map(r => [theme.fg('accent', label(r)), theme.fg('muted', `${r.status} · ${r.id}`),
+      r.name ? stripTerminalSequences(r.description) : undefined,
+      stripTerminalSequences(r.resultPreview ?? '')].filter(Boolean).join('\n')).join('\n\n'), 0, 0);
+    const failed = all.filter(r => r.status !== 'completed');
+    const summary = all.length === 1 ? `${label(first)}  ${first.status === 'completed' ? 'done' : first.status}`
+      : `${all.length} agents finished${failed.length ? ` · ${failed.length} not completed` : ''}  ${all.map(label).join('  ')}`;
+    return new TruncatedText(theme.fg(failed.length ? 'warning' : 'success', failed.length ? '! ' : '✓ ') + theme.fg('muted', summary));
   });
 
   function take() {
@@ -61,7 +66,8 @@ export default function agents(pi: ExtensionAPI) {
     const content = (ready.length > 1 ? `${ready.length} background tasks finished.\n\n` : '') + ready.map(j => notice(j)).join('\n\n');
     const [first, ...others] = ready.map(j => {
       pending.delete(j);
-      return { id: j.id, type: j.type, description: j.description, status: j.status, resultPreview: j.result?.slice(0, 500),
+      return { id: j.id, type: j.type, name: j.alias ?? j.handle, description: j.description, status: j.status,
+        resultPreview: (j.error || j.result)?.slice(0, 500),
         toolUses: j.toolUses, turnCount: j.turns, durationMs: j.completedAt! - j.startedAt, totalTokens: j.usage?.totalTokens ?? 0 };
     });
     return { customType: noticeType, content, display: true, details: { ...first, others } };

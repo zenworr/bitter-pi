@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.0]
+
+- Jobs steer busy agents and their children after the current tools, rather than waiting for the whole run to end. Preserve user steering, avoid duplicate notices and don't restart aborted work.
+- Jobs refresh their private Node helpers on Pi reload. A regression test changes a Git package and reloads the same CLI and SDK processes.
+- Agents show one width-aware roster and compact, expandable completion notices. Load the menu and child runtime only on demand.
+- Archive verifies the actual files opened for exclusion rules and peer snapshots. Interrupted cache publication and simultaneous readers are covered by process-level tests.
+
 ## [0.1.0]
 
 First Git release. One Pi package with six independently selectable entries:

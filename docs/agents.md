@@ -26,7 +26,7 @@ A profile body replaces the parent instructions by default. `prompt_mode: append
 - `isolation: worktree` runs a new agent in a separate Git checkout. This differs from `isolated`. Read the final branch or recovery path before merging. Worktree runs cannot be resumed after cleanup.
 - **Not a sandbox.** Bash can still access local files. Tool restrictions aren't OS permissions. Trust profiles, extensions, project instructions and the models receiving context accordingly.
 
-Use `/agents` to inspect the fleet, stop, steer, detach, open a conversation or edit profiles. With direct mentions enabled, `@handle message` addresses an existing agent or starts a named profile without another model deciding where to route it. Ctrl+B detaches foreground work in the terminal. Reload after configuration changes to refresh the advertised roster and settings.
+The live roster shows names and current activity on one line. `+N` counts agents that did not fit. Expand a completion for the result preview. Use `/agents` to inspect the fleet, stop, steer, detach, open a conversation or edit profiles. With direct mentions enabled, `@handle message` addresses an existing agent or starts a named profile without another model deciding where to route it. Ctrl+B detaches foreground work in the terminal. Reload after configuration changes to refresh the advertised roster and settings.
 
 ## Results and evidence
 
@@ -41,7 +41,7 @@ return { errors: batch.filter(r => r.error), results: ids.length
   ? await tools.get_subagent_result({agent_id: ids, wait: 'any', timeout_ms: 10000}) : [] }
 ```
 
-A wait timeout leaves the work running. `get_subagent_result({})` lists live and recent runs without consuming results. Pass one ID or handle for a record, an array for a batch. Reading a finished result suppresses an unsent notification; `wait: "any"` doesn't repeat already-read answers. For a follow-up use `Agent` with `resume`, the original profile name, a new description and prompt. `max_minutes` applies to this invocation only, with one minute to wrap up. Call `stop_subagent` to cancel the tree or `steer_subagent` to send guidance.
+A wait timeout leaves the work running. `get_subagent_result({})` lists live and recent runs without consuming results. Pass one ID or handle for a record, an array for a batch. Reading a finished result suppresses an unsent notification; `wait: "any"` doesn't repeat already-read answers. For a follow-up use `Agent` with `resume`, a new description and prompt. The saved conversation determines the profile. `max_minutes` applies to this invocation only, with one minute to wrap up. Call `stop_subagent` to cancel the tree or `steer_subagent` to send guidance.
 
 For exact messages and tool results, `subagent_history_file` exports read-only JSONL until run end. Saved exports require a matching branch leaf. Old records without that information may still support results and resume, but not history export. Keep the parent and child session files together. No second raw transcript is written.
 

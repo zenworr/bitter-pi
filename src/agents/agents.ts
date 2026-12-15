@@ -6,14 +6,20 @@ import type { Usage } from '@earendil-works/pi-ai';
 import { captureHistory, historyFiles } from './history.ts';
 import { profiles, settings, select, choose } from './profiles.ts';
 import { add, errorText, isLive, Records } from './records.ts';
-import { run, shutdown } from './runner.ts';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { controls } from './controls.ts';
-import { checkout } from './worktree.ts';
+import type { checkout } from './worktree.ts';
 import type { Args, Context, Job, Profile, RecordData } from './types.ts';
 
 const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9_-]+/g, '-').slice(0, 64).replace(/^-+|-+$/g, '') || 'agent';
 const root = (j: Job): Job => j.owner ? root(j.owner) : j;
 const pool = (j: Job) => j.owner ? 'maxConcurrentNested' : j.background ? 'maxConcurrent' : 'maxConcurrentForeground';
+
+// Nested sessions load other extensions, not another top-level manager.
+export const child = new AsyncLocalStorage<boolean>();
+// One loader per extension generation. No child runtime on sessions that never delegate.
+let runtime: Promise<typeof import('./runner.ts')> | undefined;
+const runner = () => runtime ??= import('./runner.ts');
 
 export class Agents {
   ctx?: Context;
@@ -88,7 +94,9 @@ export class Agents {
       queueMicrotask(() => { this.discovered = false; });
     }
     const permitted = owner?.profile.allowedSubagents;
-    const profile = select(this.registry, old?.type ?? a.subagent_type, old || owner ? 'none' : opts.fallbackSubagent);
+    const type = old?.type ?? a.subagent_type;
+    if (!type?.trim()) throw Error('A new agent requires subagent_type.');
+    const profile = select(this.registry, type, old || owner ? 'none' : opts.fallbackSubagent);
     const disallowedTools = old?.disallowedTools ?? a.disallowedTools;
     const p = disallowedTools?.length ? { ...profile, disallowedTools: [...(profile.disallowedTools ?? []), ...disallowedTools] } : profile;
     const depth = (owner?.depth ?? 0) + 1;
@@ -164,7 +172,8 @@ export class Agents {
     try {
       signal.throwIfAborted();
       j.status = 'running'; j.startedAt = Date.now();
-      if (tree) work = await checkout(this.pi, cwd, j.id);
+      if (tree) work = await (await import('./worktree.ts')).checkout(this.pi, cwd, j.id);
+      const { run } = await runner();
       signal.throwIfAborted();
       const customTools = [];
       if (!j.session && !j.isolated) {
@@ -176,6 +185,7 @@ export class Agents {
         parentTools: !j.session && j.profile.promptMode === 'append' ? (j.owner?.session ?? this.pi).getAllTools() : undefined,
         customTools: customTools.filter(t => !j.profile.disallowedTools?.includes(t.name)), resetHistory: j.files.reset,
       }, text, {
+        child,
         ready: () => {
           this.records.save(j); started(); this.emit('started', j); this.refresh();
         },
@@ -281,7 +291,8 @@ export class Agents {
       const top = this.jobs.get(root(j).id) ?? root(j);
       if (!all && (!j.settled || j.abandoned || !top.settled || (top.completedAt ?? 0) > cutoff)) continue;
       this.jobs.delete(j.id);
-      const task = shutdown(j.session).finally(() => this.cleanups.delete(task));
+      if (!j.session) continue;
+      const task = runner().then(r => r.shutdown(j.session)).finally(() => this.cleanups.delete(task));
       this.cleanups.add(task);
     }
   }

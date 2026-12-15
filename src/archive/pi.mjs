@@ -1,11 +1,15 @@
 import { isAscii } from 'node:buffer';
 
+/** @import { Entry, Row } from './types.ts' */
+
+/** @param {Entry} header */
 export function session(header, path = '') {
   if (header?.type !== 'session' || typeof header.id !== 'string' || !header.id) return null;
   if (/(?:^|\/)run-\d+\/session\.jsonl$/.test(path)) return null;
   return header.id;
 }
 
+/** @param {unknown} content */
 function contentText(content) {
   if (typeof content === 'string') return content;
   if (!Array.isArray(content)) return '';
@@ -15,12 +19,15 @@ function contentText(content) {
     .join('\n');
 }
 
-export const isAgentName = (name) => /^(?:subagent-|[a-z][a-z0-9_-]*#[0-9a-f]{8}$)/i.test(name);
+/** @param {string | undefined} name */
+export const isAgentName = (name) => /^(?:subagent-|[a-z][a-z0-9_-]*#[0-9a-f]{8}$)/i.test(name ?? '');
 
 // JSON syntax and Pi discriminators are ASCII. Parse the entire record as
 // bytes first, including discarded payloads. Decode retained non-ASCII
 // records from the original UTF-8 before using any IDs, titles or text.
+/** @param {Buffer} line @returns {Entry | null} */
 export function prose(line) {
+  /** @type {Entry} */
   const e = JSON.parse(line.toString('latin1'));
   if (e.type === 'message') {
     const m = e.message;
@@ -32,10 +39,17 @@ export function prose(line) {
 
 // A rename or edit can come last. Hold only projected values, keyed by
 // original entry ID, not the derived block or fallback line ID.
+/** @param {Iterable<Entry | null>} entries @param {boolean} full @param {(row: Row) => Row | Buffer} [encode] */
 export function project(entries, full, encode = (row) => row) {
+  /** @type {Set<string>} */
   const edited = new Set();
+  /** @type {{ id?: string; value: Row | Buffer }[]} */
   const pending = [];
-  let title, parent, line = 0;
+  /** @type {string | undefined} */
+  let title;
+  /** @type {string | undefined} */
+  let parent;
+  let line = 0;
   for (const e of entries) {
     if (++line === 1) parent = e?.parentSession;
     if (!e) continue;
@@ -45,15 +59,17 @@ export function project(entries, full, encode = (row) => row) {
   }
   function* visible() {
     if (parent && isAgentName(title)) return;
-    for (const { id, value } of pending) if (!edited.has(id)) yield value;
+    for (const { id, value } of pending) if (!id || !edited.has(id)) yield value;
   }
   return { title, edited, rows: visible() };
 }
 
+/** @param {Iterable<Entry>} entries */
 export function rows(entries, full = false) {
   return project(entries, full).rows;
 }
 
+/** @param {Entry} e @param {number} line @param {boolean} full @returns {Generator<Row>} */
 function* messageRows(e, line, full) {
   const { id = 'line:' + line, parentId, timestamp = null } = e;
   if (full && e.type === 'custom_message' && e.display) {

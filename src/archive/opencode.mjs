@@ -1,6 +1,11 @@
 import { DatabaseSync } from 'node:sqlite';
 
+/** @import { Doc, Row, Part } from './types.ts' */
+/** @typedef {{id: string; directory: string | null; title: string | null; parent_id: string | null}} Session */
+/** @typedef {{id: string; role: string; parentId: string | null; created: number}} Message */
+
 // Consume each rows iterator before advancing sessions: all reads share one snapshot.
+/** @param {string} path @param {string} [target] @returns {Generator<Doc>} */
 export function* sessions(path, target) {
   const db = new DatabaseSync(path, { readOnly: true, timeout: 1000 });
   try {
@@ -11,6 +16,7 @@ export function* sessions(path, target) {
         .all()
         .map((row) => row.name),
     );
+    /** @param {string} key */
     const optional = (key) => (columns.has(key) ? key : `NULL AS ${key}`);
     const full = typeof target === 'string';
     const list =
@@ -25,22 +31,26 @@ export function* sessions(path, target) {
     const parts = db.prepare(`SELECT id, data FROM part WHERE message_id = ?
       AND data ->> '$.type' IN ('text'${full ? ", 'tool', 'tool-call', 'tool_call'" : ''})
       ORDER BY time_created, id`);
-    for (const { id, directory, title, parent_id } of list.iterate(...(full ? [target] : []))) {
+    const results = /** @type {Iterable<Session>} */ (list.iterate(...(full ? [target] : [])));
+    for (const { id, directory, title, parent_id } of results) {
       // Forks also have parents. Only the combined markers identify a child agent.
-      if (parent_id && / \(@[^()]+ subagent\)$/i.test(title)) continue;
-      yield { id, title, cwd: directory ?? undefined, rows: rows(messages.iterate(id), parts) };
+      if (parent_id && title && / \(@[^()]+ subagent\)$/i.test(title)) continue;
+      const records = /** @type {Iterable<Message>} */ (messages.iterate(id));
+      yield { id, title, cwd: directory ?? undefined, rows: rows(records, parts) };
     }
   } finally {
     db.close();
   }
 }
 
+/** @param {Iterable<Message>} messages @param {import('node:sqlite').StatementSync} parts @returns {Generator<Row>} */
 function* rows(messages, parts) {
   for (const { id, role, parentId, created } of messages) {
     if (role !== 'user' && role !== 'assistant') continue;
     const meta = { timestamp: new Date(created).toISOString(), ...(parentId && { parentId }) };
     let first = true;
-    for (const part of parts.iterate(id)) {
+    for (const part of /** @type {Iterable<{id: string; data: string}>} */ (parts.iterate(id))) {
+      /** @type {Part} */
       const p = JSON.parse(part.data);
       if (p.synthetic || p.ignored) continue;
       if (p.type === 'text') {

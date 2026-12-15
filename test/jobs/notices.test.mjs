@@ -5,11 +5,12 @@ import { tmpdir } from "node:os";
 import { Writable } from "node:stream";
 import assert from "node:assert/strict";
 import { setTimeout as sleep } from "node:timers/promises";
-import { controller } from "../../src/jobs/controller.mjs";
-import { outputFiles } from "../../src/jobs/files.mjs";
-import { delivery } from "../../src/jobs/notices.mjs";
-import { headOf } from "../../src/jobs/output.mjs";
-import { run } from "../../src/jobs/run.mjs";
+import '../../extensions/jobs.ts';
+import { controller } from "../../src/jobs/controller.cjs";
+import { outputFiles } from "../../src/jobs/files.cjs";
+import { delivery } from "../../src/jobs/notices.cjs";
+import { headOf } from "../../src/jobs/output.cjs";
+import { run } from "../../src/jobs/run.cjs";
 
 function hooks() {
   const handlers = {};
@@ -38,7 +39,10 @@ function fixture(t) {
     ui: { getEditorText: () => draft, notify() {} },
     sessionManager: { getLeafId: () => null },
   };
-  pi.sendMessage = (m) => sent.push(m);
+  pi.sendMessage = (m, options) => {
+    assert.deepEqual(options, { triggerTurn: true, deliverAs: "steer" });
+    sent.push(m);
+  };
   const d = delivery(
     pi,
     () => ctx,
@@ -74,8 +78,11 @@ test("idle results wake once in a batch and reset invalidates a queued activatio
   for (let n = 0; n < 13; n++) f.add();
   t.mock.timers.tick(1);
   assert.equal(f.sent.length, 1);
-  const consume = (message) =>
-    f.pi.emit("before_agent_start", { messageType: "custom", message });
+  const consume = (message) => {
+    const result = f.pi.emit("message_end", { message: { ...message, role: "custom" } });
+    if (result) f.pi.emit("context_with_system", { messages: [result.message] });
+    return result;
+  };
   assert.equal(consume(f.sent[0]).message.content.split("\n").length, 14);
   assert(f.items.every((x) => x.sent));
   f.add();
@@ -151,6 +158,35 @@ test("input preflight and draft take priority; busy result uses a single continu
   assert(r.continue);
   assert.equal(r.entries.length, 1);
   assert.equal(f.sent.length, 0);
+});
+test("ready evidence steers the next turn once, in order, and disarms after delivery", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const f = fixture(t);
+  f.setIdle(false);
+  f.pi.emit("agent_start", {});
+  const prior = { type: "custom", customType: "other-extension", data: 4 };
+  const end = (outcome = "completed") => f.pi.emit("turn_end", { outcome, entries: [prior] });
+  assert.equal(end(), undefined);
+  f.add(); f.add();
+  assert.equal(end("aborted"), undefined);
+  assert.equal(end("error"), undefined);
+  const proposed = end();
+  assert.equal(proposed.continue, true);
+  assert.equal(proposed.entries.length, 2);
+  assert.equal(proposed.entries[0], prior);
+  const entry = proposed.entries[1];
+  assert.deepEqual(entry.content.split("\n").slice(1).map(l => JSON.parse(l).id), ["w_0", "w_1"]);
+  assert.equal(f.pi.emit("agent_before_settle", {outcome:"completed", entries:[]}), undefined);
+  assert.equal(f.items[0].sent, undefined);
+  f.pi.emit("turn_start", {});
+  assert.equal(f.items[0].sent, undefined);
+  f.pi.emit("context_with_system", { messages: [{ ...entry, role: "custom" }] });
+  assert.ok(f.items.every(w => w.sent));
+  assert.equal(end(), undefined);
+  f.pi.emit("agent_settled", {});
+  f.setIdle(true);
+  t.mock.timers.tick(1000);
+  assert.deepEqual(f.sent, []);
 });
 test("line-truncated evidence gets a file even below the byte limit", async (t) => {
   // 3,000 short lines: under 50 KB but over 2,000 lines, so it must spill to a file too.

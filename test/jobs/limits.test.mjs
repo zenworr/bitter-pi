@@ -1,8 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { setTimeout as delay } from "node:timers/promises";
-import { delivery } from "../../src/jobs/notices.mjs";
-import { controller } from "../../src/jobs/controller.mjs";
+import '../../extensions/jobs.ts';
+import { delivery } from "../../src/jobs/notices.cjs";
+import { controller } from "../../src/jobs/controller.cjs";
 function hooks() {
   const handlers = new Map(),
     events = { on() {}, emit() {} };
@@ -20,6 +21,7 @@ test("a large batch stays within the context-sized budget; grace cannot retire a
   const pi = hooks(),
     items = Array.from({ length: 8 }, (_, i) => ({
       id: `watch_${i}`,
+      state: "ready",
       source: "reader",
       outcome: "match",
       evidence: '\\"'.repeat(200000),
@@ -43,9 +45,8 @@ test("a large batch stays within the context-sized budget; grace cannot retire a
   d.notify();
   t.mock.timers.tick(1);
   t.mock.timers.tick(60000);
-  const {
-    messages: [m],
-  } = pi.handlers.get("context")({ messages: [{ ...token, role: "custom" }] });
+  const { message: m } = pi.handlers.get("message_end")({ message: { ...token, role: "custom" } });
+  pi.handlers.get("context_with_system")({ messages: [m] });
   // The header and all evidence share Pi's 50 KiB budget.
   assert(
     Buffer.byteLength(m.content) <= 50 * 1024,

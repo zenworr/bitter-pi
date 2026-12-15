@@ -39,19 +39,35 @@ export default function (pi: any) {
     appendFileSync(`${dir}/main.log`, JSON.stringify({ messages: JSON.stringify(messages) }) + "\n");
     return next();
   }));
-  if (process.env.E2E_STATUS)
-    pi.events.on("pi-background:status:changed:v1", (s: any) =>
-      writeFileSync(`${dir}/status.json`, JSON.stringify(s)));
+  if (process.env.E2E_STATUS || process.env.E2E_VETO)
+    pi.events.on("pi-background:status:changed:v1", (s: any) => {
+      writeFileSync(`${dir}/status.json`, JSON.stringify(s));
+      if (s.counts.readyNotices) writeFileSync(`${dir}/ready-${s.counts.readyNotices}`, "");
+    });
   // Hold a manual compaction open while a result becomes ready.
   pi.on("session_before_compact", async (e: any) => {
     appendFileSync(`${dir}/compactions.log`, "compact\n");
     while (existsSync(`${dir}/slow-compaction`)) await new Promise((r) => setTimeout(r, 50));
     return { compaction: { summary: "scripted summary", tokensBefore: e.preparation.tokensBefore, firstKeptEntryId: e.preparation.firstKeptEntryId } };
   });
-  // Simulates another extension that stops the run at settlement even though a notice was appended.
-  if (process.env.E2E_VETO)
-    pi.on("agent_before_settle", (e: any) =>
-      e.entries.some((x: any) => x.customType === "pi-background:notice:v1") ? { continue: false } : undefined);
+  if (process.env.E2E_VETO) {
+    // continue:false cannot stop a natural tool continuation. Release the job at the final
+    // assistant message, or after turn_end for a notice only settlement can propose.
+    const release = process.env.E2E_VETO === "turn_end" ? "message_end" : "agent_end";
+    const off = pi.on(release, async (e: any) => {
+      if (e.type === "message_end" && e.message.stopReason !== "stop") return;
+      off();
+      writeFileSync(`${dir}/gate`, "");
+      while (!existsSync(`${dir}/ready-1`)) await new Promise((r) => setTimeout(r, 25));
+    });
+    const veto = (e: any) => {
+      if (!e.entries.some((x: any) => x.customType === "pi-background:notice:v1")) return;
+      appendFileSync(`${dir}/veto.log`, e.type + "\n");
+      return { continue: false };
+    };
+    pi.on("turn_end", veto);
+    pi.on("agent_before_settle", veto);
+  }
   // RPC mode has no built-in /reload; this performs the same runtime reload the TUI command does.
   pi.registerCommand("e2e-reload", { description: "Reload the runtime", handler: async (_a: string, ctx: any) => ctx.reload() });
   pi.registerTool({

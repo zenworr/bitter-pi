@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { parseArgs } from 'node:util';
 import { ModelRuntime } from '@earendil-works/pi-coding-agent';
 import { pair, user } from './continuation.mjs';
-import { choice } from './score.mjs';
+import { scoreChoice } from './score.mjs';
 
 function surfaces() {
   const cwd = mkdtempSync(join(realpathSync(tmpdir()), 'bitter-eval-'));
@@ -67,9 +67,9 @@ if (!positionals.length && !Object.keys(values).length) {
       const context = surface(id);
       const answer = await request(source, { ...context, messages: [user(row.prompt)] }, { signal: AbortSignal.timeout(60000) });
       const calls = answer.content.filter(b => b.type === 'toolCall');
-      const exact = ['toolUse', 'stop'].includes(answer.stopReason) && choice(row, calls, context.tools);
-      console.log(JSON.stringify({ id, exact, calls: calls.length, rightTool: calls.length === 1 && calls[0].name === row.call.name }));
-      totals.exact += Number(exact);
+      const score = ['toolUse', 'stop'].includes(answer.stopReason) ? scoreChoice(row, calls, context.tools) : { exact: false };
+      console.log(JSON.stringify({ id, ...score, calls: calls.length, rightTool: calls.length === 1 && calls[0].name === row.call.name }));
+      totals.exact += Number(score.exact);
     } else {
       const result = await pair(row, source, reader, request);
       console.log(JSON.stringify({ id, ...result }));

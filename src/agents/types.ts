@@ -7,7 +7,7 @@ type ThinkingLevel = AgentSession['thinkingLevel'];
 export type Selection = boolean | string[];
 export type AgentModel = Model<any>;
 export type Args = {
-  prompt: string; description: string; subagent_type: string; name?: string; model?: string; resume?: string;
+  prompt: string; description: string; subagent_type?: string; name?: string; model?: string; resume?: string;
   thinking?: ThinkingLevel; max_minutes?: number; run_in_background?: boolean; isolated?: boolean;
   inherit_context?: boolean; isolation?: 'worktree' | 'off'; disallowedTools?: string[]; maxTurns?: number;
 };
