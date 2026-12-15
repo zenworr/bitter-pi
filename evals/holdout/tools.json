@@ -47,7 +47,7 @@
   {
     "id": "backlog",
     "prompt": "Read `pending.txt` every 30 seconds for 10 minutes. It holds a single nonnegative JSON integer. Wake me with the count as soon as it reaches 8 or more, including on the first check.",
-    "call": {"name":"background_watch","arguments":{"tool":"read","args":{"path":"pending.txt"},"intervalSeconds":30,"timeoutSeconds":600,"filter":"tonumber | select(. >= 8)"}}
+    "call": {"name":"background_watch","arguments":{"tool":"read","args":{"path":"pending.txt"},"intervalSeconds":30,"timeoutSeconds":600,"filter":"fromjson | select(. >= 8)"}}
   },
   {
     "id": "evidence",
