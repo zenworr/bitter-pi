@@ -1,0 +1,203 @@
+import { existsSync, readFileSync } from 'node:fs';
+import {
+  fauxAssistantMessage as reply, fauxProvider, fauxText, fauxThinking, fauxToolCall, type FauxResponseFactory, type FauxResponseStep,
+} from '@earendil-works/pi-ai';
+import {
+  createAgentSession, createCodemodeExtension, createEventBus, DefaultResourceLoader, ModelRuntime,
+  SessionManager, SettingsManager,
+} from '@earendil-works/pi-coding-agent';
+import { expect, it, onTestFinished, vi } from 'vitest';
+import agents from '../../extensions/agents.ts';
+import { firstUserText, project, tools, toolResults } from './helpers/print-mode-runner.ts';
+
+const task = { subagent_type: 'audit', prompt: 'inspect', description: 'review', name: 'Lead' };
+const callTool = (name: string, args = {}) => reply(fauxToolCall(name, args), { stopReason: 'toolUse' });
+
+async function setup(maxConcurrent = 2) {
+  const { cwd, agentDir, profile, sessionDir } = project({ maxConcurrent });
+  profile('audit', 'model: [faux/reviewer]\ntools: read\nextensions: false\nskills: false');
+  const previous = process.cwd();
+  onTestFinished(() => { process.chdir(previous); vi.unstubAllEnvs(); });
+  process.chdir(cwd);
+  vi.stubEnv('HOME', agentDir).stubEnv('PI_CODING_AGENT_DIR', agentDir)
+    .stubEnv('PI_CODING_AGENT_SESSION_DIR', sessionDir).stubEnv('PI_OFFLINE', '1');
+  const faux = fauxProvider({ models: [{ id: 'parent' }, { id: 'reviewer', reasoning: true }] });
+  const modelRuntime = await ModelRuntime.create({ refreshOnCreate: false, modelsPath: null });
+  modelRuntime.registerNativeProvider(faux.provider);
+  await modelRuntime.setRuntimeApiKey('faux', 'test');
+  await modelRuntime.refresh({ allowNetwork: false });
+  const eventBus = createEventBus();
+  const settingsManager = SettingsManager.inMemory({ defaultTools: ['+codemode'], retry: { enabled: false } }, { projectTrusted: true });
+  const resourceLoader = new DefaultResourceLoader({
+    cwd, agentDir, settingsManager, eventBus, extensionFactories: [agents, createCodemodeExtension()],
+    noContextFiles: true, noSkills: true, noPromptTemplates: true, noThemes: true,
+  });
+  await resourceLoader.reload();
+  const sessionManager = SessionManager.inMemory(cwd);
+  const { session } = await createAgentSession({
+    cwd, agentDir, settingsManager, resourceLoader, sessionManager, modelRuntime, model: faux.getModel(),
+  });
+  onTestFinished(async () => {
+    try { await session.extensionRunner.emit({ type: 'session_shutdown', reason: 'quit' }); }
+    finally { session.dispose(); }
+  });
+  await session.bindExtensions({});
+  let seq = 0;
+  const direct = (name: string, args = {}) => {
+    const id = `direct-${++seq}`;
+    return session.getToolDefinition(name)!.execute(id, args, undefined, undefined,
+      session.extensionRunner.createToolContext(id, undefined));
+  };
+  // Only the two outer calls belong to the parent. Inspect QuickJS output, not nested SDK events.
+  async function script(code: string, ...children: FauxResponseStep[]) {
+    faux.setResponses([callTool('codemode', { code: `const task = ${JSON.stringify(task)};\n${code}` }), ...children, reply('done')]);
+    await session.prompt('PARENT_ONLY');
+    const [output] = toolResults(session, 'codemode');
+    expect(output, output).toMatch(/^Script completed/);
+    expect(session.getLastAssistantText()).toBe('done');
+    expect(faux.state.callCount).toBe(2 + children.length);
+    expect(session.messages.some(m => m.role === 'custom' && m.customType === 'subagent-notification')).toBe(false);
+    return JSON.parse(output.split('Output:\n')[1]);
+  }
+  return { direct, script, faux, eventBus, sessionManager };
+}
+
+it('joins parallel Code Mode launches in one ordered batch, deduplicating aliases and retaining missing IDs', async () => {
+  const { script } = await setup();
+  const answer: FauxResponseFactory = ctx => reply(`checked ${firstUserText(ctx)}`);
+  const { jobs, rows } = await script(`
+    const jobs = await Promise.all(['left', 'right'].map(prompt => tools.Agent({ ...task, prompt })));
+    const rows = await tools.get_subagent_result({
+      agent_id: [jobs[1].id, '@LEAD-2', 'missing', jobs[0].handle], wait: 'all', timeout_ms: 5000
+    });
+    return { jobs, rows };
+  `, answer, answer);
+  expect(jobs).toMatchObject([
+    { handle: 'audit', alias: 'lead', status: 'running' },
+    { handle: 'audit-2', alias: 'lead-2', status: 'running' },
+  ]);
+  expect(jobs[0].id).not.toBe(jobs[1].id);
+  for (const job of jobs) expect(job).not.toHaveProperty('result');
+  expect(rows).toMatchObject([
+    { id: jobs[1].id, status: 'completed', result: 'checked right' },
+    { id: 'missing', status: 'error', error: expect.stringContaining('missing') },
+    { id: jobs[0].id, status: 'completed', result: 'checked left' },
+  ]);
+  for (const row of [...jobs, ...rows]) {
+    for (const key of ['timedOut', 'alreadyRead', 'sessionFile', 'partial']) expect(row).not.toHaveProperty(key);
+    if (row.status !== 'error') expect(row).not.toHaveProperty('error');
+  }
+});
+
+it('wait:any returns only fresh results, times out only the pending job and leaves it cancellable', async () => {
+  const { script } = await setup();
+  const running = Promise.withResolvers<void>();
+  const worker: FauxResponseFactory = async (ctx, options) => {
+    if (firstUserText(ctx) === 'slow') {
+      running.resolve();
+      await new Promise(resolve => options!.signal!.addEventListener('abort', resolve, { once: true }));
+      return reply('discarded');
+    }
+    await running.promise;
+    return reply('ready');
+  };
+  const { first, next, steer, stopped, read } = await script(`
+    const jobs = await Promise.all(['slow', 'fast'].map(prompt => tools.Agent({ ...task, prompt })));
+    const agent_id = jobs.map(job => job.id);
+    const first = await tools.get_subagent_result({ agent_id, wait: 'any', timeout_ms: 5000 });
+    const next = await tools.get_subagent_result({ agent_id, wait: 'any', timeout_ms: 0 });
+    const steer = await tools.steer_subagent({ agent_id: 'audit', message: 'revise' });
+    const stopped = await tools.stop_subagent({ agent_id: '@lead' });
+    const read = await tools.get_subagent_result({ agent_id: 'lead-2' });
+    return { first, next, steer, stopped, read };
+  `, worker, worker);
+  expect(first).toMatchObject([{ status: 'running' }, { status: 'completed', result: 'ready' }]);
+  expect(first[0]).not.toHaveProperty('timedOut');
+  expect(next).toMatchObject([{ status: 'running', timedOut: true }, { alreadyRead: true }]);
+  expect(next[1]).not.toHaveProperty('timedOut');
+  for (const row of [first[0], ...next]) expect(row).not.toHaveProperty('result');
+  expect(steer).toStrictEqual({ id: first[0].id, status: 'sent' });
+  expect(stopped).toMatchObject({ id: first[0].id, status: 'stopped', partial: true, stopReason: 'caller' });
+  expect(JSON.stringify(stopped)).not.toContain('discarded');
+  expect(read).toMatchObject({ id: first[1].id, result: 'ready', alreadyRead: true });
+});
+
+it('direct SDK controls steer live work, cancel queued work before inference and list without consuming', async () => {
+  const { direct, faux, eventBus } = await setup(1);
+  const started = Promise.withResolvers<void>(), release = Promise.withResolvers<void>(), done = Promise.withResolvers<void>();
+  eventBus.on('subagents:completed', () => done.resolve());
+  faux.setResponses([
+    async () => { started.resolve(); await release.promise; return reply('initial'); },
+    ctx => reply(JSON.stringify(ctx.messages.at(-1)).includes('revise') ? 'revised' : 'missed'),
+  ]);
+  const [a, b] = await Promise.all([direct('Agent', task), direct('Agent', task)]);
+  expect(a.structuredContent).toMatchObject({ status: 'running', alias: 'lead' });
+  expect(b.structuredContent).toMatchObject({ status: 'queued', alias: 'lead-2' });
+  await started.promise;
+  try {
+    const pending = await direct('get_subagent_result', { agent_id: ['lead', 'lead-2'], wait: true, timeout_ms: 0 });
+    expect(pending.structuredContent).toMatchObject([{ status: 'running', timedOut: true }, { status: 'queued', timedOut: true }]);
+    const steer = await direct('steer_subagent', { agent_id: '@LEAD', message: 'revise' });
+    expect(steer.structuredContent).toStrictEqual({ id: expect.any(String), status: 'sent' });
+    const stop = await direct('stop_subagent', { agent_id: 'audit-2' });
+    expect(stop.structuredContent).toMatchObject({ status: 'stopped', partial: true });
+  } finally { release.resolve(); }
+  await done.promise;
+  const list = await direct('get_subagent_result');
+  expect(list.structuredContent).toMatchObject([{ status: 'stopped' }, { status: 'completed' }]);
+  expect(JSON.stringify(list)).not.toContain('revised');
+  const one = await direct('get_subagent_result', { agent_id: ['lead'], wait: 'any' });
+  expect(one.structuredContent).toMatchObject([{ status: 'completed', result: 'revised' }]);
+  expect(one.structuredContent).not.toHaveProperty('0.alreadyRead');
+  expect(faux.state.callCount).toBe(2);
+});
+
+it('gates parent history, resumes by alias and exports only visible child history inside QuickJS', async () => {
+  const { script, sessionManager } = await setup();
+  sessionManager.appendCustomMessageEntry('private', 'HIDDEN_PARENT', false);
+  const grants: boolean[] = [], contexts: string[] = [];
+  const child = (stage: string): FauxResponseFactory => ctx => {
+    grants.push(tools(ctx).includes('parent_history_file'));
+    contexts.push(JSON.stringify(ctx.messages));
+    return stage === 'granted' ? callTool('parent_history_file') : reply([fauxThinking('HIDDEN_CHILD'), fauxText(stage)]);
+  };
+  let parentHistory = '';
+  const { first, resumed, file, rows } = await script(`
+    const first = await tools.Agent({ ...task, run_in_background: false, thinking: 'high' });
+    const resumed = await tools.Agent({ ...task, resume: '@LEAD', prompt: 'again', run_in_background: false,
+      inherit_context: true, subagent_type: 'Plan', model: 'faux/parent', thinking: 'off' });
+    const file = await tools.subagent_history_file({ agent_id: 'lead' });
+    const rows = (await tools.read({ path: file.path })).trim().split('\\n').map(JSON.parse);
+    await tools.Agent({ ...task, inherit_context: true, run_in_background: false });
+    return { first, resumed, file, rows };
+  `, child('initial'), child('continued'), child('granted'), ctx => {
+    parentHistory = readFileSync(JSON.parse(toolResults(ctx, 'parent_history_file')[0]).path, 'utf8');
+    return reply('read');
+  });
+  expect(grants).toEqual([false, false, true]);
+  expect(contexts.join('')).not.toContain('PARENT_ONLY');
+  expect(contexts[1]).toContain('initial');
+  expect(parentHistory).toContain('PARENT_ONLY');
+  expect(parentHistory).not.toContain('HIDDEN_PARENT');
+  expect(first).toMatchObject({ result: 'initial', inheritContext: false });
+  expect(resumed).toMatchObject({ id: first.id, type: 'audit', model: 'faux/reviewer', thinking: 'high', result: 'continued', inheritContext: false });
+  expect(file).toStrictEqual({ path: expect.any(String), count: 4 });
+  expect(rows.map((row: { text: string }) => row.text)).toEqual(['inspect', 'initial', 'again', 'continued']);
+  expect(JSON.stringify({ first, resumed, rows })).not.toContain('HIDDEN_CHILD');
+  expect(existsSync(file.path)).toBe(false);
+});
+
+it('rejects a registered but unauthorized model before inference and returns structured errors to scripts', async () => {
+  const { direct, script, faux } = await setup();
+  const denied = await direct('Agent', { ...task, model: 'faux/parent' });
+  expect(denied.isError).toBe(true);
+  expect(denied.structuredContent).toStrictEqual({ status: 'error', error: expect.stringMatching(/not allowed.*faux\/parent.*faux\/reviewer/i) });
+  expect(faux.state.callCount).toBe(0);
+  const out = await script(`
+    const denied = await tools.Agent({ ...task, model: 'faux/parent' });
+    const missing = await tools.get_subagent_result({ agent_id: 'lead' });
+    return { denied, missing, list: await tools.get_subagent_result({}) };
+  `);
+  expect(out).toStrictEqual({ denied: denied.structuredContent, list: [],
+    missing: { id: 'lead', status: 'error', error: expect.stringContaining('lead') } });
+});

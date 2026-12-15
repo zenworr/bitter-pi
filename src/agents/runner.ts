@@ -1,0 +1,269 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { closeSync, mkdirSync, openSync, statSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { homedir } from 'node:os';
+import { setImmediate } from 'node:timers/promises';
+import { contentText, type Usage } from '@earendil-works/pi-ai';
+import { createAgentSession, SessionManager, type AgentSession, type ModelRuntime } from '@earendil-works/pi-coding-agent';
+import { choose } from './profiles.ts';
+import { readSaved } from './history.ts';
+import { prompt, inherited } from './prompt.ts';
+import { scope } from './scope.ts';
+import type { Bridge, ChildOptions, Job } from './types.ts';
+
+// A child loads ordinary extensions, not another instance of the top-level agent manager.
+export const child = new AsyncLocalStorage<boolean>();
+const bridges = new WeakMap<AgentSession, Bridge>();
+const closed = new WeakSet<AgentSession>();
+
+export async function shutdown(session?: AgentSession) {
+  if (!session || closed.has(session)) return;
+  closed.add(session);
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    await Promise.race([session.extensionRunner.emit({ type: 'session_shutdown', reason: 'quit' }),
+      new Promise(resolve => { timer = setTimeout(resolve, 3000).unref(); })]);
+  } catch { /* an incomplete binding still needs disposal */ }
+  finally { clearTimeout(timer); session.dispose(); }
+}
+
+async function sessions({ ctx, job, settings, resumeFile, cwd }: ChildOptions, defaultDir?: string) {
+  const parentSession = ctx.sessionManager.getSessionFile();
+  const dir = job.profile.sessionDir;
+  const location = dir ? (dir.startsWith('~/') ? join(homedir(), dir.slice(2)) : resolve(cwd, dir))
+    : parentSession && settings.sessionLayout === 'per-parent'
+      ? join(dirname(parentSession), ctx.sessionManager.getSessionId()) : defaultDir;
+  const create = () => SessionManager.create(cwd, location, { parentSession });
+  if (!resumeFile) return (job.profile.persistSession ?? (!job.owner && settings.rememberAgents))
+    ? create() : SessionManager.inMemory(cwd);
+  // open() would initialize a missing or empty file as a fresh conversation.
+  const stat = statSync(resumeFile, { throwIfNoEntry: false });
+  if (!stat?.isFile() || !stat.size) throw Error('Saved child session is missing or empty.');
+  const { manager: old, leaf } = await readSaved({ file: resumeFile, parent: ctx.sessionManager }, job.controller.signal);
+  if (job.sessionLeaf && leaf?.id !== job.sessionLeaf &&
+      !(job.interrupted && old.getBranch().some(e => e.id === job.sessionLeaf))) throw Error('Saved child branch changed.');
+  const owner = old.getHeader()?.parentSession;
+  if (!owner || owner === parentSession) {
+    const opened = SessionManager.open(resumeFile, location);
+    if (opened.getSessionId() !== old.getSessionId() || opened.getLeafId() !== leaf?.id) throw Error('Saved child changed during reopen.');
+    return opened;
+  }
+  // Pi's forkFrom names the source as parent; here the new parent owns the copy.
+  const copy = SessionManager.create(old.getCwd(), location, { parentSession });
+  const file = copy.getSessionFile()!;
+  mkdirSync(dirname(file), { recursive: true });
+  const fd = openSync(file, 'wx', 0o600);
+  try {
+    writeFileSync(fd, `${JSON.stringify(copy.getHeader())}\n`);
+    for (const entry of old.getEntries()) writeFileSync(fd, `${JSON.stringify(entry)}\n`);
+  } finally { closeSync(fd); }
+  copy.setSessionFile(file);
+  return copy;
+}
+
+async function open(o: ChildOptions) {
+  const { ctx, job, settings, cwd, resumeFile, customTools } = o;
+  const { signal } = job.controller;
+  const { bind, narrow, ...loader } = await scope(o, prompt(o));
+  signal.throwIfAborted();
+  const manager = await sessions(o, process.env.PI_CODING_AGENT_SESSION_DIR ?? loader.settingsManager.getSessionDir());
+  signal.throwIfAborted();
+  if (resumeFile && job.profile.model) {
+    const pin = typeof job.profile.model === 'string' && choose(ctx, job.profile, undefined, settings);
+    let entry = manager.getLeafEntry();
+    while (entry) {
+      if (entry.type === 'model_change') {
+        job.model = choose(ctx, job.profile, undefined, settings, { provider: entry.provider, id: entry.modelId }, o.configCwd);
+        break;
+      }
+      if ((!pin || pin.api !== 'pi-virtual') && entry.type === 'message' && entry.message.role === 'assistant') {
+        job.model = choose(ctx, job.profile, undefined, settings, { provider: entry.message.provider, id: entry.message.model }, o.configCwd);
+        break;
+      }
+      entry = entry.parentId ? manager.getEntry(entry.parentId) : undefined;
+    }
+    if (!entry) throw Error('Cannot verify saved agent model.');
+  }
+  // Binding can append a new name, model or effort. Don't advance the saved leaf on a rejected resume.
+  const persist = manager._persist;
+  const staged: Parameters<typeof persist>[0][] = [];
+  if (resumeFile) manager._persist = entry => { staged.push(entry); };
+  // Pi exposes the provider runtime only via its registry facade. Reuse it even on isolated launches.
+  const modelRuntime = (ctx.modelRegistry as unknown as { runtime: ModelRuntime }).runtime;
+  const { session, modelFallbackMessage } = await createAgentSession({ ...loader, customTools, modelRuntime,
+    cwd, sessionManager: manager, model: resumeFile ? undefined : job.model,
+    thinkingLevel: resumeFile ? undefined : job.thinking });
+  if (signal.aborted || modelFallbackMessage) {
+    session.dispose();
+    throw Error(modelFallbackMessage || 'Agent stopped before startup.');
+  }
+  try {
+    const bridge = bind(session);
+    if (bridge) bridges.set(session, bridge);
+    const cacheRetention = job.profile.cacheRetention ?? settings.cacheRetention;
+    if (cacheRetention !== 'inherit') {
+      const stream = session.agent.streamFunction;
+      session.agent.streamFunction = (m, c, opts) => stream(m, c, { cacheRetention, ...opts });
+    }
+    if (!resumeFile) session.setSessionName(`subagent-${job.type}#${job.id.slice(0, 8)}`);
+    await session.bindExtensions({ onError: e => ctx.ui.notify(e.error, 'warning') });
+    signal.throwIfAborted();
+    if (job.profile.model && (!session.model || session.model.provider !== job.model?.provider ||
+      session.model.id !== job.model.id || (Array.isArray(job.profile.model) && session.model.api === 'pi-virtual')))
+      throw Error('Agent session did not select the authorized model.');
+    narrow(session);
+    if (resumeFile) {
+      manager._persist = persist;
+      for (const entry of staged) manager._persist(entry);
+    }
+    return session;
+  } catch (error) { await shutdown(session); throw error; }
+}
+
+interface Hooks {
+  ready(): void;
+  children(): Job[];
+  update(): void;
+  usage(value: Usage): void;
+  compact(reason: string, tokensBefore: number): void;
+}
+
+// Abort during a slow preflight must not start a provider request after the hook returns.
+function guardRequests(session: AgentSession, stop: AbortSignal) {
+  const agent = session.agent, original = agent.transformContext;
+  const guard: NonNullable<typeof original> = async (messages, signal) => {
+    stop.throwIfAborted();
+    const result = original ? await original(messages, signal) : messages;
+    stop.throwIfAborted();
+    return result;
+  };
+  agent.transformContext = guard;
+  return () => { if (agent.transformContext === guard) agent.transformContext = original; };
+}
+
+async function drive(o: ChildOptions, task: string, hooks: Hooks) {
+  const { job, settings } = o, { signal } = job.controller;
+  signal.throwIfAborted();
+  const fresh = !job.session;
+  const session = job.session ?? await child.run(true, () => open(o));
+  if (signal.aborted) { if (fresh) await shutdown(session); return; }
+  job.session = session;
+  job.sessionFile = session.sessionFile;
+  job.model = session.model;
+  job.thinking = session.thinkingLevel;
+  const bridge = bridges.get(session);
+  let grace: NodeJS.Timeout | undefined, clock: NodeJS.Timeout | undefined;
+  let delta = '', progress = '';
+  const pending = new Set<string>();
+  function limit(kind: 'time' | 'turns') {
+    if (job.limit || signal.aborted) return;
+    job.limit = kind;
+    void session.steer(`${kind === 'time' ? 'Time' : 'Turn'} limit reached. Finish now.`).catch(() => {});
+  }
+  if (job.maxMinutes) clock = setTimeout(() => {
+    limit('time');
+    grace = setTimeout(() => job.controller.abort(), 60_000).unref();
+  }, Math.min(job.maxMinutes * 60_000, 2 ** 31 - 1)).unref();
+  const off = session.subscribe(e => {
+    if (job.abandoned) return;
+    if (e.type === 'tool_execution_start') { job.toolUses++; job.lastTool = e.toolName; hooks.update(); }
+    if (e.type === 'message_start' && e.message.role === 'assistant') delta = '';
+    if (e.type === 'message_update' && e.assistantMessageEvent.type === 'text_delta') delta += e.assistantMessageEvent.delta;
+    if (e.type === 'turn_end') {
+      job.turns++;
+      if (job.maxTurns && job.turns >= job.maxTurns + settings.graceTurns) job.controller.abort();
+      else if (job.maxTurns && job.turns >= job.maxTurns) limit('turns');
+    }
+    if (e.type === 'compaction_end' && !e.aborted && e.result) hooks.compact(e.reason, e.result.tokensBefore);
+    if (e.type === 'agent_settled' && e.aborted) job.error ??= 'Agent run was aborted';
+    if (e.type !== 'message_end') return;
+    const m = e.message;
+    if (m.role === 'toolResult' && pending.delete(m.toolCallId) && !pending.size) job.error = undefined;
+    if (m.role !== 'assistant') return;
+    if (m.usage) hooks.usage(m.usage);
+    if (!job.error && job.result) progress = job.result;
+    const text = contentText(m.content, '').trim() || delta.trim();
+    job.result = text || progress;
+    job.modelStopReason = m.stopReason;
+    job.partial = !!(!text && progress) || m.stopReason === 'length' || undefined;
+    pending.clear();
+    for (const b of m.content) if (b.type === 'toolCall') pending.add(b.id);
+    job.error = m.stopReason === 'error' ? m.errorMessage || 'provider error with no output'
+      : m.stopReason === 'length' ? 'run hit the output token limit; answer truncated'
+      : m.stopReason === 'aborted' ? 'Request was aborted'
+      : m.stopReason === 'toolUse' ? 'run ended before the tool returned a result' : undefined;
+    delta = '';
+  });
+  const restore = guardRequests(session, signal);
+  const closeBridge = () => bridge?.close();
+  signal.addEventListener('abort', closeBridge, { once: true });
+  try {
+    bridge?.open();
+    hooks.ready();
+    signal.throwIfAborted();
+    const prefix = fresh && job.isolated && job.parentHistory ? inherited(job) : '';
+    const start = session.prompt(prefix + task, { expandPromptTemplates: false });
+    for (const message of job.steering.splice(0)) {
+      void session.steer(message).catch(e => o.ctx.ui.notify(String(e), 'warning'));
+    }
+    await start;
+    // Pi settles the child prompt before detached grandchildren or Jobs may be ready.
+    while (!signal.aborted && !job.error) {
+      const wake = bridge?.poll();
+      if (wake && 'message' in wake) { await session.sendCustomMessage(wake.message, { triggerTurn: true }); continue; }
+      const kids = hooks.children();
+      const ready = kids.filter(k => k.settled && !k.consumed && k.background);
+      if (ready.length) {
+        for (const k of ready) k.consumed = true;
+        const reports = ready.map(k => `Agent ${k.id} (${k.description}):\n${k.error ?? k.result ?? k.status}`);
+        const title = ready.length === 1 ? 'A background nested agent you started finished:' : `${ready.length} background nested agents you started finished:`;
+        await session.prompt([title, ...reports].join('\n\n'), { expandPromptTemplates: false });
+        continue;
+      }
+      if (session.getSteeringMessages().length) {
+        await session.prompt(session.clearQueue().steering.join('\n\n'), { expandPromptTemplates: false });
+        continue;
+      }
+      const waits = kids.filter(k => !k.settled).map(k => k.done);
+      if (wake) waits.push(wake.changed);
+      if (!waits.length) break;
+      const changed = Promise.withResolvers<void>();
+      const onQueue = session.subscribe(e => { if (e.type === 'queue_update' && e.steering.length) changed.resolve(); });
+      const keepAlive = wake && setInterval(() => {}, 2 ** 31 - 1);
+      const stop = () => changed.resolve();
+      signal.addEventListener('abort', stop);
+      try { await Promise.race([...waits, changed.promise]); }
+      finally { onQueue(); clearInterval(keepAlive); signal.removeEventListener('abort', stop); }
+    }
+  } finally {
+    off(); restore(); clearTimeout(clock); clearTimeout(grace);
+    signal.removeEventListener('abort', closeBridge);
+    if (!signal.aborted) closeBridge();
+    if (!job.abandoned && delta.trim()) { job.result = delta.trim(); job.partial = true; }
+  }
+}
+
+export async function run(o: ChildOptions, task: string, hooks: Hooks) {
+  const j = o.job, { signal } = j.controller;
+  let timer: NodeJS.Timeout | undefined;
+  const deadline = Promise.withResolvers<void>();
+  function stop() {
+    if (j.session) void j.session.abort().catch(() => {});
+    timer = setTimeout(deadline.resolve, 5000).unref();
+  }
+  // Yield during fan-out rather than delaying every child tool or token.
+  if (!j.session) await setImmediate(undefined, { signal });
+  signal.addEventListener('abort', stop, { once: true });
+  let finished = false;
+  const work = drive(o, task, hooks).finally(() => { finished = true; });
+  try {
+    await Promise.race([work, deadline.promise]);
+    if (!finished) {
+      j.abandoned = work.catch(() => {}).then(() => { j.abandoned = undefined; });
+    }
+  } finally {
+    signal.removeEventListener('abort', stop);
+    clearTimeout(timer);
+    await o.resetHistory();
+  }
+}

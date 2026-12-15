@@ -18,7 +18,7 @@ export function captureHistory(manager: Manager): HistoryAnchor {
 
 // SessionManager.open can rewrite empty or legacy files. Load read-only, without
 // blocking on the entire file or accepting a later run's branch as this one's.
-async function readSaved({ file, leafId, parent }: Saved, signal: AbortSignal): Promise<HistoryAnchor> {
+export async function readSaved({ file, leafId, parent }: Omit<Saved, 'leafId'> & { leafId?: string }, signal: AbortSignal): Promise<HistoryAnchor> {
   try {
     const entries: FileEntry[] = [];
     // Decode per line so one wide character doesn't widen the whole chunk.
@@ -39,8 +39,14 @@ async function readSaved({ file, leafId, parent }: Saved, signal: AbortSignal): 
     const header = entries[0];
     if (header?.type === "session" && (!header.parentSession || header.parentSession === parent.getSessionFile()
       || header.parentSession === parent.getHeader()?.parentSession)) {
-      const child = SessionManager.inMemory(parent.getCwd(), undefined, entries);
-      if (child.getLeafId() === leafId) return captureHistory(child);
+      const ids = new Set<string>();
+      for (const entry of entries.slice(1)) {
+        if (entry.type === 'session' || !entry.id || ids.has(entry.id) || (entry.parentId && !ids.has(entry.parentId)))
+          throw Error('Broken child session chain.');
+        ids.add(entry.id);
+      }
+      const child = SessionManager.inMemory(header.cwd, undefined, entries);
+      if (child.getLeafId() && (!leafId || child.getLeafId() === leafId)) return captureHistory(child);
     }
   } catch { signal.throwIfAborted(); }
   throw new Error("Subagent history unavailable.");
