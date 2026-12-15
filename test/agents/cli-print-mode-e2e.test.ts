@@ -1,178 +1,71 @@
-/**
- * cli-print-mode-e2e.test.ts — the real `pi` CLI, run the way a user runs it:
- * `pi -e <this repo> -p`, as a child process.
- *
- * The in-process runner (`helpers/print-mode-runner.ts`) is an SDK host: it
- * disposes the session itself and never sees what pi's print mode writes to
- * stderr after `session_shutdown`. Work that settles after shutdown and touches
- * the dead session shows up only here — as `Extension error (…)` lines, a stale
- * ctx warning, or a crash with a non-zero exit.
- *
- * The prompt-less case needs no model: with no prompt, pi never calls one. It
- * runs against whichever pi the repo has installed, so CI's floor and latest
- * jobs cover both. The rest drive a real model and are opt-in (PI_E2E_LIVE=1),
- * using your local `pi` login; PI_PROVIDER + PI_MODEL pin the model.
- */
-import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
-import { join } from "node:path";
-import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+// Only the real CLI owns print-mode disposal and reports late extension errors on stderr.
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { expect, it, onTestFinished } from 'vitest';
 
-const REPO = fileURLToPath(new URL("../../", import.meta.url));
-const PI_PKG = join(REPO, "node_modules", "@earendil-works", "pi-coding-agent");
-const PI_CLI = join(PI_PKG, JSON.parse(readFileSync(join(PI_PKG, "package.json"), "utf-8")).bin.pi);
+const repo = fileURLToPath(new URL('../../', import.meta.url));
+const pkg = join(repo, 'node_modules/@earendil-works/pi-coding-agent');
+const cli = join(pkg, JSON.parse(readFileSync(join(pkg, 'package.json'), 'utf8')).bin.pi);
+const agents = join(repo, 'extensions/agents.ts');
+const provider = join(repo, 'test/agents/fixtures/cli-provider.ts');
 
-const LIVE = /^(1|true|yes)$/i.test(process.env.PI_E2E_LIVE ?? "");
+function runPi(...args: string[]) {
+  const home = mkdtempSync(join(tmpdir(), 'pi-cli-e2e-'));
+  onTestFinished(() => rmSync(home, { recursive: true, force: true }));
+  const agentDir = join(home, 'agent');
+  const cwd = join(home, 'project');
+  mkdirSync(cwd);
+  mkdirSync(agentDir);
+  writeFileSync(join(agentDir, 'settings.json'), JSON.stringify({
+    defaultProvider: 'faux', defaultModel: 'faux-1', quietStartup: true,
+  }));
 
-interface PiRun { code: number | null; stdout: string; stderr: string }
-
-/**
- * Run the CLI with stdin closed; resolve with its exit code and output. By
- * default home and agent dir are throwaway; `env` overrides them.
- */
-function runPi(args: string[], cwd: string, opts: { env?: NodeJS.ProcessEnv; timeoutMs?: number } = {}): Promise<PiRun> {
-  const { env = { HOME: cwd, PI_CODING_AGENT_DIR: join(cwd, "agent") }, timeoutMs = 25_000 } = opts;
-  return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [PI_CLI, ...args], {
-      cwd,
-      env: { ...process.env, PI_E2E_LIVE: "", ...env },
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    let stdout = "";
-    let stderr = "";
-    child.stdout.on("data", (d) => { stdout += d; });
-    child.stderr.on("data", (d) => { stderr += d; });
-    // A process that never exits is a failure, not a slow pass.
-    const timer = setTimeout(() => {
-      child.kill("SIGKILL");
-      reject(new Error(`pi did not exit within ${timeoutMs}ms:\n${stderr}`));
-    }, timeoutMs);
-    child.on("error", reject);
-    child.on("close", (code) => { clearTimeout(timer); resolve({ code, stdout, stderr }); });
+  const flags = ['-ne', '--no-mcp', '-ns', '-np', '-nc', '--no-session', '-e', agents, '-e', provider, '-p'];
+  const run = spawnSync(process.execPath, [cli, ...flags, ...args], {
+    cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 25_000, killSignal: 'SIGKILL',
+    env: { PATH: process.env.PATH, HOME: home, PI_CODING_AGENT_DIR: agentDir, PI_OFFLINE: '1' },
   });
+  if (run.error) throw new Error(run.stderr || run.error.message, { cause: run.error });
+  expect(run.status, run.stderr).toBe(0);
+  expect(run.stderr).not.toMatch(/Extension error|stale|Unhandled|ERR_/i);
+  const shutdown = JSON.parse(readFileSync(join(cwd, 'shutdown.json'), 'utf8'));
+  expect(shutdown.reason).toBe('quit');
+  if (!args.length) expect(shutdown.calls).toBe(0);
+  return run;
 }
 
-describe("pi CLI, print mode", () => {
-  let dir: string | undefined;
-  afterEach(() => {
-    if (dir) rmSync(dir, { recursive: true, force: true });
-    dir = undefined;
-  });
+it('pi -p boots Agents with no prompt and exits quietly', () => {
+  const { stdout, stderr } = runPi();
+  expect(stdout).toBe('');
+  expect(stderr).not.toContain('[pi-subagents]');
+}, 30_000);
 
-  it("`pi -p` with no prompt exits cleanly", async () => {
-    dir = mkdtempSync(join(tmpdir(), "pi-cli-e2e-"));
-    const { code, stdout, stderr } = await runPi(["-e", REPO, "-p"], dir);
+it('foreground: prints the answer returned by Agent', () => {
+  const { stdout, stderr } = runPi('foreground');
+  expect(stdout.trim()).toBe('FG_TOKEN_31');
+  expect(stderr).not.toContain('Waiting for background work to finish');
+}, 30_000);
 
-    expect(code, stderr).toBe(0);
-    expect(stdout).toBe("");
-    // Nothing reached into the dead session. pi's own startup notices (pi 1.6
-    // warns that the empty home has no models) are not ours to pin.
-    expect(stderr).not.toMatch(/Extension error|stale|Unhandled|ERR_/i);
-    expect(stderr).not.toContain("[pi-subagents]");
-  }, 30_000);
-});
+it.each([
+  ['background', 'BG_TOKEN_47'],
+  ['nested', 'NESTED_TOKEN_58'],
+])('%s: waits and prints the parent’s reaction to completion', (prompt, token) => {
+  const { stdout, stderr } = runPi(prompt);
+  expect(stderr).toContain('Waiting for background work to finish');
+  expect(stdout.trim()).toBe(token);
+}, 30_000);
 
-// Opt-in real-model runs. Smoke tests: a live model decides how to call the
-// tools, so each prompt names the call exactly and the assertions check robust
-// invariants — the token the work produced reached the printed answer, pi
-// exited 0, and nothing reached into a dead session on the way out.
-const LIVE_TIMEOUT = 180_000;
-
-describe.runIf(LIVE)("pi CLI, print mode (live model, opt-in)", () => {
-  let dir: string | undefined;
-  afterEach(() => {
-    if (dir) rmSync(dir, { recursive: true, force: true });
-    dir = undefined;
-  });
-
-  /**
-   * `pi -e <repo> -p <prompt>` against your login. The agent dir is a temp copy
-   * holding only your credentials and default model: `-ne` keeps your installed
-   * packages out of the main session, but subagent sessions load them from the
-   * agent dir's settings, and one that misbehaves there would fail these runs.
-   */
-  async function livePi(prompt: string, extra: string[] = []): Promise<PiRun> {
-    dir = mkdtempSync(join(tmpdir(), "pi-cli-live-"));
-    const realAgentDir = process.env.PI_CODING_AGENT_DIR ?? join(homedir(), ".pi", "agent");
-    const agentDir = join(dir, "agent");
-    mkdirSync(agentDir);
-    for (const file of ["auth.json", "models-store.json", "models.json"]) {
-      if (existsSync(join(realAgentDir, file))) symlinkSync(join(realAgentDir, file), join(agentDir, file));
-    }
-    const settingsPath = join(realAgentDir, "settings.json");
-    const real = existsSync(settingsPath) ? JSON.parse(readFileSync(settingsPath, "utf-8")) : {};
-    writeFileSync(join(agentDir, "settings.json"), JSON.stringify({
-      defaultProvider: real.defaultProvider,
-      defaultModel: real.defaultModel,
-      quietStartup: true,
-    }));
-    const model = process.env.PI_PROVIDER && process.env.PI_MODEL
-      ? ["--provider", process.env.PI_PROVIDER, "--model", process.env.PI_MODEL]
-      : [];
-    const args = ["-ne", "--no-mcp", "-ns", "-np", "-nc", "--no-session", "-e", REPO, ...model, ...extra, "-p"];
-    return runPi([...args, prompt], dir, {
-      env: { PI_CODING_AGENT_DIR: agentDir },
-      timeoutMs: LIVE_TIMEOUT - 10_000,
-    });
-  }
-
-  /** The shutdown bug class: work reaching into the session after pi disposed it. */
-  function expectCleanExit(run: PiRun) {
-    expect(run.code, run.stderr).toBe(0);
-    expect(run.stderr).not.toMatch(/Extension error|stale|Unhandled|ERR_/i);
-  }
-
-  it("FOREGROUND subagent: the child's answer is printed", async () => {
-    const run = await livePi(
-      "Use the Agent tool to spawn a general-purpose subagent (run_in_background: false) " +
-        "whose only task is to reply with the exact word FG_TOKEN_31. Then tell me what it replied.",
-    );
-    expectCleanExit(run);
-    expect(run.stdout).toMatch(/FG_TOKEN_31/);
-  }, LIVE_TIMEOUT);
-
-  it("BACKGROUND subagent: pi waits for it and prints the parent's reaction", async () => {
-    const run = await livePi(
-      "Use the Agent tool to spawn a general-purpose subagent with run_in_background: true. Its task: " +
-        "'Run the bash command: sleep 8; echo BG_TOKEN_47. Reply with the echoed word.' " +
-        "Do not wait for it and do not call get_subagent_result. After launching, reply with just: started. " +
-        "When its result arrives, reply with the word it echoed.",
-    );
-    expectCleanExit(run);
-    expect(run.stderr).toContain("Waiting for background work to finish");
-    expect(run.stdout).toMatch(/BG_TOKEN_47/);
-  }, LIVE_TIMEOUT);
-
-  it("NESTED subagents: a background child delegates, and the grandchild's word comes back", async () => {
-    const run = await livePi(
-      "Use the Agent tool to spawn a general-purpose subagent with run_in_background: true. Its task: " +
-        "'Use the Agent tool to spawn a general-purpose subagent (run_in_background: false) whose task is: " +
-        "Run the bash command: sleep 8; echo NESTED_TOKEN_58. Reply with the echoed word. " +
-        "Reply with what it replied.' " +
-        "Do not wait for it and do not call get_subagent_result. After launching, reply with just: started. " +
-        "When its result arrives, reply with the word it reported.",
-    );
-    expectCleanExit(run);
-    expect(run.stderr).toContain("Waiting for background work to finish");
-    expect(run.stdout).toMatch(/NESTED_TOKEN_58/);
-  }, LIVE_TIMEOUT);
-
-  it("JSON mode: a background subagent's follow-up turn is in the event stream", async () => {
-    const run = await livePi(
-      "Use the Agent tool to spawn a general-purpose subagent with run_in_background: true. Its task: " +
-        "'Run the bash command: sleep 8; echo JSON_TOKEN_84. Reply with the echoed word.' " +
-        "Do not wait for it and do not call get_subagent_result. After launching, reply with just: started. " +
-        "When its result arrives, reply with the word it gave.",
-      ["--mode", "json"],
-    );
-    expectCleanExit(run);
-    expect(run.stderr).toContain("Waiting for background work to finish");
-    // Every stdout line is an event. The prompt names the token too, so it has
-    // to appear in an assistant message: the parent's reply to the completion.
-    const events = run.stdout.split("\n").filter(Boolean).map((l) => JSON.parse(l));
-    const replies = events.filter((e) => e.type === "message_end" && e.message?.role === "assistant");
-    expect(replies.some((e) => JSON.stringify(e.message.content).includes("JSON_TOKEN_84"))).toBe(true);
-  }, LIVE_TIMEOUT);
-});
+it('JSON: streams the parent’s initial reply and its follow-up after background completion', () => {
+  const { stdout, stderr } = runPi('--mode', 'json', 'json');
+  expect(stderr).toContain('Waiting for background work to finish');
+  const events = stdout.split('\n').filter(Boolean).map(line => JSON.parse(line));
+  const replies = events.filter(e => e.type === 'message_end' && e.message.role === 'assistant');
+  expect(replies.map(e => e.message.content[0])).toMatchObject([
+    { type: 'toolCall', name: 'Agent', arguments: { run_in_background: true } },
+    { type: 'text', text: 'started' },
+    { type: 'text', text: 'JSON_TOKEN_84' },
+  ]);
+}, 30_000);

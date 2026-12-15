@@ -1,0 +1,196 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { defineTool, getAgentDir, type ToolDefinition } from '@earendil-works/pi-coding-agent';
+import { Type, type Static } from 'typebox';
+import { StringEnum } from '@earendil-works/pi-ai';
+import type { Agents } from './agents.ts';
+import type { Args, Job, RecordData } from './types.ts';
+import { roster } from './profiles.ts';
+import { errorText, isLive, summary } from './records.ts';
+
+const str = Type.Optional(Type.String()), num = Type.Optional(Type.Number()), flag = Type.Optional(Type.Boolean());
+const tokens = { input: Type.Number(), output: Type.Number(), cacheRead: Type.Number(), cacheWrite: Type.Number() };
+const output = Type.Object({
+  status: Type.String(), id: str, type: str, handle: str, alias: str, description: str,
+  model: str, thinking: str, inheritContext: flag, maxMinutes: num, maxTurns: num, result: str, error: str,
+  partial: flag, stopReason: str, modelStopReason: str, limit: str, settling: flag, saved: flag, parked: flag,
+  alreadyRead: flag, outputFile: str, startedAt: num, completedAt: num, toolUses: num,
+  timedOut: Type.Optional(Type.Boolean({ description: 'Wait expired; the agent is still pending.' })),
+  usage: Type.Optional(Type.Object({ ...tokens, totalTokens: Type.Number(), cost: Type.Object({ ...tokens, total: Type.Number() }) })),
+});
+type Data = Static<typeof output>;
+const field = (description: string) => Type.String({ description });
+const bool = (description: string) => Type.Optional(Type.Boolean({ description }));
+function result(text: string, structuredContent: Data | Data[], isError = false) {
+  for (const row of Array.isArray(structuredContent) ? structuredContent : [structuredContent])
+    for (const key of Object.keys(row) as (keyof Data)[]) if (row[key] === undefined) delete row[key];
+  return { content: [{ type: 'text' as const, text }], details: {}, structuredContent, isError };
+}
+function fail(e: unknown) {
+  const error = errorText(e);
+  return result(error, { status: 'error', error }, true);
+}
+function report(d: Data) {
+  const label = d.error && !d.type ? d.error : `Agent: ${d.id} (${d.description})\nType: ${d.type} | Status: ${d.status}`;
+  return [label, d.timedOut && 'Wait timed out.', d.settling && 'Still settling.', d.partial && d.result && 'Partial output.',
+    d.type && d.error && `Agent failed: ${d.error}`, d.result || (!d.error && d.alreadyRead && 'Result already read.')]
+    .filter(Boolean).join('\n');
+}
+async function wait(records: RecordData[], any: boolean, timeout?: number, signal?: AbortSignal) {
+  const pending = records.filter(isLive).filter(j => !j.settled);
+  signal?.throwIfAborted();
+  if (!pending.length || (any && records.some(j => isLive(j) && j.settled && !j.consumed))) return;
+  const end = Promise.withResolvers<boolean>();
+  const abort = () => end.reject(signal?.reason);
+  const timer = timeout == null ? undefined : setTimeout(() => end.resolve(true), timeout);
+  signal?.addEventListener('abort', abort);
+  try {
+    const runs = pending.map(j => j.done);
+    return await Promise.race([end.promise, (any ? Promise.race(runs) : Promise.all(runs)).then(() => false)]);
+  } finally { clearTimeout(timer); signal?.removeEventListener('abort', abort); }
+}
+
+function description(app: Agents, owner?: Job) {
+  const allowed = owner?.profile.allowedSubagents;
+  const profiles = [...app.registry.values()].filter(p => !allowed || allowed === 'all' || allowed.some(n => n.toLowerCase() === p.name.toLowerCase()));
+  const types = roster(profiles, app.settings);
+  if (!owner && app.settings.toolDescriptionMode === 'custom') {
+    for (const dir of [join(app.cwd, '.pi'), getAgentDir()]) {
+      try {
+        const template = readFileSync(join(dir, 'agent-tool-description.md'), 'utf8').trim();
+        if (template) return template.replaceAll('{{typeList}}', () => types);
+      } catch { /* use built-in text */ }
+    }
+  }
+  return `Start or resume an agent. Background: ID now, completion preview later. Foreground: result inline. Profile pins override arguments.\n${types}`;
+}
+
+export function controls(app: Agents, initial?: Job): ToolDefinition[] {
+  // A bound child keeps these functions across live resumes. Resolve its current run by ID.
+  const owner = () => initial ? app.jobs.get(initial.id) ?? initial : undefined;
+  const find = (id: string) => app.find(id, owner());
+  const ref = initial ? 'ID' : 'ID or handle';
+  const missing = (id: string, running = false) => initial
+    ? `${running ? 'Running nested' : 'Nested'} agent not found or not owned by this parent: "${id}".`
+    : `${running ? 'Running agent' : 'Agent'} not found: "${id}".`;
+  const id = field(`Agent ${ref}.`);
+  const files = initial?.files ?? app.files;
+  const tool = defineTool({
+    name: 'Agent', label: 'Agent', description: description(app, initial), outputSchema: output,
+    parameters: Type.Object({
+      prompt: field('Task or follow-up.'), description: field('Short UI label.'),
+      ...(!initial && { name: Type.Optional(field('Handle: letters, digits, _ or -.')) }),
+      subagent_type: field('Profile name. Ignored on resume.'),
+      model: Type.Optional(field('Exact provider/model; unique shorthand only without a model list.')),
+      thinking: Type.Optional(field('Thinking level: off, minimal, low, medium, high, xhigh, max.')),
+      max_minutes: Type.Optional(Type.Number({ exclusiveMinimum: 0, description: 'Minutes until wrap-up, then one minute of grace. No limit by default.' })),
+      run_in_background: bool(`Default: ${!initial && app.settings.backgroundByDefault}.`),
+      resume: Type.Optional(field(`Finished agent ${ref}. Reuses its session, model and thinking level.`)),
+      isolated: bool('Built-in tools only; no extensions, skills or delegation.'),
+      inherit_context: bool('Default: false. Grants parent_history_file at dispatch, not a transcript copy. Isolated agents get active text instead.'),
+      ...(app.settings.worktreeIsolation && { isolation: Type.Optional(StringEnum(['off', 'worktree'],
+        { description: 'Run in a separate Git worktree. Changes are saved to a branch.' })) }),
+    }),
+    async execute(call, args, signal, update, ctx) {
+      signal?.throwIfAborted();
+      let j: Job;
+      try {
+        if (args.thinking && !['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'].includes(args.thinking)) throw Error('Invalid thinking level.');
+        j = app.spawn(ctx, args as Args, owner(), call);
+      } catch (e) { return fail(e); }
+      if (j.background && args.resume && j.sessionFile && !j.session && j.status !== 'queued') {
+        await j.started;
+        if (j.status === 'error') { app.consume(j); return result(report(summary(j)), summary(j), true); }
+      }
+      if (!j.background) {
+        const abort = () => { if (!j.background) app.stop(j); };
+        const detached = Promise.withResolvers<void>();
+        if (!initial) j.detached = () => { j.background = true; app.records.save(j); detached.resolve(); };
+        signal?.addEventListener('abort', abort);
+        try {
+          update?.(result(`Agent: ${j.id} · ${j.description} · ${j.status}`, summary(j)));
+          await Promise.race([j.done, detached.promise]);
+        } finally { j.detached = undefined; signal?.removeEventListener('abort', abort); }
+      }
+      if (j.background) {
+        const names = [j.handle, j.alias].filter(Boolean).join(', ');
+        if (initial) return result(`Agent ${j.id}: ${j.status}.`, summary(j, false));
+        return result(`Agent ID: ${j.id}${names ? ` (${names})` : ''} · background · ${j.status}`, summary(j, false));
+      }
+      const data = summary(j);
+      app.consume(j);
+      return result(report(data), data, j.status === 'error');
+    },
+  });
+  const get = defineTool({
+    name: 'get_subagent_result', label: 'Agent results', outputSchema: Type.Union([output, Type.Array(output)]),
+    description: 'Read agent results or list active and recent agents. One ID returns one record; lists and batches return arrays. Reading a finished result suppresses its pending notification.',
+    parameters: Type.Object({
+      agent_id: Type.Optional(Type.Union([Type.String(), Type.Array(Type.String(), { minItems: 1 })],
+        { description: `${ref}, or array. Omit to list without reading results.` })),
+      wait: Type.Optional(Type.Union([Type.Boolean(), Type.Literal('all'), Type.Literal('any')],
+        { description: 'true or "all": wait for all. "any": wait for an unread result; previously read agents return status only. Default: false.' })),
+      timeout_ms: Type.Optional(Type.Integer({ minimum: 0, maximum: 3_600_000, description: 'Limit the wait, not the agents. No timeout by default.' })),
+    }),
+    async execute(_, { agent_id, wait: mode, timeout_ms }, signal) {
+      if (agent_id === undefined) {
+        const data = app.list(owner()).reverse().map(j => summary(j, false));
+        const rows = data.map(d => `- ${d.id} ${d.alias ?? d.handle ?? d.type} · ${d.status} · ${d.description}`);
+        return result(rows.join('\n') || 'No live or recent agents.', data);
+      }
+      const items = new Map<string, RecordData | undefined>();
+      for (const ref of [agent_id].flat()) {
+        const r = find(ref);
+        items.set(r?.id ?? ref, r);
+      }
+      const found = [...items.values()].filter((r): r is RecordData => !!r);
+      const read = app.records.read;
+      const available = mode === 'any' && found.some(r => !isLive(r) && !read.has(r));
+      const timeout = mode && !available && await wait(found, mode === 'any', timeout_ms, signal);
+      signal?.throwIfAborted();
+      const data: Data[] = [...items].map(([id, r]) => {
+        if (!r) return { id, status: 'error', error: missing(id) };
+        const wasRead = isLive(r) ? r.consumed : read.has(r);
+        const d: Data = summary(r, !(mode === 'any' && wasRead));
+        if (wasRead) d.alreadyRead = true;
+        if (!isLive(r)) read.add(r);
+        else if (!app.consume(r) && timeout) d.timedOut = true;
+        return d;
+      });
+      return result(data.map(report).join('\n\n---\n\n'), Array.isArray(agent_id) ? data : data[0], !found.length);
+    },
+  });
+  const steer = defineTool({
+    name: 'steer_subagent', label: 'Steer agent',
+    outputSchema: Type.Object({ status: Type.String(), id: str, error: str }),
+    description: 'Send a message to a running agent without cancelling its current tool call.',
+    parameters: Type.Object({ agent_id: id, message: Type.String() }),
+    async execute(_, { agent_id, message }) {
+      const j = find(agent_id);
+      if (!j || !isLive(j) || !app.steer(j, message)) return fail(missing(agent_id, true));
+      const status = j.session && j.status !== 'queued' ? 'sent' : 'queued';
+      return result(`Message ${status} for ${j.id}.`, { id: j.id, status });
+    },
+  });
+  const stop = defineTool({
+    name: 'stop_subagent', label: 'Stop agent', outputSchema: output,
+    description: 'Cancel a running or queued agent and its children. Returns available partial output.',
+    parameters: Type.Object({ agent_id: id }),
+    async execute(_, { agent_id }, signal) {
+      signal?.throwIfAborted();
+      const j = find(agent_id);
+      if (!j || !isLive(j) || !app.stop(j)) return fail(missing(agent_id, true));
+      await wait([j], false, undefined, signal);
+      signal?.throwIfAborted();
+      const data = summary(j);
+      app.consume(j);
+      return result(report(data), data);
+    },
+  });
+  return [tool, get, steer, stop, files.subagentTool((id, ctx) => {
+    const r = find(id);
+    if (!r) return;
+    if (isLive(r)) return r.session?.sessionManager;
+    if (r.sessionFile && r.sessionLeaf) return { file: r.sessionFile, leafId: r.sessionLeaf, parent: ctx.sessionManager };
+  }, !!initial)];
+}
