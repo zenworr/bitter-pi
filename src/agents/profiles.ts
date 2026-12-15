@@ -302,8 +302,8 @@ export function roster(profiles: Profile[]): string {
     }
     for (const denied of p.disallowedTools ?? []) tools.delete(tool(denied));
     const names = builtins.every(t => tools.has(t)) ? '*' : [...tools].join(',') || 'none';
-    const extensions = p.isolated || p.extensions === false ? 'off' : 'dynamic';
-    const parts = [`built-ins: ${names}`, `ext: ${extensions}`];
+    const parts = [`built-ins: ${names}`];
+    if (p.isolated || p.extensions === false) parts.push('extensions: off');
     if (Array.isArray(p.model)) parts.push(p.model.length
       ? `exact models (default first): ${p.model.join(' | ')}` : 'invalid model list — cannot run');
     const pins = Object.entries({ model: string(p.model), thinking: p.thinking, inherit_context: p.inheritContext,

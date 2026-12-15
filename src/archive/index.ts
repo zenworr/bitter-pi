@@ -44,12 +44,12 @@ export default function archive(pi: ExtensionAPI) {
     label: 'Global history',
     promptGuidelines: ['The global_history_file path expires when this run ends.'],
     description:
-      'Read-only JSONL across projects (Pi, Codex, Claude Code, OpenCode). Default: user/assistant text by session with source, timestamp and role. Returns path and row count.',
+      'Read-only conversation history across projects. With no arguments, exports user and assistant text with session, source, timestamp and role. Returns JSONL path and row count.',
     parameters: Type.Object({
       session: Type.Optional(
         Type.String({
           minLength: 1,
-          description: 'Exact host:source:id. Adds tool calls/results on original host only.',
+          description: 'Optional. Copy a row’s session value to include tool calls and results for that session on its original host.',
         }),
       ),
     }),

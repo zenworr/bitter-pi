@@ -6,7 +6,7 @@ export default function (pi: ExtensionAPI) {
     name: "store_keys",
     exposure: "codemode",
     label: "Code Mode store",
-    description: "Committed keys on this branch and their size in characters, including the key. load(key) reads; store(key, undefined) deletes.",
+    description: "List persistent Code Mode keys on this session branch and their sizes in characters, including the key. Values survive compaction and resume. load(key) reads a value; store(key, undefined) deletes it.",
     parameters: Type.Object({}),
     outputSchema: Type.Array(Type.Object({ key: Type.String(), chars: Type.Integer() })),
     annotations: { readOnlyHint: true },

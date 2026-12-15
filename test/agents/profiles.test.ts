@@ -233,10 +233,10 @@ disallowed_tools: Write
 run_in_background: false`);
     const profile = load().get('audit')!;
     expect(profile.model).toEqual(ids);
-    const suffix = '(built-ins: read; ext: dynamic; exact models (default first): local/org/fast | local/other:free; pinned: run_in_background=false)';
+    const suffix = '(built-ins: read; exact models (default first): local/org/fast | local/other:free; pinned: run_in_background=false)';
     expect(roster([profile])).toBe(`- audit: Check. Report. ${suffix}`);
     expect(roster([{ ...audit, model: 'other:free', thinking: 'max', inheritContext: false, isolated: true, isolation: 'off' }]))
-      .toBe('- audit: Check. Report. (built-ins: *; ext: off; pinned: model=other:free, thinking=max, inherit_context=false, isolated=true, isolation=off)');
+      .toBe('- audit: Check. Report. (built-ins: *; extensions: off; pinned: model=other:free, thinking=max, inherit_context=false, isolated=true, isolation=off)');
   });
 
   it.each(['[]', 'null', 'false', '42', '{}', "''", "'*'", '[local/org/fast, bad]', '[local/org/fast, null]',
@@ -253,8 +253,9 @@ run_in_background: false`);
     agent('tools: ALL, ext:git, mcp__db\ndisallowedTools: Glob, MultiEdit');
     const p = load().get('review')!;
     expect(p.tools).toEqual(['ALL', 'ext:git', 'mcp__db']);
-    expect(roster([p])).toBe('- review: review (built-ins: read,bash,write,grep,ls; ext: dynamic)');
-    expect(roster([{ ...audit, tools: ['Glob', 'ext:x', 'mcp__db'] }])).toContain('built-ins: find;');
+    expect(roster([p])).toBe('- review: review (built-ins: read,bash,write,grep,ls)');
+    expect(roster([{ ...audit, tools: ['Glob', 'ext:x', 'mcp__db'] }])).toContain('built-ins: find)');
+    expect(roster([{ ...p, extensions: false }])).toContain('extensions: off');
   });
 
   it('holds a malformed override in place and recovers on edit; resumes must match the new policy', () => {
