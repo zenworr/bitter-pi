@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import extension from "../src/index.ts";
+import extension from "../../extensions/jobs.ts";
 
 test("background menu and direct commands share status and retry actions", async () => {
   const commands = new Map();

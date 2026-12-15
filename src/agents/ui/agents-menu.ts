@@ -1,7 +1,6 @@
 /**
  * agents-menu.ts — the `/agents` command: its root menu and every page below
- * it except Settings (`settings-menu.ts`), Workflows (`workflow-menu.ts`) and
- * Scheduled jobs (`schedule-menu.ts`), which it opens.
+ * it except Settings (`settings-menu.ts`).
  *
  * Running agents, agent types with their detail page (eject, disable,
  * enable), and the create wizards. The session state these read lives in
@@ -12,38 +11,29 @@ import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "
 import { join } from "node:path";
 import { type ExtensionAPI, type ExtensionCommandContext, getSettingsListTheme } from "@earendil-works/pi-coding-agent";
 import { Container, type SettingItem, SettingsList, Spacer, Text } from "@earendil-works/pi-tui";
-import { buildNewAgentFile, disableInContent, enableInContent, isEmptyStub, locateAgentFile, personalAgentsDir, projectAgentsDir, serializeAgentFile } from "../agent-file-toggle.js";
-import type { AgentManager } from "../agent-manager.js";
-import { rowDescription, sourceIndicator, sourceLegend } from "../agent-source-badge.js";
-import { BUILTIN_TOOL_NAMES, getAgentConfig, getAllTypes } from "../agent-types.js";
-import type { ModelRegistry } from "../model-resolver.js";
-import { packageNameForPath } from "../package-resources.js";
-import type { SubagentScheduler } from "../schedule.js";
-import { type AgentConfig, type AgentRecord, THINKING_LEVELS } from "../types.js";
-import { formatElapsed } from "../workflow/progress.js";
-import { isWorktreeIsolationEnabled } from "../worktree.js";
-import { agentTree } from "./agent-tree.js";
-import { getDisplayName } from "./agent-widget.js";
-import { showSchedulesMenu } from "./schedule-menu.js";
-import { selectItem } from "./select-item.js";
-import { showWorkflowsMenu, type WorkflowMenuDeps } from "./workflow-menu.js";
+import { buildNewAgentFile, disableInContent, enableInContent, isEmptyStub, locateAgentFile, personalAgentsDir, projectAgentsDir, serializeAgentFile } from "../agent-file-toggle.ts";
+import type { AgentManager } from "../agent-manager.ts";
+import { rowDescription, sourceIndicator, sourceLegend } from "../agent-source-badge.ts";
+import { BUILTIN_TOOL_NAMES, getAgentConfig, getAllTypes } from "../agent-types.ts";
+import { formatElapsed } from "../elapsed.ts";
+import type { ModelRegistry } from "../model-resolver.ts";
+import { packageNameForPath } from "../package-resources.ts";
+import { type AgentConfig, type AgentRecord, THINKING_LEVELS } from "../types.ts";
+import { isWorktreeIsolationEnabled } from "../worktree.ts";
+import { agentTree } from "./agent-tree.ts";
+import { getDisplayName } from "./agent-widget.ts";
 
 export interface AgentsMenuDeps {
   pi: ExtensionAPI;
   manager: AgentManager;
-  scheduler: SubagentScheduler;
-  /** The Workflows page's deps; its `tasks` also give the menu's run count. */
-  workflowMenuDeps: WorkflowMenuDeps;
-  isWorkflowsEnabled(): boolean;
   reloadCustomAgents(): void;
   getModelLabel(type: string, registry?: ModelRegistry): string;
-  /** The conversation overlay, shared with the Workflows page. */
   viewAgentConversation(ctx: ExtensionCommandContext, record: AgentRecord): Promise<void>;
   showSettings(ctx: ExtensionCommandContext): Promise<void>;
 }
 
 export function createAgentsMenu(deps: AgentsMenuDeps): { showAgentsMenu(ctx: ExtensionCommandContext): Promise<void> } {
-  const { pi, manager, scheduler, workflowMenuDeps, isWorkflowsEnabled, reloadCustomAgents, getModelLabel, viewAgentConversation, showSettings } = deps;
+  const { pi, manager, reloadCustomAgents, getModelLabel, viewAgentConversation, showSettings } = deps;
 
   async function showAgentsMenu(ctx: ExtensionCommandContext) {
     reloadCustomAgents();
@@ -59,15 +49,6 @@ export function createAgentsMenu(deps: AgentsMenuDeps): { showAgentsMenu(ctx: Ex
     }
     if (allNames.length > 0) {
       items.push({ value: "types", label: `Agent types (${allNames.length})` });
-    }
-    // Shown only while the scheduler is active.
-    if (scheduler.isActive()) {
-      items.push({ value: "schedules", label: `Scheduled jobs (${scheduler.list().length})` });
-    }
-    // Workflow runs, on the same terms as scheduled jobs: shown only when the
-    // feature is on, so the menu never advertises something switched off.
-    if (isWorkflowsEnabled()) {
-      items.push({ value: "workflows", label: `Workflows (${workflowMenuDeps.tasks.size})` });
     }
     items.push({ value: "create", label: "Create new agent" });
     items.push({ value: "settings", label: "Settings" });
@@ -86,24 +67,11 @@ export function createAgentsMenu(deps: AgentsMenuDeps): { showAgentsMenu(ctx: Ex
     const choice = items.find(item => item.label === label)?.value;
     if (!choice) return;
 
-    if (choice === "running") {
-      await showRunningAgents(ctx);
-      await showAgentsMenu(ctx);
-    } else if (choice === "types") {
-      await showAllAgentsList(ctx);
-      await showAgentsMenu(ctx);
-    } else if (choice === "schedules") {
-      await showSchedulesMenu(ctx, scheduler);
-      await showAgentsMenu(ctx);
-    } else if (choice === "workflows") {
-      await showWorkflowsMenu(ctx, workflowMenuDeps);
-      await showAgentsMenu(ctx);
-    } else if (choice === "create") {
-      await showCreateWizard(ctx);
-    } else if (choice === "settings") {
-      await showSettings(ctx);
-      await showAgentsMenu(ctx);
-    }
+    if (choice === "create") return showCreateWizard(ctx);
+    if (choice === "running") await showRunningAgents(ctx);
+    else if (choice === "types") await showAllAgentsList(ctx);
+    else if (choice === "settings") await showSettings(ctx);
+    await showAgentsMenu(ctx);
   }
 
   /**
@@ -177,10 +145,10 @@ export function createAgentsMenu(deps: AgentsMenuDeps): { showAgentsMenu(ctx: Ex
    * The session's agents plus their nested children, as a tree (newest
    * top-level first). Nested children are listed here as in FleetView: this
    * list keeps finished agents until eviction, so it is where a finished child
-   * stays reachable. Workflow agents stay in the workflow inspector.
+   * stays reachable.
    */
   function runningAgentsRoster() {
-    return agentTree(manager.listAgents().filter(a => a.workflowId === undefined));
+    return agentTree(manager.listAgents());
   }
 
   async function showRunningAgents(ctx: ExtensionCommandContext) {
@@ -190,17 +158,18 @@ export function createAgentsMenu(deps: AgentsMenuDeps): { showAgentsMenu(ctx: Ex
       return;
     }
 
-    // Numbered + item-paired. Two same-type agents spawned together with the
-    // same description render identically here, and resolving the choice by
-    // string match would open whichever came first.
-    const row = await selectItem(ctx.ui, "Running agents", rows, ({ record: a, prefix }) => {
-      const dn = getDisplayName(a.type);
-      // No "(running)" suffix: the row already names the status.
-      const dur = formatElapsed((a.completedAt ?? Date.now()) - a.startedAt);
-      return `${prefix}${dn} (${a.description}) · ${a.toolUses} tools · ${a.status} · ${dur}`;
+    // Pi returns the selected label. Number rows so even identical agents are distinct.
+    const width = String(rows.length).length;
+    const items = rows.map(({ record, prefix }, i) => {
+      const number = String(i + 1).padStart(width);
+      const name = getDisplayName(record.type);
+      const dur = formatElapsed((record.completedAt ?? Date.now()) - record.startedAt);
+      const label = `${number}. ${prefix}${name} (${record.description}) · ${record.toolUses} tools · ${record.status} · ${dur}`;
+      return { label, record };
     });
-    if (!row) return;
-    const record = row.record;
+    const label = await ctx.ui.select("Running agents", items.map(item => item.label));
+    const record = items.find(item => item.label === label)?.record;
+    if (!record) return;
 
     await viewAgentConversation(ctx, record);
     // Back-navigation: re-show the list

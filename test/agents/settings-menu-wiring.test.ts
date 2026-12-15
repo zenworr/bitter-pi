@@ -26,10 +26,10 @@ vi.mock("@earendil-works/pi-coding-agent", async (importOriginal) => ({
   }),
 }));
 
-import { getSessionLayout, setSessionLayout } from "../src/agent-runner.js";
-import { getCacheRetention, setCacheRetention } from "../src/cache-retention.js";
-import subagentsExtension from "../src/index.js";
-import { loadSettings } from "../src/settings.js";
+import { getSessionLayout, setSessionLayout } from "../../src/agents/agent-runner.ts";
+import { getCacheRetention, setCacheRetention } from "../../src/agents/cache-retention.ts";
+import subagentsExtension from "../../src/agents/index.ts";
+import { loadSettings } from "../../src/agents/settings.ts";
 
 let cwd: string;
 let agentDir: string;
@@ -428,7 +428,7 @@ describe("/agents → Settings writes only the changed setting", () => {
     // Package agents is on by default because no gate is set at all.
     writeJson(globalFile(), { packageAgents: false });
     const agents = boot();
-    const { ctx, page } = drivePage([...toRow(21), DEL]);
+    const { ctx, page } = drivePage([..."package agents", DOWN, DEL]);
 
     await agents(ctx);
 
@@ -664,24 +664,6 @@ describe("/agents → Settings filter and height", () => {
     expect(twice.page.closedItself).toBe(true);
   });
 
-  it("Enter on the Workflow tool exposure row saves skill", async () => {
-    const agents = boot();
-    const { ctx } = drivePage([..."workflow tool exp", DOWN, ENTER]);
-
-    await agents(ctx);
-
-    expect(readJson(globalFile())).toEqual({ workflowToolExposure: "skill" });
-  });
-
-  it("Enter twice on the Workflow tool exposure row saves deferred", async () => {
-    const agents = boot();
-    const { ctx } = drivePage([..."workflow tool exp", DOWN, ENTER, ENTER]);
-
-    await agents(ctx);
-
-    expect(readJson(globalFile())).toEqual({ workflowToolExposure: "deferred" });
-  });
-
   it("Enter on the Prompt cache retention row saves short and applies it to the next spawn", async () => {
     const agents = boot();
     const { ctx, notify } = drivePage([..."prompt cache", DOWN, ENTER]);
@@ -723,6 +705,6 @@ describe("/agents → Settings filter and height", () => {
     expect(page.lines.length).toBeLessThanOrEqual(24);
     expect(page.lines[0]).toContain("Subagent Settings");
     expect(page.screen).toMatch(/^> Report usage to session +off\b/m);
-    expect(page.screen).toContain("(31/31)");
+    expect(page.screen).toContain("(27/27)");
   });
 });

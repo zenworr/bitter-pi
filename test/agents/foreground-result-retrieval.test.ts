@@ -5,13 +5,13 @@ import { join } from "node:path";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("../src/agent-runner.js", async () => {
-  const actual = await vi.importActual<typeof import("../src/agent-runner.js")>("../src/agent-runner.js");
+vi.mock("../../src/agents/agent-runner.ts", async () => {
+  const actual = await vi.importActual<typeof import("../../src/agents/agent-runner.ts")>("../../src/agents/agent-runner.ts");
   return { ...actual, runAgent: vi.fn() };
 });
 
-import { runAgent } from "../src/agent-runner.js";
-import subagentsExtension from "../src/index.js";
+import { runAgent } from "../../src/agents/agent-runner.ts";
+import subagentsExtension from "../../src/agents/index.ts";
 
 function makePi() {
   const tools = new Map<string, any>();
@@ -81,9 +81,7 @@ describe("issue #174: foreground agent that hits max_turns", () => {
   let prevHome: string | undefined;
 
   beforeEach(() => {
-    // Hermetic cwd + global dir, scheduling off — same isolation as
-    // clear-completed-wiring.test.ts, so session_start doesn't spin a
-    // scheduler or touch the dev's filesystem.
+    // Isolate both project and global settings.
     tmpDir = mkdtempSync(join(tmpdir(), "pi-174-"));
     agentDir = mkdtempSync(join(tmpdir(), "pi-174-agentdir-"));
     prevAgentDir = process.env.PI_CODING_AGENT_DIR;
@@ -92,7 +90,7 @@ describe("issue #174: foreground agent that hits max_turns", () => {
     process.env.HOME = agentDir;
     prevCwd = process.cwd();
     mkdirSync(join(tmpDir, ".pi"), { recursive: true });
-    writeFileSync(join(tmpDir, ".pi", "subagents.json"), JSON.stringify({ schedulingEnabled: false }));
+    writeFileSync(join(tmpDir, ".pi", "subagents.json"), JSON.stringify({}));
     process.chdir(tmpDir);
   });
 

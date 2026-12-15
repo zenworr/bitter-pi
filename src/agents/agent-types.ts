@@ -6,9 +6,9 @@
  */
 
 import { createCodingTools, createReadOnlyTools } from "@earendil-works/pi-coding-agent";
-import { DEFAULT_AGENTS } from "./default-agents.js";
-import type { ToolDescriptionMode } from "./settings.js";
-import type { AgentConfig } from "./types.js";
+import { DEFAULT_AGENTS } from "./default-agents.ts";
+import type { ToolDescriptionMode } from "./settings.ts";
+import type { AgentConfig } from "./types.ts";
 
 /**
  * All known built-in tool names, derived from pi's own tool factories rather
@@ -44,7 +44,7 @@ export const NO_FALLBACK = "none";
  * `subagents.json` (`fallbackSubagent`).
  *
  * Module state rather than an index.ts closure because every caller-supplied
- * spawn path needs it — the Agent tool, the scheduler, and cross-extension RPC.
+ * spawn path needs it — the Agent tool and cross-extension RPC.
  */
 let fallbackSubagent: string | undefined;
 
@@ -161,7 +161,7 @@ export type SpawnTypeResolution =
 /**
  * Resolve a caller-supplied agent type against a registry, applying the
  * `fallbackSubagent` policy. The single decision point for every caller-supplied
- * spawn — the Agent tool, the scheduler, cross-extension RPC, and the nested
+ * spawn — the Agent tool, cross-extension RPC, and the nested
  * tools — so a type that fails here never reaches `runAgent`, where `getConfig`
  * would silently substitute general-purpose.
  *

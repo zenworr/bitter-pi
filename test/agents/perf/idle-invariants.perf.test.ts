@@ -6,8 +6,8 @@
  * the parent session stays open, and neither shows up in a functional test.
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { AgentWidget } from "../../src/ui/agent-widget.js";
-import { getSessionContextPercent } from "../../src/usage.js";
+import { AgentWidget } from "../../../src/agents/ui/agent-widget.ts";
+import { getSessionContextPercent } from "../../../src/agents/usage.ts";
 import { makeFleet, mountWidget } from "../helpers/perf-fixtures.js";
 
 afterEach(() => vi.useRealTimers());

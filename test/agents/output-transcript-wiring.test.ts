@@ -3,15 +3,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("../src/agent-runner.js", async () => {
-  const actual = await vi.importActual<typeof import("../src/agent-runner.js")>("../src/agent-runner.js");
+vi.mock("../../src/agents/agent-runner.ts", async () => {
+  const actual = await vi.importActual<typeof import("../../src/agents/agent-runner.ts")>("../../src/agents/agent-runner.ts");
   return { ...actual, runAgent: vi.fn() };
 });
 
 // Only the filesystem side is faked; the transcript default is real module
 // state (both spawn paths read it there), so it must be reset between tests.
-vi.mock("../src/output-file.js", async () => {
-  const actual = await vi.importActual<typeof import("../src/output-file.js")>("../src/output-file.js");
+vi.mock("../../src/agents/output-file.ts", async () => {
+  const actual = await vi.importActual<typeof import("../../src/agents/output-file.ts")>("../../src/agents/output-file.ts");
   return {
     ...actual,
     createOutputFilePath: vi.fn(() => "/tmp/fake-subagent.output"),
@@ -20,9 +20,9 @@ vi.mock("../src/output-file.js", async () => {
   };
 });
 
-import { runAgent } from "../src/agent-runner.js";
-import subagentsExtension from "../src/index.js";
-import { createOutputFilePath, getOutputTranscriptDefault, setOutputTranscriptDefault, streamToOutputFile, writeInitialEntry } from "../src/output-file.js";
+import { runAgent } from "../../src/agents/agent-runner.ts";
+import subagentsExtension from "../../src/agents/index.ts";
+import { createOutputFilePath, getOutputTranscriptDefault, setOutputTranscriptDefault, streamToOutputFile, writeInitialEntry } from "../../src/agents/output-file.ts";
 
 function makePi() {
   const tools = new Map<string, any>();
@@ -78,7 +78,7 @@ describe("output_transcript agent wiring", () => {
     process.env.PI_CODING_AGENT_DIR = agentDir;
     process.env.HOME = agentDir;
     mkdirSync(join(cwd, ".pi"), { recursive: true });
-    writeFileSync(join(cwd, ".pi", "subagents.json"), JSON.stringify({ schedulingEnabled: false }));
+    writeFileSync(join(cwd, ".pi", "subagents.json"), JSON.stringify({}));
     mkdirSync(join(agentDir, "agents"), { recursive: true });
     process.chdir(cwd);
     vi.mocked(runAgent).mockImplementation(async (_ctx, _type, _prompt, options) => {
@@ -102,7 +102,7 @@ describe("output_transcript agent wiring", () => {
   });
 
   it("creates no transcript when a custom agent sets output_transcript false", async () => {
-    writeFileSync(join(cwd, ".pi", "subagents.json"), JSON.stringify({ schedulingEnabled: false, outputTranscript: true }));
+    writeFileSync(join(cwd, ".pi", "subagents.json"), JSON.stringify({ outputTranscript: true }));
     writeFileSync(join(agentDir, "agents", "sensitive.md"), `---\ndescription: Sensitive in-memory agent\noutput_transcript: false\n---\n\nKeep data in memory.`);
     const { pi, tools, lifecycle } = makePi();
     subagentsExtension(pi);
@@ -122,7 +122,7 @@ describe("output_transcript agent wiring", () => {
   });
 
   it("also suppresses the background transcript", async () => {
-    writeFileSync(join(cwd, ".pi", "subagents.json"), JSON.stringify({ schedulingEnabled: false, outputTranscript: true }));
+    writeFileSync(join(cwd, ".pi", "subagents.json"), JSON.stringify({ outputTranscript: true }));
     writeFileSync(join(agentDir, "agents", "sensitive.md"), `---\ndescription: Sensitive in-memory agent\noutput_transcript: false\nrun_in_background: true\n---\n\nKeep data in memory.`);
     const { pi, tools, lifecycle } = makePi();
     subagentsExtension(pi);
@@ -142,7 +142,7 @@ describe("output_transcript agent wiring", () => {
   });
 
   it("streams transcripts when enabled in subagents.json", async () => {
-    writeFileSync(join(cwd, ".pi", "subagents.json"), JSON.stringify({ schedulingEnabled: false, outputTranscript: true }));
+    writeFileSync(join(cwd, ".pi", "subagents.json"), JSON.stringify({ outputTranscript: true }));
     const { pi, tools, lifecycle } = makePi();
     subagentsExtension(pi);
 
@@ -161,7 +161,7 @@ describe("output_transcript agent wiring", () => {
   });
 
   it.each([undefined, false])("writes no transcript with outputTranscript: %s", async (outputTranscript) => {
-    writeFileSync(join(cwd, ".pi", "subagents.json"), JSON.stringify({ schedulingEnabled: false, outputTranscript }));
+    writeFileSync(join(cwd, ".pi", "subagents.json"), JSON.stringify({ outputTranscript }));
     const { pi, tools, lifecycle } = makePi();
     subagentsExtension(pi);
 
@@ -180,7 +180,7 @@ describe("output_transcript agent wiring", () => {
   });
 
   it("lets agent frontmatter output_transcript true override a project outputTranscript false", async () => {
-    writeFileSync(join(cwd, ".pi", "subagents.json"), JSON.stringify({ schedulingEnabled: false, outputTranscript: false }));
+    writeFileSync(join(cwd, ".pi", "subagents.json"), JSON.stringify({ outputTranscript: false }));
     writeFileSync(join(agentDir, "agents", "audited.md"), `---\ndescription: Always keeps a transcript\noutput_transcript: true\n---\n\nWrite a transcript regardless of the project default.`);
     const { pi, tools, lifecycle } = makePi();
     subagentsExtension(pi);

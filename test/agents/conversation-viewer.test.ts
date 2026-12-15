@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { AgentRecord } from "../src/types.js";
-import type { ViewerBackgroundAction } from "../src/ui/conversation-viewer.js";
+import type { AgentRecord } from "../../src/agents/types.ts";
+import type { ViewerBackgroundAction } from "../../src/agents/ui/conversation-viewer.ts";
 
 // ── Mock wrapTextWithAnsi ──────────────────────────────────────────────
 // We need to control what wrapTextWithAnsi returns to simulate the
@@ -45,7 +45,7 @@ vi.mock("@earendil-works/pi-tui", async (importOriginal) => {
 // Must import AFTER vi.mock declaration (vitest hoists vi.mock but the
 // dynamic import of the test subject must happen after)
 const { visibleWidth } = await import("@earendil-works/pi-tui");
-const { ConversationViewer, RESULT_MAX_CHARS } = await import("../src/ui/conversation-viewer.js");
+const { ConversationViewer, RESULT_MAX_CHARS } = await import("../../src/agents/ui/conversation-viewer.ts");
 
 // ── Helpers ────────────────────────────────────────────────────────────
 

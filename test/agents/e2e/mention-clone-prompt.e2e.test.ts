@@ -38,7 +38,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { runMentionClone } from "../../src/mention-clone.js";
+import { runMentionClone } from "../../../src/agents/mention-clone.ts";
 import { fauxModelBackend } from "../helpers/faux-model-backend.js";
 import { registerFauxProvider } from "../helpers/pi-ai.js";
 

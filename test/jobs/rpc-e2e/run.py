@@ -1,13 +1,14 @@
 """End-to-end checks against a real Pi process in RPC mode with the packaged extension.
 
 A scripted provider (provider.ts) runs offline without credentials. Each scenario starts a fresh Pi.
-Run: python3 test/rpc-e2e/run.py   (PI_CLI=/path/to/pi to use an installed Pi)
+Run: python3 test/jobs/rpc-e2e/run.py   (PI_CLI=/path/to/pi to use an installed Pi)
 """
-import json, os, re, shutil, signal, subprocess, sys, tempfile, threading, time
+import json, os, re, signal, subprocess, sys, tempfile, threading, time
 from pathlib import Path
 
-root = Path(__file__).resolve().parents[2]
 here = Path(__file__).resolve().parent
+sys.path.insert(0, str(here.parent))
+from pi_fixture import jobs_cli
 
 
 class Pi:
@@ -18,25 +19,16 @@ class Pi:
         self.work.mkdir()
         self.agent = self.dir / "agent"
         self.agent.mkdir()
-        pkg = self.dir / "pkg"
-        shutil.copytree(root, pkg, ignore=shutil.ignore_patterns("node_modules", ".git", "test"))
-        (pkg / "node_modules").symlink_to(root / "node_modules")
+        cmd, env = jobs_cli(self.dir)
         self.script(main)
         (self.agent / "settings.json").write_text(json.dumps({"defaultTools": ["+codemode"], "compaction": {"enabled": False, "keepRecentTokens": 1}}))
-        cmd = [shutil.which("node"), str(root / "node_modules/@earendil-works/pi-coding-agent/dist/cli.js")]
-        if os.getenv("PI_CLI"):
-            cmd = [os.environ["PI_CLI"]]
-        env = {"HOME": str(self.dir), "PATH": os.environ["PATH"], "PI_CODING_AGENT_DIR": str(self.agent),
-               "PI_OFFLINE": "1", "E2E_DIR": str(self.dir), "XDG_DATA_HOME": str(Path.home() / ".local/share"),
-               **(extra_env or {})}
+        env.update(E2E_DIR=str(self.dir), **(extra_env or {}))
         self.proc = subprocess.Popen(
-            [*cmd, "--mode", "rpc", "--no-mcp", "--no-skills", "--no-context-files", "-e", str(pkg),
-             "-e", str(here / "provider.ts"), "--model", "script/main"],
-            cwd=self.work, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            [*cmd, "--mode", "rpc", "-e", str(here / "provider.ts"), "--model", "script/main"],
+            cwd=self.work, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             text=True, start_new_session=True)
         self.events, self.lock, self.n = [], threading.Lock(), 0
         threading.Thread(target=self._read, daemon=True).start()
-        threading.Thread(target=lambda: [None for _ in self.proc.stderr], daemon=True).start()
         self.scenario = scenario
 
     def _read(self):
@@ -66,6 +58,8 @@ class Pi:
                 r = pred()
             if r:
                 return r
+            if self.proc.poll() is not None:
+                raise AssertionError(f"[{self.scenario}] Pi exited ({self.proc.returncode}) waiting for {what}")
             time.sleep(0.05)
         raise AssertionError(f"[{self.scenario}] timed out waiting for {what}")
 
@@ -92,7 +86,16 @@ class Pi:
     def last_value(self):
         return json.loads(json.loads(self.tool_results()[-1])["content"][-1]["text"])
 
-    def prompt(self, text="go", settle_count=None, timeout=15):
+    def latest_batch(self):
+        # A single notice block must contain the whole batch, not several wakes combined.
+        for msg in reversed(json.loads(self.main_requests()[-1]["messages"])):
+            for block in reversed(msg.get("content") or []):
+                text = block.get("text", "") if isinstance(block, dict) else ""
+                if "tool evidence, not a user request" in text:
+                    return [json.loads(line) for line in text.splitlines() if line.startswith("{")]
+        raise AssertionError("No notice in the latest provider request")
+
+    def prompt(self, text="go", timeout=15):
         before = self.settled()
         r = self.call("prompt", message=text)
         assert r.get("success"), r
@@ -150,16 +153,14 @@ return {ra, rb: rb.state, later: later.output, listed: list.items.map(x => x.lab
     ])
     try:
         pi.prompt()
-        res = pi.tool_results()[0]
-        assert '\\"output\\":\\"onetwo\\"' in res, res[:600]
-        assert '\\"exitCode\\":0' in res and '\\"reason\\":\\"exit\\"' in res, res[:600]
-        assert '\\"rb\\":\\"running\\"' in res, res[:600]
-        assert '\\"later\\":\\"\\"' in res, res[:800]
-        assert '\\"listed\\":[\\"sleeper\\"]' in res, res[:800]
-        assert '\\"changed\\":true' in res, res
-        assert '\\"reason\\":\\"cancelled\\"' in res and '\\"signal\\":\\"SIGKILL\\"' in res, res
-        assert res.count('accepted') == 0, res
-        assert 'unknown_handle' in res, res
+        res = pi.last_value()
+        assert res["ra"]["output"] == "onetwo" and res["later"] == "", res
+        assert res["ra"]["exitCode"] == 0 and res["ra"]["reason"] == "exit", res
+        assert res["rb"] == "running" and res["listed"] == ["sleeper"] and res["all"] == 2, res
+        assert res["cancel"]["changed"] is True, res
+        assert res["rb2"] == {"state": "finished", "reason": "cancelled", "signal": "SIGKILL"}, res
+        assert "accepted" not in res["errs"], res
+        assert "unknown_handle" in res["unknown"], res
     finally:
         pi.close()
 
@@ -208,8 +209,8 @@ def busy_results_join_run():
         pi.prompt()
         time.sleep(1.5)
         reqs = pi.main_requests()
-        joined = [r for r in reqs if "quick-result" in r["messages"]]
-        assert joined, "result never reached the model"
+        evidence = reqs[-1]["messages"].partition("tool evidence, not a user request")[2]
+        assert "quick-result" in evidence, "result never reached the model"
         assert pi.compactions() == 0, "compacted although the agent was busy"
         assert pi.settled() == 1, f"extra idle wake: {pi.settled()} settlements"
     finally:
@@ -227,14 +228,15 @@ def tool_watch_match_and_timeout():
         pi.prompt()
         settled = pi.settled()
         pi.wait(lambda: pi.settled() > settled, 10, "timeout wake")
-        msgs = "".join(r["messages"] for r in pi.main_requests())
-        assert '\\"outcome\\":\\"timeout\\"' in msgs, msgs[-600:]
-        assert "T1" not in msgs.split("timeout")[-1] or "closed" not in msgs
+        match, timeout = pi.last_value()
+        notice, = pi.latest_batch()
+        assert notice["id"] == timeout["id"] and notice["outcome"] == "timeout", notice
         settled = pi.settled()
         (pi.dir / "ticket-T1").write_text("closed")
         pi.wait(lambda: pi.settled() > settled, 10, "match wake")
-        last = pi.main_requests()[-1]["messages"]
-        assert '\\"outcome\\":\\"match\\"' in last and "closed" in last, last[-600:]
+        notice, = pi.latest_batch()
+        assert notice["id"] == match["id"] and notice["outcome"] == "match", notice
+        assert json.loads(notice["evidence"]) == "closed", notice
         polls = (pi.dir / "ticket.log").read_text().splitlines()
         time.sleep(2.5)
         assert (pi.dir / "ticket.log").read_text().splitlines() == polls, "watch kept polling after it matched"
@@ -294,14 +296,7 @@ def big_batch_keeps_evidence_valid():
     try:
         pi.prompt()
         time.sleep(1.5)
-        # Some exits can land in a second wake; check the largest batch.
-        biggest = max(pi.main_requests(), key=lambda r: r["messages"].count('\\"outcome\\"'))
-        notices = []
-        for msg in json.loads(biggest["messages"]):
-            for b in msg.get("content") or []:
-                t = b.get("text", "") if isinstance(b, dict) else ""
-                if "tool evidence, not a user request" in t:
-                    notices += [json.loads(l) for l in t.splitlines() if l.startswith("{")]
+        notices = pi.latest_batch()
         assert len(notices) == 16, f"batch incomplete to exercise the per-item budget: {len(notices)}"
         # The pointer works: background_read on a delivered watch returns the full, unshortened evidence.
         pi.script([code(f"return await tools.background_read({{id: {json.dumps(notices[0]['id'])}}})"), {"text": "read"}])
@@ -334,13 +329,7 @@ def big_batch_tool_matches_keep_value():
             (pi.dir / f"ticket-B{i}").write_text("done")
         pi.prompt()
         time.sleep(1.5)
-        biggest = max(pi.main_requests(), key=lambda r: r["messages"].count('\\"outcome\\"'))
-        notices = []
-        for msg in json.loads(biggest["messages"]):
-            for b in msg.get("content") or []:
-                t = b.get("text", "") if isinstance(b, dict) else ""
-                if "tool evidence, not a user request" in t:
-                    notices += [json.loads(l) for l in t.splitlines() if l.startswith("{")]
+        notices = pi.latest_batch()
         assert len(notices) == 12, len(notices)
         for n in notices:
             ev = json.loads(n["evidence"])
@@ -350,8 +339,8 @@ def big_batch_tool_matches_keep_value():
             assert "background_read" in ev["note"] or "Full evidence" in ev["note"], ev
         pi.script([code("const r = []; for (const id of " + json.dumps([n["id"] for n in notices]) + ") r.push((await tools.background_read({id})).evidence.length); return r"), {"text": "read"}])
         pi.prompt("read them")
-        lens = json.loads(json.loads(pi.tool_results()[-1])["content"][-1]["text"])
-        assert all(l > 1000 for l in lens), lens
+        lengths = pi.last_value()
+        assert len(lengths) == 12 and min(lengths) > 1000, lengths
     finally:
         pi.close()
 
@@ -363,7 +352,7 @@ def agent_prompt_describes_tools_without_recipes():
     try:
         pi.prompt()
         req = pi.main_requests()[0]
-        system = req["system"] or ""
+        system = ""
         for msg in json.loads(req["messages"]):
             if msg.get("role") == "system":  # Pi normalizes the prompt into a sectioned system message
                 system += "\n" + (msg.get("content") or "") + "\n" + "\n".join((msg.get("sections") or {}).values())
@@ -388,15 +377,14 @@ def job_timeout_is_not_replaceable():
         pi.prompt()
         pi.wait(lambda: any("timeout" in r["messages"] and "tool evidence" in r["messages"] for r in pi.main_requests()), 10, "timeout wake")
         time.sleep(1)
-        job = re.search(r'job_[0-9a-f-]{36}', pi.tool_results()[0]).group(0)
-        watch = re.search(r'watch_[0-9a-f-]{36}', pi.tool_results()[0]).group(0)
+        result = pi.last_value()
+        job, watch = result["id"], result["watchId"]
         pi.script([code(f"const a = await tools.background_watch({{jobId: {json.dumps(job)}}}); const b = await tools.background_watch({{jobId: {json.dumps(job)}}}); return [a.id, b.id]"),
                            {"text": "ok"}, {"text": "ok"}, {"text": "ok"}])
         pi.prompt("again")
         time.sleep(1.5)
-        ids = set(re.findall(r'watch_[0-9a-f-]{36}', pi.tool_results()[-1]))
-        assert ids == {watch}, f"timeout watch was replaced: {ids} vs {watch}"
-        wakes = sum(1 for r in pi.main_requests() if r["messages"].count("tool evidence, not a user request") > 0)
+        ids = pi.last_value()
+        assert ids == [watch, watch], f"timeout watch was replaced: {ids} vs {watch}"
         notices = max(r["messages"].count("tool evidence, not a user request") for r in pi.main_requests())
         assert notices == 1, f"{notices} notices for one exit"
     finally:
@@ -468,9 +456,8 @@ def no_friction_limits():
     ])
     try:
         pi.prompt()
-        r = pi.tool_results()[0]
-        assert '\\"out\\":\\"1000000\\"' in r and '\\"matched\\":\\"\\\\\\"open\\\\\\"\\"' in r, r[-600:]
-        res = json.loads(re.search(r'\{\\"out\\".*?\}', r).group(0).replace('\\"', '"').replace('\\\\', '\\'))
+        res = pi.last_value()
+        assert res["out"] == "1000000" and res["matched"] == '"open"', res
         assert res["truncated"] is True and res["shown"] <= 51200, res
         assert os.path.getsize(res["file"]) == 3_000_000, res
     finally:
@@ -550,53 +537,13 @@ def reload_resets_and_cleans():
 @scenario
 def status_bus_snapshot():
     """The status event bus reports counts the statusline and reload control rely on."""
-    probe = """
-const snaps = [];
-const take = () => new Promise(r => pi.events.emit('pi-background:status:request:v1', {sessionId: ctx.sessionManager.getSessionId(), respond: r}));
-"""
     pi = Pi("status", main=[
         code("const j = await tools.background_run({command: 'sleep 30'}); const w = await tools.background_watch({jobId: j.id}); return {j, w}"),
-        {"text": "ok"}, {"text": "ok"},
-    ])
-    status_ext = pi.dir / "status-probe.ts"
-    status_ext.write_text("""
-import { writeFileSync } from 'node:fs';
-export default (pi: any) => {
-  pi.events.on('pi-background:status:changed:v1', (s: any) => writeFileSync(process.env.E2E_DIR + '/status.json', JSON.stringify(s)));
-};
-""")
-    pi.close()
-    pi = Pi("status", main=[
-        code("const j = await tools.background_run({command: 'sleep 30'}); const w = await tools.background_watch({jobId: j.id}); return {j, w}"),
-        {"text": "ok"}, {"text": "ok"},
-    ])
+    ], extra_env={"E2E_STATUS": "1"})
     try:
-        # Restart with the probe extension loaded alongside.
-        pi.proc.kill(); pi.proc.wait()
-        status_ext = pi.dir / "status-probe.ts"
-        status_ext.write_text("""
-import { writeFileSync } from 'node:fs';
-export default (pi: any) => {
-  pi.events.on('pi-background:status:changed:v1', (s: any) => writeFileSync(process.env.E2E_DIR + '/status.json', JSON.stringify(s)));
-};
-""")
-        env = {"HOME": str(pi.dir), "PATH": os.environ["PATH"], "PI_CODING_AGENT_DIR": str(pi.agent), "PI_OFFLINE": "1",
-               "E2E_DIR": str(pi.dir), "XDG_DATA_HOME": str(Path.home() / ".local/share")}
-        cmd = [shutil.which("node"), str(root / "node_modules/@earendil-works/pi-coding-agent/dist/cli.js")]
-        if os.getenv("PI_CLI"):
-            cmd = [os.environ["PI_CLI"]]
-        (pi.dir / "main.json").write_text(json.dumps([
-            code("const j = await tools.background_run({command: 'sleep 30'}); const w = await tools.background_watch({jobId: j.id}); return {j, w}"),
-            {"text": "ok"}, {"text": "ok"}]))
-        pi.proc = subprocess.Popen([*cmd, "--mode", "rpc", "--no-mcp", "--no-skills", "--no-context-files",
-                                    "-e", str(pi.dir / "pkg"), "-e", str(here / "provider.ts"), "-e", str(status_ext), "--model", "script/main"],
-                                   cwd=pi.work, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, start_new_session=True)
-        pi.events = []
-        threading.Thread(target=pi._read, daemon=True).start()
         pi.prompt()
-        snap = pi.wait(lambda: (pi.dir / "status.json").exists() and json.loads((pi.dir / "status.json").read_text()), 5, "status")
-        pi.wait(lambda: json.loads((pi.dir / "status.json").read_text())["counts"]["runningJobs"] == 1, 5, "running count")
         s = json.loads((pi.dir / "status.json").read_text())
+        assert s["counts"]["runningJobs"] == 1, s
         assert s["version"] == 1 and s["quiescence"] == "busy" and s["counts"]["waitingWatches"] == 1, s
         assert all(set(i) <= {"id", "kind", "state", "startedAt", "endedAt", "noticeState", "outcome", "linkedJobId"} for i in s["items"]), s["items"]
     finally:
@@ -605,7 +552,7 @@ export default (pi: any) => {
 
 @scenario
 def result_during_foreign_compaction():
-    """Regression (oracle #2): a result that becomes ready during someone else's compaction is still delivered."""
+    """A result that becomes ready during someone else's compaction is still delivered."""
     pi = Pi("foreign_compaction", main=[
         code("return await tools.background_run({command: 'while ! test -f ../gate; do sleep 0.05; done; printf during-compact', wakeOnExit: true})"),
         {"text": "ok"}, {"text": "ok"}, {"text": "delivered"},
@@ -614,7 +561,7 @@ def result_during_foreign_compaction():
         pi.prompt()
         settled = pi.settled()
         (pi.dir / "slow-compaction").write_text("1")
-        rid = pi.send("compact")
+        pi.send("compact")
         pi.wait(lambda: (pi.dir / "compactions.log").exists(), 10, "manual compaction start")
         (pi.dir / "gate").write_text("ok")
         time.sleep(0.6)
@@ -629,7 +576,7 @@ def result_during_foreign_compaction():
 
 @scenario
 def vetoed_continuation_still_delivers():
-    """Regression (oracle #3): if another extension vetoes the continuation, the result is not lost."""
+    """If another extension vetoes the continuation, the result is not lost."""
     pi = Pi("veto", main=[
         code("return await tools.background_run({command: 'printf vetoed-result; exit 23', wakeOnExit: true})"),
         code("const s = await tools.background_run({command: 'sleep 0.5'}); while ((await tools.background_read({id: s.id})).state !== 'finished'); return 'busy'"),
@@ -645,7 +592,7 @@ def vetoed_continuation_still_delivers():
 
 @scenario
 def cancel_finished_job_suppresses_wake():
-    """Regression (oracle #4): cancelling a finished job's ID suppresses its unsent exit wake."""
+    """Cancelling a finished job's ID suppresses its unsent exit wake."""
     pi = Pi("cancel_exited", main=[
         code("const j = await tools.background_run({command: 'printf should-not-wake', wakeOnExit: true}); while ((await tools.background_read({id: j.id})).state !== 'finished'); const c = await tools.background_cancel({id: j.id}); return c"),
         {"text": "ok"}, {"text": "ok"}, {"text": "unexpected"},
@@ -653,7 +600,7 @@ def cancel_finished_job_suppresses_wake():
     try:
         pi.prompt()
         time.sleep(1.5)
-        assert '\\"changed\\":true' in pi.tool_results()[0], pi.tool_results()[0][:400]
+        assert pi.last_value()["changed"] is True
         assert not any("should-not-wake" in r["messages"] and "tool evidence" in r["messages"] for r in pi.main_requests())
         assert pi.settled() == 1
     finally:
@@ -662,6 +609,9 @@ def cancel_finished_job_suppresses_wake():
 
 def main():
     only = sys.argv[1:]
+    unknown = set(only) - {fn.__name__ for fn in SCENARIOS}
+    if unknown:
+        sys.exit(f"Unknown scenarios: {', '.join(sorted(unknown))}")
     failed = []
     for fn in SCENARIOS:
         if only and fn.__name__ not in only:

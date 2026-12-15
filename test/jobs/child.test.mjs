@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { setTimeout as delay } from "node:timers/promises";
-import { controller } from "../src/controller.ts";
+import { controller } from "../../src/jobs/controller.mjs";
 
 function child(t, patch) {
   const handlers = new Map(),

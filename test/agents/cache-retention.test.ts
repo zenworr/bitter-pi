@@ -1,6 +1,6 @@
 import type { AgentSession } from "@earendil-works/pi-coding-agent";
 import { describe, expect, it, vi } from "vitest";
-import { installCacheRetention } from "../src/cache-retention.js";
+import { installCacheRetention } from "../../src/agents/cache-retention.ts";
 
 /** A session whose stream function records the options of each call. */
 function fakeSession() {

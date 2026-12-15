@@ -14,13 +14,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("../src/agent-runner.js", async () => {
-  const actual = await vi.importActual<typeof import("../src/agent-runner.js")>("../src/agent-runner.js");
+vi.mock("../../src/agents/agent-runner.ts", async () => {
+  const actual = await vi.importActual<typeof import("../../src/agents/agent-runner.ts")>("../../src/agents/agent-runner.ts");
   return { ...actual, runAgent: vi.fn() };
 });
 
-import { runAgent } from "../src/agent-runner.js";
-import subagentsExtension from "../src/index.js";
+import { runAgent } from "../../src/agents/agent-runner.ts";
+import subagentsExtension from "../../src/agents/index.ts";
 
 function makePi() {
   const tools = new Map<string, any>();
@@ -88,7 +88,7 @@ describe("FleetView wiring (real extension lifecycle)", () => {
     mkdirSync(join(tmpDir, ".pi"), { recursive: true });
     // async join → completion routes straight to sendIndividualNudge (no batch
     // debounce), so fleet.onAgentFinished fires synchronously on the result.
-    writeFileSync(join(tmpDir, ".pi", "subagents.json"), JSON.stringify({ schedulingEnabled: false, defaultJoinMode: "async" }));
+    writeFileSync(join(tmpDir, ".pi", "subagents.json"), JSON.stringify({ defaultJoinMode: "async" }));
     process.chdir(tmpDir);
   });
 

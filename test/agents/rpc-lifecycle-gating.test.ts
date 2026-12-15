@@ -20,13 +20,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("../src/agent-runner.js", async () => {
-  const actual = await vi.importActual<typeof import("../src/agent-runner.js")>("../src/agent-runner.js");
+vi.mock("../../src/agents/agent-runner.ts", async () => {
+  const actual = await vi.importActual<typeof import("../../src/agents/agent-runner.ts")>("../../src/agents/agent-runner.ts");
   return { ...actual, runAgent: vi.fn() };
 });
 
-import { runAgent } from "../src/agent-runner.js";
-import subagentsExtension from "../src/index.js";
+import { runAgent } from "../../src/agents/agent-runner.ts";
+import subagentsExtension from "../../src/agents/index.ts";
 
 const RPC_CHANNELS = ["subagents:rpc:ping", "subagents:rpc:spawn", "subagents:rpc:stop", "subagents:rpc:consume", "subagents:rpc:steer", "subagents:rpc:get", "subagents:rpc:list"] as const;
 
@@ -87,8 +87,7 @@ describe("issue #142: RPC handlers + subagents:ready are gated on session_start"
   let prevHome: string | undefined;
 
   beforeEach(() => {
-    // Hermetic cwd + global dir with scheduling off, so session_start doesn't
-    // spin a scheduler or touch the dev's filesystem — isolates the RPC wiring.
+    // Isolate both project and global settings.
     tmpDir = mkdtempSync(join(tmpdir(), "pi-142-"));
     agentDir = mkdtempSync(join(tmpdir(), "pi-142-agentdir-"));
     prevAgentDir = process.env.PI_CODING_AGENT_DIR;
@@ -97,7 +96,7 @@ describe("issue #142: RPC handlers + subagents:ready are gated on session_start"
     process.env.HOME = agentDir;
     prevCwd = process.cwd();
     mkdirSync(join(tmpDir, ".pi"), { recursive: true });
-    writeFileSync(join(tmpDir, ".pi", "subagents.json"), JSON.stringify({ schedulingEnabled: false }));
+    writeFileSync(join(tmpDir, ".pi", "subagents.json"), JSON.stringify({}));
     process.chdir(tmpDir);
   });
 
@@ -361,7 +360,7 @@ describe("issue #142: RPC handlers + subagents:ready are gated on session_start"
   });
 
   it("subagents:rpc:list marks a `group` member held for its turn or its siblings, unless already read", async () => {
-    writeFileSync(join(tmpDir, ".pi", "subagents.json"), JSON.stringify({ schedulingEnabled: false, defaultJoinMode: "group" }));
+    writeFileSync(join(tmpDir, ".pi", "subagents.json"), JSON.stringify({ defaultJoinMode: "group" }));
     const { pi, tools, lifecycle, busHandlers } = makePi();
     subagentsExtension(pi);
     // A parent turn is in flight while `signal` is set: group spawns made now

@@ -29,10 +29,10 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createAgentSession, DefaultResourceLoader, SessionManager } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { extensionCanonicalName, runAgent } from "../src/agent-runner.js";
-import { registerAgents } from "../src/agent-types.js";
-import { loadCustomAgents } from "../src/custom-agents.js";
-import type { AgentConfig } from "../src/types.js";
+import { extensionCanonicalName, runAgent } from "../../src/agents/agent-runner.ts";
+import { registerAgents } from "../../src/agents/agent-types.ts";
+import { loadCustomAgents } from "../../src/agents/custom-agents.ts";
+import type { AgentConfig } from "../../src/agents/types.ts";
 import { registerFauxProvider } from "./helpers/pi-ai.js";
 
 // These tests spin up the REAL pi-mono runtime (loader + dynamic extension

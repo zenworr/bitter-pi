@@ -1,8 +1,8 @@
 import { createBashToolDefinition, createEditToolDefinition, initTheme, type ToolRenderers } from "@earendil-works/pi-coding-agent";
 import { stripTerminalSequences, Text } from "@earendil-works/pi-tui";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import type { AgentRecord } from "../src/types.js";
-import { ConversationViewer } from "../src/ui/conversation-viewer.js";
+import type { AgentRecord } from "../../src/agents/types.ts";
+import { ConversationViewer } from "../../src/agents/ui/conversation-viewer.ts";
 
 /**
  * Tool blocks are drawn by pi's own `ToolExecutionComponent`, which reads pi's

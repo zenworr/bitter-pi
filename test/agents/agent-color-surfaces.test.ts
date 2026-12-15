@@ -1,10 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { registerAgents } from "../src/agent-types.js";
-import subagentsExtension from "../src/index.js";
-import type { AgentConfig, AgentRecord } from "../src/types.js";
-import { type AgentActivity, AgentWidget } from "../src/ui/agent-widget.js";
-import { ConversationViewer } from "../src/ui/conversation-viewer.js";
-import { FleetList, type FleetUICtx } from "../src/ui/fleet-list.js";
+import { registerAgents } from "../../src/agents/agent-types.ts";
+import subagentsExtension from "../../src/agents/index.ts";
+import type { AgentConfig, AgentRecord } from "../../src/agents/types.ts";
+import { type AgentActivity, AgentWidget } from "../../src/agents/ui/agent-widget.ts";
+import { ConversationViewer } from "../../src/agents/ui/conversation-viewer.ts";
+import { FleetList, type FleetUICtx } from "../../src/agents/ui/fleet-list.ts";
 
 const TYPE = "colored-reviewer";
 const DISPLAY_NAME = "Code Reviewer";

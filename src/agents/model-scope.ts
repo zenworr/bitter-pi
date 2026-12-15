@@ -8,10 +8,10 @@
  */
 
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { isModelInScope, type ModelRegistryRef, readEnabledModels, resolveEnabledModels } from "./enabled-models.js";
-import type { resolveAgentInvocationConfig } from "./invocation-config.js";
-import { resolveModel } from "./model-resolver.js";
-import type { AgentConfig } from "./types.js";
+import { isModelInScope, type ModelRegistryRef, readEnabledModels, resolveEnabledModels } from "./enabled-models.ts";
+import type { resolveAgentInvocationConfig } from "./invocation-config.ts";
+import { resolveModel } from "./model-resolver.ts";
+import type { AgentConfig } from "./types.ts";
 
 /** A continuation must keep the original model AND satisfy the current profile. */
 export function resumeModelError(

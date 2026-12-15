@@ -1,8 +1,8 @@
 import type { AgentSession, AgentSessionEventListener } from "@earendil-works/pi-coding-agent";
 import { Input, ScrollView, type ScrollViewScrollbar, type Terminal, Text, type TUI, TuiAltScreen, type TuiMode, type TuiMouseEvent, VStack, visibleWidth } from "@earendil-works/pi-tui";
 import { describe, expect, it, vi } from "vitest";
-import type { AgentRecord } from "../src/types.js";
-import { ConversationViewer, getConversationOverlayOptions } from "../src/ui/conversation-viewer.js";
+import type { AgentRecord } from "../../src/agents/types.ts";
+import { ConversationViewer, getConversationOverlayOptions } from "../../src/agents/ui/conversation-viewer.ts";
 
 function setup(rows = 20, columns = 100, host?: TUI, scrollbar: ScrollViewScrollbar = "always", mode: TuiMode = "fullscreen") {
   const terminal = { rows, columns };

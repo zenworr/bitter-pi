@@ -19,8 +19,8 @@
  * measuring an unregistered widget returning an empty array.
  */
 import { afterAll, bench, describe } from "vitest";
-import { AgentWidget } from "../../src/ui/agent-widget.js";
-import { FleetList } from "../../src/ui/fleet-list.js";
+import { AgentWidget } from "../../../src/agents/ui/agent-widget.ts";
+import { FleetList } from "../../../src/agents/ui/fleet-list.ts";
 import { makeFleet, mountFleet, mountWidget } from "../helpers/perf-fixtures.js";
 
 /** Fleet sizes: one agent, a normal fan-out, and a pathological one. */

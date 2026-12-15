@@ -1,4 +1,4 @@
-// Local MCP fixture. No network or Slack credentials.
+// Local stdio MCP fixture.
 import readline from "node:readline";
 import { readFileSync } from "node:fs";
 for await (const line of readline.createInterface({ input: process.stdin })) {

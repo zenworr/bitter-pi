@@ -1,13 +1,13 @@
 import { setImmediate } from "node:timers/promises";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { expect, it, vi } from "vitest";
-import { AgentManager } from "../src/agent-manager.js";
+import { AgentManager } from "../../src/agents/agent-manager.ts";
 
-vi.mock("../src/agent-runner.js", () => ({
+vi.mock("../../src/agents/agent-runner.ts", () => ({
   runAgent: async () => ({ responseText: "first", session: {}, aborted: false, steered: false }),
   resumeAgent: () => setImmediate({ text: "resumed", aborted: false, steered: false }),
 }));
-vi.mock("../src/worktree.js", () => ({
+vi.mock("../../src/agents/worktree.ts", () => ({
   isWorktreeIsolationEnabled: () => true,
   createWorktree: async () => ({ path: "/wt", workPath: "/wt", branch: "b", baseSha: "abc" }),
   cleanupWorktree: () => setImmediate({ hasChanges: false }),

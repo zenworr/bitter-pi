@@ -1,21 +1,18 @@
 import type { AgentSession, ExtensionAPI, ExtensionToolContext, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { AgentManager } from "../src/agent-manager.js";
-import { agentRecordEntryData } from "../src/agent-record-entry.js";
-import { resumeAgent, runAgent } from "../src/agent-runner.js";
-import { formatAgentTypeList, registerAgents } from "../src/agent-types.js";
-import { controlData } from "../src/control-result.js";
-import { loadCustomAgents } from "../src/custom-agents.js";
-import { resolveModel } from "../src/model-resolver.js";
-import { createNestedSubagentTools } from "../src/nested-tools.js";
-import { buildAgentPrompt, inheritableParentPrompt } from "../src/prompts.js";
-import { SubagentScheduler } from "../src/schedule.js";
-import type { ScheduleStore } from "../src/schedule-store.js";
-import type { AgentConfig } from "../src/types.js";
-import { createWorkflowHost } from "../src/workflow/host.js";
+import { AgentManager } from "../../src/agents/agent-manager.ts";
+import { agentRecordEntryData } from "../../src/agents/agent-record-entry.ts";
+import { resumeAgent, runAgent } from "../../src/agents/agent-runner.ts";
+import { formatAgentTypeList } from "../../src/agents/agent-types.ts";
+import { controlData } from "../../src/agents/control-result.ts";
+import { loadCustomAgents } from "../../src/agents/custom-agents.ts";
+import { resolveModel } from "../../src/agents/model-resolver.ts";
+import { createNestedSubagentTools } from "../../src/agents/nested-tools.ts";
+import { buildAgentPrompt, inheritableParentPrompt } from "../../src/agents/prompts.ts";
+import type { AgentConfig } from "../../src/agents/types.ts";
 
-vi.mock("../src/agent-runner.js", () => ({ runAgent: vi.fn(), resumeAgent: vi.fn() }));
-vi.mock("../src/custom-agents.js", () => ({ loadCustomAgents: vi.fn() }));
+vi.mock("../../src/agents/agent-runner.ts", () => ({ runAgent: vi.fn(), resumeAgent: vi.fn() }));
+vi.mock("../../src/agents/custom-agents.ts", () => ({ loadCustomAgents: vi.fn() }));
 
 const profile: AgentConfig = {
   name: "review", description: "Review.", systemPrompt: "Review only.", promptMode: "append",
@@ -54,43 +51,6 @@ it("reports denied built-ins and explicit false pins accurately", () => {
   expect(list).toContain("model=local/org/model");
   expect(list).toContain("inherit_context=false");
   expect(list).not.toContain("edit");
-});
-
-it("rejects an unavailable workflow profile pin instead of inheriting the parent model", async () => {
-  const manager = new AgentManager();
-  registerAgents(new Map([[profile.name, { ...profile, model: "missing/org/model" }]]));
-  try {
-    const host = createWorkflowHost({ pi, ctx, manager });
-    const result = await host.spawnAgent({ agentType: profile.name, agentId: "child", index: 0, prompt: "Task", label: "Label" });
-    expect(result).toMatchObject({ ok: false, error: expect.stringContaining("missing/org/model") });
-    expect(manager.listAgents()).toEqual([]);
-  } finally {
-    registerAgents(new Map());
-    await manager.dispose();
-  }
-});
-
-it("reports a scheduled pin that is unavailable at fire time without spawning", async () => {
-  vi.useFakeTimers();
-  const scheduler = new SubagentScheduler();
-  const manager = new AgentManager();
-  const emit = vi.fn();
-  const job = scheduler.buildJob({ ...request, name: "review", model: "missing/org/model", schedule: "+1s" });
-  const store = {
-    list: () => [job], get: () => job,
-    update: (_id: string, patch: Partial<typeof job>) => Object.assign(job, patch),
-  } as unknown as ScheduleStore;
-  try {
-    scheduler.start({ events: { emit } } as unknown as ExtensionAPI, ctx, manager, store);
-    vi.advanceTimersByTime(1000);
-    expect(job.lastStatus).toBe("error");
-    expect(emit).toHaveBeenCalledWith("subagents:scheduled", { type: "error", jobId: job.id, error: expect.stringContaining("missing/org/model") });
-    expect(manager.listAgents()).toEqual([]);
-  } finally {
-    scheduler.stop();
-    await manager.dispose();
-    vi.useRealTimers();
-  }
 });
 
 describe("nested controls with real ownership and settlement", () => {

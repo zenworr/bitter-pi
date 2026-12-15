@@ -14,7 +14,7 @@ import {
   SessionManager,
   SettingsManager,
 } from '@earendil-works/pi-coding-agent';
-import { deferred } from '../src/native.ts';
+import { deferred } from '../../src/checkpoints/native.ts';
 
 const codex = { ...getBuiltinModel('openai-codex', 'gpt-6-luna'), contextWindow: 10000 };
 const claude = {
@@ -190,7 +190,7 @@ async function fixture(t, model, options = {}) {
       noPromptTemplates: true,
       noContextFiles: true,
       systemPromptOverride: () => 'Synthetic test.',
-      additionalExtensionPaths: [join(import.meta.dirname, '../src/index.ts')],
+      additionalExtensionPaths: ['checkpoints', 'history'].map(name => join(import.meta.dirname, '../../extensions/', name + '.ts')),
       extensionFactories: options.context ? [(pi) => pi.on('context', options.context)] : [],
     });
     await resourceLoader.reload();

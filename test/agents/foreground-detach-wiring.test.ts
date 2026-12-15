@@ -17,8 +17,8 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("../src/agent-runner.js", async () => {
-  const actual = await vi.importActual<typeof import("../src/agent-runner.js")>("../src/agent-runner.js");
+vi.mock("../../src/agents/agent-runner.ts", async () => {
+  const actual = await vi.importActual<typeof import("../../src/agents/agent-runner.ts")>("../../src/agents/agent-runner.ts");
   return { ...actual, runAgent: vi.fn(), resumeAgent: vi.fn() };
 });
 
@@ -30,14 +30,13 @@ vi.mock("../src/agent-runner.js", async () => {
 type BackgroundActionFor = (record: any, notify: (message: string) => void) => ViewerBackgroundAction;
 let backgroundActionFor: BackgroundActionFor | undefined;
 let fleet: { onAgentFinished: ReturnType<typeof vi.fn>; editorHasFocus: ReturnType<typeof vi.fn> } | undefined;
-vi.mock("../src/ui/fleet-list.js", () => ({
+vi.mock("../../src/agents/ui/fleet-list.ts", () => ({
   FleetList: class {
     constructor(...args: unknown[]) {
       backgroundActionFor = args[6] as BackgroundActionFor;
       fleet = this as any;
     }
     setUICtx = vi.fn();
-    setWorkflowSource = vi.fn();
     setTuiModeObserver = vi.fn();
     /** The real one peeks at the TUI's focused component; tests flip this. */
     editorHasFocus = vi.fn(() => true);
@@ -49,10 +48,10 @@ vi.mock("../src/ui/fleet-list.js", () => ({
   },
 }));
 
-import { runAgent } from "../src/agent-runner.js";
-import subagentsExtension from "../src/index.js";
-import type { AgentRecord } from "../src/types.js";
-import type { ViewerBackgroundAction } from "../src/ui/conversation-viewer.js";
+import { runAgent } from "../../src/agents/agent-runner.ts";
+import subagentsExtension from "../../src/agents/index.ts";
+import type { AgentRecord } from "../../src/agents/types.ts";
+import type { ViewerBackgroundAction } from "../../src/agents/ui/conversation-viewer.ts";
 import { ctx, flush, type Hermetic, hermeticDir, makePi, textOf } from "./helpers/boot-extension.js";
 
 let hermetic: Hermetic | undefined;
@@ -79,7 +78,7 @@ afterEach(async () => {
 
 function boot(settings: Record<string, unknown> = {}) {
   hermetic = hermeticDir({
-    settings: { outputTranscript: false, schedulingEnabled: false, defaultJoinMode: "async", ...settings },
+    settings: { outputTranscript: false, defaultJoinMode: "async", ...settings },
   });
   const b = makePi();
   subagentsExtension(b.pi);

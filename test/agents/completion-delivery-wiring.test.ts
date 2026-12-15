@@ -4,16 +4,16 @@
  * — in `group` join mode — batched by the turn that spawned them.
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type * as AgentRunnerModule from "../src/agent-runner.js";
-import type * as WorktreeModule from "../src/worktree.js";
+import type * as AgentRunnerModule from "../../src/agents/agent-runner.ts";
+import type * as WorktreeModule from "../../src/agents/worktree.ts";
 
-vi.mock("../src/agent-runner.js", async () => {
-  const actual = await vi.importActual<typeof AgentRunnerModule>("../src/agent-runner.js");
+vi.mock("../../src/agents/agent-runner.ts", async () => {
+  const actual = await vi.importActual<typeof AgentRunnerModule>("../../src/agents/agent-runner.ts");
   return { ...actual, runAgent: vi.fn(), resumeAgent: vi.fn() };
 });
 
-vi.mock("../src/worktree.js", async () => {
-  const actual = await vi.importActual<typeof WorktreeModule>("../src/worktree.js");
+vi.mock("../../src/agents/worktree.ts", async () => {
+  const actual = await vi.importActual<typeof WorktreeModule>("../../src/agents/worktree.ts");
   return {
     ...actual,
     createWorktree: vi.fn(),
@@ -22,9 +22,9 @@ vi.mock("../src/worktree.js", async () => {
   };
 });
 
-import { resumeAgent, runAgent } from "../src/agent-runner.js";
-import subagentsExtension from "../src/index.js";
-import { cleanupWorktree, createWorktree } from "../src/worktree.js";
+import { resumeAgent, runAgent } from "../../src/agents/agent-runner.ts";
+import subagentsExtension from "../../src/agents/index.ts";
+import { cleanupWorktree, createWorktree } from "../../src/agents/worktree.ts";
 import { type BootedPi, ctx, type Hermetic, hermeticDir, makePi } from "./helpers/boot-extension.js";
 
 const MANAGER_KEY = Symbol.for("pi-subagents:manager");
@@ -46,7 +46,7 @@ afterEach(async () => {
 
 /** Boot the extension with a parent whose run state the test controls. */
 async function boot(settings: Record<string, unknown> = {}) {
-  hermetic = hermeticDir({ settings: { outputTranscript: false, schedulingEnabled: false, ...settings } });
+  hermetic = hermeticDir({ settings: { outputTranscript: false, ...settings } });
   booted = makePi();
   subagentsExtension(booted.pi);
   const parent = { running: true };

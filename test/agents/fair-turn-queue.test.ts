@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { getEventListeners } from "node:events";
 import { setImmediate as tick } from "node:timers/promises";
 import { describe, expect, it } from "vitest";
-import { FairTurnQueue } from "../src/fair-turn-queue.js";
+import { FairTurnQueue } from "../../src/agents/fair-turn-queue.ts";
 
 describe("FairTurnQueue", () => {
   it("releases a 64-way burst in order, preserving async context without waiting for any run to finish", async () => {

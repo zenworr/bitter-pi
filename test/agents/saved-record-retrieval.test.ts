@@ -12,13 +12,13 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("../src/agent-runner.js", async () => {
-  const actual = await vi.importActual<typeof import("../src/agent-runner.js")>("../src/agent-runner.js");
+vi.mock("../../src/agents/agent-runner.ts", async () => {
+  const actual = await vi.importActual<typeof import("../../src/agents/agent-runner.ts")>("../../src/agents/agent-runner.ts");
   return { ...actual, runAgent: vi.fn(), resumeAgent: vi.fn() };
 });
 
-import { type RunResult, resumeAgent, runAgent } from "../src/agent-runner.js";
-import subagentsExtension from "../src/index.js";
+import { type RunResult, resumeAgent, runAgent } from "../../src/agents/agent-runner.ts";
+import subagentsExtension from "../../src/agents/index.ts";
 import { ctx, type Hermetic, hermeticDir, makePi, textOf } from "./helpers/boot-extension.js";
 
 let hermetic: Hermetic | undefined;
@@ -26,7 +26,7 @@ let hermetic: Hermetic | undefined;
 let booted: Map<string, any> | undefined;
 
 beforeEach(() => {
-  hermetic = hermeticDir({ settings: { schedulingEnabled: false } });
+  hermetic = hermeticDir();
   vi.mocked(runAgent).mockReset();
   vi.mocked(resumeAgent).mockReset();
 });

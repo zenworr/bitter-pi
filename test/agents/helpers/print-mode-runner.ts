@@ -74,7 +74,7 @@ import { fauxModelBackend } from "./faux-model-backend.js";
 import { getModel, registerFauxProvider } from "./pi-ai.js";
 
 /** Path to the pi-subagents extension entrypoint (repo `src/index.ts`). */
-const EXTENSION_PATH = fileURLToPath(new URL("../../src/index.ts", import.meta.url));
+const EXTENSION_PATH = fileURLToPath(new URL("../../../extensions/agents.ts", import.meta.url));
 
 /** The cross-package handle the extension publishes on a global Symbol. */
 const MANAGER_KEY = Symbol.for("pi-subagents:manager");
@@ -158,7 +158,7 @@ export interface RunPrintModeOptions {
   extensionFactories?: InlineExtension[];
   /** Faux-mode `defaultTools` setting, e.g. `["+tool_search"]`. */
   defaultTools?: string[];
-  /** Extension CLI flags, as `pi --name=value` sets them, e.g. `subagents-workflow-file`. */
+  /** Extension CLI flags, as `pi --name=value` sets them. */
   flags?: Record<string, string>;
   /**
    * The parent's session manager. Default: in memory. Pass a file-backed one,
@@ -588,11 +588,7 @@ export function agentToolResults(session: AgentSession): string[] {
   return toolResultsNamed(session, "Agent");
 }
 
-/**
- * The same, for any tool by name — `SubagentWorkflow`'s launch envelope is read
- * exactly the way an `Agent` spawn's is, and duplicating the walk to say so
- * would leave two copies to keep in step with pi's message shape.
- */
+/** Text of the results for any tool by name. */
 export function toolResultsNamed(session: AgentSession, toolName: string): string[] {
   const out: string[] = [];
   for (const msg of session.messages) {
@@ -645,12 +641,7 @@ export function agentToolCalls(session: AgentSession): Array<Record<string, unkn
   return toolCallsNamed(session, "Agent");
 }
 
-/**
- * The same, for any tool by name. A live workflow smoke has to read the
- * `SubagentWorkflow` call's own arguments — whether it carried `script` or
- * `name` is the difference between two different code paths, and a model that
- * merely *narrates* running a workflow leaves no call here at all.
- */
+/** Arguments from actual tool calls, not assistant text describing them. */
 export function toolCallsNamed(
   session: AgentSession,
   toolName: string,

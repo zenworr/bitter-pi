@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { CompletionOutbox, NOTIFICATION_HOLD_MS, type OutboxItem } from "../src/completion-outbox.js";
-import type { NotificationDetails } from "../src/types.js";
+import { CompletionOutbox, NOTIFICATION_HOLD_MS, type OutboxItem } from "../../src/agents/completion-outbox.ts";
+import type { NotificationDetails } from "../../src/agents/types.ts";
 
 function details(id: string, others?: NotificationDetails[]): NotificationDetails {
   return {

@@ -10,13 +10,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("../src/agent-runner.js", async () => {
-  const actual = await vi.importActual<typeof import("../src/agent-runner.js")>("../src/agent-runner.js");
+vi.mock("../../src/agents/agent-runner.ts", async () => {
+  const actual = await vi.importActual<typeof import("../../src/agents/agent-runner.ts")>("../../src/agents/agent-runner.ts");
   return { ...actual, runAgent: vi.fn(), resumeAgent: vi.fn() };
 });
 
-vi.mock("../src/output-file.js", async () => {
-  const actual = await vi.importActual<typeof import("../src/output-file.js")>("../src/output-file.js");
+vi.mock("../../src/agents/output-file.ts", async () => {
+  const actual = await vi.importActual<typeof import("../../src/agents/output-file.ts")>("../../src/agents/output-file.ts");
   return {
     ...actual,
     createOutputFilePath: vi.fn(() => "/tmp/fake-subagent.output"),
@@ -26,9 +26,9 @@ vi.mock("../src/output-file.js", async () => {
   };
 });
 
-import { resumeAgent, runAgent } from "../src/agent-runner.js";
-import subagentsExtension from "../src/index.js";
-import { ensureOutputFile, setOutputTranscriptDefault, streamToOutputFile, writeInitialEntry } from "../src/output-file.js";
+import { resumeAgent, runAgent } from "../../src/agents/agent-runner.ts";
+import subagentsExtension from "../../src/agents/index.ts";
+import { ensureOutputFile, setOutputTranscriptDefault, streamToOutputFile, writeInitialEntry } from "../../src/agents/output-file.ts";
 
 function makePi() {
   const tools = new Map<string, any>();
@@ -96,7 +96,7 @@ describe("Agent tool — background resume wiring", () => {
     process.env.PI_CODING_AGENT_DIR = agentDir;
     process.env.HOME = agentDir;
     mkdirSync(join(cwd, ".pi"), { recursive: true });
-    writeFileSync(join(cwd, ".pi", "subagents.json"), JSON.stringify({ schedulingEnabled: false }));
+    writeFileSync(join(cwd, ".pi", "subagents.json"), JSON.stringify({}));
     mkdirSync(join(agentDir, "agents"), { recursive: true });
     process.chdir(cwd);
 
@@ -184,7 +184,7 @@ describe("Agent tool — background resume wiring", () => {
   // The transcript path is deterministic per agent+session, so the resume lands
   // on the file the previous run wrote. writeInitialEntry truncates it.
   it("appends to the agent's existing transcript instead of truncating it", async () => {
-    writeFileSync(join(cwd, ".pi", "subagents.json"), JSON.stringify({ schedulingEnabled: false, outputTranscript: true }));
+    writeFileSync(join(cwd, ".pi", "subagents.json"), JSON.stringify({ outputTranscript: true }));
     const { pi, tools, lifecycle } = makePi();
     subagentsExtension(pi);
     const ctx = makeCtx(cwd);

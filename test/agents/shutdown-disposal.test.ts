@@ -18,9 +18,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { GroupJoinManager } from "../src/group-join.js";
-import subagentsExtension from "../src/index.js";
-import { AgentWidget } from "../src/ui/agent-widget.js";
+import { GroupJoinManager } from "../../src/agents/group-join.ts";
+import subagentsExtension from "../../src/agents/index.ts";
+import { AgentWidget } from "../../src/agents/ui/agent-widget.ts";
 
 function makePi() {
   const tools = new Map<string, any>();
@@ -67,9 +67,7 @@ describe("session_shutdown disposes activation-owned resources (#256)", () => {
   let prevHome: string | undefined;
 
   beforeEach(() => {
-    // Hermetic cwd + global dir, scheduling off, so session_start doesn't spin a
-    // scheduler or touch the dev's filesystem — same isolation as #108's wiring
-    // tests, and it makes the built-in general-purpose type resolve.
+    // Isolate project and global settings so the built-in general-purpose type resolves.
     tmpDir = mkdtempSync(join(tmpdir(), "pi-256-"));
     agentDir = mkdtempSync(join(tmpdir(), "pi-256-agentdir-"));
     prevAgentDir = process.env.PI_CODING_AGENT_DIR;
@@ -78,7 +76,7 @@ describe("session_shutdown disposes activation-owned resources (#256)", () => {
     process.env.HOME = agentDir;
     prevCwd = process.cwd();
     mkdirSync(join(tmpDir, ".pi"), { recursive: true });
-    writeFileSync(join(tmpDir, ".pi", "subagents.json"), JSON.stringify({ schedulingEnabled: false }));
+    writeFileSync(join(tmpDir, ".pi", "subagents.json"), JSON.stringify({}));
     process.chdir(tmpDir);
   });
 

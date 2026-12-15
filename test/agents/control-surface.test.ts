@@ -1,20 +1,18 @@
 import type { AgentSession } from "@earendil-works/pi-coding-agent";
 import { Value } from "typebox/value";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { AGENT_RECORD_ENTRY_TYPE } from "../src/agent-record-entry.js";
-import { resumeAgent, runAgent } from "../src/agent-runner.js";
-import extension from "../src/index.js";
-import { workflowToolDescription } from "../src/workflow/tool-description.js";
-import { cleanupWorktree, createWorktree } from "../src/worktree.js";
+import { AGENT_RECORD_ENTRY_TYPE } from "../../src/agents/agent-record-entry.ts";
+import { resumeAgent, runAgent } from "../../src/agents/agent-runner.ts";
+import extension from "../../src/agents/index.ts";
+import { cleanupWorktree, createWorktree } from "../../src/agents/worktree.ts";
 import { ctx, hermeticDir, makePi, textOf } from "./helpers/boot-extension.js";
 
-vi.mock("../src/agent-runner.js", async original => ({
+vi.mock("../../src/agents/agent-runner.ts", async original => ({
   ...await original(), runAgent: vi.fn(), resumeAgent: vi.fn(),
 }));
-vi.mock("../src/worktree.js", async original => ({
+vi.mock("../../src/agents/worktree.ts", async original => ({
   ...await original(), createWorktree: vi.fn(), cleanupWorktree: vi.fn(),
 }));
-vi.mock("../src/workflow/tool-description.js", () => ({ workflowToolDescription: vi.fn() }));
 
 const spawn = { subagent_type: "worker", prompt: "Task", description: "Test task", name: "review" };
 const session = { dispose: vi.fn(), messages: [], model: { id: "sample", provider: "test" }, thinkingLevel: "medium" } as unknown as AgentSession;
@@ -26,7 +24,7 @@ describe("Agent control surface", () => {
   let context: ReturnType<typeof ctx>;
   beforeEach(() => {
     env = hermeticDir({
-      settings: { schedulingEnabled: false, workflowsEnabled: false, outputTranscript: false, reportUsage: true, defaultMaxTurns: 17 },
+      settings: { outputTranscript: false, reportUsage: true, defaultMaxTurns: 17 },
       agentFiles: { worker: "---\nname: worker\ndescription: Test profile.\n---\nTest.", pinned: "---\nname: pinned\ndescription: Pin.\nmodel: absent/provider\n---\nTest." },
     });
     host = makePi();
@@ -47,8 +45,10 @@ describe("Agent control surface", () => {
     return result;
   }
 
-  it("publishes one roster and no retrieval recipes; disabled workflow prompts stay cold", () => {
-    expect(workflowToolDescription).not.toHaveBeenCalled();
+  it("publishes one roster and no retrieval recipes", () => {
+    expect([...host.tools.keys()].sort()).toEqual([
+      "Agent", "get_subagent_result", "steer_subagent", "stop_subagent", "subagent_history_file",
+    ]);
     const agent = host.tools.get("Agent");
     expect(agent.parameters.properties).not.toHaveProperty("max_turns");
     expect(agent.parameters.properties).toHaveProperty("max_minutes");

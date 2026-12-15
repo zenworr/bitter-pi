@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai";
 import type { AgentSession, AgentSessionEvent, ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { type RunOptions, resumeAgent, runAgent } from "../src/agent-runner.js";
+import { type RunOptions, resumeAgent, runAgent } from "../../src/agents/agent-runner.ts";
 import { fauxModelBackend } from "./helpers/faux-model-backend.js";
 import { registerFauxProvider } from "./helpers/pi-ai.js";
 
@@ -107,9 +107,9 @@ describe("agent-runner invocation outcome", () => {
     expect(result.text).toBe(answer);
   });
 
-  it("keeps partial text and does not prompt for structured output after terminal failure", async () => {
+  it("keeps partial text and does not prompt again after terminal failure", async () => {
     faux.setResponses([fail("partial answer")]);
-    const result = await spawn({ structuredOutput: { schema: { type: "object" }, check: () => true } });
+    const result = await spawn();
     expect(faux.state.callCount).toBe(1);
     expect(result.failure).toBe(overflow);
     expect(result.responseText).toBe("partial answer");

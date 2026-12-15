@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { rows, session } from '../src/pi.mjs';
+import { rows, session } from '../../src/archive/pi.mjs';
 
 const header = { type: 'session', id: 'primary', timestamp: '2026-03-10T12:00:00Z' };
 const message = (id, role, content, parentId = null, fields = {}) => ({

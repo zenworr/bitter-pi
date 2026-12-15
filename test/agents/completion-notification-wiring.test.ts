@@ -1,16 +1,16 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type * as AgentRunnerModule from "../src/agent-runner.js";
+import type * as AgentRunnerModule from "../../src/agents/agent-runner.ts";
 
-vi.mock("../src/agent-runner.js", async () => {
-  const actual = await vi.importActual<typeof AgentRunnerModule>("../src/agent-runner.js");
+vi.mock("../../src/agents/agent-runner.ts", async () => {
+  const actual = await vi.importActual<typeof AgentRunnerModule>("../../src/agents/agent-runner.ts");
   return {
     ...actual,
     runAgent: vi.fn(),
   };
 });
 
-import { runAgent } from "../src/agent-runner.js";
-import subagentsExtension from "../src/index.js";
+import { runAgent } from "../../src/agents/agent-runner.ts";
+import subagentsExtension from "../../src/agents/index.ts";
 
 interface RegisteredTool {
   name: string;

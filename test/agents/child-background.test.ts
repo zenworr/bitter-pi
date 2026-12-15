@@ -4,8 +4,8 @@ import { join } from "node:path";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { AgentManager } from "../src/agent-manager.js";
-import { getGraceTurns, setGraceTurns } from "../src/agent-runner.js";
+import { AgentManager } from "../../src/agents/agent-manager.ts";
+import { getGraceTurns, setGraceTurns } from "../../src/agents/agent-runner.ts";
 import { fauxModelBackend } from "./helpers/faux-model-backend.js";
 import { registerFauxProvider } from "./helpers/pi-ai.js";
 

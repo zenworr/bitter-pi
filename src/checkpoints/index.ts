@@ -21,7 +21,7 @@ import {
   restore,
   route,
 } from './native.ts';
-import { ancestors, registerHistory } from './history.ts';
+import { ancestors } from '../shared/branch.ts';
 
 type Checkpoint = NonNullable<ReturnType<typeof checkpoint>>;
 type Replay = { leaf: string | null; saved: Checkpoint | null };
@@ -114,8 +114,7 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, model: Model<Api>, keep:
   return { controller, result, firstKeptEntryId: entries[cut].sourceEntry.id, route: route(model), anchor };
 }
 
-export default function nativeCompaction(pi: ExtensionAPI) {
-  registerHistory(pi);
+export default function checkpoints(pi: ExtensionAPI) {
   let active: Replay | undefined;
   let job: ReturnType<typeof start>;
 
@@ -183,15 +182,6 @@ export default function nativeCompaction(pi: ExtensionAPI) {
         message.summary = summary;
       }
     }
-    // Keep the note at the cut so later requests share a stable prefix.
-    if (pi.getActiveTools().includes('history_file'))
-      messages.splice(cut + 1, 0, {
-        role: 'custom',
-        customType: 'native-compaction:resume',
-        display: false,
-        timestamp: message.timestamp,
-        content: 'history_file includes messages and tool results from before compaction.',
-      });
   });
   // Pi 1.10 exposes the live selection, not the physical target, on ordinary requests.
   let turnRoute: string | undefined;

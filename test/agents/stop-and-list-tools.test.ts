@@ -5,13 +5,13 @@
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("../src/agent-runner.js", async () => {
-  const actual = await vi.importActual<typeof import("../src/agent-runner.js")>("../src/agent-runner.js");
+vi.mock("../../src/agents/agent-runner.ts", async () => {
+  const actual = await vi.importActual<typeof import("../../src/agents/agent-runner.ts")>("../../src/agents/agent-runner.ts");
   return { ...actual, runAgent: vi.fn() };
 });
 
-import { runAgent } from "../src/agent-runner.js";
-import subagentsExtension from "../src/index.js";
+import { runAgent } from "../../src/agents/agent-runner.ts";
+import subagentsExtension from "../../src/agents/index.ts";
 
 function makePi() {
   const tools = new Map<string, any>();
@@ -388,19 +388,6 @@ describe("Agent max_minutes", () => {
   afterEach(() => {
     delete (globalThis as any)[Symbol.for("pi-subagents:manager")];
     vi.restoreAllMocks();
-  });
-
-  it("is refused together with schedule", async () => {
-    const { pi, tools } = makePi();
-    subagentsExtension(pi);
-
-    const out = textOf(await tools.get("Agent").execute(
-      "tc1",
-      { prompt: "go", description: "d", subagent_type: "general-purpose", schedule: "+10m", max_minutes: 3 },
-      undefined, undefined, ctx(),
-    ));
-
-    expect(out).toContain("Cannot combine `schedule` with `max_minutes`");
   });
 
   it("hands the time limit to the run", async () => {

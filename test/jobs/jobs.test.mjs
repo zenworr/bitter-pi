@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import test from "node:test";
-import extension from "../src/index.ts";
+import extension from "../../extensions/jobs.ts";
 
 async function until(get, matches) {
   const end = Date.now() + 5000;
@@ -19,7 +19,7 @@ async function until(get, matches) {
 }
 
 async function setup(t, executeTool) {
-  const cwd = await mkdtemp(join(tmpdir(), "pi-background-jobs-"));
+  const cwd = await mkdtemp(join(tmpdir(), "bitter-jobs-"));
   const events = {},
     tools = {};
   extension({
@@ -189,7 +189,6 @@ test("cancel signals the group; silent jobs leave warming to Pi", async (t) => {
   await p.end(sibling);
   assert.equal(p.warm(), undefined);
   if (process.platform === "linux") {
-    const { readFile } = await import("node:fs/promises");
     await until(
       async () => {
         try {
@@ -286,8 +285,7 @@ test("every tool result stays within Pi's 50 KB, even with escaping and long lab
     command: `node -e 'process.stdout.write("\\"".repeat(51200))'`,
     label: "L".repeat(200000),
   });
-  const r = await p.end(id);
-  const read = await p.call("background_read", { id });
+  const read = await p.end(id);
   assert.ok(Buffer.byteLength(JSON.stringify(read)) <= 50 * 1024);
   assert.equal(read.truncated, true);
   assert.ok(read.outputFile);
@@ -299,7 +297,6 @@ test("every tool result stays within Pi's 50 KB, even with escaping and long lab
     });
   const list = await p.call("background_list", { includeFinished: true });
   assert.ok(Buffer.byteLength(JSON.stringify(list)) <= 50 * 1024);
-  assert.ok(r);
 });
 
 test("incremental reads never split a UTF-8 character", async (t) => {

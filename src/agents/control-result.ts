@@ -1,7 +1,7 @@
 import { type Static, Type } from "typebox";
-import type { AgentRecordEntryData } from "./agent-record-entry.js";
-import type { AgentRecord } from "./types.js";
-import { toReportedUsage } from "./usage.js";
+import type { AgentRecordEntryData } from "./agent-record-entry.ts";
+import type { AgentRecord } from "./types.ts";
+import { toReportedUsage } from "./usage.ts";
 
 // Deliberately separate from renderer details and RPC: no session paths,
 // internal state or fabricated stats on a saved result.
@@ -17,7 +17,6 @@ export const controlSchema = Type.Object({
   timedOut: Type.Optional(Type.Boolean({ description: "Wait expired; the agent is still pending." })),
   startedAt: number, completedAt: number, toolUses: number,
   usage: Type.Optional(Type.Object({ ...tokens, totalTokens: Type.Number(), cost: Type.Object({ ...tokens, total: Type.Number() }) })),
-  nextRun: string,
 });
 export type ControlData = Static<typeof controlSchema>;
 

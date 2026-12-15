@@ -19,9 +19,9 @@ import {
   resolveType,
   setDefaultsDisabled,
   setFallbackSubagent,
-} from "../src/agent-types.js";
-import { DEFAULT_AGENTS } from "../src/default-agents.js";
-import type { AgentConfig } from "../src/types.js";
+} from "../../src/agents/agent-types.ts";
+import { DEFAULT_AGENTS } from "../../src/agents/default-agents.ts";
+import type { AgentConfig } from "../../src/agents/types.ts";
 
 function makeAgentConfig(overrides: Partial<AgentConfig> = {}): AgentConfig {
   return {
@@ -315,7 +315,7 @@ describe("agent type registry", () => {
 
     // The documented opt-out: a general-purpose.md without `allowed_subagents`
     // replaces the built-in outright. It must not inherit the built-in's
-    // delegation, nor its `isDefault`, which the runner's workflow gate keys on.
+    // delegation or its `isDefault` flag.
     it("a general-purpose override without allowed_subagents does not delegate", () => {
       registerAgents(new Map([["general-purpose", makeAgentConfig({
         name: "general-purpose",

@@ -1,6 +1,6 @@
 /**
  * cli-print-mode-e2e.test.ts — the real `pi` CLI, run the way a user runs it:
- * `pi -e <this repo> -p --subagents-workflow-file=x.js`, as a child process.
+ * `pi -e <this repo> -p`, as a child process.
  *
  * The in-process runner (`helpers/print-mode-runner.ts`) is an SDK host: it
  * disposes the session itself and never sees what pi's print mode writes to
@@ -20,7 +20,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 
-const REPO = fileURLToPath(new URL("..", import.meta.url));
+const REPO = fileURLToPath(new URL("../../", import.meta.url));
 const PI_PKG = join(REPO, "node_modules", "@earendil-works", "pi-coding-agent");
 const PI_CLI = join(PI_PKG, JSON.parse(readFileSync(join(PI_PKG, "package.json"), "utf-8")).bin.pi);
 
@@ -61,28 +61,16 @@ describe("pi CLI, print mode", () => {
     dir = undefined;
   });
 
-  it("`pi -p --subagents-workflow-file=x.js` with no prompt stops the run and exits cleanly", async () => {
+  it("`pi -p` with no prompt exits cleanly", async () => {
     dir = mkdtempSync(join(tmpdir(), "pi-cli-e2e-"));
-    const script = join(dir, "busy.js");
-    // Still running at shutdown, so session_shutdown has to stop it.
-    writeFileSync(script, [
-      'export const meta = { name: "busy", description: "runs until stopped" };',
-      "let n = 0; for (let i = 0; i < 1e12; i++) n += i;",
-      "return n;",
-    ].join("\n"));
-
-    const { code, stdout, stderr } = await runPi(["-e", REPO, "-p", `--subagents-workflow-file=${script}`], dir);
+    const { code, stdout, stderr } = await runPi(["-e", REPO, "-p"], dir);
 
     expect(code, stderr).toBe(0);
     expect(stdout).toBe("");
     // Nothing reached into the dead session. pi's own startup notices (pi 1.6
     // warns that the empty home has no models) are not ours to pin.
     expect(stderr).not.toMatch(/Extension error|stale|Unhandled|ERR_/i);
-    // Exactly our two lines: the run started, and why it was stopped.
-    expect(stderr.split("\n").filter((l) => l.startsWith("[pi-subagents]"))).toEqual([
-      "[pi-subagents] Running workflow busy…",
-      '[pi-subagents] --subagents-workflow-file under -p needs a prompt; workflow stopped. Example: pi -p --subagents-workflow-file=x.js "Report the result."',
-    ]);
+    expect(stderr).not.toContain("[pi-subagents]");
   }, 30_000);
 });
 
@@ -105,7 +93,7 @@ describe.runIf(LIVE)("pi CLI, print mode (live model, opt-in)", () => {
    * packages out of the main session, but subagent sessions load them from the
    * agent dir's settings, and one that misbehaves there would fail these runs.
    */
-  async function livePi(prompt: string | undefined, extra: string[] = []): Promise<PiRun> {
+  async function livePi(prompt: string, extra: string[] = []): Promise<PiRun> {
     dir = mkdtempSync(join(tmpdir(), "pi-cli-live-"));
     const realAgentDir = process.env.PI_CODING_AGENT_DIR ?? join(homedir(), ".pi", "agent");
     const agentDir = join(dir, "agent");
@@ -124,7 +112,7 @@ describe.runIf(LIVE)("pi CLI, print mode (live model, opt-in)", () => {
       ? ["--provider", process.env.PI_PROVIDER, "--model", process.env.PI_MODEL]
       : [];
     const args = ["-ne", "--no-mcp", "-ns", "-np", "-nc", "--no-session", "-e", REPO, ...model, ...extra, "-p"];
-    return runPi(prompt === undefined ? args : [...args, prompt], dir, {
+    return runPi([...args, prompt], dir, {
       env: { PI_CODING_AGENT_DIR: agentDir },
       timeoutMs: LIVE_TIMEOUT - 10_000,
     });
@@ -169,44 +157,6 @@ describe.runIf(LIVE)("pi CLI, print mode (live model, opt-in)", () => {
     expectCleanExit(run);
     expect(run.stderr).toContain("Waiting for background work to finish");
     expect(run.stdout).toMatch(/NESTED_TOKEN_58/);
-  }, LIVE_TIMEOUT);
-
-  it("BACKGROUND SubagentWorkflow: pi waits for the run and prints its result", async () => {
-    // The agent sleeps so the run outlasts the parent's turn, and the drain is
-    // what delivers it.
-    const script = [
-      'export const meta = { name: "live-wf", description: "one slow agent, then a return" };',
-      'await agent("Run the bash command: sleep 8; echo OK. Reply with the echoed word.", { label: "step" });',
-      'return "WF_TOKEN_62";',
-    ].join("\n");
-    const run = await livePi(
-      `Call the SubagentWorkflow tool with exactly the script between the markers.\n<script>\n${script}\n</script>\n` +
-        "After it starts, reply with just: started. When its result arrives, reply with the value it returned.",
-    );
-    expectCleanExit(run);
-    expect(run.stderr).toContain("Waiting for background work to finish");
-    expect(run.stdout).toMatch(/WF_TOKEN_62/);
-  }, LIVE_TIMEOUT);
-
-  it("--subagents-workflow-file with a prompt: the workflow's result is printed", async () => {
-    const flagDir = mkdtempSync(join(tmpdir(), "pi-cli-flag-"));
-    const script = join(flagDir, "flow.js");
-    writeFileSync(script, [
-      'export const meta = { name: "live-flag", description: "one slow agent, then a return" };',
-      'await agent("Run the bash command: sleep 8; echo OK. Reply with the echoed word.", { label: "step" });',
-      'return "FLAG_TOKEN_73";',
-    ].join("\n"));
-    try {
-      const run = await livePi(
-        "A workflow is running. When its result arrives, reply with the value it returned.",
-        [`--subagents-workflow-file=${script}`],
-      );
-      expectCleanExit(run);
-      expect(run.stderr).toContain("Waiting for background work to finish");
-      expect(run.stdout).toMatch(/FLAG_TOKEN_73/);
-    } finally {
-      rmSync(flagDir, { recursive: true, force: true });
-    }
   }, LIVE_TIMEOUT);
 
   it("JSON mode: a background subagent's follow-up turn is in the event stream", async () => {

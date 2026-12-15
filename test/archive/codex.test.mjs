@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { session, rows } from '../src/codex.mjs';
+import { session, rows } from '../../src/archive/codex.mjs';
 
 const timestamp = '2026-03-08T10:00:00.000Z';
 const header = (payload) => ({ type: 'session_meta', timestamp, payload });

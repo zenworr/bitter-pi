@@ -7,7 +7,7 @@ import {
   type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { abortable, waitForRecords } from "./abortable.js";
+import { abortable, waitForRecords } from "./abortable.ts";
 import {
   buildAgentRegistry,
   formatAgentTypeList,
@@ -16,28 +16,28 @@ import {
   getToolDescriptionMode,
   resolveEnabledTypeIn,
   resolveTypeIn,
-} from "./agent-types.js";
-import { type ControlData, controlData, controlSchema } from "./control-result.js";
-import { loadCustomAgents } from "./custom-agents.js";
-import type { historyFiles } from "./history.js";
-import { isolationParam, resolveAgentInvocationConfig } from "./invocation-config.js";
-import { resolveScopedModel, resumeModelError } from "./model-scope.js";
+} from "./agent-types.ts";
+import { type ControlData, controlData, controlSchema } from "./control-result.ts";
+import { loadCustomAgents } from "./custom-agents.ts";
+import type { historyFiles } from "./history.ts";
+import { isolationParam, resolveAgentInvocationConfig } from "./invocation-config.ts";
+import { resolveScopedModel, resumeModelError } from "./model-scope.ts";
 import {
   createOutputFilePath,
   getOutputTranscriptDefault,
   streamToOutputFile,
   writeInitialEntry,
-} from "./output-file.js";
-import { getStatusNote, partialOutputSuffix } from "./status-note.js";
+} from "./output-file.ts";
+import { getStatusNote, partialOutputSuffix } from "./status-note.ts";
 import type {
   AgentConfig,
   AgentInvocation,
   AgentRecord,
   IsolationMode,
   ThinkingLevel,
-} from "./types.js";
-import { addUsage } from "./usage.js";
-import { isWorktreeIsolationEnabled } from "./worktree.js";
+} from "./types.ts";
+import { addUsage } from "./usage.ts";
+import { isWorktreeIsolationEnabled } from "./worktree.ts";
 
 /**
  * Hard ceiling on nesting for every branch: main session = 0, its subagents = 1,

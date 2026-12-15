@@ -1,31 +1,26 @@
 """Drive the real Pi TUI with the packaged extension: menu, status inspector, retry and /reload.
 
-No network or credentials required. Run: python3 test/tui-e2e.py
+No network or credentials required. Run: python3 test/jobs/tui-e2e.py
 Optional PI_CLI=/path/to/pi uses an installed Pi instead of the dev dependency.
 """
-import fcntl, os, pty, re, select, shutil, signal, struct, subprocess, tempfile, termios, time
+import fcntl, os, pty, re, select, signal, struct, subprocess, tempfile, termios, time
 from pathlib import Path
 
-root = Path(__file__).resolve().parents[1]
+from pi_fixture import jobs_cli
+
 ANSI = re.compile(rb"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[()][A-Z0-9]|\x1b[=>]")
 
 
 def main():
     with tempfile.TemporaryDirectory() as d:
         home = Path(d)
-        pkg = home / "pkg"
-        shutil.copytree(root, pkg, ignore=shutil.ignore_patterns("node_modules", ".git", "test"))
-        (pkg / "node_modules").symlink_to(root / "node_modules")
+        cmd, env = jobs_cli(home)
+        env["TERM"] = "xterm-256color"
         marker = home / "ready.ts"
-        marker.write_text("export default (pi) => pi.on('session_start', (_e, ctx) => ctx.ui.setWidget('t', ['TUI-READY']));\n")
-        cmd = [shutil.which("node"), str(root / "node_modules/@earendil-works/pi-coding-agent/dist/cli.js")]
-        if os.getenv("PI_CLI"):
-            cmd = [os.environ["PI_CLI"]]
+        marker.write_text("export default (pi) => pi.on('session_start', (e, ctx) => ctx.ui.setWidget('t', ['TUI-READY:' + e.reason]));\n")
         fd, slave = pty.openpty()
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 50, 140, 0, 0))
-        env = {"HOME": d, "PATH": os.environ["PATH"], "PI_CODING_AGENT_DIR": d + "/agent", "PI_OFFLINE": "1",
-               "XDG_DATA_HOME": str(Path.home() / ".local/share"), "TERM": "xterm-256color"}
-        proc = subprocess.Popen([*cmd, "--no-approve", "--no-session", "--no-extensions", "--no-skills", "-e", str(pkg), "-e", str(marker)],
+        proc = subprocess.Popen([*cmd, "--no-extensions", "-e", str(marker)],
                                 stdin=slave, stdout=slave, stderr=slave, start_new_session=True, cwd=d, env=env)
         os.close(slave)
         seen = bytearray()
@@ -84,10 +79,10 @@ def main():
             m = command("/background nonsense")
             until("Use /background status or /background retry", m)
             # 5. /reload picks up changed package code (no stale ESM cache).
-            src = pkg / "src/index.ts"
+            src = home / "pkg/src/jobs/index.mjs"
             src.write_text(src.read_text().replace('"Background status and delivery retry"', '"Background RELOADED-MARKER"'))
             m = command("/reload")
-            pump(2.0)
+            until("TUI-READY:reload", m)
             m = len(seen)
             send("/backgr", 0.6)
             until("RELOADED-MARKER", m)

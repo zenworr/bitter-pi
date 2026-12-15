@@ -12,9 +12,9 @@
  * listener reading it off any `subagents:*` event gets two meanings.
  * (`subagents:usage`'s per-message `usage` predates this rule.)
  */
-import { type AgentRecordEntryData, savedEntryAsNow } from "./agent-record-entry.js";
-import type { AgentRecord } from "./types.js";
-import { getLifetimeTotal, type ReportedUsage, toReportedUsage } from "./usage.js";
+import { type AgentRecordEntryData, savedEntryAsNow } from "./agent-record-entry.ts";
+import type { AgentRecord } from "./types.ts";
+import { getLifetimeTotal, type ReportedUsage, toReportedUsage } from "./usage.ts";
 
 export interface SubagentInfo {
   id: string;
@@ -25,8 +25,6 @@ export interface SubagentInfo {
   depth: number;
   /** The agent that spawned this one through its scoped `Agent` tool. */
   parentAgentId?: string;
-  /** The workflow run that spawned this one. */
-  workflowId?: string;
   startedAt: number;
   completedAt?: number;
   /** Until `completedAt`, the time elapsed so far. */
@@ -34,11 +32,6 @@ export interface SubagentInfo {
   toolUses: number;
   result?: string;
   error?: string;
-  /**
-   * The validated `StructuredOutput` payload as canonical JSON. Set only when
-   * the spawn asked for a schema and the agent produced a valid report.
-   */
-  structuredJson?: string;
   /** The agent's pi session file, when the session is persisted. */
   sessionFile?: string;
   /**
@@ -93,14 +86,12 @@ export function toSubagentInfo(record: AgentRecord, now = Date.now()): SubagentI
     status: record.status,
     depth: record.depth ?? 1,
     ...(record.parentAgentId !== undefined ? { parentAgentId: record.parentAgentId } : {}),
-    ...(record.workflowId !== undefined ? { workflowId: record.workflowId } : {}),
     startedAt: record.startedAt,
     ...(record.completedAt !== undefined ? { completedAt: record.completedAt } : {}),
     durationMs: (record.completedAt ?? now) - record.startedAt,
     toolUses: record.toolUses,
     ...(record.result !== undefined ? { result: record.result } : {}),
     ...(record.error !== undefined ? { error: record.error } : {}),
-    ...(record.structuredJson !== undefined ? { structuredJson: record.structuredJson } : {}),
     ...(record.sessionFile !== undefined ? { sessionFile: record.sessionFile } : {}),
     ...(record.stopReason !== undefined ? { stopReason: record.stopReason } : {}),
     ...(total > 0 ? { tokens: { input: u.input, output: u.output, total } } : {}),

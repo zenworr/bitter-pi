@@ -1,18 +1,18 @@
 import type { AgentSession } from "@earendil-works/pi-coding-agent";
 import { expect, it, vi } from "vitest";
-import { AgentManager } from "../src/agent-manager.js";
-import { runAgent } from "../src/agent-runner.js";
-import extension from "../src/index.js";
-import { cleanupWorktree, createWorktree } from "../src/worktree.js";
+import { AgentManager } from "../../src/agents/agent-manager.ts";
+import { runAgent } from "../../src/agents/agent-runner.ts";
+import extension from "../../src/agents/index.ts";
+import { cleanupWorktree, createWorktree } from "../../src/agents/worktree.ts";
 import { ctx, hermeticDir, makePi } from "./helpers/boot-extension.js";
 
-vi.mock("../src/agent-runner.js", async original => ({ ...await original(), runAgent: vi.fn() }));
-vi.mock("../src/worktree.js", async original => ({ ...await original(), createWorktree: vi.fn(), cleanupWorktree: vi.fn() }));
+vi.mock("../../src/agents/agent-runner.ts", async original => ({ ...await original(), runAgent: vi.fn() }));
+vi.mock("../../src/agents/worktree.ts", async original => ({ ...await original(), createWorktree: vi.fn(), cleanupWorktree: vi.fn() }));
 
 const answer = { session: {} as AgentSession, responseText: "done", aborted: false, steered: false };
 
 it("print mode delivers the final notification when only worktree cleanup remains", async ({ onTestFinished }) => {
-  const env = hermeticDir({ settings: { schedulingEnabled: false, outputTranscript: false } });
+  const env = hermeticDir({ settings: { outputTranscript: false } });
   onTestFinished(env.restore);
   const { pi, tools, lifecycle } = makePi();
   const context = ctx({ mode: "print" });

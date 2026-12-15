@@ -1,9 +1,8 @@
 /**
  * Cross-extension RPC handlers for the subagents extension.
  *
- * Exposes ping, spawn, stop, consume, steer, get, list, workflow_get, and
- * workflow_list RPCs over the pi.events event bus, using per-request scoped
- * reply channels.
+ * Exposes ping, spawn, stop, consume, steer, get, and list RPCs over the
+ * pi.events event bus, using per-request scoped reply channels.
  *
  * Reply envelope follows pi-mono convention:
  *   success → { success: true, data?: T }
@@ -15,13 +14,12 @@
  */
 
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { isTopLevelAgent } from "./agent-manager.js";
-import { getAgentConfig, resolveSpawnType } from "./agent-types.js";
-import { resolveAgentInvocationConfig } from "./invocation-config.js";
-import { resolveScopedModel } from "./model-scope.js";
-import { type SubagentInfo, toSubagentInfo } from "./subagent-info.js";
-import type { AgentRecord } from "./types.js";
-import type { WorkflowDetail, WorkflowInfo } from "./workflow-info.js";
+import { isTopLevelAgent } from "./agent-manager.ts";
+import { getAgentConfig, resolveSpawnType } from "./agent-types.ts";
+import { resolveAgentInvocationConfig } from "./invocation-config.ts";
+import { resolveScopedModel } from "./model-scope.ts";
+import { type SubagentInfo, toSubagentInfo } from "./subagent-info.ts";
+import type { AgentRecord } from "./types.ts";
 
 /** Minimal event bus interface needed by the RPC handlers. */
 export interface EventBus {
@@ -62,12 +60,6 @@ export const FEATURES = [
   "stop-settles",
   "settling",
   "notification-pending",
-  "workflow-events",
-  "workflow-get",
-  "workflow-list",
-  "workflow-result",
-  "workflow-args",
-  "workflow-logs",
   "delivery-pending",
   "saved-records",
 ] as const;
@@ -121,24 +113,12 @@ export interface SpawnCapable {
   steer(id: string, message: string): boolean;
 }
 
-/** Read-only snapshots of workflow runs, for `workflow_get` / `workflow_list`. */
-export interface WorkflowReader {
-  /**
-   * One run's live detail (summary + per-agent snapshot), or its saved record
-   * once the run is no longer in memory, or undefined.
-   */
-  get(id: string): WorkflowDetail | undefined;
-  /** Every current run, summary only. */
-  list(): WorkflowInfo[];
-}
-
 export interface RpcDeps {
   events: EventBus;
   pi: unknown;                    // passed through to manager.spawn
   getCtx: () => unknown | undefined;  // returns current ExtensionContext
   reloadAgents?: () => void;
   manager: SpawnCapable;
-  workflows: WorkflowReader;
   /** Any undelivered completion on any branch, independent of live records. */
   deliveryPending(): boolean;
 }
@@ -175,8 +155,6 @@ export interface RpcHandle {
   unsubSteer: () => void;
   unsubGet: () => void;
   unsubList: () => void;
-  unsubWorkflowGet: () => void;
-  unsubWorkflowList: () => void;
 }
 
 /**
@@ -208,7 +186,7 @@ function handleRpc<P extends { requestId: string }>(
  * Returns unsub functions for cleanup.
  */
 export function registerRpcHandlers(deps: RpcDeps): RpcHandle {
-  const { events, pi, getCtx, manager, workflows } = deps;
+  const { events, pi, getCtx, manager } = deps;
 
   const unsubPing = handleRpc(events, "subagents:rpc:ping", () => {
     return { version: PROTOCOL_VERSION, features: [...FEATURES] };
@@ -231,8 +209,8 @@ export function registerRpcHandlers(deps: RpcDeps): RpcHandle {
   );
 
   // Only the session's own agents are this RPC's to stop or steer. A nested
-  // child or a workflow's agent is owned by something that is *waiting on it*,
-  // and aborting or redirecting it out from under that owner turns another
+  // child belongs to another agent that may be waiting on it. Aborting or
+  // redirecting it out from under that owner turns another
   // extension's request into a failed step here. A live boundary: the
   // lifecycle events and `list` hand out every agent's id, owned ones
   // included, so a caller can name one it does not own. Same
@@ -240,7 +218,7 @@ export function registerRpcHandlers(deps: RpcDeps): RpcHandle {
   const assertOwned = (agentId: string): void => {
     const record = manager.getRecord(agentId);
     if (!record) throw new Error("Agent not found");
-    if (!isTopLevelAgent(record)) throw new Error("Agent is owned by another agent or workflow");
+    if (!isTopLevelAgent(record)) throw new Error("Agent is owned by another agent");
   };
 
   const unsubStop = handleRpc<{ requestId: string; agentId: string; settleTimeoutMs?: unknown }>(
@@ -289,7 +267,7 @@ export function registerRpcHandlers(deps: RpcDeps): RpcHandle {
 
   // Snapshots, for a listener that joined after the lifecycle events it needed
   // had already fired — bound late, or reloaded mid-run. Reads only, so owned
-  // agents are included: they carry `parentAgentId` / `workflowId` exactly as
+  // agents are included: they carry `parentAgentId` exactly as
   // on the events, and the caller filters. `assertOwned` guards only the
   // mutations. Detected through `FEATURES` on ping, like steer.
   //
@@ -331,24 +309,7 @@ export function registerRpcHandlers(deps: RpcDeps): RpcHandle {
     };
   });
 
-  // Workflow-run snapshots, for a consumer that missed `workflow_started` or
-  // wants the live per-agent detail — pulled rather than pushed, at whatever
-  // cadence the consumer wants. A run is top-level, so no ownership guard.
-  // `get` carries the per-agent `agents` snapshot; `list` is summaries only.
-  const unsubWorkflowGet = handleRpc<{ requestId: string; workflowId: string }>(
-    events, "subagents:rpc:workflow_get", ({ workflowId }) => {
-      const workflow = workflows.get(workflowId);
-      if (!workflow) throw new Error("Workflow not found");
-      return { workflow };
-    },
-  );
-
-  const unsubWorkflowList = handleRpc(events, "subagents:rpc:workflow_list", () => {
-    return { workflows: workflows.list() };
-  });
-
   return {
     unsubPing, unsubSpawn, unsubStop, unsubConsume, unsubSteer, unsubGet, unsubList,
-    unsubWorkflowGet, unsubWorkflowList,
   };
 }
