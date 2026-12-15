@@ -375,18 +375,21 @@ def big_batch_tool_matches_keep_value():
 
 @scenario
 def agent_prompt_describes_tools_without_recipes():
-    """One snippet per tool and an explicit consent requirement, not a workflow."""
+    """Declare each tool directly, without duplicate snippets or a prescribed workflow."""
     pi = Pi("prompt", main=[{"text": "ok"}])
     try:
         pi.prompt()
         req = pi.main_requests()[0]
         system = ""
+        declared = {}
         for msg in json.loads(req["messages"]):
             if msg.get("role") == "system":  # Pi normalizes the prompt into a sectioned system message
+                declared.update((t["name"], t["description"].split("\n\nCodemode:")[0]) for t in msg.get("toolsAdded", []))
                 system += "\n" + (msg.get("content") or "") + "\n" + "\n".join((msg.get("sections") or {}).values())
         lines = [l.strip() for l in system.splitlines()]
         for tool in ["background_run", "background_watch", "background_list", "background_read", "background_cancel"]:
-            assert any(l.startswith(f"- {tool}:") and len(l) > len(tool) + 12 for l in lines), f"no snippet for {tool}"
+            assert len(declared.get(tool, "")) > 12, f"no direct description for {tool}"
+            assert not any(l.startswith(f"- {tool}:") for l in lines), f"duplicate snippet for {tool}"
         assert "Open-ended monitoring with background_watch requires a user request." in system
         assert not any(l.startswith("- Use background_") for l in lines)
     finally:
