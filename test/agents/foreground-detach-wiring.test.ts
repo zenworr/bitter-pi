@@ -78,7 +78,7 @@ afterEach(async () => {
 
 function boot(settings: Record<string, unknown> = {}) {
   hermetic = hermeticDir({
-    settings: { outputTranscript: false, defaultJoinMode: "async", ...settings },
+    settings: { defaultJoinMode: "async", ...settings },
   });
   const b = makePi();
   subagentsExtension(b.pi);

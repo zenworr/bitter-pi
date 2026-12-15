@@ -3,7 +3,7 @@
  * opt-in nested delegation after #164 landed.
  *
  * `test/nested-delegation-e2e.test.ts` already pins the happy path (tool
- * admission + two-hop foreground return + background poll/transcript). This
+ * admission + two-hop foreground return + background polling). This
  * file covers the production-boundary cases that suite still leaves open:
  * default-off injection, depth-cap tool stripping, background parent holds
  * while a child nests, and cross-parent ownership denial against the published

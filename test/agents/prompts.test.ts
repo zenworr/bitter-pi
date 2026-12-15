@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { getAgentConfig, registerAgents } from "../../src/agents/agent-types.ts";
-import { buildAgentPrompt, inheritableParentPrompt, withoutSessionSections } from "../../src/agents/prompts.ts";
+import { buildAgentPrompt, inheritableParentPrompt } from "../../src/agents/prompts.ts";
 import type { AgentConfig, EnvInfo } from "../../src/agents/types.ts";
 
 const env: EnvInfo = {
@@ -458,7 +458,6 @@ describe("inheritableParentPrompt", () => {
     const custom = `${preamble}\n\n<model>\nProject model rules.\n</model>`;
     const rendered = `${custom}\n\n${model}\n\n<cwd>\n/work\n</cwd>`;
     expect(inheritableParentPrompt(rendered, "/work")).toBe(custom);
-    expect(withoutSessionSections(rendered, "/work")).toBe(custom);
   });
 
   it("drops the cwd section when there are no skills", () => {
@@ -473,22 +472,5 @@ describe("inheritableParentPrompt", () => {
     const forced = `${preamble}\n\n${skills}`;
     expect(inheritableParentPrompt(forced, "/work")).toBe(forced);
     expect(inheritableParentPrompt(`${preamble}\n\n<cwd>\n/other\n</cwd>`, "/work")).toContain("/other");
-  });
-});
-
-describe("withoutSessionSections", () => {
-  it("drops the model and cwd sections and keeps the skills and extension sections", () => {
-    const rendered = `${preamble}\n\n${skills}\n\n${model}\n\n<cwd>\n/work\n</cwd>\n\n${ext}`;
-    expect(withoutSessionSections(rendered, "/work")).toBe(`${preamble}\n\n${skills}\n\n${ext}`);
-  });
-
-  it("drops only the cwd section from a prompt without a model section (pi < 1.9.1)", () => {
-    const rendered = `${preamble}\n\n${skills}\n\n<cwd>\n/work\n</cwd>\n\n${ext}`;
-    expect(withoutSessionSections(rendered, "/work")).toBe(`${preamble}\n\n${skills}\n\n${ext}`);
-  });
-
-  it("returns a prompt without the cwd section unchanged", () => {
-    const forced = `${preamble}\n\n${model}`;
-    expect(withoutSessionSections(forced, "/work")).toBe(forced);
   });
 });

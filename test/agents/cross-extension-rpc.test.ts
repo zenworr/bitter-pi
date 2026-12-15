@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type EventBus, FEATURES, PROTOCOL_VERSION, type RpcDeps, registerRpcHandlers, type SpawnCapable, STOP_SETTLE_TIMEOUT_MAX_MS, STOP_SETTLE_TIMEOUT_MS } from "../../src/agents/cross-extension-rpc.ts";
 import { isScopeModelsEnabled, setScopeModelsEnabled } from "../../src/agents/model-scope.ts";
+import { registerAgents } from "../../src/agents/agent-types.ts";
 
 /** Simple in-process event bus for testing. */
 function createEventBus(): EventBus {
@@ -27,6 +28,8 @@ describe("cross-extension RPC", () => {
   let deps: RpcDeps;
 
   beforeEach(() => {
+    // Match startup: a missing registry must not synthesize a generic agent.
+    registerAgents(new Map());
     events = createEventBus();
     manager = {
       spawn: vi.fn().mockReturnValue("agent-42"),

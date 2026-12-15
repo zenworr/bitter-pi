@@ -6,7 +6,7 @@ import type { AgentConfig, EnvInfo } from "./types.ts";
 
 /** Extra sections to inject into the system prompt (memory, skills, etc.). */
 export interface PromptExtras {
-  /** Persistent memory content to inject (first 200 lines of MEMORY.md + instructions). */
+  /** Persistent memory content to inject (first 200 lines of MEMORY.md). */
   memoryBlock?: string;
   /** Preloaded skill contents to inject. */
   skillBlocks?: { name: string; content: string }[];
@@ -122,25 +122,6 @@ export function inheritableParentPrompt(rendered: string, cwd: string): string {
 // Only the host-generated line immediately before cwd. Leave other <model>
 // text (e.g. examples or project instructions) in the inherited prefix.
 const MODEL_SECTION = /\n\n<model>\nYou are powered by the model [^\n]+\n<\/model>$/;
-
-/**
- * The parent's rendered system prompt without its `model` and `cwd` sections, for a
- * session that renders its own `model` and `cwd` after the prompt it is given and adds
- * nothing else.
- *
- * Everything else is kept, including `skills` (the session loads none) and sections
- * after `cwd` (extension sections present while the parent's turn runs). A prompt
- * without the `cwd` section (for example, a forced prompt) is returned unchanged.
- *
- * @param rendered  The parent's `ctx.getSystemPrompt()`.
- * @param cwd  The cwd the parent's prompt was rendered with.
- */
-export function withoutSessionSections(rendered: string, cwd: string): string {
-  const section = cwdSection(cwd);
-  const at = rendered.lastIndexOf(section);
-  if (at < 0) return rendered;
-  return withoutTrailingSections(rendered.slice(0, at), ["model"]) + rendered.slice(at + section.length);
-}
 
 /** The `cwd` section as pi renders it after the preceding section. */
 function cwdSection(cwd: string): string {

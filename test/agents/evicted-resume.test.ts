@@ -6,7 +6,7 @@
  * its saved pi session. `Agent({ resume })` reopens it from the session's
  * `subagents:record` entry, under the same id.
  */
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AgentSession } from "@earendil-works/pi-coding-agent";
@@ -36,8 +36,7 @@ let sessionDir: string;
 let sessionFile: string;
 
 beforeEach(() => {
-  // No transcripts: they would stream from the stub session's events.
-  hermetic = hermeticDir({ settings: { outputTranscript: false } });
+  hermetic = hermeticDir();
   sessionDir = mkdtempSync(join(tmpdir(), "pi-evicted-resume-"));
   sessionFile = join(sessionDir, "child.jsonl");
   writeFileSync(sessionFile, "");
@@ -59,8 +58,6 @@ function settleWith(text: string, file: string | undefined) {
   vi.mocked(runAgent).mockImplementation(async (_ctx, _type, _prompt, options: any) => {
     const session = {
       dispose: vi.fn(),
-      messages: [],
-      subscribe: vi.fn(() => () => {}),
       sessionManager: { getSessionFile: () => file },
     } as any;
     options.onSessionCreated?.(session);
@@ -249,24 +246,6 @@ describe("Agent({ resume }) once the live record is gone", () => {
     expect((res as any).details.agentId).toBe(id);
   });
 
-  it("appends to the agent's transcript instead of starting it over", async () => {
-    writeFileSync(join(hermetic!.dir, ".pi", "subagents.json"), JSON.stringify({ outputTranscript: true }));
-    const branch: any[] = [];
-    settleWith("FIRST-RUN", sessionFile);
-    const first = boot(branch);
-    const res = await first.agent({ prompt: "Review the change.", run_in_background: false });
-    const id = (res as any).details.agentId;
-    const transcript = first.manager.getRecord(id).outputFile;
-    await first.lifecycle.get("session_shutdown")?.();
-    delete (globalThis as any)[MANAGER_KEY];
-
-    settleWith("RESUMED-RUN", sessionFile);
-    const { agent } = boot(branch);
-    await agent({ prompt: "Continue.", resume: id, run_in_background: false });
-
-    expect(readFileSync(transcript, "utf-8")).toContain("Review the change.");
-  });
-
   it("gives the reopened agent a fresh handle when a live agent took its old one", async () => {
     const branch: any[] = [];
     const id = await finishedAgent(branch);
@@ -381,8 +360,6 @@ describe("Agent({ resume }) of an evicted agent keeps its own model and thinking
     vi.mocked(runAgent).mockImplementation(async (_ctx, _type, _prompt, options: any) => {
       const session = {
         dispose: vi.fn(),
-        messages: [],
-        subscribe: vi.fn(() => () => {}),
         sessionManager: { getSessionFile: () => file },
         model,
         thinkingLevel,
@@ -429,7 +406,7 @@ describe("Agent({ resume }) of an evicted agent keeps its own model and thinking
 
   it.each(["Agent", "mention"])("retries a refused disk reopen via %s immediately after a profile edit", async via => {
     const dir = join(hermetic!.dir, ".pi", "agents");
-    writeFileSync(join(hermetic!.dir, ".pi", "subagents.json"), JSON.stringify({ agentMentions: "direct", outputTranscript: false }));
+    writeFileSync(join(hermetic!.dir, ".pi", "subagents.json"), JSON.stringify({ agentMentions: "direct" }));
     mkdirSync(dir, { recursive: true });
     const profile = (model: string) => writeFileSync(join(dir, "audit.md"), `---\ndescription: Audit\nmodel: [${model}]\n---\nReview.`);
     profile("pB/model-b");

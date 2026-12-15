@@ -15,20 +15,8 @@ vi.mock("../../src/agents/agent-runner.ts", async () => {
   return { ...actual, runAgent: vi.fn(), resumeAgent: vi.fn() };
 });
 
-vi.mock("../../src/agents/output-file.ts", async () => {
-  const actual = await vi.importActual<typeof import("../../src/agents/output-file.ts")>("../../src/agents/output-file.ts");
-  return {
-    ...actual,
-    createOutputFilePath: vi.fn(() => "/tmp/fake-subagent.output"),
-    writeInitialEntry: vi.fn(),
-    ensureOutputFile: vi.fn(),
-    streamToOutputFile: vi.fn(() => vi.fn()),
-  };
-});
-
 import { resumeAgent, runAgent } from "../../src/agents/agent-runner.ts";
 import subagentsExtension from "../../src/agents/index.ts";
-import { ensureOutputFile, setOutputTranscriptDefault, streamToOutputFile, writeInitialEntry } from "../../src/agents/output-file.ts";
 
 function makePi() {
   const tools = new Map<string, any>();
@@ -84,7 +72,7 @@ describe("Agent tool — background resume wiring", () => {
   let previousCwd: string;
   let previousAgentDir: string | undefined;
   let previousHome: string | undefined;
-  /** The session the spawned agent ends up holding — prior turns already in it. */
+  /** The session the spawned agent holds for a resume. */
   let session: any;
 
   beforeEach(() => {
@@ -101,12 +89,6 @@ describe("Agent tool — background resume wiring", () => {
     process.chdir(cwd);
 
     session = {
-      messages: [
-        { role: "user", content: "first task" },
-        { role: "assistant", content: [{ type: "text", text: "first answer" }] },
-        { role: "user", content: "tool result" },
-      ],
-      subscribe: vi.fn(() => vi.fn()),
       steer: vi.fn(async () => {}),
       dispose: vi.fn(),
     };
@@ -126,7 +108,6 @@ describe("Agent tool — background resume wiring", () => {
     else process.env.HOME = previousHome;
     rmSync(cwd, { recursive: true, force: true });
     rmSync(agentDir, { recursive: true, force: true });
-    setOutputTranscriptDefault(false);
     vi.clearAllMocks();
   });
 
@@ -178,60 +159,6 @@ describe("Agent tool — background resume wiring", () => {
     await new Promise((r) => setTimeout(r, 0));
     expect(runSignal!.aborted).toBe(false);
 
-    await lifecycle.get("session_shutdown")?.({}, ctx);
-  });
-
-  // The transcript path is deterministic per agent+session, so the resume lands
-  // on the file the previous run wrote. writeInitialEntry truncates it.
-  it("appends to the agent's existing transcript instead of truncating it", async () => {
-    writeFileSync(join(cwd, ".pi", "subagents.json"), JSON.stringify({ outputTranscript: true }));
-    const { pi, tools, lifecycle } = makePi();
-    subagentsExtension(pi);
-    const ctx = makeCtx(cwd);
-    const id = await spawnSettled(tools, ctx);
-
-    vi.mocked(writeInitialEntry).mockClear();
-    vi.mocked(streamToOutputFile).mockClear();
-
-    await tools.get("Agent").execute(
-      "resume-call",
-      { prompt: "keep going", description: "Keep going", subagent_type: "general-purpose", resume: id, run_in_background: true },
-      undefined,
-      undefined,
-      ctx,
-    );
-
-    // Never truncate; ensure the file exists without disturbing its contents.
-    expect(writeInitialEntry).not.toHaveBeenCalled();
-    expect(ensureOutputFile).toHaveBeenCalled();
-
-    // Streaming is anchored past the turns the session already carries, so the
-    // prior conversation is not re-emitted behind the resumed run.
-    expect(streamToOutputFile).toHaveBeenCalledTimes(1);
-    expect(vi.mocked(streamToOutputFile).mock.calls[0][4]).toBe(3);
-
-    await lifecycle.get("session_shutdown")?.({}, ctx);
-  });
-
-  it("does not append to an existing transcript after opt-out", async () => {
-    const { pi, tools, lifecycle } = makePi();
-    subagentsExtension(pi);
-    const ctx = makeCtx(cwd);
-    setOutputTranscriptDefault(true);
-    const id = await spawnSettled(tools, ctx);
-    expect(streamToOutputFile).toHaveBeenCalledOnce();
-
-    setOutputTranscriptDefault(false);
-    await tools.get("Agent").execute(
-      "resume-call",
-      { prompt: "keep going", description: "Keep going", resume: id, run_in_background: true },
-      undefined,
-      undefined,
-      ctx,
-    );
-    expect(resumeAgent).toHaveBeenCalledOnce();
-    expect(ensureOutputFile).not.toHaveBeenCalled();
-    expect(streamToOutputFile).toHaveBeenCalledOnce();
     await lifecycle.get("session_shutdown")?.({}, ctx);
   });
 

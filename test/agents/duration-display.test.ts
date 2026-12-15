@@ -30,7 +30,7 @@ let hermetic: Hermetic | undefined;
 let lifecycle: Map<string, any> | undefined;
 
 function boot(settings: Record<string, unknown> = {}) {
-  hermetic = hermeticDir({ settings: { outputTranscript: false, ...settings } });
+  hermetic = hermeticDir({ settings });
   const b = makePi();
   subagentsExtension(b.pi);
   lifecycle = b.lifecycle;
@@ -175,7 +175,7 @@ describe("screens a person reads", () => {
     vi.mocked(runAgent).mockImplementation((_c: any, _t: any, _p: any, opts: any) =>
       new Promise<any>(() => {
         opts.onSessionCreated?.({
-          dispose: vi.fn(), subscribe: vi.fn(() => () => {}), messages: [], getActiveToolNames: vi.fn(() => []),
+          dispose: vi.fn(), getActiveToolNames: vi.fn(() => []),
         });
       }) as any,
     );

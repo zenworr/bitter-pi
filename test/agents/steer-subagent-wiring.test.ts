@@ -32,13 +32,11 @@ beforeEach(() => {
   vi.mocked(runAgent).mockReset();
 });
 
-/** Enough of an AgentSession for the manager's and index's onSessionCreated hooks. */
+/** Enough of an AgentSession for the manager to deliver steers. */
 function fakeSession(overrides: Record<string, unknown> = {}) {
   return {
     steer: vi.fn().mockResolvedValue(undefined),
     dispose: vi.fn(),
-    subscribe: vi.fn(() => () => {}),
-    messages: [],
     getActiveToolNames: vi.fn(() => []),
     ...overrides,
   } as any;

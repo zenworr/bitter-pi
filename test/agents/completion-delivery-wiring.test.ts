@@ -46,7 +46,7 @@ afterEach(async () => {
 
 /** Boot the extension with a parent whose run state the test controls. */
 async function boot(settings: Record<string, unknown> = {}) {
-  hermetic = hermeticDir({ settings: { outputTranscript: false, ...settings } });
+  hermetic = hermeticDir({ settings });
   booted = makePi();
   subagentsExtension(booted.pi);
   const parent = { running: true };
@@ -117,6 +117,28 @@ describe("completion ownership across /tree", () => {
     };
     return { ...b, go, saved, snapshot };
   }
+
+  it("keeps a queued TUI launch on the branch that requested it", async () => {
+    vi.useFakeTimers();
+    const runs = controllableRuns();
+    const b = await tree();
+    await spawn(b, b.parentCtx, "first");
+    const queued = spawn(b, b.parentCtx, "second");
+    expect(runAgent).toHaveBeenCalledTimes(1);
+    b.go("beta");
+    await vi.advanceTimersByTimeAsync(0);
+    await queued;
+    runs.settle("second");
+    await vi.advanceTimersByTimeAsync(0);
+    turnEnd(b);
+    expect(b.saved()).toEqual([]);
+    expect(sentContents(b)).toEqual([]);
+
+    b.go("alpha");
+    expect(b.saved()).toEqual(["second done"]);
+    runs.settle("first");
+    await vi.advanceTimersByTimeAsync(0);
+  });
 
   it("keeps results and persisted records with the dispatch branch, without blocking active siblings", async () => {
     vi.useFakeTimers();
@@ -759,7 +781,7 @@ describe("`group` join mode — one notification per turn's batch", () => {
     vi.useFakeTimers();
     const runs = controllableRuns();
     const b = await boot({ defaultJoinMode: "group" });
-    b.parent.running = false; // e.g. an `@handle` mention's off-screen spawn
+    b.parent.running = false; // e.g. a direct `@handle` start
     await spawn(b, b.parentCtx, "mentioned");
 
     runs.settle("mentioned");

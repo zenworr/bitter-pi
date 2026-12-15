@@ -108,7 +108,7 @@ describe("settings persistence", () => {
   });
 
   it("round-trips agentMentions modes; drops an unknown one", () => {
-    for (const mode of ["model", "direct", "off"] as const) {
+    for (const mode of ["direct", "off"] as const) {
       saveSettings({ agentMentions: mode }, projectDir);
       expect(loadSettings(projectDir)).toEqual({ agentMentions: mode });
     }
@@ -116,14 +116,13 @@ describe("settings persistence", () => {
     expect(loadSettings(projectDir)).toEqual({}); // unknown mode dropped
   });
 
-  it("reads the pre-mode agentMentions booleans as their modes", () => {
-    // The setting shipped as a boolean before `model` existed, so a config
-    // written then — or hand-written from the old README — must keep working.
-    // `true` meant "on", and on is now `model`.
-    writeProject({ agentMentions: true } as any);
-    expect(loadSettings(projectDir)).toEqual({ agentMentions: "model" });
-    writeProject({ agentMentions: false } as any);
-    expect(loadSettings(projectDir)).toEqual({ agentMentions: "off" });
+  it.each([
+    [true, "direct"],
+    ["model", "direct"],
+    [false, "off"],
+  ] as const)("reads legacy agentMentions: %j as %s", (agentMentions, mode) => {
+    writeProject({ agentMentions });
+    expect(loadSettings(projectDir)).toEqual({ agentMentions: mode });
   });
 
   it("round-trips rememberAgents (true and false); keeps boolean, drops non-boolean", () => {
@@ -171,15 +170,6 @@ describe("settings persistence", () => {
     expect(loadSettings(projectDir)).toEqual({ viewerMarkdown: "all" });
     writeGlobal({ viewerMarkdown: "markdown" } as any);
     expect(loadSettings(projectDir)).toEqual({}); // invalid value dropped
-  });
-
-  it("round-trips outputTranscript; drops non-boolean", () => {
-    saveSettings({ outputTranscript: false }, projectDir);
-    expect(loadSettings(projectDir)).toEqual({ outputTranscript: false });
-    saveSettings({ outputTranscript: true }, projectDir);
-    expect(loadSettings(projectDir)).toEqual({ outputTranscript: true });
-    writeGlobal({ outputTranscript: "no" } as any);
-    expect(loadSettings(projectDir)).toEqual({}); // non-boolean dropped
   });
 
   it("round-trips backgroundByDefault (true and false), and absence stays absent", () => {
@@ -712,7 +702,6 @@ describe("settings persistence", () => {
       setCacheRetention: vi.fn(),
         setWidgetMode: vi.fn(),
         setViewerMarkdown: vi.fn(),
-        setOutputTranscript: vi.fn(),
         setWorktreeIsolation: vi.fn(),
         setMaxSubagentDepth: vi.fn(),
         setFallbackSubagent: vi.fn(),
@@ -909,13 +898,6 @@ describe("settings persistence", () => {
       expect(appliers.setToolDescriptionMode).toHaveBeenCalledWith("full");
     });
 
-    it("applies outputTranscript (both true and false)", () => {
-      applySettings({ outputTranscript: false }, appliers);
-      expect(appliers.setOutputTranscript).toHaveBeenCalledWith(false);
-      applySettings({ outputTranscript: true }, appliers);
-      expect(appliers.setOutputTranscript).toHaveBeenCalledWith(true);
-    });
-
     it("applies worktreeIsolation (both true and false)", () => {
       applySettings({ worktreeIsolation: false }, appliers);
       expect(appliers.setWorktreeIsolation).toHaveBeenCalledWith(false);
@@ -986,7 +968,6 @@ describe("settings persistence", () => {
       setCacheRetention: vi.fn(),
         setWidgetMode: vi.fn(),
         setViewerMarkdown: vi.fn(),
-        setOutputTranscript: vi.fn(),
         setWorktreeIsolation: vi.fn(),
         setMaxSubagentDepth: vi.fn(),
         setFallbackSubagent: vi.fn(),

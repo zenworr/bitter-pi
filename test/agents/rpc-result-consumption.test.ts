@@ -14,7 +14,7 @@
  * real extension, so what they pin is the actual delivery path — the notification
  * fires for an unjoined agent, and does not for a consumed one.
  */
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -94,11 +94,6 @@ describe("subagents:rpc:consume", () => {
     process.env.PI_CODING_AGENT_DIR = agentDir;
     process.env.HOME = agentDir;
     prevCwd = process.cwd();
-    mkdirSync(join(tmpDir, ".pi"), { recursive: true });
-    writeFileSync(
-      join(tmpDir, ".pi", "subagents.json"),
-      JSON.stringify({ outputTranscript: false }),
-    );
     process.chdir(tmpDir);
   });
 

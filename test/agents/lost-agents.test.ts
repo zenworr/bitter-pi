@@ -11,7 +11,7 @@
  * on a plain local resume. Nothing is resumed automatically; the notice says
  * how, and `Agent({ resume })` reopens the saved session under the same id.
  */
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -64,7 +64,7 @@ let sessionDir: string;
 let sessionFile: string;
 
 beforeEach(() => {
-  hermetic = hermeticDir({ settings: { outputTranscript: false } });
+  hermetic = hermeticDir();
   sessionDir = mkdtempSync(join(tmpdir(), "pi-lost-agents-"));
   sessionFile = join(sessionDir, "child.jsonl");
   writeFileSync(sessionFile, "");
@@ -82,14 +82,10 @@ afterEach(async () => {
 });
 
 function stubSession(file: string | undefined) {
-  return { dispose: vi.fn(), messages: [], subscribe: vi.fn(() => () => {}), sessionManager: { getSessionFile: () => file } } as any;
+  return { dispose: vi.fn(), sessionManager: { getSessionFile: () => file } } as any;
 }
 
-/**
- * A run that creates its session and then works until it is aborted. The
- * session arrives a microtask later, as a real run's does, after the Agent tool
- * has set the transcript path on the record.
- */
+/** A run that creates its session asynchronously and then works until aborted. */
 function runUntilAborted(file: string | undefined) {
   vi.mocked(runAgent).mockImplementation((_ctx, _type, _prompt, options: any) => {
     const session = stubSession(file);
@@ -152,6 +148,10 @@ describe("a background agent the previous session lost", () => {
     const { id } = await startBackground(branch);
 
     expect(records(branch)).toEqual([expect.objectContaining({ id, status: "running", sessionFile })]);
+    expect(records(branch)[0]).not.toHaveProperty("outputFile");
+    const record = (globalThis as any)[MANAGER_KEY].getRecord(id);
+    expect(record.rootSessionId).toBe("s1");
+    expect(record).not.toHaveProperty("outputFile");
   });
 
   it("is reported after a crash, once, with the next user turn", async () => {
@@ -308,14 +308,19 @@ describe("a background agent the previous session lost", () => {
     expect(running.completedAt).toBeUndefined();
   });
 
-  it("points at the agent's transcript while it is still on disk", async () => {
-    writeFileSync(join(hermetic!.dir, ".pi", "subagents.json"), JSON.stringify({ outputTranscript: true }));
-    const branch: any[] = [];
-    const { id } = await startBackground(branch);
-    const outputFile = records(branch)[0].outputFile as string;
-    expect(outputFile).toMatch(new RegExp(`${id}\\.output$`));
-    expect(existsSync(outputFile)).toBe(true);
-    crash();
+  function legacyRun() {
+    const id = "legacy-agent";
+    const outputFile = join(sessionDir, "legacy.output");
+    const branch = [{
+      type: "custom", customType: AGENT_RECORD_ENTRY_TYPE,
+      data: { id, type: "Explore", description: "Audit the parser", status: "running", startedAt: 1, background: true, sessionFile, outputFile },
+    }];
+    return { branch, id, outputFile };
+  }
+
+  it("points at a legacy transcript while it is still on disk", async () => {
+    const { branch, id, outputFile } = legacyRun();
+    writeFileSync(outputFile, "partial result");
 
     const second = boot(branch);
     await second.start();
@@ -326,12 +331,8 @@ describe("a background agent the previous session lost", () => {
     expect(message.details.outputFile).toBe(outputFile);
   });
 
-  it("leaves the transcript out once it is gone", async () => {
-    writeFileSync(join(hermetic!.dir, ".pi", "subagents.json"), JSON.stringify({ outputTranscript: true }));
-    const branch: any[] = [];
-    await startBackground(branch);
-    rmSync(records(branch)[0].outputFile);
-    crash();
+  it("omits a missing legacy transcript", async () => {
+    const { branch } = legacyRun();
 
     const second = boot(branch);
     await second.start();
@@ -342,12 +343,9 @@ describe("a background agent the previous session lost", () => {
     expect(message.details.outputFile).toBeUndefined();
   });
 
-  it("offers the transcript for partial work when the agent cannot be resumed", async () => {
-    writeFileSync(join(hermetic!.dir, ".pi", "subagents.json"), JSON.stringify({ outputTranscript: true }));
-    const branch: any[] = [];
-    const { id } = await startBackground(branch);
-    const outputFile = records(branch)[0].outputFile as string;
-    crash();
+  it("offers the legacy transcript for partial work when the agent cannot be resumed", async () => {
+    const { branch, id, outputFile } = legacyRun();
+    writeFileSync(outputFile, "partial result");
     rmSync(sessionFile);
 
     const second = boot(branch);
@@ -444,7 +442,7 @@ describe("a background agent the previous session lost", () => {
 
   describe("while queued for a slot", () => {
     beforeEach(() => {
-      writeFileSync(join(hermetic!.dir, ".pi", "subagents.json"), JSON.stringify({ outputTranscript: false, maxConcurrent: 1 }));
+      writeFileSync(join(hermetic!.dir, ".pi", "subagents.json"), JSON.stringify({ maxConcurrent: 1 }));
     });
 
     /** One background agent holding the only slot, and a second one queued behind it. */

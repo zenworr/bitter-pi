@@ -17,21 +17,21 @@ export interface CompletionRun {
 
 export class CompletionBranches {
   private readonly runs = new WeakMap<AgentRecord, CompletionRun>();
-  private readonly mentions = new WeakMap<ExtensionContext, Anchor>();
+  private readonly queued = new WeakMap<ExtensionContext, Anchor>();
   private deferred: { anchor: Anchor; append: () => void }[] = [];
   private sequence = 0;
 
   constructor(private context: () => ExtensionContext | undefined) {}
 
   anchor(ctx = this.context()): Anchor {
-    if (ctx && this.mentions.has(ctx)) return this.mentions.get(ctx)!;
+    if (ctx && this.queued.has(ctx)) return this.queued.get(ctx)!;
     return ctx?.sessionManager?.getLeafId?.() ?? null;
   }
 
-  /** A mention's off-screen model can take a turn before it invokes Agent. */
-  mentionContext(ctx: ExtensionContext): ExtensionContext {
+  /** Retain the original branch if the TUI yields between concurrent spawns. */
+  queuedContext(ctx: ExtensionContext): ExtensionContext {
     const clone: ExtensionContext = Object.create(ctx);
-    this.mentions.set(clone, this.anchor(ctx));
+    this.queued.set(clone, this.anchor(ctx));
     return clone;
   }
 

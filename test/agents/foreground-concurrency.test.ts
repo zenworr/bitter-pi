@@ -458,8 +458,8 @@ describe("maxConcurrentForeground", () => {
   // spawnAndWait used to park this callback on the manager and restore it in a
   // `finally` right after spawn() — which only worked because spawn() reached
   // startAgent() synchronously. A deferred start would fire it into whatever
-  // hook happened to be installed at drain time, or into none at all, silently
-  // costing the caller its output transcript.
+  // hook happened to be installed at drain time, or into none at all,
+  // leaving the caller unable to hand the run to the background.
   it("fires each caller's onSpawned hook when its own deferred spawn starts", async () => {
     const resolvers = controllableRuns();
     manager = new AgentManager();

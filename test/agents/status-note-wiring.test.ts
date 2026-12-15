@@ -131,7 +131,7 @@ describe("status note reaches the parent through the real handlers", () => {
     expect(out).not.toContain("ask before");
   });
 
-  it("hides nested records from top-level tools, registry, transcripts and notifications, but not the lifecycle events", async () => {
+  it("hides nested records from top-level tools, registry, saved records and notifications, but not the lifecycle events", async () => {
     vi.mocked(runAgent).mockResolvedValue({
       responseText: "nested result",
       session: { dispose: vi.fn() } as any,

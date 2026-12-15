@@ -30,7 +30,8 @@
     "CHANGELOG.md"
   ],
   "scripts": {
-    "check": "npm run typecheck && npm test",
+    "check": "npm run typecheck && npm test && npm run eval",
+    "eval": "node evals/run.mjs",
     "typecheck": "tsc --noEmit",
     "test": "npm run test:core && npm run test:agents",
     "test:core": "node --test --test-concurrency=3 test/*/*.test.mjs",

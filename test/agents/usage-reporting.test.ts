@@ -137,14 +137,12 @@ describe("reporting subagent usage back to the parent session", () => {
   });
 
   it("attaches nothing to a call with no tool-call id, and loses none of it", async () => {
-    // The `@handle` mention path: a fork of the conversation calls the
-    // registered tool with `undefined`, and its session is discarded. Usage hung
-    // on that result is spend the user paid for and nobody counted.
+    // A result without a tool-call id cannot account for usage in the parent session.
     const { tools } = boot({ reportUsage: true });
     runSpending({ input: 100, output: 50, cacheWrite: 10, cost: 0.0123 });
 
-    const cloned = await spawn(tools, undefined);
-    expect(cloned.usage).toBeUndefined();
+    const untracked = await spawn(tools, undefined);
+    expect(untracked.usage).toBeUndefined();
 
     // It was not dropped — the next result the real session gets carries it.
     runSpendingNothing();
@@ -435,8 +433,6 @@ describe("reporting subagent usage back to the parent session", () => {
           // where the manager detects the clamp and keeps the request.
           opts.onSessionCreated?.({
             dispose: vi.fn(),
-            subscribe: vi.fn(() => () => {}),
-            messages: [],
             model: { provider: "anthropic", id: "claude-haiku-4-5" },
             thinkingLevel: "low",
           });
@@ -478,8 +474,6 @@ describe("reporting subagent usage back to the parent session", () => {
           // window the handler is awaiting — a message_end landing then still
           // reaches onUsage.
           dispose: vi.fn(() => opts.onAssistantUsage?.({ input: 10, output: 5, cacheWrite: 0, cost: 0.001 })),
-          subscribe: vi.fn(() => () => {}),
-          messages: [],
         };
         opts.onSessionCreated?.(fake);
         return new Promise(() => {});

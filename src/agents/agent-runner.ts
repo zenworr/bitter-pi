@@ -22,7 +22,7 @@ import {
   SettingsManager,
 } from "@earendil-works/pi-coding-agent";
 import { abortable } from "./abortable.ts";
-import { BUILTIN_TOOL_NAMES, getAgentConfig, getConfig, getMemoryToolNames, getReadOnlyMemoryToolNames, getToolNamesForType } from "./agent-types.ts";
+import { BUILTIN_TOOL_NAMES, getAgentConfig, getConfig, getToolNamesForType } from "./agent-types.ts";
 import { getCacheRetention, installCacheRetention } from "./cache-retention.ts";
 import { runInChildSessionContext } from "./child-context.ts";
 import { buildParentContext, dispatchHistory, extractText, onHistoryDisposal } from "./context.ts";
@@ -74,24 +74,9 @@ export function extensionCanonicalName(extPath: string): string {
 }
 
 /**
- * The unscoped, lowercased npm short name of the pi package that DECLARES
- * `extPath` as an extension entry — or undefined if the entry doesn't belong to
- * such a package.
- *
- * Climbs from the entry's directory looking for the package that owns it, and
- * stays strictly within that package's tree by stopping at two structural
- * boundaries — no hardcoded depth:
- *   - the FIRST `package.json` found (the package root); the entry's own
- *     manifest always sits at the root, above the entry, below any node_modules.
- *   - a `node_modules` directory: a package never spans one (it's where OTHER
- *     packages live), so reaching it means we've climbed out of the package —
- *     stop before reading a consumer's or parent package's manifest.
- * The name is then taken only when that root's `pi.extensions` manifest declares
- * this entry, either as the file itself or as a directory containing it (pi
- * expands `"./dist"` to `dist/index.js`). That "declares this entry" check is
- * deliberate: our own test fixtures live under this repo, whose root manifest
- * declares `./src/index.ts` as `@tintinweb/pi-subagents`, so a looser rule would
- * misattribute every co-located file to `pi-subagents`.
+ * A package lends its short name only to entries declared in its own manifest.
+ * Stop at the nearest package or node_modules boundary; sibling fixtures and
+ * undeclared files must not acquire permissions through a package alias.
  */
 function extensionPackageName(extPath: string): string | undefined {
   // `builtin:<name>` names no file; climbing from it would read the process cwd's manifest.
@@ -133,17 +118,30 @@ function extensionPackageName(extPath: string): string | undefined {
 }
 
 /**
- * All names an extension answers to for allowlist matching (lowercased): its
- * path-derived {@link extensionCanonicalName} plus, when a pi package manifest
- * declares this entry, that package's unscoped short name (`@scope/foo` → `foo`).
- * #143: an extension installed via `pi.extensions: ["./src/index.ts"]` would
- * otherwise only ever match as `src` (the source directory), never by its
- * package name. The path-derived name is preserved, so it keeps matching too.
+ * A profile can select an entry by its filename or the package by its short name.
  */
 export function extensionCanonicalNames(extPath: string): string[] {
   const canonical = extensionCanonicalName(extPath);
   const pkg = extensionPackageName(extPath);
+  if (pkg === "bitter-pi") return [canonical, pkg, ...(previousNames.get(canonical) ?? [])];
   return pkg && pkg !== canonical ? [canonical, pkg] : [canonical];
+}
+
+// Keep pre-migration include, exclude and tool selectors scoped to their original entries.
+const previousNames = new Map([
+  ["agents", ["pi-subagents", "dist"]], ["jobs", ["pi-background", "src"]],
+  ["history", ["pi-native-compaction", "src"]], ["checkpoints", ["pi-native-compaction", "src"]],
+  ["archive", ["pi-global-memory", "src"]], ["store", ["codemode-store"]],
+]);
+
+// Loader entries are replaced on reload. Tool maps mutate, so only cache the names.
+const namesByExtension = new WeakMap<object, string[]>();
+function namesFor(extension: { path: string }): string[] {
+  const known = namesByExtension.get(extension);
+  if (known) return known;
+  const names = extensionCanonicalNames(extension.path);
+  namesByExtension.set(extension, names);
+  return names;
 }
 
 /**
@@ -297,11 +295,9 @@ export function installExtensionToolScope(
     // manifests from disk — this runs on every tool call.
     const needsAliases = optInActive || narrowing.size > 0;
     for (const extension of loader.getExtensions().extensions) {
-      const canons = needsAliases ? extensionCanonicalNames(extension.path) : [];
-      if (optInActive && !canons.some((c) => extNames.has(c))) continue;
-      // First alias that carries a narrowing set — a user won't narrow one
-      // extension under two different names, so first-match is correct.
-      const narrowed = canons.map((c) => narrowing.get(c)).find(Boolean);
+      const canons = needsAliases ? namesFor(extension) : undefined;
+      if (optInActive && !canons?.some(c => extNames.has(c))) continue;
+      const narrowed = canons?.map(c => narrowing.get(c)).find(Boolean);
       for (const name of extension.tools.keys()) {
         if (narrowed && !narrowed.has(name)) continue;
         if (disallowedSet?.has(name)) continue;
@@ -1092,7 +1088,7 @@ async function startAndRunAgent(
 
   // Capture the same tool policy as the agent definition, before another
   // spawn can reload the definitions while this one is waiting.
-  let toolNames = getToolNamesForType(type);
+  const toolNames = getToolNamesForType(type);
   const env = await stopper.within(detectEnv(options.pi, effectiveCwd));
   if (env === GAVE_UP || stopper.stopped.aborted) throw stoppedDuringStartup();
 
@@ -1134,24 +1130,11 @@ async function startAndRunAgent(
   const deniedNames = [...(agentConfig?.disallowedTools ?? []), ...(deniedToolNames(options.disallowedTools) ?? [])];
   const disallowedSet = deniedNames.length > 0 ? new Set(deniedNames) : undefined;
 
-  // Persistent memory: detect write capability and branch accordingly.
-  // Account for disallowedTools — a tool in the base set but on the denylist is not truly available.
+  // A notes directory never enlarges the profile’s tool set.
   if (agentConfig?.memory) {
-    const existingNames = new Set(toolNames);
-    const effectivelyHas = (name: string) => existingNames.has(name) && !disallowedSet?.has(name);
-    const hasWriteTools = effectivelyHas("write") || effectivelyHas("edit");
-
-    if (hasWriteTools) {
-      // Read-write memory: add any missing memory tool names (read/write/edit)
-      const extraNames = getMemoryToolNames(existingNames);
-      if (extraNames.length > 0) toolNames = [...toolNames, ...extraNames];
-      extras.memoryBlock = buildMemoryBlock(agentConfig.name, agentConfig.memory, configCwd);
-    } else {
-      // Read-only memory: only add read tool name, use read-only prompt
-      const extraNames = getReadOnlyMemoryToolNames(existingNames);
-      if (extraNames.length > 0) toolNames = [...toolNames, ...extraNames];
-      extras.memoryBlock = buildReadOnlyMemoryBlock(agentConfig.name, agentConfig.memory, configCwd);
-    }
+    const writable = toolNames.some(n => (n === "write" || n === "edit") && !disallowedSet?.has(n));
+    const block = writable ? buildMemoryBlock : buildReadOnlyMemoryBlock;
+    extras.memoryBlock = block(agentConfig.name, agentConfig.memory, configCwd);
   }
 
   // Nested delegation tools (opt-in, ownership-scoped). Empty unless the agent
@@ -1250,12 +1233,12 @@ async function startAndRunAgent(
     noExtensions || (loadAll && !hasExcludes)
       ? undefined
       : (base) => {
-          discoveredNames = new Set(base.extensions.flatMap((e) => extensionCanonicalNames(e.path)));
+          discoveredNames = new Set(base.extensions.flatMap(namesFor));
           return {
             ...base,
             extensions: base.extensions.filter((e) => {
               if (e.path === `<inline:${SCOPE_GATE_NAME}>`) return true; // ours, not the agent's
-              const canons = extensionCanonicalNames(e.path);
+              const canons = namesFor(e);
               if (canons.some((n) => excludeNames.has(n))) return false; // exclude wins
               return loadAll || canons.some((n) => keepNames.has(n));
             }),
@@ -1371,7 +1354,7 @@ async function startAndRunAgent(
   }
   if (keepNames.size > 0 || extNames.size > 0) {
     const survivingNames = new Set(
-      loader.getExtensions().extensions.flatMap((e) => extensionCanonicalNames(e.path)),
+      loader.getExtensions().extensions.flatMap(namesFor),
     );
     for (const name of keepNames) {
       if (!survivingNames.has(name)) {
@@ -1407,7 +1390,6 @@ async function startAndRunAgent(
   // Resolve thinking level: explicit option > (reopen: the session's own) > agent config > parent session level.
   // Without the parent step, an unset level falls through to pi's
   // defaultThinkingLevel (e.g. "max") instead of matching the spawning session.
-  // Same idiom as mention-clone.ts.
   const thinkingLevel = options.thinkingLevel ?? (reopening ? undefined : agentConfig?.thinking ?? ctx.thinkingLevel);
 
   // As in Claude Code, refuse an agent whose `tools:` list resolved to nothing: with
@@ -1421,7 +1403,7 @@ async function startAndRunAgent(
     unrecognized.length || extNames.size
       ? loader.getExtensions().extensions
         .filter((e) => e.path !== `<inline:${SCOPE_GATE_NAME}>`)
-        .flatMap((e) => extensionCanonicalNames(e.path))
+        .flatMap(namesFor)
       : [],
   );
   const unmatched = [...extNames].filter((n) => !loadedNames.has(n));
@@ -1506,9 +1488,7 @@ async function startAndRunAgent(
 
   const configuredSessionDir = resolveConfiguredSessionDir(agentConfig?.sessionDir, effectiveCwd);
   const defaultSessionDir = process.env.PI_CODING_AGENT_SESSION_DIR ?? settingsManager.getSessionDir?.();
-  // Frontmatter wins when it says anything; otherwise the project default,
-  // which `rememberAgents` supplies for top-level agents only. Same precedence
-  // as `outputTranscript`.
+  // Only top-level agents inherit rememberAgents. Profiles can override either way.
   const persistSession = agentConfig?.persistSession ?? (options.nested ? false : rememberAgents);
   const parentSessionFile = ctx.sessionManager?.getSessionFile?.();
   // `per-parent`: a folder named after the spawning session, beside its file.

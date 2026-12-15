@@ -28,6 +28,8 @@ export async function pair(row, source, reader, request) {
       find: () => source,
       streamSimple(model, context, options) {
         // Both handoffs use the real request hooks and the same checkpoint.
+        // Responses rejects a compaction trigger below its 20k output limit.
+        if (!arm) options = { ...options, maxTokens: 20000 };
         if (arm === 'baseline') context = { messages: [user(baseline)] };
         return { result: () => request(model, context, options) };
       },

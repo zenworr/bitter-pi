@@ -1,6 +1,5 @@
 import type { Model } from "@earendil-works/pi-ai";
 import {
-  type AgentSession,
   defineTool,
   type ExtensionAPI,
   type ExtensionContext,
@@ -22,12 +21,6 @@ import { loadCustomAgents } from "./custom-agents.ts";
 import type { historyFiles } from "./history.ts";
 import { isolationParam, resolveAgentInvocationConfig } from "./invocation-config.ts";
 import { resolveScopedModel, resumeModelError } from "./model-scope.ts";
-import {
-  createOutputFilePath,
-  getOutputTranscriptDefault,
-  streamToOutputFile,
-  writeInitialEntry,
-} from "./output-file.ts";
 import { getStatusNote, partialOutputSuffix } from "./status-note.ts";
 import type {
   AgentConfig,
@@ -65,7 +58,6 @@ interface NestedSpawnOptions {
   invocation?: AgentInvocation;
   signal?: AbortSignal;
   onAssistantUsage?: (usage: { input: number; output: number; cacheWrite: number }) => void;
-  onSessionCreated?: (session: AgentSession) => void;
   depth: number;
   parentAgentId: string;
   maxSubagentDepth: number;
@@ -89,8 +81,6 @@ export interface NestedAgentManager {
     type: string,
     prompt: string,
     options: Omit<NestedSpawnOptions, "isBackground">,
-    /** Fires synchronously after spawn, before the session exists — where the transcript is attached. */
-    onSpawned?: (id: string) => void,
   ): Promise<{ id: string; record: AgentRecord }>;
   getRecord(id: string): AgentRecord | undefined;
   listAgents(): AgentRecord[];
@@ -272,8 +262,7 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
       if (typeof selection === "string") return controlError(selection);
       const { model } = selection;
 
-      // The whole branch shares the root session's transcript directory; read it
-      // off the owning parent rather than this child session's own id.
+      // Keep history access scoped to the original root session.
       const rootSessionId = context.manager.getRecord(context.parentAgentId)?.rootSessionId;
       const childDepth = context.depth + 1;
       const options: NestedSpawnOptions = {
@@ -319,34 +308,6 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
         rootSessionId,
       };
 
-      // Transcript wiring, same gate as the top-level path: the child's
-      // `output_transcript` frontmatter wins, else the project default. Without
-      // it a nested run leaves no artifact but the string it returned — the
-      // parent's own transcript records the call and the answer, never the tool
-      // calls in between, which is exactly what a misbehaving child needs to
-      // explain itself. Filed under the ROOT session and this branch's config
-      // root, so a nested transcript lands in the same `tasks/` directory as its
-      // ancestors' rather than in a directory of its own.
-      const transcriptSessionId =
-        rootSessionId !== undefined && (config?.outputTranscript ?? getOutputTranscriptDefault())
-          ? rootSessionId
-          : undefined;
-      let childId: string | undefined;
-      const attachTranscript = (id: string): void => {
-        childId = id;
-        if (transcriptSessionId === undefined) return;
-        const rec = context.manager.getRecord(id);
-        if (!rec) return;
-        rec.outputFile = createOutputFilePath(context.configCwd, id, transcriptSessionId);
-        writeInitialEntry(rec.outputFile, id, params.prompt, ctx.cwd);
-      };
-      options.onSessionCreated = (session) => {
-        const rec = childId === undefined ? undefined : context.manager.getRecord(childId);
-        if (rec?.outputFile && childId !== undefined) {
-          rec.outputCleanup = streamToOutputFile(session, rec.outputFile, childId, ctx.cwd);
-        }
-      };
-
       // `ctx` is forwarded to the manager unmodified, never captured at tool-build
       // time: each AgentSession builds its own ExtensionRunner from that session's
       // cwd/sessionManager/modelRegistry, so this is the CHILD's context. Capturing
@@ -362,9 +323,6 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
             ...options,
             isBackground: true,
           });
-          // Synchronous, before the event loop yields — onSessionCreated fires
-          // asynchronously inside runAgent, so the file is attached in time.
-          attachTranscript(id);
           // Worktree isolation starts the agent asynchronously; surface its
           // failure as a tool error, like the synchronous throw used to.
           await context.manager.awaitStartup(id);
@@ -379,7 +337,6 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
           resolvedType,
           params.prompt,
           { ...options, signal },
-          attachTranscript,
         );
         return inline(record);
       } catch (err) {

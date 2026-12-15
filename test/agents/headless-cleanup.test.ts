@@ -12,7 +12,7 @@ vi.mock("../../src/agents/worktree.ts", async original => ({ ...await original()
 const answer = { session: {} as AgentSession, responseText: "done", aborted: false, steered: false };
 
 it("print mode delivers the final notification when only worktree cleanup remains", async ({ onTestFinished }) => {
-  const env = hermeticDir({ settings: { outputTranscript: false } });
+  const env = hermeticDir();
   onTestFinished(env.restore);
   const { pi, tools, lifecycle } = makePi();
   const context = ctx({ mode: "print" });

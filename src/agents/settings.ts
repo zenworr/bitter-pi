@@ -118,16 +118,7 @@ export interface SubagentsSettings {
    * Defaults to false.
    */
   disableDefaultAgents?: boolean;
-  /**
-   * Which Agent tool description the LLM sees. "full" (default) is the rich
-   * Claude Code-style prompt; "compact" is a ~75% smaller version (one-line
-   * agent type list, terse usage notes) for small/local models where tool-spec
-   * tokens are expensive; "custom" reads `.pi/agent-tool-description.md`
-   * (project, falling back to `<agentDir>/agent-tool-description.md`) with
-   * `{{placeholder}}` substitution — a missing/empty file falls back to "full".
-   * The mode is read once at tool registration — changing it applies on the
-   * next pi session.
-   */
+  /** Full or first-sentence profile descriptions, or an agent-tool-description.md template. */
   toolDescriptionMode?: ToolDescriptionMode;
   /**
    * Whether the Claude Code-style FleetView (the navigable main+subagents list
@@ -135,23 +126,7 @@ export interface SubagentsSettings {
    * the list never registers and the global key handler never captures input.
    */
   fleetView?: boolean;
-  /**
-   * Whether `@handle message` typed at the prompt is routed to that subagent
-   * instead of the main model, and whether `@` offers running agents alongside
-   * pi's file completion. Defaults to `model`. Applied live.
-   *
-   *   - `model`: mentioning an agent that is not running asks the main model to
-   *     spawn it with the `Agent` tool, Claude Code's behaviour. Costs a turn,
-   *     and the model writes the agent's prompt rather than your text being it.
-   *   - `direct`: that agent is started here instead, with the typed message as
-   *     its prompt and no main-model turn spent.
-   *   - `off`: the input hook falls straight through and the stacked
-   *     autocomplete provider delegates everything back to pi's built-in one.
-   *
-   * Messaging a running agent and resuming a finished one are direct in both
-   * `model` and `direct`. The legacy booleans are still accepted: `true` reads
-   * as `model`, `false` as `off`.
-   */
+  /** TUI @mentions go directly to the named agent or are disabled. */
   agentMentions?: AgentMentionMode;
   /**
    * Whether subagents persist their pi session by default, so `@handle` and
@@ -192,11 +167,6 @@ export interface SubagentsSettings {
    * widget).
    */
   widgetMode?: WidgetMode;
-  /**
-   * Opt into an extra `.output` transcript under the OS temp directory.
-   * Agent `output_transcript` overrides this independently of `persist_session`.
-   */
-  outputTranscript?: boolean;
   /**
    * Whether `isolation: "worktree"` may create a worktree at all. Defaults to
    * `true`. Set `false` on a repo where worktrees are too slow or too large to
@@ -349,7 +319,6 @@ export interface SettingsAppliers {
   setSessionLayout: (layout: SessionLayout) => void;
   setCacheRetention: (v: CacheRetentionSetting) => void;
   setWidgetMode: (mode: WidgetMode) => void;
-  setOutputTranscript: (b: boolean) => void;
   setWorktreeIsolation: (b: boolean) => void;
   setMaxSubagentDepth: (n: number) => void;
   setFallbackSubagent: (v: string | undefined) => void;
@@ -367,7 +336,6 @@ const VALID_JOIN_MODES: ReadonlySet<string> = new Set<JoinMode>(["async", "group
 const VALID_TOOL_DESCRIPTION_MODES: ReadonlySet<string> = new Set<ToolDescriptionMode>(["full", "compact", "custom"]);
 const VALID_WIDGET_MODES: ReadonlySet<string> = new Set<WidgetMode>(["all", "background", "off"]);
 const VALID_VIEWER_MARKDOWN_MODES: ReadonlySet<string> = new Set<ViewerMarkdownMode>(["off", "assistant", "all"]);
-const VALID_AGENT_MENTION_MODES: ReadonlySet<string> = new Set<AgentMentionMode>(["model", "direct", "off"]);
 const VALID_CACHE_RETENTIONS: ReadonlySet<string> = new Set<CacheRetentionSetting>(["inherit", "none", "short", "long"]);
 const VALID_SESSION_LAYOUTS: ReadonlySet<string> = new Set<SessionLayout>(["per-parent", "flat"]);
 
@@ -427,12 +395,11 @@ export const SETTING_DEFAULTS: { readonly [K in keyof Required<SubagentsSettings
   disableDefaultAgents: false,
   toolDescriptionMode: "full",
   fleetView: true,
-  agentMentions: "model",
+  agentMentions: "direct",
   rememberAgents: true,
   sessionLayout: "per-parent",
   cacheRetention: "inherit",
   widgetMode: "background",
-  outputTranscript: false,
   worktreeIsolation: true,
   maxSubagentDepth: 2,
   fallbackSubagent: undefined,
@@ -492,13 +459,9 @@ function sanitize(raw: unknown): SubagentsSettings {
   if (typeof r.fleetView === "boolean") {
     out.fleetView = r.fleetView;
   }
-  // Was a boolean before the `model` mode existed. A hand-written or
-  // previously-written `true` means "on", which is now the default `model`.
-  if (typeof r.agentMentions === "boolean") {
-    out.agentMentions = r.agentMentions ? "model" : "off";
-  } else if (typeof r.agentMentions === "string" && VALID_AGENT_MENTION_MODES.has(r.agentMentions)) {
-    out.agentMentions = r.agentMentions as AgentMentionMode;
-  }
+  // Older profiles used true or "model" for a separate, off-screen model turn.
+  if (r.agentMentions === true || r.agentMentions === "model" || r.agentMentions === "direct") out.agentMentions = "direct";
+  if (r.agentMentions === false || r.agentMentions === "off") out.agentMentions = "off";
   if (typeof r.rememberAgents === "boolean") {
     out.rememberAgents = r.rememberAgents;
   }
@@ -510,9 +473,6 @@ function sanitize(raw: unknown): SubagentsSettings {
   }
   if (typeof r.widgetMode === "string" && VALID_WIDGET_MODES.has(r.widgetMode)) {
     out.widgetMode = r.widgetMode as WidgetMode;
-  }
-  if (typeof r.outputTranscript === "boolean") {
-    out.outputTranscript = r.outputTranscript;
   }
   if (typeof r.worktreeIsolation === "boolean") {
     out.worktreeIsolation = r.worktreeIsolation;
@@ -677,7 +637,6 @@ export function applySettings(s: SubagentsSettings, appliers: SettingsAppliers):
   if (s.sessionLayout) appliers.setSessionLayout(s.sessionLayout);
   if (s.cacheRetention) appliers.setCacheRetention(s.cacheRetention);
   if (s.widgetMode) appliers.setWidgetMode(s.widgetMode);
-  if (typeof s.outputTranscript === "boolean") appliers.setOutputTranscript(s.outputTranscript);
   if (typeof s.worktreeIsolation === "boolean") appliers.setWorktreeIsolation(s.worktreeIsolation);
   if (typeof s.reportUsage === "boolean") appliers.setReportUsage(s.reportUsage);
   if (typeof s.showCost === "boolean") appliers.setShowCost(s.showCost);

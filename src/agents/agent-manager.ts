@@ -265,15 +265,7 @@ interface SpawnOptions {
   invocation?: AgentInvocation;
   /** Parent abort signal — when aborted, the subagent is also stopped. */
   signal?: AbortSignal;
-  /**
-   * Called synchronously once the record is in the map and its promise is set,
-   * before `onSessionCreated` fires — where callers attach the output file.
-   *
-   * Carried on the options rather than parked on the manager for the duration
-   * of a spawn: with a foreground queue, `startAgent` can run at drain time,
-   * long after any such field would have been restored, and the callback would
-   * silently never fire (or fire into an unrelated caller's closure).
-   */
+  /** Invoked once the run has a promise, including when a queued spawn starts. */
   onSpawned?: (id: string) => void;
   /**
    * Called synchronously when the spawn is queued instead of started, with how
@@ -301,7 +293,7 @@ interface SpawnOptions {
   maxSubagentDepth?: number;
   /** Config-discovery root inherited by nested launches when it differs from the working directory. */
   configCwd?: string;
-  /** Root session id, inherited by nested launches so transcripts stay grouped. */
+  /** Root session owning this delegation tree. */
   rootSessionId?: string;
 }
 
@@ -330,15 +322,6 @@ interface ResumeOptions {
   onAssistantUsage?: (usage: { input: number; output: number; cacheWrite: number }) => void;
   /** Called when the session successfully compacts. */
   onCompaction?: (info: CompactionInfo) => void;
-  /**
-   * Background resume only: called synchronously when the run actually starts —
-   * immediately, or later from drainQueue. Callers wire per-run side effects
-   * (output-file streaming) here rather than at the call site, so a resume that
-   * is stopped while still queued never leaves a subscription behind: `abort()`
-   * drops a queued record without reaching `settle()`, which is what would have
-   * torn that subscription down.
-   */
-  onStarted?: () => void;
 }
 
 /** Best-effort ceiling on one child's shutdown handlers, so teardown can't strand a quit. */
@@ -970,12 +953,6 @@ export class AgentManager {
 
         detach();
 
-        // Final flush of streaming output file
-        if (record.outputCleanup) {
-          try { record.outputCleanup(); } catch { /* ignore */ }
-          record.outputCleanup = undefined;
-        }
-
         // An abandoned run's tool may still be writing in the worktree, so
         // committing and removing it now could lose that work: keep it.
         if (record.worktree && abandoned) {
@@ -1019,12 +996,6 @@ export class AgentManager {
 
         detach();
 
-        // Final flush of streaming output file on error
-        if (record.outputCleanup) {
-          try { record.outputCleanup(); } catch { /* ignore */ }
-          record.outputCleanup = undefined;
-        }
-
         // Best-effort worktree cleanup on error
         if (record.worktree) {
           try {
@@ -1041,11 +1012,7 @@ export class AgentManager {
 
     this.trackRun(record, promise);
 
-    // Notify caller that spawn is complete (record is in the map, promise is set).
-    // Called synchronously — onSessionCreated fires asynchronously inside runAgent.
-    // Used by spawnAndWait to let the caller set up output files before streaming
-    // starts. Read off the options, so a spawn that started from a queue drain
-    // still reaches the caller that queued it.
+    // A foreground caller can now transfer this run to the background.
     options.onSpawned?.(id);
   }
 
@@ -1209,9 +1176,7 @@ export class AgentManager {
    * unlimited by default; never to the background one.
    * Returns { id, record } so callers can access the agent ID.
    *
-   * @param onSpawned - Called synchronously once the run is kicked off, before
-   *   onSessionCreated fires. Use this to set record.outputFile so
-   *   streamToOutputFile can pick it up.
+   * @param onSpawned - Called synchronously once the run starts.
    */
   async spawnAndWait(
     pi: ExtensionAPI,
@@ -1483,13 +1448,7 @@ export class AgentManager {
     record.completedAt ??= Date.now();
   }
 
-  /**
-   * Start a background resume run: detached, settling and notifying like
-   * startAgent's background path. Invoked immediately, or from drainQueue when
-   * a concurrency slot frees. The session already exists (resume reuses it), so
-   * there is no onSessionCreated to hang per-run wiring off — callers use
-   * `options.onStarted`, which fires on both the immediate and the drained path.
-   */
+  /** Resume immediately or after a concurrency slot is released. */
   private startResume(
     id: string,
     record: AgentRecord,
@@ -1521,19 +1480,10 @@ export class AgentManager {
       detachParentSignal = () => parentSignal.removeEventListener("abort", onParentAbort);
     }
 
-    // Per-run side effects (output streaming) — see ResumeOptions.onStarted.
-    // After the record is in its running shape, before the run is kicked off.
-    try { options.onStarted?.(); } catch { /* ignore caller wiring errors */ }
-
     const settle = () => {
       record.stopping = undefined;
       detachParentSignal?.();
       detachParentSignal = undefined;
-      // Final flush of streaming output file
-      if (record.outputCleanup) {
-        try { record.outputCleanup(); } catch { /* ignore */ }
-        record.outputCleanup = undefined;
-      }
       // Children of a resumed turn cut short must not outlive it.
       this.abortOwnedChildren(id);
       if (occupiesPoolSlot(record)) this.runningBackground--;

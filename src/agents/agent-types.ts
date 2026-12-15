@@ -211,12 +211,11 @@ export function resolveSpawnTypeIn(
     return { ok: true, type: fallbackKey, fellBackFrom: raw };
   }
 
-  // Unset: historical behavior, deliberately unchanged. #183 asks for the
-  // fallback to remain the default, so the pre-existing hole it leaves — an
-  // unregistered general-purpose resolving to `getConfig`'s all-tools hardcoded
-  // tier — is what `fallbackSubagent: none` is for, not something to close
-  // under everyone silently.
-  return { ok: true, type: "general-purpose", fellBackFrom: raw };
+  // A fallback must be an enabled profile, never an implicit all-tools agent.
+  const fallback = resolveEnabledTypeIn(registry, "general-purpose");
+  return fallback
+    ? { ok: true, type: fallback, fellBackFrom: raw }
+    : { ok: false, message: `${reason} Available: ${available()}.` };
 }
 
 /** Resolve a caller-supplied agent type against the process-wide registry. */
@@ -261,26 +260,6 @@ export function getUserAgentNames(): string[] {
 /** Check if a type is valid and enabled (case-insensitive). */
 export function isValidType(type: string): boolean {
   return isValidTypeIn(agents, type);
-}
-
-/** Tool names required for memory management. */
-const MEMORY_TOOL_NAMES = ["read", "write", "edit"];
-
-/**
- * Get memory tool names (read/write/edit) not already in the provided set.
- */
-export function getMemoryToolNames(existingToolNames: Set<string>): string[] {
-  return MEMORY_TOOL_NAMES.filter(n => !existingToolNames.has(n));
-}
-
-/** Tool names needed for read-only memory access. */
-const READONLY_MEMORY_TOOL_NAMES = ["read"];
-
-/**
- * Get read-only memory tool names not already in the provided set.
- */
-export function getReadOnlyMemoryToolNames(existingToolNames: Set<string>): string[] {
-  return READONLY_MEMORY_TOOL_NAMES.filter(n => !existingToolNames.has(n));
 }
 
 /** Get built-in tool names for a type (case-insensitive). */
@@ -398,10 +377,6 @@ export function formatAgentTypeList(
 export function formatToolsSuffix(cfg: AgentConfig | undefined): string {
   const tools = new Set(cfg?.builtinToolNames ?? BUILTIN_TOOL_NAMES);
   for (const denied of cfg?.disallowedTools ?? []) tools.delete(denied);
-  if (cfg?.memory) {
-    const extras = tools.has("write") || tools.has("edit") ? MEMORY_TOOL_NAMES : READONLY_MEMORY_TOOL_NAMES;
-    for (const tool of extras) if (!cfg.disallowedTools?.includes(tool)) tools.add(tool);
-  }
   const builtins = BUILTIN_TOOL_NAMES.every(t => tools.has(t)) ? "*" : [...tools].join(", ") || "none";
   const extensions = cfg?.isolated || cfg?.extensions === false ? "off" : "dynamic";
   return `built-ins: ${builtins}; extensions: ${extensions}`;
