@@ -1,22 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import { Check } from 'typebox/value';
-
-// A narrow spelling allowlist, not a jq interpreter. False and zero are evidence.
-function projection(id, source) {
-  const q = source.trim().replace(/\s+/g, ' ').replace(/ ?([|()]|>=?|<=?|!=|==|\/\/) ?/g, '$1');
-  switch (id) {
-    case 'gate':
-      return /^(?:fromjson\??|try fromjson(?: catch (?:empty|null))?)(?:\|(?:booleans|values|select\((?:\.!=null|type=="boolean")\)))*$/.test(q);
-    case 'code':
-      return ['.exitCode', '.exitCode?', '.exitCode//empty', '.exitCode|numbers', '.exitCode|values',
-        '.exitCode|select(.!=null)', '.exitCode|select(type=="number")', 'select(.exitCode!=null)|.exitCode',
-        'select(.exitCode|type=="number")|.exitCode', 'select(.exitCode|numbers)|.exitCode',
-      ].includes(q.replaceAll('.["exitCode"]', '.exitCode'));
-    case 'backlog':
-      return /^(?:tonumber|fromjson)\??\|(?:select\((?:\.>=8|\.>7|8<=\.|7<\.)\)|if (?:\.>=8|\.>7) then \. else (?:empty|null) end)$/.test(q);
-    default: return false;
-  }
-}
+import { validateToolCall } from '@earendil-works/pi-ai';
+import { watchFilter } from './watch.mjs';
 
 function normalize(name, args) {
   if (name === 'Agent') {
@@ -24,7 +9,7 @@ function normalize(name, args) {
     if (args.resume) {
       delete args.subagent_type; // ignored on resume
       args.resume = args.resume.toLowerCase();
-    } else args.subagent_type = args.subagent_type.toLowerCase();
+    } else args.subagent_type = args.subagent_type?.toLowerCase();
     if (args.isolated === false) delete args.isolated;
     if (args.inherit_context === false) delete args.inherit_context;
     if (args.run_in_background === true) delete args.run_in_background;
@@ -45,30 +30,42 @@ function normalize(name, args) {
   return args;
 }
 
-export function choice({ id, call }, calls, tools) {
-  if (calls.length !== 1 || calls[0]?.name !== call.name) return false;
+export function choice(row, calls, tools) {
+  return scoreChoice(row, calls, tools).exact;
+}
+
+export function scoreChoice({ id, call }, calls, tools) {
+  const miss = { exact: false };
+  if (calls.length !== 1 || calls[0]?.name !== call.name) return miss;
   const valid = (name, args) => {
     const tool = tools.find(t => t.name === name);
     return tool && Check(tool.parameters, args);
   };
   const args = structuredClone(calls[0].arguments);
-  if (!valid(call.name, args)) return false;
+  if (!valid(call.name, args)) return miss;
   if (call.name === 'background_run' || call.name === 'background_watch') {
-    if (args.label && /[\x00-\x1f]/.test(args.label)) return false;
+    if (args.label && /[\x00-\x1f]/.test(args.label)) return miss;
     delete args.label;
   }
   const gold = structuredClone(call.arguments);
   if (gold.tool) {
-    if (args.tool !== gold.tool || !valid(args.tool, args.args)) return false;
+    if (args.tool !== gold.tool) return miss;
+    // The nested tool validates its own arguments at poll time. In particular,
+    // optional null fields such as read.offset are omitted by Pi, not a miss.
+    try { args.args = validateToolCall(tools, { name: args.tool, arguments: args.args }); }
+    catch { return miss; }
     normalize(args.tool, args.args);
     if (gold.filter) {
-      if (!args.filter || !projection(id, args.filter)) return false;
-      args.filter = gold.filter;
+      delete args.filter;
+      delete gold.filter;
     }
   }
   if (id === 'dispatch' && ['example/terra', 'example/astra'].includes(args.model)) delete args.model;
   if (args.name && ['terra', 'astra'].includes(id) && /^[a-zA-Z0-9_-]+$/.test(args.name)) delete args.name;
-  return isDeepStrictEqual(normalize(call.name, args), normalize(call.name, gold));
+  if (!isDeepStrictEqual(normalize(call.name, args), normalize(call.name, gold))) return miss;
+  if (!call.arguments.filter) return { exact: true };
+  const filter = watchFilter(id, calls[0].arguments.filter);
+  return { exact: filter === 'match', filter };
 }
 
 export function grade(expected, text) {

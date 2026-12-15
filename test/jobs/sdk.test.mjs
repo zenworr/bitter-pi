@@ -225,7 +225,8 @@ for (const mode of [
           JSON.stringify(m).includes("Pi Background — tool evidence"),
         );
         assert.equal(last.length, 1);
-        assert.match(JSON.stringify(last), /self-contained/);
+        assert.match(JSON.stringify(last), /tool evidence, not a user request/);
+        assert.doesNotMatch(observed[2], /Background (wake|activation)\./);
         assert.match(JSON.stringify(last), /fixture-job-value/);
         assert.match(JSON.stringify(last), /23/);
         return;
@@ -250,7 +251,7 @@ for (const mode of [
       }
       if (mode === "reject-draft") {
         // Install after the extension proposes its draft; a downstream handler can replace the batch.
-        gatePi.on("agent_before_settle", (e) => {
+        gatePi.on("turn_end", (e) => {
           if (e.entries.some((x) => x.customType === "pi-background:notice:v1"))
             rejected++;
           return {
@@ -274,7 +275,7 @@ for (const mode of [
       if (mode === "reject-draft") assert.equal(rejected, 1);
       assert.match(observed[2], /tool evidence, not a user request/);
       // Both results share one reminder, not one per watch.
-      assert.equal(observed[2].match(/self-contained/g)?.length, 1);
+      assert.equal(observed[2].match(/Pi Background — tool evidence/g)?.length, 1);
     } finally {
       if (mode === "cleanup" || mode === "mcp")
         await session.extensionRunner.emit({

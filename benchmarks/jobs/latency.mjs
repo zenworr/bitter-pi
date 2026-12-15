@@ -2,7 +2,8 @@
 import assert from "node:assert/strict";
 import { tmpdir } from "node:os";
 import { setTimeout as delay } from "node:timers/promises";
-import { controller } from "../../src/jobs/controller.mjs";
+import '../../extensions/jobs.ts';
+import { controller } from "../../src/jobs/controller.cjs";
 
 for (const workload of ["idle", "output", "watches"]) {
   const handlers = {};

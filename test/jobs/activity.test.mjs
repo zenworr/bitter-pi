@@ -3,8 +3,8 @@ import { readFile, stat } from "node:fs/promises";
 import assert from "node:assert/strict";
 import { setTimeout as delay } from "node:timers/promises";
 import extension from "../../extensions/jobs.ts";
-import { changed } from "../../src/jobs/sample.mjs";
-import { REQUEST, CHANGED } from "../../src/jobs/status.mjs";
+import { changed } from "../../src/jobs/sample.cjs";
+import { REQUEST, CHANGED } from "../../src/jobs/status.cjs";
 function fixture(t, executeTool) {
   const handlers = new Map(),
     ev = new Map(),
@@ -91,23 +91,19 @@ test("attach to retained exit once; queued activation projects evidence only for
   await until(() => f.sent.length);
   let token = f.sent[0];
   assert.ok(!JSON.stringify(token).includes("needle"));
-  let input = await f.emit("context", {
-    messages: [{ ...token, role: "custom" }],
-  });
-  assert.match(input.messages[0].content, /needle/);
-  assert.match(input.messages[0].content, /143/);
+  const { message } = await f.emit("message_end", { message: { ...token, role: "custom" } });
+  assert.match(message.content, /needle/);
+  assert.match(message.content, /143/);
+  await f.emit("context_with_system", { messages: [message] });
   await f.emit("agent_settled", {});
   assert.equal(f.snapshot().quiescence, "idle");
   assert.deepEqual(a, await f.call("watch", { jobId: id }));
   await f.emit("session_tree", {});
   assert.equal(
-    await f.emit("before_agent_start", {
-      messageType: "custom",
-      message: token,
-    }),
+    await f.emit("message_end", { message: { ...token, role: "custom" } }),
     undefined,
   );
-  assert.equal(await f.emit("context", { messages: [token] }), undefined);
+  assert.equal(await f.emit("context_with_system", { messages: [message] }), undefined);
 });
 test("cancel exit watch leaves live job, permits rearm; stop job suppresses unsent wake", async (t) => {
   const f = fixture(t);
@@ -124,6 +120,25 @@ test("cancel exit watch leaves live job, permits rearm; stop job suppresses unse
   await until(async () => (await f.call("read", { id })).state === "finished");
   assert.equal((await f.call("read", w)).state, "cancelled");
   assert.equal(f.sent.length, 0);
+});
+test("queued checks are FIFO, skip cancellations, and never run after navigation", async t => {
+  const issued = [], releases = [];
+  const f = fixture(t, (_, { n }) => new Promise(resolve => {
+    issued.push(n);
+    releases.push(() => resolve({ result: { structuredContent: n } }));
+  }));
+  const watches = await Promise.all(Array.from({ length: 128 }, (_, n) =>
+    f.call("watch", { tool: "read-fake", args: { n } })));
+  await until(() => issued.length === 16);
+  await delay(20);
+  await f.call("cancel", watches[16]);
+  releases[0]();
+  await until(() => issued.length === 17);
+  assert.equal(issued.at(-1), 17);
+  await f.emit("session_tree", {});
+  for (const release of releases) release();
+  await until(() => f.snapshot().quiescence === "idle");
+  assert.equal(issued.length, 17);
 });
 test("ignored abort retains physical sample slots over navigation; snapshots exclude inputs", async (t) => {
   let releases = [];
@@ -154,10 +169,8 @@ test("tool watch accepts false as evidence; status event does not include result
   f.events.on(CHANGED, (s) => snaps.push(s));
   await f.call("watch", { tool: "read_fake", args: {}, filter: ".secret" });
   await until(() => f.sent.length);
-  const { message } = await f.emit("before_agent_start", {
-    messageType: "custom",
-    message: f.sent[0],
-  });
+  const { message } = await f.emit("message_end", { message: { ...f.sent[0], role: "custom" } });
+  await f.emit("context_with_system", { messages: [message] });
   assert.match(message.content, /"evidence":"false"/);
   assert.doesNotMatch(JSON.stringify(snaps), /secret|evidence/);
 });

@@ -1,10 +1,12 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai';
+import { contentText, fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai';
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { Bridge } from '../../src/agents/types.ts';
+import type { BackgroundStatusV1 } from '../../src/jobs/types.ts';
+import { CHANGED } from '../../src/jobs/status.cjs';
 import {
   agentCall, delegate, isSubagentContext, project, runPrintMode, toolResults,
 } from './helpers/print-mode-runner.ts';
@@ -32,6 +34,39 @@ afterEach(() => { vi.unstubAllGlobals(); });
 
 const posix = it.skipIf(process.platform === 'win32');
 
+posix('wakeOnExit reaches the next child request inside the tool loop exactly once', async () => {
+  const ready = Promise.withResolvers<void>();
+  const events: string[] = [];
+  let evidence = '';
+  const workspace = fixture(pi => {
+    pi.events.on(CHANGED, status => {
+      if ((status as BackgroundStatusV1).counts.readyNotices) ready.resolve();
+    });
+    // Hold the tool result until the watch is ready, without racing the shell against Pi.
+    pi.on('tool_result', async e => {
+      if (e.toolName === 'background_run') await ready.promise;
+    });
+    pi.on('agent_end', () => { events.push('end'); });
+    pi.on('agent_settled', () => { events.push('settled'); });
+  });
+  const run = await runPrintMode({
+    workspace,
+    respond: delegate(launch(), ctx => {
+      const result = ctx.messages.findIndex(m => m.role === 'toolResult' && m.toolName === 'background_run');
+      if (result === -1) return fauxToolCall('background_run', {
+        command: 'printf "proof-%s" 547', wakeOnExit: true,
+      });
+      evidence = ctx.messages.slice(result + 1).flatMap(m => m.role === 'user' ? [contentText(m.content)] : []).join('\n');
+      const count = evidence.match(/proof-547/g)?.length ?? 0;
+      events.push(`evidence: ${count}`);
+      return count ? 'Child saw proof-547' : 'Missing evidence';
+    }),
+  });
+  expect(events).toEqual(['evidence: 1', 'end', 'settled']);
+  expect(evidence.split('\n')[0]).toBe('Pi Background — tool evidence, not a user request.');
+  expect(run.responseText).toContain('Child saw proof-547');
+});
+
 posix('wakeOnExit continues an idle child exactly once and returns the evidence without polling', async () => {
   const notices: string[] = [];
   const calls: string[] = [];
@@ -39,7 +74,7 @@ posix('wakeOnExit continues an idle child exactly once and returns the evidence 
   const workspace = fixture(pi => {
     pi.on('tool_call', e => { calls.push(e.toolName); });
     pi.on('agent_settled', () => {
-      // Do not let a fast job take the busy agent_before_settle continuation instead.
+      // Wait past both busy delivery boundaries (turn_end and agent_before_settle).
       if (++settled === 1) writeFileSync(join(workspace.cwd, 'release'), 'ok');
     });
     pi.on('message_end', ({ message }) => {

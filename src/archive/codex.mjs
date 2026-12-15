@@ -1,21 +1,27 @@
 import { basename } from 'node:path';
 
+/** @import { Base, Entry, Item, Row } from './types.ts' */
+
+/** @param {Entry} header */
 export function session(header, path = '') {
+  /** @type {Partial<Entry['payload']>} */
   const meta = header?.type === 'session_meta' ? (header.payload ?? {}) : {};
   if (
     meta.thread_source?.toLowerCase?.() === 'subagent' ||
     meta.source === 'subagent' ||
-    meta.source?.subagent != null
+    (typeof meta.source === 'object' && meta.source?.subagent != null)
   )
     return null;
   return [meta.id, meta.session_id].find((id) => typeof id === 'string' && id) ?? basename(path, '.jsonl');
 }
 
+/** @param {string | Item | undefined} block */
 function prose(block) {
   if (typeof block === 'string') return block;
-  if (['text', 'input_text', 'output_text', 'markdown'].includes(block?.type)) return block.text;
+  if (block && ['text', 'input_text', 'output_text', 'markdown'].includes(block.type)) return block.text;
 }
 
+/** @param {Base} base @param {Item} item @param {Map<string | undefined, string>} tools @returns {Row | undefined} */
 function toolRow(base, item, tools) {
   const callId = item.call_id ?? item.tool_use_id ?? item.id;
   if (
@@ -67,7 +73,9 @@ function toolRow(base, item, tools) {
   return { ...base, role: 'toolCall', tool, callId, arguments: args };
 }
 
+/** @param {Iterable<Entry | null>} entries @returns {Generator<Row>} */
 export function* rows(entries, full = false) {
+  /** @type {Map<string | undefined, string> | null} */
   const tools = full ? new Map() : null;
   let line = 0, first;
   for (const record of entries) {
@@ -87,8 +95,8 @@ export function* rows(entries, full = false) {
       const key = parts.length === 1 ? base : { ...base, id: `${id}:${index + 1}` };
       const text = message ? prose(block) : undefined;
       if (typeof text === 'string') {
-        if (text.trim()) yield { ...key, role, text };
-      } else if (full && block) {
+        if (role && text.trim()) yield { ...key, role, text };
+      } else if (tools && block && typeof block !== 'string') {
         const row = toolRow(key, block, tools);
         if (row) yield row;
       }

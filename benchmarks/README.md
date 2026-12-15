@@ -4,7 +4,7 @@
 
 Run `node benchmarks/delegate.mjs` or pass a different trusted Agents entry file as its one argument. This exercises the real Agent tool against a faux provider in a temporary project. Each of 12 rounds launches one child, resumes its session, then launches four more concurrently. The four must all reach the provider before any can finish. The benchmark checks the saved messages, result identity, per-request usage and lifetime totals. It runs in a separate process with filesystem permissions and no provider credentials or network requests.
 
-Timings are milliseconds per operation (per entire batch for concurrent). The first round is reported separately from the warm medians. `sync` ends after dispatch returns promises; `firstFaux` and `toFaux` measure first and last arrival at the provider. `tail` includes receipt of replies and finalization. Compare alternating runs on the same host; the numbers measure local overhead, not remote model latency.
+Timings are milliseconds per operation (per entire batch for concurrent). The first round is reported separately from the warm medians. `loadMs` times SDK resource loading; `loadPlusFirstMs` adds the first launch so moving startup work to first use is visible. `sync` ends after dispatch returns promises; `firstFaux` and `toFaux` measure first and last arrival at the provider. `tail` includes receipt of replies and finalization. Compare alternating runs on the same host; the numbers measure local overhead, not remote model latency.
 
 ## Idle turns
 

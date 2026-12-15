@@ -80,7 +80,7 @@ export function controls(app: Agents, initial?: Job): ToolDefinition[] {
     parameters: Type.Object({
       prompt: field('Task or follow-up.'), description: field('Short UI label.'),
       ...(!initial && { name: Type.Optional(field('Handle: letters, digits, _ or -.')) }),
-      subagent_type: field('Profile name. Ignored on resume.'),
+      subagent_type: Type.Optional(field('Required for a new agent. Omit on resume.')),
       model: Type.Optional(field('Exact provider/model; unique shorthand only without a model list.')),
       thinking: Type.Optional(field('Thinking level: off, minimal, low, medium, high, xhigh, max.')),
       max_minutes: Type.Optional(Type.Number({ exclusiveMinimum: 0, description: 'Minutes until wrap-up, then one minute of grace. No limit by default.' })),
@@ -129,7 +129,7 @@ export function controls(app: Agents, initial?: Job): ToolDefinition[] {
       agent_id: Type.Optional(Type.Union([Type.String(), Type.Array(Type.String(), { minItems: 1 })],
         { description: `${ref}, or array. Omit to list without reading results.` })),
       wait: Type.Optional(Type.Union([Type.Boolean(), Type.Literal('all'), Type.Literal('any')],
-        { description: 'true or "all": wait for all. "any": wait for an unread result; previously read agents return status only. Default: false.' })),
+        { description: 'Default false. true or "all" waits for all. "any" waits for an unread result; previously read agents return status only. Direct waits leave Code Mode workers free.' })),
       timeout_ms: Type.Optional(Type.Integer({ minimum: 0, maximum: 3_600_000, description: 'Limit the wait, not the agents. No timeout by default.' })),
     }),
     async execute(_, { agent_id, wait: mode, timeout_ms }, signal) {

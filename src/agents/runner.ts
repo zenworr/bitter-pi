@@ -1,4 +1,4 @@
-import { AsyncLocalStorage } from 'node:async_hooks';
+import type { AsyncLocalStorage } from 'node:async_hooks';
 import { closeSync, mkdirSync, openSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { homedir } from 'node:os';
@@ -11,8 +11,6 @@ import { inherited } from './prompt.ts';
 import { scope } from './scope.ts';
 import type { Bridge, ChildOptions, Job } from './types.ts';
 
-// A child loads ordinary extensions, not another instance of the top-level agent manager.
-export const child = new AsyncLocalStorage<boolean>();
 const bridges = new WeakMap<AgentSession, Bridge>();
 const closed = new WeakSet<AgentSession>();
 
@@ -121,6 +119,7 @@ async function open(o: ChildOptions) {
 }
 
 interface Hooks {
+  child: AsyncLocalStorage<boolean>;
   ready(): void;
   children(): Job[];
   update(): void;
@@ -165,7 +164,7 @@ async function drive(o: ChildOptions, task: string, hooks: Hooks) {
   const { job, settings } = o, { signal } = job.controller;
   signal.throwIfAborted();
   const fresh = !job.session;
-  const session = job.session ?? await child.run(true, () => open(o));
+  const session = job.session ?? await hooks.child.run(true, () => open(o));
   if (signal.aborted) { if (fresh) await shutdown(session); return; }
   job.session = session;
   job.sessionFile = session.sessionFile;
@@ -187,6 +186,8 @@ async function drive(o: ChildOptions, task: string, hooks: Hooks) {
   const off = session.subscribe(e => {
     if (job.abandoned) return;
     if (e.type === 'tool_execution_start') { job.toolUses++; job.lastTool = e.toolName; hooks.update(); }
+    // Never leave an old tool looking hung while the provider generates the next response.
+    if (e.type === 'turn_start' && job.lastTool) { job.lastTool = undefined; hooks.update(); }
     if (e.type === 'message_start' && e.message.role === 'assistant') delta = '';
     if (e.type === 'message_update' && e.assistantMessageEvent.type === 'text_delta') delta += e.assistantMessageEvent.delta;
     if (e.type === 'turn_end') {

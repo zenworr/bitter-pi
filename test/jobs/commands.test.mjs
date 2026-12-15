@@ -2,6 +2,20 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import extension from "../../extensions/jobs.ts";
 
+test("compact wake shows the label and exit code, not a UUID or raw evidence", () => {
+  let render;
+  extension({
+    events: { on() {} }, on() {}, registerTool() {}, registerCommand() {},
+    registerMessageRenderer(_, fn) { render = fn; },
+  });
+  const row = JSON.stringify({ id: "watch_opaque", label: "Verify", source: "job", outcome: "exit", evidence: '{"exitCode":0}' });
+  const view = (expanded, lines = 1) => render({ content: "header\n" + Array(lines).fill(row).join("\n") },
+    { expanded }, { fg: (_, s) => s }).render(40).map(s => s.trim());
+  assert.deepEqual(view(false), ["Verify exit 0"]);
+  assert.deepEqual(view(false, 50), ["50 background results"]);
+  assert.match(view(true).join(""), /watch_opaque/);
+});
+
 test("background menu and direct commands share status and retry actions", async () => {
   const commands = new Map();
   extension({

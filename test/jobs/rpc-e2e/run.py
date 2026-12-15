@@ -86,14 +86,16 @@ class Pi:
     def last_value(self):
         return json.loads(json.loads(self.tool_results()[-1])["content"][-1]["text"])
 
-    def latest_batch(self):
+    def latest_batch(self, request=None):
         # A single notice block must contain the whole batch, not several wakes combined.
-        for msg in reversed(json.loads(self.main_requests()[-1]["messages"])):
+        if request is None:
+            request = self.main_requests()[-1]
+        for msg in reversed(json.loads(request["messages"])):
             for block in reversed(msg.get("content") or []):
                 text = block.get("text", "") if isinstance(block, dict) else ""
                 if "tool evidence, not a user request" in text:
                     return [json.loads(line) for line in text.splitlines() if line.startswith("{")]
-        raise AssertionError("No notice in the latest provider request")
+        raise AssertionError("No notice in the provider request")
 
     def prompt(self, text="go", timeout=15):
         before = self.settled()
@@ -187,6 +189,7 @@ def idle_wake_preserves_context():
         assert len(reqs) == 1, f"expected exactly one wake request, got {len(reqs)}"
         msg = reqs[0]["messages"]
         # Evidence is JSON nested inside the notice text, so quotes are escaped a varying number of times.
+        assert pi.latest_batch()[0]["label"] == "gated"
         assert "job-output-xyz" in msg and re.search(r'exitCode\\*":7', msg), msg[-800:]
         assert "tool evidence, not a user request" in msg
         assert pi.compactions() == 0
@@ -198,19 +201,44 @@ def idle_wake_preserves_context():
 
 @scenario
 def busy_results_join_run():
-    """Results that finish while the agent is working join that run at settlement; no extra idle wake."""
+    """A job and a tool watch become ready inside Bash. Both steer the very next request, once."""
     pi = Pi("busy", main=[
-        code("return await tools.background_run({command: 'printf quick-result', wakeOnExit: true})"),
-        code("const s = await tools.background_run({command: 'sleep 0.8'}); while ((await tools.background_read({id: s.id})).state !== 'finished'); return 'worked'"),
-        {"text": "saw it"},
-        {"text": "unexpected"},
-    ])
+        code("const j = await tools.background_run({command: 'while ! test -f ../gate; do sleep .05; done; printf quick-result; exit 23', wakeOnExit: true});"
+             "const w = await tools.background_watch({tool:'ticket_status', args:{id:'busy'}, filter:'select(.state != \"open\")', intervalSeconds:1});"
+             "return [j, w]"),
+        # Release both sources only after the slow tool starts, then wait for actual readiness.
+        {"tool": {"name": "bash", "arguments": {
+            "command": "touch ../gate; mv ticket ../ticket-busy; while ! test -f ../ready-2; do sleep .05; done; printf worked",
+            "timeout": 10,
+        }}},
+        {"tool": {"name": "ticket_status", "arguments": {"id": "later"}}},
+        {"text": "done"},
+    ], extra_env={"E2E_STATUS": "1"})
     try:
+        (pi.work / "ticket").write_text("verified-match")
         pi.prompt()
         time.sleep(1.5)
         reqs = pi.main_requests()
-        evidence = reqs[-1]["messages"].partition("tool evidence, not a user request")[2]
-        assert "quick-result" in evidence, "result never reached the model"
+        ends = [e for e in pi.events if e.get("type") == "tool_execution_end" and not e.get("parentToolCallId")]
+        assert [e["toolName"] for e in ends] == ["codemode", "bash", "ticket_status"], ends
+        assert not any(e["isError"] for e in ends) and ends[1]["result"]["content"][0]["text"] == "worked", ends
+        # Requests contain cumulative history. Expect one persisted batch, not a second delivery.
+        counts = [r["messages"].count("Pi Background — tool evidence, not a user request.") for r in reqs]
+        assert counts == [0, 0, 1, 1], f"expected steering on request 3, before the final answer; notice counts: {counts}"
+        assert all("Pi Background activation" not in r["messages"] for r in reqs)
+        appended = [e["entry"] for e in pi.events if e.get("type") == "entry_appended"
+                    and e["entry"].get("customType") == "pi-background:notice:v1"]
+        assert len(appended) == 1, appended
+        job, watch = pi.last_value()
+        notices = pi.latest_batch(reqs[2])
+        assert pi.latest_batch(reqs[3]) == notices, "notice changed on the following request"
+        by_id = {n["id"]: n for n in notices}
+        assert len(notices) == 2 and set(by_id) == {job["watchId"], watch["id"]}, notices
+        exit_ev = json.loads(by_id[job["watchId"]]["evidence"])
+        assert (exit_ev["jobId"], exit_ev["exitCode"], exit_ev["output"]) == (job["id"], 23, "quick-result"), exit_ev
+        match = by_id[watch["id"]]
+        assert match["source"] == "ticket_status" and match["outcome"] == "match", match
+        assert json.loads(match["evidence"]) == {"id": "busy", "state": "verified-match"}, match
         assert pi.compactions() == 0, "compacted although the agent was busy"
         assert pi.settled() == 1, f"extra idle wake: {pi.settled()} settlements"
     finally:
@@ -278,7 +306,7 @@ def tool_watch_change():
         (pi.dir / "ticket-T9").write_text("closed")
         pi.wait(lambda: pi.settled() == 2, 10, "change wake")
         evidence = pi.main_requests()[-1]["messages"].partition("tool evidence, not a user request")[2]
-        assert "self-contained" in evidence and "closed" in evidence and "open" not in evidence, evidence
+        assert "closed" in evidence and "open" not in evidence, evidence
     finally:
         pi.close()
 
@@ -289,7 +317,7 @@ def big_batch_keeps_evidence_valid():
     evidence stays valid JSON and points at background_read, which still returns the full evidence."""
     pi = Pi("big_batch", main=[
         code("const ids = []; for (let i = 0; i < 16; i++) ids.push((await tools.background_run({command: `head -c 20000 /dev/zero | tr '\\\\0' '\\\"'; exit ${i % 3}`, wakeOnExit: true})).id); "
-             # Stay busy until every job has exited, so all results join this run's settlement as one batch.
+             # Stay busy until every job has exited, so all results steer the next turn as one batch.
              "for (const id of ids) while ((await tools.background_read({id})).state !== 'finished'); return ids"),
         {"text": "ok"},
     ])
@@ -320,7 +348,7 @@ def big_batch_tool_matches_keep_value():
     pi = Pi("big_batch_match", main=[
         code("const ids = []; for (let i = 0; i < 12; i++) ids.push((await tools.background_watch({tool: 'ticket_status', args: {id: 'B' + i}, "
              "filter: 'select(.state != \"open\") | {id, state, pad: " + json.dumps(pad).replace("'", "\\'") + "}', intervalSeconds: 1})).id);"
-             # Stay busy while every watch matches, so all results join this run's settlement as one batch.
+             # Stay busy while every watch matches, so all results steer the next turn as one batch.
              "for (const id of ids) while ((await tools.background_read({id})).state === 'waiting'); return ids"),
         {"text": "ok"}, {"text": "ok"},
     ])
@@ -576,18 +604,25 @@ def result_during_foreign_compaction():
 
 @scenario
 def vetoed_continuation_still_delivers():
-    """If another extension vetoes the continuation, the result is not lost."""
-    pi = Pi("veto", main=[
-        code("return await tools.background_run({command: 'printf vetoed-result; exit 23', wakeOnExit: true})"),
-        code("const s = await tools.background_run({command: 'sleep 0.5'}); while ((await tools.background_read({id: s.id})).state !== 'finished'); return 'busy'"),
-        {"text": "ok"}, {"text": "ok"}, {"text": "handled"},
-    ], extra_env={"E2E_VETO": "1"})
-    try:
-        pi.prompt()
-        # The command text itself contains the marker; only the evidence notice proves delivery.
-        pi.wait(lambda: any("tool evidence, not a user request" in r["messages"] and "vetoed-result" in r["messages"].split("tool evidence, not a user request", 1)[1] for r in pi.main_requests()), 10, "evidence notice reached a provider request")
-    finally:
-        pi.close()
+    """A veto at the last turn, or at settlement for a late result, must not lose the evidence."""
+    for boundary in ("turn_end", "agent_before_settle"):
+        pi = Pi(f"veto-{boundary}", main=[
+            code("return await tools.background_run({command: 'while ! test -f ../gate; do sleep .05; done; printf vetoed-result; exit 23', wakeOnExit: true})"),
+            {"text": "done"}, {"text": "handled"},
+        ], extra_env={"E2E_VETO": boundary})
+        try:
+            pi.prompt()
+            assert (pi.dir / "veto.log").read_text().splitlines() == [boundary], boundary
+            # A committed turn draft resumes at settlement; a settlement veto needs a new run.
+            expected = 1 if boundary == "turn_end" else 2
+            pi.wait(lambda: pi.settled() == expected and len(pi.main_requests()) >= 3, 10, "wake after veto")
+            assert len(pi.main_requests()) == 3, boundary
+            notice, = pi.latest_batch()
+            assert notice["id"] == pi.last_value()["watchId"], notice
+            ev = json.loads(notice["evidence"])
+            assert ev["output"] == "vetoed-result" and ev["exitCode"] == 23, ev
+        finally:
+            pi.close()
 
 
 @scenario

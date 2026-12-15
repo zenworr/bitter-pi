@@ -170,6 +170,18 @@ it('direct SDK controls steer live work, cancel queued work before inference and
   expect(faux.state.callCount).toBe(2);
 });
 
+it('requires a profile only when creating a conversation', async () => {
+  const { direct, script } = await setup();
+  const args = { prompt: 'recheck', description: 'continue' };
+  expect((await direct('Agent', args)).structuredContent).toMatchObject({ status: 'error', error: expect.stringContaining('subagent_type') });
+  const { first, next } = await script(`
+    const first = await tools.Agent({ ...task, run_in_background: false });
+    const next = await tools.Agent({ resume: first.id, description: 'continue', prompt: 'recheck', run_in_background: false });
+    return { first, next };
+  `, reply('first'), reply('second'));
+  expect(next).toMatchObject({ id: first.id, type: 'audit', model: 'faux/reviewer', result: 'second' });
+});
+
 it('gates parent history, resumes by alias and exports only visible child history inside QuickJS', async () => {
   const { script, sessionManager } = await setup();
   sessionManager.appendCustomMessageEntry('private', 'HIDDEN_PARENT', false);

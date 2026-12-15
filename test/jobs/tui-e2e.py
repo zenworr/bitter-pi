@@ -79,7 +79,7 @@ def main():
             m = command("/background nonsense")
             until("Use /background status or /background retry", m)
             # 5. /reload picks up changed package code (no stale ESM cache).
-            src = home / "pkg/src/jobs/index.mjs"
+            src = home / "pkg/src/jobs/index.cjs"
             src.write_text(src.read_text().replace('"Background status and delivery retry"', '"Background RELOADED-MARKER"'))
             m = command("/reload")
             until("TUI-READY:reload", m)

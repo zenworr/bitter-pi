@@ -49,7 +49,9 @@ if (!process.permission) {
   const resourceLoader = new DefaultResourceLoader({ cwd, agentDir, settingsManager, eventBus,
     noExtensions: true, noContextFiles: true, noSkills: true, noThemes: true, noPromptTemplates: true,
     additionalExtensionPaths: [entry] });
+  const loadStart = now();
   await resourceLoader.reload();
+  const loadMs = now() - loadStart;
   assert.deepEqual(resourceLoader.getExtensions().errors, []);
   const sessionManager = SessionManager.create(cwd, process.env.PI_CODING_AGENT_SESSION_DIR);
   sessionManager.appendMessage({ role: 'user', content: 'Dispatch tasks', timestamp: Date.now() });
@@ -142,7 +144,8 @@ if (!process.permission) {
     assert.deepEqual(errors, []);
     assert.equal(blocked, 0);
   }
-  const report = { entry, sdk: VERSION, node: process.version, calls, children: ids.size, blocked, lifetimeMismatches: mismatches.length };
+  const report = { entry, sdk: VERSION, node: process.version, calls, children: ids.size, blocked,
+    loadMs, loadPlusFirstMs: loadMs + samples.serial[0].ms, lifetimeMismatches: mismatches.length };
   for (const [kind, [first, ...warm]] of Object.entries(samples)) {
     const median = key => warm.map(r => r[key]).sort((a, b) => a - b)[Math.floor(warm.length / 2)];
     report[kind] = { n: warm.length, firstMs: first.ms, events: first.events, records: median('records'),
