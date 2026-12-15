@@ -140,9 +140,9 @@ async function snapshot(
   }
 
   async function* chunks() {
-    const batch = 256 * 1024;
-    let buffer = Buffer.allocUnsafe(batch),
-      used = 0;
+    // writeFile finishes each chunk before requesting the next.
+    const buffer = Buffer.allocUnsafe(512 * 1024);
+    let used = 0;
     start = performance.now();
     while (pending.length) {
       if (performance.now() - start > 3) {
@@ -153,14 +153,10 @@ async function snapshot(
         const line = JSON.stringify(row);
         count++;
         // At most three UTF-8 bytes per UTF-16 code unit. Oversized lines bypass the batch.
-        const max = 3 * line.length + 1;
-        if (used + max > batch) {
-          if (used) {
-            yield buffer.subarray(0, used);
-            buffer = Buffer.allocUnsafe(batch);
-            used = 0;
-          }
-          if (max > batch) {
+        if (used + 3 * line.length + 1 > buffer.length) {
+          if (used) yield buffer.subarray(0, used);
+          used = 0;
+          if (Buffer.byteLength(line) >= buffer.length) {
             yield Buffer.from(line + '\n');
             continue;
           }

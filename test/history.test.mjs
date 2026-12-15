@@ -275,6 +275,15 @@ test('concurrent scripts never share a writable inode; changed and deleted snaps
   await missing(b.path);
 });
 
+test('a JSON row exactly as large as the buffer still gets its newline', async (t) => {
+  const { sm, start } = setup(t);
+  const { id, timestamp, message } = sm.getEntry(sm.appendMessage(user('')));
+  const overhead = Buffer.byteLength(JSON.stringify({ id, timestamp, role: 'user', text: '' }));
+  message.content = 'x'.repeat(512 * 1024 - overhead);
+  sm.appendMessage(user('next'));
+  assert.deepEqual((await read(await start())).map((r) => r.text), [message.content, 'next']);
+});
+
 test('UTF-8, large lines and edit requests round-trip across byte batches', async (t) => {
   const { sm, start } = setup(t);
   const body = 'a🌗\n"\\é'.repeat(160000);
