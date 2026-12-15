@@ -31,18 +31,19 @@ function options(profile: Partial<Profile> = {}, parent = 'Parent policy.') {
 }
 
 it('retains the parent policy prefix and examples, dropping only Pi inventory and generated suffix', () => {
+  const cwd = `<cwd>\n${project.replaceAll('\\', '/')}\n</cwd>`;
   const intro = 'You are a coding assistant running inside pi, a coding agent harness.';
   const inventory = '<tools>\n- write: Files\n\nAdditional tools may be available.\n</tools>';
   const policy = '<rules>\nSafeguards.\n</rules>\n\n<project_context>\n<tools>\nExamples\n</tools>\n</project_context>';
   const custom = '<model>\nProject model rules.\n</model>';
   const suffix = ['<skills>\n<available_skills>\nprivate list\n</available_skills>\n</skills>',
-    '<model>\nYou are powered by the model M (provider: p).\n</model>', `<cwd>\n${project.replaceAll('\\', '/')}\n</cwd>`, '<ext>\nParent only\n</ext>'];
+    '<model>\nYou are powered by the model M (provider: p).\n</model>', cwd, '<ext>\nParent only\n</ext>'];
   const o = options({ promptMode: 'append', skills: false }, [intro, inventory, policy, custom, ...suffix].join('\n\n'));
   const text = prompt(o);
   expect(text.split('\n\n<active_agent name="review"/>')[0]).toBe([intro, policy, custom].join('\n\n'));
   expect(text).toContain('<agent_instructions>\nRole text.\n</agent_instructions>');
   for (const forced of [[intro, inventory].join('\n\n'), 'Custom\n\n' + inventory, '<skills>\nPolicy\n</skills>']) {
-    const child = options({ promptMode: 'append', prompt: '' }, forced + (forced.startsWith('Custom') ? `\n\n<cwd>\n${project}\n</cwd>` : ''));
+    const child = options({ promptMode: 'append', prompt: '' }, forced + (forced.startsWith('Custom') ? `\n\n${cwd}` : ''));
     expect(prompt(child).startsWith(forced + '\n\n<active_agent')).toBe(true);
     expect(prompt(child)).not.toContain('agent_instructions');
   }
