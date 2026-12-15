@@ -10,7 +10,7 @@ import { Type } from 'typebox';
 type View = { path: string; count: number };
 const remove = (path: string) => rm(path, { recursive: true, force: true });
 
-export default function globalMemory(pi: ExtensionAPI) {
+export default function archive(pi: ExtensionAPI) {
   const args = parseArgs(process.argv.slice(2));
   if (args.excludeTools?.includes('memory_search') || args.tools?.includes('-memory_search')) return;
   const active = new Set<string>();

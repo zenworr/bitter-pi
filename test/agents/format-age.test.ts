@@ -1,6 +1,6 @@
 // formatAge — the coarse age get_subagent_result's saved-record answer prints (#436).
 import { describe, expect, it } from "vitest";
-import { formatAge } from "../src/ui/agent-widget.js";
+import { formatAge } from "../../src/agents/ui/agent-widget.ts";
 
 const now = 1_800_000_000_000;
 const MIN = 60_000;

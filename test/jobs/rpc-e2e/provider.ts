@@ -2,10 +2,9 @@
 // so the test controls exactly what the "model" does without network access or credentials.
 // Requests are logged so the test can assert what Pi actually sent (wakes, evidence, privacy).
 import { appendFileSync, readFileSync, writeFileSync, existsSync } from "node:fs";
-import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
+import { fauxAssistantMessage, fauxProvider, fauxToolCall, type FauxResponseFactory } from "@earendil-works/pi-ai";
 
 const dir = process.env.E2E_DIR!;
-const zero = { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
 
 function next() {
   const file = `${dir}/main.json`;
@@ -15,36 +14,34 @@ function next() {
   return reply;
 }
 
-export default function (pi: any) {
-  pi.registerProvider("script", {
-    baseUrl: "http://127.0.0.1:9",
-    apiKey: "fixture",
-    api: "script-api",
-    models: [{
-      id: "main", name: "main", reasoning: true, input: ["text"],
-      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 200000, maxTokens: 8000,
-    }],
-    streamSimple(model: any, context: any) {
-      const s = createAssistantMessageEventStream();
-      const text = JSON.stringify(context.messages);
-      appendFileSync(`${dir}/main.log`, JSON.stringify({ messages: text, system: context.systemPrompt ?? null }) + "\n");
-      const reply = next();
-      const call = reply.tool ?? (reply.code && { name: "codemode", arguments: { code: reply.code } });
-      const msg: any = {
-        role: "assistant", api: model.api, provider: model.provider, model: model.id, usage: zero, timestamp: Date.now(),
-        content: call
-          ? [{ type: "toolCall", id: "c" + Date.now() + Math.random(), ...call }]
-          : [{ type: "text", text: reply.text }],
-        stopReason: call ? "toolUse" : "stop",
-      };
-      queueMicrotask(() => {
-        s.push({ type: "start", partial: msg });
-        s.push({ type: "done", reason: msg.stopReason, message: msg });
-        s.end();
-      });
-      return s;
-    },
+// Both SDK and CLI tests use only the tool calls and replies supplied by the fixtures.
+export function scriptedProvider(replyFor: (messages: any[]) => any) {
+  const faux = fauxProvider({
+    provider: "script",
+    models: [{ id: "main", contextWindow: 1_000_000 }],
+    // Stream even the megabyte-sized command fixture in a single chunk.
+    tokenSize: { min: 500_000, max: 500_000 },
   });
+  const respond: FauxResponseFactory = async ({ messages }) => {
+    faux.appendResponses([respond]);
+    const reply = await replyFor(messages);
+    const tool = reply.tool ?? (reply.code && { name: "codemode", arguments: { code: reply.code } });
+    return tool
+      ? fauxAssistantMessage(fauxToolCall(tool.name, tool.arguments), { stopReason: "toolUse" })
+      : fauxAssistantMessage(reply.text);
+  };
+  faux.setResponses([respond]);
+  return faux.provider;
+}
+
+export default function (pi: any) {
+  pi.registerProvider(scriptedProvider((messages) => {
+    appendFileSync(`${dir}/main.log`, JSON.stringify({ messages: JSON.stringify(messages) }) + "\n");
+    return next();
+  }));
+  if (process.env.E2E_STATUS)
+    pi.events.on("pi-background:status:changed:v1", (s: any) =>
+      writeFileSync(`${dir}/status.json`, JSON.stringify(s)));
   // Hold a manual compaction open while a result becomes ready.
   pi.on("session_before_compact", async (e: any) => {
     appendFileSync(`${dir}/compactions.log`, "compact\n");

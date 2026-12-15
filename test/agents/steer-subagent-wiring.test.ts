@@ -15,13 +15,13 @@
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("../src/agent-runner.js", async () => {
-  const actual = await vi.importActual<typeof import("../src/agent-runner.js")>("../src/agent-runner.js");
+vi.mock("../../src/agents/agent-runner.ts", async () => {
+  const actual = await vi.importActual<typeof import("../../src/agents/agent-runner.ts")>("../../src/agents/agent-runner.ts");
   return { ...actual, runAgent: vi.fn(), steerAgent: vi.fn() };
 });
 
-import { runAgent, steerAgent } from "../src/agent-runner.js";
-import subagentsExtension from "../src/index.js";
+import { runAgent, steerAgent } from "../../src/agents/agent-runner.ts";
+import subagentsExtension from "../../src/agents/index.ts";
 import { ctx, flush, makePi, textOf } from "./helpers/boot-extension.js";
 
 // steerAgent and runAgent are module-level mocks shared by every case here, so

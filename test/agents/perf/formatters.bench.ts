@@ -20,8 +20,8 @@ import {
   formatDuration,
   formatSessionTokens,
   formatTurns,
-} from "../../src/ui/agent-widget.js";
-import { getLifetimeCost, getLifetimeTotal, getSessionContextPercent } from "../../src/usage.js";
+} from "../../../src/agents/ui/agent-widget.ts";
+import { getLifetimeCost, getLifetimeTotal, getSessionContextPercent } from "../../../src/agents/usage.ts";
 import { NOW, perfSession, perfTheme } from "../helpers/perf-fixtures.js";
 
 const INVOCATION = {

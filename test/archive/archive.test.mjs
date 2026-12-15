@@ -15,7 +15,7 @@ import { Worker } from 'node:worker_threads';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { locations, materialize, refresh } from '../src/archive.mjs';
+import { locations, materialize, refresh } from '../../src/archive/archive.mjs';
 
 const lines = (...records) => records.map((r) => JSON.stringify(r) + '\n').join('');
 const header = { type: 'session', id: 'one', timestamp: '2026-02-01T12:00:00Z' };
@@ -305,7 +305,7 @@ test('concurrent cold readers share one pinned snapshot across a later refresh',
   const results = await Promise.all(
     Array.from({ length: 5 }, async () => {
       const work = mkdtempSync(join(roots.cache, 'read-'));
-      const worker = new Worker(new URL('../src/worker.mjs', import.meta.url), {
+      const worker = new Worker(new URL('../../src/archive/worker.mjs', import.meta.url), {
         env: {
           PI_CODING_AGENT_DIR: join(roots.pi, '..'),
           CLAUDE_CONFIG_DIR: join(roots.claude, '..'),

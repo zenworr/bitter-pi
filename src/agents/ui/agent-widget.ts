@@ -6,13 +6,13 @@
  */
 
 import { truncateToWidth } from "@earendil-works/pi-tui";
-import { renderAgentName } from "../agent-color.js";
-import { type AgentManager, isTopLevelAgent } from "../agent-manager.js";
-import { getConfig } from "../agent-types.js";
-import { limitName } from "../status-note.js";
-import type { AgentInvocation, RunLimit, SubagentType, WidgetMode } from "../types.js";
-import { getLifetimeCost, getLifetimeTotal, getSessionContextPercent, type LifetimeUsage, type SessionLike } from "../usage.js";
-import { formatElapsed } from "../workflow/progress.js";
+import { renderAgentName } from "../agent-color.ts";
+import { type AgentManager, isTopLevelAgent } from "../agent-manager.ts";
+import { getConfig } from "../agent-types.ts";
+import { formatElapsed } from "../elapsed.ts";
+import { limitName } from "../status-note.ts";
+import type { AgentInvocation, RunLimit, SubagentType, WidgetMode } from "../types.ts";
+import { getLifetimeCost, getLifetimeTotal, getSessionContextPercent, type LifetimeUsage, type SessionLike } from "../usage.ts";
 
 // ---- Constants ----
 
@@ -313,12 +313,8 @@ export class AgentWidget {
   /**
    * Agents eligible for the widget, per the current `WidgetMode`:
    *   - `off`: none (the widget's existing empty-state path hides it entirely).
-   *   - `background`: drop only agents *known* to be foreground
-   *     (`isBackground === false`); keep everything else — background, queued,
-   *     scheduled, or RPC-spawned (`undefined`). Keying off the `isBackground`
-   *     record flag rather than the UI-only `invocation` snapshot (which only the
-   *     Agent-tool path sets), and excluding rather than allow-listing, means
-   *     only proven-foreground runs drop out — nothing else silently vanishes.
+   *   - `background`: drop only known foreground runs (`isBackground === false`).
+   *     Queued and RPC-spawned agents can lack an `invocation` snapshot.
    *   - `all`: every agent.
    */
   private widgetAgents() {

@@ -15,14 +15,14 @@
  */
 
 import { isKeyRelease, Key, matchesKey, type ScrollViewScrollbar, type TuiMouseEvent, type TuiMouseEventResult, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
-import { hasAgentBadge, renderAgentName } from "../agent-color.js";
-import type { AgentManager } from "../agent-manager.js";
-import type { AgentRecord, ViewerMarkdownMode } from "../types.js";
-import { getLifetimeCost, getLifetimeTotal } from "../usage.js";
-import { formatElapsedCompact } from "../workflow/progress.js";
-import { agentTree } from "./agent-tree.js";
-import { type AgentActivity, buildInvocationTags, formatCost, type Theme } from "./agent-widget.js";
-import { ConversationViewer, getConversationOverlayOptions, type ViewerBackgroundAction } from "./conversation-viewer.js";
+import { hasAgentBadge, renderAgentName } from "../agent-color.ts";
+import type { AgentManager } from "../agent-manager.ts";
+import { formatElapsedCompact } from "../elapsed.ts";
+import type { AgentRecord, ViewerMarkdownMode } from "../types.ts";
+import { getLifetimeCost, getLifetimeTotal } from "../usage.ts";
+import { type AgentTreeRow, agentTree } from "./agent-tree.ts";
+import { type AgentActivity, buildInvocationTags, formatCost, type Theme } from "./agent-widget.ts";
+import { ConversationViewer, getConversationOverlayOptions, type ViewerBackgroundAction } from "./conversation-viewer.ts";
 
 /** Widget key for the below-editor fleet list. */
 const FLEET_KEY = "fleet";
@@ -54,40 +54,6 @@ export type FleetUICtx = {
   ): Promise<T>;
 };
 
-/**
- * A workflow run, as the fleet list needs to see it.
- *
- * Narrow on purpose: the list knows nothing about `WorkflowTask`, the runtime
- * or the dialog, so it stays as testable as it was when it only held agents.
- * The extension maps its tasks into this shape and injects an opener.
- */
-export interface FleetWorkflow {
-  id: string;
-  /** The `meta.name` of the run, or its id when the script named nothing. */
-  name: string;
-  status: "running" | "completed" | "failed" | "killed" | "paused";
-  doneCount: number;
-  totalCount: number;
-  /** `Reviewing (2/3)` — the run's active phases, or "" for none. */
-  phase: string;
-  startedAt: number;
-  /** Set once the run settles, which is what freezes its clock. */
-  completedAt?: number;
-  tokens: number;
-}
-
-type MainEntry = { kind: "main" };
-/** `prefix` is the tree glyphs before the dot: `""` at top level, `├ `/`└ ` (plus `│ ` continuations) below. */
-type AgentEntry = { kind: "agent"; record: AgentRecord; prefix: string };
-type WorkflowEntry = { kind: "workflow"; workflow: FleetWorkflow };
-type FleetEntry = MainEntry | WorkflowEntry | AgentEntry;
-
-/** A roster row's identity across rebuilds. */
-function entryKey(entry: FleetEntry | undefined): string | undefined {
-  if (!entry) return undefined;
-  return entry.kind === "main" ? "main" : entry.kind === "agent" ? `agent:${entry.record.id}` : `workflow:${entry.workflow.id}`;
-}
-
 /** `↓ 13.1k tokens` — down-arrow prefix, compact magnitude, plural "tokens". */
 export function formatFleetTokens(count: number): string {
   let compact: string;
@@ -95,18 +61,6 @@ export function formatFleetTokens(count: number): string {
   else if (count >= 1_000) compact = `${(count / 1_000).toFixed(1)}k`;
   else compact = `${count}`;
   return `↓ ${compact} tokens`;
-}
-
-/** Cells in a workflow row's progress bar — Claude Code's width. */
-export const PROGRESS_BAR_CELLS = 20;
-
-/**
- * `▰▰▰▱▱…` — a run's done share as filled cells, returned as two runs so the
- * caller can colour them. A run with no agents yet is all empty.
- */
-export function formatProgressBar(done: number, total: number, cells = PROGRESS_BAR_CELLS): { filled: string; empty: string } {
-  const n = total > 0 ? Math.min(cells, Math.max(0, Math.round((cells * done) / total))) : 0;
-  return { filled: "▰".repeat(n), empty: "▱".repeat(cells - n) };
 }
 
 /**
@@ -127,7 +81,6 @@ function rightAlign(left: string, right: string, width: number): string {
 export class FleetList {
   private ui: FleetUICtx | undefined;
   private tui: any | undefined;
-  private onTuiMode?: (mode: string) => void;
   private inputUnsub: (() => void) | undefined;
   private widgetRegistered = false;
   private timer: ReturnType<typeof setInterval> | undefined;
@@ -138,8 +91,8 @@ export class FleetList {
   /** 0 = `main`, 1..N = subagents. */
   private selectedIndex = 0;
   /** The row `selectedIndex` pointed at, and that index, as of the last `clampSelection`. */
-  private selectedKey: string | undefined;
-  private selectedKeyIndex = 0;
+  private selectedAgentId: string | undefined;
+  private lastSelectedIndex = 0;
   /**
    * Roster index under the mouse pointer (fullscreen mode only), shown as the
    * `❯` cursor while the keyboard is not navigating. The renderer sends no
@@ -151,17 +104,6 @@ export class FleetList {
   /** Set while a conversation overlay is open; calling it closes the overlay. */
   private viewerClose: (() => void) | undefined;
   private viewingAgentId: string | undefined;
-  /** Injected by the extension; absent until workflows are wired (or at all). */
-  private workflowSource: (() => readonly FleetWorkflow[]) | undefined;
-  private openWorkflow: ((id: string) => Promise<void> | void) | undefined;
-  /**
-   * Set while the workflow inspector is up.
-   *
-   * It does the two jobs `viewerClose` does for an agent's overlay — keep the
-   * list out of the dialog's keys, and remember which row to come back to —
-   * minus the close handle, because that overlay belongs to the extension.
-   */
-  private viewingWorkflowId: string | undefined;
 
   constructor(
     private manager: AgentManager,
@@ -210,15 +152,6 @@ export class FleetList {
     this.update();
   }
 
-  /**
-   * Told pi's renderer mode (`"fullscreen"` | `"regular"`) each time the list is
-   * drawn into a TUI. pi hands over a new TUI on a mode switch, so this is how
-   * the extension learns of one.
-   */
-  setTuiModeObserver(observer: (mode: string) => void): void {
-    this.onTuiMode = observer;
-  }
-
   /** Capture the UI context and (re)register the global input handler. */
   setUICtx(ui: FleetUICtx): void {
     if (ui === this.ui) return;
@@ -248,9 +181,6 @@ export class FleetList {
     this.inputUnsub = undefined;
     if (this.viewerClose) { this.viewerClose(); this.viewerClose = undefined; }
     this.viewingAgentId = undefined;
-    // No handle to close the workflow inspector with, but the list is going
-    // away — leaving the id set would keep it swallowing input forever.
-    this.viewingWorkflowId = undefined;
     if (this.ui && this.widgetRegistered) this.ui.setWidget(FLEET_KEY, undefined);
     this.widgetRegistered = false;
     this.tui = undefined;
@@ -262,13 +192,8 @@ export class FleetList {
   /** Re-register/refresh the below-editor widget; clears it when nothing remains. */
   update(): void {
     if (!this.ui) return;
-    // A run with no agents of its own left in the list is still worth a row —
-    // it is the thing the user opens to see what its children did. Read off the
-    // roster for the same reason activation does: two counts of "is there
-    // anything here" drifted apart once before.
-    const roster = this.enabled ? this.roster() : [];
-
-    if (roster.length <= 1) {
+    const rows = this.enabled ? this.agentRows() : [];
+    if (rows.length === 0) {
       if (this.widgetRegistered) {
         this.ui.setWidget(FLEET_KEY, undefined);
         this.widgetRegistered = false;
@@ -277,17 +202,16 @@ export class FleetList {
       if (this.timer) { clearInterval(this.timer); this.timer = undefined; }
       this.active = false;
       this.selectedIndex = 0;
-      this.selectedKey = undefined;
+      this.selectedAgentId = undefined;
       return;
     }
 
-    this.clampSelection(roster);
+    this.clampSelection(rows);
     this.ensureTimer(); // keep stats ticking whenever the list is shown (e.g. after a re-enable)
 
     if (!this.widgetRegistered) {
       this.ui.setWidget(FLEET_KEY, (tui, theme) => {
         this.tui = tui;
-        if (typeof tui?.mode === "string") this.onTuiMode?.(tui.mode);
         return {
           render: (w: number) => this.renderBar(w, theme),
           invalidate: () => { this.widgetRegistered = false; this.tui = undefined; },
@@ -313,10 +237,9 @@ export class FleetList {
    *
    * Nested children get rows of their own here (`agentTree`), as in Claude
    * Code's FleetView, so each row shows its own usage rather than a rolled-up total.
-   * A child shows only under a visible parent. A workflow's agents stay out —
-   * the run's own row and inspector cover them.
+   * A child shows only under a visible parent.
    */
-  private agentEntries(): AgentEntry[] {
+  private agentRows(): AgentTreeRow[] {
     const now = Date.now();
     const all = this.manager.listAgents();
     // The viewed agent stays listed, and a nested one needs its ancestors to
@@ -328,55 +251,13 @@ export class FleetList {
       id = all.find(a => a.id === id)?.parentAgentId;
     }
     const visible = all
-      .filter(a => a.workflowId === undefined && a.session && (
+      .filter(a => a.session && (
         a.status === "running" || a.status === "queued"
         || pinned.has(a.id)
         || (a.completedAt != null && now - a.completedAt < FINISHED_LINGER_MS)
       ))
       .sort((a, b) => a.startedAt - b.startedAt);
-    return agentTree(visible).map(({ record, prefix }) => ({ kind: "agent", record, prefix }));
-  }
-
-  /**
-   * Wire workflow runs into the list.
-   *
-   * Injected rather than constructed here because the fleet list predates
-   * workflows and must keep working without them — a session with the feature
-   * switched off never calls this, and the roster is agents-only exactly as
-   * before.
-   */
-  setWorkflowSource(
-    source: () => readonly FleetWorkflow[],
-    open: (id: string) => Promise<void> | void,
-  ): void {
-    this.workflowSource = source;
-    this.openWorkflow = open;
-  }
-
-  /** Live runs, plus recently settled ones — the same linger the agents get. */
-  private workflows(): FleetWorkflow[] {
-    if (!this.workflowSource) return [];
-    const now = Date.now();
-    return [...this.workflowSource()]
-      .filter(run =>
-        run.status === "running"
-        || run.status === "paused"
-        || (run.completedAt != null && now - run.completedAt < FINISHED_LINGER_MS)
-      )
-      .sort((a, b) => a.startedAt - b.startedAt);
-  }
-
-  /**
-   * Runs sit above the agents rather than interleaved by start time: a run owns
-   * most of the agents under it, so listing the container first is what makes
-   * the list read as a hierarchy rather than a shuffle.
-   */
-  private roster(): FleetEntry[] {
-    return [
-      { kind: "main" },
-      ...this.workflows().map(workflow => ({ kind: "workflow" as const, workflow })),
-      ...this.agentEntries(),
-    ];
+    return agentTree(visible);
   }
 
   /**
@@ -387,17 +268,16 @@ export class FleetList {
    * click since then is a deliberate move and wins. A row that is gone leaves
    * the cursor at its position, clamped, so the next row takes the slot.
    */
-  private clampSelection(roster: FleetEntry[]): void {
-    if (this.selectedKey !== undefined && this.selectedIndex === this.selectedKeyIndex) {
-      const idx = roster.findIndex(entry => entryKey(entry) === this.selectedKey);
-      if (idx >= 0) this.selectedIndex = idx;
+  private clampSelection(rows: AgentTreeRow[]): void {
+    // Row indices start at 1 because the main prompt occupies slot 0.
+    if (this.selectedAgentId !== undefined && this.selectedIndex === this.lastSelectedIndex) {
+      const idx = rows.findIndex(row => row.record.id === this.selectedAgentId);
+      if (idx >= 0) this.selectedIndex = idx + 1;
     }
-    const max = roster.length - 1;
-    if (this.selectedIndex > max) this.selectedIndex = Math.max(0, max);
-    if (this.selectedIndex < 0) this.selectedIndex = 0;
-    if (this.hoverIndex !== undefined && this.hoverIndex > max) this.hoverIndex = undefined;
-    this.selectedKey = entryKey(roster[this.selectedIndex]);
-    this.selectedKeyIndex = this.selectedIndex;
+    this.selectedIndex = Math.max(0, Math.min(this.selectedIndex, rows.length));
+    if (this.hoverIndex !== undefined && this.hoverIndex > rows.length) this.hoverIndex = undefined;
+    this.selectedAgentId = rows[this.selectedIndex - 1]?.record.id;
+    this.lastSelectedIndex = this.selectedIndex;
   }
 
   // ---- Key handling ----
@@ -412,7 +292,7 @@ export class FleetList {
     // While an overlay is open, let it own all input. Checked before the focus
     // test below, which would otherwise read the dialog holding the keyboard as
     // "the user left the list" and reset the selection out from under it.
-    if (this.viewerClose || this.viewingWorkflowId) return undefined;
+    if (this.viewerClose) return undefined;
     // A key means the user went back to the keyboard. While navigating, it acts
     // on the row the `❯` is on, so take the hover over as the selection; either
     // way drop it, or it would sit wherever the pointer last crossed the list.
@@ -430,10 +310,7 @@ export class FleetList {
     if (!this.active) {
       // Activate: ↓ or ← at an empty prompt moves focus into the list.
       const isActivator = matchesKey(data, "down") || matchesKey(data, "left");
-      // Gated on the roster, not the agents: a session whose only row is a
-      // workflow run still has somewhere to go, and requiring an agent would
-      // render the row but refuse to move into it.
-      if (isActivator && this.roster().length > 1 && this.ui.getEditorText() === "") {
+      if (isActivator && this.ui.getEditorText() === "" && this.agentRows().length > 0) {
         this.active = true;
         this.selectedIndex = 0;
         this.update();
@@ -444,10 +321,10 @@ export class FleetList {
 
     // Active — arrows navigate, Enter opens, Esc / Up-past-top exits. Resolve
     // first: the roster may have changed since the last tick's update().
-    const roster = this.roster();
-    this.clampSelection(roster);
+    const rows = this.agentRows();
+    this.clampSelection(rows);
     if (matchesKey(data, "down")) {
-      this.selectedIndex = Math.min(roster.length - 1, this.selectedIndex + 1);
+      this.selectedIndex = Math.min(rows.length, this.selectedIndex + 1);
       this.update();
       return { consume: true };
     }
@@ -458,7 +335,7 @@ export class FleetList {
       return { consume: true };
     }
     if (matchesKey(data, "escape")) { this.deactivate(); return { consume: true }; }
-    if (matchesKey(data, Key.enter)) { this.openEntry(roster[this.selectedIndex]); return { consume: true }; }
+    if (matchesKey(data, Key.enter)) { this.openEntry(rows[this.selectedIndex - 1]); return { consume: true }; }
 
     // Any other key cancels navigation and flows to the editor.
     this.deactivate();
@@ -473,7 +350,7 @@ export class FleetList {
    */
   handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
     if (!this.enabled || !this.ui) return undefined;
-    if (this.viewerClose || this.viewingWorkflowId) return undefined;
+    if (this.viewerClose) return undefined;
     if (!this.editorHasFocus()) return undefined;
     const index = this.lineRoster[event.y];
     if (event.type === "move") {
@@ -490,7 +367,7 @@ export class FleetList {
     if (event.type === "click") {
       this.hoverIndex = undefined;
       this.selectedIndex = index;
-      this.openEntry(this.roster()[index]);
+      this.openEntry(this.agentRows()[index - 1]);
       return { handled: true };
     }
     return undefined;
@@ -518,21 +395,10 @@ export class FleetList {
     this.update();
   }
 
-  private openEntry(entry: FleetEntry | undefined): void {
-    if (!entry || entry.kind === "main") {
+  private openEntry(entry: AgentTreeRow | undefined): void {
+    if (!entry) {
       // `main` = return to the prompt; the native transcript is already shown.
       this.deactivate();
-      return;
-    }
-    if (entry.kind === "workflow") {
-      // The extension owns this overlay and closes it, so there is no
-      // `viewerClose` to hold — but the list still has to know one is up, and
-      // still has to put the cursor back on the run when it comes down.
-      this.viewingWorkflowId = entry.workflow.id;
-      void Promise.resolve(this.openWorkflow?.(entry.workflow.id)).then(
-        () => this.clearViewer(),
-        () => this.clearViewer(),
-      );
       return;
     }
     const record = entry.record;
@@ -582,25 +448,19 @@ export class FleetList {
     // still feels natural if the list reordered (an earlier agent finished)
     // while the overlay was open. If that agent is gone, leave the index for
     // update()'s clamp to settle.
-    const viewed = this.viewingAgentId ?? this.viewingWorkflowId;
-    if (viewed !== undefined) {
-      const idx = this.roster().findIndex(e =>
-        e.kind === "agent" ? e.record.id === viewed
-        : e.kind === "workflow" ? e.workflow.id === viewed
-        : false,
-      );
-      if (idx >= 0) this.selectedIndex = idx;
+    if (this.viewingAgentId !== undefined) {
+      const idx = this.agentRows().findIndex(row => row.record.id === this.viewingAgentId);
+      if (idx >= 0) this.selectedIndex = idx + 1;
     }
     this.viewerClose = undefined;
     this.viewingAgentId = undefined;
-    this.viewingWorkflowId = undefined;
     this.update();
   }
 
   // ---- Rendering ----
 
   private renderBar(width: number, theme: Theme): string[] {
-    const rows = this.roster().slice(1) as (WorkflowEntry | AgentEntry)[];
+    const rows = this.agentRows();
     if (rows.length === 0) { this.lineRoster = []; return []; }
     // Clamp locally so a render between a roster shrink and the next update()
     // (e.g. on terminal resize) never loses the selection marker.
@@ -619,7 +479,7 @@ export class FleetList {
     };
     push(truncateToWidth("  " + theme.fg("dim", hint), width));
     push("");
-    const mainInFront = this.viewingAgentId === undefined && this.viewingWorkflowId === undefined;
+    const mainInFront = this.viewingAgentId === undefined;
     push(truncateToWidth(`${this.gutter(0, cursor, theme)}${this.dot(mainInFront, theme)} main`, width), 0);
 
     // Window the rows so the selected one stays visible.
@@ -630,13 +490,7 @@ export class FleetList {
 
     if (start > 0) push(rightAlign("", theme.fg("dim", `↑ ${start} more`), width));
     for (let a = start; a < start + visible; a++) {
-      const row = rows[a];
-      push(
-        row.kind === "workflow" ?
-          this.renderWorkflowRow(a + 1, cursor, row.workflow, width, theme)
-        : this.renderAgentRow(a + 1, cursor, row, width, theme),
-        a + 1,
-      );
+      push(this.renderAgentRow(a + 1, cursor, rows[a], width, theme), a + 1);
     }
     if (hiddenBelow > 0) push(rightAlign("", theme.fg("dim", `↓ ${hiddenBelow} more`), width));
     // pi stacks below-editor widgets directly on its footer with no spacer (#351).
@@ -659,40 +513,10 @@ export class FleetList {
     return inFront ? theme.fg("accent", "●") : theme.fg("dim", "○");
   }
 
-  /**
-   * A run's row: gutter, dot, a `workflow` label where an agent has its type,
-   * the name, then a progress bar, `done/total agents` and the active phases
-   * where an agent has its description, and the same elapsed/token tail flush right. Claude Code
-   * has no label and runs its stats inline after the bar; the label says what
-   * the row is, and the flush-right tail lines up with the agent rows.
-   * `rightAlign` cuts the left side first, so a narrow terminal loses the
-   * count and bar before the elapsed/token tail.
-   */
-  private renderWorkflowRow(
-    rosterIndex: number,
-    cursor: number | undefined,
-    workflow: FleetWorkflow,
-    width: number,
-    theme: Theme,
-  ): string {
-    const selected = rosterIndex === cursor;
-    const name = selected ? theme.fg("text", workflow.name) : workflow.name;
-    const dot = this.dot(workflow.id === this.viewingWorkflowId, theme);
-    const { filled, empty } = formatProgressBar(workflow.doneCount, workflow.totalCount);
-    const bar = theme.fg(workflow.status === "completed" ? "success" : "accent", filled) + theme.fg("dim", empty);
-    const muted = (text: string) => theme.fg(selected ? "text" : "dim", text);
-    const kind = theme.fg(selected ? "text" : "muted", "workflow");
-    const count = muted(`${workflow.doneCount}/${workflow.totalCount} agents${workflow.phase ? ` · ${workflow.phase}` : ""}`);
-    const left = `${this.gutter(rosterIndex, cursor, theme)}${dot} ${kind}  ${name}  ${bar} ${count}`;
-    // Frozen once the run settles, exactly as an agent's clock is.
-    const elapsed = (workflow.completedAt ?? Date.now()) - workflow.startedAt;
-    return rightAlign(left, muted(`${formatElapsedCompact(elapsed)} · ${formatFleetTokens(workflow.tokens)}`), width);
-  }
-
   private renderAgentRow(
     rosterIndex: number,
     cursor: number | undefined,
-    entry: AgentEntry,
+    entry: AgentTreeRow,
     width: number,
     theme: Theme,
   ): string {

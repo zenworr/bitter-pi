@@ -9,19 +9,19 @@
  * spawns would be no fix at all. The fallback tests assert the opposite — that
  * it ran, and which agent it ran.
  */
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("../src/agent-runner.js", async () => {
-  const actual = await vi.importActual<typeof import("../src/agent-runner.js")>("../src/agent-runner.js");
+vi.mock("../../src/agents/agent-runner.ts", async () => {
+  const actual = await vi.importActual<typeof import("../../src/agents/agent-runner.ts")>("../../src/agents/agent-runner.ts");
   return { ...actual, runAgent: vi.fn() };
 });
 
-import { runAgent } from "../src/agent-runner.js";
-import { getAllTypes, getAvailableTypes, NO_FALLBACK, registerAgents, setFallbackSubagent } from "../src/agent-types.js";
-import subagentsExtension from "../src/index.js";
+import { runAgent } from "../../src/agents/agent-runner.ts";
+import { getAllTypes, getAvailableTypes, NO_FALLBACK, registerAgents, setFallbackSubagent } from "../../src/agents/agent-types.ts";
+import subagentsExtension from "../../src/agents/index.ts";
 
 function makePi() {
   const tools = new Map<string, any>();
@@ -183,27 +183,6 @@ describe("fallbackSubagent gates dispatch through the real Agent tool", () => {
 
     expect(textOf(result)).toContain("Unknown or disabled agent type");
     expect(runAgent).not.toHaveBeenCalled();
-  });
-
-  it("never persists a blank type into a scheduled job", async () => {
-    // `fellBackFrom` is "" for a blank request, and `??` does not treat "" as
-    // nullish — the job would be stored with an empty type and re-fail forever.
-    const { tools, lifecycle } = boot();
-    await lifecycle.get("session_start")({}, ctx());
-
-    const result = await tools.get("Agent").execute(
-      "tc-5",
-      { prompt: "later", description: "blank type", subagent_type: "   ", schedule: "+1h" },
-      undefined, undefined, ctx(),
-    );
-    expect(textOf(result)).toContain("Scheduled");
-
-    const storeDir = join(cwd, ".pi", "subagent-schedules");
-    const jobs = readdirSync(storeDir).flatMap((f) =>
-      JSON.parse(readFileSync(join(storeDir, f), "utf-8")).jobs ?? [],
-    );
-    expect(jobs).toHaveLength(1);
-    expect(jobs[0].subagent_type).toBe("general-purpose");
   });
 
   it("never blocks resume, which ignores subagent_type entirely", async () => {

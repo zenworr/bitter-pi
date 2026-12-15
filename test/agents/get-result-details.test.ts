@@ -8,13 +8,13 @@
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("../src/agent-runner.js", async () => {
-  const actual = await vi.importActual<typeof import("../src/agent-runner.js")>("../src/agent-runner.js");
+vi.mock("../../src/agents/agent-runner.ts", async () => {
+  const actual = await vi.importActual<typeof import("../../src/agents/agent-runner.ts")>("../../src/agents/agent-runner.ts");
   return { ...actual, runAgent: vi.fn(), resumeAgent: vi.fn() };
 });
 
-import { runAgent } from "../src/agent-runner.js";
-import subagentsExtension from "../src/index.js";
+import { runAgent } from "../../src/agents/agent-runner.ts";
+import subagentsExtension from "../../src/agents/index.ts";
 import { type BootedPi, ctx, type Hermetic, hermeticDir, makePi } from "./helpers/boot-extension.js";
 
 const MANAGER_KEY = Symbol.for("pi-subagents:manager");
@@ -46,7 +46,7 @@ const getResult = (b: BootedPi, context: any, agentId: string) =>
 
 describe("get_subagent_result details", () => {
   it("carries the agent id and final status for a live record", async () => {
-    hermetic = hermeticDir({ settings: { outputTranscript: false, schedulingEnabled: false } });
+    hermetic = hermeticDir({ settings: { outputTranscript: false } });
     vi.mocked(runAgent).mockResolvedValue({
       responseText: "THE-RESULT",
       session: { dispose: vi.fn(), messages: [] } as any,
@@ -77,7 +77,7 @@ describe("get_subagent_result details", () => {
   });
 
   it("carries the agent id and final status when answering from the saved record", async () => {
-    hermetic = hermeticDir({ settings: { outputTranscript: false, schedulingEnabled: false } });
+    hermetic = hermeticDir({ settings: { outputTranscript: false } });
     const branch: any[] = [];
     vi.mocked(runAgent).mockResolvedValue({
       responseText: "THE-RESULT",
@@ -119,7 +119,7 @@ describe("get_subagent_result details", () => {
   // lost before it settled. The text reports it stopped; `details` must agree,
   // or a host keeps showing it as working.
   it("reports a lost agent's saved record as stopped, not running", async () => {
-    hermetic = hermeticDir({ settings: { outputTranscript: false, schedulingEnabled: false } });
+    hermetic = hermeticDir({ settings: { outputTranscript: false } });
     const branch: any[] = [{
       type: "custom",
       customType: "subagents:record",

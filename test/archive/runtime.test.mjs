@@ -95,7 +95,7 @@ test('saved memory_search loadout upgrades; direct and Code Mode calls share the
       noSkills: true,
       noThemes: true,
       noPromptTemplates: true,
-      additionalExtensionPaths: old ? [] : [join(import.meta.dirname, '../src/index.ts')],
+      additionalExtensionPaths: old ? [] : [join(import.meta.dirname, '../../extensions/archive.ts')],
       extensionFactories: old ? [legacy] : code ? [createCodemodeExtension({ models: false })] : [],
     });
     const argv = process.argv;

@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { type ExtensionToolContext, SessionManager, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { afterEach, expect, it, vi } from "vitest";
-import { captureHistory, historyFiles } from "../src/history.js";
+import { captureHistory, historyFiles } from "../../src/agents/history.ts";
 
 const files = historyFiles();
 const ctx = {} as ExtensionToolContext;

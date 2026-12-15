@@ -15,19 +15,19 @@ import { unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("../src/agent-runner.js", async () => {
-  const actual = await vi.importActual<typeof import("../src/agent-runner.js")>("../src/agent-runner.js");
+vi.mock("../../src/agents/agent-runner.ts", async () => {
+  const actual = await vi.importActual<typeof import("../../src/agents/agent-runner.ts")>("../../src/agents/agent-runner.ts");
   return { ...actual, runAgent: vi.fn(), resumeAgent: vi.fn() };
 });
 
 // The clone forks a real pi session and runs a real model turn. What this file
 // pins is the wiring around it — when it is called, with what, and what happens
 // when it comes back empty. mention-clone.test.ts covers the clone itself.
-vi.mock("../src/mention-clone.js", () => ({ runMentionClone: vi.fn() }));
+vi.mock("../../src/agents/mention-clone.ts", () => ({ runMentionClone: vi.fn() }));
 
-import { getDefaultMaxTurns, resumeAgent, runAgent, setDefaultMaxTurns } from "../src/agent-runner.js";
-import subagentsExtension from "../src/index.js";
-import { runMentionClone } from "../src/mention-clone.js";
+import { getDefaultMaxTurns, resumeAgent, runAgent, setDefaultMaxTurns } from "../../src/agents/agent-runner.ts";
+import subagentsExtension from "../../src/agents/index.ts";
+import { runMentionClone } from "../../src/agents/mention-clone.ts";
 import { ctx, flush, type Hermetic, hermeticDir, makePi, textOf } from "./helpers/boot-extension.js";
 
 let hermetic: Hermetic | undefined;

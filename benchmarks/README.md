@@ -1,0 +1,19 @@
+# Idle turn benchmark
+
+From the checkout with dev dependencies installed (Node 24+, Pi 1.10.0):
+
+```sh
+npm run bench
+# Replace the suite with one or more trusted extension entry files, in order:
+node benchmarks/turns.mjs ../other/src/index.ts ./extensions/store.ts
+```
+
+This is optional, separate from tests. Use `npm run --silent bench` for JSON Lines only. Each run compares core with the six suite entries or the supplied baseline. Each profile/size starts a separate process with an empty temporary home, project and transform cache. The SDK binds TUI extension hooks without rendering a terminal. No profile discovery, personal settings, credentials or live provider are needed. Node permissions limit file access and block subprocesses; the runner also blocks fetch and socket connects. This is not a sandbox for untrusted extensions. Package entries should be at the package root or one directory below it; standalone files get read access to the file itself.
+
+- **fresh** starts empty. **long** reopens 1,024 synthetic four-message exchanges plus a compaction retaining eight exchanges (4,097 entries, 33 visible messages).
+- **startup** is a single cold measurement in ms: loader setup and reload, session open, SDK session creation and extension binding. It excludes process start, SDK imports, model setup and fixture construction.
+- **text** is one faux response with no tool call. **code** is a fixed `return 6 * 7` Code Mode call followed by a faux response. No generated scripts, agents or jobs run. Both profiles enable Code Mode. Each session alternates the order of the two prompts. `firstMs` records the first of each kind; other turn fields are medians of the next seven. `ms` covers `session.prompt()` through settlement; `toolMs` is the included tool execution interval.
+- **declared** lists first-request tool names. `bytes` measures their complete declarations as UTF-8 JSON, not tokens or total prompt size. Compare against the paired core run: SDK descriptions can include installation paths. `indirect` lists callable tools not declared directly.
+- **projections** counts main session manager projections; `previews` counts projections on other managers, including Pi's temporary boundary previews. `projectionMs` includes both. `branches`, `copies` and `lookups` count main manager calls to `getBranch`, `getEntries` and `getEntry`.
+
+The runner checks extension loading, fixture shape, faux request counts, replies and tool results. The default suite also checks key tool exposure and every individual sample, including warm-ups: no extra projections or entry copies over core, no preview projections, at most eight lookups, and no extra branch reads except one each at startup and on the first text prompt. Custom baselines report the same metrics without suite-specific gates. Timings are descriptive, not pass/fail thresholds.

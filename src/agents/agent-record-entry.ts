@@ -22,8 +22,8 @@
 
 import { existsSync } from "node:fs";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { resolveSpawnType } from "./agent-types.js";
-import type { AgentRecord, AgentTombstone, SubagentType } from "./types.js";
+import { resolveSpawnType } from "./agent-types.ts";
+import type { AgentRecord, AgentTombstone, SubagentType } from "./types.ts";
 
 /** `customType` of the session entry a finished top-level agent appends. */
 export const AGENT_RECORD_ENTRY_TYPE = "subagents:record";
@@ -171,25 +171,11 @@ export const NOTIFICATION_MESSAGE_TYPE = "subagent-notification";
  * resumed agent appends an entry on every finish, so only its last one counts.
  */
 export function latestAgentRecordEntries(entries: readonly SessionEntryLike[]): AgentRecordEntryData[] {
-  return latestEntriesById(entries, AGENT_RECORD_ENTRY_TYPE, isAgentRecordEntryData, (data) => data.id);
-}
-
-/**
- * The latest entry of `customType` for each key on the branch, in order of
- * each key's first entry. Shared with the workflow run records, which are
- * superseded the same way.
- */
-export function latestEntriesById<T>(
-  entries: readonly SessionEntryLike[],
-  customType: string,
-  isData: (data: unknown) => data is T,
-  keyOf: (data: T) => string,
-): T[] {
-  const latest = new Map<string, T>();
+  const latest = new Map<string, AgentRecordEntryData>();
   for (const entry of entries) {
-    if (entry.type !== "custom" || entry.customType !== customType) continue;
-    if (!isData(entry.data)) continue;
-    latest.set(keyOf(entry.data), entry.data);
+    if (entry.type !== "custom" || entry.customType !== AGENT_RECORD_ENTRY_TYPE) continue;
+    if (!isAgentRecordEntryData(entry.data)) continue;
+    latest.set(entry.data.id, entry.data);
   }
   return [...latest.values()];
 }
@@ -211,38 +197,10 @@ function lostWorkIds(details: unknown): string[] {
 }
 
 /**
- * The latest entry of `customType` for each key, like {@link latestEntriesById},
- * leaving out each key a lost-work notice on the branch names after that
- * entry. The notice is the record that the model was told: it is in the session
- * only once it went out with a turn, so a notice pi dropped with the session
- * leaves its key reported again. Shared with the workflow run records.
- */
-export function unnotifiedLatestEntries<T>(
-  entries: readonly SessionEntryLike[],
-  customType: string,
-  isData: (data: unknown) => data is T,
-  keyOf: (data: T) => string,
-): T[] {
-  const latest = new Map<string, { data: T; notified: boolean }>();
-  for (const entry of entries) {
-    if (entry.type === "custom" && entry.customType === customType && isData(entry.data)) {
-      latest.set(keyOf(entry.data), { data: entry.data, notified: false });
-    } else if (entry.type === "custom_message" && entry.customType === NOTIFICATION_MESSAGE_TYPE) {
-      for (const id of lostWorkIds(entry.details)) {
-        const known = latest.get(id);
-        if (known) known.notified = true;
-      }
-    }
-  }
-  return [...latest.values()].filter((known) => !known.notified).map((known) => known.data);
-}
-
-/**
  * Background agents a previous session lost: the latest entry of each id on
  * the branch says it was still `queued` or `running` (the process died before
  * it settled, or its shutdown stop never landed), or `stopped` by the session
- * ending. A
- * user's stop is not a loss, and an agent live in this process is not lost. One
+ * ending. A user's stop is not a loss, and a live agent is not lost. One
  * whose loss the model was already told about, by a notice in the session after
  * that entry, is left out. Oldest first.
  */
@@ -250,8 +208,20 @@ export function findLostAgentEntries(
   entries: readonly SessionEntryLike[],
   isLive: (id: string) => boolean,
 ): AgentRecordEntryData[] {
-  return unnotifiedLatestEntries(entries, AGENT_RECORD_ENTRY_TYPE, isAgentRecordEntryData, (data) => data.id).filter(
-    (data) =>
+  // A new record supersedes any previous notice without changing the id's order.
+  const latest = new Map<string, AgentRecordEntryData | undefined>();
+  for (const entry of entries) {
+    if (entry.type === "custom" && entry.customType === AGENT_RECORD_ENTRY_TYPE && isAgentRecordEntryData(entry.data)) {
+      latest.set(entry.data.id, entry.data);
+    } else if (entry.type === "custom_message" && entry.customType === NOTIFICATION_MESSAGE_TYPE) {
+      for (const id of lostWorkIds(entry.details)) {
+        if (latest.has(id)) latest.set(id, undefined);
+      }
+    }
+  }
+  return [...latest.values()].filter(
+    (data): data is AgentRecordEntryData =>
+      data !== undefined &&
       data.background === true &&
       (data.status === "queued" || data.status === "running" || (data.status === "stopped" && data.stopReason === "session_end")) &&
       !isLive(data.id),
@@ -296,8 +266,8 @@ export function reopenableAgents(ctx: ExtensionContext): AgentTombstone[] {
 
 /**
  * Whether an evicted agent's saved conversation can be reopened, and the
- * agent type to reopen it under. Shared by `@handle`, `Agent({ resume })` and
- * a workflow's `resume`, so all three refuse the same cases in the same words;
+ * agent type to reopen it under. Shared by `@handle` and `Agent({ resume })`
+ * so both refuse the same cases in the same words;
  * `reason` completes "Could not resume X —" and "cannot be resumed —".
  *
  * The file is checked here rather than left to SessionManager.open: that runs

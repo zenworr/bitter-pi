@@ -6,7 +6,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import subagentsExtension from "../src/index.js";
+import subagentsExtension from "../../src/agents/index.ts";
 
 let cwd: string;
 let originalCwd: string;

@@ -2,12 +2,12 @@
  * lost-work.e2e.test.ts — background work a previous session lost, end to end.
  *
  * Two real pi sessions on one session file: the first starts a background
- * agent or a `SubagentWorkflow` run and ends while it is still going, the
- * second reopens the file, as `pi --continue` does. The evidence is what the
+ * agent and ends while it is still going. The second resumes the file.
+ * The evidence is what the
  * second parent model was shown, what a resumed child was shown, and what the
  * RPC bus answers for the lost id. Every link has to work for those to hold:
  * the records reach the session file, the reopened session finds them, the
- * notice reaches the model, and the resume reads the saved session or journal.
+ * notice reaches the model, and the resume reads the saved session.
  *
  * No network and no keys: the faux backend answers every model call, and the
  * runs pin `live: false`, since a real model has no reason to emit these calls.
@@ -85,7 +85,7 @@ const restore = (name: string, value: string | undefined) => {
 let runs: PrintModeRun[] = [];
 
 /**
- * A project with workflows on, and a session dir and a pi home both runs
+ * A project with a session dir and a pi home both runs
  * share. The runner's own isolation gives each run a fresh home and deletes it
  * on dispose, and the home is where a child's saved session lives: the second
  * run could never resume it. A real restart keeps both.
@@ -98,7 +98,7 @@ function project() {
   dirs.push(home);
   const cwd = mkdtempSync(join(tmpdir(), "subagents-lost-e2e-"));
   mkdirSync(join(cwd, ".pi"), { recursive: true });
-  writeFileSync(join(cwd, ".pi", "subagents.json"), JSON.stringify({ workflowsEnabled: true, schedulingEnabled: false }));
+  writeFileSync(join(cwd, ".pi", "subagents.json"), "{}");
   const sessionDir = mkdtempSync(join(tmpdir(), "subagents-lost-e2e-sessions-"));
   dirs.push(cwd, sessionDir);
   return { cwd, sessionDir };
@@ -249,83 +249,6 @@ describe("background work the previous session lost", () => {
     expect(reply).toMatchObject({
       success: true,
       data: { agent: { id, status: "stopped", stopReason: "session_end", saved: true } },
-    });
-  }, 60_000);
-
-  it("reports a lost workflow run, and resumeFromRunId replays its finished agent", async () => {
-    const { cwd, sessionDir } = project();
-    const first = SessionManager.create(cwd, sessionDir);
-    const script = [
-      'export const meta = { name: "lost-audit", description: "two steps" };',
-      'await agent("FIRST-STEP-MARKER", { label: "one" });',
-      'await agent("SECOND-STEP-MARKER", { label: "two" });',
-      'return "done";',
-    ].join("\n");
-    let secondStarted = false;
-
-    const run1 = await firstSessionEndingMidRun({
-      prompt: "run the audit workflow",
-      cwd,
-      live: false,
-      isolateGlobals: false, // the shared home from project()
-      sessionManager: first,
-      maxModelCalls: 24,
-      respond: (context) => {
-        if (isSubagentContext(context)) {
-          if (asText(context).includes("SECOND-STEP-MARKER")) {
-            secondStarted = true;
-            return stillWorking();
-          }
-          return fauxText("FIRST-STEP-DONE");
-        }
-        return asText(context).includes("Task ID: wf_") ? fauxText("launched") : fauxToolCall("SubagentWorkflow", { script });
-      },
-    // The first agent settled and was journaled; the second is mid-flight.
-    }, () => secondStarted);
-    const runId = /Task ID: (wf_\S+)/.exec(toolResultsNamed(run1.parentSession, "SubagentWorkflow").join("\n"))?.[1];
-    expect(runId, "the launch result names the run").toBeTruthy();
-
-    const bus = createEventBus();
-    const parentContexts: string[] = [];
-    const childContexts: string[] = [];
-    let resumeResult = "";
-    const run2 = await runPrintMode({
-      prompt: "what happened to the workflow?",
-      cwd,
-      live: false,
-      isolateGlobals: false, // the shared home from project()
-      sessionManager: SessionManager.open(first.getSessionFile() as string, sessionDir),
-      eventBus: bus,
-      maxModelCalls: 24,
-      respond: (context) => {
-        if (isSubagentContext(context)) {
-          childContexts.push(asText(context));
-          return fauxText("SECOND-STEP-DONE");
-        }
-        parentContexts.push(asText(context));
-        return asText(context).includes("Resuming ")
-          ? fauxText("resumed")
-          : fauxToolCall("SubagentWorkflow", { resumeFromRunId: runId });
-      },
-    });
-    runs.push(run2);
-    resumeResult = toolResultsNamed(run2.parentSession, "SubagentWorkflow").join("\n");
-
-    // The model was told, with the run id it needs.
-    expect(parentContexts[0]).toContain(NOTICE);
-    expect(parentContexts[0]).toContain(`<task-id>${runId}</task-id>`);
-    expect(parentContexts[0]).toContain("resumeFromRunId");
-    // The resume found the run from the saved record and its journal.
-    expect(resumeResult).toContain(`Resuming ${runId}: 1 recorded call(s) available to replay.`);
-    // Only the unfinished agent runs live; the first comes from the journal.
-    expect(await waitFor(() => childContexts.some((c) => c.includes("SECOND-STEP-MARKER")))).toBe(true);
-    expect(childContexts.some((c) => c.includes("FIRST-STEP-MARKER"))).toBe(false);
-
-    // The lost run itself, as RPC sees it after the restart.
-    const reply = await rpc(bus, "subagents:rpc:workflow_get", { workflowId: runId });
-    expect(reply).toMatchObject({
-      success: true,
-      data: { workflow: { id: runId, name: "lost-audit", status: "killed", stopReason: "session_end", saved: true } },
     });
   }, 60_000);
 });

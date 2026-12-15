@@ -10,39 +10,38 @@
  *   /agents                 — Interactive agent management menu
  */
 
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
-import { type AgentBeforeSettleEvent, type AgentSession, type BeforeAgentStartEventResult, defineTool, type ExtensionAPI, type ExtensionCommandContext, type ExtensionContext, getAgentDir } from "@earendil-works/pi-coding-agent";
+import { type AgentBeforeSettleEvent, type AgentSession, defineTool, type ExtensionAPI, type ExtensionCommandContext, type ExtensionContext, getAgentDir } from "@earendil-works/pi-coding-agent";
 import { Container, isKeyRelease, matchesKey, type ScrollViewScrollbar, type SettingItem, Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
-import { abortable, waitForRecords } from "./abortable.js";
-import { hasAgentBadge, renderAgentName } from "./agent-color.js";
-import { AgentManager, isTopLevelAgent } from "./agent-manager.js";
-import { AGENT_RECORD_ENTRY_TYPE, type AgentRecordEntryData, agentRecordEntryData, findAgentRecordEntries, findAgentRecordEntry, findLostAgentEntries, latestAgentRecordEntries, NOTIFICATION_MESSAGE_TYPE, reopenableAgents, reopenTarget, savedEntryAsNow } from "./agent-record-entry.js";
-import { getDefaultMaxTurns, getGraceTurns, getRememberAgents, getSessionLayout, normalizeMaxTurns, resolveEffectiveMaxTurns, SUBAGENT_TOOL_NAMES, setDefaultMaxTurns, setGraceTurns, setRememberAgents, setSessionLayout, steerAgent } from "./agent-runner.js";
-import { formatAgentTypeList, getAgentConfig, getAvailableTypes, getConfig, getFallbackSubagent, getModelLabelFromConfig, getToolDescriptionMode, isDefaultsDisabled, NO_FALLBACK, registerAgents, resolveSpawnType, resolveType, setDefaultsDisabled, setFallbackSubagent, setToolDescriptionMode } from "./agent-types.js";
-import { getCacheRetention, setCacheRetention } from "./cache-retention.js";
-import { inChildSessionContext } from "./child-context.js";
-import { type Anchor, CompletionBranches, type CompletionRun } from "./completion-branches.js";
-import { CompletionOutbox, NOTIFICATION_HOLD_MS } from "./completion-outbox.js";
-import { onHistoryDisposal } from "./context.js";
-import { type ControlData, controlData, controlSchema } from "./control-result.js";
-import { programmaticModel, type RpcHandle, registerRpcHandlers } from "./cross-extension-rpc.js";
-import { loadCustomAgents } from "./custom-agents.js";
-import { FairTurnQueue } from "./fair-turn-queue.js";
-import { GroupJoinManager } from "./group-join.js";
-import { historyFiles } from "./history.js";
-import { isolationParam, resolveAgentInvocationConfig, resolveJoinMode } from "./invocation-config.js";
-import { describeMention, handleBase, isReservedHandle, parseMention, resolveHandleToType, stripAgentPrefix } from "./mention.js";
-import { runMentionClone } from "./mention-clone.js";
-import { describeModel, type ModelRegistry, resolveModel } from "./model-resolver.js";
-import { isScopeModelsEnabled, resolveScopedModel, resumeModelError, setScopeModelsEnabled } from "./model-scope.js";
-import { getMaxSubagentDepth, setMaxSubagentDepth } from "./nested-tools.js";
-import { createOutputFilePath, ensureOutputFile, getOutputTranscriptDefault, sessionTaskDir, setOutputTranscriptDefault, streamToOutputFile, writeInitialEntry } from "./output-file.js";
-import { getPackageAgentsGate, getPackageWorkflowsGate, invalidatePackageCache, seedProjectTrust, setPackageAgentsGate, setPackageWorkflowsGate, setProjectTrusted } from "./package-resources.js";
-import { SubagentScheduler } from "./schedule.js";
-import { resolveStorePath, ScheduleStore } from "./schedule-store.js";
+import { abortable, waitForRecords } from "./abortable.ts";
+import { hasAgentBadge, renderAgentName } from "./agent-color.ts";
+import { AgentManager, isTopLevelAgent } from "./agent-manager.ts";
+import { AGENT_RECORD_ENTRY_TYPE, type AgentRecordEntryData, agentRecordEntryData, findAgentRecordEntries, findAgentRecordEntry, findLostAgentEntries, latestAgentRecordEntries, NOTIFICATION_MESSAGE_TYPE, reopenableAgents, reopenTarget, savedEntryAsNow } from "./agent-record-entry.ts";
+import { getDefaultMaxTurns, getGraceTurns, getRememberAgents, getSessionLayout, normalizeMaxTurns, resolveEffectiveMaxTurns, SUBAGENT_TOOL_NAMES, setDefaultMaxTurns, setGraceTurns, setRememberAgents, setSessionLayout, steerAgent } from "./agent-runner.ts";
+import { formatAgentTypeList, getAgentConfig, getAvailableTypes, getConfig, getFallbackSubagent, getModelLabelFromConfig, getToolDescriptionMode, isDefaultsDisabled, NO_FALLBACK, registerAgents, resolveSpawnType, resolveType, setDefaultsDisabled, setFallbackSubagent, setToolDescriptionMode } from "./agent-types.ts";
+import { getCacheRetention, setCacheRetention } from "./cache-retention.ts";
+import { inChildSessionContext } from "./child-context.ts";
+import { type Anchor, CompletionBranches, type CompletionRun } from "./completion-branches.ts";
+import { CompletionOutbox, NOTIFICATION_HOLD_MS } from "./completion-outbox.ts";
+import { onHistoryDisposal } from "./context.ts";
+import { type ControlData, controlData, controlSchema } from "./control-result.ts";
+import { programmaticModel, type RpcHandle, registerRpcHandlers } from "./cross-extension-rpc.ts";
+import { loadCustomAgents } from "./custom-agents.ts";
+import { formatElapsed } from "./elapsed.ts";
+import { FairTurnQueue } from "./fair-turn-queue.ts";
+import { GroupJoinManager } from "./group-join.ts";
+import { historyFiles } from "./history.ts";
+import { isolationParam, resolveAgentInvocationConfig, resolveJoinMode } from "./invocation-config.ts";
+import { describeMention, handleBase, isReservedHandle, parseMention, resolveHandleToType, stripAgentPrefix } from "./mention.ts";
+import { runMentionClone } from "./mention-clone.ts";
+import { describeModel, type ModelRegistry, resolveModel } from "./model-resolver.ts";
+import { isScopeModelsEnabled, resolveScopedModel, resumeModelError, setScopeModelsEnabled } from "./model-scope.ts";
+import { getMaxSubagentDepth, setMaxSubagentDepth } from "./nested-tools.ts";
+import { createOutputFilePath, ensureOutputFile, getOutputTranscriptDefault, setOutputTranscriptDefault, streamToOutputFile, writeInitialEntry } from "./output-file.ts";
+import { getPackageAgentsGate, invalidatePackageCache, seedProjectTrust, setPackageAgentsGate, setProjectTrusted } from "./package-resources.ts";
 import {
   applyAndEmitLoaded,
   applySettings,
@@ -58,12 +57,11 @@ import {
   settingSources,
   settingsFilePath,
   type ToolDescriptionMode,
-  type WorkflowToolExposureMode,
-} from "./settings.js";
-import { getStatusNote, limitName, partialOutputSuffix } from "./status-note.js";
-import { savedSubagentInfo, toSubagentInfo } from "./subagent-info.js";
-import { type AgentInvocation, type AgentMentionMode, type AgentRecord, type CacheRetentionSetting, type JoinMode, type NotificationDetails, type RunLimit, type SessionLayout, type SubagentType, THINKING_LEVELS, type ViewerMarkdownMode, type WidgetMode } from "./types.js";
-import { createMentionProvider, mentionRoster, type TypeInfo } from "./ui/agent-mention.js";
+} from "./settings.ts";
+import { getStatusNote, limitName, partialOutputSuffix } from "./status-note.ts";
+import { savedSubagentInfo, toSubagentInfo } from "./subagent-info.ts";
+import { type AgentInvocation, type AgentMentionMode, type AgentRecord, type CacheRetentionSetting, type JoinMode, type NotificationDetails, type RunLimit, type SessionLayout, type SubagentType, THINKING_LEVELS, type ViewerMarkdownMode, type WidgetMode } from "./types.ts";
+import { createMentionProvider, mentionRoster, type TypeInfo } from "./ui/agent-mention.ts";
 import {
   type AgentActivity,
   type AgentDetails,
@@ -81,39 +79,20 @@ import {
   SPINNER,
   type Theme,
   type UICtx,
-} from "./ui/agent-widget.js";
-import { createAgentsMenu } from "./ui/agents-menu.js";
-import { ConversationViewer, getConversationOverlayOptions, type ViewerBackgroundAction } from "./ui/conversation-viewer.js";
-import { FleetList, type FleetUICtx, type FleetWorkflow } from "./ui/fleet-list.js";
-import { createSettingsPage, type SettingsPageDeps } from "./ui/settings-menu.js";
-import { renderWorkflowCard, renderWorkflowEntryCard } from "./ui/workflow-card.js";
-import { WorkflowCardRedraws } from "./ui/workflow-card-redraw.js";
-import { openWorkflowFromFleet, type WorkflowMenuDeps } from "./ui/workflow-menu.js";
-import { getLifetimeCost, getLifetimeTotal, getSessionContextPercent, type LifetimeUsage, PendingUsagePool, toReportedUsage } from "./usage.js";
-import { decideWorkflowCollision, FOREIGN_WORKFLOW_TOOL_NAMES } from "./workflow/collisions.js";
-import { findLostWorkflowRuns, latestWorkflowRunEntries, WORKFLOW_ENTRY_TYPE, WORKFLOW_RUN_ENTRY_TYPE, type WorkflowEntryData, type WorkflowRunEntryData, workflowEntryData, workflowRunEntryData } from "./workflow/entry.js";
-import { createWorkflowHost } from "./workflow/host.js";
-import { appendJournal, readJournal, type WorkflowJournalEntry } from "./workflow/journal.js";
-import { extractMeta, type WorkflowMeta, workflowCallName } from "./workflow/meta.js";
-import { elapsedMs, formatElapsed } from "./workflow/progress.js";
-import { runWorkflow } from "./workflow/runtime.js";
-import { resolveWorkflowScript } from "./workflow/saved.js";
-import { completeWorkflowTask, createWorkflowTask, failWorkflowTask, formatWorkflowNotification, resolveResumeTarget, savedRunResumable, updateWorkflowProgressBatch, type WorkflowTask, workflowResultText, workflowRunId } from "./workflow/task.js";
-import { workflowToolDescription } from "./workflow/tool-description.js";
-import { savedWorkflowDetail, toWorkflowDetail, toWorkflowInfo, workflowArgs, workflowResult } from "./workflow-info.js";
-import { isWorktreeIsolationEnabled, setWorktreeIsolationEnabled } from "./worktree.js";
-import { escapeXml } from "./xml.js";
+} from "./ui/agent-widget.ts";
+import { createAgentsMenu } from "./ui/agents-menu.ts";
+import { ConversationViewer, getConversationOverlayOptions, type ViewerBackgroundAction } from "./ui/conversation-viewer.ts";
+import { FleetList, type FleetUICtx } from "./ui/fleet-list.ts";
+import { createSettingsPage, type SettingsPageDeps } from "./ui/settings-menu.ts";
+import { getLifetimeCost, getLifetimeTotal, getSessionContextPercent, type LifetimeUsage, PendingUsagePool, toReportedUsage } from "./usage.ts";
+import { isWorktreeIsolationEnabled, setWorktreeIsolationEnabled } from "./worktree.ts";
+import { escapeXml } from "./xml.ts";
 
 // ---- Shared helpers ----
 
-/** Tool execute return value for a text response. */
-function textResult(msg: string, details?: AgentDetails | { agents: AgentDetails[] }) {
-  return { content: [{ type: "text" as const, text: msg }], details: details as any };
-}
-
 function controlResult(msg: string, data: ControlData | ControlData[], details?: AgentDetails | { agents: AgentDetails[] }) {
   const failed = Array.isArray(data) ? data.length > 0 && data.every(item => item.status === "error") : data.status === "error";
-  return { ...textResult(msg, details), structuredContent: data, ...(failed && { isError: true }) };
+  return { content: [{ type: "text" as const, text: msg }], details, structuredContent: data, ...(failed && { isError: true }) };
 }
 
 function controlError(error: string, id?: string) {
@@ -292,16 +271,6 @@ function buildNotificationDetails(record: AgentRecord, resultMaxLen: number, act
   };
 }
 
-/** CLI flag that runs a workflow script at session start. */
-export const WORKFLOW_FILE_FLAG = "subagents-workflow-file";
-
-/**
- * Re-exported from where they now live, because this is where they were
- * defined and a consumer (or a test) that matched a session entry on
- * {@link WORKFLOW_ENTRY_TYPE} imports it from here.
- */
-export { FOREIGN_WORKFLOW_TOOL_NAMES, WORKFLOW_ENTRY_TYPE, type WorkflowEntryData, workflowEntryData };
-
 export default function (pi: ExtensionAPI) {
   // Child AgentSessions load normal extensions. Re-entering this extension there
   // would create another manager and leak handlers. Nested orchestration is
@@ -373,35 +342,13 @@ export default function (pi: ExtensionAPI) {
     }
   );
 
-  // ---- Workflow run rendered as a session entry ----
-  // A workflow launched from the CLI flag has no tool call to hang its result
-  // card on, so it renders here instead — through the SAME layout the tool
-  // result uses, not a second one. Custom entries with no registered renderer
-  // are silently dropped by the host, which is why this is registered at
-  // activation rather than lazily.
-  pi.registerEntryRenderer<WorkflowEntryData>(WORKFLOW_ENTRY_TYPE, (entry, _options, theme) =>
-    renderWorkflowEntryCard(entry.data, theme));
-
-  // Registered at activation; READ from session_start. The host applies CLI
-  // values after every extension factory has run, so `getFlag` here would only
-  // ever hand back the registered default (see the read site below).
-  pi.registerFlag(WORKFLOW_FILE_FLAG, {
-    type: "string",
-    description:
-      `Run a workflow script at startup: --${WORKFLOW_FILE_FLAG}=<path>. ` +
-      "Use the `=` form — the space form consumes the next argument, which would swallow a following prompt.",
-  });
-
   // Read directly rather than waiting for applyAndEmitLoaded below: these decide
   // the initial load, which happens hundreds of lines before settings are applied.
   const bootSettings = loadSettings(process.cwd());
   let strictAgentFiles = bootSettings.strictAgentFiles === true;
 
-  // Seed the package gates from the same merged settings, before the first load
-  // below reads them. `applyAndEmitLoaded` sets them again through the appliers;
-  // doing it here as well is what makes the *initial* registry honour them.
+  // Seed the package gate before the initial registry load.
   setPackageAgentsGate(bootSettings.packageAgents);
-  setPackageWorkflowsGate(bootSettings.packageWorkflows);
   // And seed project trust from pi's saved decision, because the initial load is
   // the one the `Agent` tool description is built from — see `seedProjectTrust`.
   seedProjectTrust(process.cwd());
@@ -484,10 +431,7 @@ export default function (pi: ExtensionAPI) {
   );
   // Terminal events precede enqueueing. Hold the run (not its reusable agent
   // id) across that gap and any group wait, until consumption or handoff.
-  const awaitingOutbox = new Set<CompletionRun | string>();
-  function workflowDelivery(id: string) {
-    return outbox.has(id) ? { notificationPending: true as const } : {};
-  }
+  const awaitingOutbox = new Set<CompletionRun>();
   // A queued result wait must observe completion before its held notification
   // can fire, so successful waits can still suppress that redundant nudge.
   const QUEUE_WAIT_POLL_MS = Math.floor(NOTIFICATION_HOLD_MS / 4);
@@ -556,8 +500,7 @@ export default function (pi: ExtensionAPI) {
   );
 
   // Anchor at dispatch, not at onStart: queued runs and worktree setup can
-  // cross /tree. All spawns, including the scheduler and foreground handoffs,
-  // pass through this synchronous boundary.
+  // cross /tree. Foreground handoffs also pass through this boundary.
   // A queued spawn or a detached resume can checkpoint synchronously, before
   // the manager returns the record for branches.start().
   let dispatchAnchor: Anchor | undefined;
@@ -580,17 +523,13 @@ export default function (pi: ExtensionAPI) {
 
   // Background completion: route through group join or send individual nudge
   const manager = new SessionAgentManager((record) => {
-    // The lifecycle events cover every agent, owned ones included: they carry
-    // `parentAgentId` / `workflowId`, so a listener that wants only the
-    // session's own agents filters on those (#442).
+    // Lifecycle events cover nested agents too; listeners can filter by parentAgentId.
     const isError = record.status === "error" || record.status === "stopped" || record.status === "aborted";
     if (isTopLevelAgent(record) && !record.resultConsumed) awaitingOutbox.add(branches.run(record));
     pi.events.emit(isError ? "subagents:failed" : "subagents:completed", toSubagentInfo(record));
 
-    // Everything below is for the session's own agents only. Owned children —
-    // nested, or a workflow's — report to the model through their owner: the
-    // parent's scoped tools, or the workflow's card, notification and dialog.
-    // Keep them out of the transcript, notification, and UI channels.
+    // Nested agents report through their parent's scoped tools, not the session's
+    // transcript, notification, or UI channels.
     if (!isTopLevelAgent(record)) return;
 
     // Persist the final record: get_subagent_result answers from it once the
@@ -631,8 +570,7 @@ export default function (pi: ExtensionAPI) {
       pi.events.emit("subagents:started", info);
       return;
     }
-    // Agent-tool spawns refresh these surfaces in their tool handler, but RPC
-    // and scheduler spawns enter through the manager directly.
+    // RPC spawns enter through the manager directly, bypassing the Agent tool UI.
     if (currentCtx?.hasUI) {
       widget.ensureTimer();
       widget.update();
@@ -669,8 +607,7 @@ export default function (pi: ExtensionAPI) {
     const reported = toReportedUsage(usage);
     if (!reported) return;
     // A key whose value is unknown is omitted, never `undefined`: `model` and
-    // `thinking` until the session has reported them, `parentAgentId` and
-    // `workflowId` on a top-level agent.
+    // `thinking` until the session has reported them, `parentAgentId` on a top-level agent.
     const invocation = record.invocation;
     pi.events.emit("subagents:usage", {
       id: record.id,
@@ -684,7 +621,6 @@ export default function (pi: ExtensionAPI) {
       ...(invocation?.requestedThinking !== undefined ? { requestedThinking: invocation.requestedThinking } : {}),
       depth: record.depth ?? 1,
       ...(record.parentAgentId !== undefined ? { parentAgentId: record.parentAgentId } : {}),
-      ...(record.workflowId !== undefined ? { workflowId: record.workflowId } : {}),
       usage: reported,
     });
   }, (record, message) => {
@@ -755,9 +691,6 @@ export default function (pi: ExtensionAPI) {
   const spawnTopLevel = (piRef: any, ctxRef: any, type: string, prompt: string, options: any) => {
     const safeOptions = { ...(options ?? {}) };
     delete safeOptions.parentAgentId;
-    // Internal too: a forged value would hide an RPC-spawned agent inside
-    // someone else's workflow, and take it out of the concurrency pool with it.
-    delete safeOptions.workflowId;
     delete safeOptions.depth;
     delete safeOptions.maxSubagentDepth;
     delete safeOptions.configCwd;
@@ -828,36 +761,19 @@ export default function (pi: ExtensionAPI) {
     (saved.status === "error" ? `Error: ${saved.error}${partialOutputSuffix(saved)}` : saved.result?.trim() || "No output.");
   };
 
-  // Only an earlier session can have lost work. Recheck a pending notice until
-  // Pi persists it, and invalidate a clean scan when the branch changes.
+  // Recheck a pending notice until Pi persists it, and invalidate a clean scan
+  // when the branch changes. Queueing it at session_start would duplicate it
+  // across reloads and report agents already resumed by the next prompt.
   let checkLostWork = true;
-  const lostWorkNotice = (ctx: ExtensionContext): BeforeAgentStartEventResult | undefined => {
-    if (!checkLostWork) return undefined;
-    const branch = ctx.sessionManager.getBranch();
+  pi.on("before_agent_start", (_event, ctx) => {
+    if (!currentCtx || !checkLostWork) return;
+    const branch = (ctx ?? currentCtx).sessionManager.getBranch();
     const lostAgents = findLostAgentEntries(branch, (id) => manager.getRecord(id) !== undefined);
-    // With workflows off there is no SubagentWorkflow to resume with. The runs
-    // get no notice, so they are reported once workflows are back on.
-    const lostRuns = isWorkflowsEnabled() ? findLostWorkflowRuns(branch, (runId) => workflowTasks.has(runId)) : [];
-    if (lostAgents.length === 0 && lostRuns.length === 0) {
+    if (lostAgents.length === 0) {
       checkLostWork = false;
       return undefined;
     }
     const stopped = getStatusLabel({ status: "stopped" });
-    const lostDetails = (id: string, description: string, headline: string, text: string, outputFile?: string): NotificationDetails => ({
-      id,
-      description,
-      status: "stopped",
-      outputFile,
-      toolUses: 0,
-      turnCount: 0,
-      totalTokens: 0,
-      durationMs: 0,
-      // The row's collapsed preview is its first line, cut at 80 characters, so
-      // that line says what the user needs at a glance: can it be resumed.
-      resultPreview: `${headline}\n${text}`,
-      lostWork: true,
-    });
-
     const agents = lostAgents.map((entry) => {
       const reopen = reopenTarget(entry.type, entry.sessionFile, entry.worktreeLost);
       // The `.output` transcript lives in the OS temp dir, so it is offered only
@@ -870,8 +786,6 @@ export default function (pi: ExtensionAPI) {
       const neverStarted = entry.status === "queued" && entry.sessionFile === undefined;
       const headline = neverStarted ? "queued, never started" : reopen.ok ? "resumable" : `cannot be resumed: ${reopen.reason}`;
       return {
-        id: entry.id,
-        description: entry.description,
         xml: [
           `<task-notification>`,
           `<task-id>${entry.id}</task-id>`,
@@ -881,67 +795,37 @@ export default function (pi: ExtensionAPI) {
           `<note>${escapeXml(headline)}</note>`,
           `</task-notification>`,
         ].filter(Boolean).join("\n"),
-        details: lostDetails(entry.id, entry.description, headline, summary, outputFile),
+        details: {
+          id: entry.id,
+          description: entry.description,
+          status: "stopped",
+          outputFile,
+          toolUses: 0,
+          turnCount: 0,
+          totalTokens: 0,
+          durationMs: 0,
+          // The collapsed preview shows only the first line.
+          resultPreview: `${headline}\n${summary}`,
+          lostWork: true,
+        } satisfies NotificationDetails,
       };
     });
 
-    const runs = lostRuns.map((entry) => {
-      const resumable = savedRunResumable(entry);
-      const summary = `Background workflow "${entry.name}" (run ${entry.runId}) didn't finish before the previous session ended`;
-      const headline = !resumable.ok ? `cannot be resumed: ${resumable.reason}`
-        : resumable.replayable ? "replay available" : "nothing to replay";
-      return {
-        id: entry.runId,
-        description: entry.name,
-        xml: [
-          `<task-notification>`,
-          `<task-id>${entry.runId}</task-id>`,
+    // Above the cap, summarize but keep every id in the persisted details.
+    const content = agents.length <= LOST_AGENT_NOTICE_LIMIT
+      ? agents.map(item => item.xml).join("\n\n")
+      : [
+          "<task-notification>",
           `<status>${stopped}</status>`,
-          `<summary>${escapeXml(summary)}</summary>`,
-          `<note>${escapeXml(headline)}</note>`,
-          `</task-notification>`,
-        ].join("\n"),
-        details: lostDetails(entry.runId, `Workflow ${entry.name}`, headline, summary),
-      };
-    });
-
-    /** One notice per item, or one summary of them all above the cap (Claude Code's). */
-    const block = (items: typeof agents, kind: string): string | undefined => {
-      if (items.length === 0) return undefined;
-      if (items.length <= LOST_AGENT_NOTICE_LIMIT) return items.map((item) => item.xml).join("\n\n");
-      return [
-        `<task-notification>`,
-        `<status>${stopped}</status>`,
-        `<summary>${items.length} background ${kind} didn't finish before the previous session ended</summary>`,
-        `<${kind}>`,
-        ...items.map((item) => `${item.id}: ${escapeXml(item.description)}`),
-        `</${kind}>`,
-        `</task-notification>`,
-      ].join("\n");
-    };
-    const content = [block(agents, "agents"), block(runs, "workflows")].filter(Boolean).join("\n\n");
-    // `others` names every further id, so the notice in the session accounts
-    // for all of them, the summary above the cap included.
-    const [first, ...others] = [...agents, ...runs].map((item) => item.details);
+          `<summary>${agents.length} background agents didn't finish before the previous session ended</summary>`,
+          "<agents>",
+          ...lostAgents.map(entry => `${entry.id}: ${escapeXml(entry.description)}`),
+          "</agents>",
+          "</task-notification>",
+        ].join("\n");
+    const [first, ...others] = agents.map(item => item.details);
     const details: NotificationDetails = { ...first, ...(others.length > 0 && { others }) };
     return { message: { customType: NOTIFICATION_MESSAGE_TYPE, content, display: true, details } };
-  };
-
-  // Built at each user prompt, not at session_start: a notice waiting in pi's
-  // queue would outlive a reload (pi keeps the queue, and the new activation
-  // would queue a second one) yet be dropped by a quit. Once it is in the
-  // session the next prompt finds nothing left to report. By then the workflow
-  // collision check, which can turn workflows off, has run, and an agent
-  // resumed in the meantime is live and left out.
-  let flagResult: { anchor: Anchor; content: string } | undefined;
-  pi.on("before_agent_start", (_event, ctx) => {
-    const notice = currentCtx && lostWorkNotice(ctx ?? currentCtx);
-    if (!flagResult || !branches.active(flagResult.anchor)) return notice;
-    const { content } = flagResult;
-    flagResult = undefined;
-    if (!notice?.message) return { message: { customType: "workflow-result", content, display: false } };
-    notice.message.content += `\n\n${content}`;
-    return notice;
   });
 
   const registryEntry = {
@@ -975,30 +859,7 @@ export default function (pi: ExtensionAPI) {
   /** Whether the `@handle` autocomplete wrapper has been stacked on pi's provider. */
   let mentionProviderRegistered = false;
 
-  // ---- Subagent scheduler ----
-  // Session-scoped: store is constructed inside session_start once sessionId
-  // is available. Mirrors pi-chonky-tasks's session-scoped task store —
-  // schedules reset on /new, restore on /resume.
-  const scheduler = new SubagentScheduler(reloadCustomAgents);
-
-  function startScheduler(ctx: ExtensionContext) {
-    try {
-      const sessionId = ctx.sessionManager?.getSessionId?.();
-      if (!sessionId) return;  // sessionId not yet available — try again on next event
-      const path = resolveStorePath(ctx.cwd, sessionId);
-      const store = new ScheduleStore(path);
-      scheduler.start(pi, ctx, manager, store);
-      pi.events.emit("subagents:scheduler_ready", { sessionId, jobCount: store.list().length });
-    } catch (err) {
-      // Scheduling is non-essential — log and move on so the rest of the
-      // extension keeps working if e.g. .pi/ is unwritable.
-      console.warn("[pi-subagents] Failed to start scheduler:", err);
-    }
-  }
-
-  // Capture ctx from session_start for RPC spawn handler + start the scheduler.
-  // This also wires the RPC handlers and broadcasts readiness — on the first
-  // bound session_start, so a filtered-out activation never advertises (#142).
+  // Capture ctx and arm RPC only when bound to the session.
   pi.on("session_start", async (_event, ctx) => {
     currentCtx = ctx;
     offHistory?.();
@@ -1020,15 +881,14 @@ export default function (pi: ExtensionAPI) {
     }
     manager.clearCompleted(true);
     reserveSavedNames(ctx);
-    // Guard mirrors the `!scheduler.isActive()` pattern below: session_start
-    // fires once per activation, but a double-bind must not leak listeners.
+    // A double-bind must not leak listeners.
     if (!rpcHandle) {
       rpcHandle = registerRpcHandlers({
         events: pi.events,
         pi,
         getCtx: () => currentCtx,
         reloadAgents: reloadCustomAgents,
-        deliveryPending: () => outbox.hasPending() || awaitingOutbox.size > 0 || flagResult !== undefined,
+        deliveryPending: () => outbox.hasPending() || awaitingOutbox.size > 0,
         manager: {
           spawn: spawnTopLevel,
           awaitStartup: (id) => manager.awaitStartup(id),
@@ -1072,22 +932,10 @@ export default function (pi: ExtensionAPI) {
               consumeRun(parked);
               return true;
             }
-            if (record.parentAgentId) return false;
+            if (!isTopLevelAgent(record)) return false;
             return consumeResult(record);
           },
           steer: (id, message) => manager.steer(id, message),
-        },
-        // Read-only snapshots of workflow runs, for `workflow_get` / `workflow_list`.
-        // A run is top-level, so there is no ownership to guard. `get` carries the
-        // live per-agent detail; `list` is summaries only.
-        workflows: {
-          get: (id) => {
-            const task = workflowTasks.get(id);
-            if (task) return { ...toWorkflowDetail(task), ...workflowDelivery(id) };
-            const entry = currentCtx && latestWorkflowRunEntries(currentCtx.sessionManager.getBranch()).find((e) => e.runId === id);
-            return entry ? savedWorkflowDetail(entry) : undefined;
-          },
-          list: () => [...workflowTasks.values()].map(task => ({ ...toWorkflowInfo(task), ...workflowDelivery(task.id) })),
         },
       });
       // Broadcast readiness so extensions loaded alongside us can discover us.
@@ -1095,7 +943,6 @@ export default function (pi: ExtensionAPI) {
       // also avoids the race where a consumer loaded after us misses the event.
       pi.events.emit("subagents:ready", {});
     }
-    if (isSchedulingEnabled() && !scheduler.isActive()) startScheduler(ctx);
     // Stack `@handle` suggestions on pi's built-in autocomplete. Registered at
     // most once per activation: pi appends wrappers to a list it never prunes,
     // so a second call would layer a duplicate provider on the first. TUI only
@@ -1112,11 +959,6 @@ export default function (pi: ExtensionAPI) {
         ),
       );
     }
-    // Last, and only here: CLI flag values are applied by the host AFTER every
-    // extension factory has run, so this is the earliest point the real value
-    // exists. Detached inside — a workflow must not hold up session startup.
-    resolveWorkflowCollisions(ctx);
-    runWorkflowFlag(ctx);
   });
 
   // Start a mentioned agent the direct way. runAgent resolves model, thinking,
@@ -1151,8 +993,7 @@ export default function (pi: ExtensionAPI) {
    * notification either way.
    */
   pi.on("input", async (event, ctx) => {
-    // Never hijack text the extension layer itself submitted (pi.sendMessage,
-    // scheduled prompts) — only something a person typed can be a mention.
+    // Never claim extension-injected text as a mention.
     if (event.source === "extension" || !isAgentMentionsEnabled()) return { action: "continue" };
     // Claiming the turn is TUI only, matching the `@` completion that teaches
     // the syntax. Pi defaults `session.prompt()` to source "interactive", so a
@@ -1336,8 +1177,7 @@ export default function (pi: ExtensionAPI) {
 
     try {
       // The manager's onStart/onComplete callbacks own the widget, the fleet list
-      // and the completion notification — the same contract the scheduler and
-      // cross-extension RPC spawns run under.
+      // and the completion notification, just as for RPC spawns.
       const id = startMentioned(ctx, type, mention.message);
       // The agent may still be starting (a worktree copy is an awaited git
       // call) — report a failure that lands there as a failed start, not as a
@@ -1361,21 +1201,11 @@ export default function (pi: ExtensionAPI) {
 
   pi.on("session_before_switch", () => {
     manager.clearCompleted(true);
-    scheduler.stop();
   });
 
   // On shutdown, abort all agents immediately and clean up.
   // If the session is going down, there's nothing left to consume agent results.
-  pi.on("session_shutdown", async (event, ctx) => {
-    // `pi -p` with no prompt never starts a run, so a flag workflow has no turn
-    // to report into and is stopped below. Claude Code's `-p` refuses to run
-    // without input; say so rather than stop it silently.
-    if (workflowRuns.size > 0 && !runStarted && event.reason === "quit" && isHeadless(ctx)) {
-      process.stderr.write(
-        `[pi-subagents] --${WORKFLOW_FILE_FLAG} under -p needs a prompt; workflow stopped. ` +
-          `Example: pi -p --${WORKFLOW_FILE_FLAG}=x.js "Report the result."\n`,
-      );
-    }
+  pi.on("session_shutdown", async () => {
     sessionEnded = true;
     interactiveStarts.close();
     rpcHandle?.unsubSpawn();
@@ -1385,8 +1215,6 @@ export default function (pi: ExtensionAPI) {
     rpcHandle?.unsubSteer();
     rpcHandle?.unsubGet();
     rpcHandle?.unsubList();
-    rpcHandle?.unsubWorkflowGet();
-    rpcHandle?.unsubWorkflowList();
     rpcHandle = undefined;
     currentCtx = undefined;
     // Only release the global slot if this activation claimed it — a child
@@ -1394,17 +1222,6 @@ export default function (pi: ExtensionAPI) {
     if (ownsManagerRegistry && (globalThis as any)[MANAGER_KEY] === registryEntry) {
       delete (globalThis as any)[MANAGER_KEY];
     }
-    scheduler.stop();
-    // Before abortAll, and not folded into it: a workflow owns a worker thread
-    // as well as its children, and only its own signal terminates that.
-    for (const task of workflowTasks.values()) {
-      // Marked like the agents below, so a run's settle record that does
-      // reach the session reads as lost, not as a user's kill.
-      task.stopReason = "session_end";
-      task.abortController.abort();
-    }
-    workflowTasks.clear();
-    workflowRuns.clear();
     // Marked so a stop that does reach the session reads as lost, not as the
     // user's: the next session reports it (findLostAgentEntries).
     manager.abortAll("session_end");
@@ -1450,8 +1267,7 @@ export default function (pi: ExtensionAPI) {
    * Foreground `Agent` calls whose run can be handed to the background, by
    * agent id. Each entry wakes its blocked tool call, which then returns as a
    * background spawn would. Only the Agent tool registers here, so a spawn with
-   * no tool call to return — the agent generator, a workflow's agents — never
-   * offers the handoff.
+   * no tool call to return, such as the agent generator, never offers the handoff.
    */
   const foregroundHandoffs = new Map<string, () => void>();
 
@@ -1563,37 +1379,6 @@ export default function (pi: ExtensionAPI) {
   function getBackgroundByDefault(): boolean { return backgroundByDefault; }
   function setBackgroundByDefault(b: boolean) { backgroundByDefault = b; }
 
-  // Master switch for the schedule subagent feature. Defaults to enabled.
-  // Read once at extension init (before tool registration) so the Agent tool's
-  // param schema reflects the persisted setting. Runtime toggles via /agents
-  // → Settings short-circuit the menu entry + the execute-time addJob path
-  // immediately, but the schema-level removal only takes effect on next
-  // extension load (next pi session). Documented in CHANGELOG/README.
-  let schedulingEnabled = true;
-  function isSchedulingEnabled(): boolean { return schedulingEnabled; }
-  function setSchedulingEnabled(b: boolean) { schedulingEnabled = b; }
-
-  // Master switch for scripted workflows. Defaults to ON. Off means the
-  // `SubagentWorkflow` tool is never registered: the model is not told the
-  // feature exists (zero context cost) and has nothing to call. The
-  // `/agents → Workflows` view and `--subagents-workflow-file` are refused too, so
-  // there is no second door into the same machinery.
-  //
-  // `workflowsPinned` records that the answer came from the user — a boolean in
-  // subagents.json, or the settings toggle — rather than from this default. It
-  // is what `resolveWorkflowCollisions` checks before yielding to another
-  // extension's workflow tool: a default may be overridden by what else is
-  // loaded, an explicit choice may not.
-  let workflowsEnabled = true;
-  let workflowsPinned = false;
-  function isWorkflowsEnabled(): boolean { return workflowsEnabled; }
-  function isWorkflowsPinned(): boolean { return workflowsPinned; }
-  function setWorkflowsEnabled(b: boolean) {
-    workflowsEnabled = b;
-    checkLostWork = true;
-    workflowsPinned = true;
-  }
-
   // ---- Disable default agents configuration ----
   // When enabled, the three hardcoded default agents (general-purpose, Explore,
   // Plan) are not registered. User-defined agents from project/global custom
@@ -1605,9 +1390,6 @@ export default function (pi: ExtensionAPI) {
     setDefaultsDisabled(b);
     reloadCustomAgents(); // re-register with new setting
   }
-
-  let workflowToolExposure: WorkflowToolExposureMode = "inline";
-  function getWorkflowToolExposure(): WorkflowToolExposureMode { return workflowToolExposure; }
 
   // ---- Turn batches for `group` join mode ----
   // Background spawns the parent made in its current turn. The turn's end is
@@ -1777,7 +1559,7 @@ export default function (pi: ExtensionAPI) {
   pi.on("agent_settled", () => {
     outbox.onAgentEnd();
     // Keep delivery armed for group holds and parked branches, even after eviction.
-    if (!offTurn || manager.hasPendingRuns() || workflowRuns.size || turnGroupSpawns.size ||
+    if (!offTurn || manager.hasPendingRuns() || turnGroupSpawns.size ||
       awaitingOutbox.size || outbox.hasPending()) return;
     offTurn();
     offTurn = undefined;
@@ -1791,32 +1573,22 @@ export default function (pi: ExtensionAPI) {
   // turn of its own, as with Claude Code's `-p`. TUI and RPC keep the session
   // open, so their completions start a turn through the outbox as usual.
   let headlessWaitMinutes = 0;
-  /** A `-p` with no prompt never starts a run, so nothing can drain into one. */
-  let runStarted = false;
-  /** Set by `session_shutdown`, which stops every workflow; one settling afterwards has no session to report to. */
   let sessionEnded = false;
   const isHeadless = (ctx: ExtensionContext) => ctx.mode === "print" || ctx.mode === "json";
-  // A terminal status can precede worktree cleanup and the completion notification.
-  const hasBackgroundWork = () => manager.hasPendingRuns() || workflowRuns.size > 0;
-  const allBackgroundWorkSettled = () => Promise.allSettled([manager.waitForAll(), ...workflowRuns.keys()]);
   function describeBackgroundWork(): string {
     const agents = manager.listAgents().filter(r => isTopLevelAgent(r) && manager.isRunPending(r)).length;
-    return [
-      agents > 0 ? `${agents} agent${agents === 1 ? "" : "s"}` : "",
-      workflowRuns.size > 0 ? `${workflowRuns.size} workflow${workflowRuns.size === 1 ? "" : "s"}` : "",
-    ].filter(Boolean).join(", ");
+    return `${agents} agent${agents === 1 ? "" : "s"}`;
   }
 
   pi.on("cache_warming_decision", () => {
-    if (!sessionEnded && ([...workflowRuns.values()].includes(true) || manager.listAgents().some(r =>
+    if (!sessionEnded && manager.listAgents().some(r =>
       r.isBackground && isTopLevelAgent(r) && !r.resultConsumed && (r.status === "running" || r.status === "queued"),
-    ))) return { action: "warm" };
+    )) return { action: "warm" };
   });
 
   // SDK runs can start before session_start. Only headless runs need the drain.
   let offDrain: (() => void) | undefined;
   pi.on("agent_start", (_event, ctx) => {
-    runStarted = true;
     if (!offDrain && isHeadless(ctx)) offDrain = pi.on("agent_before_settle", drain);
   });
 
@@ -1827,8 +1599,9 @@ export default function (pi: ExtensionAPI) {
     // which suppresses on "aborted"/"error"). pi already short-circuits the abort
     // case before this boundary; guarding it too is harmless and symmetric.
     if (event.outcome !== "completed") return;
-    // A run can finish after the final turn_end but before this handler.
-    const waiting = hasBackgroundWork();
+    // A terminal status can precede worktree cleanup and completion delivery.
+    // A run can also finish after the final turn_end but before this handler.
+    const waiting = manager.hasPendingRuns();
     if (!waiting && !outbox.hasPending()) return;
     if (waiting) process.stderr.write(
       `[pi-subagents] Waiting for background work to finish (${describeBackgroundWork()}). Press Ctrl+C to exit now.\n`,
@@ -1839,19 +1612,18 @@ export default function (pi: ExtensionAPI) {
       ? new Promise<"ceiling">(resolve => { timer = setTimeout(() => resolve("ceiling"), headlessWaitMinutes * 60_000); })
       : undefined;
     try {
-      // Loops: a workflow starts agents, and a finished agent starts a queued one.
-      while (hasBackgroundWork()) {
-        const settled = allBackgroundWorkSettled();
+      // Recheck after each wait: a completion listener can start more work.
+      while (manager.hasPendingRuns()) {
+        const settled = manager.waitForAll();
         if ((await (ceiling ? Promise.race([settled, ceiling]) : settled)) !== "ceiling") continue;
         process.stderr.write(
           `[pi-subagents] Background work still running after ${headlessWaitMinutes} min (${describeBackgroundWork()}); ` +
             "stopping it. Set headlessWaitMinutes to 0 to wait indefinitely.\n",
         );
-        for (const task of workflowTasks.values()) task.abortController.abort();
         manager.abortAll();
         // The stderr line is the report: drop the "stopped" notifications rather
         // than spend a turn on them, or leave them for the outbox's idle timer.
-        await allBackgroundWorkSettled();
+        await manager.waitForAll();
         outbox.take();
         return;
       }
@@ -1888,12 +1660,10 @@ export default function (pi: ExtensionAPI) {
     setHeadlessWaitMinutes: (n) => { headlessWaitMinutes = Math.max(0, n); },
     setDefaultJoinMode,
     setBackgroundByDefault,
-    setSchedulingEnabled,
     setScopeModels: setScopeModelsEnabled,
     setStrictAgentFiles: (b) => { strictAgentFiles = b; },
     setDisableDefaultAgents: setDisableDefaultAgents,
     setToolDescriptionMode: setToolDescriptionMode,
-    setWorkflowToolExposure: (mode) => { workflowToolExposure = mode; },
     setFleetView: setFleetViewEnabled,
     setAgentMentions: setAgentMentionMode,
     setRememberAgents,
@@ -1902,7 +1672,6 @@ export default function (pi: ExtensionAPI) {
     setWidgetMode: setWidgetMode,
     setOutputTranscript: setOutputTranscriptDefault,
     setWorktreeIsolation: setWorktreeIsolationEnabled,
-    setWorkflowsEnabled: setWorkflowsEnabled,
     setMaxSubagentDepth: setMaxSubagentDepth,
     setFallbackSubagent: setFallbackSubagent,
     setReportUsage,
@@ -1910,29 +1679,11 @@ export default function (pi: ExtensionAPI) {
     setShowModel,
     setViewerMarkdown,
     setPackageAgents: setPackageAgentsGate,
-    setPackageWorkflows: setPackageWorkflowsGate,
   };
   applyAndEmitLoaded(settingsAppliers, (event, payload) => pi.events.emit(event, payload));
 
   // ---- Agent tool ----
 
-  // Schedule param + its guideline are gated on `schedulingEnabled` (read once
-  // at registration; flipping the setting later requires next pi session for
-  // the schema to update). Defining the shape once and spreading it via Partial
-  // preserves Type.Object's inference when present and produces a
-  // `schedule`-free schema when absent — zero LLM-context cost in disabled mode.
-  const scheduleParamShape = {
-    schedule: Type.Optional(
-      Type.String({
-        description: "Scheduled background job: 6-field cron, interval, +delay or ISO time. No resume, parent context or time limit.",
-      }),
-    ),
-  };
-  const scheduleParam: Partial<typeof scheduleParamShape> =
-    isSchedulingEnabled() ? scheduleParamShape : {};
-
-  // Retain placeholders for user-authored descriptions.
-  const scheduleGuideline = isSchedulingEnabled() ? "\n- schedule creates a background job." : "";
   const isolationGuideline = isWorktreeIsolationEnabled() ? '\n- isolation: "worktree" uses a temporary checkout.' : "";
 
   // `toolDescriptionMode: "custom"` — user-authored description with live
@@ -1945,7 +1696,6 @@ export default function (pi: ExtensionAPI) {
       compactTypeList: buildCompactTypeListText,
       agentDir: getAgentDir,
       isolationGuideline: () => isolationGuideline,
-      scheduleGuideline: () => scheduleGuideline,
     };
     // Replacement callback (not a string) — agent descriptions may contain `$&` etc.
     return template.replace(/\{\{(\w+)\}\}/g, (raw, name: string) => {
@@ -2009,7 +1759,6 @@ export default function (pi: ExtensionAPI) {
       isolated: Type.Optional(Type.Boolean({ description: "Built-in tools only; no extensions, skills or delegation." })),
       inherit_context: Type.Optional(Type.Boolean({ description: "Default: false. Grants parent_history_file at dispatch, not a transcript copy. Isolated agents get active text instead." })),
       ...isolationParam(isWorktreeIsolationEnabled()),
-      ...scheduleParam,
     }),
 
     // ---- Custom rendering: Claude Code style ----
@@ -2142,7 +1891,7 @@ export default function (pi: ExtensionAPI) {
       // Even before the manager sees a spawn, each call synchronously reloads
       // agent definitions and prepares its transcript. Give the TUI time to
       // process input between calls in the same model response.
-      if (ctx.mode === "tui" && !toolParams.resume && !toolParams.schedule) {
+      if (ctx.mode === "tui" && !toolParams.resume) {
         const ready = interactiveStarts.wait(signal ? AbortSignal.any([signal]) : undefined);
         if (ready !== true) ctx = branches.mentionContext(ctx);
         if (ready !== true && (!(await ready) || sessionEnded || signal?.aborted)) {
@@ -2173,9 +1922,7 @@ export default function (pi: ExtensionAPI) {
       // ignores `subagent_type`, model, thinking and the rest. It runs under the
       // agent type's current prompt and tools, on the model and thinking level
       // its own session recorded (#462) — see the model resolution below.
-      // `schedule` is left to its own branch, which refuses the combination.
-      const saved = callParams.resume !== undefined && !callParams.schedule
-        && manager.getRecord(callParams.resume) === undefined
+      const saved = callParams.resume !== undefined && manager.getRecord(callParams.resume) === undefined
         ? findAgentRecordEntry(ctx, callParams.resume)
         : undefined;
       let reopenOptions: { resumeSessionFile: string; reclaim: { id: string; handle?: string; alias?: string } } | undefined;
@@ -2199,15 +1946,12 @@ export default function (pi: ExtensionAPI) {
         run_in_background: callParams.run_in_background,
         max_minutes: callParams.max_minutes,
         isolation: undefined,
-        schedule: undefined,
       };
 
       const rawType = params.subagent_type as SubagentType;
       // Single decision point for dispatch (#183): unknown, disabled and
       // case-ambiguous types are refused here, BEFORE anything spawns, so a
-      // background or scheduled call can't start running the wrong agent while
-      // the caller is still unaware. `fallbackSubagent` decides whether an
-      // unresolvable type falls back or fails closed.
+      // background call cannot start the wrong agent before the caller knows.
       const dispatch = resolveSpawnType(rawType);
       // `resume` replays a stored session and ignores `subagent_type` entirely,
       // but the parameter is required by the schema — so gating it here would
@@ -2215,15 +1959,7 @@ export default function (pi: ExtensionAPI) {
       // or gains a case-clashing sibling. Only a real spawn is gated.
       if (!dispatch.ok && !params.resume) return controlError(dispatch.message);
       const subagentType = dispatch.ok ? dispatch.type : rawType;
-      // What the caller actually asked for, named once: `fellBackFrom` is "" for
-      // a blank request, so reading it inline invites the `??`-vs-`||` slip that
-      // once persisted an empty type into a scheduled job.
-      const requestedType = (dispatch.ok && dispatch.fellBackFrom) || subagentType;
-      // Computed at resolution rather than after the run, so the background and
-      // schedule branches carry it too — previously it existed only on the
-      // foreground path. Resume deliberately doesn't: it replays the stored
-      // session and ignores `subagent_type` entirely, so a note about type
-      // substitution would be describing something that didn't happen.
+      // Report substitutions on both foreground and background spawns.
       const fallbackNote = dispatch.ok && dispatch.fellBackFrom !== undefined
         ? `Note: Unknown agent type "${dispatch.fellBackFrom}" — using ${resolveType(subagentType) ? subagentType : "the fallback agent config"}.\n\n`
         : "";
@@ -2348,51 +2084,6 @@ export default function (pi: ExtensionAPI) {
         const data = resultData(record);
         return controlResult(fallbackNote + formatAgentReport(record, data), data, buildDetails(detailBaseFor(record), record, activity));
       };
-
-      // ---- Schedule: register a job, don't spawn now ----
-      if (params.schedule) {
-        if (!isSchedulingEnabled()) {
-          return controlError("Scheduling is disabled in this project. Enable via /agents → Settings → Scheduling.");
-        }
-        if (params.resume) {
-          return controlError("Cannot combine `schedule` with `resume` — schedules create fresh agents.");
-        }
-        if (params.inherit_context) {
-          return controlError("Cannot combine `schedule` with `inherit_context` — there is no parent conversation at fire time.");
-        }
-        if (params.max_minutes !== undefined) {
-          return controlError("Cannot combine `schedule` with `max_minutes` — scheduled jobs take no time limit.");
-        }
-        if (params.run_in_background === false) {
-          return controlError("Cannot combine `schedule` with `run_in_background: false` — scheduled jobs always run in background.");
-        }
-        if (!scheduler.isActive()) {
-          return controlError("Scheduler is not active in this session yet. Try again after the session has fully started.");
-        }
-        try {
-          const job = scheduler.addJob({
-            name: params.description as string,
-            description: params.description as string,
-            schedule: params.schedule as string,
-            // The caller's own name, not the substitute — the scheduler re-resolves
-            // at fire time, and the original is what a user edits.
-            subagent_type: requestedType,
-            prompt: params.prompt as string,
-            model: resolvedConfig.modelFromParams ? resolvedConfig.modelInput : undefined,
-            thinking: thinking,
-            max_turns: effectiveMaxTurns,
-            isolated: isolated,
-            isolation: isolation,
-          });
-          const next = scheduler.getNextRun(job.id);
-          return controlResult(
-            `${fallbackNote}Scheduled "${job.name}" (id: ${job.id}, type: ${job.scheduleType}). Next run: ${next ?? "(unknown)"}.`,
-            { status: "scheduled", id: job.id, type: requestedType, ...(next && { nextRun: next }) },
-          );
-        } catch (err) {
-          return controlError(err instanceof Error ? err.message : String(err));
-        }
-      }
 
       // Resume existing agent
       if (params.resume) {
@@ -2571,7 +2262,7 @@ export default function (pi: ExtensionAPI) {
         };
         onUpdate?.({
           content: [{ type: "text", text: `${fgState.toolUses} tool uses...` }],
-          details: details as any,
+          details,
         });
       };
 
@@ -2735,548 +2426,6 @@ export default function (pi: ExtensionAPI) {
     return { file: saved.sessionFile, leafId: saved.sessionLeaf, parent: ctx.sessionManager };
   }));
 
-  // ---- Workflow tool ----
-
-  /**
-   * Live runs, by task id. The tool returns before the run finishes, so its
-   * result card looks the task up here on every render rather than freezing a
-   * snapshot into `details` — that is what makes the inline card follow a
-   * background run.
-   */
-  const workflowTasks = new Map<string, WorkflowTask>();
-
-  /**
-   * pi's renderer mode, as last seen on a TUI the fleet list was drawn into.
-   * Remembered rather than read off the list's live handle, which pi clears on
-   * every theme change and mode switch until the list registers again. Before
-   * any draw, pi's own setting, normalized as its `getTuiMode()` does; that
-   * misses a `--tui-mode` flag, which no extension API exposes.
-   */
-  let seenTuiMode: string | undefined;
-  const tuiMode = () => seenTuiMode ?? (pi.getSettings().tuiMode === "regular" ? "regular" : "fullscreen");
-  const workflowCards = new WorkflowCardRedraws(() => tuiMode() === "fullscreen");
-
-  /**
-   * Detached runs until each has settled AND handed its result to the outbox —
-   * what a headless parent's drain waits on. `workflowTasks` keeps finished
-   * runs for their cards, and between stages a run has no agent in the
-   * manager, so neither can say whether a run is still going.
-   */
-  const workflowRuns = new Map<Promise<void>, boolean>();
-  function trackWorkflowRun(run: Promise<void>, wakesParent: boolean): void {
-    if (wakesParent) watchTurns();
-    workflowRuns.set(run, wakesParent);
-    // `.catch` backstop: runWorkflowTask and notifyWorkflowFinished are both
-    // non-throwing by contract, but this guarantees a detached run can never
-    // surface as an unhandled rejection even if a future throw slips in.
-    void run.finally(() => workflowRuns.delete(run)).catch(() => {});
-  }
-
-  /**
-   * Workflow runs as the fleet list wants them.
-   *
-   * Mapped here rather than handing `WorkflowTask` over the seam: the list is
-   * deliberately ignorant of the workflow engine, and a run's counters live in
-   * the progress log rather than on the record, so they are derived per call
-   * the same way the card derives them.
-   */
-  function fleetWorkflows(): FleetWorkflow[] {
-    // Cached counters only, no derivation: the fleet list calls this on a
-    // 200ms tick and reads the roster several times per update, so walking a
-    // run's progress log here would put O(log) work in the render loop.
-    return [...workflowTasks.values()].map(task => ({
-      id: task.id,
-      name: task.meta?.name ?? task.workflowName ?? task.id,
-      status: task.status,
-      doneCount: task.doneCount,
-      totalCount: task.agentCount,
-      // A settled run has no phase in progress; a paused one is still in its.
-      phase: task.status === "running" || task.status === "paused" ? task.phaseLabel : "",
-      startedAt: task.startTime,
-      ...(task.endTime !== undefined ? { completedAt: task.endTime } : {}),
-      tokens: task.totalTokens,
-    }));
-  }
-
-  /**
-   * Run a task to completion against the real manager, settling the record
-   * either way. Never rejects: a run that cannot start (bad `meta`, oversized
-   * source, non-JSON `args`) is a failed workflow, and both callers here are
-   * detached — a rejection would surface as an unhandled one, and would end a
-   * headless drain's wait early.
-   */
-  async function runWorkflowTask(ctx: ExtensionContext, task: WorkflowTask): Promise<void> {
-    // This function must never reject (both callers are detached). The payload
-    // is built inside the guard as well as emitted there: a stale `pi` throws
-    // on emit after a session replacement, and either throw would otherwise
-    // surface as an unhandled rejection.
-    const announce = (event: string, build: () => unknown) => {
-      try {
-        pi.events.emit(event, build());
-      } catch {
-        /* stale `pi`, or a payload that could not be built */
-      }
-    };
-    // Bracket the run on the bus. The per-agent detail between these is pulled
-    // on demand via `subagents:rpc:workflow_get`, not pushed — `onProgress`
-    // fires per tool call and message per agent, too hot for the bus.
-    announce("subagents:workflow_started", () => ({ ...toWorkflowInfo(task), ...workflowArgs(task) }));
-    try {
-      // Each live workflow call reloads before choosing its model.
-      const result = await runWorkflow({
-        script: task.script,
-        args: task.args,
-        signal: task.abortController.signal,
-        host: createWorkflowHost({
-          reloadAgents: reloadCustomAgents,
-          pi,
-          ctx,
-          manager,
-          signal: task.abortController.signal,
-          rootSessionId: ctx.sessionManager.getSessionId(),
-          workflowId: task.id,
-        }),
-        onProgress: entries => {
-          if (entries.length === 0) return;
-          updateWorkflowProgressBatch(task, entries);
-          workflowCards.request(task.id);
-        },
-        // The dialog's pause / skip / retry keys run through this; it is dropped
-        // again when the task settles.
-        onControl: control => { task.control = control; },
-        journal: {
-          ...(task.replay !== undefined ? { entries: task.replay } : {}),
-          ...(task.journalPath !== undefined
-            ? { append: (entry: WorkflowJournalEntry) => appendJournal(task.journalPath!, entry) }
-            : {}),
-        },
-      });
-      completeWorkflowTask(task, result);
-    } catch (err) {
-      failWorkflowTask(task, err instanceof Error ? err.message : String(err));
-    }
-    awaitingOutbox.add(task.id);
-    announce("subagents:workflow_settled", () => ({ ...toWorkflowInfo(task), ...workflowResult(task) }));
-  }
-
-  /**
-   * Repaint the widget, fleet list and the run's card after it settles. These
-   * touch the captured pi UI context, which throws once the session that owned
-   * it is replaced (/new, /reload — #309); the caller's delivery still proceeds.
-   */
-  function redrawWorkflowSurfaces(task: WorkflowTask): void {
-    try {
-      widget.update();
-      fleet.update();
-      workflowCards.flush(task.id);
-    } catch { /* stale pi: the session these would redraw is gone */ }
-  }
-
-  /**
-   * Save a `SubagentWorkflow` run's record: `running` when it starts, final
-   * when it settles. What `resumeFromRunId` and the lost-run notice read once
-   * the in-memory run is gone (see {@link WORKFLOW_RUN_ENTRY_TYPE}).
-   */
-  function saveWorkflowRun(task: WorkflowTask, anchor: Anchor) {
-    const data = workflowRunEntryData(task);
-    branches.append(anchor, () => {
-      try {
-        pi.appendEntry<WorkflowRunEntryData>(WORKFLOW_RUN_ENTRY_TYPE, data);
-      } catch { /* stale `pi` after a session replacement */ }
-    });
-  }
-
-  /**
-   * Hand a finished run back to the model through the SAME channel a background
-   * agent uses — the completion outbox, which delivers at the parent's next
-   * boundary — rendered by the existing `subagent-notification` renderer.
-   */
-  function notifyWorkflowFinished(task: WorkflowTask, anchor: Anchor) {
-    awaitingOutbox.delete(task.id);
-    redrawWorkflowSurfaces(task);
-    const result = workflowResultText(task);
-    const message = {
-      content: formatWorkflowNotification(task),
-      details: {
-        id: task.id,
-        description: `Workflow ${task.workflowName ?? task.id}`,
-        status: task.status === "completed" ? "completed" : task.status === "killed" ? "stopped" : "error",
-        toolUses: task.totalToolCalls,
-        // A workflow has agents, not turns; rendering "↻0" would be noise.
-        turnCount: 0,
-        totalTokens: task.totalTokens,
-        durationMs: elapsedMs(task, Date.now()),
-        error: task.error,
-        resultPreview: result.length > 500 ? `${result.slice(0, 500)}…` : result,
-      },
-    };
-    outbox.add({ ids: [task.id], anchor: () => anchor, build: () => message });
-  }
-
-  const workflowTool = isWorkflowsEnabled() ? defineTool({
-    name: SUBAGENT_TOOL_NAMES.WORKFLOW,
-    label: "SubagentWorkflow",
-    // `deferred`: not declared to the model until pi's `tool_search` loads it.
-    ...(getWorkflowToolExposure() === "deferred" ? { exposure: "deferred" as const } : {}),
-    description: renderToolDescriptionTemplate(workflowToolDescription(getWorkflowToolExposure())),
-    promptSnippet: "Run a background subagent workflow",
-    parameters: Type.Object({
-      script: Type.Optional(
-        Type.String({
-          maxLength: 524288,
-          description: "Inline workflow source. Must begin with `export const meta = { name, description }`.",
-        }),
-      ),
-      scriptPath: Type.Optional(
-        Type.String({
-          description:
-            "Path to a workflow script file, absolute or relative to the project. Takes precedence over `script` — this is how you re-run an edited workflow.",
-        }),
-      ),
-      name: Type.Optional(
-        Type.String({
-          description:
-            "Name of a saved workflow — `<name>.js` in .pi/workflows/, .agents/workflows/ or the user's agent dir. Lowest precedence: `scriptPath` and `script` both win over it.",
-        }),
-      ),
-      args: Type.Optional(
-        Type.Any({
-          description: "Exposed to the script as the global `args`, verbatim. Must be JSON-shaped.",
-        }),
-      ),
-      resumeFromRunId: Type.Optional(
-        Type.String({
-          pattern: "^wf_[a-z0-9-]{6,}$",
-          description:
-            "Run id of an earlier workflow in this session. Its unchanged leading agent() calls return their recorded results instantly; the first changed or failed call, and everything after it, runs live. Same script and args means nothing re-runs.",
-        }),
-      ),
-      // Accepted and ignored, as in Claude Code. Models reach for them because
-      // every other tool has them, and a hard schema rejection would cost a
-      // whole turn to re-emit a script that was already correct. The `meta`
-      // block is the one place a workflow is named.
-      title: Type.Optional(
-        Type.String({ description: "Ignored — set the workflow title in the script's `meta` block." }),
-      ),
-      description: Type.Optional(
-        Type.String({ description: "Ignored — set the workflow description in the script's `meta` block." }),
-      ),
-    }),
-
-    renderCall(args, theme) {
-      return new Text(
-        `${theme.fg("toolTitle", "▸ ")}${theme.bold(theme.fg("toolTitle", "SubagentWorkflow"))}  ${theme.fg("muted", workflowCallName(args))}`,
-        0,
-        0,
-      );
-    },
-
-    renderResult(result, _options, theme, renderContext) {
-      const text = result.content[0]?.type === "text" ? result.content[0].text : "";
-      const taskId = (result.details as { taskId?: string } | undefined)?.taskId;
-      const task = taskId !== undefined ? workflowTasks.get(taskId) : undefined;
-      // No task means the run predates this session (a reloaded transcript) or
-      // the call never started one — show what `execute` said instead.
-      if (renderContext.isError || !task) return new Text(text, 0, 0);
-      if (task.status === "running" || task.status === "paused") {
-        workflowCards.track(task.id, renderContext.invalidate);
-        // A card that cannot follow the run says where to watch it instead of
-        // showing a launch-time snapshot that reads as live.
-        if (tuiMode() !== "fullscreen") {
-          return new Text(theme.fg("dim", `  ⎿  Running in background (ID: ${task.id}) · /agents → Workflows`), 0, 0);
-        }
-      }
-      return renderWorkflowCard(
-        {
-          progress: task.workflowProgress,
-          task: {
-            status: task.status,
-            workflowName: task.workflowName,
-            startTime: task.startTime,
-            endTime: task.endTime,
-            totalPausedMs: task.totalPausedMs,
-          },
-          meta: task.meta,
-          agentCount: task.agentCount,
-          totalTokens: task.totalTokens,
-        },
-        theme,
-      );
-    },
-
-    execute: async (toolCallId, params, _signal, _onUpdate, ctx) => {
-      // The session's saved records too: a run from before a reload or a
-      // restart is no longer in memory, but its journal still is on disk.
-      const resumeFrom = resolveResumeTarget(params.resumeFromRunId, workflowTasks, latestWorkflowRunEntries(ctx.sessionManager.getBranch()));
-      if (resumeFrom !== undefined && !resumeFrom.ok) return textResult(resumeFrom.message);
-
-      // A resume with no source of its own re-runs what that run ran. The
-      // common case is an edited script, but "run that again, cheaply" should
-      // not require repeating a path the run already knows.
-      const resolved = resolveWorkflowScript(
-        params.script === undefined && params.scriptPath === undefined && params.name === undefined
-          && resumeFrom !== undefined
-          ? { scriptPath: resumeFrom.scriptPath }
-          : params,
-        ctx.cwd,
-      );
-      if (!resolved.ok) return textResult(resolved.message);
-
-      // Parsed before anything is scheduled: a bad `meta` is an authoring error
-      // the model can fix immediately, and reporting it as a background run
-      // that failed a second later would just cost a turn.
-      let meta: WorkflowMeta;
-      try {
-        meta = extractMeta(resolved.script).meta;
-      } catch (err) {
-        return textResult(err instanceof Error ? err.message : String(err));
-      }
-
-      const runId = workflowRunId();
-      // Every invocation lands on disk next to the agent transcripts, so
-      // iterating is edit-the-file-then-rerun-with-scriptPath rather than
-      // re-emitting the whole source. The journal sits beside it under the same
-      // id, which is what makes a run id enough to resume from.
-      let savedPath: string | undefined;
-      let journalPath: string | undefined;
-      try {
-        const dir = sessionTaskDir(ctx.cwd, ctx.sessionManager.getSessionId());
-        savedPath = join(dir, `${runId}.workflow.js`);
-        writeFileSync(savedPath, resolved.script, "utf-8");
-        journalPath = join(dir, `${runId}.workflow.jsonl`);
-      } catch (err) {
-        savedPath = undefined;
-        journalPath = undefined;
-        console.warn(`[pi-subagents] could not persist workflow script: ${err instanceof Error ? err.message : String(err)}`);
-      }
-
-      const replay = resumeFrom !== undefined ? readJournal(resumeFrom.journalPath) : undefined;
-
-      const task = createWorkflowTask({
-        id: runId,
-        script: resolved.script,
-        scriptPath: resolved.scriptPath ?? savedPath,
-        args: params.args,
-        meta,
-        toolCallId,
-        ...(journalPath !== undefined ? { journalPath } : {}),
-        ...(replay !== undefined && replay.length > 0 ? { replay, resumedFrom: resumeFrom!.runId } : {}),
-      });
-      workflowTasks.set(runId, task);
-      const anchor = branches.anchor(ctx);
-      saveWorkflowRun(task, anchor);
-      // The run's own row has to appear now, not when it settles. Its agents
-      // are owned by it, so their lifecycle callbacks no longer refresh these
-      // surfaces — nothing else would register the widget for a run whose
-      // first agent has not started yet.
-      widget.update();
-      fleet.update();
-
-      // Background, like Claude Code: the id comes back now and the run keeps
-      // going without the tool call.
-      trackWorkflowRun(runWorkflowTask(ctx, task).then(() => {
-        saveWorkflowRun(task, anchor);
-        notifyWorkflowFinished(task, anchor);
-      }), true);
-
-      return {
-        content: [{
-          type: "text" as const,
-          text:
-            `Workflow "${meta.name}" started in the background.\n` +
-            `Task ID: ${runId}\n` +
-            (task.scriptPath ? `Script: ${task.scriptPath}\n` : "") +
-            (task.resumedFrom !== undefined
-              ? `Resuming ${task.resumedFrom}: ${task.replay?.length ?? 0} recorded call(s) available to replay.\n`
-              : params.resumeFromRunId !== undefined
-                ? `Nothing to replay from ${params.resumeFromRunId} — every agent runs live.\n`
-                : ""),
-        }],
-        details: { taskId: runId },
-      };
-    },
-  }) : undefined;
-
-  if (workflowTool) pi.registerTool(workflowTool);
-
-  /**
-   * Act on {@link decideWorkflowCollision} — the half that needs the host.
-   *
-   * The policy (what counts as a conflict, what a pin changes, whether there is
-   * anything left to withdraw) lives in `workflow/collisions.ts`; this is the
-   * host-facing shell around it: read the registry, warn, and take our tool out
-   * of the active set.
-   *
-   * ## Why this can only happen at session_start
-   *
-   * `getAllTools` throws during extension loading ("Action methods cannot be
-   * called during extension loading"), and load order means a check at
-   * registration time could not see an extension that has not loaded yet. So
-   * the decision cannot gate `registerTool`; it has to undo it. `setActiveTools`
-   * is what makes that real rather than cosmetic — pi rebuilds the system
-   * prompt from the new set, and `session_start` runs before any turn, so the
-   * model never sees a spec we withdrew. A later `_refreshToolRegistry` keeps
-   * the active set it had and only adds names new to the registry, so ours does
-   * not creep back.
-   *
-   * Best-effort and swallowed. A diagnostic that took the session down would be
-   * worse than the collision it reports.
-   */
-  let collisionsChecked = false;
-  function resolveWorkflowCollisions(ctx: ExtensionContext): void {
-    if (collisionsChecked) return;
-    collisionsChecked = true;
-
-    const warn = (message: string) => {
-      if (ctx.hasUI) ctx.ui.notify(message, "warning");
-      else console.warn(`[pi-subagents] ${message}`);
-    };
-
-    try {
-      if (!workflowTool || !isWorkflowsEnabled()) return;
-
-      const verdict = decideWorkflowCollision({
-        tools: pi.getAllTools(),
-        // Identifies our own registration: this extension does not know its
-        // install path, and the description is the one field certainly ours.
-        ownDescription: workflowTool.description,
-        pinned: isWorkflowsPinned(),
-      });
-      if (verdict.kind === "none" || verdict.kind === "report") {
-        if (verdict.kind === "report") warn(verdict.message);
-        // pi's own warning for unreachable deferred tools covers MCP servers only.
-        if (workflowTool.exposure === "deferred" && !pi.getActiveTools().includes("tool_search")) {
-          warn(
-            'workflowToolExposure is "deferred" but tool_search is inactive, so the model cannot load SubagentWorkflow. '
-            + 'Add "+tool_search" to defaultTools in .pi/settings.json, or set workflowToolExposure to "skill".',
-          );
-        }
-        return;
-      }
-
-      workflowsEnabled = false; // not setWorkflowsEnabled: this is not the user pinning it
-      widget.update();
-      fleet.update();
-      warn(verdict.message);
-
-      if (!verdict.withdraw) return;
-      // An inactive deferred tool stays searchable and callable; only `hidden`
-      // exposure takes it out of reach, and tools cannot be unregistered.
-      if (workflowTool.exposure === "deferred") pi.registerTool({ ...workflowTool, exposure: "hidden" });
-      const active = pi.getActiveTools();
-      if (active.includes(SUBAGENT_TOOL_NAMES.WORKFLOW)) {
-        pi.setActiveTools(active.filter(name => name !== SUBAGENT_TOOL_NAMES.WORKFLOW));
-      }
-    } catch {
-      // getAllTools/setActiveTools are unavailable in some hosts (print mode,
-      // RPC). Not being able to check is not a reason to fail the session.
-    }
-  }
-
-  /**
-   * `--subagents-workflow-file=<path>` — run a script at startup, with no LLM
-   * round-trip deciding whether to call the tool.
-   *
-   * Read here rather than at activation because that is the only place the real
-   * value exists: the host activates extensions first and applies collected CLI
-   * flags second, so `getFlag` during activation returns the registered default
-   * and nothing else. `examples/extensions/ssh.ts` reads its flag from
-   * session_start for exactly this reason.
-   */
-  let workflowFlagHandled = false;
-  function runWorkflowFlag(ctx: ExtensionContext): void {
-    if (workflowFlagHandled) return;
-    const flag = pi.getFlag(WORKFLOW_FILE_FLAG);
-    if (flag === undefined || flag === false) return;
-    workflowFlagHandled = true;
-
-    const report = (message: string, level: "info" | "warning") => {
-      if (ctx.hasUI) ctx.ui.notify(message, level);
-      else console.warn(`[pi-subagents] ${message}`);
-    };
-
-    // The flag is the same machinery by another door, so the master switch has
-    // to close it too — silently ignoring a flag the user typed would be worse
-    // than saying why nothing ran.
-    if (!isWorkflowsEnabled()) {
-      report(
-        `--${WORKFLOW_FILE_FLAG} ignored: workflows are off. Turn them on in /agents → Settings → Workflows, ` +
-          'or set `"workflowsEnabled": true` in .pi/subagents.json.',
-        "warning",
-      );
-      return;
-    }
-
-    // A bare `--subagents-workflow-file` parses to boolean `true`. Say what was
-    // missing rather than reading a file called "true".
-    if (typeof flag !== "string" || flag.trim() === "") {
-      report(`--${WORKFLOW_FILE_FLAG} needs a path: --${WORKFLOW_FILE_FLAG}=<path>`, "warning");
-      return;
-    }
-
-    const path = isAbsolute(flag.trim()) ? flag.trim() : join(ctx.cwd, flag.trim());
-    let script: string;
-    try {
-      script = readFileSync(path, "utf-8");
-    } catch (err) {
-      report(`Could not read ${path}: ${err instanceof Error ? err.message : String(err)}`, "warning");
-      return;
-    }
-
-    let meta: WorkflowMeta | undefined;
-    try {
-      meta = extractMeta(script).meta;
-    } catch (err) {
-      report(err instanceof Error ? err.message : String(err), "warning");
-      return;
-    }
-
-    const task = createWorkflowTask({ id: workflowRunId(), script, scriptPath: path, meta });
-    workflowTasks.set(task.id, task);
-    widget.update();
-    fleet.update();
-    report(`Running workflow ${meta.name}…`, "info");
-
-    // Detached, alongside the session like a user's own turns: session_start is
-    // awaited by the host, and a workflow can run for minutes. When it finishes
-    // it notifies the model through the same outbox a background SubagentWorkflow
-    // uses, so the model can react — under `-p` the headless drain keeps the run
-    // open until then.
-    const anchor = branches.anchor(ctx);
-    trackWorkflowRun(runWorkflowTask(ctx, task).then(() => {
-      // Stopped by session_shutdown: the session is gone, so there is no card
-      // to save and no model to tell.
-      if (sessionEnded) return;
-      // No tool call to attach a result card to, so the card becomes a session
-      // entry (same layout). A run that settles after /new or /reload holds a
-      // stale `pi`, which throws on append (#309); each delivery below is
-      // guarded too, so the whole settle is stale-safe.
-      try {
-        const data = workflowEntryData(task);
-        branches.append(anchor, () => pi.appendEntry<WorkflowEntryData>(WORKFLOW_ENTRY_TYPE, data));
-      } catch (err) {
-        console.warn(
-          `[pi-subagents] Workflow ${meta.name} finished, but its result card could not be saved: ` +
-            (err instanceof Error ? err.message : String(err)),
-        );
-      }
-      if (isHeadless(ctx)) {
-        // -p / JSON: no user turn follows, so the drain delivers this — route it
-        // through the outbox the drain consumes.
-        notifyWorkflowFinished(task, anchor);
-      } else {
-        // Interactive: a user-launched startup workflow is not a reply to
-        // anything. Hand its result to the model as context for the next user
-        // turn rather than waking an idle session (#341 needs the outbox only
-        // under -p; the SubagentWorkflow tool, being model-initiated, still does).
-        redrawWorkflowSurfaces(task);
-        // Pi's nextTurn queue is not branch-aware. Wait until the actual turn.
-        awaitingOutbox.delete(task.id);
-        flagResult = { anchor, content: formatWorkflowNotification(task) };
-      }
-    }), isHeadless(ctx));
-  }
-
   // ---- get_subagent_result tool ----
 
   /** Longest `timeout_ms` a wait accepts: an hour, well inside Node's 32-bit timer range. */
@@ -3344,7 +2493,7 @@ export default function (pi: ExtensionAPI) {
   function pendingRuns(id: string): CompletionRun[] {
     const runs = outbox.pendingRuns(id);
     for (const run of awaitingOutbox) {
-      if (typeof run !== "string" && run.id === id) runs.push(run);
+      if (run.id === id) runs.push(run);
     }
     return runs;
   }
@@ -3642,12 +2791,10 @@ export default function (pi: ExtensionAPI) {
       headlessWaitMinutes,
       defaultJoinMode: getDefaultJoinMode(),
       backgroundByDefault: getBackgroundByDefault(),
-      schedulingEnabled: isSchedulingEnabled(),
       scopeModels: isScopeModelsEnabled(),
       strictAgentFiles,
       disableDefaultAgents: isDefaultsDisabled(),
       toolDescriptionMode: getToolDescriptionMode(),
-      workflowToolExposure: getWorkflowToolExposure(),
       fleetView: isFleetViewEnabled(),
       agentMentions: getAgentMentionMode(),
       rememberAgents: getRememberAgents(),
@@ -3656,14 +2803,6 @@ export default function (pi: ExtensionAPI) {
       widgetMode: getWidgetMode(),
       outputTranscript: getOutputTranscriptDefault(),
       worktreeIsolation: isWorktreeIsolationEnabled(),
-      // The user's answer, not the effective one. A stand-down for another
-      // extension's workflow tool is scoped to the session it was detected in;
-      // writing it here would let an unrelated settings change three menus away
-      // freeze it into the file as an explicit `false`, which then survives
-      // uninstalling the extension it was deferring to. undefined is dropped by
-      // JSON.stringify, so unset stays unset — same reasoning as
-      // `fallbackSubagent` below.
-      workflowsEnabled: isWorkflowsPinned() ? isWorkflowsEnabled() : undefined,
       maxSubagentDepth: getMaxSubagentDepth(),
       // Deliberately NOT `?? "general-purpose"`: every settings change writes the
       // whole snapshot, and materializing the implicit default would turn it into
@@ -3675,7 +2814,6 @@ export default function (pi: ExtensionAPI) {
       showModel: isShowModelEnabled(),
       viewerMarkdown: getViewerMarkdown(),
       packageAgents: getPackageAgentsGate(),
-      packageWorkflows: getPackageWorkflowsGate(),
     } satisfies SubagentsSettings;
   }
 
@@ -3716,30 +2854,6 @@ export default function (pi: ExtensionAPI) {
     return toast;
   }
 
-  /**
-   * Whether a package gate lets anything through. `undefined` is the unset
-   * default and reads as `true`; an empty allowlist matches nothing, like
-   * `false`.
-   */
-  function gateAdmitsAnything(gate: ReturnType<typeof getPackageAgentsGate>): boolean {
-    if (gate === undefined || gate === true) return true;
-    if (gate === false) return false;
-    return gate.length > 0;
-  }
-
-  /**
-   * Settings-row description for a package gate, naming the configured allowlist
-   * when there is one. The row itself is on/off — an allowlist is hand-written in
-   * `subagents.json` — so the description is the only place it is visible, and a
-   * user about to toggle the row can see what they are about to replace.
-   */
-  function describeGateSetting(gate: ReturnType<typeof getPackageAgentsGate>, base: string): string {
-    if (!Array.isArray(gate)) return base;
-    return gate.length > 0
-      ? `${base} Currently limited to: ${gate.join(", ")}.`
-      : `${base} Currently limited to an empty list, so nothing loads.`;
-  }
-
   // The setting a row shows: its id, except Join mode's.
   const settingKeyOf = (id: string) => (id === "joinMode" ? "defaultJoinMode" : id) as keyof SubagentsSettings;
 
@@ -3752,15 +2866,7 @@ export default function (pi: ExtensionAPI) {
     if (value !== undefined) applySettings({ [key]: value } as SubagentsSettings, settingsAppliers);
     else if (key === "fallbackSubagent") setFallbackSubagent(undefined);
     else if (key === "packageAgents") setPackageAgentsGate(undefined);
-    else if (key === "packageWorkflows") setPackageWorkflowsGate(undefined);
-    else if (key === "workflowsEnabled") {
-      // On, and no longer the user's answer: the next session may yield it to
-      // another extension's workflow tool again.
-      workflowsEnabled = true;
-      workflowsPinned = false;
-    }
-    if (key === "packageAgents" || key === "packageWorkflows") reloadCustomAgents();
-    if (key === "schedulingEnabled" && !isSchedulingEnabled()) scheduler.stop();
+    if (key === "packageAgents") reloadCustomAgents();
   }
 
   /**
@@ -3776,6 +2882,12 @@ export default function (pi: ExtensionAPI) {
       const dmt = getDefaultMaxTurns() ?? 0;
       const gt = getGraceTurns();
       const msd = getMaxSubagentDepth();
+      const packageAgents = getPackageAgentsGate();
+      const allowlist = Array.isArray(packageAgents) ? packageAgents : undefined;
+      const packagesEnabled = allowlist ? allowlist.length > 0 : packageAgents !== false;
+      const packageScope = !allowlist ? ""
+        : allowlist.length > 0 ? ` Currently limited to: ${allowlist.join(", ")}.`
+        : " Currently limited to an empty list, so nothing loads.";
       // Label what unset actually does — it targets general-purpose even when
       // that is unregistered (the permissive hardcoded tier), so showing "none"
       // there would advertise strict dispatch for the most permissive state.
@@ -3880,33 +2992,6 @@ export default function (pi: ExtensionAPI) {
           values: ["full", "compact", "custom"],
         },
         {
-          id: "schedulingEnabled",
-          label: "Scheduling",
-          description: "Schedule subagent feature (off removes `schedule` param from Agent tool spec on next pi session)",
-          currentValue: isSchedulingEnabled() ? "on" : "off",
-          values: ["on", "off"],
-        },
-        {
-          id: "workflowsEnabled",
-          label: "Workflows",
-          description:
-            "Scripted workflows, on unless another extension provides a workflow tool "
-            + "(off keeps the SubagentWorkflow tool out of the tool spec; applies on next pi session)",
-          currentValue: isWorkflowsEnabled() ? "on" : "off",
-          values: ["on", "off"],
-        },
-        {
-          id: "workflowToolExposure",
-          label: "Workflow tool exposure",
-          description:
-            "Where the SubagentWorkflow script reference reaches the model: inline (default — in the tool description, "
-            + "always read) or skill (~4k fewer tokens per session; the description points at the bundled skill file, "
-            + "which the model must choose to read before writing a script) or deferred (not in the tool spec until "
-            + "pi's tool_search loads it, then inline; requires tool_search). Applies on next pi session",
-          currentValue: getWorkflowToolExposure(),
-          values: ["inline", "skill", "deferred"],
-        },
-        {
           id: "worktreeIsolation",
           label: "Worktree isolation",
           description:
@@ -3948,23 +3033,9 @@ export default function (pi: ExtensionAPI) {
         {
           id: "packageAgents",
           label: "Package agents",
-          description: describeGateSetting(
-            getPackageAgentsGate(),
-            "Load agents declared by installed pi packages (`pi.subagents.agents` in their package.json). "
-            + "They rank below your global and project agents, so a same-named local file always wins.",
-          ),
-          currentValue: gateAdmitsAnything(getPackageAgentsGate()) ? "on" : "off",
-          values: ["on", "off"],
-        },
-        {
-          id: "packageWorkflows",
-          label: "Package workflows",
-          description: describeGateSetting(
-            getPackageWorkflowsGate(),
-            "Resolve saved workflow names against scripts declared by installed pi packages "
-            + "(`pi.subagents.workflows`). Searched last, after your project, workspace and personal directories.",
-          ),
-          currentValue: gateAdmitsAnything(getPackageWorkflowsGate()) ? "on" : "off",
+          description: "Load agents declared by installed pi packages (`pi.subagents.agents` in their package.json). "
+            + "They rank below your global and project agents, so a same-named local file always wins." + packageScope,
+          currentValue: packagesEnabled ? "on" : "off",
           values: ["on", "off"],
         },
         {
@@ -4109,34 +3180,6 @@ export default function (pi: ExtensionAPI) {
             ? "Agent calls run in the background unless they pass run_in_background: false"
             : "Agent calls block and return inline unless they pass run_in_background: true",
         );
-      } else if (id === "schedulingEnabled") {
-        const enabled = value === "on";
-        if (enabled === isSchedulingEnabled()) {
-          ctx.ui.notify(`Scheduling already ${enabled ? "enabled" : "disabled"}.`, "info");
-        } else {
-          setSchedulingEnabled(enabled);
-          if (!enabled) scheduler.stop();  // immediate kill — outstanding fires stop ticking
-          notifyApplied(
-            ctx,
-            target,
-            `Scheduling ${enabled ? "enabled" : "disabled"}. Tool spec change takes effect on next pi session.`,
-          );
-        }
-      } else if (id === "workflowsEnabled") {
-        const enabled = value === "on";
-        if (enabled === isWorkflowsEnabled()) {
-          ctx.ui.notify(`Workflows already ${enabled ? "enabled" : "disabled"}.`, "info");
-        } else {
-          setWorkflowsEnabled(enabled);
-          // Runs already in flight keep going: the switch governs whether the
-          // tool is offered, and killing live agents on a settings toggle would
-          // lose work the user never asked to discard.
-          notifyApplied(
-            ctx,
-            target,
-            `Workflows ${enabled ? "enabled" : "disabled"}. Tool spec change takes effect on next pi session.`,
-          );
-        }
       } else if (id === "scopeModels") {
         const enabled = value === "on";
         setScopeModelsEnabled(enabled);
@@ -4172,13 +3215,11 @@ export default function (pi: ExtensionAPI) {
           target,
           `Worktree isolation ${enabled ? "enabled" : "disabled"}. Tool parameter updates on next pi session.`,
         );
-      } else if (id === "packageAgents" || id === "packageWorkflows") {
+      } else if (id === "packageAgents") {
         const enabled = value === "on";
-        const isAgents = id === "packageAgents";
-        const previous = isAgents ? getPackageAgentsGate() : getPackageWorkflowsGate();
-        (isAgents ? setPackageAgentsGate : setPackageWorkflowsGate)(enabled);
+        const previous = getPackageAgentsGate();
+        setPackageAgentsGate(enabled);
         reloadCustomAgents();
-        const label = isAgents ? "Package agents" : "Package workflows";
         // An allowlist cannot be expressed by an on/off row, so say plainly that
         // it is gone rather than letting a toggle quietly widen the gate.
         const replaced = Array.isArray(previous) && previous.length > 0
@@ -4187,14 +3228,10 @@ export default function (pi: ExtensionAPI) {
         // Same caveat every row that changes the advertised agent set carries:
         // the `Agent` tool's description and schema are built at registration,
         // so until the next session the model is reading a stale type list.
-        const specNote = isAgents ? " Tool spec change takes effect on next pi session." : "";
-        notifyApplied(ctx, target, `${label} ${enabled ? "enabled" : "disabled"}.${replaced}${specNote}`);
+        notifyApplied(ctx, target, `Package agents ${enabled ? "enabled" : "disabled"}.${replaced} Tool spec change takes effect on next pi session.`);
       } else if (id === "toolDescriptionMode") {
         setToolDescriptionMode(value as ToolDescriptionMode);
         notifyApplied(ctx, target, `Tool description set to ${value}. Takes effect on next pi session.`);
-      } else if (id === "workflowToolExposure") {
-        workflowToolExposure = value as WorkflowToolExposureMode;
-        notifyApplied(ctx, target, `Workflow tool exposure set to ${value}. Takes effect on next pi session.`);
       } else if (id === "reportUsage") {
         const enabled = value === "on";
         setReportUsage(enabled);
@@ -4326,34 +3363,9 @@ export default function (pi: ExtensionAPI) {
     ctx.ui.notify(message, level);
   }
 
-  /**
-   * What `/agents → Workflows` and the fleet list's `workflow` rows need from
-   * here. One object, built once: both entry points open the same inspector,
-   * and handing them different views of the session would let the two drift.
-   */
-  const workflowMenuDeps: WorkflowMenuDeps = {
-    tasks: workflowTasks,
-    getRecord: id => manager.getRecord(id),
-    viewAgentConversation,
-    // Read lazily: `currentCtx` is rebound on every session_start, and the
-    // fleet list may act between sessions, when there is none.
-    getCtx: () => currentCtx as unknown as ExtensionCommandContext | undefined,
-    onTaskChange: task => workflowCards.request(task.id),
-  };
-
-  fleet.setWorkflowSource(fleetWorkflows, id => openWorkflowFromFleet(id, workflowMenuDeps));
-  fleet.setTuiModeObserver(mode => {
-    const was = tuiMode();
-    seenTuiMode = mode;
-    if (mode !== was) workflowCards.redrawAll();
-  });
-
   const { showAgentsMenu } = createAgentsMenu({
     pi,
     manager,
-    scheduler,
-    workflowMenuDeps,
-    isWorkflowsEnabled,
     reloadCustomAgents,
     getModelLabel,
     viewAgentConversation,

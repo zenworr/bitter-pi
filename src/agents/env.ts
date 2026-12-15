@@ -3,7 +3,7 @@
  */
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import type { EnvInfo } from "./types.js";
+import type { EnvInfo } from "./types.ts";
 
 // Share only concurrent probes in the same host and directory. A later spawn
 // must see a checkout, worktree change, or recovery after a failed Git call.

@@ -2,11 +2,11 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { getAvailableTypes, registerAgents, setFallbackSubagent, setToolDescriptionMode } from "../src/agent-types.js";
-import { loadCustomAgents } from "../src/custom-agents.js";
-import { setScopeModelsEnabled } from "../src/model-scope.js";
-import { createNestedSubagentTools, getMaxSubagentDepth, type NestedAgentManager, setMaxSubagentDepth } from "../src/nested-tools.js";
-import { encodeCwd, setOutputTranscriptDefault } from "../src/output-file.js";
+import { getAvailableTypes, registerAgents, setFallbackSubagent, setToolDescriptionMode } from "../../src/agents/agent-types.ts";
+import { loadCustomAgents } from "../../src/agents/custom-agents.ts";
+import { setScopeModelsEnabled } from "../../src/agents/model-scope.ts";
+import { createNestedSubagentTools, getMaxSubagentDepth, type NestedAgentManager, setMaxSubagentDepth } from "../../src/agents/nested-tools.ts";
+import { encodeCwd, setOutputTranscriptDefault } from "../../src/agents/output-file.ts";
 
 let cwd: string;
 let manager: NestedAgentManager;

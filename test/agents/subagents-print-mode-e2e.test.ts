@@ -12,12 +12,11 @@
  * (no network). The same runner also drives a real LLM when PI_E2E_LIVE=1 — the
  * `live` describe below is a smoke test for that opt-in path.
  */
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type Context, fauxToolCall, getCurrentSystemPrompt } from "@earendil-works/pi-ai";
+import { type Context, getCurrentSystemPrompt } from "@earendil-works/pi-ai";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { WORKFLOW_FILE_FLAG } from "../src/index.js";
 import {
   agentCall,
   agentToolCalls,
@@ -152,60 +151,6 @@ describe.skipIf(LIVE)("subagents print-mode e2e (scripted faux, real pi-mono)", 
     expect(run.modelCalls).toBeGreaterThanOrEqual(4);
     // The printed answer is the parent's reaction to the completion.
     expect(run.responseText).toContain("Parent relays: CHILD_BG_RAN");
-  });
-
-  // A workflow's agents sit in the manager only while one runs. Between stages,
-  // and after its last agent, `manager.hasRunning()` is false while the run is
-  // still going — the gap the host-side hold never saw. The script below works
-  // for a while after its only agent has finished.
-  it("keeps the run open through a BACKGROUND workflow's gap after its last agent", async () => {
-    const script = [
-      'export const meta = { name: "gap", description: "agent, then work with no agent running" };',
-      'const out = await agent("Report.", { label: "step" });',
-      "let n = 0; for (let i = 0; i < 1e8; i++) n += i;", // Date.now() is unavailable in scripts
-      'return "WF_DONE:" + out;',
-    ].join("\n");
-    const respond = async (ctx: Context) => {
-      if (isSubagentContext(ctx)) return "WF_CHILD_OUT";
-      if (JSON.stringify(ctx.messages).includes("WF_DONE:WF_CHILD_OUT")) return "Parent relays: WF_DONE";
-      const started = ctx.messages.some(
-        (m) => m.role === "toolResult" && (m as { toolName?: string }).toolName === "SubagentWorkflow",
-      );
-      return started ? "Workflow started; waiting." : fauxToolCall("SubagentWorkflow", { script });
-    };
-
-    run = await runPrintMode({ prompt: "go", hold: false, respond });
-
-    expect(run.responseText).toContain("Parent relays: WF_DONE");
-  });
-
-  // `pi -p --subagents-workflow-file=x.js "prompt"`: the workflow runs alongside
-  // the prompt's turn, which ends first. The run must stay open until the
-  // workflow reports, and the printed answer is the parent's reaction to it.
-  it("keeps the run open until a --subagents-workflow-file run reports back", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "pi-flag-wf-"));
-    const path = join(dir, "flow.js");
-    writeFileSync(path, [
-      'export const meta = { name: "flagged", description: "one agent, then more work" };',
-      'const out = await agent("Report.", { label: "step" });',
-      "let n = 0; for (let i = 0; i < 1e8; i++) n += i;",
-      'return "FLAG_WF:" + out;',
-    ].join("\n"));
-    const respond = async (ctx: Context) => {
-      if (isSubagentContext(ctx)) return "FLAG_CHILD_OUT";
-      if (JSON.stringify(ctx.messages).includes("FLAG_WF:FLAG_CHILD_OUT")) return "Parent relays: FLAG_WF";
-      return "Nothing to report yet.";
-    };
-
-    try {
-      run = await runPrintMode({ prompt: "Report the result.", hold: false, respond, flags: { [WORKFLOW_FILE_FLAG]: path } });
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-
-    // The prompt's own turn answered first, without the result.
-    expect(conversationText(run.parentSession)).toContain("Nothing to report yet.");
-    expect(run.responseText).toContain("Parent relays: FLAG_WF");
   });
 
   it("spawns a FRONTMATTER-defined (.pi/agents/*.md) agent and its prompt reaches the child", async () => {

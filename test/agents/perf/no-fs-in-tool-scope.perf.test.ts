@@ -27,7 +27,7 @@ vi.mock("node:fs", async (importOriginal) => {
   return { ...wrapped, default: wrapped };
 });
 
-const { installExtensionToolScope } = await import("../../src/agent-runner.js");
+const { installExtensionToolScope } = await import("../../../src/agents/agent-runner.ts");
 
 const dirs: string[] = [];
 afterEach(() => {

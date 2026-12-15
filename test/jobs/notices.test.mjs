@@ -1,8 +1,16 @@
 import test from "node:test";
+import { existsSync } from "node:fs";
+import { readFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { Writable } from "node:stream";
 import assert from "node:assert/strict";
 import { setTimeout as sleep } from "node:timers/promises";
-import { controller } from "../src/controller.ts";
-import { delivery } from "../src/notices.ts";
+import { controller } from "../../src/jobs/controller.mjs";
+import { outputFiles } from "../../src/jobs/files.mjs";
+import { delivery } from "../../src/jobs/notices.mjs";
+import { headOf } from "../../src/jobs/output.mjs";
+import { run } from "../../src/jobs/run.mjs";
+
 function hooks() {
   const handlers = {};
   return {
@@ -144,9 +152,7 @@ test("input preflight and draft take priority; busy result uses a single continu
   assert.equal(r.entries.length, 1);
   assert.equal(f.sent.length, 0);
 });
-test("an unsent wake keeps its job's output file; line-truncated evidence gets a file", async (t) => {
-  const { outputFiles } = await import("../src/files.ts");
-  const { headOf } = await import("../src/output.ts");
+test("line-truncated evidence gets a file even below the byte limit", async (t) => {
   // 3,000 short lines: under 50 KB but over 2,000 lines, so it must spill to a file too.
   const text = Array.from({ length: 3000 }, (_, i) => `line ${i}`).join("\n");
   assert.equal(headOf(text).truncated, true);
@@ -154,14 +160,10 @@ test("an unsent wake keeps its job's output file; line-truncated evidence gets a
   t.after(() => f.clear());
   const x = { id: "watch_test" };
   await f.save(x, text);
-  const { readFile } = await import("node:fs/promises");
   assert.equal(await readFile(x.file, "utf8"), text);
 });
 
 test("a job keeps running and finishing when its output file fails", async (t) => {
-  const { outputFiles } = await import("../src/files.ts");
-  const { run } = await import("../src/run.ts");
-  const { Writable } = await import("node:stream");
   // A real Writable that accepts the first chunk slowly (so the pipe is paused for backpressure), then fails
   // with ENOSPC like a full disk. Works on every platform, unlike /dev/full.
   let calls = 0;
@@ -188,7 +190,7 @@ test("a job keeps running and finishing when its output file fails", async (t) =
   };
   const out = f.stream(j);
   await new Promise((done) =>
-    run(j, "head -c 10000000 /dev/zero", "/tmp", 0, () => {}, done, out),
+    run(j, "head -c 10000000 /dev/zero", tmpdir(), 0, () => {}, done, out),
   );
   assert.equal(j.state, "finished");
   assert.equal(j.bytes, 10000000);
@@ -201,11 +203,10 @@ test("a job keeps running and finishing when its output file fails", async (t) =
 });
 
 test("pruning never removes an output file a remaining watch still names", async (t) => {
-  const { existsSync } = await import("node:fs");
   const pi = hooks();
   const c = controller(pi);
   const ctx = {
-    cwd: "/tmp",
+    cwd: tmpdir(),
     sessionManager: { getSessionId: () => "s", getLeafId: () => "x" },
     isIdle: () => false,
     hasPendingMessages: () => false,

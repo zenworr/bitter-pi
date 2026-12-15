@@ -4,8 +4,8 @@
  * contract other extensions read (docs/rpc.md), and must be deliberate.
  */
 import { describe, expect, it } from "vitest";
-import { savedSubagentInfo, toSubagentInfo } from "../src/subagent-info.js";
-import type { AgentRecord } from "../src/types.js";
+import { savedSubagentInfo, toSubagentInfo } from "../../src/agents/subagent-info.ts";
+import type { AgentRecord } from "../../src/agents/types.ts";
 
 function record(over: Partial<AgentRecord> = {}): AgentRecord {
   return {
@@ -28,12 +28,10 @@ describe("toSubagentInfo", () => {
       status: "completed",
       depth: 2,
       parentAgentId: "p1",
-      workflowId: "w1",
       completedAt: 4000,
       toolUses: 3,
       result: "done",
       error: "late warning",
-      structuredJson: '{"verdict":"FAIL"}',
       sessionFile: "/sessions/a1.jsonl",
       stopReason: "session_end",
       lifetimeUsage: { input: 100, output: 50, cacheWrite: 10, cacheRead: 900, cost: 0.01 },
@@ -46,15 +44,13 @@ describe("toSubagentInfo", () => {
 
     expect(Object.keys(info).sort()).toEqual([
       "completedAt", "depth", "description", "durationMs", "error", "id", "ownUsage", "parentAgentId",
-      "result", "sessionFile", "startedAt", "status", "stopReason", "structuredJson", "tokens", "toolUses",
-      "type", "usage", "workflowId",
+      "result", "sessionFile", "startedAt", "status", "stopReason", "tokens", "toolUses",
+      "type", "usage",
     ]);
     expect(info).toMatchObject({
       depth: 2,
       parentAgentId: "p1",
-      workflowId: "w1",
       durationMs: 3000,
-      structuredJson: '{"verdict":"FAIL"}',
       sessionFile: "/sessions/a1.jsonl",
       tokens: { input: 100, output: 50, total: 160 },
     });

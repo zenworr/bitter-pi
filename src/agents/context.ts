@@ -4,7 +4,7 @@
 
 import { registerSessionResourceCleanup } from "@earendil-works/pi-ai";
 import { buildSessionContext, type ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { captureHistory, type HistoryAnchor } from "./history.js";
+import { captureHistory, type HistoryAnchor } from "./history.ts";
 
 /** A delayed dispatch (delegation queue or mention) may already have a fixed leaf. */
 export function dispatchHistory(ctx: ExtensionContext, leafId?: string | null): HistoryAnchor | undefined {

@@ -5,15 +5,15 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, join } from "node:path";
 import { getAgentDir, parseFrontmatter } from "@earendil-works/pi-coding-agent";
-import { BUILTIN_TOOL_NAMES } from "./agent-types.js";
-import { parseProfileModel } from "./model-resolver.js";
+import { BUILTIN_TOOL_NAMES } from "./agent-types.ts";
+import { parseProfileModel } from "./model-resolver.ts";
 import {
   isPackageResourceExcluded,
   MAX_PACKAGE_RESOURCE_BYTES,
   packageAgentDirs,
   packageAgentFiles,
-} from "./package-resources.js";
-import type { AgentConfig, IsolationMode, MemoryScope, ThinkingLevel } from "./types.js";
+} from "./package-resources.ts";
+import type { AgentConfig, IsolationMode, MemoryScope, ThinkingLevel } from "./types.ts";
 
 /**
  * The one thing a declared `name:` may not contain, matching Claude Code
@@ -88,7 +88,7 @@ export function loadCustomAgents(
   const pkgFiles = opts.packageFiles ?? packageAgentFiles(cwd);
   // `!./agents/wip.md` alongside `./agents` excludes one file out of a directory
   // that is only enumerated here, so the check has to run per file.
-  const excluded: Excluder = opts.packageExcluded ?? (path => isPackageResourceExcluded(path, cwd, "agents"));
+  const excluded: Excluder = opts.packageExcluded ?? (path => isPackageResourceExcluded(path, cwd));
 
   const agents = new Map<string, AgentConfig>();
   for (const dir of pkgDirs) loadFromDir(dir, agents, "package", strict, excluded); // lowest priority
@@ -396,8 +396,8 @@ function normalizeToolName(name: string): string {
 /**
  * A deny list as the runner applies it. Each entry denies the tool with exactly
  * that name and the pi built-in it maps to, so an extension
- * tool named `glob` stays denied rather than becoming `find`. Shared by an agent
- * file's `disallowed_tools` and a workflow `agent({ disallowedTools })`.
+ * tool named `glob` stays denied rather than becoming `find`. Shared by agent
+ * frontmatter and per-spawn `disallowedTools`.
  */
 export function deniedToolNames(names: string[] | undefined): string[] | undefined {
   return names?.flatMap(n => [...new Set([n, normalizeToolName(n)])]);

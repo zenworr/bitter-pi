@@ -16,15 +16,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("../src/agent-runner.js", async () => {
-  const actual = await vi.importActual<typeof import("../src/agent-runner.js")>("../src/agent-runner.js");
+vi.mock("../../src/agents/agent-runner.ts", async () => {
+  const actual = await vi.importActual<typeof import("../../src/agents/agent-runner.ts")>("../../src/agents/agent-runner.ts");
   return { ...actual, runAgent: vi.fn(), resumeAgent: vi.fn() };
 });
 
-import { AgentManager } from "../src/agent-manager.js";
-import { AGENT_RECORD_ENTRY_TYPE, findLostAgentEntries } from "../src/agent-record-entry.js";
-import { resumeAgent, runAgent } from "../src/agent-runner.js";
-import subagentsExtension from "../src/index.js";
+import { AgentManager } from "../../src/agents/agent-manager.ts";
+import { AGENT_RECORD_ENTRY_TYPE, findLostAgentEntries } from "../../src/agents/agent-record-entry.ts";
+import { resumeAgent, runAgent } from "../../src/agents/agent-runner.ts";
+import subagentsExtension from "../../src/agents/index.ts";
 import { ctx, type Hermetic, hermeticDir, makePi, textOf } from "./helpers/boot-extension.js";
 
 const MANAGER_KEY = Symbol.for("pi-subagents:manager");
@@ -64,7 +64,7 @@ let sessionDir: string;
 let sessionFile: string;
 
 beforeEach(() => {
-  hermetic = hermeticDir({ settings: { schedulingEnabled: false, outputTranscript: false } });
+  hermetic = hermeticDir({ settings: { outputTranscript: false } });
   sessionDir = mkdtempSync(join(tmpdir(), "pi-lost-agents-"));
   sessionFile = join(sessionDir, "child.jsonl");
   writeFileSync(sessionFile, "");
@@ -309,7 +309,7 @@ describe("a background agent the previous session lost", () => {
   });
 
   it("points at the agent's transcript while it is still on disk", async () => {
-    writeFileSync(join(hermetic!.dir, ".pi", "subagents.json"), JSON.stringify({ schedulingEnabled: false, outputTranscript: true }));
+    writeFileSync(join(hermetic!.dir, ".pi", "subagents.json"), JSON.stringify({ outputTranscript: true }));
     const branch: any[] = [];
     const { id } = await startBackground(branch);
     const outputFile = records(branch)[0].outputFile as string;
@@ -327,7 +327,7 @@ describe("a background agent the previous session lost", () => {
   });
 
   it("leaves the transcript out once it is gone", async () => {
-    writeFileSync(join(hermetic!.dir, ".pi", "subagents.json"), JSON.stringify({ schedulingEnabled: false, outputTranscript: true }));
+    writeFileSync(join(hermetic!.dir, ".pi", "subagents.json"), JSON.stringify({ outputTranscript: true }));
     const branch: any[] = [];
     await startBackground(branch);
     rmSync(records(branch)[0].outputFile);
@@ -343,7 +343,7 @@ describe("a background agent the previous session lost", () => {
   });
 
   it("offers the transcript for partial work when the agent cannot be resumed", async () => {
-    writeFileSync(join(hermetic!.dir, ".pi", "subagents.json"), JSON.stringify({ schedulingEnabled: false, outputTranscript: true }));
+    writeFileSync(join(hermetic!.dir, ".pi", "subagents.json"), JSON.stringify({ outputTranscript: true }));
     const branch: any[] = [];
     const { id } = await startBackground(branch);
     const outputFile = records(branch)[0].outputFile as string;
@@ -444,7 +444,7 @@ describe("a background agent the previous session lost", () => {
 
   describe("while queued for a slot", () => {
     beforeEach(() => {
-      writeFileSync(join(hermetic!.dir, ".pi", "subagents.json"), JSON.stringify({ schedulingEnabled: false, outputTranscript: false, maxConcurrent: 1 }));
+      writeFileSync(join(hermetic!.dir, ".pi", "subagents.json"), JSON.stringify({ outputTranscript: false, maxConcurrent: 1 }));
     });
 
     /** One background agent holding the only slot, and a second one queued behind it. */

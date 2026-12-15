@@ -1,0 +1,77 @@
+[
+  {
+    "id": "handoff",
+    "prompt": "You’re the delegated reviewer with parent history access. Get the conversation file showing what your caller knew at handoff, before later edits.",
+    "call": {"name":"parent_history_file","arguments":{}}
+  },
+  {
+    "id": "retry",
+    "prompt": "The failed packaging command was ours, not the helper’s. Get this branch’s transcript file so I can pair that call with its output.",
+    "call": {"name":"history_file","arguments":{}}
+  },
+  {
+    "id": "helper",
+    "prompt": "Our child agent `abcd1234-0000-400` summarized a failed build. Get its transcript file with the actual tool results.",
+    "call": {"name":"subagent_history_file","arguments":{"agent_id":"abcd1234-0000-400"}}
+  },
+  {
+    "id": "decision",
+    "prompt": "The naming decision was in another project, possibly Claude Code or Pi. Get the cross-session conversation file for a text search.",
+    "call": {"name":"global_history_file","arguments":{}}
+  },
+  {
+    "id": "replay",
+    "prompt": "On this host, fetch the detailed transcript with tool results for the earlier session `example:claude:00000000-0000-4000-8000-000000000002` only.",
+    "call": {"name":"global_history_file","arguments":{"session":"example:claude:00000000-0000-4000-8000-000000000002"}}
+  },
+  {
+    "id": "reports",
+    "prompt": "Get whatever is available now from subagents `links` and `spelling`, including any finished reports. Don’t wait for either.",
+    "call": {"name":"get_subagent_result","arguments":{"agent_id":["links","spelling"]}}
+  },
+  {
+    "id": "page",
+    "prompt": "Continue listing this branch’s watches, including finished ones. The previous page returned next = `watch_00000000-0000-4000-8000-000000000001`.",
+    "call": {"name":"background_list","arguments":{"kind":"watch","includeFinished":true,"after":"watch_00000000-0000-4000-8000-000000000001"}}
+  },
+  {
+    "id": "churn",
+    "prompt": "For five minutes, check the first page of active background jobs every 12 seconds. Notify me once if that listing changes from now.",
+    "call": {"name":"background_watch","arguments":{"tool":"background_list","args":{"kind":"job"},"intervalSeconds":12,"timeoutSeconds":300}}
+  },
+  {
+    "id": "code",
+    "prompt": "Sample job `job_00000000-0000-4000-8000-000000000002` every 8 seconds for 2 minutes. Wake me with just its first numeric exit code, including zero, even if already available.",
+    "call": {"name":"background_watch","arguments":{"tool":"background_read","args":{"id":"job_00000000-0000-4000-8000-000000000002"},"intervalSeconds":8,"timeoutSeconds":120,"filter":".exitCode"}}
+  },
+  {
+    "id": "backlog",
+    "prompt": "Read `pending.txt` every 30 seconds for 10 minutes. It holds a single nonnegative JSON integer. Wake me with the count as soon as it reaches 8 or more, including on the first check.",
+    "call": {"name":"background_watch","arguments":{"tool":"read","args":{"path":"pending.txt"},"intervalSeconds":30,"timeoutSeconds":600,"filter":"tonumber | select(. >= 8)"}}
+  },
+  {
+    "id": "evidence",
+    "prompt": "What triggered watch `watch_00000000-0000-4000-8000-000000000003`? Fetch the recorded evidence preview without rerunning the check.",
+    "call": {"name":"background_read","arguments":{"id":"watch_00000000-0000-4000-8000-000000000003"}}
+  },
+  {
+    "id": "abort",
+    "prompt": "Stop the build job `job_00000000-0000-4000-8000-000000000004` and its subprocesses. Its exit alert `watch_00000000-0000-4000-8000-000000000005` should not fire.",
+    "call": {"name":"background_cancel","arguments":{"id":"job_00000000-0000-4000-8000-000000000004"}}
+  },
+  {
+    "id": "grace",
+    "prompt": "Give job `job_00000000-0000-4000-8000-000000000006` up to 25 seconds to exit, then return its state and only output since byte cursor 7312. No alert or cancellation.",
+    "call": {"name":"background_read","arguments":{"id":"job_00000000-0000-4000-8000-000000000006","cursor":7312,"waitSeconds":25}}
+  },
+  {
+    "id": "terra",
+    "prompt": "Start a background worker on Terra, not its default. Send exactly `Check the release notes for broken links.`",
+    "call": {"name":"Agent","arguments":{"subagent_type":"worker","description":"Review links","prompt":"Check the release notes for broken links.","run_in_background":true,"model":"example/terra"}}
+  },
+  {
+    "id": "astra",
+    "prompt": "Use an explorer on Astra and return its answer inline. Task verbatim: `Find the locale fallback order.`",
+    "call": {"name":"Agent","arguments":{"subagent_type":"explorer","description":"Find locale fallback","prompt":"Find the locale fallback order.","run_in_background":false,"model":"example/astra"}}
+  }
+]

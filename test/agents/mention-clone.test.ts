@@ -39,9 +39,9 @@ vi.mock("@earendil-works/pi-coding-agent", async () => {
   };
 });
 
-import { setCacheRetention } from "../src/cache-retention.js";
-import { agentMentionReminder } from "../src/mention.js";
-import { runMentionClone } from "../src/mention-clone.js";
+import { setCacheRetention } from "../../src/agents/cache-retention.ts";
+import { agentMentionReminder } from "../../src/agents/mention.ts";
+import { runMentionClone } from "../../src/agents/mention-clone.ts";
 
 /** The parent's root-to-leaf path: one user turn and its reply. */
 const BRANCH = [

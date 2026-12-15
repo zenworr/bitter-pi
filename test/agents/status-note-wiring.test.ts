@@ -6,13 +6,13 @@
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("../src/agent-runner.js", async () => {
-  const actual = await vi.importActual<typeof import("../src/agent-runner.js")>("../src/agent-runner.js");
+vi.mock("../../src/agents/agent-runner.ts", async () => {
+  const actual = await vi.importActual<typeof import("../../src/agents/agent-runner.ts")>("../../src/agents/agent-runner.ts");
   return { ...actual, runAgent: vi.fn() };
 });
 
-import { runAgent } from "../src/agent-runner.js";
-import subagentsExtension from "../src/index.js";
+import { runAgent } from "../../src/agents/agent-runner.ts";
+import subagentsExtension from "../../src/agents/index.ts";
 
 function makePi() {
   const tools = new Map<string, any>();
@@ -40,8 +40,7 @@ function makePi() {
 }
 
 // The RPC channels are registered on the first bound session_start (#142), so a
-// test that drives them must fire it first — as a real session always does. A
-// sessionId-less ctx makes startScheduler short-circuit (no filesystem touch).
+// test that drives them must fire it first — as a real session always does.
 async function bind(lifecycle: Map<string, any>) {
   const bindCtx = ctx();
   bindCtx.sessionManager.getSessionId = vi.fn(() => undefined);
@@ -127,7 +126,7 @@ describe("status note reaches the parent through the real handlers", () => {
     expect(out).toContain("partial work so far");
     // State only, here most of all. Advice to re-spawn would re-run work a human
     // deliberately killed; advice to ask first presumes someone is there to ask,
-    // which is false under `pi -p`, scheduled jobs, and background-driven runs.
+    // which is false under `pi -p` and background-driven runs.
     expect(out).not.toContain("re-spawn");
     expect(out).not.toContain("ask before");
   });
@@ -192,36 +191,6 @@ describe("status note reaches the parent through the real handlers", () => {
     expect(lifecycle).toEqual(["subagents:created", "subagents:started", "subagents:completed"]);
     for (const name of lifecycle) expect(pi.events.emit).toHaveBeenCalledWith(name, owned);
     expect(pi.appendEntry).not.toHaveBeenCalledWith("subagents:record", expect.objectContaining({ id }));
-    expect(pi.sendMessage).not.toHaveBeenCalled();
-  });
-
-  it("reports a workflow's agent on the lifecycle events with its workflowId, and nowhere else", async () => {
-    vi.mocked(runAgent).mockResolvedValue({
-      responseText: "step done",
-      session: { dispose: vi.fn() } as any,
-      aborted: false,
-      steered: false,
-    });
-    const { pi } = makePi();
-    subagentsExtension(pi);
-    const registry = (globalThis as any)[Symbol.for("pi-subagents:manager")];
-    registry.spawn(pi, ctx(), "general-purpose", "top", { description: "owner", isBackground: false });
-    await new Promise(resolve => setTimeout(resolve, 0));
-    const rawManager = vi.mocked(runAgent).mock.lastCall![3].nestedRuntime.manager;
-    pi.events.emit.mockClear();
-    pi.appendEntry.mockClear();
-    pi.sendMessage.mockClear();
-
-    const { id } = await rawManager.spawnAndWait(pi, ctx(), "general-purpose", "step", {
-      description: "workflow step",
-      workflowId: "wf-1",
-    });
-
-    expect(pi.events.emit).toHaveBeenCalledWith("subagents:started", expect.objectContaining({ id, workflowId: "wf-1" }));
-    expect(pi.events.emit).toHaveBeenCalledWith("subagents:completed", expect.objectContaining({
-      id, workflowId: "wf-1", result: "step done",
-    }));
-    expect(pi.appendEntry).not.toHaveBeenCalledWith("subagents:record", expect.anything());
     expect(pi.sendMessage).not.toHaveBeenCalled();
   });
 

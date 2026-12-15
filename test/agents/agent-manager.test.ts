@@ -3,25 +3,25 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { AgentManager } from "../src/agent-manager.js";
-import { registerAgents } from "../src/agent-types.js";
-import type { AgentRecord } from "../src/types.js";
+import { AgentManager } from "../../src/agents/agent-manager.ts";
+import { registerAgents } from "../../src/agents/agent-types.ts";
+import type { AgentRecord } from "../../src/agents/types.ts";
 
-vi.mock("../src/agent-runner.js", () => ({
+vi.mock("../../src/agents/agent-runner.ts", () => ({
   runAgent: vi.fn(),
   resumeAgent: vi.fn(),
 }));
 
-vi.mock("../src/worktree.js", () => ({
+vi.mock("../../src/agents/worktree.ts", () => ({
   createWorktree: vi.fn(),
   cleanupWorktree: vi.fn(() => ({ hasChanges: false })),
   pruneWorktrees: vi.fn(),
   isWorktreeIsolationEnabled: vi.fn(() => true),
 }));
 
-import { resumeAgent, runAgent } from "../src/agent-runner.js";
-import { addUsage } from "../src/usage.js";
-import { cleanupWorktree, createWorktree, isWorktreeIsolationEnabled } from "../src/worktree.js";
+import { resumeAgent, runAgent } from "../../src/agents/agent-runner.ts";
+import { addUsage } from "../../src/agents/usage.ts";
+import { cleanupWorktree, createWorktree, isWorktreeIsolationEnabled } from "../../src/agents/worktree.ts";
 
 const mockPi = {} as any;
 const mockCtx = { cwd: "/tmp" } as any;
@@ -320,40 +320,10 @@ describe("AgentManager — nested runtime propagation", () => {
     expect(manager.getRecord(siblingId)?.status).toBe("queued");
   });
 
-  it("starts a workflow's children regardless of the concurrency pool", async () => {
-    // A workflow bounds its own fan-out. Routing its agents through the session
-    // pool as well would let one run fill it and starve everything else — and
-    // the run itself is not in the pool to be drained behind them.
-    vi.mocked(runAgent).mockImplementation(() => new Promise(() => {}));
-    manager = new AgentManager(undefined, 1);
-
-    const holder = manager.spawn(mockPi, mockCtx, "general-purpose", "holder", {
-      description: "holder",
-      isBackground: true,
-    });
-    const childId = manager.spawn(mockPi, mockCtx, "scout", "child", {
-      description: "child",
-      isBackground: true,
-      workflowId: "wf_run1",
-    });
-    // A second top-level background agent still queues — the pool is untouched.
-    const siblingId = manager.spawn(mockPi, mockCtx, "general-purpose", "sibling", {
-      description: "sibling",
-      isBackground: true,
-    });
-
-    expect(manager.getRecord(holder)?.status).toBe("running");
-    expect(manager.getRecord(childId)?.status).toBe("running");
-    expect(manager.getRecord(siblingId)?.status).toBe("queued");
-  });
-
-  it("gives a workflow's child no handle, so nothing can address it", () => {
-    // Same reasoning as a nested child: it is filtered out of every top-level
-    // surface, so a handle would name something unreachable and consume a name
-    // a visible agent could have taken.
+  it("gives a nested child no handle, leaving the name available to a top-level agent", () => {
     const id = manager.spawn(mockPi, mockCtx, "general-purpose", "child", {
       description: "child",
-      workflowId: "wf_run1",
+      parentAgentId: "parent",
     });
     expect(manager.getRecord(id)?.handle).toBeUndefined();
 
@@ -825,8 +795,7 @@ describe("AgentManager — lifetime usage + compaction count are eagerly initial
     });
   });
 
-  // The workflow host reads the record inside these hooks to report a running
-  // row's counters (#298), so the record must already include the event.
+  // Hooks that read the record must already see the event being forwarded.
   it("updates the record before forwarding a spawn's activity and usage hooks", async () => {
     manager = new AgentManager();
     vi.mocked(runAgent).mockImplementation(async (_ctx, _type, _prompt, opts: any) => {
@@ -906,7 +875,7 @@ describe("AgentManager — lifetime usage + compaction count are eagerly initial
     expect(manager.getRecord(id)!.compactionCount).toBe(0);
 
     // Now resume — drive callbacks via the mocked resumeAgent
-    const { resumeAgent: resumeMock } = await import("../src/agent-runner.js");
+    const { resumeAgent: resumeMock } = await import("../../src/agents/agent-runner.ts");
     vi.mocked(resumeMock).mockImplementation(async (_session, _prompt, opts: any) => {
       opts.onAssistantUsage?.({ input: 70, output: 30, cacheWrite: 5, cost: 0.007 });
       opts.onCompaction?.({ reason: "overflow", tokensBefore: 999 });
@@ -1046,7 +1015,7 @@ describe("AgentManager — isolation: worktree fails loud, no silent fallback", 
     // The failure is async now — the repo copy is an awaited git call — so it
     // arrives through awaitStartup instead of a throw out of spawn(). Everything
     // observable about it is unchanged: same message, nothing runs, no record.
-    const { createWorktree } = await import("../src/worktree.js");
+    const { createWorktree } = await import("../../src/agents/worktree.ts");
     vi.mocked(createWorktree).mockResolvedValueOnce(undefined);
     vi.mocked(runAgent).mockClear();
 
@@ -1066,7 +1035,7 @@ describe("AgentManager — isolation: worktree fails loud, no silent fallback", 
   it("a foreground spawn surfaces the same failure by rejecting spawnAndWait", async () => {
     // The other half of the strict contract: the top-level Agent tool awaits
     // this call and reports failure by letting the throw out of execute.
-    const { createWorktree } = await import("../src/worktree.js");
+    const { createWorktree } = await import("../../src/agents/worktree.ts");
     vi.mocked(createWorktree).mockResolvedValueOnce(undefined);
     vi.mocked(runAgent).mockClear();
 
@@ -1083,7 +1052,7 @@ describe("AgentManager — isolation: worktree fails loud, no silent fallback", 
   it("never builds a worktree for a reopened conversation", async () => {
     // As in Claude Code: a fresh copy of HEAD would not hold the earlier run's
     // edits, so a reopen runs where it is started instead.
-    const { createWorktree } = await import("../src/worktree.js");
+    const { createWorktree } = await import("../../src/agents/worktree.ts");
     vi.mocked(createWorktree).mockClear();
     vi.mocked(runAgent).mockResolvedValue({ responseText: "done", session: mockSession(), aborted: false, steered: false } as never);
 
@@ -1102,7 +1071,7 @@ describe("AgentManager — isolation: worktree fails loud, no silent fallback", 
     // A queued start fails at drain time, when nobody awaits `startups`, so the
     // failure lands on the record. spawnAndWait must still throw it — otherwise
     // queue pressure decides whether the Agent tool call is marked failed.
-    const { createWorktree } = await import("../src/worktree.js");
+    const { createWorktree } = await import("../../src/agents/worktree.ts");
     vi.mocked(createWorktree).mockResolvedValueOnce(undefined);
     let resolveRun!: (v: unknown) => void;
     vi.mocked(runAgent).mockClear();
@@ -1127,7 +1096,7 @@ describe("AgentManager — isolation: worktree fails loud, no silent fallback", 
     // The slot is claimed before the awaited copy, so drainQueue can't read a
     // stale runningBackground and start every queued agent at once — and it is
     // given back if the copy fails, or the queue would be stuck forever.
-    const { createWorktree } = await import("../src/worktree.js");
+    const { createWorktree } = await import("../../src/agents/worktree.ts");
     let releaseCopy!: () => void;
     vi.mocked(createWorktree).mockImplementationOnce(
       () => new Promise(resolve => { releaseCopy = () => resolve(undefined); }),
@@ -1156,11 +1125,8 @@ describe("AgentManager — isolation: worktree fails loud, no silent fallback", 
     expect(manager.getRecord(queuedId)!.status).toBe("completed");
   });
 
-  it("keeps a structured payload parseable when the worktree note is appended", async () => {
-    // `record.result` is prose for a reader and picks up a branch note on the
-    // way out. A schema'd payload living in the same field would stop parsing
-    // for every `agent({ schema, isolation: "worktree" })` call.
-    const { createWorktree, cleanupWorktree } = await import("../src/worktree.js");
+  it("preserves the agent response when appending the worktree branch note", async () => {
+    const { createWorktree, cleanupWorktree } = await import("../../src/agents/worktree.ts");
     const wt = { path: "/wt/a", branch: "pi-agent-a", baseSha: "abc", workPath: "/wt/a" };
     vi.mocked(createWorktree).mockResolvedValueOnce(wt as never);
     vi.mocked(cleanupWorktree).mockReturnValueOnce({ hasChanges: true, branch: "pi-agent-a" } as never);
@@ -1169,7 +1135,6 @@ describe("AgentManager — isolation: worktree fails loud, no silent fallback", 
       session: mockSession(),
       aborted: false,
       steered: false,
-      structuredJson: '{"answer":"42"}',
     } as never);
 
     manager = new AgentManager();
@@ -1180,13 +1145,12 @@ describe("AgentManager — isolation: worktree fails loud, no silent fallback", 
     await vi.waitFor(() => expect(manager.getRecord(id)!.status).toBe("completed"));
 
     const record = manager.getRecord(id)!;
-    expect(JSON.parse(record.structuredJson!)).toEqual({ answer: "42" });
-    // The note still reaches the prose, which is where a human reads it.
+    expect(record.result).toContain("I edited two files");
     expect(record.result).toContain("Changes saved to branch");
   });
 
   it("tells the caller where the changes are when saving them to a branch failed", async () => {
-    const { createWorktree, cleanupWorktree } = await import("../src/worktree.js");
+    const { createWorktree, cleanupWorktree } = await import("../../src/agents/worktree.ts");
     const wt = { path: "/wt/b", branch: "pi-agent-b", baseSha: "abc", workPath: "/wt/b" };
     vi.mocked(createWorktree).mockResolvedValueOnce(wt as never);
     vi.mocked(cleanupWorktree).mockReturnValueOnce({ hasChanges: true, path: "/wt/b" } as never);
@@ -1210,7 +1174,7 @@ describe("AgentManager — isolation: worktree fails loud, no silent fallback", 
   it("a stop that lands during the copy discards the worktree instead of running", async () => {
     // Window that did not exist when creation was synchronous: abort() can mark
     // the record stopped while the repo is still being copied.
-    const { createWorktree, cleanupWorktree } = await import("../src/worktree.js");
+    const { createWorktree, cleanupWorktree } = await import("../../src/agents/worktree.ts");
     let releaseCopy!: () => void;
     const wt = { path: "/wt/copy", branch: "pi-agent-x", baseSha: "abc", workPath: "/wt/copy" };
     vi.mocked(createWorktree).mockImplementationOnce(
@@ -1237,15 +1201,14 @@ describe("AgentManager — isolation: worktree fails loud, no silent fallback", 
 
 // The worktree is committed to a branch and deleted inside the settle path, so
 // a caller holding the finished record can no longer see what the child wrote.
-// `onBeforeWorktreeCleanup` is the one window where it still exists — a workflow
-// `gate` runs there, and a gate pointed at the wrong tree is worse than none.
+// `onBeforeWorktreeCleanup` is the last chance to inspect that tree.
 describe("AgentManager — onBeforeWorktreeCleanup", () => {
   let manager: AgentManager;
   const wt = { path: "/wt/copy", branch: "pi-agent-x", baseSha: "abc", workPath: "/wt/copy" };
 
   /** Records call order across the hook and the (mocked) cleanup. */
   async function trace() {
-    const { createWorktree, cleanupWorktree } = await import("../src/worktree.js");
+    const { createWorktree, cleanupWorktree } = await import("../../src/agents/worktree.ts");
     const order: string[] = [];
     vi.mocked(createWorktree).mockResolvedValue(wt);
     vi.mocked(cleanupWorktree).mockReset();
@@ -1258,7 +1221,7 @@ describe("AgentManager — onBeforeWorktreeCleanup", () => {
 
   afterEach(async () => {
     manager?.dispose();
-    const { createWorktree, cleanupWorktree } = await import("../src/worktree.js");
+    const { createWorktree, cleanupWorktree } = await import("../../src/agents/worktree.ts");
     vi.mocked(createWorktree).mockReset();
     vi.mocked(cleanupWorktree).mockReset();
     vi.mocked(cleanupWorktree).mockImplementation(async () => ({ hasChanges: false }));
@@ -1294,7 +1257,7 @@ describe("AgentManager — onBeforeWorktreeCleanup", () => {
       isolation: "worktree",
       onBeforeWorktreeCleanup: async () => {
         order.push("hook");
-        throw new Error("gate blew up");
+        throw new Error("hook failed");
       },
     });
 
@@ -1323,7 +1286,7 @@ describe("AgentManager — onBeforeWorktreeCleanup", () => {
   it("does not fire for a stop that lands while the repo is still being copied", async () => {
     // That path discards a worktree the child never wrote in, so there is
     // nothing to inspect and nothing may delay the discard.
-    const { createWorktree } = await import("../src/worktree.js");
+    const { createWorktree } = await import("../../src/agents/worktree.ts");
     const { order } = await trace();
     let releaseCopy!: () => void;
     vi.mocked(createWorktree).mockImplementationOnce(
@@ -1375,7 +1338,7 @@ describe("AgentManager — worktreeIsolation: false refuses worktrees", () => {
   });
 
   it("creates no worktree for an RPC-shaped spawn when the project disabled it", async () => {
-    const { createWorktree } = await import("../src/worktree.js");
+    const { createWorktree } = await import("../../src/agents/worktree.ts");
     vi.mocked(createWorktree).mockClear();
     vi.mocked(isWorktreeIsolationEnabled).mockReturnValue(false);
 
@@ -1391,7 +1354,7 @@ describe("AgentManager — worktreeIsolation: false refuses worktrees", () => {
   });
 
   it("does not mask a genuine worktree failure while enabled", async () => {
-    const { createWorktree } = await import("../src/worktree.js");
+    const { createWorktree } = await import("../../src/agents/worktree.ts");
     vi.mocked(createWorktree).mockResolvedValueOnce(undefined);
     vi.mocked(isWorktreeIsolationEnabled).mockReturnValue(true);
 
@@ -1458,7 +1421,7 @@ describe("AgentManager — SpawnOptions.cwd passthrough (#96)", () => {
   });
 
   it("cwd + isolation: worktree — worktree created FROM cwd, session runs at the copy's workPath, cleanup targets cwd's repo", async () => {
-    const { createWorktree, cleanupWorktree } = await import("../src/worktree.js");
+    const { createWorktree, cleanupWorktree } = await import("../../src/agents/worktree.ts");
     vi.mocked(createWorktree).mockResolvedValueOnce({
       path: "/wt/copy", branch: "pi-agent-x", baseSha: "abc", workPath: "/wt/copy/packages/api",
     });
@@ -1489,7 +1452,7 @@ describe("AgentManager — SpawnOptions.cwd passthrough (#96)", () => {
     // Parent session sitting in a repo subdirectory: workPath would point at
     // the copied subdir. Without SpawnOptions.cwd the agent must stay at the
     // copy's root — moving it would also move .pi config discovery.
-    const { createWorktree } = await import("../src/worktree.js");
+    const { createWorktree } = await import("../../src/agents/worktree.ts");
     vi.mocked(createWorktree).mockResolvedValueOnce({
       path: "/wt/copy", branch: "pi-agent-x", baseSha: "abc", workPath: "/wt/copy/sub/dir",
     });
@@ -1521,23 +1484,6 @@ describe("AgentManager — SpawnOptions.cwd passthrough (#96)", () => {
     await manager.getRecord(id)!.promise;
 
     expect(vi.mocked(runAgent).mock.lastCall![3].worktreeBase).toBeUndefined();
-  });
-
-  it("passes `workflow` to the runner exactly when the spawn carries a workflowId", async () => {
-    vi.mocked(runAgent).mockClear();
-    resolvedRun();
-
-    manager = new AgentManager();
-    const owned = manager.spawn(mockPi, mockCtx, "general-purpose", "test", {
-      description: "test",
-      workflowId: "wf_abc123",
-    });
-    await manager.getRecord(owned)!.promise;
-    expect(vi.mocked(runAgent).mock.lastCall![3].workflow).toBe(true);
-
-    const plain = manager.spawn(mockPi, mockCtx, "general-purpose", "test", { description: "test" });
-    await manager.getRecord(plain)!.promise;
-    expect(vi.mocked(runAgent).mock.lastCall![3].workflow).toBe(false);
   });
 
   it("relative cwd throws immediately; no orphan record", () => {
@@ -1925,7 +1871,7 @@ describe("AgentManager — resolved runs with a failed final turn map to error (
     await record.promise;
     expect(record.status).toBe("completed");
 
-    const { resumeAgent: resumeMock } = await import("../src/agent-runner.js");
+    const { resumeAgent: resumeMock } = await import("../../src/agents/agent-runner.ts");
     // resumeAgent bounds its fallback to this invocation, so a failed empty
     // resume yields text "" — never the prior turn's answer (#144 root-fix).
     vi.mocked(resumeMock).mockResolvedValue({
@@ -1947,7 +1893,7 @@ describe("AgentManager — resolved runs with a failed final turn map to error (
     const record = manager.getRecord(id)!;
     await record.promise;
 
-    const { resumeAgent: resumeMock } = await import("../src/agent-runner.js");
+    const { resumeAgent: resumeMock } = await import("../../src/agents/agent-runner.ts");
     vi.mocked(resumeMock).mockResolvedValue({
       text: "new partial progress",
       failure: "provider died mid-turn",
@@ -2099,7 +2045,7 @@ describe("AgentManager — drainQueue failure handling", () => {
     // runs in startAgent, which drainQueue calls minutes after spawn() returned.
     // If the throw escaped drainQueue, every agent still queued behind it would
     // be stranded forever — a hang, not an error.
-    const { createWorktree } = await import("../src/worktree.js");
+    const { createWorktree } = await import("../../src/agents/worktree.ts");
     const completed: AgentRecord[] = [];
     manager = new AgentManager(r => { completed.push(r); }, 1);
 
@@ -2339,7 +2285,7 @@ describe("AgentManager — waitForAll", () => {
     // The startup gap: the record is "running" but has no `.promise` yet,
     // because the repo copy is an awaited git call. Waiting only on `.promise`
     // would let a `/wait` return before the agent had run at all.
-    const { createWorktree } = await import("../src/worktree.js");
+    const { createWorktree } = await import("../../src/agents/worktree.ts");
     let releaseCopy!: () => void;
     vi.mocked(createWorktree).mockImplementationOnce(
       () => new Promise(resolve => {
@@ -2380,8 +2326,7 @@ describe("AgentManager — waitForAll", () => {
     // An inline resume marks the record "running" but leaves `record.promise`
     // pointing at the spawn's, long settled. Awaiting that resolves in a
     // microtask, so the loop never yields: the resume's own I/O cannot run, the
-    // record never leaves "running", and the process pins a core forever. A
-    // workflow `agent({ resume })` in print mode hits this on exit.
+    // record never leaves "running", and the process pins a core forever.
     manager = new AgentManager();
     vi.mocked(runAgent).mockResolvedValue({
       responseText: "first", session: mockSession(), aborted: false, steered: false,
@@ -2446,7 +2391,7 @@ describe("AgentManager — dispose prunes worktree repos", () => {
   it("prunes the process cwd and every repo a worktree was created from", async () => {
     // Pruning needs pi (the git call is async now), so it is handed in at
     // dispose. A manager disposed without one just skips it.
-    const { createWorktree, pruneWorktrees } = await import("../src/worktree.js");
+    const { createWorktree, pruneWorktrees } = await import("../../src/agents/worktree.ts");
     vi.mocked(createWorktree).mockResolvedValueOnce({
       path: "/wt/copy", branch: "b", baseSha: "abc", workPath: "/wt/copy",
     });
@@ -2566,7 +2511,6 @@ describe("AgentManager — background resume", () => {
     expect(manager.getRecord(id)!.ownUsage).toEqual({ input: 5, output: 3, cacheWrite: 0, cost: 0 });
   });
 
-  // As on spawn: a resumed workflow row is reported from inside these hooks.
   it.each([
     ["foreground", false],
     ["background", true],
@@ -2962,8 +2906,7 @@ describe("AgentManager — effective model and thinking write-back", () => {
 // Frontmatter is authoritative (README "Frontmatter is authoritative"): the
 // agent file's `isolation:` must hold on every spawn path. Only the Agent tool
 // and nested tools resolve it before calling the manager; `@handle` mentions
-// pass none, and RPC spawns forward only their caller's value. Workflow
-// children follow Claude Code instead: only the script's option decides.
+// pass none, and RPC spawns forward only their caller's value.
 describe("AgentManager — the agent file's `isolation` wins over the spawn option", () => {
   let manager: AgentManager;
   const wt = { path: "/wt/a", branch: "pi-agent-a", baseSha: "abc", workPath: "/wt/a" };
@@ -2971,7 +2914,7 @@ describe("AgentManager — the agent file's `isolation` wins over the spawn opti
   function spawnAs(
     fileIsolation: "worktree" | "off" | undefined,
     optionIsolation: "worktree" | undefined,
-    { type = "walled", workflowId }: { type?: string; workflowId?: string } = {},
+    type = "walled",
   ) {
     registerAgents(new Map([["walled", { name: "walled", isolation: fileIsolation } as any]]));
     vi.mocked(createWorktree).mockReset();
@@ -2982,7 +2925,6 @@ describe("AgentManager — the agent file's `isolation` wins over the spawn opti
       description: "go",
       isBackground: true,
       ...(optionIsolation !== undefined ? { isolation: optionIsolation } : {}),
-      ...(workflowId !== undefined ? { workflowId } : {}),
     });
   }
 
@@ -3027,22 +2969,7 @@ describe("AgentManager — the agent file's `isolation` wins over the spawn opti
   });
 
   it("an unregistered type keeps the spawn option", async () => {
-    const id = spawnAs("off", "worktree", { type: "not-registered" });
-    await manager.awaitStartup(id);
-
-    expect(createWorktree).toHaveBeenCalledTimes(1);
-  });
-
-  // Claude Code's workflow agent() reads only the script's `isolation`.
-  it("a workflow child ignores the file's isolation: worktree when the script omits it", async () => {
-    const id = spawnAs("worktree", undefined, { workflowId: "wf-1" });
-    await manager.awaitStartup(id);
-
-    expect(createWorktree).not.toHaveBeenCalled();
-  });
-
-  it("a workflow child gets the script's isolation: worktree despite the file's isolation: off", async () => {
-    const id = spawnAs("off", "worktree", { workflowId: "wf-1" });
+    const id = spawnAs("off", "worktree", "not-registered");
     await manager.awaitStartup(id);
 
     expect(createWorktree).toHaveBeenCalledTimes(1);

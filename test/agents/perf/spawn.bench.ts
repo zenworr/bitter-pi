@@ -19,15 +19,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, bench, describe, vi } from "vitest";
 
-vi.mock("../../src/agent-runner.js", async () => {
-  const actual = await vi.importActual<typeof import("../../src/agent-runner.js")>("../../src/agent-runner.js");
+vi.mock("../../../src/agents/agent-runner.ts", async () => {
+  const actual = await vi.importActual<typeof import("../../../src/agents/agent-runner.ts")>("../../../src/agents/agent-runner.ts");
   return { ...actual, runAgent: vi.fn(), resumeAgent: vi.fn() };
 });
 
-import { runAgent } from "../../src/agent-runner.js";
-import { registerAgents } from "../../src/agent-types.js";
-import { loadCustomAgents } from "../../src/custom-agents.js";
-import subagentsExtension from "../../src/index.js";
+import { runAgent } from "../../../src/agents/agent-runner.ts";
+import { registerAgents } from "../../../src/agents/agent-types.ts";
+import { loadCustomAgents } from "../../../src/agents/custom-agents.ts";
+import subagentsExtension from "../../../src/agents/index.ts";
 import { ctx, type Hermetic, hermeticDir, makePi } from "../helpers/boot-extension.js";
 
 /** A believable agent file: frontmatter to parse plus a body to read past. */

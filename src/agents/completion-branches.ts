@@ -1,6 +1,6 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import type { AgentRecordEntryData } from "./agent-record-entry.js";
-import type { AgentRecord } from "./types.js";
+import type { AgentRecordEntryData } from "./agent-record-entry.ts";
+import type { AgentRecord } from "./types.ts";
 
 /** A dispatch belongs to the branch containing its parent entry, not to whichever
  * branch happens to be visible when it settles. A root dispatch is shared. */

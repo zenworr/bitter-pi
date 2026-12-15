@@ -22,17 +22,16 @@ import { statSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import type { Model } from "@earendil-works/pi-ai";
 import type { AgentSession, ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { type AgentRecordEntryData, worktreeLost } from "./agent-record-entry.js";
-import { resumeAgent, runAgent, type ToolActivity } from "./agent-runner.js";
-import { getAgentConfig } from "./agent-types.js";
-import { dispatchHistory } from "./context.js";
-import { FairTurnQueue } from "./fair-turn-queue.js";
-import { assignHandle, handleBase } from "./mention.js";
-import { describeModel } from "./model-resolver.js";
-import type { AgentInvocation, AgentRecord, AgentTombstone, IsolationMode, MentionResolution, Pool, SubagentType, ThinkingLevel } from "./types.js";
-import { addUsage, type LifetimeUsage } from "./usage.js";
-import type { CompiledSchema } from "./workflow/json-schema.js";
-import { cleanupWorktree, createWorktree, isWorktreeIsolationEnabled, pruneWorktrees, } from "./worktree.js";
+import { type AgentRecordEntryData, worktreeLost } from "./agent-record-entry.ts";
+import { resumeAgent, runAgent, type ToolActivity } from "./agent-runner.ts";
+import { getAgentConfig } from "./agent-types.ts";
+import { dispatchHistory } from "./context.ts";
+import { FairTurnQueue } from "./fair-turn-queue.ts";
+import { assignHandle, handleBase } from "./mention.ts";
+import { describeModel } from "./model-resolver.ts";
+import type { AgentInvocation, AgentRecord, AgentTombstone, IsolationMode, MentionResolution, Pool, SubagentType, ThinkingLevel } from "./types.ts";
+import { addUsage, type LifetimeUsage } from "./usage.ts";
+import { cleanupWorktree, createWorktree, isWorktreeIsolationEnabled, pruneWorktrees, } from "./worktree.ts";
 
 export type OnAgentComplete = (record: AgentRecord) => void;
 export type OnAgentStart = (record: AgentRecord) => void;
@@ -124,14 +123,14 @@ function assertValidSpawnCwd(cwd: unknown): asserts cwd is string | undefined | 
  * How WIDE nesting goes is bounded by `maxConcurrentNested` — see `spawn`.
  */
 function occupiesPoolSlot(
-  record: Pick<AgentRecord, "isBackground" | "parentAgentId" | "workflowId">,
+  record: Pick<AgentRecord, "isBackground" | "parentAgentId">,
 ): boolean {
   return !!record.isBackground && isTopLevelAgent(record);
 }
 
 /**
  * Whether a record is one of the session's own agents, rather than something
- * another agent or a workflow owns.
+ * another agent owns.
  *
  * The single definition behind the user-facing surfaces — the widget, `@handle`
  * resolution, and the completion events and session entries. An owned child
@@ -141,9 +140,9 @@ function occupiesPoolSlot(
  * (`agentTree`), with no rolled-up figures to double-count.
  */
 export function isTopLevelAgent(
-  record: Pick<AgentRecord, "parentAgentId" | "workflowId">,
+  record: Pick<AgentRecord, "parentAgentId">,
 ): boolean {
-  return record.parentAgentId === undefined && record.workflowId === undefined;
+  return record.parentAgentId === undefined;
 }
 
 /**
@@ -161,17 +160,10 @@ export function isTopLevelAgent(
  * behind its own parent is a guaranteed deadlock rather than a possible one.
  * Enforced here rather than at the call site so no caller can reintroduce it.
  *
- * A workflow's children go out through `spawnAndWait` and so are `blocking`
- * too, and are excluded on the same `isTopLevelAgent` test as the background
- * pool: the run already caps how many of its agents run at once, and charging
- * them here as well would let one fan-out queue behind a limit meant for the
- * session's own work.
- *
- * Like the background pool this bounds width at the top level only — a parent's
- * own fan-out is limited by nothing but its turn budget.
+ * Like the background pool, this bounds width at the top level only.
  */
 function occupiesForegroundSlot(
-  record: Pick<AgentRecord, "blocking" | "parentAgentId" | "workflowId">,
+  record: Pick<AgentRecord, "blocking" | "parentAgentId">,
 ): boolean {
   return !!record.blocking && isTopLevelAgent(record);
 }
@@ -212,9 +204,8 @@ interface SpawnOptions {
    * `spawnTopLevel` strips it from anything a caller sends.
    *
    * `id` keeps the evicted agent's id too, so the id the model already holds
-   * names the reopened conversation (`Agent({ resume })`, a workflow's
-   * `resume`). A name is taken back only while nothing else holds it — see
-   * `reclaimable`.
+   * names the reopened conversation (`Agent({ resume })`). A name is taken
+   * back only while nothing else holds it — see `reclaimable`.
    */
   reclaim?: { id?: string; handle?: string; alias?: string };
   model?: Model<any>;
@@ -232,9 +223,7 @@ interface SpawnOptions {
    * is still COUNTED once the run starts, so a bypassing spawn transiently
    * exceeds the limit rather than being invisible to it.
    *
-   * Used by the scheduler, so a fired job can't be deferred past its trigger
-   * window, and by the `/agents` agent-file generator, which has no way to
-   * cancel a wait (see its call site).
+   * Used by the `/agents` agent-file generator, which cannot cancel a wait.
    */
   bypassQueue?: boolean;
   /**
@@ -244,25 +233,7 @@ interface SpawnOptions {
    * defer a detached start behind a queue its caller cannot see or release.
    */
   blocking?: boolean;
-  /**
-   * The workflow run this child belongs to, when a workflow spawned it.
-   *
-   * Ownership, not decoration. A workflow's children are the workflow's — they
-   * report through its card, its notification and its dialog, so they are
-   * filtered out of every top-level surface exactly as nested children are, and
-   * they take no `maxConcurrent` slot: the run has its own concurrency cap, and
-   * counting them twice would let one workflow starve the whole session.
-   */
-  workflowId?: string;
-  /**
-   * Make the child report through a `StructuredOutput` tool built from this
-   * compiled schema. Set only by the workflow host, for `agent({ schema })`.
-   */
-  structuredOutput?: CompiledSchema;
-  /**
-   * Tools denied to this spawn on top of the agent definition's own list. Set
-   * only by the workflow host, for `agent({ disallowedTools })`.
-   */
+  /** Tools denied to this spawn on top of the agent definition's own list. */
   disallowedTools?: string[];
   /** Isolation mode — "worktree" creates a temp git worktree for the agent. */
   isolation?: IsolationMode;
@@ -281,9 +252,8 @@ interface SpawnOptions {
    *
    * Exists because that removal happens inside the settle path, before
    * `spawnAndWait` resolves: by the time a caller has the finished record, the
-   * directory the child actually wrote in is gone. Anything that must inspect
-   * or verify that tree — a workflow `gate` is the motivating case — has to run
-   * here or it silently inspects the main tree instead.
+   * directory the child actually wrote in is gone. Callers must inspect the
+   * tree here or risk inspecting the main checkout instead.
    *
    * Fires only on the normal settle path, and only when a worktree was created.
    * Not on the error path and not on the stop-during-copy guard: those are
@@ -536,14 +506,13 @@ export class AgentManager {
   }
 
   /**
-   * Running nested children outside workflows — what `maxConcurrentNested`
-   * caps. Read from the records rather than kept as a counter, so no start or
-   * settle path can leak a slot.
+   * Count running nested children from the records so no start or settle
+   * path can leak a slot.
    */
   private runningNestedCount(): number {
     let n = 0;
     for (const record of this.agents.values()) {
-      if (record.status === "running" && record.parentAgentId !== undefined && record.workflowId === undefined) n++;
+      if (record.status === "running" && !isTopLevelAgent(record)) n++;
     }
     return n;
   }
@@ -596,11 +565,9 @@ export class AgentManager {
     // Nested fan-out is capped by refusing, not queueing: a nested child cannot
     // queue — its parent waits on it while holding a slot — so refusing is the
     // only bound that cannot deadlock. Only nested children count;
-    // top-level agents have their pools, and a
-    // workflow's agents the run's own cap.
+    // top-level agents have their own pools.
     if (
-      options.parentAgentId !== undefined &&
-      options.workflowId === undefined &&
+      !isTopLevelAgent(options) &&
       this.maxConcurrentNested > 0 &&
       this.runningNestedCount() >= this.maxConcurrentNested
     ) {
@@ -618,9 +585,8 @@ export class AgentManager {
     const record: AgentRecord = {
       id,
       type,
-      // Owned children — nested, or a workflow's — are filtered out of every
-      // top-level surface, so no handle: nothing can address them and they must
-      // not consume a name a top-level sibling could otherwise take.
+      // Nested children have no handle: nothing can address them by name,
+      // and they must not consume a name a top-level sibling could take.
       handle: !isTopLevelAgent(options)
         ? undefined
         // A reclaimed handle is taken back as-is while it is free: it belongs to
@@ -656,7 +622,6 @@ export class AgentManager {
       invocation: options.invocation,
       depth: options.depth ?? 1,
       parentAgentId: options.parentAgentId,
-      workflowId: options.workflowId,
       maxSubagentDepth: options.maxSubagentDepth,
       rootSessionId: options.rootSessionId,
       // A reopen continues this file until its session says otherwise (a fork
@@ -845,17 +810,13 @@ export class AgentManager {
     // because cross-extension RPC forwards its options unvalidated — a schema
     // that omits the field can't stop a caller that never saw the schema.
     // The agent file's `isolation:` is resolved here too, not by each caller:
-    // mentions pass none, and RPC forwards only its caller's value. Workflow
-    // children are the exception, as in Claude Code, whose workflow agent()
-    // reads only the script's option and ignores the definition's.
+    // mentions pass none, and RPC forwards only its caller's value.
     // A reopen never gets a worktree, as in Claude Code: a fresh copy of HEAD
     // would not hold the earlier run's edits, and a reopen whose old worktree
     // held any is refused before it gets here (`reopenTarget`).
     const isolation = options.resumeSessionFile !== undefined
       ? undefined
-      : options.workflowId !== undefined
-        ? options.isolation
-        : getAgentConfig(type)?.isolation ?? options.isolation;
+      : getAgentConfig(type)?.isolation ?? options.isolation;
     let worktreeCwd: string | undefined;
     if (isolation === "worktree" && isWorktreeIsolationEnabled()) {
       const wt = await createWorktree(pi, baseCwd, id);
@@ -914,11 +875,9 @@ export class AgentManager {
       inheritContext: options.inheritContext,
       parentHistory,
       thinkingLevel: options.thinkingLevel,
-      structuredOutput: options.structuredOutput,
       disallowedTools: options.disallowedTools,
       resumeSessionFile: options.resumeSessionFile,
       nested: options.parentAgentId !== undefined,
-      workflow: options.workflowId !== undefined,
       // Worktree wins for the working dir (the agent must run in the copy —
       // which, with a custom cwd, was created from that target). Config stays
       // with the parent project when a caller-supplied cwd is in play; it must
@@ -1005,13 +964,8 @@ export class AgentManager {
       .then(({ session, unboundSession }) => unboundSession ? shutdownChildSession(session) : undefined, () => {})
       .finally(() => { this.bindings.delete(record); });
     const promise = run
-      .then(async ({ responseText, session, abandoned, unboundSession, structuredJson, structuredRetried, ...outcome }) => {
+      .then(async ({ responseText, session, abandoned, unboundSession, ...outcome }) => {
         this.settleOutcome(record, { text: responseText, abandoned, ...outcome });
-        // Kept beside `result`, never inside it: `result` is prose meant for a
-        // reader — it is previewed, transcribed, and appended to below — while
-        // this is a machine-readable payload one caller asked for by schema.
-        record.structuredJson = structuredJson;
-        record.structuredRetried = structuredRetried;
         if (!unboundSession) record.session = session;
 
         detach();
@@ -1042,9 +996,6 @@ export class AgentManager {
             // With a caller-supplied cwd the branch lives in THAT repo, not the
             // parent session's — say so, or the orchestrator merges in the wrong repo.
             const repoNote = customCwd !== undefined ? ` in \`${baseCwd}\`` : "";
-            // Appended to the prose only. A structured child's caller parses
-            // `structuredJson`, which stays untouched — but `result` is also
-            // what a human reads, so the note still belongs on it.
             record.result = (record.result ?? "") +
               `\n\n---\nChanges saved to branch \`${wtResult.branch}\`${repoNote}. Merge with: \`git merge ${wtResult.branch}\`${customCwd !== undefined ? ` (run in \`${baseCwd}\`)` : ""}`;
           } else if (wtResult.hasChanges && wtResult.path) {
@@ -1327,8 +1278,7 @@ export class AgentManager {
    * nobody is blocking on (a background or detached spawn, one already handed
    * off, or a foreground RESUME — `blocking` is cleared when the spawned run
    * settles, and a resume never charged the slot this would move), and one
-   * that reports through something other than the session (a nested child, a
-   * workflow's agent).
+   * that reports through another agent (a nested child).
    *
    * The background slot is taken even when the pool is full: suspending a
    * live run is not an option, so it runs over the limit and queued

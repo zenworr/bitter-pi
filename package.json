@@ -1,0 +1,59 @@
+{
+  "name": "bitter-pi",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Independent tools for delegation, jobs, checkpoints and history in Pi",
+  "license": "MIT",
+  "type": "module",
+  "repository": "github:zenworr/bitter-pi",
+  "engines": {
+    "node": ">=24"
+  },
+  "keywords": [
+    "pi-package"
+  ],
+  "pi": {
+    "extensions": [
+      "./extensions/agents.ts",
+      "./extensions/jobs.ts",
+      "./extensions/checkpoints.ts",
+      "./extensions/history.ts",
+      "./extensions/archive.ts",
+      "./extensions/store.ts"
+    ]
+  },
+  "files": [
+    "extensions",
+    "src",
+    "licenses",
+    "docs",
+    "CHANGELOG.md"
+  ],
+  "scripts": {
+    "check": "npm run typecheck && npm test",
+    "typecheck": "tsc --noEmit",
+    "test": "npm run test:core && npm run test:agents",
+    "test:core": "node --test --test-concurrency=3 test/*/*.test.mjs",
+    "test:agents": "vitest run",
+    "test:jobs": "node --test test/jobs/*.test.mjs",
+    "e2e:jobs": "python3 test/jobs/rpc-e2e/run.py && python3 test/jobs/tui-e2e.py",
+    "bench": "node benchmarks/turns.mjs"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-agent-core": "*",
+    "@earendil-works/pi-ai": "*",
+    "@earendil-works/pi-coding-agent": "*",
+    "@earendil-works/pi-tui": "*",
+    "typebox": "*"
+  },
+  "devDependencies": {
+    "@earendil-works/pi-agent-core": "1.10.0",
+    "@earendil-works/pi-ai": "1.10.0",
+    "@earendil-works/pi-coding-agent": "1.10.0",
+    "@earendil-works/pi-tui": "1.10.0",
+    "@types/node": "24.13.3",
+    "typebox": "1.3.27",
+    "typescript": "6.0.3",
+    "vitest": "4.1.12"
+  }
+}

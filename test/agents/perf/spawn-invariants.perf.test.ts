@@ -15,13 +15,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 let loads = 0;
 
-vi.mock("../../src/agent-runner.js", async () => {
-  const actual = await vi.importActual<typeof import("../../src/agent-runner.js")>("../../src/agent-runner.js");
+vi.mock("../../../src/agents/agent-runner.ts", async () => {
+  const actual = await vi.importActual<typeof import("../../../src/agents/agent-runner.ts")>("../../../src/agents/agent-runner.ts");
   return { ...actual, runAgent: vi.fn(), resumeAgent: vi.fn() };
 });
 
-vi.mock("../../src/custom-agents.js", async () => {
-  const actual = await vi.importActual<typeof import("../../src/custom-agents.js")>("../../src/custom-agents.js");
+vi.mock("../../../src/agents/custom-agents.ts", async () => {
+  const actual = await vi.importActual<typeof import("../../../src/agents/custom-agents.ts")>("../../../src/agents/custom-agents.ts");
   return {
     ...actual,
     loadCustomAgents: (...args: Parameters<typeof actual.loadCustomAgents>) => {
@@ -31,9 +31,9 @@ vi.mock("../../src/custom-agents.js", async () => {
   };
 });
 
-import { runAgent } from "../../src/agent-runner.js";
-import { registerAgents } from "../../src/agent-types.js";
-import subagentsExtension from "../../src/index.js";
+import { runAgent } from "../../../src/agents/agent-runner.ts";
+import { registerAgents } from "../../../src/agents/agent-types.ts";
+import subagentsExtension from "../../../src/agents/index.ts";
 import { ctx, flush, type Hermetic, hermeticDir, makePi } from "../helpers/boot-extension.js";
 
 let hermetic: Hermetic;

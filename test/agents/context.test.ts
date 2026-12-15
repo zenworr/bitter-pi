@@ -13,7 +13,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type ExtensionContext, type SessionEntry, SessionManager } from "@earendil-works/pi-coding-agent";
 import { describe, expect, it, vi } from "vitest";
-import { buildParentContext, extractText } from "../src/context.js";
+import { buildParentContext, extractText } from "../../src/agents/context.ts";
 
 function makeCtx(entries: unknown[]): ExtensionContext {
   const branch = entries.map((entry, index) => ({

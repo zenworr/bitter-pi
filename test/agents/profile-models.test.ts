@@ -2,16 +2,15 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { AgentSession } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { serializeAgentFile } from "../src/agent-file-toggle.js";
-import { AgentManager } from "../src/agent-manager.js";
-import * as runner from "../src/agent-runner.js";
-import { getAgentConfig, registerAgents } from "../src/agent-types.js";
-import { loadCustomAgents } from "../src/custom-agents.js";
-import subagents from "../src/index.js";
-import { resolveModel } from "../src/model-resolver.js";
-import { setScopeModelsEnabled } from "../src/model-scope.js";
-import { createNestedSubagentTools } from "../src/nested-tools.js";
-import { createWorkflowHost } from "../src/workflow/host.js";
+import { serializeAgentFile } from "../../src/agents/agent-file-toggle.ts";
+import { AgentManager } from "../../src/agents/agent-manager.ts";
+import * as runner from "../../src/agents/agent-runner.ts";
+import { getAgentConfig, registerAgents } from "../../src/agents/agent-types.ts";
+import { loadCustomAgents } from "../../src/agents/custom-agents.ts";
+import subagents from "../../src/agents/index.ts";
+import { resolveModel } from "../../src/agents/model-resolver.ts";
+import { setScopeModelsEnabled } from "../../src/agents/model-scope.ts";
+import { createNestedSubagentTools } from "../../src/agents/nested-tools.ts";
 import { ctx, type Hermetic, hermeticDir, makePi } from "./helpers/boot-extension.js";
 
 const first = { provider: "local", id: "org/fast", name: "Fast" };
@@ -64,7 +63,6 @@ afterEach(async () => {
   setScopeModelsEnabled(false);
   registerAgents(new Map());
   vi.restoreAllMocks();
-  vi.useRealTimers();
   home.restore();
 });
 
@@ -85,8 +83,8 @@ describe("profile model policy", () => {
   });
 
   it.each(["", "other:free", "other/org/fast", "local/*", "local/OTHER:free", " local/other:free", "local/other:free ", [ids[0]], null])(
-    "refuses %j before background, foreground or scheduled launch", async model => {
-      for (const opts of [{}, { run_in_background: false }, { schedule: "+1s" }]) {
+    "refuses %j before background or foreground launch", async model => {
+      for (const opts of [{}, { run_in_background: false }]) {
         expect(await call({ model, ...opts })).toMatchObject({ isError: true, structuredContent: { status: "error" } });
       }
       expect(runner.runAgent).not.toHaveBeenCalled();
@@ -185,34 +183,21 @@ describe("profile model policy", () => {
     expect(runner.resumeAgent).toHaveBeenCalledOnce();
   });
 
-  it("rechecks stored model choices when jobs fire", async () => {
-    vi.useFakeTimers();
-    await call({ model: ids[1], schedule: "+1s" });
-    edit(profile("[local/org/fast]"));
-    await vi.advanceTimersByTimeAsync(1000);
-    expect(runner.runAgent).not.toHaveBeenCalled();
-    expect(boot.pi.events.emit).toHaveBeenCalledWith("subagents:scheduled", expect.objectContaining({ type: "error", error: expect.stringContaining("not allowed") }));
-  });
-
-  it("keeps nested and workflow launches and continuations on the same contract", async () => {
+  it("keeps nested launches and continuations on the same contract", async () => {
     const manager = new AgentManager();
     try {
       const [agent] = createNestedSubagentTools({ manager, pi: boot.pi, parentAgentId: "parent", depth: 1, maxSubagentDepth: 2, configCwd: home.dir, allowedSubagents: "all" });
       const child = (args: Record<string, unknown>) => agent.execute("tc", { ...base, ...args }, undefined, undefined, context);
-      const host = createWorkflowHost({ pi: boot.pi, ctx: context, manager, reloadAgents: () => registerAgents(loadCustomAgents(home.dir)) });
-      const spawn = (model: string) => host.spawnAgent({ agentType: "audit", index: 0, agentId: "step", prompt: "do", label: "test", model });
       expect(agent.description).toContain(ids.join(" | "));
       expect((await child({ model: "other:free" })).isError).toBe(true);
-      expect((await spawn("other:free")).ok).toBe(false);
       expect(runner.runAgent).not.toHaveBeenCalled();
       await child({ model: ids[1] });
       const [nested] = manager.listAgents();
-      expect((await spawn(ids[1])).ok).toBe(true);
-      expect(vi.mocked(runner.runAgent).mock.calls.map(args => args[3].model)).toEqual([second, second]);
+      expect(vi.mocked(runner.runAgent).mock.calls.map(args => args[3].model)).toEqual([second]);
       edit(profile("[local/org/fast]"));
       expect((await child({ resume: nested.id })).isError).toBe(true);
-      expect((await host.resumeAgent!("step", "continue")).ok).toBe(false);
-      expect((await spawn(ids[1])).ok).toBe(false);
+      expect((await child({ model: ids[1] })).isError).toBe(true);
+      expect(runner.runAgent).toHaveBeenCalledOnce();
       expect(runner.resumeAgent).not.toHaveBeenCalled();
     } finally {
       await manager.dispose();

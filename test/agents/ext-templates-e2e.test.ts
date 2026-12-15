@@ -20,7 +20,7 @@
  * Headless: a faux Model object satisfies createAgentSession; we assert on the
  * pre-prompt gated tool set captured at onSessionCreated, so no LLM/network is
  * involved. cwd is the fixtures dir so the templates' relative `extensions:`
- * paths resolve and the .mjs fixtures can import `@sinclair/typebox` from the
+ * paths resolve and the .mjs fixtures can import `typebox` from the
  * repo's node_modules.
  */
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
@@ -29,10 +29,10 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseFrontmatter } from "@earendil-works/pi-coding-agent";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { runAgent } from "../src/agent-runner.js";
-import { getAgentConfig, registerAgents } from "../src/agent-types.js";
-import { loadCustomAgents } from "../src/custom-agents.js";
-import { resolveAgentInvocationConfig } from "../src/invocation-config.js";
+import { runAgent } from "../../src/agents/agent-runner.ts";
+import { getAgentConfig, registerAgents } from "../../src/agents/agent-types.ts";
+import { loadCustomAgents } from "../../src/agents/custom-agents.ts";
+import { resolveAgentInvocationConfig } from "../../src/agents/invocation-config.ts";
 import { registerFauxProvider } from "./helpers/pi-ai.js";
 
 // Real pi-mono (loader + dynamic extension import + session construction) — a

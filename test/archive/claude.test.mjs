@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { rows, session } from '../src/claude.mjs';
+import { rows, session } from '../../src/archive/claude.mjs';
 
 const timestamp = '2026-03-10T12:01:02Z';
 const message = (uuid, role, content, parentUuid = null) => ({

@@ -2,7 +2,7 @@
  * prompts.ts — System prompt builder for agents.
  */
 
-import type { AgentConfig, EnvInfo } from "./types.js";
+import type { AgentConfig, EnvInfo } from "./types.ts";
 
 /** Extra sections to inject into the system prompt (memory, skills, etc.). */
 export interface PromptExtras {
@@ -16,8 +16,6 @@ export interface PromptExtras {
    * to stay in the copy.
    */
   worktreeBase?: string;
-  /** Workflow children without StructuredOutput return their final message. */
-  workflowChild?: boolean;
 }
 
 /**
@@ -56,14 +54,6 @@ Work only inside it — never in ${extras.worktreeBase}, even if other instructi
 </worktree_isolation>`
     : "";
 
-  // The script, not a person, reads what this child returns — see
-  // `PromptExtras.workflowChild` for why only workflow children get this.
-  const workflowBlock = extras?.workflowChild
-    ? `\n\n<workflow_child>
-Your final message is the task's return value.
-</workflow_child>`
-    : "";
-
   // Build optional extras suffix
   const extraSections: string[] = [];
   if (extras?.memoryBlock) {
@@ -88,7 +78,7 @@ Your final message is the task's return value.
     // tag and env block vary per call and come after it. A child never reuses
     // the parent's cache: its tool list, which the cache key starts with,
     // differs from the parent's (#497).
-    return identity + "\n\n" + activeAgentTag + envBlock + worktreeBlock + workflowBlock + customSection + extrasSuffix;
+    return identity + "\n\n" + activeAgentTag + envBlock + worktreeBlock + customSection + extrasSuffix;
   }
 
   // "replace" mode — env header + the config's full system prompt
@@ -96,7 +86,7 @@ Your final message is the task's return value.
 
 ${envBlock}`;
 
-  return activeAgentTag + replaceHeader + worktreeBlock + workflowBlock + "\n\n" + config.systemPrompt + extrasSuffix;
+  return activeAgentTag + replaceHeader + worktreeBlock + "\n\n" + config.systemPrompt + extrasSuffix;
 }
 
 /**

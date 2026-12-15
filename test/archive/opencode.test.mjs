@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { sessions } from '../src/opencode.mjs';
+import { sessions } from '../../src/archive/opencode.mjs';
 
 function fixture(t) {
   const dir = mkdtempSync(join(tmpdir(), 'gm-test-'));

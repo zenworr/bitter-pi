@@ -4,17 +4,16 @@
  *
  * FleetView drops a finished row after its linger; this list keeps agents
  * until eviction, so it is where a finished nested child stays reachable.
- * Workflow agents stay out: the workflow inspector covers them.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("../src/agent-runner.js", async () => {
-  const actual = await vi.importActual<typeof import("../src/agent-runner.js")>("../src/agent-runner.js");
+vi.mock("../../src/agents/agent-runner.ts", async () => {
+  const actual = await vi.importActual<typeof import("../../src/agents/agent-runner.ts")>("../../src/agents/agent-runner.ts");
   return { ...actual, runAgent: vi.fn(), resumeAgent: vi.fn() };
 });
 
-import { runAgent } from "../src/agent-runner.js";
-import subagentsExtension from "../src/index.js";
+import { runAgent } from "../../src/agents/agent-runner.ts";
+import subagentsExtension from "../../src/agents/index.ts";
 import { ctx, flush, type Hermetic, hermeticDir, makePi } from "./helpers/boot-extension.js";
 
 let hermetic: Hermetic | undefined;
@@ -38,12 +37,11 @@ const theme = { fg: (_c: string, s: string) => s, bold: (s: string) => s } as an
 
 /**
  * Boots the extension with runs that never settle. The run for `parent` spawns
- * a nested child and a workflow-owned agent through the manager it is handed,
- * the way the nested Agent tool and a workflow would.
+ * a nested child through the same manager the nested Agent tool uses.
  */
 function boot() {
   hermetic = hermeticDir({
-    settings: { outputTranscript: false, schedulingEnabled: false, defaultJoinMode: "async" },
+    settings: { outputTranscript: false, defaultJoinMode: "async" },
   });
   const b = makePi();
   subagentsExtension(b.pi);
@@ -60,9 +58,6 @@ function boot() {
       const manager = opts.nestedRuntime.manager;
       manager.spawn(b.pi, ctx(), "Explore", "child", {
         description: "nested job", parentAgentId: opts.agentId, depth: 2, isBackground: true,
-      });
-      manager.spawn(b.pi, ctx(), "general-purpose", "workflow", {
-        description: "workflow job", workflowId: "wf-1", isBackground: true,
       });
     }) as any,
   );
@@ -104,7 +99,6 @@ describe("/agents → Running agents with nested subagents", () => {
     expect(list).toHaveLength(2);
     expect(list[0]).toMatch(/^1\. Agent \(parent job\)/);
     expect(list[1]).toMatch(/^2\. └ Explore \(nested job\)/);
-    expect(list.some(x => x.includes("workflow job"))).toBe(false);
 
     // The viewer is the child's: stopping from it names the child.
     viewer!.handleInput("x");

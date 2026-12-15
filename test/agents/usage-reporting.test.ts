@@ -12,15 +12,15 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("../src/agent-runner.js", async () => {
-  const actual = await vi.importActual<typeof import("../src/agent-runner.js")>("../src/agent-runner.js");
+vi.mock("../../src/agents/agent-runner.ts", async () => {
+  const actual = await vi.importActual<typeof import("../../src/agents/agent-runner.ts")>("../../src/agents/agent-runner.ts");
   return { ...actual, runAgent: vi.fn(), resumeAgent: vi.fn() };
 });
 
-import { resumeAgent, runAgent } from "../src/agent-runner.js";
-import { registerAgents } from "../src/agent-types.js";
-import subagentsExtension from "../src/index.js";
-import { addUsage } from "../src/usage.js";
+import { resumeAgent, runAgent } from "../../src/agents/agent-runner.ts";
+import { registerAgents } from "../../src/agents/agent-types.ts";
+import subagentsExtension from "../../src/agents/index.ts";
+import { addUsage } from "../../src/agents/usage.ts";
 import { ctx, flush, type Hermetic, hermeticDir, makePi } from "./helpers/boot-extension.js";
 
 /** Drive one foreground run that spends `usage` on a single assistant message. */
@@ -328,31 +328,30 @@ describe("reporting subagent usage back to the parent session", () => {
       expect(payload.tokens).toBeUndefined();
     });
 
-    it("carries the validated report and the persisted session file (#415)", async () => {
+    it("carries the result and the persisted session file (#415)", async () => {
       // A bus-only caller reads both here instead of through the
       // `Symbol.for("pi-subagents:manager")` registry.
       const { pi, tools } = boot({});
       vi.mocked(runAgent).mockImplementation(async (_c: any, _t: any, _p: any, opts: any) => {
         const session = { dispose: vi.fn(), messages: [], sessionManager: { getSessionFile: () => "/sessions/child.jsonl" } } as any;
         opts.onSessionCreated?.(session);
-        return { responseText: "verdict: FAIL", session, aborted: false, steered: false, structuredJson: '{"verdict":"FAIL"}' };
+        return { responseText: "verdict: FAIL", session, aborted: false, steered: false };
       });
 
       await spawn(tools, "tc-1");
 
       const payload = await completedPayload(pi);
-      expect(payload.structuredJson).toBe('{"verdict":"FAIL"}');
+      expect(payload.result).toBe("verdict: FAIL");
       expect(payload.sessionFile).toBe("/sessions/child.jsonl");
     });
 
-    it("omits both when the spawn asked for no schema and kept no session", async () => {
+    it("omits the session file when the agent kept no session", async () => {
       const { pi, tools } = boot({});
       runSpendingNothing();
 
       await spawn(tools, "tc-1");
 
       const payload = await completedPayload(pi);
-      expect(payload).not.toHaveProperty("structuredJson");
       expect(payload).not.toHaveProperty("sessionFile");
     });
 
@@ -401,9 +400,8 @@ describe("reporting subagent usage back to the parent session", () => {
         },
       });
       expect(typeof events[0].id).toBe("string");
-      // A top-level agent has no owner: the keys are absent, not `undefined`.
+      // A top-level agent has no owner: the key is absent, not `undefined`.
       expect(events[0]).not.toHaveProperty("parentAgentId");
-      expect(events[0]).not.toHaveProperty("workflowId");
     });
 
     it("is emitted regardless of reportUsage", async () => {
@@ -427,7 +425,7 @@ describe("reporting subagent usage back to the parent session", () => {
     });
 
     it("carries the requested level when the agent did not get it", async () => {
-      // A workflow asking for `minimal` on a model whose lowest level is `low`
+      // An agent asking for `minimal` on a model whose lowest level is `low`
       // runs at `low`; the ledger should be able to say so, not relabel it.
       const { pi, tools } = boot({});
       let spawned = false;

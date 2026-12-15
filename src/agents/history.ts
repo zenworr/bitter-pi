@@ -2,7 +2,7 @@ import { createReadStream } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { contentText } from "@earendil-works/pi-ai";
+import { transcript } from "../shared/transcript.ts";
 import { defineTool, type ExtensionContext, type FileEntry, type SessionEntry, SessionManager, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 
@@ -46,37 +46,6 @@ async function readSaved({ file, leafId, parent }: Saved, signal: AbortSignal): 
   throw new Error("Subagent history unavailable.");
 }
 
-// Same public rows as history_file. Never serialize whole entries or provider blocks.
-function* rows(entry: SessionEntry) {
-  const { id, timestamp } = entry;
-  if (entry.type === "custom_message" && entry.display) {
-    yield { id, timestamp, role: "custom", text: contentText(entry.content) };
-  }
-  if (entry.type !== "message") return;
-  const m = entry.message;
-  const role = m.role;
-  if (role === "assistant") {
-    for (const [i, block] of m.content.entries()) {
-      const key = m.content.length === 1 ? id : `${id}:${i + 1}`;
-      if (block.type === "text") yield { id: key, timestamp, role, text: block.text };
-      if (block.type === "toolCall") {
-        yield {
-          id: key, timestamp, role: "toolCall", tool: block.name, namespace: block.namespace,
-          callId: block.id, arguments: block.arguments,
-          argumentsError: "argumentsError" in block ? block.argumentsError : undefined,
-        };
-      }
-    }
-  } else if (role === "user") {
-    yield { id, timestamp, role, text: contentText(m.content) };
-  } else if (role === "toolResult") {
-    yield { id, timestamp, role, tool: m.toolName, callId: m.toolCallId, error: m.isError, text: contentText(m.content) };
-  } else if (role === "bashExecution" && !m.excludeFromContext) {
-    yield { id, timestamp, role, command: m.command, text: m.output, exitCode: m.exitCode,
-      cancelled: m.cancelled, truncated: m.truncated };
-  }
-}
-
 const outputSchema = Type.Object({ path: Type.String(), count: Type.Integer() });
 const format = "Read-only JSONL: messages, tool calls and results, including compacted history. Oldest first. Returns path and row count. Path expires at run end.";
 const discard = (dir: string) => rm(dir, { recursive: true, force: true });
@@ -93,36 +62,15 @@ export function historyFiles() {
     const branch = leaf ? manager.getBranch(leaf.id) : [];
     const edited = new Set<string>();
     for (const entry of branch) if (entry.type === "context_edit") edited.add(entry.targetId);
-    let count = 0;
-    function* chunks() {
-      // writeFile finishes each chunk before requesting the next.
-      const buffer = Buffer.allocUnsafe(512 * 1024);
-      let used = 0;
-      for (const entry of branch) {
-        if (edited.has(entry.id)) continue;
-        for (const row of rows(entry)) {
-          const line = JSON.stringify(row);
-          count++;
-          // Reserve up to three UTF-8 bytes per UTF-16 code unit, plus the newline.
-          if (used + 3 * line.length + 1 > buffer.length) {
-            if (used) yield buffer.subarray(0, used);
-            used = 0;
-            if (Buffer.byteLength(line) >= buffer.length) {
-              yield Buffer.from(line + "\n");
-              continue;
-            }
-          }
-          used += buffer.write(line, used);
-          buffer[used++] = 10;
-        }
-      }
-      if (used) yield buffer.subarray(0, used);
+    const stats = { count: 0 };
+    function* visible() {
+      for (const entry of branch) if (!edited.has(entry.id)) yield entry;
     }
 
     const dir = await mkdtemp(join(tmpdir(), "pi-subagent-history-"));
     const path = join(dir, "history.jsonl");
     try {
-      await writeFile(path, chunks(), { flag: "wx", mode: 0o400, signal });
+      await writeFile(path, transcript(visible(), stats, signal), { flag: "wx", mode: 0o400, signal });
       signal.throwIfAborted();
       if (!valid()) throw new Error("History unavailable.");
       // Concurrent appends are fine, but not a branch switch or a new context edit.
@@ -133,7 +81,7 @@ export function historyFiles() {
           current = current.parentId ? manager.getEntry(current.parentId) : undefined;
         }
       }
-      return { dir, path, count };
+      return { dir, path, count: stats.count };
     } catch (error) {
       await discard(dir);
       throw error;

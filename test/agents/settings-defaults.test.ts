@@ -24,8 +24,8 @@ vi.mock("@earendil-works/pi-coding-agent", async (importOriginal) => ({
   }),
 }));
 
-import subagentsExtension from "../src/index.js";
-import { SETTING_DEFAULTS } from "../src/settings.js";
+import subagentsExtension from "../../src/agents/index.ts";
+import { SETTING_DEFAULTS } from "../../src/agents/settings.ts";
 
 let cwd: string;
 let originalCwd: string;

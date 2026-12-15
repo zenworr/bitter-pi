@@ -8,8 +8,8 @@
 // test, which is why the list rendering had no coverage at all.
 
 import { describe, expect, it } from "vitest";
-import { rowDescription, sourceIndicator, sourceLegend } from "../src/agent-source-badge.js";
-import type { AgentConfig } from "../src/types.js";
+import { rowDescription, sourceIndicator, sourceLegend } from "../../src/agents/agent-source-badge.ts";
+import type { AgentConfig } from "../../src/agents/types.ts";
 
 /** An agent config with only the fields these helpers read. */
 function cfg(partial: Partial<AgentConfig>): AgentConfig {

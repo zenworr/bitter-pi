@@ -33,8 +33,8 @@ vi.mock("node:fs", async (importOriginal) => {
   return { ...wrapped, default: wrapped };
 });
 
-const { AgentWidget } = await import("../../src/ui/agent-widget.js");
-const { ConversationViewer } = await import("../../src/ui/conversation-viewer.js");
+const { AgentWidget } = await import("../../../src/agents/ui/agent-widget.ts");
+const { ConversationViewer } = await import("../../../src/agents/ui/conversation-viewer.ts");
 const { makeFleet, makeSession, mountViewer, mountWidget } = await import("../helpers/perf-fixtures.js");
 
 describe("a rendered frame touches no filesystem", () => {

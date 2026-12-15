@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { AgentRecord } from "../src/types.js";
-import { agentTree } from "../src/ui/agent-tree.js";
+import type { AgentRecord } from "../../src/agents/types.ts";
+import { agentTree } from "../../src/agents/ui/agent-tree.ts";
 
 const rec = (id: string, startedAt: number, parentAgentId?: string): AgentRecord =>
   ({ id, startedAt, parentAgentId }) as AgentRecord;

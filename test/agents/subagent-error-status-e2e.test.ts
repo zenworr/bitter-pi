@@ -18,8 +18,8 @@ import { fileURLToPath } from "node:url";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai";
 import type { AgentSession } from "@earendil-works/pi-coding-agent";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { registerAgents } from "../src/agent-types.js";
-import { loadCustomAgents } from "../src/custom-agents.js";
+import { registerAgents } from "../../src/agents/agent-types.ts";
+import { loadCustomAgents } from "../../src/agents/custom-agents.ts";
 import {
   agentCall,
   type PrintModeRun,

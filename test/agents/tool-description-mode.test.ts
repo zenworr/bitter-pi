@@ -8,11 +8,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { setDefaultsDisabled, setToolDescriptionMode } from "../src/agent-types.js";
-import subagentsExtension from "../src/index.js";
-import { setWorktreeIsolationEnabled } from "../src/worktree.js";
+import { setDefaultsDisabled, setToolDescriptionMode } from "../../src/agents/agent-types.ts";
+import subagentsExtension from "../../src/agents/index.ts";
+import { setWorktreeIsolationEnabled } from "../../src/agents/worktree.ts";
 
-const EXAMPLE_TEMPLATE = fileURLToPath(new URL("../examples/agent-tool-description.md", import.meta.url));
+const EXAMPLE_TEMPLATE = fileURLToPath(new URL("./fixtures/agent-tool-description.md", import.meta.url));
 
 function makePi() {
   const tools = new Map<string, any>();
@@ -156,24 +156,6 @@ describe("toolDescriptionMode", () => {
     expect(desc).toMatch(/- Explore: .*\(built-ins: read/);
   });
 
-  it("{{scheduleGuideline}} expands to the schedule bullet when scheduling is on (default)", () => {
-    const tools = setup({ toolDescriptionMode: "custom" }, () => {
-      writeFileSync(join(tmpDir, ".pi", "agent-tool-description.md"), "RULES:{{scheduleGuideline}}\nEND");
-    });
-    const desc: string = tools.get("Agent").description;
-    // The expansion carries its own leading "\n- " bullet.
-    expect(desc).toMatch(/RULES:\n- schedule .*background/i);
-  });
-
-  it("{{scheduleGuideline}} expands to the empty string when scheduling is disabled", () => {
-    const tools = setup({ toolDescriptionMode: "custom", schedulingEnabled: false }, () => {
-      writeFileSync(join(tmpDir, ".pi", "agent-tool-description.md"), "RULES:{{scheduleGuideline}}\nEND");
-    });
-    const desc: string = tools.get("Agent").description;
-    expect(desc).toContain("RULES:\nEND");
-    expect(desc).not.toContain("schedule");
-  });
-
   it("{{isolationGuideline}} expands to the isolation bullet when worktrees are on (default)", () => {
     const tools = setup({ toolDescriptionMode: "custom" }, () => {
       writeFileSync(join(tmpDir, ".pi", "agent-tool-description.md"), "RULES:{{isolationGuideline}}\nEND");
@@ -195,7 +177,7 @@ describe("toolDescriptionMode", () => {
     const tools = setup({ toolDescriptionMode: "custom" }, () => {
       writeFileSync(
         join(tmpDir, ".pi", "agent-tool-description.md"),
-        "A {{typeList}} B {{compactTypeList}} C {{agentDir}} D {{scheduleGuideline}} E {{isolationGuideline}} F",
+        "A {{typeList}} B {{compactTypeList}} C {{agentDir}} D {{isolationGuideline}} E",
       );
     });
     const desc: string = tools.get("Agent").description;
@@ -252,26 +234,12 @@ describe("toolDescriptionMode", () => {
     expect(result.parameters.properties.wait.description).toMatch(/true.*all.*any.*unread/i);
   });
 
-  // README:87 promises that disabling scheduling "removes `schedule` from the
-  // `Agent` tool spec (no LLM-context cost)". Only the {{scheduleGuideline}}
-  // TEXT expansion was tested — nothing asserted the schema itself, so the
-  // parameter could keep costing tokens (and stay callable) while the prose
-  // claimed otherwise.
-  describe("schedulingEnabled gates the schedule parameter", () => {
-    const props = (tools: Map<string, any>) =>
-      Object.keys(tools.get("Agent").parameters?.properties ?? {});
-
-    it("advertises `schedule` by default", () => {
-      expect(props(setup())).toContain("schedule");
-    });
-
-    it("removes `schedule` from the tool schema when scheduling is disabled", () => {
-      const names = props(setup({ schedulingEnabled: false }));
-      expect(names).not.toContain("schedule");
-      // The rest of the parameter surface is untouched — this gates one field,
-      // not the tool.
-      expect(names).toEqual(expect.arrayContaining(["prompt", "description", "subagent_type"]));
-    });
+  it("publishes only the supported Agent parameters", () => {
+    const names = Object.keys(setup().get("Agent").parameters.properties);
+    expect(names.sort()).toEqual([
+      "description", "inherit_context", "isolated", "isolation", "max_minutes", "model", "name",
+      "prompt", "resume", "run_in_background", "subagent_type", "thinking",
+    ]);
   });
 
   // The schema half of `worktreeIsolation: false` shipped without the prose
@@ -296,8 +264,7 @@ describe("toolDescriptionMode", () => {
       const names = props(tools);
       expect(names).not.toContain("isolation");
       expect(tools.get("Agent").description).not.toContain("isolation");
-      // One field, not the tool — and the neighbouring gate is unaffected.
-      expect(names).toEqual(expect.arrayContaining(["prompt", "description", "subagent_type", "schedule"]));
+      expect(names).toEqual(expect.arrayContaining(["prompt", "description", "subagent_type", "run_in_background"]));
     });
 
     it("keeps the isolation parameter in compact mode", () => {
@@ -379,52 +346,6 @@ describe("toolDescriptionMode", () => {
       const tools = withAgent("narrow", "tools: read, grep");
       const desc: string = tools.get("Agent").description;
       expect(desc).toContain("- narrow: narrow agent. (built-ins: read, grep; extensions: dynamic)");
-    });
-  });
-
-  describe("workflowToolExposure picks where the SubagentWorkflow reference lives", () => {
-    it("skill points at the skill instead of carrying the reference", () => {
-      const desc: string = setup({ workflowToolExposure: "skill" }).get("SubagentWorkflow").description;
-      expect(desc).toContain("load the `workflow-authoring` skill (read `");
-      expect(desc).not.toContain("Script body hooks:");
-    });
-
-    it("defaults to inline: the reference in place of the pointer, roster still rendered", () => {
-      // A model can skip the pointer — one did in a manual run — so by default
-      // the reference is in the description it cannot avoid reading.
-      const desc: string = setup().get("SubagentWorkflow").description;
-      expect(desc).not.toContain("Before writing a script, load the `workflow-authoring` skill");
-      expect(desc).toContain("# Workflow authoring reference");
-      expect(desc).toContain("Script body hooks:");
-      expect(desc).toContain("## Resume");
-      // The skill's frontmatter is for pi's loader, not the model.
-      expect(desc).not.toContain("name: workflow-authoring");
-      expect(desc).not.toContain("{{typeList}}");
-      expect(desc).toContain("- general-purpose:");
-    });
-
-    it("deferred carries the inline reference: a pointer would cost a second round trip after the search", () => {
-      const desc: string = setup({ workflowToolExposure: "deferred" }).get("SubagentWorkflow").description;
-      expect(desc).toContain("Script body hooks:");
-      expect(desc).not.toContain("Before writing a script, load the `workflow-authoring` skill");
-    });
-
-    it("inline and deferred tell the model not to load the listed skill they already carry", () => {
-      // pi lists the skill in the system prompt too; without this line a model
-      // read SKILL.md on top of the identical inline body.
-      const lead = "Do not load the `workflow-authoring` skill: its full text follows.";
-      const inline: string = setup().get("SubagentWorkflow").description;
-      const deferred: string = setup({ workflowToolExposure: "deferred" }).get("SubagentWorkflow").description;
-      const skill: string = setup({ workflowToolExposure: "skill" }).get("SubagentWorkflow").description;
-      expect(inline).toContain(`${lead}\n\n# Workflow authoring reference`);
-      expect(deferred).toContain(lead);
-      expect(skill).not.toContain(lead);
-    });
-
-    it("an invalid value is dropped — the inline default", () => {
-      const desc: string = setup({ workflowToolExposure: "both" }).get("SubagentWorkflow").description;
-      expect(desc).toContain("Script body hooks:");
-      expect(desc).not.toContain("Before writing a script, load the `workflow-authoring` skill");
     });
   });
 });

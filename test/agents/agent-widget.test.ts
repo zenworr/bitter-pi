@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
-import type { AgentManager } from "../src/agent-manager.js";
-import { renderRunningAgentStatus } from "../src/index.js";
-import type { WidgetMode } from "../src/types.js";
-import { type AgentActivity, AgentWidget, describeActivity, fgPreservingNestedStyles, formatCost, formatSessionTokens, type UICtx } from "../src/ui/agent-widget.js";
+import type { AgentManager } from "../../src/agents/agent-manager.ts";
+import { renderRunningAgentStatus } from "../../src/agents/index.ts";
+import type { WidgetMode } from "../../src/agents/types.ts";
+import { type AgentActivity, AgentWidget, describeActivity, fgPreservingNestedStyles, formatCost, formatSessionTokens, type UICtx } from "../../src/agents/ui/agent-widget.ts";
 
 describe("formatSessionTokens", () => {
   const theme = { fg: (c: string, s: string) => `<${c}>${s}</${c}>`, bold: (s: string) => s };
@@ -90,7 +90,7 @@ describe("AgentWidget", () => {
 
   function makeRecord(
     id: string,
-    opts: { isBackground?: boolean; parentAgentId?: string; workflowId?: string } = {},
+    opts: { isBackground?: boolean; parentAgentId?: string } = {},
   ) {
     return {
       id,
@@ -104,7 +104,6 @@ describe("AgentWidget", () => {
       invocation: { modelName: "sonnet 4.6", modelId: "anthropic/claude-sonnet-4-6", thinking: "high" },
       isBackground: opts.isBackground,
       parentAgentId: opts.parentAgentId,
-      workflowId: opts.workflowId,
     };
   }
 
@@ -144,22 +143,12 @@ describe("AgentWidget", () => {
     expect(renderLines(manager, "nested", () => "background")).toBe("");
   });
 
-  it("hides a workflow's agents in every coordinator widget mode", () => {
-    // They belong to the run, which reports for them through its own card and
-    // its own row in the fleet list.
-    const manager = {
-      listAgents: () => [makeRecord("child", { isBackground: true, workflowId: "wf_abc" })],
-    };
-    expect(renderLines(manager, "child", () => "all")).toBe("");
-    expect(renderLines(manager, "child", () => "background")).toBe("");
-  });
-
   it("excludes foreground agents in 'background' mode", () => {
     const manager = { listAgents: () => [makeRecord("foreground", { isBackground: false })] };
     expect(renderLines(manager, "foreground", () => "background")).toBe("");
   });
 
-  // Also covers scheduler-spawned agents (isBackground=true, no `invocation`
+  // Also covers direct manager spawns (isBackground=true, no `invocation`
   // snapshot): if the filter still keyed off `invocation.runInBackground` —
   // #118's original approach — this would wrongly vanish.
   it("renders background agents in 'background' mode", () => {
@@ -371,10 +360,9 @@ describe("AgentWidget cost display", () => {
   });
 
   it("shows stats for an agent nobody is tracking live", () => {
-    // A scheduled agent has no activity entry — it spawns through the manager
-    // directly — and used to render with no tokens and no cost at all.
+    // A direct manager spawn has no activity entry and used to render without usage.
     const running = {
-      id: "sched", type: "general-purpose", description: "scheduled agent", status: "running",
+      id: "direct", type: "general-purpose", description: "direct spawn", status: "running",
       toolUses: 1, startedAt: Date.now(),
       lifetimeUsage: { input: 1000, output: 200, cacheWrite: 0, cost: 0.0042 },
       compactionCount: 0,

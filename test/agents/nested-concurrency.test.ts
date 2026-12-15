@@ -2,22 +2,22 @@
 // spawns over it; see the guard in AgentManager.spawn.
 
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { AgentManager } from "../src/agent-manager.js";
-import { createNestedSubagentTools } from "../src/nested-tools.js";
+import { AgentManager } from "../../src/agents/agent-manager.ts";
+import { createNestedSubagentTools } from "../../src/agents/nested-tools.ts";
 
-vi.mock("../src/agent-runner.js", () => ({
+vi.mock("../../src/agents/agent-runner.ts", () => ({
   runAgent: vi.fn(),
   resumeAgent: vi.fn(),
 }));
 
-vi.mock("../src/worktree.js", () => ({
+vi.mock("../../src/agents/worktree.ts", () => ({
   createWorktree: vi.fn(),
   cleanupWorktree: vi.fn(() => ({ hasChanges: false })),
   pruneWorktrees: vi.fn(),
   isWorktreeIsolationEnabled: vi.fn(() => true),
 }));
 
-import { runAgent } from "../src/agent-runner.js";
+import { runAgent } from "../../src/agents/agent-runner.ts";
 
 const mockPi = {} as any;
 const mockCtx = { cwd: "/tmp" } as any;
@@ -97,21 +97,6 @@ describe("maxConcurrentNested", () => {
 
     const id = top(manager, "a");
     expect(manager.getRecord(id)?.status).toBe("running");
-  });
-
-  it("neither counts nor refuses a workflow's agents, which have their own cap", () => {
-    controllableRuns();
-    manager = new AgentManager(undefined, 10);
-    manager.setMaxConcurrentNested(2);
-    // Workflow agents can carry a parentAgentId; the workflowId is what exempts them.
-    nested(manager, "wf-1", { workflowId: "wf" });
-    nested(manager, "wf-2", { workflowId: "wf" });
-    nested(manager, "wf-3", { workflowId: "wf" });
-
-    expect(() => nested(manager, "child-1")).not.toThrow();
-    expect(() => nested(manager, "child-2")).not.toThrow();
-    // Nested children are at the limit, and a workflow agent still starts.
-    expect(() => nested(manager, "wf-4", { workflowId: "wf" })).not.toThrow();
   });
 
   it("is unlimited at 0", () => {

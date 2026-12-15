@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { resolveAgentInvocationConfig, resolveJoinMode } from "../src/invocation-config.js";
-import type { AgentConfig } from "../src/types.js";
+import { resolveAgentInvocationConfig, resolveJoinMode } from "../../src/agents/invocation-config.ts";
+import type { AgentConfig } from "../../src/agents/types.ts";
 
 function makeConfig(overrides: Partial<AgentConfig> = {}): AgentConfig {
   return {

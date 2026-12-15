@@ -3,12 +3,12 @@ import { join } from "node:path";
 import { cleanupSessionResources } from "@earendil-works/pi-ai";
 import { AgentSession, SessionManager } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { AgentManager } from "../src/agent-manager.js";
-import { AGENT_RECORD_ENTRY_TYPE } from "../src/agent-record-entry.js";
-import { runAgent } from "../src/agent-runner.js";
-import { registerAgents } from "../src/agent-types.js";
-import subagents from "../src/index.js";
-import type { AgentConfig } from "../src/types.js";
+import { AgentManager } from "../../src/agents/agent-manager.ts";
+import { AGENT_RECORD_ENTRY_TYPE } from "../../src/agents/agent-record-entry.ts";
+import { runAgent } from "../../src/agents/agent-runner.ts";
+import { registerAgents } from "../../src/agents/agent-types.ts";
+import subagents from "../../src/agents/index.ts";
+import type { AgentConfig } from "../../src/agents/types.ts";
 import { ctx, type Hermetic, hermeticDir, makePi } from "./helpers/boot-extension.js";
 import { registerFauxProvider } from "./helpers/pi-ai.js";
 
@@ -31,7 +31,7 @@ describe("delegation history", () => {
     return result.structuredContent.path as string;
   };
   beforeEach(() => {
-    env = hermeticDir({ settings: { schedulingEnabled: false, workflowsEnabled: false, outputTranscript: false } });
+    env = hermeticDir({ settings: { outputTranscript: false } });
     boot = makePi();
     parent = SessionManager.inMemory(env.dir);
     fake = registerFauxProvider({ provider: "faux", models: [{ id: "faux-1", contextWindow: 200_000 }] });

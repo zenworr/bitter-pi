@@ -9,17 +9,16 @@ import {
   createMcpExtension,
   createCodemodeExtension,
   DefaultResourceLoader,
+  ModelRuntime,
   SessionManager,
   SettingsManager,
 } from "@earendil-works/pi-coding-agent";
-import {
-  createAssistantMessageEventStream,
-  getModel,
-} from "@earendil-works/pi-ai/compat";
+import { InMemoryCredentialStore } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
-import extension from "../src/index.ts";
+import extension from "../../extensions/jobs.ts";
+import { scriptedProvider } from "./rpc-e2e/provider.ts";
 
-process.env.OPENAI_API_KEY = "fixture-not-a-real-key";
+process.env.PI_OFFLINE = "1";
 // Real Pi routing and Code Mode with a scripted provider; no credentials required.
 for (const mode of [
   "busy-pair",
@@ -44,6 +43,7 @@ for (const mode of [
     t.after(() => rmSync(cwd, { recursive: true, force: true }));
     const settingsManager = SettingsManager.inMemory({
       defaultTools: ["+codemode"],
+      cacheWarming: "off",
     });
     let hits = 0,
       first = false,
@@ -70,6 +70,7 @@ for (const mode of [
       cwd,
       agentDir,
       settingsManager,
+      noExtensions: true,
       noSkills: true,
       noThemes: true,
       noPromptTemplates: true,
@@ -88,10 +89,7 @@ for (const mode of [
                       source: "fixture",
                       config: {
                         command: process.execPath,
-                        args: [
-                          new URL("./inbox.mjs", import.meta.url).pathname,
-                          inbox,
-                        ],
+                        args: [join(import.meta.dirname, "inbox.mjs"), inbox],
                       },
                     },
                   ],
@@ -99,30 +97,23 @@ for (const mode of [
               }),
             ]
           : []),
-        ...(process.env.BACKGROUND_PACK_PATH ? [] : [extension]),
+        extension,
         (pi) => {
           gatePi = pi;
         },
       ],
-      ...(process.env.BACKGROUND_PACK_PATH
-        ? { additionalExtensionPaths: [process.env.BACKGROUND_PACK_PATH] }
-        : {}),
     });
     await resourceLoader.reload();
-    const manager = SessionManager.inMemory(cwd);
-    const { session } = await createAgentSession({
-      model: getModel("openai", "gpt-4o"),
-      cwd,
-      agentDir,
-      resourceLoader,
-      settingsManager,
-      sessionManager: manager,
+    assert.deepEqual(resourceLoader.getExtensions().errors, []);
+    const modelRuntime = await ModelRuntime.create({
+      credentials: new InMemoryCredentialStore(),
+      modelsPath: null,
+      refreshOnCreate: false,
     });
     let calls = 0;
-    session.agent.streamFunction = (m, c) => {
+    async function reply(messages) {
       const n = ++calls;
-      observed.push(JSON.stringify(c.messages));
-      const s = createAssistantMessageEventStream();
+      observed.push(JSON.stringify(messages));
       const code =
         mode === "cleanup"
           ? n === 1
@@ -133,47 +124,24 @@ for (const mode of [
             : ["idle-job", "cancel-tree", "stale-token"].includes(mode)
               ? `return await tools.background_run({command:"while ! test -f gate; do sleep .02; done; printf fixture-job-value; exit 23",wakeOnExit:true})`
               : `const name=(await searchTools('ticket-reader')).find(t=>t.name==='ticket_reader').name; const ids=[]; for (const v of ['blue-evidence','green-evidence']) ids.push((await tools.background_watch({tool:v==='blue-evidence'?'ticket-reader':name,args:{v},filter:'.'})).id); return ids`;
-      const msg = {
-        role: "assistant",
-        content:
-          n === 1 || (mode === "cleanup" && n === 3)
-            ? [
-                {
-                  type: "toolCall",
-                  id: `step-${n}`,
-                  name: "codemode",
-                  arguments: { code },
-                },
-              ]
-            : [{ type: "text", text: "ack" }],
-        api: m.api,
-        provider: m.provider,
-        model: m.id,
-        usage: {
-          input: 0,
-          output: 0,
-          cacheRead: 0,
-          cacheWrite: 0,
-          totalTokens: 0,
-          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-        },
-        stopReason:
-          n === 1 || (mode === "cleanup" && n === 3) ? "toolUse" : "stop",
-        timestamp: Date.now(),
-      };
-      s.push({ type: "start", partial: msg });
-      const end = () => {
-        s.push({ type: "done", reason: msg.stopReason, message: msg });
-        s.end();
-      };
-      if (
-        n === 2 &&
-        ["busy-pair", "reject-draft", "dispose-ready"].includes(mode)
-      )
-        unblock = end;
-      else setImmediate(end);
-      return s;
-    };
+      if (n === 1 || (mode === "cleanup" && n === 3)) return { code };
+      if (n === 2 && ["busy-pair", "reject-draft", "dispose-ready"].includes(mode))
+        await new Promise((resolve) => { unblock = resolve; });
+      return { text: "ack" };
+    }
+    modelRuntime.registerNativeProvider(scriptedProvider(reply));
+    const manager = SessionManager.inMemory(cwd);
+    const model = modelRuntime.getModel("script", "main");
+    assert.ok(model);
+    const { session } = await createAgentSession({
+      modelRuntime,
+      model,
+      cwd,
+      agentDir,
+      resourceLoader,
+      settingsManager,
+      sessionManager: manager,
+    });
     session.subscribe((e) => {
       if (e.type === "agent_settled") first = true;
     });
@@ -214,10 +182,6 @@ for (const mode of [
         assert.equal(calls, 3);
         assert.match(observed[2], /mcp-nonce/);
         assert.doesNotMatch(observed[2], /not-for-provider/);
-        await session.extensionRunner.emit({
-          type: "session_shutdown",
-          reason: "quit",
-        });
         return;
       }
       if (["idle-job", "cancel-tree", "stale-token"].includes(mode)) {
@@ -312,7 +276,7 @@ for (const mode of [
       // Both results share one reminder, not one per watch.
       assert.equal(observed[2].match(/self-contained/g)?.length, 1);
     } finally {
-      if (mode === "cleanup")
+      if (mode === "cleanup" || mode === "mcp")
         await session.extensionRunner.emit({
           type: "session_shutdown",
           reason: "quit",

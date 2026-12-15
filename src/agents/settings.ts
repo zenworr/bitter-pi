@@ -12,8 +12,8 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
-import { NO_FALLBACK } from "./agent-types.js";
-import type { AgentMentionMode, CacheRetentionSetting, JoinMode, SessionLayout, ViewerMarkdownMode, WidgetMode } from "./types.js";
+import { NO_FALLBACK } from "./agent-types.ts";
+import type { AgentMentionMode, CacheRetentionSetting, JoinMode, SessionLayout, ViewerMarkdownMode, WidgetMode } from "./types.ts";
 
 export interface SubagentsSettings {
   maxConcurrent?: number;
@@ -40,10 +40,9 @@ export interface SubagentsSettings {
    */
   maxConcurrentForeground?: number;
   /**
-   * Cap on running nested children (outside workflows) — `0` = unlimited,
+   * Cap on running nested children — `0` = unlimited,
    * default 10. A nested spawn over it is refused, not queued, and the parent
-   * is told to do the work itself (#352). Top-level and workflow agents neither
-   * count nor are refused.
+   * is told to do the work itself (#352). Top-level agents are unaffected.
    */
   maxConcurrentNested?: number;
   /**
@@ -55,7 +54,7 @@ export interface SubagentsSettings {
   graceTurns?: number;
   /**
    * How long a headless parent (`pi -p`, JSON mode) waits, in minutes, for
-   * background agents and workflows after its turn ends before stopping them —
+   * background agents after its turn ends before stopping them —
    * `0` = no limit, the default. Claude Code's equivalent ceiling is 10 minutes
    * (`CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS`), so `10` matches it.
    */
@@ -78,15 +77,6 @@ export interface SubagentsSettings {
    * what "unspecified" means.
    */
   backgroundByDefault?: boolean;
-  /**
-   * Master switch for the schedule subagent feature. Defaults to `true`.
-   * When `false`: the `Agent` tool's `schedule` param + its guideline are
-   * stripped from the tool spec at registration (zero LLM-context cost), the
-   * scheduler doesn't bind to the session, and the `/agents → Scheduled jobs`
-   * menu entry is hidden. Schema-level removal applies at extension load
-   * (next pi session); runtime menu/runtime-fire short-circuit is immediate.
-   */
-  schedulingEnabled?: boolean;
   /**
    * When true, the effective model of each subagent spawn is validated
    * against `enabledModels` from pi's settings — both global
@@ -140,18 +130,6 @@ export interface SubagentsSettings {
    */
   toolDescriptionMode?: ToolDescriptionMode;
   /**
-   * Where the SubagentWorkflow script reference reaches the model. "inline"
-   * (default) puts it in the tool description, where the model cannot skip it.
-   * "skill" saves about 4k tokens every session: one line points at the
-   * bundled `workflow-authoring` skill file by path instead, and the model has
-   * to choose to read it before writing a script — a model that does not
-   * writes the script without the reference. "deferred" keeps the tool out of
-   * the tool spec until pi's `tool_search` loads it, then carries the inline
-   * reference; it needs `tool_search` active. Read once at tool registration;
-   * applies on the next pi session.
-   */
-  workflowToolExposure?: WorkflowToolExposureMode;
-  /**
    * Whether the Claude Code-style FleetView (the navigable main+subagents list
    * rendered below the editor) is shown. Defaults to `true`. Pure-UI: when off,
    * the list never registers and the global key handler never captures input.
@@ -176,9 +154,8 @@ export interface SubagentsSettings {
    */
   agentMentions?: AgentMentionMode;
   /**
-   * Whether subagents persist their pi session by default, so `@handle`,
-   * `Agent({ resume })` and a workflow's `resume` can reopen an agent's
-   * conversation long after its in-memory record is gone.
+   * Whether subagents persist their pi session by default, so `@handle` and
+   * `Agent({ resume })` can reopen a conversation after its record is gone.
    * Defaults to `true`. Per-agent `persist_session:` frontmatter overrides it
    * in both directions. Turning it off restores the previous behaviour, where
    * a handle stops resolving roughly ten minutes after the agent finishes and
@@ -209,7 +186,7 @@ export interface SubagentsSettings {
    *   - `all`: show every agent (foreground + background).
    *   - `background`: hide foreground agents — they already render inline as the
    *     Agent tool result, so the widget would otherwise double-render them
-   *     (#118); everything else (background, queued, scheduled, RPC) stays.
+   *     (#118); everything else (background, queued, RPC) stays.
    *   - `off`: hide the widget entirely.
    * Defaults to `background`. Pure-UI and applied live (toggling refreshes the
    * widget).
@@ -240,30 +217,9 @@ export interface SubagentsSettings {
    * worktrees that *cannot* be created; this is the user declining one, and
    * throwing would reject exactly the calls that the `isolation: "off"` value
    * exists to tolerate. Enforced below the tool boundary, so it also covers the
-   * scheduler and the unvalidated cross-extension RPC path.
+   * unvalidated cross-extension RPC path.
    */
   worktreeIsolation?: boolean;
-  /**
-   * Master switch for scripted workflows. Defaults to `true`.
-   *
-   * Off is not a soft hide: the `SubagentWorkflow` tool is never registered, so
-   * the model is not told it exists and cannot call it, the `/agents`
-   * Workflows entry is hidden, and `--subagents-workflow-file` is refused.
-   *
-   * Absent is not the same as `true`. Unset means *auto*: on, but yielding to
-   * another extension that already offers a workflow tool, because two
-   * orchestrators in one tool spec is a worse default than none — the model
-   * has to guess which to call, and pays for both descriptions to find out.
-   * Setting it explicitly pins the answer in both directions: `true` keeps
-   * ours whatever else is loaded, `false` is off regardless. See
-   * `resolveWorkflowCollisions` in index.ts.
-   *
-   * Read once at extension init, before registration, so flipping it in
-   * `/agents → Settings` takes effect on the next pi session — the same
-   * contract `schedulingEnabled` has, and for the same reason: a tool spec is
-   * fixed once pi has it.
-   */
-  workflowsEnabled?: boolean;
   /**
    * Hard ceiling on nested subagent delegation, counted from the main session:
    * main = 0, its subagents = 1, their children = 2. Defaults to `2`; `0` or `1`
@@ -357,20 +313,6 @@ export interface SubagentsSettings {
    */
   packageAgents?: boolean | string[];
   /**
-   * The same gate for workflow scripts declared by installed pi packages
-   * (`pi.subagents.workflows`). Defaults to `true`.
-   *
-   * Deliberately separate from `packageAgents` rather than folded into it: an
-   * agent is markdown we hand to a model, a workflow is `.js` we execute. Both
-   * still sit below the package's own `extensions/`, which pi runs unsandboxed,
-   * so the default matches — but a user who wants package agents without package
-   * workflow scripts can have that without giving up either wholesale.
-   *
-   * No-op when `workflowsEnabled` is off: the tool is never registered, so there
-   * is nothing to resolve a workflow name against.
-   */
-  packageWorkflows?: boolean | string[];
-  /**
    * How much of the conversation viewer's transcript renders as Markdown.
    * Defaults to `assistant`. Applied live — the viewer's `m` key cycles this
    * same setting, so a choice made in the overlay persists like one made in
@@ -386,7 +328,6 @@ export interface SubagentsSettings {
 }
 
 export type ToolDescriptionMode = "full" | "compact" | "custom";
-export type WorkflowToolExposureMode = "skill" | "inline" | "deferred";
 
 /** Setter hooks used by applySettings to wire persisted values into in-memory state. */
 export interface SettingsAppliers {
@@ -398,12 +339,10 @@ export interface SettingsAppliers {
   setHeadlessWaitMinutes: (n: number) => void;
   setDefaultJoinMode: (mode: JoinMode) => void;
   setBackgroundByDefault: (b: boolean) => void;
-  setSchedulingEnabled: (b: boolean) => void;
   setScopeModels: (enabled: boolean) => void;
   setStrictAgentFiles: (b: boolean) => void;
   setDisableDefaultAgents: (b: boolean) => void;
   setToolDescriptionMode: (mode: ToolDescriptionMode) => void;
-  setWorkflowToolExposure: (mode: WorkflowToolExposureMode) => void;
   setFleetView: (b: boolean) => void;
   setAgentMentions: (mode: AgentMentionMode) => void;
   setRememberAgents: (b: boolean) => void;
@@ -412,7 +351,6 @@ export interface SettingsAppliers {
   setWidgetMode: (mode: WidgetMode) => void;
   setOutputTranscript: (b: boolean) => void;
   setWorktreeIsolation: (b: boolean) => void;
-  setWorkflowsEnabled: (b: boolean) => void;
   setMaxSubagentDepth: (n: number) => void;
   setFallbackSubagent: (v: string | undefined) => void;
   setReportUsage: (b: boolean) => void;
@@ -420,7 +358,6 @@ export interface SettingsAppliers {
   setShowModel: (b: boolean) => void;
   setViewerMarkdown: (mode: ViewerMarkdownMode) => void;
   setPackageAgents: (gate: boolean | string[]) => void;
-  setPackageWorkflows: (gate: boolean | string[]) => void;
 }
 
 /** Emit callback — a subset of `pi.events.emit` to keep helpers testable. */
@@ -428,7 +365,6 @@ export type SettingsEmit = (event: string, payload: unknown) => void;
 
 const VALID_JOIN_MODES: ReadonlySet<string> = new Set<JoinMode>(["async", "group", "smart"]);
 const VALID_TOOL_DESCRIPTION_MODES: ReadonlySet<string> = new Set<ToolDescriptionMode>(["full", "compact", "custom"]);
-const VALID_WORKFLOW_TOOL_EXPOSURE_MODES: ReadonlySet<string> = new Set<WorkflowToolExposureMode>(["skill", "inline", "deferred"]);
 const VALID_WIDGET_MODES: ReadonlySet<string> = new Set<WidgetMode>(["all", "background", "off"]);
 const VALID_VIEWER_MARKDOWN_MODES: ReadonlySet<string> = new Set<ViewerMarkdownMode>(["off", "assistant", "all"]);
 const VALID_AGENT_MENTION_MODES: ReadonlySet<string> = new Set<AgentMentionMode>(["model", "direct", "off"]);
@@ -474,8 +410,7 @@ export const isNumericSettingKey = (id: string): id is NumericSettingKey => Obje
  * The value each setting has when no settings file sets it, as the session
  * snapshot reports it — `/agents` → Settings resets a row to this once Del has
  * removed the key from every file. Every key is listed; `undefined` marks one
- * that is unset by default (fallback = general-purpose, workflows and package
- * gates on, and workflows still free to yield to another extension's tool).
+ * that is unset by default (fallback = general-purpose, package agents on).
  * `test/settings-defaults.test.ts` checks it against a boot with no files.
  */
 export const SETTING_DEFAULTS: { readonly [K in keyof Required<SubagentsSettings>]: SubagentsSettings[K] } = {
@@ -487,12 +422,10 @@ export const SETTING_DEFAULTS: { readonly [K in keyof Required<SubagentsSettings
   headlessWaitMinutes: 0,
   defaultJoinMode: "smart",
   backgroundByDefault: true,
-  schedulingEnabled: true,
   scopeModels: false,
   strictAgentFiles: false,
   disableDefaultAgents: false,
   toolDescriptionMode: "full",
-  workflowToolExposure: "inline",
   fleetView: true,
   agentMentions: "model",
   rememberAgents: true,
@@ -501,7 +434,6 @@ export const SETTING_DEFAULTS: { readonly [K in keyof Required<SubagentsSettings
   widgetMode: "background",
   outputTranscript: false,
   worktreeIsolation: true,
-  workflowsEnabled: undefined,
   maxSubagentDepth: 2,
   fallbackSubagent: undefined,
   reportUsage: false,
@@ -509,7 +441,6 @@ export const SETTING_DEFAULTS: { readonly [K in keyof Required<SubagentsSettings
   showModel: false,
   viewerMarkdown: "assistant",
   packageAgents: undefined,
-  packageWorkflows: undefined,
 };
 
 /**
@@ -546,9 +477,6 @@ function sanitize(raw: unknown): SubagentsSettings {
   if (typeof r.backgroundByDefault === "boolean") {
     out.backgroundByDefault = r.backgroundByDefault;
   }
-  if (typeof r.schedulingEnabled === "boolean") {
-    out.schedulingEnabled = r.schedulingEnabled;
-  }
   if (typeof r.scopeModels === "boolean") {
     out.scopeModels = r.scopeModels;
   }
@@ -560,9 +488,6 @@ function sanitize(raw: unknown): SubagentsSettings {
   }
   if (typeof r.toolDescriptionMode === "string" && VALID_TOOL_DESCRIPTION_MODES.has(r.toolDescriptionMode)) {
     out.toolDescriptionMode = r.toolDescriptionMode as ToolDescriptionMode;
-  }
-  if (typeof r.workflowToolExposure === "string" && VALID_WORKFLOW_TOOL_EXPOSURE_MODES.has(r.workflowToolExposure)) {
-    out.workflowToolExposure = r.workflowToolExposure as WorkflowToolExposureMode;
   }
   if (typeof r.fleetView === "boolean") {
     out.fleetView = r.fleetView;
@@ -604,13 +529,8 @@ function sanitize(raw: unknown): SubagentsSettings {
   if (typeof r.viewerMarkdown === "string" && VALID_VIEWER_MARKDOWN_MODES.has(r.viewerMarkdown)) {
     out.viewerMarkdown = r.viewerMarkdown as ViewerMarkdownMode;
   }
-  if (typeof r.workflowsEnabled === "boolean") {
-    out.workflowsEnabled = r.workflowsEnabled;
-  }
   const packageAgents = sanitizePackageGate(r.packageAgents);
   if (packageAgents !== undefined) out.packageAgents = packageAgents;
-  const packageWorkflows = sanitizePackageGate(r.packageWorkflows);
-  if (packageWorkflows !== undefined) out.packageWorkflows = packageWorkflows;
   if (r.fallbackSubagent === false) {
     // The only non-string spelling worth accepting: a boolean would otherwise be
     // dropped, silently leaving the PERMISSIVE default in place. Every string is
@@ -747,12 +667,10 @@ export function applySettings(s: SubagentsSettings, appliers: SettingsAppliers):
   if (typeof s.fallbackSubagent === "string") appliers.setFallbackSubagent(s.fallbackSubagent);
   if (s.defaultJoinMode) appliers.setDefaultJoinMode(s.defaultJoinMode);
   if (typeof s.backgroundByDefault === "boolean") appliers.setBackgroundByDefault(s.backgroundByDefault);
-  if (typeof s.schedulingEnabled === "boolean") appliers.setSchedulingEnabled(s.schedulingEnabled);
   if (typeof s.scopeModels === "boolean") appliers.setScopeModels(s.scopeModels);
   if (typeof s.strictAgentFiles === "boolean") appliers.setStrictAgentFiles(s.strictAgentFiles);
   if (typeof s.disableDefaultAgents === "boolean") appliers.setDisableDefaultAgents(s.disableDefaultAgents);
   if (s.toolDescriptionMode) appliers.setToolDescriptionMode(s.toolDescriptionMode);
-  if (s.workflowToolExposure) appliers.setWorkflowToolExposure(s.workflowToolExposure);
   if (typeof s.fleetView === "boolean") appliers.setFleetView(s.fleetView);
   if (s.agentMentions) appliers.setAgentMentions(s.agentMentions);
   if (typeof s.rememberAgents === "boolean") appliers.setRememberAgents(s.rememberAgents);
@@ -765,9 +683,7 @@ export function applySettings(s: SubagentsSettings, appliers: SettingsAppliers):
   if (typeof s.showCost === "boolean") appliers.setShowCost(s.showCost);
   if (typeof s.showModel === "boolean") appliers.setShowModel(s.showModel);
   if (s.viewerMarkdown) appliers.setViewerMarkdown(s.viewerMarkdown);
-  if (typeof s.workflowsEnabled === "boolean") appliers.setWorkflowsEnabled(s.workflowsEnabled);
   if (s.packageAgents !== undefined) appliers.setPackageAgents(s.packageAgents);
-  if (s.packageWorkflows !== undefined) appliers.setPackageWorkflows(s.packageWorkflows);
 }
 
 /**
