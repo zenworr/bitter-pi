@@ -143,7 +143,10 @@ function exclusions(path, policy) {
 function child(stream) {
   let name;
   for (const line of stream) {
-    if (!line.includes('"session_info"') && !line.includes('\\u')) continue;
+    // Quotes and backslashes are frequent in nested tool JSON. Check the rarer
+    // suffix first; an escaped ASCII discriminator must contain \u00XX.
+    const literal = line.includes('_info"') && line.includes('"session_info"');
+    if (!literal && (!line.includes('\\') || line.lastIndexOf('\\u00') < 0)) continue;
     /** @type {Entry} */
     const entry = JSON.parse(line.toString());
     if (entry.type === 'session_info') name = entry.name;

@@ -7,7 +7,7 @@ import { dirname, join, resolve } from 'node:path';
 import { setImmediate as tick } from 'node:timers/promises';
 
 const root = resolve(import.meta.dirname, '..');
-const suite = ['agents', 'jobs', 'checkpoints', 'history', 'archive', 'store'];
+const suite = ['agents', 'jobs', 'checkpoints', 'history', 'archive', 'store', 'receipts'];
 const rounds = 7;
 const now = () => performance.now();
 
@@ -179,6 +179,9 @@ function checkIdle(core, candidate) {
     assert(candidate.declared.includes(name), `missing declaration: ${name}`);
   }
   assert(candidate.indirect.includes('store_keys'), 'expected Code Mode-only store_keys');
+  // Compare the declaration delta, not the SDK's own evolving tool surface.
+  const extraBytes = candidate.bytes - core.bytes;
+  assert(extraBytes <= 10 * 1024, `extra tool declarations: ${extraBytes} bytes (budget: 10 KiB)`);
   function check(label, row, control, extraBranch) {
     const limits = { projections: control.projections, previews: 0, copies: control.copies,
       branches: control.branches + Number(extraBranch), lookups: 8 };

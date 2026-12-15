@@ -4,7 +4,7 @@
 
 Bitter Pi takes its cue from the Bitter Lesson. As models improve, access to computation, time, evidence and state should matter more than our guesses about how to use them. Prefer original records to inferred relevance, ordinary code to fixed workflows, explicit permissions to hidden decisions, and no extra model calls for orchestration. Measure what unused tools cost. Delete what better models make unnecessary.
 
-One Git package, six independent [Pi](https://pi.dev) extensions. Requires Pi 1.10+, Node.js 24+ and Git. No build step or external npm runtime dependencies.
+One Git package, seven independent [Pi](https://pi.dev) extensions. Requires Pi 1.10+, Node.js 24+ and Git. No build step or external npm runtime dependencies.
 
 ## Install
 
@@ -16,7 +16,7 @@ pi install git:github.com/zenworr/bitter-pi
 pi install --local git:github.com/zenworr/bitter-pi
 ```
 
-Either command enables **all six**, including cross-project Archive and provider-backed Checkpoints. For just History and Jobs, add this package object **instead** to `~/.pi/agent/settings.json` or a trusted project's `.pi/settings.json`, then start Pi:
+Either command enables **all seven**, including cross-project Archive and provider-backed Checkpoints. For just History and Jobs, add this package object **instead** to `~/.pi/agent/settings.json` or a trusted project's `.pi/settings.json`, then start Pi:
 
 ```json
 {
@@ -69,6 +69,10 @@ Bash jobs require POSIX process groups (Linux or macOS, not native Windows). Onl
 ## Store (`store`)
 
 In Code Mode (`pi --tools +codemode`), `await tools.store_keys({})` lists committed keys and character counts on this branch. Use Pi's `load(key)` to read a value.
+
+## Receipts (`receipts`)
+
+Code Mode can complete even when a nested Bash command exits nonzero. Receipts marks nested errors and cancellations in launch order, plus the longest call in a batch if it took at least five seconds. Only known names, positions, statuses and timings are added to the header; the output stays intact. No automatic retries or changes to script values. A shell pipeline that exits zero still looks successful.
 
 ## Verification
 
