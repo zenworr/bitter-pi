@@ -49,20 +49,28 @@ const { id } = await tools.Agent({
 return await tools.get_subagent_result({ agent_id: id, wait: true, timeout_ms: 5000 })
 ```
 
-Top-level agents default to background. The live roster shows up to four agents above the editor; `/agents` opens full details. A timeout ends the wait, not the agent. Direct waits leave Code Mode workers free. Use `steer_subagent` to redirect, `stop_subagent` to cancel, or `Agent` with `resume` to continue a finished run. `subagent_history_file({agent_id})` reads its conversation.
+Top-level agents default to background. Agents share a live activity area above the editor with Jobs; `/agents` opens full details. A timeout ends the wait, not the agent. Direct waits leave Code Mode workers free. Use `steer_subagent` to redirect, `stop_subagent` to cancel, or `Agent` with `resume` to continue a finished run. `subagent_history_file({agent_id})` reads its conversation.
 
 ## Jobs (`jobs`)
 
 ```js
-const { id } = await tools.background_run({ command: "npm test", wakeOnExit: true })
-return await tools.background_read({ id, waitSeconds: 5 })
+const { id } = await tools.background_run({ command: "npm test", label: "Run tests" })
+return await tools.background_read({ id, view: "status", waitSeconds: 5 })
 ```
 
 `background_watch` wakes once on job exit or a change in a polled tool result. A busy agent gets evidence after its current tools finish, before the next model request; an idle agent starts a turn. A wake cannot interrupt an in-flight model request or tool. Aborting a run pauses automatic delivery; `/background retry` retries pending evidence.
 
+`background_read({ id })` returns a bounded job tail or watch evidence. Optional views:
+
+- `view: "status"` skips the output and evidence entirely. For jobs it includes the number of bytes produced, even while running.
+- `view: "new"` returns a job's new output since the previous such read, starting at byte zero. All callers share one position per job. A blank string means no new complete text. The same tail limit applies: check `truncated` and the file reference if you need the full output.
+- For independent readers use an explicit byte `cursor` instead of a view. Default reads, explicit cursors and status checks never move the shared position. Reading never suppresses a pending wake. Tool watches cannot wait or advance a cursor.
+
 Reattaching to a job reuses its exit watch and deadline. Without a filter, the **entire** result is compared to the first sample, including changing timings. A jq filter wakes on its first non-null output (including `false` or `0`); tool errors wake directly.
 
 `background_list` or `/background status` shows activity. `background_cancel` takes a watch ID to cancel just the wake, or a job ID to stop the process group. Navigation, reload and shutdown clear work and files.
+
+Above the editor, ▶ marks a running job, ◉ a standalone watch and ! a delivery problem. A linked exit watch appears on the job row. Labels, intervals, deadlines and elapsed times fit the available columns. Expand compact tool cards for arguments and evidence. The activity area uses 2, 4, 6 or 8 rows at terminal heights under 15, 15–24, 25–39 or 40+ respectively, including any overflow line.
 
 Bash jobs require POSIX process groups (Linux or macOS, not native Windows). Only explicit watch filters require `jq`.
 

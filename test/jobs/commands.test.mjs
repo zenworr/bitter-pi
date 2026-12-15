@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { stripTerminalSequences } from "@earendil-works/pi-tui";
 import extension from "../../extensions/jobs.ts";
 import { delivery } from "../../src/jobs/notices.cjs";
 
@@ -42,12 +43,13 @@ test("real shortened job evidence retains exit metadata; expanded notices keep t
   const evidence = JSON.stringify({ jobId, exitCode: 7, signal: null, reason: "exit", output: "x".repeat(60000) });
   const handlers = {};
   const d = delivery({ on(k, fn) { handlers[k] = fn; return () => delete handlers[k]; } }, () => ({}),
-    () => [{ ...job, jobId, evidence }], () => {}, () => {});
+    () => [{ ...job, jobId, evidence, durationMs: 65321 }], () => {}, () => {});
   t.after(() => d.reset());
   d.watch();
   const [message] = handlers.agent_before_settle({ outcome: "completed", entries: [] }).entries;
   assert.match(message.content, /outputEnd/);
-  assert.equal(view(message), "✗ Verify");
+  assert.equal(view(message), "✗ Verify · 1:05");
+  assert.doesNotMatch(message.content, /durationMs/);
   const original = notice(job);
   assert.equal(view(original), "✓ Verify");
   assert.equal(view(original, true), original.content);
@@ -56,49 +58,86 @@ test("real shortened job evidence retains exit metadata; expanded notices keep t
 test("compact batches count outcomes, with problems first", () => {
   assert.equal(view(notice(...Array(50).fill(job))), "✓ 50 background results");
   const mixed = notice(job, job, { ...job, outcome: "match" }, { ...job, outcome: "tool_error" }, {});
+  mixed.details = { durationMs: 60000 };
   assert.equal(view(mixed), "✗ 1  ? 1  ◆ 1  ✓ 2 · 5 background results");
 });
 
-// ToolExecutionComponent omits structuredContent even for tools declaring an output schema.
+// Like ToolExecutionComponent: the slots share args/state, not components.
+// Real Pi omits structuredContent even for tools declaring an output schema.
 const sdkResult = text => ({ content: [{ type: "text", text }], details: {} });
-const collapsed = { expanded: false, isPartial: false };
+function card(key, args, value, options = {}) {
+  const tool = tools["background_" + key];
+  const { expanded = false, isPartial = false, width = 300, result = sdkResult(JSON.stringify(value)) } = options;
+  const ctx = { args, state: {}, expanded, isPartial, isError: false, ...options };
+  const call = tool.renderCall(args, plain, ctx);
+  const response = tool.renderResult(result, { expanded, isPartial }, plain, ctx);
+  return [...call.render(width), ...response.render(width)].map(s => s.trimEnd()).join("\n");
+}
 
-test("Pi's content-only tool results show icons only for known outcomes", () => {
-  const value = { id: "job_opaque", kind: "job", state: "finished", label: "Verify", reason: "exit", exitCode: 1, output: "details" };
-  const text = JSON.stringify(value);
-  const read = (options = collapsed, context = {}) => tools.background_read.renderResult(sdkResult(text), options, plain, context);
-  const compact = read();
-  assert.equal(compact.render(40)[0].trim(), "✗ Verify");
-  assert.equal(read({ ...collapsed, expanded: true }, { lastComponent: compact }).render(160)[0].trim(), text);
-  assert.equal(read(collapsed, { isError: true }).render(160)[0].trim(), text);
-  assert.equal(read({ ...collapsed, isPartial: true }).render(160)[0].trim(), text);
-  const summary = (tool, data) => tools[tool].renderResult(sdkResult(JSON.stringify(data)), collapsed, plain,
-    { isError: false }).render(160)[0].trim();
-  assert.equal(summary("background_read", job), "✓ Verify");
-  assert.equal(summary("background_read", { ...value, exitCode: null }), "? Verify");
-  assert.equal(summary("background_read", { id: "j", state: "running" }), "running · j");
-  assert.equal(summary("background_read", { id: "j" }), '{"id":"j"}');
-  assert.equal(summary("background_run", { id: "j" }), "registered · j");
-  assert.equal(summary("background_cancel", { id: "j", changed: false, state: "finished" }), "finished · j");
-  assert.equal(summary("background_list", { items: [job] }), "1 activity");
+test("one compact row replaces the pending call; expansion keeps raw arguments and result JSON", () => {
+  const run = { command: 'printf "hello"\nexit 7', label: "Verify", wakeOnExit: true };
+  const value = { id: "job_opaque", watchId: "watch_opaque" };
+  assert.equal(card("run", run, value, { isPartial: true }), "… Verify");
+  assert.equal(card("run", run, value), "↗ Verify");
+  assert.equal(card("run", { command: run.command }, value), "↗ Job");
+  assert.equal(card("run", run, value, { expanded: true }),
+    'background_run\ncommand: ' + run.command + '\nlabel: Verify\nwakeOnExit: true\n' + JSON.stringify(value));
+  const watch = { tool: "build", args: { target: "all" }, filter: ".ok", label: "Check" };
+  assert.equal(card("watch", watch, { id: job.id }), "◉ Check");
+  assert.equal(card("watch", { ...watch, label: undefined }, { id: job.id }), "◉ build");
+  assert.match(card("watch", watch, { id: job.id }, { expanded: true }), /args: {"target":"all"}\nfilter: \.ok/);
+  assert.equal(card("list", {}, { items: [job] }), "1 activity");
+  assert.equal(card("cancel", { id: job.id }, { id: job.id, kind: "watch", changed: true, state: "cancelled" }), "○ Watch · cancelled");
 });
 
-test("tool fallback respects the byte cap and prefers structured content", () => {
-  const render = result => tools.background_read.renderResult(result, collapsed, plain, { isError: false }).render(80)[0].trim();
-  assert.equal(render(sdkResult("not JSON")), "not JSON");
+const live = { id: "job_opaque", kind: "job", label: "Verify", state: "running" };
+const read = (v, args = {}, options) => card("read", { id: v.id, ...args }, v, options);
+
+test("read snapshots use job time and byte metadata, not tool latency or preview length", () => {
+  const status = { ...live, startedAt: 1000, bytes: 1536 };
+  assert.equal(read(status, { view: "status" }, { durationMs: 90000 }), "▶ Verify · 1.5 KiB");
+  assert.equal(read({ ...status, endedAt: 63000, state: "finished", reason: "exit", exitCode: 0 }, { view: "status" }),
+    "✓ Verify · 1:02 · 1.5 KiB");
+  const done = { ...live, state: "finished", reason: "exit", exitCode: 1, durationMs: 3500, cursor: 500, output: "界" };
+  assert.equal(read(done, { view: "new" }), "✗ Verify · 0:03 · 500 B · +3 B");
+  assert.equal(read({ ...done, output: "" }, { view: "new" }), "✗ Verify · 0:03 · 500 B · no new output");
+  assert.equal(read({ ...done, truncated: true }, { view: "new" }), "✗ Verify · 0:03 · 500 B");
+  assert.equal(read({ ...done, truncated: true }, { cursor: 125 }), "✗ Verify · 0:03 · 500 B · +375 B");
+  assert.equal(read({ ...done, output: "" }, { cursor: 500 }), "✗ Verify · 0:03 · 500 B · no new output");
+  const narrow = read({ ...live, label: "a".repeat(5000), cursor: 0 }, {}, { width: 20 });
+  assert.equal(stripTerminalSequences(narrow), "▶ aaaaaaaaaaa… · 0 B");
+});
+
+test("live elapsed time freezes at the first result and is never invented on replay", t => {
+  t.mock.timers.enable({ apis: ["Date"], now: 67000 });
+  const ctx = { executionStarted: true, state: {} }, v = { ...live, startedAt: 5000 };
+  read(v, {}, { ...ctx, expanded: true });
+  t.mock.timers.tick(10000);
+  assert.equal(read(v, {}, ctx), "▶ Verify · 1:02");
+  assert.equal(read(v), "▶ Verify");
+});
+
+test("only explicit diagnostics, never guessed outcomes or arbitrary output", () => {
+  assert.equal(read(job), "✓ Verify");
+  assert.equal(read({ ...job, source: "poll", outcome: "tool_error", evidence: "secret" }), "✗ Verify");
+  assert.equal(read({ ...job, error: "delivery failed" }), "✗ Verify · delivery failed");
+  assert.equal(read({ ...job, error: "Verify failed" }), "✗ Verify");
+  assert.equal(read({ ...job, error: "failed: " + job.id }), "✗ Verify");
+  assert.equal(read({ ...live, output: "error: panic" }), "▶ Verify");
+  assert.equal(read({ ...live, reason: "exit", exitCode: null }), "? Verify");
+  assert.equal(read({ id: job.id, kind: "watch", state: "waiting" }), "◉ Watch");
+  assert.equal(read({ ...job, kind: "watch", state: "cancelled" }), "○ Verify");
+  assert.notEqual(tools.background_read.annotations?.readOnlyHint, true);
+  assert.equal(read(live, {}, { isError: true }), "✗ Read");
+  assert.equal(read(live, {}, { isError: true, expanded: true }),
+    'background_read\nid: job_opaque\n' + JSON.stringify(live));
+});
+
+test("bounded content fallback prefers structured results and leaves unknown output for expansion", () => {
   const big = JSON.stringify({ ...job, output: "界".repeat(18000) });
-  assert.match(render(sdkResult(big)), /^\{"id"/);
-  assert.equal(render({ ...sdkResult(JSON.stringify(job)), structuredContent: { id: "j", state: "running" } }), "running · j");
-});
-
-test("structured status tools keep states readable", () => {
-  const summary = (tool, structuredContent) => tools[tool].renderResult({ structuredContent },
-    { expanded: false }, plain, {}).render(100).map(s => s.trim());
-  const live = summary("background_read", { id: "j", state: "running", label: "a".repeat(5000) });
-  assert.equal(live.length, 1);
-  assert.match(live[0], /^running · a/);
-  assert.deepEqual(summary("background_read", { ...job, error: "delivery failed" }), ["✗ Verify"]);
-  assert.deepEqual(summary("background_list", { items: [job] }), ["1 activity"]);
+  assert.equal(read(job, {}, { result: sdkResult(big) }), "? Read");
+  assert.equal(read(job, {}, { result: sdkResult("not JSON") }), "? Read");
+  assert.equal(read(job, {}, { result: { ...sdkResult(JSON.stringify(job)), structuredContent: live } }), "▶ Verify");
 });
 
 test("background menu and direct commands share status and retry actions", async () => {

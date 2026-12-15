@@ -74,7 +74,8 @@ function batch(watches) {
     lines.push(line);
     left -= size;
   }
-  const msg = { customType: NOTICE, display: true, content: lines.join("\n"), details: { batchId: randomUUID() } };
+  const durationMs = items.length === 1 ? items[0].durationMs : undefined;
+  const msg = { customType: NOTICE, display: true, content: lines.join("\n"), details: { batchId: randomUUID(), durationMs } };
   return { items, msg };
 }
 
@@ -86,7 +87,7 @@ function batch(watches) {
  * @param {() => Watch[]} ready
  * @param {(w: Watch) => void} take
  * @param {() => void} changed
- * @param {(content: string, ctx: ExtensionContext) => void} [showIdle]
+ * @param {(content: string, ctx: ExtensionContext, durationMs?: number) => void} [showIdle]
  */
 function delivery(pi, getCtx, ready, take, changed, showIdle) {
   let dialogs = 0, paused = false, running = false;
@@ -173,7 +174,7 @@ function delivery(pi, getCtx, ready, take, changed, showIdle) {
         finishProposal(true);
         // Pi 1.10 paints custom messages at start, before the hidden activation
         // becomes evidence. Mirror only confirmed idle results, never a retry.
-        if (idle && ctx?.mode === "tui" && ctx.hasUI) showIdle?.(b.msg.content, ctx);
+        if (idle && ctx?.mode === "tui" && ctx.hasUI) showIdle?.(b.msg.content, ctx, b.msg.details.durationMs);
       } else {
         // A context filter can reject every attempt. Do not start an inference loop.
         finishProposal(false);

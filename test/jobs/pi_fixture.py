@@ -19,6 +19,8 @@ def jobs_cli(home):
     (pkg / "package.json").write_text(json.dumps(manifest))
     shutil.copyfile(ROOT / entry, pkg / entry)
     shutil.copytree(ROOT / "src/jobs", pkg / "src/jobs")
+    (pkg / "src/shared").mkdir()
+    shutil.copyfile(ROOT / "src/shared/activity.ts", pkg / "src/shared/activity.ts")
 
     cli = os.getenv("PI_CLI")
     if cli:

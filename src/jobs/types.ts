@@ -12,6 +12,7 @@ export interface BackgroundItemSummary {
 }
 export interface BackgroundStatusV1 {
   readonly version: 1;
+  readonly rosterVisible?: true;
   readonly sessionId: string;
   readonly generation: string;
   readonly revision: number;
@@ -76,11 +77,13 @@ export interface OutputStream {
 }
 
 export interface Job extends JobProcess {
+  deadlineAt?: number;
   kind: "job";
   startedAt: number;
   label?: string;
   done: Promise<void>;
   readers?: Set<() => void>;
+  newCursor?: number;
   link?: string;
   answered?: boolean;
 }
@@ -93,6 +96,7 @@ export interface Watch extends Artifact {
   source: string;
   jobId?: string;
   jobFile?: string;
+  durationMs?: number;
   endedAt?: number;
   deadlineAt?: number;
   deadline?: Timer;

@@ -72,7 +72,7 @@ function setup(jobs: Job[] = [], mode: Context['mode'] = 'tui') {
   const start = () => hooks.session_start({}, ctx);
   start();
   return { ...view, app, ctx, screen, widgets, files, tui, unsubscribe, start,
-    roster: () => widgets.get('subagents') as Component,
+    roster: () => widgets.get('bitter:activity') as Component,
     key: (data: string) => key(data),
     input: (text: string, fields: Partial<InputEvent> = {}) => hooks.input({ source: 'interactive', text, ...fields }, ctx),
     menu: (...steps: string[]) => { choices.push(...steps); return commands.agents.handler('', ctx); },
@@ -159,7 +159,7 @@ describe('fleet', () => {
     expect(app.list).not.toHaveBeenCalled();
     expect(app.profiles).not.toHaveBeenCalled();
     refresh();
-    expect(screen.setWidget).toHaveBeenCalledExactlyOnceWith('subagents', expect.any(Function), { placement: 'aboveEditor' });
+    expect(screen.setWidget).toHaveBeenCalledExactlyOnceWith('bitter:activity', expect.any(Function), { placement: 'aboveEditor' });
     expect(roster().render(80).map(stripTerminalSequences)).toEqual([
       '● @explore', expect.stringMatching(/^● @helper .*0:00$/),
     ]);
@@ -176,14 +176,14 @@ describe('fleet', () => {
     await vi.waitFor(() => expect(screen.select).toHaveBeenCalledWith(expect.stringContaining('Fleet'), expect.any(Array)));
     app.list.mockReturnValue([]);
     refresh();
-    expect(widgets.get('subagents')).toBeUndefined();
+    expect(widgets.get('bitter:activity')).toBeUndefined();
     expect(screen.setStatus).toHaveBeenLastCalledWith('subagents', undefined);
     expect(key('\x02')).toBeUndefined();
     dispose();
     expect(unsubscribe).toHaveBeenCalledOnce();
   });
 
-  it('keeps four aligned rows and an exact overflow count across phone, laptop and desktop widths', () => {
+  it('keeps aligned rows and an exact overflow count across phone, laptop and desktop widths', () => {
     vi.spyOn(Date, 'now').mockReturnValue(241_000);
     const names = ['scout', 'oracle', 'worker', 'archive-proof', 'trace', 'verify', 'release'];
     const work = names.map((alias, i) => job({ alias, background: true, startedAt: 0, lastTool: i ? 'bash' : 'read',
@@ -197,17 +197,19 @@ describe('fleet', () => {
     expect(draw(40)[0]).toMatch(/^● @scout +2↻ +24⚙ +68k +32% +4:01$/);
     expect(draw(60)[0]).toMatch(/@scout +Very long.*2↻ +24⚙ +68k +32% +4:01$/);
     expect(draw(80)[0]).toMatch(/@scout +Very long.*2 turns +24 tools +68k tok +32% ctx +4:01$/);
-    expect(draw(80).slice(0, 4).map(l => l.indexOf('turns'))).toEqual(Array(4).fill(draw(80)[0].indexOf('turns')));
-    expect(draw(160).at(-1)).toBe('  +3 more · /agents');
+    expect(draw(80).slice(0, 3).map(l => l.indexOf('turns'))).toEqual(Array(3).fill(draw(80)[0].indexOf('turns')));
+    expect(draw(160).at(-1)).toBe('  +4 agents');
     for (let width = 0; width <= 180; width++) {
       const lines = roster().render(width);
-      expect(lines).toHaveLength(5);
+      expect(lines).toHaveLength(4);
       for (const l of lines) expect(visibleWidth(l)).toBeLessThanOrEqual(width);
       expect(draw(width).join(' ')).not.toMatch(/bash|read|@trace/);
     }
     tui.terminal.rows = 13;
-    expect(draw(80)).toHaveLength(3);
-    expect(draw(80).at(-1)).toBe('  +5 more · /agents');
+    expect(draw(80)).toHaveLength(2);
+    expect(draw(80).at(-1)).toBe('  +6 agents');
+    tui.terminal.rows = 42;
+    expect(draw(80)).toHaveLength(7);
   });
 
   it('uses theme colors, handles wide and untrusted text, and keeps child aliases private', () => {
@@ -224,7 +226,7 @@ describe('fleet', () => {
     expect(critical).toContain(theme.fg('error', ' 94%'));
     expect(line).not.toContain('\x1b[31m');
     expect(stripTerminalSequences(line)).toMatch(/@探索🧭 +red line/);
-    expect(stripTerminalSequences(queued)).toMatch(/^○ 子 任务 .*queued$/);
+    expect(stripTerminalSequences(queued)).toMatch(/^○ ↳ 子 任务 .*queued$/);
     expect(queued).not.toMatch(/private|turns|tools|0:00/);
     for (let width = 0; width < 100; width++) {
       for (const l of roster().render(width)) expect(visibleWidth(l)).toBeLessThanOrEqual(width);
@@ -262,7 +264,7 @@ describe('fleet', () => {
     expect(tui.requestRender).not.toHaveBeenCalled();
     clock.mockReturnValue(61_000);
     refresh();
-    expect(tui.requestRender).toHaveBeenCalledOnce();
+    expect(tui.requestRender).not.toHaveBeenCalled();
     expect(stripTerminalSequences(component.render(80)[0])).toMatch(/@explore .*1:01$/);
     expect(screen.setWidget).toHaveBeenCalledOnce();
     expect(screen.setStatus).not.toHaveBeenCalled();
@@ -370,7 +372,7 @@ describe('fleet', () => {
     const { app, refresh, widgets, screen, key, roster, menu } = setup([live]);
     Object.assign(app.settings, { widgetMode: 'all', showCost: true, showModel: true, fleetView: false });
     refresh();
-    expect(screen.setWidget).toHaveBeenCalledWith('subagents', expect.any(Function), { placement: 'aboveEditor' });
+    expect(screen.setWidget).toHaveBeenCalledWith('bitter:activity', expect.any(Function), { placement: 'aboveEditor' });
     expect(stripTerminalSequences(roster().render(100)[0])).toMatch(/@explore +<\$0.01 my-model Find things .*0:00$/);
     expect(stripTerminalSequences(roster().render(16)[0])).toMatch(/^● @explore +0:00$/);
     expect(key('\x1b[B')).toBeUndefined();
@@ -378,14 +380,14 @@ describe('fleet', () => {
     expect(screen.select.mock.calls[0][1][0]).toContain('grep my-model:high 50 tokens ~$0.0030 Find things');
     app.settings.widgetMode = 'background';
     refresh();
-    expect(widgets.get('subagents')).toBeUndefined();
+    expect(widgets.get('bitter:activity')).toBeUndefined();
     live.background = true;
     app.settings.showCost = false;
     refresh();
     expect(stripTerminalSequences(roster().render(80)[0])).toMatch(/@explore +my-model .*0:00$/);
     app.settings.widgetMode = 'off';
     refresh();
-    expect(widgets.get('subagents')).toBeUndefined();
+    expect(widgets.get('bitter:activity')).toBeUndefined();
     expect(screen.setStatus).toHaveBeenLastCalledWith('subagents', expect.stringContaining('1 active'));
     app.settings.fleetView = true;
     refresh();

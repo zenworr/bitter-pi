@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.6.0]
+
+- Agents, jobs and watches share a bounded activity area above the editor. An exit watch annotates its job instead of taking another row. The terminal uses a single clock and existing state notifications.
+- Jobs cards collapse to labeled outcomes, sizes and durations. Expand for original arguments and evidence. Agent completions show per-invocation counts when available.
+- Add optional status-only and incremental views to background_read. Existing reads, explicit byte cursors, waits and wake delivery keep their previous semantics.
+
 ## [0.5.0]
 
 - Show up to four agents above the editor, with aligned titles, turn and tool counts, own tokens, last context percentage and elapsed time. Narrow terminals use compact columns. Remove the duplicate active count while the roster is visible.
