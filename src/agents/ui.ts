@@ -43,12 +43,11 @@ function compact(text: string, width: number) {
 function entry(job: Job, settings: Settings) {
   const name = line(label(job));
   const detail = settings.widgetMode === 'all' || (settings.widgetMode === 'background' && job.background);
-  if (!detail) return { name, tool: '', start: undefined, extra: '' };
-  const tool = job.status === 'queued' ? 'queued' : compact(job.lastTool ?? '', 14);
+  if (!detail) return { name, start: undefined, extra: '' };
   const cost = settings.showCost && (job.ownUsage ?? job.usage)?.cost?.total;
   const price = cost ? (cost < 0.01 ? ' <$0.01' : ' ~$' + cost.toFixed(2)) : '';
   const model = settings.showModel && job.model ? ' ' + compact(job.model.id, 22) : '';
-  return { name, tool, start: job.startedAt, extra: price + model };
+  return { name, start: job.startedAt, extra: price + model };
 }
 
 type Entry = ReturnType<typeof entry>;
@@ -63,24 +62,20 @@ function roster(rows: Entry[], width: number, now: number, arrow: boolean, theme
   const prefix = arrow && width >= 12 ? '↓ ' : '';
   let room = width - prefix.length;
   const parts: string[] = [];
-  for (const { name, tool, start } of rows) {
+  for (const { name, start } of rows) {
     // Reserve the count before admitting another agent. Only the first name may be clipped.
     const left = rows.length - parts.length - 1;
     if (parts.length) room -= 2;
     const space = room - (left ? ('  +' + left).length : 0);
-    const time = start === undefined ? '' : elapsed(now - start);
+    let time = start === undefined ? '' : elapsed(now - start);
     const nameWidth = visibleWidth(name);
-    const spare = space - nameWidth - time.length;
-    if (spare < 0 && parts.length) break;
+    if (parts.length && nameWidth + time.length > space) break;
     if (space < 3 && nameWidth > space) return truncateToWidth('+' + rows.length, width, '…');
-    let part = paint('accent', nameWidth <= space ? name : truncateToWidth(name, space, '…'));
-    const toolWidth = visibleWidth(tool);
-    if (tool && toolWidth < spare) {
-      part += ' ' + paint('muted', tool);
-      room -= toolWidth + 1;
-    }
-    if (time && spare >= 0) part += paint('dim', time);
-    parts.push(part);
+    // Keep the first clock visible when a long alias would crowd it out.
+    if (space < time.length + 3) time = '';
+    const available = space - time.length;
+    const title = nameWidth <= available ? name : truncateToWidth(name, available, '…');
+    parts.push(paint('accent', title) + (time && paint('dim', time)));
     room -= nameWidth + time.length;
   }
   // Optional metadata never displaces an agent.
@@ -106,6 +101,9 @@ export function ui(pi: ExtensionAPI, app: API) {
   let rows: Entry[] = [];
   let below = false;
   let second: number | undefined;
+  let clock: NodeJS.Timeout | undefined;
+  let epoch = 0;
+  const tickAt = (now: number) => Math.floor((now - epoch) / 1000);
   let redraw: (() => void) | undefined;
 
   function render(jobs: Job[]) {
@@ -126,6 +124,17 @@ export function ui(pi: ExtensionAPI, app: API) {
       lastText = text;
       return;
     }
+    // Pi stops drawing frames when the parent goes idle. Share one clock across the roster.
+    const timed = next.some(row => row.start !== undefined);
+    if (timed && !clock) {
+      epoch = Date.now(); // Align cached frames with these ticks, not wall-clock seconds.
+      clock = setInterval(() => {
+        if (second !== undefined && second !== tickAt(Date.now())) redraw?.();
+      }, 1000).unref();
+    } else if (!timed && clock) {
+      clearInterval(clock);
+      clock = undefined;
+    }
     if (!next.length) {
       if (rows.length) screen.setWidget('subagents', undefined);
       rows = [];
@@ -134,8 +143,8 @@ export function ui(pi: ExtensionAPI, app: API) {
     }
     if (redraw && below === fleetView) {
       const unchanged = rows.length === next.length && rows.every((r, i) => r.name === next[i].name
-        && r.tool === next[i].tool && r.start === next[i].start && r.extra === next[i].extra);
-      if (unchanged && (second === undefined || second === Math.floor(Date.now() / 1000))) return;
+        && r.start === next[i].start && r.extra === next[i].extra);
+      if (unchanged && (second === undefined || second === tickAt(Date.now()))) return;
       rows = next;
       redraw();
       return;
@@ -147,17 +156,16 @@ export function ui(pi: ExtensionAPI, app: API) {
       const focus = 'getFocusedComponent' in tui && tui.getFocusedComponent;
       if (typeof focus === 'function') focused = () => 'getText' in (focus.call(tui) ?? {});
       redraw = () => tui.requestRender();
-      // Advance clocks on Pi frames or refreshes, never on a private timer.
       let previous: Entry[] | undefined, columns: number, lines: string[];
       return {
         render(width) {
           const now = Date.now();
-          const tick = Math.floor(now / 1000);
+          const tick = tickAt(now);
           if (previous !== rows || columns !== width || (second !== undefined && tick !== second)) {
             lines = [roster(rows, width, now, below, theme)];
             previous = rows;
             columns = width;
-            second = rows.some(r => r.start !== undefined) ? tick : undefined;
+            second = clock ? tick : undefined;
           }
           return lines;
         },

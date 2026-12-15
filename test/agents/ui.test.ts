@@ -14,7 +14,10 @@ const theme = new Theme(
   { selectedBg: 0 } as ConstructorParameters<typeof Theme>[1], '256color',
 );
 const roots: string[] = [];
+const views: ReturnType<typeof ui>[] = [];
 afterEach(() => {
+  for (const view of views.splice(0)) view.dispose();
+  vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
@@ -65,6 +68,7 @@ function setup(jobs: Job[] = [], mode: Context['mode'] = 'tui') {
   };
   app.settings.packageAgents = false;
   const view = ui(pi, app);
+  views.push(view);
   const start = () => hooks.session_start({}, ctx);
   start();
   return { ...view, app, ctx, screen, widgets, files, tui, unsubscribe, start,
@@ -156,7 +160,7 @@ describe('fleet', () => {
     expect(app.profiles).not.toHaveBeenCalled();
     refresh();
     expect(screen.setWidget).toHaveBeenCalledExactlyOnceWith('subagents', expect.any(Function), { placement: 'belowEditor' });
-    expect(stripTerminalSequences(roster().render(80)[0])).toBe('↓ @explore  @helper grep 0:00');
+    expect(stripTerminalSequences(roster().render(80)[0])).toBe('↓ @explore  @helper 0:00');
     expect(screen.setStatus).toHaveBeenCalledWith('subagents', expect.stringContaining('ctrl+b'));
     expect(key('\x02')).toBeUndefined();
     app.detach.mockReturnValue(true);
@@ -185,9 +189,11 @@ describe('fleet', () => {
     const { refresh, roster } = setup([...work, job({ status: 'completed' })]);
     refresh();
     const draw = (width: number) => stripTerminalSequences(roster().render(width)[0]);
-    expect(draw(40)).toBe('↓ @reload-check read 4:01  +6');
-    expect(draw(80)).toBe('↓ @reload-check read 4:01  @steer-cli bash 4:01  @jobs-type bash 4:01  +4');
-    expect(draw(160)).toBe('↓ ' + names.map((name, i) => '@' + name + (i ? ' bash' : ' read') + ' 4:01').join('  '));
+    expect(draw(20)).toBe('↓ @reload-… 4:01  +6');
+    expect(draw(40)).toBe('↓ @reload-check 4:01  +6');
+    expect(draw(41)).toBe('↓ @reload-check 4:01  @steer-cli 4:01  +5');
+    expect(draw(80)).toBe('↓ @reload-check 4:01  @steer-cli 4:01  @jobs-type 4:01  @archive-proof 4:01  +3');
+    expect(draw(160)).toBe('↓ ' + names.map(name => '@' + name + ' 4:01').join('  '));
     for (let width = 0; width <= 180; width++) {
       const lines = roster().render(width);
       expect(lines).toHaveLength(1);
@@ -208,9 +214,8 @@ describe('fleet', () => {
     refresh();
     const [line] = roster().render(80);
     expect(line).toContain(theme.fg('accent', '@探索🧭'));
-    expect(line).toContain(theme.fg('muted', 'read'));
     expect(line).not.toContain('\x1b[31m');
-    expect(stripTerminalSequences(line)).toBe('↓ @探索🧭 read 0:00  子 任务 queued 0:00');
+    expect(stripTerminalSequences(line)).toBe('↓ @探索🧭 0:00  子 任务 0:00');
     for (let width = 0; width < 50; width++) expect(visibleWidth(roster().render(width)[0])).toBeLessThanOrEqual(width);
   });
 
@@ -234,15 +239,18 @@ describe('fleet', () => {
     expect(component.render(10)).not.toBe(narrow);
     expect(stripTerminalSequences(component.render(80)[0])).toBe('↓ @explore 0:59');
     clock.mockReturnValue(60_000);
-    expect(stripTerminalSequences(component.render(80)[0])).toBe('↓ @explore 1:00');
-    work.lastTool = 'grep';
-    refresh();
-    expect(tui.requestRender).toHaveBeenCalledOnce();
-    expect(stripTerminalSequences(component.render(80)[0])).toBe('↓ @explore grep 1:00');
+    const minute = component.render(80);
+    expect(stripTerminalSequences(minute[0])).toBe('↓ @explore 1:00');
+    for (const tool of ['grep', 'read', undefined, 'background_watch', undefined]) {
+      work.lastTool = tool;
+      refresh();
+      expect(component.render(80)).toBe(minute);
+    }
+    expect(tui.requestRender).not.toHaveBeenCalled();
     clock.mockReturnValue(61_000);
     refresh();
-    expect(tui.requestRender).toHaveBeenCalledTimes(2);
-    expect(stripTerminalSequences(component.render(80)[0])).toBe('↓ @explore grep 1:01');
+    expect(tui.requestRender).toHaveBeenCalledOnce();
+    expect(stripTerminalSequences(component.render(80)[0])).toBe('↓ @explore 1:01');
     expect(screen.setWidget).toHaveBeenCalledOnce();
     expect(screen.setStatus).toHaveBeenCalledOnce();
     dispose();
@@ -252,6 +260,38 @@ describe('fleet', () => {
     expect(screen.setStatus).toHaveBeenCalledTimes(2);
   });
 
+  it('shares one idle clock, skips fresh frames and releases it on hide, completion and shutdown', () => {
+    vi.useFakeTimers({ now: 500 });
+    const jobs = [job({ background: true }), job({ background: true, handle: 'other' })];
+    const { app, refresh, roster, tui, dispose } = setup(jobs);
+    const initial = vi.getTimerCount();
+    setTimeout(() => roster().render(80), 1000); // Pi paints the first tick before the idle clock.
+    refresh();
+    refresh();
+    roster().render(80);
+    vi.advanceTimersByTime(1000);
+    expect(vi.getTimerCount()).toBe(initial + 1);
+    expect(tui.requestRender).not.toHaveBeenCalled();
+    expect(stripTerminalSequences(roster().render(80)[0])).toBe('↓ @explore 0:01  @other 0:01');
+    vi.advanceTimersByTime(500);
+    roster().render(80); // A frame at a wall-clock boundary must not hide the next tick.
+    vi.advanceTimersByTime(500);
+    expect(tui.requestRender).toHaveBeenCalledOnce();
+    expect(stripTerminalSequences(roster().render(80)[0])).toBe('↓ @explore 0:02  @other 0:02');
+    app.settings.widgetMode = 'off';
+    refresh();
+    expect(vi.getTimerCount()).toBe(initial);
+    app.settings.widgetMode = 'background';
+    refresh();
+    app.list.mockReturnValueOnce([]);
+    refresh();
+    expect(vi.getTimerCount()).toBe(initial);
+    refresh();
+    expect(vi.getTimerCount()).toBe(initial + 1);
+    dispose();
+    expect(vi.getTimerCount()).toBe(initial);
+  });
+
   it('bounds long metadata and keeps the alias-only view cached across clock ticks', () => {
     const clock = vi.spyOn(Date, 'now').mockReturnValue(0);
     const work = job({ background: true, lastTool: 'very_long_tool_name', model: { id: 'm'.repeat(100) } as Job['model'] });
@@ -259,7 +299,7 @@ describe('fleet', () => {
     app.settings.showModel = true;
     refresh();
     const component = roster();
-    expect(stripTerminalSequences(component.render(80)[0])).toBe('↓ @explore very_long_too… 0:00 ' + 'm'.repeat(21) + '…');
+    expect(stripTerminalSequences(component.render(80)[0])).toBe('↓ @explore 0:00 ' + 'm'.repeat(21) + '…');
     app.settings.widgetMode = 'off';
     refresh();
     const names = component.render(80);
@@ -272,13 +312,18 @@ describe('fleet', () => {
 
   it('sends changes and clears once in RPC without ANSI or a TUI component', () => {
     const work = job({ background: true, lastTool: 'read' });
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(work.startedAt);
     const { screen, refresh, dispose } = setup([work], 'rpc');
     refresh();
     refresh();
     expect(screen.setWidget).toHaveBeenCalledOnce();
     work.lastTool = 'grep';
     refresh();
-    expect(screen.setWidget).toHaveBeenLastCalledWith('subagents', ['@explore grep 0:00']);
+    expect(screen.setWidget).toHaveBeenCalledOnce();
+    expect(screen.setWidget).toHaveBeenLastCalledWith('subagents', ['@explore 0:00']);
+    clock.mockReturnValue(work.startedAt + 1000);
+    refresh();
+    expect(screen.setWidget).toHaveBeenLastCalledWith('subagents', ['@explore 0:01']);
     dispose();
     dispose();
     expect(screen.setWidget).toHaveBeenCalledTimes(3);
@@ -287,7 +332,7 @@ describe('fleet', () => {
 
   it('respects optional detail and both opt-outs without losing the status or /agents details', async () => {
     const live = job({
-      model: { id: 'my-model' } as Job['model'], thinking: 'high',
+      model: { id: 'my-model' } as Job['model'], thinking: 'high', lastTool: 'grep',
       usage: { totalTokens: 50, cost: { total: 0.003 } } as Job['usage'],
     });
     const { app, refresh, widgets, screen, key, roster, menu } = setup([live]);
@@ -298,7 +343,7 @@ describe('fleet', () => {
     expect(stripTerminalSequences(roster().render(16)[0])).toBe('@explore 0:00');
     expect(key('\x1b[B')).toBeUndefined();
     await menu();
-    expect(screen.select.mock.calls[0][1][0]).toContain('my-model:high 50 tokens ~$0.0030 Find things');
+    expect(screen.select.mock.calls[0][1][0]).toContain('grep my-model:high 50 tokens ~$0.0030 Find things');
     app.settings.widgetMode = 'background';
     refresh();
     expect(widgets.get('subagents')).toBeUndefined();

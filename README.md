@@ -70,6 +70,15 @@ Bash jobs require POSIX process groups (Linux or macOS, not native Windows). Onl
 
 In Code Mode (`pi --tools +codemode`), `await tools.store_keys({})` lists committed keys and character counts on this branch. Use Pi's `load(key)` to read a value.
 
+## Source layout
+
+Use `.ts` for Pi entry points and extension code by default. There are two exceptions, both checked by the same strict TypeScript configuration (`checkJs`):
+
+- `.mjs` runs directly in Node outside the Pi loader: Archive's worker and export code, and the Jobs `jq` worker.
+- `.cjs` is confined to the synchronous Jobs implementation. Its [entry point](extensions/jobs.ts) refreshes just those cached modules on reload. This keeps cold startup fast without leaving old helpers active after a Git update.
+
+For loader changes, test a [helper-only update and reload](test/reload/update.test.mjs) and compare cold startup **plus first use**, not just import time.
+
 ## Verification
 
 Run `npm ci --ignore-scripts`, then `npm run check` for type checks, tests and offline evaluation. `npm run bench` compares a fresh Pi and a restored long session with and without the suite. See [benchmarks](benchmarks/README.md) and [synthetic model evaluations](evals/README.md). Live model requests are opt-in.
