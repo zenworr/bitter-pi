@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.4.2]
+
+- Keep tool names in /agents instead of flashing them in the live roster. Prefer the elapsed time over a long alias on narrow terminals.
+- Keep clocks ticking when the parent goes idle, with one shared clock only while timers are shown. Tool changes no longer request redraws.
+- Document which code runs under Pi and which helpers run directly under Node.
+
 ## [0.4.1]
 
 - Add an opt-in autonomous History comparison. Models can choose whether to read synthetic evidence. Scoring checks the answer rather than a specific sequence of calls.

@@ -123,7 +123,6 @@ interface Hooks {
   child: AsyncLocalStorage<boolean>;
   ready(): void;
   children(): Job[];
-  update(): void;
   usage(value: Usage): void;
   compact(reason: string, tokensBefore: number): void;
 }
@@ -188,8 +187,7 @@ async function drive(o: ChildOptions, task: string, hooks: Hooks) {
   }, Math.min(job.maxMinutes * 60_000, 2 ** 31 - 1)).unref();
   const off = session.subscribe(e => {
     if (job.abandoned) return;
-    if (e.type === 'tool_execution_start') { job.toolUses++; job.lastTool = e.toolName; hooks.update(); }
-    // Never leave an old tool looking hung while the provider generates the next response.
+    if (e.type === 'tool_execution_start') { job.toolUses++; job.lastTool = e.toolName; }
     if (e.type === 'turn_start') {
       // A completed answer on the last allowed turn needs no wrap-up request.
       if (atCap()) {
@@ -198,7 +196,7 @@ async function drive(o: ChildOptions, task: string, hooks: Hooks) {
         return;
       }
       answer = undefined;
-      if (job.lastTool) { job.lastTool = undefined; hooks.update(); }
+      job.lastTool = undefined;
     }
     if (e.type === 'message_start' && e.message.role === 'assistant') delta = '';
     if (e.type === 'message_update' && e.assistantMessageEvent.type === 'text_delta') delta += e.assistantMessageEvent.delta;

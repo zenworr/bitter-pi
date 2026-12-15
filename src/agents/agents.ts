@@ -193,7 +193,7 @@ export class Agents {
           if (reopen) this.consume(old);
           this.records.save(j); started(); this.emit('started', j); this.refresh();
         },
-        children: () => j.profile.allowedSubagents ? this.list(j) : [], update: this.refresh,
+        children: () => j.profile.allowedSubagents ? this.list(j) : [],
         usage: u => this.usage(j, u), compact: (reason, tokensBefore) => this.emit('compacted', j, { reason, tokensBefore }),
       });
     } catch (error) { if (!signal.aborted) j.error = errorText(error); }
@@ -275,6 +275,7 @@ export class Agents {
   }
   private usage(job: Job, usage: Usage) {
     job.ownUsage = add(job.ownUsage, usage);
+    if (this.settings.showCost) this.refresh();
     for (let r: Job | undefined = job; r; r = r.owner) r.usage = add(r.usage, usage);
     if (this.settings.reportUsage && job.model && this.records.here(job)) this.pi.appendUsage({
       kind: 'subagent', provider: job.model.provider, model: job.model.id, note: job.type, usage });
