@@ -151,7 +151,9 @@ export function controller(pi) {
         scheduled = false;
         if (ctx) {
           try {
-            pi.events.emit(CHANGED, snapshot());
+            const status = snapshot();
+            if (!status.counts.waitingWatches && !status.counts.readyNotices) notices.unwatch();
+            pi.events.emit(CHANGED, status);
           } catch {
             ctx = undefined;
             void reset(true);
@@ -174,6 +176,9 @@ export function controller(pi) {
       state: kind === "job" ? "starting" : "waiting",
       startedAt: Date.now(),
     };
+    // Pi snapshots handlers before dispatch. A watch can finish while an
+    // earlier settlement handler is waiting, so don't wait for readiness.
+    if (kind === "watch") notices.watch();
     records.set(x.id, x);
     changed();
     return x;
@@ -396,6 +401,7 @@ export function controller(pi) {
       physicalJobs--;
       jobs.delete(j);
       j.resolve();
+      j.readers?.forEach((resolve) => resolve());
       if (j.reason === "cleanup_error") uncertain = true;
       if (records.has(j.id)) {
         const watch = records.get(j.link);
@@ -445,6 +451,8 @@ export function controller(pi) {
       : names.filter((n) => alias(n) === p.tool);
     if (matches.length !== 1 || ["background_run", "background_watch", "background_cancel"].includes(matches[0]))
       fail("invalid: ambiguous, recursive or unavailable source");
+    if (matches[0] === "background_read" && p.args.waitSeconds !== undefined)
+      fail("invalid: tool watches cannot use waitSeconds");
     const w = add("watch", p.label);
     Object.assign(w, {
       source: matches[0],
@@ -456,6 +464,26 @@ export function controller(pi) {
     deadline(w, p.timeoutSeconds);
     queue(w, 0);
     return { id: w.id };
+  }
+  async function waitAndRead(p, signal) {
+    externalControl();
+    signal?.throwIfAborted();
+    const j = get(p.id);
+    if (j.kind !== "job") fail("invalid: waitSeconds only applies to jobs");
+    if (!live(j)) return read(p);
+    const { promise, resolve } = Promise.withResolvers();
+    (j.readers ??= new Set()).add(resolve);
+    const timer = later(resolve, p.waitSeconds * 1000);
+    signal?.addEventListener("abort", resolve);
+    try {
+      await promise;
+    } finally {
+      cancelTimer(timer);
+      signal?.removeEventListener("abort", resolve);
+      j.readers.delete(resolve);
+    }
+    signal?.throwIfAborted();
+    return read(p);
   }
   function read(p) {
     const x = get(p.id),
@@ -558,7 +586,8 @@ export function controller(pi) {
     start,
     retry: notices.retry,
     watch,
-    read,
+    read: (p, _, signal) =>
+      p.waitSeconds === undefined ? read(p) : waitAndRead(p, signal),
     cancel,
     snapshot,
     list: ({ kind, includeFinished, after }) => {

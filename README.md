@@ -14,7 +14,7 @@ Upgrading? Restart Pi. `intent` and `/background model` are gone; old settings a
 background_run({ command: "npm test", wakeOnExit: true })
 background_watch({ tool: "build_status", args: { id: 42 } })
 background_list({})
-background_read({ id })
+background_read({ id, waitSeconds: 30 }) // Optional: wait up to 30s for job exit outside tool watches.
 background_cancel({ id })
 ```
 

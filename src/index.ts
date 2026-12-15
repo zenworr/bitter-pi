@@ -135,12 +135,12 @@ export default function background(pi) {
     "background_watch",
     "Watch a job or tool result",
     "Wake once on job exit or a tool result",
-    "Wake on jobId exit (reuses an existing watch unchanged), or poll tool with args now and every intervalSeconds (default 60). Wake once on change from the first result or on the first non-null jq filter output, even false.",
+    "Wake once on jobId exit (existing watch unchanged) or poll tool with args immediately, then every intervalSeconds (default 60). Wake on change from the first result. With a jq filter, wake on its first non-null output, even false.",
     object({
       jobId: opt(str),
-      tool: opt(T.String({ minLength: 1, description: "Tool to run on each poll." })),
+      tool: opt(T.String({ minLength: 1, description: "Bare tool name, without a namespace. Each poll runs it." })),
       args: opt(T.Object({}, { additionalProperties: true })),
-      filter: opt(str),
+      filter: opt(T.String({ minLength: 1, description: "jq on the structured result, or on a string for text tools." })),
       label,
       intervalSeconds: sec,
       timeoutSeconds: opt(
@@ -172,10 +172,11 @@ export default function background(pi) {
     "background_read",
     "Read a background result",
     "Read job output or watch evidence",
-    "Job output tail or watch evidence preview. Pass a job’s byte cursor for new output. Large results include a file path. Reading does not cancel a wake.",
+    "Job output tail or watch evidence preview. Pass the previous byte cursor for new output. Large results include a path. Reading does not cancel a wake.",
     object({
       id: str,
       cursor: opt(T.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER })),
+      waitSeconds: opt(T.Integer({ minimum: 1, description: "Jobs only. Wait for exit up to this many seconds, then return current state." })),
     }),
     c.read,
     { annotations: { readOnlyHint: true } },

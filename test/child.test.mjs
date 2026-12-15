@@ -39,6 +39,24 @@ async function until(fn) {
   assert.fail("Timed out");
 }
 
+test("only live watches need a settlement preview, starting before readiness", async (t) => {
+  const { bg, ctx, owner, handlers } = child(t, { isIdle: () => false });
+  const armed = () => handlers.has("agent_before_settle");
+  assert.equal(armed(), false);
+  const job = await bg.start({ command: "sleep 15" }, ctx);
+  assert.equal(armed(), false);
+  const watch = await bg.watch({ jobId: job.id }, ctx);
+  assert.equal(armed(), true);
+  bg.cancel(watch);
+  await Promise.resolve();
+  assert.equal(armed(), false);
+  await bg.watch({ jobId: job.id }, ctx);
+  assert.equal(armed(), true);
+  owner.close();
+  owner.open();
+  assert.equal(armed(), false);
+});
+
 test("an idle child wake is delivered only through the tracked runner", async (t) => {
   const { bg, ctx, owner, handlers, sent } = child(t);
   const { watchId } = await bg.start({ command: "echo proof", wakeOnExit: true }, ctx);

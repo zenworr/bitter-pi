@@ -39,6 +39,7 @@ function fixture(t) {
     () => {},
   );
   const add = () => {
+    d.watch();
     items.push({
       id: `w_${items.length}`,
       state: "ready",

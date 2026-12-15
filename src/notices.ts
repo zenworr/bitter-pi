@@ -56,6 +56,7 @@ function render(w, budget) {
 }
 export function delivery(pi, getCtx, ready, take, changed) {
   let timer,
+    offSettle,
     offContext,
     claim,
     proposal,
@@ -202,7 +203,7 @@ export function delivery(pi, getCtx, ready, take, changed) {
     }
     activate(pending);
   }
-  pi.on("agent_before_settle", (e) => {
+  function beforeSettle(e) {
     if (e.outcome !== "completed" || claim || proposal) return;
     const pending = ready();
     if (pending.length) {
@@ -222,7 +223,11 @@ export function delivery(pi, getCtx, ready, take, changed) {
         continue: true,
       };
     }
-  });
+  }
+  function unwatch() {
+    offSettle?.();
+    offSettle = undefined;
+  }
   function activate(items) {
     const key = randomUUID();
     claim = { key, items };
@@ -308,6 +313,10 @@ export function delivery(pi, getCtx, ready, take, changed) {
     if (ready().length) later();
   });
   return {
+    watch() {
+      offSettle ??= pi.on("agent_before_settle", beforeSettle);
+    },
+    unwatch,
     notify: later,
     pending: () => !!claim,
     retry: () => {
@@ -318,6 +327,7 @@ export function delivery(pi, getCtx, ready, take, changed) {
       return pending.length;
     },
     reset() {
+      unwatch();
       proposal = undefined;
       offTurn?.();
       offTurn = undefined;

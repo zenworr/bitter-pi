@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { getEventListeners } from "node:events";
 import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -17,7 +18,7 @@ async function until(get, matches) {
   assert.fail("Timed out waiting for " + JSON.stringify(value));
 }
 
-async function setup(t) {
+async function setup(t, executeTool) {
   const cwd = await mkdtemp(join(tmpdir(), "pi-background-jobs-"));
   const events = {},
     tools = {};
@@ -37,11 +38,13 @@ async function setup(t) {
     await events.session_shutdown();
     await rm(cwd, { force: true, recursive: true });
   });
-  const call = async (name, args, dir = cwd) =>
+  const call = async (name, args, dir = cwd, signal) =>
     (
-      await tools[name].execute("test", args, undefined, undefined, {
+      await tools[name].execute("test", args, signal, undefined, {
         cwd: dir,
         sessionManager: manager,
+        tools: [...Object.values(tools), { name: "wrapper" }],
+        executeTool,
       })
     ).structuredContent;
   const read = (id, cursor) => call("background_read", { id, cursor });
@@ -75,20 +78,77 @@ test("a handle runs once, returns both streams and the exit code, and supports i
   await delay(10);
   assert.deepEqual(await p.read(id), a, "idle polls must not trigger a plain watch");
   assert.equal((await p.read(id, a.cursor)).output, "");
+  const wait = () => p.call("background_read", { id, cursor: a.cursor, waitSeconds: 5 });
+  const pending = wait();
   await writeFile(join(p.cwd, "go"), "");
-  assert.equal((await p.end(id)).exitCode, 7);
-  const b = await p.read(id, a.cursor);
+  const b = await pending;
+  assert.equal(b.exitCode, 7);
   assert.equal(b.durationMs, b.endedAt - b.startedAt);
   assert.deepEqual(
     [b.output, b.truncated, b.signal],
     ["done", undefined, null],
   );
   assert.deepEqual(await p.read(id, a.cursor), b);
+  assert.deepEqual(await wait(), b);
   assert.equal(
     (await p.end(await p.start("wc -l < count"))).output.trim(),
     "1",
   );
   assert.equal((await p.cancel(id)).changed, false);
+});
+
+test("read timeout returns a snapshot without stopping the job or changing its wake", async (t) => {
+  const p = await setup(t);
+  const { id, watchId } = await p.call("background_run", {
+    command: "printf ready; exec sleep 60",
+    wakeOnExit: true,
+  });
+  const { signal } = new AbortController();
+  const start = Date.now();
+  const r = await p.call("background_read", { id, waitSeconds: 1 }, p.cwd, signal);
+  assert.ok(Date.now() - start >= 900);
+  assert.equal(getEventListeners(signal, "abort").length, 0);
+  assert.equal(r.state, "running");
+  assert.equal(r.output, "ready");
+  assert.deepEqual(await p.read(id), r);
+  assert.equal((await p.read(watchId)).state, "waiting");
+  await assert.rejects(
+    p.call("background_read", { id: watchId, waitSeconds: 1 }),
+    /only applies to jobs/,
+  );
+});
+
+test("tool watches allow instant reads but cannot wait, even through a wrapper", async (t) => {
+  const p = await setup(t, (_, args) => p.call("background_read", args));
+  const id = await p.start("exec sleep 60");
+  const watch = (tool, args) => p.call("background_watch", { tool, args });
+  const args = { id, waitSeconds: 1 };
+  await assert.rejects(watch("background_read", args), /waitSeconds/);
+  assert.deepEqual((await p.call("background_list", { kind: "watch" })).items, []);
+  await p.cancel((await watch("background_read", { id })).id);
+  const nested = await watch("wrapper", args);
+  const r = await until(() => p.read(nested.id), (r) => r.outcome);
+  assert.match(r.evidence, /recursive background control/);
+});
+
+test("aborting a read leaves the job and other readers alone", async (t) => {
+  const p = await setup(t);
+  const id = await p.start("exec sleep 60");
+  const wait = (signal) =>
+    p.call("background_read", { id, waitSeconds: 5 }, p.cwd, signal);
+  const { signal } = new AbortController();
+  const pending = wait(signal);
+  for (let i = 0; i < 3; i++) {
+    const ctrl = new AbortController();
+    const aborted = wait(ctrl.signal);
+    setImmediate(() => ctrl.abort());
+    await assert.rejects(aborted, { name: "AbortError" });
+    assert.equal(getEventListeners(ctrl.signal, "abort").length, 0);
+  }
+  assert.equal((await p.read(id)).state, "running");
+  await p.cancel(id);
+  assert.equal((await pending).reason, "cancelled");
+  assert.equal(getEventListeners(signal, "abort").length, 0);
 });
 
 test("large output: a result shows Pi's 50 KB tail, the file holds all of it, non-ASCII intact", async (t) => {

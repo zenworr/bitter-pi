@@ -66,6 +66,7 @@ test("one wake packs hundreds of small results in order without a fixed item quo
   }));
   const d = delivery(pi, () => ({ sessionManager: { getLeafId() {} } }), () => items, () => {}, () => {});
   t.after(() => d.reset());
+  d.watch();
   const r = pi.handlers.get("agent_before_settle")({ outcome: "completed", entries: [] });
   assert.equal(r.entries.length, 1);
   assert.ok(Buffer.byteLength(r.entries[0].content) <= 51200);
