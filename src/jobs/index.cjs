@@ -1,12 +1,12 @@
 "use strict";
 const { setImmediate } = require("node:timers/promises");
-const { Type: T, Text, TruncatedText, stripTerminalSequences } = require("./host.cjs");
+const { Type: T, Text, TruncatedText, stripTerminalSequences, truncateToWidth } = require("./host.cjs");
 const { controller } = require("./controller.cjs");
 const { clean } = require("./notices.cjs");
-const { capResult } = require("./output.cjs");
+const { capResult, DEFAULT_MAX_BYTES } = require("./output.cjs");
 const { inspect } = require("./inspect.cjs");
 
-/** @import { ExtensionAPI, ExtensionContext, ExtensionToolContext, ToolDefinition } from "@earendil-works/pi-coding-agent" */
+/** @import { ExtensionAPI, ExtensionContext, ExtensionToolContext, Theme, ToolDefinition } from "@earendil-works/pi-coding-agent" */
 /** @import { Static, TProperties, TSchema, TUnknown } from "typebox" */
 
 /** @template {TProperties} P @param {P} properties */
@@ -63,21 +63,67 @@ const outputs = {
 /** @param {string} text */
 const display = (text) => clean(stripTerminalSequences(text));
 
-/** @param {string} row */
-function noticeSummary(row) {
-  try {
-    /** @type {Result<"read">} */
-    const v = JSON.parse(row);
-    const code = v.source === "job" && v.outcome === "exit" && v.evidence ? JSON.parse(v.evidence).exitCode : undefined;
-    return [v.label || v.source || "Background", v.outcome, code].filter(x => x != null).join(" ");
-  } catch {
-    return "Background · result";
+/** @param {unknown} value */
+const oneLine = value => typeof value === "string" ? display(value).replace(/\s+/gu, " ").trim() : "";
+
+// Show problems first, even when a batch is clipped to a narrow terminal.
+const marks = /** @type {const} */ ({
+  failed: ["error", "✗"], "timed out": ["warning", "◷"], cancelled: ["muted", "○"],
+  unknown: ["dim", "?"], match: ["accent", "◆"], success: ["success", "✓"],
+});
+
+/** @param {Record<string, unknown>} v @returns {keyof typeof marks} */
+function outcome(v) {
+  if (v.error) return "failed";
+  switch (v.outcome ?? v.reason) {
+    case "timeout": return "timed out";
+    case "cancelled": return "cancelled";
+    case "match": return "match";
+    case "signal": case "start_error": case "cleanup_error": case "tool_error": case "check_error": return "failed";
+    case "exit": {
+      // Full and shortened job notices both keep exit metadata in JSON evidence.
+      let job = v;
+      if (v.source === "job" && typeof v.evidence === "string") {
+        try { job = JSON.parse(v.evidence); } catch { return "unknown"; }
+      }
+      if (job?.signal || job?.error) return "failed";
+      if (!Number.isInteger(job?.exitCode)) return "unknown";
+      return job.exitCode === 0 ? "success" : "failed";
+    }
+    default: return "unknown";
   }
+}
+
+/** @param {string} content @param {Theme} theme */
+function noticeSummary(content, theme) {
+  const [, ...rows] = content.split("\n"); // Skip provenance.
+  if (!rows.length) rows.push("");
+  const counts = new Map();
+  let label = "Background";
+  for (const row of rows) {
+    let status = "unknown";
+    try {
+      const v = JSON.parse(row);
+      if (rows.length === 1) label = oneLine(v.label) || oneLine(v.source) || label;
+      status = outcome(v);
+    } catch { /* Count malformed rows as unknown. */ }
+    counts.set(status, (counts.get(status) ?? 0) + 1);
+  }
+  const parts = [];
+  for (const [status, [color, icon]] of Object.entries(marks)) {
+    const count = counts.get(status);
+    if (count) parts.push(theme.fg(color, icon) + " " + theme.fg("muted", rows.length === 1 ? label : String(count)));
+  }
+  const total = parts.length > 1 ? ` · ${rows.length}` : "";
+  return parts.join("  ") + (rows.length > 1 ? theme.fg("muted", total + " background results") : "");
 }
 
 /** @param {ExtensionAPI} pi */
 function background(pi) {
-  const c = controller(pi);
+  const c = controller(pi, (content, ctx) => {
+    const text = noticeSummary(content, ctx.ui.theme);
+    ctx.ui.notify(truncateToWidth(text, Math.max(1, (process.stdout.columns || 80) - 2)));
+  });
   /**
    * @template {Key} K
    * @param {K} key
@@ -92,14 +138,29 @@ function background(pi) {
       parameters: inputs[key], outputSchema: outputs[key], ...extras,
       renderResult(result, options, theme, context) {
         const component = context.lastComponent instanceof Text ? context.lastComponent : new Text("", 0, 0);
-        const v = result.structuredContent;
-        let summary = "";
-        if (!options.expanded && v && typeof v === "object") {
-          if ("items" in v && Array.isArray(v.items)) summary = `${v.items.length} activities`;
-          else if ("id" in v && v.id) summary = `${v.id} · ${v.reason ?? v.outcome ?? v.state ?? "registered"}`;
+        const text = result.content?.find(b => b.type === "text")?.text ?? "";
+        const compact = !options.expanded && !options.isPartial && !context.isError;
+        let v = compact ? result.structuredContent : undefined;
+        // Pi's ToolExecutionComponent forwards only content and details.
+        if (compact && v == null && result.content?.length === 1 && text &&
+            text.length <= DEFAULT_MAX_BYTES && Buffer.byteLength(text) <= DEFAULT_MAX_BYTES) {
+          try { v = JSON.parse(text); } catch { /* Show the original text below. */ }
         }
-        component.setText(summary ? theme.fg("muted", display(summary))
-          : display(result.content?.find((b) => b.type === "text")?.text ?? ""));
+        let summary = "";
+        if (v && typeof v === "object") {
+          if (key === "list" && "items" in v && Array.isArray(v.items)) summary = v.items.length === 1 ? "1 activity" : `${v.items.length} activities`;
+          else if ("id" in v && typeof v.id === "string" && v.id) {
+            const label = truncateToWidth(oneLine(v.label) || oneLine(v.id), 80);
+            if (key === "read" && (v.reason || v.outcome || v.error)) {
+              const [color, icon] = marks[outcome(v)];
+              component.setText(theme.fg(color, icon) + " " + theme.fg("muted", display(label)));
+              return component;
+            }
+            const state = key === "run" || key === "watch" ? "registered" : oneLine(v.state);
+            if (state) summary = state + " · " + label;
+          }
+        }
+        component.setText(summary ? theme.fg("muted", display(summary)) : display(text));
         return component;
       },
       async execute(_, p, signal, _update, ctx) {
@@ -134,11 +195,8 @@ function background(pi) {
 
   pi.registerMessageRenderer?.("pi-background:notice:v1", (message, options, theme) => {
     const content = String(message.content);
-    // The first line is provenance.
     if (options.expanded) return new Text(theme.fg("text", display(content)), 0, 0);
-    const rows = content.split("\n").slice(1);
-    const text = rows.length === 1 ? noticeSummary(rows[0]) : rows.length + " background results";
-    return new TruncatedText(theme.fg("muted", display(text)));
+    return new TruncatedText(noticeSummary(content, theme));
   });
   const actions = [
     { value: "status", label: "Status — inspect jobs and watches" },

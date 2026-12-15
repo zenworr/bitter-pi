@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.5.0]
+
+- Show up to four agents above the editor, with aligned titles, turn and tool counts, own tokens, last context percentage and elapsed time. Narrow terminals use compact columns. Remove the duplicate active count while the roster is visible.
+- Reset display counters on resume, without changing result or saved usage accounting. Context is unknown after compaction until a fresh response arrives.
+- Lead agent and background notifications with themed outcome symbols. Keep the underlying evidence and exit details unchanged.
+
 ## [0.4.2]
 
 - Keep tool names in /agents instead of flashing them in the live roster. Prefer the elapsed time over a long alias on narrow terminals.

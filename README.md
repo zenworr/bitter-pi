@@ -49,7 +49,7 @@ const { id } = await tools.Agent({
 return await tools.get_subagent_result({ agent_id: id, wait: true, timeout_ms: 5000 })
 ```
 
-Top-level agents default to background. The live roster fits one line; `/agents` opens full details. A timeout ends the wait, not the agent. Direct waits leave Code Mode workers free. Use `steer_subagent` to redirect, `stop_subagent` to cancel, or `Agent` with `resume` to continue a finished run. `subagent_history_file({agent_id})` reads its conversation.
+Top-level agents default to background. The live roster shows up to four agents above the editor; `/agents` opens full details. A timeout ends the wait, not the agent. Direct waits leave Code Mode workers free. Use `steer_subagent` to redirect, `stop_subagent` to cancel, or `Agent` with `resume` to continue a finished run. `subagent_history_file({agent_id})` reads its conversation.
 
 ## Jobs (`jobs`)
 

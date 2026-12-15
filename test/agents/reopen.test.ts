@@ -5,8 +5,9 @@ import {
   type AgentSession, createAgentSession, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager,
 } from '@earendil-works/pi-coding-agent';
 import { expect, it, onTestFinished, vi } from 'vitest';
+import { Agents } from '../../src/agents/agents.ts';
 import agents from '../../src/agents/index.ts';
-import type { RecordData } from '../../src/agents/types.ts';
+import type { Job, RecordData } from '../../src/agents/types.ts';
 import { project, tools, toolResults } from './helpers/print-mode-runner.ts';
 
 const read = (file: string) => readFileSync(file, 'utf8');
@@ -75,6 +76,86 @@ async function setup(settings = {}) {
   faux.setResponses(['answer one', 'answer two', 'answer three'].map(text => fauxAssistantMessage(text)));
   return { agent, result, history, restart, records, saved, configure, faux, cwd, sessionDir, profile, call, get parent() { return parent; } };
 }
+
+function trackJobs() {
+  const spawn = vi.spyOn(Agents.prototype, 'spawn');
+  onTestFinished(() => spawn.mockRestore());
+  return () => spawn.mock.results.at(-1)!.value as Job;
+}
+
+it.each([false, true])('refreshes once after queue promotion, before preflight finishes (final save throws: %s)', async fail => {
+  const t = await setup({ maxConcurrentForeground: 1 });
+  const spawn = vi.spyOn(Agents.prototype, 'spawn');
+  onTestFinished(() => spawn.mockRestore());
+  const launch = (prompt: string) => t.call('Agent', { prompt, description: prompt, subagent_type: 'audit', run_in_background: false });
+  const calls = [launch('first'), launch('second')];
+  const app = spawn.mock.contexts[0] as Agents;
+  const [first, second] = app.list();
+  await first.started;
+  expect(second.status).toBe('queued');
+  if (fail) vi.spyOn(app.records, 'save').mockImplementationOnce(() => { throw Error('final save failed'); });
+  const frames: string[][] = [];
+  app.refresh = () => { frames.push(app.running().map(j => j.status)); };
+  await first.done;
+  expect(first.status).toBe(fail ? 'error' : 'completed');
+  if (fail) expect(first.error).toBe('final save failed');
+  expect(second.session).toBeUndefined();
+  expect(frames).toEqual([['running']]);
+  await Promise.all(calls);
+  expect(frames.at(-1)).toEqual([]);
+});
+
+it('resets private roster counters on warm resume but preserves lifetime totals', async () => {
+  const t = await setup(), current = trackJobs();
+  t.faux.setResponses([
+    fauxAssistantMessage(fauxToolCall('read', { path: '.pi/subagents.json' }), { stopReason: 'toolUse' }),
+    fauxAssistantMessage('first'), fauxAssistantMessage('second'),
+  ]);
+  const { id } = await t.agent();
+  const first = current();
+  expect(first).toMatchObject({ turns: 2, runTools: 1, toolUses: 1, runTokens: first.ownUsage!.totalTokens });
+  expect(first.contextPercent).toBeLessThan(first.runTokens! / first.model!.contextWindow * 100);
+  const result = await t.agent('again', id);
+  const next = current();
+  expect(next.session).toBe(first.session);
+  expect(next).toMatchObject({ turns: 1, runTools: 0, toolUses: 1, status: 'completed' });
+  expect(next.runTokens).toBeGreaterThan(0);
+  expect(next.usage!.totalTokens).toBe(first.runTokens! + next.runTokens!);
+  expect(next.contextPercent).toBe(next.runTokens! / next.model!.contextWindow * 100);
+  for (const key of ['runTools', 'runTokens', 'contextPercent']) {
+    expect(result).not.toHaveProperty(key);
+    expect(t.saved()).not.toHaveProperty(key);
+  }
+});
+
+it('uses the physical context window behind a virtual selection', async () => {
+  const t = await setup(), current = trackJobs();
+  const model = t.parent.modelRuntime.getPhysicalModel('faux', 'reviewer')!;
+  t.parent.modelRuntime.registerVirtualModel({ provider: 'faux', id: 'router', name: 'Router',
+    route: () => ({ model, thinkingLevel: 'off' }) });
+  t.profile('audit', 'model: faux/router\nextensions: false');
+  await t.agent();
+  expect(current().contextPercent).toBe(current().runTokens! / model.contextWindow * 100);
+});
+
+it('forgets pre-compaction context without clearing invocation usage', async () => {
+  const t = await setup(), current = trackJobs();
+  let before: number | undefined;
+  t.faux.setResponses([() => {
+    const session = current().session!;
+    vi.spyOn(session.settingsManager, 'getCompactionSettings').mockReturnValue({
+      enabled: true, reserveTokens: session.model!.contextWindow, keepRecentTokens: 1,
+    });
+    return fauxAssistantMessage('answer');
+  }, () => {
+    before = current().contextPercent;
+    return fauxAssistantMessage('summary');
+  }]);
+  await t.agent();
+  expect(before).toBeGreaterThan(0);
+  expect(current().contextPercent).toBeUndefined();
+  expect(current().runTokens).toBeGreaterThan(0);
+});
 
 it.each([false, true])('revalidates model scope on unpinned resume (cold: %s)', async cold => {
   const t = await setup({ scopeModels: true });
@@ -312,7 +393,9 @@ it.each(['before_agent_start', 'tool_result'])('blocks a model switch at %s on l
     }
     return fauxAssistantMessage('retry answer');
   }));
+  const current = trackJobs();
   const refused = await t.agent('switch', id);
+  expect(current().contextPercent).toBeUndefined();
   expect.soft(models).toEqual(allowed);
   expect.soft(refused).toMatchObject({ status: 'error', error: expect.stringMatching(/model/i) });
   const retry = await t.agent('retry', id);

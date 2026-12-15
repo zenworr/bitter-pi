@@ -4,7 +4,7 @@ import { dirname, join, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import { setImmediate } from 'node:timers/promises';
 import { contentText, type Usage } from '@earendil-works/pi-ai';
-import { createAgentSession, SessionManager, type AgentSession, type ModelRuntime } from '@earendil-works/pi-coding-agent';
+import { calculateContextTokens, createAgentSession, SessionManager, type AgentSession, type ModelRuntime } from '@earendil-works/pi-coding-agent';
 import { choose } from './profiles.ts';
 import { readSaved } from './history.ts';
 import { inherited } from './prompt.ts';
@@ -185,9 +185,16 @@ async function drive(o: ChildOptions, task: string, hooks: Hooks) {
     limit('time');
     grace = setTimeout(() => job.controller.abort(), 60_000).unref();
   }, Math.min(job.maxMinutes * 60_000, 2 ** 31 - 1)).unref();
+  let selected = session.model, physical = selected;
   const off = session.subscribe(e => {
     if (job.abandoned) return;
-    if (e.type === 'tool_execution_start') { job.toolUses++; job.lastTool = e.toolName; }
+    if (e.type !== 'message_update' && selected !== session.model) {
+      selected = session.model;
+      job.contextPercent = undefined;
+    }
+    if (e.type === 'tool_execution_start') {
+      job.toolUses++; job.runTools = (job.runTools ?? 0) + 1; job.lastTool = e.toolName;
+    }
     if (e.type === 'turn_start') {
       // A completed answer on the last allowed turn needs no wrap-up request.
       if (atCap()) {
@@ -198,17 +205,31 @@ async function drive(o: ChildOptions, task: string, hooks: Hooks) {
       answer = undefined;
       job.lastTool = undefined;
     }
-    if (e.type === 'message_start' && e.message.role === 'assistant') delta = '';
+    if (e.type === 'message_start' && e.message.role === 'assistant') {
+      delta = '';
+      if (!physical || physical.provider !== e.message.provider || physical.id !== e.message.model) job.contextPercent = undefined;
+    }
     if (e.type === 'message_update' && e.assistantMessageEvent.type === 'text_delta') delta += e.assistantMessageEvent.delta;
     if (e.type === 'turn_end') {
       job.turns++;
       if (settings.graceTurns && job.turns === job.maxTurns && job.modelStopReason === 'toolUse') limit('turns');
     }
-    if (e.type === 'compaction_end' && !e.aborted && e.result) hooks.compact(e.reason, e.result.tokensBefore);
+    if (e.type === 'compaction_end' && !e.aborted && e.result) {
+      job.contextPercent = undefined;
+      hooks.compact(e.reason, e.result.tokensBefore);
+    }
     if (e.type === 'agent_settled' && e.aborted) job.error ??= 'Agent run was aborted';
     if (e.type !== 'message_end') return;
     const m = e.message;
     if (m.role !== 'assistant') return;
+    // A virtual selection's window is not the window of the model that answered.
+    physical = selected?.api === 'pi-virtual' ? session.modelRuntime.getPhysicalModel(m.provider, m.model) : selected;
+    const capacity = physical && physical.provider === m.provider && physical.id === m.model ? physical.contextWindow : 0;
+    const tokens = m.usage ? calculateContextTokens(m.usage) : 0;
+    const valid = Number.isSafeInteger(tokens) && tokens > 0;
+    if (valid) job.runTokens = (job.runTokens ?? 0) + tokens;
+    if (!Number.isSafeInteger(capacity) || capacity <= 0) job.contextPercent = undefined;
+    else if (valid && m.stopReason !== 'error' && m.stopReason !== 'aborted') job.contextPercent = tokens / capacity * 100;
     if (m.usage) hooks.usage(m.usage);
     const text = contentText(m.content, '').trim();
     const calls = m.content.some(b => b.type === 'toolCall');

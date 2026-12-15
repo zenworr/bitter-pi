@@ -86,8 +86,9 @@ function batch(watches) {
  * @param {() => Watch[]} ready
  * @param {(w: Watch) => void} take
  * @param {() => void} changed
+ * @param {(content: string, ctx: ExtensionContext) => void} [showIdle]
  */
-function delivery(pi, getCtx, ready, take, changed) {
+function delivery(pi, getCtx, ready, take, changed, showIdle) {
   let dialogs = 0, paused = false, running = false;
   /** @type {NodeJS.Timeout | undefined} */ let timer;
   /** @type {NodeJS.Timeout | undefined} */ let input;
@@ -163,13 +164,17 @@ function delivery(pi, getCtx, ready, take, changed) {
       (/** @type {{batchId?: string} | undefined} */ (m.details))?.batchId === b.msg.details.batchId);
   }
   // Only acknowledge the batch if it survives downstream drafts and context edits.
-  /** @param {Batch} b */
-  function reserve(b) {
+  /** @param {Batch} b @param {boolean} [idle] */
+  function reserve(b, idle = false) {
     for (const w of b.items) w.proposed = true;
     proposal = { batch: b, off: pi.on("context_with_system", (e, ctx) => {
       if (proposal?.batch !== b || ctx?.signal?.aborted) return;
-      if (present(b, e.messages)) finishProposal(true);
-      else {
+      if (present(b, e.messages)) {
+        finishProposal(true);
+        // Pi 1.10 paints custom messages at start, before the hidden activation
+        // becomes evidence. Mirror only confirmed idle results, never a retry.
+        if (idle && ctx?.mode === "tui" && ctx.hasUI) showIdle?.(b.msg.content, ctx);
+      } else {
         // A context filter can reject every attempt. Do not start an inference loop.
         finishProposal(false);
         if (present(b, ctx.sessionManager.buildSessionProjection().messages)) committed = b;
@@ -227,7 +232,7 @@ function delivery(pi, getCtx, ready, take, changed) {
       const prior = committed?.items.some(w => items.includes(w)) ? committed : undefined;
       if (prior) committed = undefined;
       const b = prior ?? batch(items);
-      reserve(b);
+      reserve(b, !prior);
       return { message: prior ? { ...m, content: "Background evidence above is ready." } : { ...m, ...b.msg } };
     });
     claim = { key, items: pending, off };

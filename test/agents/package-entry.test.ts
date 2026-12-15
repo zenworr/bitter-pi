@@ -34,10 +34,10 @@ it('loads, reloads and filters the package without a dispatcher', async () => {
           const theme = { fg: (_: string, value: string) => value } as Theme;
           const receipt = (expanded: boolean, others: typeof details[] = []) => render({ customType: 'subagent-notification',
             content: 'raw marker', display: true, details: { ...details, others } }, { expanded } as MessageRenderOptions, theme)!;
-          expect(receipt(false).render(40).map(s => s.trim())).toEqual(['✓ @review  done']);
+          expect(receipt(false).render(40).map(s => s.trim())).toEqual(['✓ @review']);
           expect(receipt(true).render(60).join('')).toMatch(/opaque-id.*Inspect the report.*Verified/);
           const group = receipt(false, [{ ...details, name: 'another', status: 'error' }]);
-          expect(group.render(80).join('')).toContain('1 not completed');
+          expect(group.render(80).join('').trim()).toBe('✗ @another  ✓ @review');
           for (const width of [8, 24, 40, 100]) {
             const lines = group.render(width);
             expect(lines).toHaveLength(1);

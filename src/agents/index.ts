@@ -42,16 +42,24 @@ export default function agents(pi: ExtensionAPI) {
   type Receipt = { id: string; name?: string; description: string; status: string; resultPreview?: string };
   pi.registerMessageRenderer<Receipt & { others?: Receipt[]; lostWork?: boolean }>(noticeType, (message, { expanded }, theme) => {
     const first = message.details;
-    if (!first || first.lostWork) return new Text(stripTerminalSequences(String(message.content)), 0, 0);
+    if (!first || first.lostWork) {
+      const marker = first?.lostWork ? theme.fg('warning', '○ ') : '';
+      return new Text(marker + stripTerminalSequences(String(message.content)), 0, 0);
+    }
     const all = [first, ...(first.others ?? [])];
     const label = (r: Receipt) => stripTerminalSequences(r.name ? `@${r.name}` : r.description).replace(/\s+/gu, ' ');
-    if (expanded) return new Text(all.map(r => [theme.fg('accent', label(r)), theme.fg('muted', `${r.status} · ${r.id}`),
+    // A steered wrap-up succeeded; aborted means a time or turn limit cut it short.
+    const mark = ({ status }: Receipt) => status === 'completed' || status === 'steered' ? '✓'
+      : status === 'aborted' ? '◷' : status === 'stopped' ? '○' : '✗';
+    const colors = { '✗': 'error', '◷': 'warning', '○': 'muted', '✓': 'success' } as const;
+    const icon = (symbol: keyof typeof colors) => theme.fg(colors[symbol], symbol);
+    if (expanded) return new Text(all.map(r => [icon(mark(r)) + ' ' + theme.fg('accent', label(r)), theme.fg('muted', `${r.status} · ${r.id}`),
       r.name ? stripTerminalSequences(r.description) : undefined,
       stripTerminalSequences(r.resultPreview ?? '')].filter(Boolean).join('\n')).join('\n\n'), 0, 0);
-    const failed = all.filter(r => r.status !== 'completed');
-    const summary = all.length === 1 ? `${label(first)}  ${first.status === 'completed' ? 'done' : first.status}`
-      : `${all.length} agents finished${failed.length ? ` · ${failed.length} not completed` : ''}  ${all.map(label).join('  ')}`;
-    return new TruncatedText(theme.fg(failed.length ? 'warning' : 'success', failed.length ? '! ' : '✓ ') + theme.fg('muted', summary));
+    // Put incomplete agents first so a truncated row still names the one needing attention.
+    const order = ['✗', '◷', '○', '✓'];
+    const items = all.sort((a, b) => order.indexOf(mark(a)) - order.indexOf(mark(b)));
+    return new TruncatedText(items.map(r => icon(mark(r)) + ' ' + theme.fg('muted', label(r))).join('  '));
   });
 
   function take() {
