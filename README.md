@@ -34,7 +34,7 @@ Use plain `extensions/<name>.ts` paths. **A `+path` alone still loads everything
 ## History, Checkpoints and Archive
 
 - **History** (`history`) reads the current branch. `history_file({})` returns `{path, count}` for read-only JSONL, oldest first, including messages, tool arguments and results from before compaction. Read it in the same run (same script in Code Mode).
-- **Checkpoints** (`checkpoints`) changes what the model carries forward. Pi decides when to compact. `/compact` requests it now; `/compact <instructions>` requests a text summary. Supported OpenAI, Codex and Anthropic models can use native checkpoints. **Background compaction and model-switch handoffs consume provider quota.** History works without Checkpoints and vice versa.
+- **Checkpoints** (`checkpoints`) changes what the model carries forward. Pi decides when to compact. `/compact` requests it now; `/compact <instructions>` requests a text summary. Supported OpenAI, Codex and Anthropic models can use native checkpoints. **Background compaction, handoffs and [checkpoint recovery](docs/migration.md) consume provider quota.** If the original checkpoint is unusable, recovery may summarize earlier branch messages and tool results with the selected model. History works without Checkpoints and vice versa.
 - **Archive** (`archive`) spans projects. `global_history_file({})` returns a JSONL path and row count for user and assistant text from Pi, Codex, Claude Code and OpenCode. Pass a row’s `session` value for local tool details. The path expires at run end; the local text cache persists. Excerpts sent to a model reach its provider. [Exclude sources or sessions before sharing](docs/migration.md#archive-privacy-and-sync).
 
 ## Agents (`agents`)

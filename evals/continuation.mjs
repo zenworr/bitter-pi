@@ -42,6 +42,7 @@ export async function pair(row, source, reader, request) {
     thinkingLevel: 'low', sessionManager: { getSessionId: randomUUID },
     modelRegistry: {
       find: () => source,
+      hasConfiguredAuth: () => true,
       streamSimple(model, context, options) {
         // Both handoffs use the real request hooks and the same checkpoint.
         // Responses rejects a compaction trigger below its 20k output limit.
@@ -58,6 +59,7 @@ export async function pair(row, source, reader, request) {
   const order = Number(row.id.at(-1)) % 2 ? ['baseline', 'current'] : ['current', 'baseline'];
   for (arm of order) {
     const summary = await handoff(pi, ctx, cp.details, deadline());
+    if (!summary) throw Error('Native handoff unavailable');
     const prompt = 'This is the handoff from the previous part of the session:\n<handoff>\n' + summary +
       '\n</handoff>\n\n' + row.question;
     const answer = await request(reader, { messages: [user(prompt)] }, { signal: deadline() });

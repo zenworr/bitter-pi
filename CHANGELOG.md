@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.7.0]
+
+- Checkpoints tolerate tool removal, schema changes and renames without changing saved sessions or signed blocks.
+- Recover a rejected checkpoint using saved text or a bounded summary of the original branch. Reuse recovered text on resume. The selected model can receive earlier branch history during recovery; see [migration notes](docs/migration.md).
+
 ## [0.6.0]
 
 - Agents, jobs and watches share a bounded activity area above the editor. An exit watch annotates its job instead of taking another row. The terminal uses a single clock and existing state notifications.
