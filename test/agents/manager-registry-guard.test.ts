@@ -139,9 +139,7 @@ describe("the registry spawn strips internal capabilities", () => {
     await root.lifecycle.get("session_shutdown")?.();
   });
 
-  it("refuses a forged transcript directory and config root", async () => {
-    // rootSessionId names a directory the transcript is written into, and
-    // configCwd names where agent files and memory are resolved from.
+  it("refuses a forged root session id and config root", async () => {
     const { entry, id, root, runOpts } = forge({ rootSessionId: "../../elsewhere", configCwd: "/etc" });
 
     expect(entry.getRecord(id).rootSessionId).toBeUndefined();

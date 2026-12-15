@@ -24,7 +24,7 @@ describe("Agent control surface", () => {
   let context: ReturnType<typeof ctx>;
   beforeEach(() => {
     env = hermeticDir({
-      settings: { outputTranscript: false, reportUsage: true, defaultMaxTurns: 17 },
+      settings: { reportUsage: true, defaultMaxTurns: 17 },
       agentFiles: { worker: "---\nname: worker\ndescription: Test profile.\n---\nTest.", pinned: "---\nname: pinned\ndescription: Pin.\nmodel: absent/provider\n---\nTest." },
     });
     host = makePi();
@@ -73,6 +73,7 @@ describe("Agent control surface", () => {
       model: "test/sample", thinking: "medium", maxMinutes: 4, maxTurns: 17, usage: { totalTokens: 13 }, modelStopReason: "stop",
     });
     expect(result.structuredContent).not.toHaveProperty("session");
+    expect(result.structuredContent).not.toHaveProperty("outputFile");
     expect(textOf(result)).toContain(id);
     expect(result.usage.totalTokens).toBe(13);
     expect(vi.mocked(runAgent).mock.calls[0][3]).toMatchObject({ maxTurns: 17, maxMinutes: 4 });
@@ -135,12 +136,13 @@ describe("Agent control surface", () => {
     expect(repeated.structuredContent).not.toHaveProperty("result");
   });
 
-  it("preserves saved aliases, batch shape and missing references", async () => {
+  it("preserves saved aliases, legacy output references, batch shape and missing references", async () => {
+    const outputFile = "/tmp/legacy-agent.output";
     context.sessionManager.getBranch.mockReturnValue([{ type: "custom", customType: AGENT_RECORD_ENTRY_TYPE,
-      data: { id: "abc", alias: "review", status: "completed", type: "worker", description: "done", result: "saved", startedAt: 123 },
+      data: { id: "abc", alias: "review", status: "completed", type: "worker", description: "done", result: "saved", outputFile, startedAt: 123 },
     }]);
     const read = await call("get_subagent_result", { agent_id: ["REVIEW", "abc", "missing"] });
-    expect(read.structuredContent).toMatchObject([{ id: "abc", result: "saved", saved: true }, { id: "missing", status: "error" }]);
+    expect(read.structuredContent).toMatchObject([{ id: "abc", result: "saved", outputFile, saved: true }, { id: "missing", status: "error" }]);
     expect(read.structuredContent[0]).not.toHaveProperty("usage");
     expect(read.isError).not.toBe(true);
     expect((await call("get_subagent_result", { agent_id: ["missing", "unknown"] })).isError).toBe(true);

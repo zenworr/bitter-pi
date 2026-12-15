@@ -35,7 +35,7 @@ describe("headless drain at agent_before_settle", () => {
   });
 
   async function boot(mode: string, settings: Record<string, unknown> = {}) {
-    hermetic = hermeticDir({ settings: { outputTranscript: false, ...settings } });
+    hermetic = hermeticDir({ settings });
     const booted = makePi();
     subagentsExtension(booted.pi);
     const context = ctx({ cwd: hermetic.dir, mode });

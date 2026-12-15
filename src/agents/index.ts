@@ -1,19 +1,8 @@
-/**
- * pi-agents — A pi extension providing Claude Code-style autonomous sub-agents.
- *
- * Tools:
- *   Agent             — LLM-callable: spawn a sub-agent
- *   get_subagent_result  — LLM-callable: check background agent status/result
- *   steer_subagent       — LLM-callable: send a steering message to a running agent
- *
- * Commands:
- *   /agents                 — Interactive agent management menu
- */
-
+/** Agents: structured delegation, saved sessions and the interactive /agents view. */
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
-import { type AgentBeforeSettleEvent, type AgentSession, defineTool, type ExtensionAPI, type ExtensionCommandContext, type ExtensionContext, getAgentDir } from "@earendil-works/pi-coding-agent";
+import { type AgentBeforeSettleEvent, defineTool, type ExtensionAPI, type ExtensionCommandContext, type ExtensionContext, getAgentDir } from "@earendil-works/pi-coding-agent";
 import { Container, isKeyRelease, matchesKey, type ScrollViewScrollbar, type SettingItem, Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { abortable, waitForRecords } from "./abortable.ts";
@@ -36,11 +25,9 @@ import { GroupJoinManager } from "./group-join.ts";
 import { historyFiles } from "./history.ts";
 import { isolationParam, resolveAgentInvocationConfig, resolveJoinMode } from "./invocation-config.ts";
 import { describeMention, handleBase, isReservedHandle, parseMention, resolveHandleToType, stripAgentPrefix } from "./mention.ts";
-import { runMentionClone } from "./mention-clone.ts";
 import { describeModel, type ModelRegistry, resolveModel } from "./model-resolver.ts";
 import { isScopeModelsEnabled, resolveScopedModel, resumeModelError, setScopeModelsEnabled } from "./model-scope.ts";
 import { getMaxSubagentDepth, setMaxSubagentDepth } from "./nested-tools.ts";
-import { createOutputFilePath, ensureOutputFile, getOutputTranscriptDefault, setOutputTranscriptDefault, streamToOutputFile, writeInitialEntry } from "./output-file.ts";
 import { getPackageAgentsGate, invalidatePackageCache, seedProjectTrust, setPackageAgentsGate, setProjectTrusted } from "./package-resources.ts";
 import {
   applyAndEmitLoaded,
@@ -193,7 +180,6 @@ function formatTaskNotification(record: AgentRecord, resultMaxLen: number, showC
     "<task-notification>",
     `<task-id>${record.id}</task-id>`,
     record.toolCallId ? `<tool-use-id>${escapeXml(record.toolCallId)}</tool-use-id>` : null,
-    record.outputFile ? `<output-file>${escapeXml(record.outputFile)}</output-file>` : null,
     `<status>${escapeXml(getStatusLabel(record) + getStatusNote(record))}</status>`,
     `<summary>${escapeXml(record.description)}</summary>`,
     preview ? `<result>${escapeXml(preview)}</result>` : null,
@@ -261,7 +247,6 @@ function buildNotificationDetails(record: AgentRecord, resultMaxLen: number, act
     // be stuck with the old answer.
     totalCost: getLifetimeCost(record.lifetimeUsage),
     durationMs: record.completedAt ? record.completedAt - record.startedAt : 0,
-    outputFile: record.outputFile,
     error: record.error,
     resultPreview: record.result
       ? record.result.length > resultMaxLen
@@ -694,12 +679,9 @@ export default function (pi: ExtensionAPI) {
     delete safeOptions.depth;
     delete safeOptions.maxSubagentDepth;
     delete safeOptions.configCwd;
-    // Also internal: it names a transcript directory, so a forged value would
-    // be a path-traversal primitive.
+    // History access is tied to the actual root session, never a caller-supplied ID.
     delete safeOptions.rootSessionId;
-    // Worse than rootSessionId: this one names a file to OPEN and replay as a
-    // conversation. Only the mention dispatcher may set it, and only from a
-    // path this extension itself recorded — never from anything a caller sent.
+    // Only the mention dispatcher can reopen a recorded conversation.
     delete safeOptions.resumeSessionFile;
     // Bypasses handle allocation, so a forged value would duplicate a live
     // agent's name and make `@handle` ambiguous. Same rule: dispatcher only.
@@ -980,36 +962,10 @@ export default function (pi: ExtensionAPI) {
   const mentionTypes = (): TypeInfo[] =>
     getAvailableTypes().map(name => ({ name, description: getAgentConfig(name)?.description ?? name }));
 
-  /**
-   * `@handle message` typed at the prompt addresses that agent instead of the
-   * main model — Claude Code's prompt mention, same grammar (see mention.ts).
-   *
-   * The handle names the *agent*, not one process, so one syntax covers its
-   * whole lifecycle: message it while it runs, resume it once it has finished,
-   * start it if it never ran. Everything that isn't an agent mention falls
-   * through untouched, which is what keeps `@src/foo.ts summarize this`, a bare
-   * `@handle`, and ordinary prose working. A delivered mention costs no
-   * main-model turn; the answer arrives through the ordinary completion
-   * notification either way.
-   */
+  // A direct mention never spends an extra turn rewriting the user's prompt.
+  // In print/RPC mode claiming input would suppress the main turn and its response.
   pi.on("input", async (event, ctx) => {
-    // Never claim extension-injected text as a mention.
-    if (event.source === "extension" || !isAgentMentionsEnabled()) return { action: "continue" };
-    // Claiming the turn is TUI only, matching the `@` completion that teaches
-    // the syntax. Pi defaults `session.prompt()` to source "interactive", so a
-    // headless `pi -p "@explore …"` reaches here too — and claiming it would
-    // answer with silence, which the background hold cannot fix: `handled`
-    // returns from prompt() before any turn starts, so the loop that patch wraps
-    // never runs (it holds subagents spawned by the Agent tool MID-turn, a
-    // different path). The agent would detach, `ctx.ui.notify` is a no-op
-    // outside the TUI, and print mode would exit having printed nothing.
-    //
-    // `model` mode has none of that problem: it queues a reminder and lets the
-    // turn run, so the answer is the model's own, printed as usual. It is the
-    // only branch allowed to act headlessly; everything else falls through to
-    // the main model exactly as it did before mentions existed.
-    const canDispatchDirectly = ctx.mode === "tui";
-    if (!canDispatchDirectly && getAgentMentionMode() !== "model") return { action: "continue" };
+    if (event.source === "extension" || ctx.mode !== "tui" || !isAgentMentionsEnabled()) return { action: "continue" };
 
     const mention = parseMention(event.text);
     if (!mention) return { action: "continue" };
@@ -1027,12 +983,6 @@ export default function (pi: ExtensionAPI) {
     const alias = stripAgentPrefix(mention.handle);
     const resolved = manager.resolveMention(mention.handle)
       ?? (alias ? manager.resolveMention(alias) : undefined);
-
-    // Steering and resuming are direct in every mode, so headless they are not
-    // available at all. Falling through here rather than dropping to the start
-    // path below matters: the handle names an agent that already exists, and
-    // asking the model to start another one is not what was typed.
-    if (resolved && !canDispatchDirectly) return { action: "continue" };
 
     if (resolved?.kind === "live") {
       const record = resolved.record;
@@ -1056,7 +1006,6 @@ export default function (pi: ExtensionAPI) {
           return { action: "handled" };
         }
         const resumedRecord = await startBackgroundResume(ctx, record, mention.message, {
-          outputTranscript: getAgentConfig(record.type)?.outputTranscript ?? getOutputTranscriptDefault(),
           maxTurns: resumeTurnLimit(record),
         });
         ctx.ui.notify(
@@ -1065,9 +1014,7 @@ export default function (pi: ExtensionAPI) {
         );
         return { action: "handled" };
       }
-      // A live record with no session never got far enough to continue, so it
-      // falls through to the start-fresh path below, like Claude's
-      // `no_transcript`.
+      // A failed startup has no session. A new mention can start fresh.
     }
 
     // Evicted, but its conversation is still on disk: reopen it. This is an
@@ -1128,52 +1075,6 @@ export default function (pi: ExtensionAPI) {
     const type = resolveHandleToType(typeHandle, getAvailableTypes())
       ?? (alias ? resolveHandleToType(alias, getAvailableTypes()) : undefined);
     if (!type) return { action: "continue" };
-
-    // Claude Code never starts the agent itself: `@agent-<type>` becomes an
-    // attachment asking the main model to do it, and the model writes the
-    // agent's prompt from the conversation rather than forwarding the typed
-    // text. That buys a real `Agent` tool call — transcript, per-tool widget
-    // detail, tool-use-id correlation, join grouping — and a prompt with the
-    // context a cold spawn lacks.
-    //
-    // It also costs a visible turn, spent narrating a decision the user already
-    // made by typing the handle. So the turn is taken by a clone of this
-    // conversation instead (mention-clone.ts): same messages, same system
-    // prompt, off-screen, holding only the `Agent` tool. Nothing reaches the
-    // chat, and what it starts is an ordinary top-level agent.
-    if (getAgentMentionMode() === "model") {
-      const label = `@${handleBase(type)}`;
-      // "Prompting", not "Starting": in this mode nothing starts until the
-      // off-screen clone has taken a whole model turn writing the agent's
-      // prompt, and that wait is the one thing the chat cannot show. `direct`
-      // says "Started" because by then it has. The distinction tells the user
-      // which of the two they are waiting on.
-      ctx.ui.notify(`Prompting ${label}…`, "info");
-      // Not awaited: the clone runs a full model turn, and prompt() is blocked
-      // until this hook returns. The user gets their prompt back immediately
-      // and the agent appears in the widget when it starts.
-      const mentionCtx = branches.mentionContext(ctx);
-      void runMentionClone({ ctx: mentionCtx, type, message: mention.message, agentTool: registeredAgentTool })
-        .then(async (result) => {
-          if (result.spawned) return;
-          // A clone that could not run must not swallow the mention: start the
-          // agent the direct way rather than leaving the user with a toast and
-          // nothing running.
-          try {
-            const id = startMentioned(mentionCtx, type, mention.message);
-            // Same reason as the direct path below: the agent may still be
-            // starting, and a failure there must reach this catch.
-            await manager.awaitStartup(id);
-            ctx.ui.notify(`Started ${label} directly — ${result.error}`, "warning");
-          } catch (err) {
-            ctx.ui.notify(
-              `Could not start ${label}: ${err instanceof Error ? err.message : String(err)}`,
-              "error",
-            );
-          }
-        });
-      return { action: "handled" };
-    }
 
     try {
       // The manager's onStart/onComplete callbacks own the widget, the fleet list
@@ -1350,22 +1251,10 @@ export default function (pi: ExtensionAPI) {
   function isFleetViewEnabled(): boolean { return fleetViewEnabled; }
   function setFleetViewEnabled(b: boolean): void { fleetViewEnabled = b; fleet.setEnabled(b); }
 
-  // Claude Code-style `@handle message` prompt mentions. Read live by both the
-  // `input` hook and the stacked autocomplete provider, so the toggle applies
-  // immediately — the provider itself can never be unregistered (pi's wrapper
-  // list is append-only), it just delegates everything when this is off.
-  let agentMentionMode: AgentMentionMode = "model";
+  let agentMentionMode: AgentMentionMode = "direct";
   function getAgentMentionMode(): AgentMentionMode { return agentMentionMode; }
   function setAgentMentionMode(mode: AgentMentionMode): void { agentMentionMode = mode; }
-  // `model` and `direct` differ only in who starts a not-yet-running agent, so
-  // everything that just asks "are mentions live at all" — the suggestion list,
-  // the steer and resume branches — reads this instead of the mode.
   function isAgentMentionsEnabled(): boolean { return agentMentionMode !== "off"; }
-
-  // Project/global default for writing the subagent .output transcript lives in
-  // output-file.ts (both spawn paths read it). A custom agent's
-  // `output_transcript` frontmatter overrides it per spawn; when the frontmatter
-  // is silent, this default applies. Read live at spawn time.
 
   // ---- Join mode configuration ----
   let defaultJoinMode: JoinMode = 'smart';
@@ -1441,23 +1330,12 @@ export default function (pi: ExtensionAPI) {
     return normalizeMaxTurns(getAgentConfig(record.type)?.maxTurns ?? record.invocation?.maxTurns ?? getDefaultMaxTurns());
   }
 
-  /**
-   * Launch a detached resume of an existing agent and wire everything a
-   * re-running agent needs: transcript anchoring, activity tracking, join-mode
-   * batching, the widget/fleet refresh, and the `subagents:created` event.
-   *
-   * Shared by the Agent tool's `resume` + `run_in_background` branch and the
-   * `@handle message` prompt mention — they differ only in how they report the
-   * outcome. Returns the record, or undefined when the manager refused because
-   * the agent is still running (see AgentManager.resume).
-   *
-   * Callers must have already established that the record has a session.
-   */
+  /** Detached resume for both an Agent tool call and a direct mention. */
   async function startBackgroundResume(
     ctx: ExtensionContext,
     existing: AgentRecord,
     prompt: string,
-    opts: { outputTranscript: boolean; maxTurns?: number; maxMinutes?: number; toolCallId?: string },
+    opts: { maxTurns?: number; maxMinutes?: number; toolCallId?: string },
   ): Promise<AgentRecord | undefined> {
     const id = existing.id;
     const joinMode = resolveJoinMode(defaultJoinMode, true);
@@ -1467,18 +1345,6 @@ export default function (pi: ExtensionAPI) {
     // orchestrator's new result at a tool call that was answered runs ago.
     existing.toolCallId = opts.toolCallId;
     if (joinMode) existing.joinMode = joinMode;
-    // Reuse the agent's transcript rather than starting a fresh one: the
-    // path is deterministic per agent+session, so writing an initial entry
-    // would truncate the previous run's turns (see ensureOutputFile).
-    if (opts.outputTranscript) {
-      existing.outputFile = createOutputFilePath(ctx.cwd, id, ctx.sessionManager.getSessionId());
-      ensureOutputFile(existing.outputFile);
-    }
-    // Anchor streaming past the turns already on disk, captured BEFORE the
-    // run starts. The resumed prompt lands as an ordinary user message at
-    // this index, so it is written exactly once.
-    const transcriptAnchor = existing.session?.messages.length ?? 0;
-
     const { state: bgState, callbacks: bgCallbacks } = createActivityTracker(opts.maxTurns);
     // resumeAgent has no onSessionCreated — the session predates this run —
     // so seed it directly, or the widget shows no context % for the agent.
@@ -1496,16 +1362,6 @@ export default function (pi: ExtensionAPI) {
       onTurnEnd: bgCallbacks.onTurnEnd,
       onToolActivity: bgCallbacks.onToolActivity,
       onAssistantUsage: bgCallbacks.onAssistantUsage,
-      // Fires when the run actually starts — immediately, or on queue
-      // drain. Wiring it here (rather than after resume() returns) means a
-      // resume stopped while still queued never started streaming, so
-      // there is no subscription left behind for a later run to trip over.
-      onStarted: () => {
-        const rec = manager.getRecord(id);
-        if (opts.outputTranscript && rec?.session && rec.outputFile) {
-          rec.outputCleanup = streamToOutputFile(rec.session, rec.outputFile, id, ctx.cwd, transcriptAnchor);
-        }
-      },
     }));
     if (!record) return undefined;
     branches.start(record, anchor);
@@ -1670,7 +1526,6 @@ export default function (pi: ExtensionAPI) {
     setSessionLayout,
     setCacheRetention,
     setWidgetMode: setWidgetMode,
-    setOutputTranscript: setOutputTranscriptDefault,
     setWorktreeIsolation: setWorktreeIsolationEnabled,
     setMaxSubagentDepth: setMaxSubagentDepth,
     setFallbackSubagent: setFallbackSubagent,
@@ -1734,9 +1589,6 @@ export default function (pi: ExtensionAPI) {
     return `Start or resume an agent. Background: ID now, completion preview later. Foreground: result inline. Profile pins override arguments.\n${roster}`;
   })();
 
-  // Held rather than registered inline: the mention clone reuses this exact
-  // definition, so the agent it starts is an ordinary top-level spawn instead
-  // of a second implementation that has to be kept in step with this one.
   const agentTool = defineTool({
     name: SUBAGENT_TOOL_NAMES.AGENT,
     label: "Agent",
@@ -1888,12 +1740,10 @@ export default function (pi: ExtensionAPI) {
     // ---- Execute ----
 
     execute: async (toolCallId, toolParams, signal, onUpdate, ctx: ExtensionContext) => {
-      // Even before the manager sees a spawn, each call synchronously reloads
-      // agent definitions and prepares its transcript. Give the TUI time to
-      // process input between calls in the same model response.
+      // Give the TUI time to process input between profile reloads in a batch.
       if (ctx.mode === "tui" && !toolParams.resume) {
         const ready = interactiveStarts.wait(signal ? AbortSignal.any([signal]) : undefined);
-        if (ready !== true) ctx = branches.mentionContext(ctx);
+        if (ready !== true) ctx = branches.queuedContext(ctx);
         if (ready !== true && (!(await ready) || sessionEnded || signal?.aborted)) {
           throw new Error("Agent launch cancelled before startup.");
         }
@@ -1902,8 +1752,7 @@ export default function (pi: ExtensionAPI) {
       if (toolParams.resume !== undefined) {
         const resume = resolveResumeId(ctx, toolParams.resume);
         // A resume runs the agent under its own type. The caller's
-        // `subagent_type` is a placeholder, and what its file pins
-        // (`run_in_background`, the transcript) must not apply.
+      // Ignore the placeholder profile’s pins.
         callParams = { ...toolParams, resume, subagent_type: manager.getRecord(resume)?.type ?? toolParams.subagent_type };
       }
       // Ensure we have UI context for widget rendering
@@ -1911,17 +1760,8 @@ export default function (pi: ExtensionAPI) {
 
       reloadCustomAgents();
 
-      // A resume whose record is gone — evicted ten minutes after it finished,
-      // or lost to a reload or restart — reopens the agent from the session's
-      // saved record of it, under the same id, as Claude Code resumes from the
-      // transcript on disk. This is an ordinary spawn carrying a session file,
-      // like the `@handle` path's, so it runs through the spawn branches below
-      // and picks up the widget, fleet row, transcript, join batching and
-      // completion notification unchanged. Only the prompt, the turn and time
-      // budgets and run_in_background carry over from the call: like a live resume, it
-      // ignores `subagent_type`, model, thinking and the rest. It runs under the
-      // agent type's current prompt and tools, on the model and thinking level
-      // its own session recorded (#462) — see the model resolution below.
+      // A cold resume reuses the saved ID, session and model, but loads the current
+      // profile for tools and policy. Only the new prompt, limits and delivery apply.
       const saved = callParams.resume !== undefined && manager.getRecord(callParams.resume) === undefined
         ? findAgentRecordEntry(ctx, callParams.resume)
         : undefined;
@@ -1949,9 +1789,7 @@ export default function (pi: ExtensionAPI) {
       };
 
       const rawType = params.subagent_type as SubagentType;
-      // Single decision point for dispatch (#183): unknown, disabled and
-      // case-ambiguous types are refused here, BEFORE anything spawns, so a
-      // background call cannot start the wrong agent before the caller knows.
+      // Resolve before any launch; a live resume already owns its session.
       const dispatch = resolveSpawnType(rawType);
       // `resume` replays a stored session and ignores `subagent_type` entirely,
       // but the parameter is required by the schema — so gating it here would
@@ -1986,26 +1824,6 @@ export default function (pi: ExtensionAPI) {
       const runInBackground = resolvedConfig.runInBackground;
       const isolated = resolvedConfig.isolated;
       const isolation = resolvedConfig.isolation;
-      // Whether this spawn writes its .output transcript. Per-agent
-      // frontmatter (`output_transcript`) wins; otherwise the project/global
-      // default applies. `attachTranscript` below is the SOLE gate — every
-      // downstream consumer keys off record.outputFile being set, so no spawn
-      // path can re-enable the transcript by accident.
-      const outputTranscript = customConfig?.outputTranscript ?? getOutputTranscriptDefault();
-      const attachTranscript = (rec: AgentRecord | undefined, agentId: string): void => {
-        if (!rec || !outputTranscript) return;
-        rec.outputFile = createOutputFilePath(ctx.cwd, agentId, ctx.sessionManager.getSessionId());
-        // A reopened agent keeps its id, so this is the transcript its earlier
-        // runs wrote: append to it, as a live resume does, never truncate it.
-        if (reopenOptions) ensureOutputFile(rec.outputFile);
-        else writeInitialEntry(rec.outputFile, agentId, params.prompt, ctx.cwd);
-      };
-      // Where a reopened agent's transcript stream starts: past the turns the
-      // reopened session already holds, so its new prompt is written once and
-      // the old turns are not written again. A spawn starts from its prompt.
-      const transcriptAnchor = (session: AgentSession): number | undefined =>
-        reopenOptions ? session.messages.length : undefined;
-
       // Unconditional, not "only when it differs from the parent": a thinking
       // level reads as a property of a model, and an agent that inherited the
       // parent's model used to show the level with nothing to attach it to.
@@ -2074,8 +1892,7 @@ export default function (pi: ExtensionAPI) {
         if (!record) return controlError(`Agent not found: "${id}".`, id);
         const state = record.status === "queued" ? "queued" : params.resume || reopenOptions ? "resumed" : "started";
         return controlResult(
-          `${fallbackNote}Agent ${state} in background.\nAgent ID: ${id}\nType: ${record.type}` +
-          (record.outputFile ? `\nOutput file: ${record.outputFile}` : ""),
+          `${fallbackNote}Agent ${state} in background.\nAgent ID: ${id}\nType: ${record.type}`,
           controlData(record, false),
           { ...detailBaseFor(record), toolUses: record.toolUses, tokens: "", durationMs: 0, status: "background", agentId: id },
         );
@@ -2105,7 +1922,6 @@ export default function (pi: ExtensionAPI) {
         existing.invocation = { ...existing.invocation, maxTurns: resumeMaxTurns, maxMinutes: resolvedConfig.maxMinutes, runInBackground };
         if (runInBackground) {
           const record = await startBackgroundResume(ctx, existing, params.prompt, {
-            outputTranscript,
             maxTurns: resumeMaxTurns,
             maxMinutes: resolvedConfig.maxMinutes,
             toolCallId,
@@ -2154,23 +1970,7 @@ export default function (pi: ExtensionAPI) {
       if (runInBackground) {
         const { state: bgState, callbacks: bgCallbacks } = createActivityTracker(effectiveMaxTurns);
 
-        // Wrap onSessionCreated to wire output file streaming.
-        // The callback lazily reads record.outputFile (set right after spawn)
-        // rather than closing over a value that doesn't exist yet.
-        let id: string;
-        const origBgOnSession = bgCallbacks.onSessionCreated;
-        bgCallbacks.onSessionCreated = (session: any) => {
-          origBgOnSession(session);
-          const rec = manager.getRecord(id);
-          if (rec?.outputFile) {
-            rec.outputCleanup = streamToOutputFile(session, rec.outputFile, id, ctx.cwd, transcriptAnchor(session));
-          }
-        };
-
-        // A throw here means the agent never started. Let it out: pi marks the
-        // tool call failed, whereas a returned message reads to the model as a
-        // subagent that ran and reported this (#179).
-        id = manager.spawn(pi, ctx, subagentType, params.prompt, {
+        const id = manager.spawn(pi, ctx, subagentType, params.prompt, {
           description: params.description,
           name: params.name as string | undefined,
           model,
@@ -2187,14 +1987,11 @@ export default function (pi: ExtensionAPI) {
           ...bgCallbacks,
         });
 
-        // Set output file + join mode synchronously after spawn, before the
-        // event loop yields — onSessionCreated is async so this is safe.
         const joinMode = resolveJoinMode(defaultJoinMode, true);
         const record = manager.getRecord(id);
         if (record && joinMode) {
           record.joinMode = joinMode;
           record.toolCallId = toolCallId;
-          attachTranscript(record, id);
         }
 
         // With isolation: "worktree" the agent isn't running yet — the repo
@@ -2268,9 +2065,6 @@ export default function (pi: ExtensionAPI) {
 
       const { state: fgState, callbacks: fgCallbacks } = createActivityTracker(effectiveMaxTurns, streamUpdate);
 
-      // Wire session creation: register in widget + stream to output file.
-      // The output file path is set synchronously after spawn (below),
-      // before onSessionCreated fires — same pattern as background agents.
       const origOnSession = fgCallbacks.onSessionCreated;
       fgCallbacks.onSessionCreated = (session: any) => {
         origOnSession(session);
@@ -2281,22 +2075,13 @@ export default function (pi: ExtensionAPI) {
           queuedAhead = undefined;
           streamUpdate();
         }
-        for (const a of manager.listAgents()) {
-          if (a.session === session) {
-            fgId = a.id;
-            agentActivity.set(a.id, fgState);
-            widget.ensureTimer();
-            fleet.ensureTimer();
-            fleet.update();
-            break;
-          }
-        }
-        // Stream conversation to output file (foreground agent logging)
-        if (fgId) {
-          const rec = manager.getRecord(fgId);
-          if (rec?.outputFile) {
-            rec.outputCleanup = streamToOutputFile(session, rec.outputFile, fgId, ctx.cwd, transcriptAnchor(session));
-          }
+        // onSpawned has already linked this run; no need to scan every resident agent.
+        if (handoffId !== undefined) {
+          fgId = handoffId;
+          agentActivity.set(fgId, fgState);
+          widget.ensureTimer();
+          fleet.ensureTimer();
+          fleet.update();
         }
       };
 
@@ -2338,10 +2123,7 @@ export default function (pi: ExtensionAPI) {
           onQueued: (_id, ahead) => { queuedAhead = ahead; streamUpdate(); },
           ...fgCallbacks,
         }, (fgAgentId) => {
-          // onSpawned: called synchronously after spawn, before onSessionCreated fires.
-          // Set up the output file so streamToOutputFile can pick it up.
           const fgRec = manager.getRecord(fgAgentId);
-          attachTranscript(fgRec, fgAgentId);
           // Fires once the run promise exists, i.e. the agent is running. From
           // here until this call returns, the run can be handed off.
           handoffId = fgAgentId;
@@ -2383,12 +2165,6 @@ export default function (pi: ExtensionAPI) {
    * Pi copies `AgentToolResult.usage` onto the persisted tool-result message and
    * folds it into `getSessionStats()`, which is what the footer, the statusline
    * and `/cost` read — so this is the whole of "report usage to the parent".
-   *
-   * Nothing is attached to a call with no tool-call id. That is the `@handle`
-   * mention path (`mention-clone.ts`), which invokes this tool from a fork of the
-   * conversation that is discarded moments later: the result never becomes a
-   * message in the real session, so usage hung on it would be spend the user paid
-   * for and nobody counted. Skipping leaves it pending for the next real result.
    */
   function withUsageReporting<T extends { execute: (...args: any[]) => any }>(tool: T): T {
     return {
@@ -2405,10 +2181,7 @@ export default function (pi: ExtensionAPI) {
     pi.registerTool(withUsageReporting(tool));
   }
 
-  // The mention path is handed THIS object, not the bare `agentTool` — see the
-  // mention-clone header on why the clone must call the registered tool.
-  const registeredAgentTool = withUsageReporting(agentTool);
-  pi.registerTool(registeredAgentTool);
+  registerToolReportingUsage(agentTool);
 
   const files = historyFiles();
   let offHistory: (() => void) | undefined;
@@ -2801,7 +2574,6 @@ export default function (pi: ExtensionAPI) {
       sessionLayout: getSessionLayout(),
       cacheRetention: getCacheRetention(),
       widgetMode: getWidgetMode(),
-      outputTranscript: getOutputTranscriptDefault(),
       worktreeIsolation: isWorktreeIsolationEnabled(),
       maxSubagentDepth: getMaxSubagentDepth(),
       // Deliberately NOT `?? "general-purpose"`: every settings change writes the
@@ -3002,9 +2774,9 @@ export default function (pi: ExtensionAPI) {
         {
           id: "agentMentions",
           label: "Agent mentions",
-          description: "Route `@handle message` at the prompt to that agent. model = an off-screen clone of this conversation calls the Agent tool, so the agent gets a context-written prompt, a transcript and per-tool detail, and the chat stays clean; direct = started here from your text, no model call. Messaging and resuming are direct either way.",
+          description: "Send @handle message directly to an agent in the TUI. Off keeps @ for files.",
           currentValue: getAgentMentionMode(),
-          values: ["model", "direct", "off"],
+          values: ["direct", "off"],
         },
         {
           id: "rememberAgents",
@@ -3043,13 +2815,6 @@ export default function (pi: ExtensionAPI) {
           label: "Strict agent files",
           description: "Fail startup on an unreadable/unparseable agent .md instead of skipping it with a warning",
           currentValue: strictAgentFiles ? "on" : "off",
-          values: ["on", "off"],
-        },
-        {
-          id: "outputTranscript",
-          label: "Output transcript",
-          description: "Write each subagent's .output transcript by default. A custom agent's output_transcript frontmatter overrides this.",
-          currentValue: getOutputTranscriptDefault() ? "on" : "off",
           values: ["on", "off"],
         },
         {
@@ -3201,10 +2966,6 @@ export default function (pi: ExtensionAPI) {
             ? "Unknown or disabled agent types will now be rejected"
             : `Unknown agent types will fall back to ${value}`,
         );
-      } else if (id === "outputTranscript") {
-        const enabled = value === "on";
-        setOutputTranscriptDefault(enabled);
-        notifyApplied(ctx, target, `Output transcript ${enabled ? "enabled" : "disabled"} by default`);
       } else if (id === "worktreeIsolation") {
         const enabled = value === "on";
         setWorktreeIsolationEnabled(enabled);
@@ -3260,15 +3021,7 @@ export default function (pi: ExtensionAPI) {
       } else if (id === "agentMentions") {
         const mode = value as AgentMentionMode;
         setAgentMentionMode(mode);
-        notifyApplied(
-          ctx,
-          target,
-          mode === "off"
-            ? "Agent mentions disabled"
-            : mode === "model"
-              ? "Agent mentions on — a conversation clone starts a mentioned agent off-screen"
-              : "Agent mentions on — a mentioned agent starts here, with no model call",
-        );
+        notifyApplied(ctx, target, mode === "off" ? "Agent mentions disabled" : "Agent mentions routed directly");
       } else if (id === "rememberAgents") {
         const enabled = value === "on";
         setRememberAgents(enabled);

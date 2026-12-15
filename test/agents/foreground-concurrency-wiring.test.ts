@@ -44,7 +44,7 @@ afterEach(async () => {
 /** Boot the real extension with foreground concurrency pinned to one slot. */
 function boot(settings: Record<string, unknown> = {}) {
   hermetic = hermeticDir({
-    settings: { outputTranscript: false, maxConcurrentForeground: 1, ...settings },
+    settings: { maxConcurrentForeground: 1, ...settings },
   });
   const b = makePi();
   subagentsExtension(b.pi);
@@ -60,8 +60,6 @@ function controllableRuns() {
       new Promise<any>(resolve => {
         opts.onSessionCreated?.({
           dispose: vi.fn(),
-          subscribe: vi.fn(() => () => {}),
-          messages: [],
           getActiveToolNames: vi.fn(() => []),
         });
         resolvers.set(prompt as string, () => resolve({

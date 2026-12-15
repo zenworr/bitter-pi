@@ -24,6 +24,7 @@ async function checkPair(row) {
       content: [{ type: 'input_text', text: m.content }] }));
     const wire = opts.onPayload({ input }, model).input;
     if (wire.at(-1).type === 'compaction_trigger') {
+      assert(opts.maxTokens >= 20000);
       assert.equal(messages.length, row.turns.length + row.turns.filter(t => t.tool).length);
       opts.onProviderStreamEvent({ type: 'response.completed', response: { status: 'completed', output: [item] } }, model);
     } else {

@@ -408,7 +408,7 @@ skills: <true (inherit all), false (none), or comma-separated skill names to pre
 disallowed_tools: <comma-separated tool names to block, even if otherwise available. Omit for none>
 inherit_context: <true grants parent_history_file at dispatch, not a transcript copy. Isolated agents get active text instead. Default: false>
 run_in_background: <pin background (true) or foreground (false). Omit for caller defaults>
-output_transcript: <true writes a separate .output transcript. Omit for outputTranscript (default: false)>
+persist_session: <save a Pi session for later resume. Omit for the configured default>
 isolated: <true for built-ins only: no extensions, MCP, skills or delegation. Default: false>
 memory: <"user" (global), "project" (per-project), or "local" (gitignored per-project) for persistent memory. Omit for none>${
       // Offering the field on a project that turned worktrees off would bake a
@@ -424,12 +424,7 @@ memory: <"user" (global), "project" (per-project), or "local" (gitignored per-pr
 <system prompt body — instructions for the agent>
 \`\`\`
 
-Guidelines for choosing settings:
-- For read-only tasks (review, analysis): tools: read, bash, grep, find, ls
-- For code modification tasks: include edit, write
-- Use inherit_context: true when the agent needs parent history. Use isolated: true to exclude MCP and other extensions.
-- output_transcript: false skips only the .output file. Session persistence (persist_session), worktree commits and memory can still write to disk.
-- Omit unneeded fields. Explicit values such as inherit_context: false override Agent arguments.
+Omit settings that need no override. Explicit pins take precedence over Agent arguments.
 
 Write the file using the write tool. Only write the file, nothing else.`;
 

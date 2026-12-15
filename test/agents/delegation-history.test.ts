@@ -31,7 +31,7 @@ describe("delegation history", () => {
     return result.structuredContent.path as string;
   };
   beforeEach(() => {
-    env = hermeticDir({ settings: { outputTranscript: false } });
+    env = hermeticDir();
     boot = makePi();
     parent = SessionManager.inMemory(env.dir);
     fake = registerFauxProvider({ provider: "faux", models: [{ id: "faux-1", contextWindow: 200_000 }] });

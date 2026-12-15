@@ -71,8 +71,6 @@ export interface AgentConfig {
   persistSession?: boolean;
   /** Prompt-cache retention for this agent's model calls; overrides the `cacheRetention` setting. */
   cacheRetention?: CacheRetention;
-  /** Write the subagent's .output transcript. Defaults to true; false suppresses only that transcript. */
-  outputTranscript?: boolean;
   /** Optional session directory used when persistSession is true. Omitted = pi's normal session location. */
   sessionDir?: string;
   /**
@@ -153,18 +151,7 @@ export type SessionLayout = 'per-parent' | 'flat';
  */
 export type ViewerMarkdownMode = 'off' | 'assistant' | 'all';
 
-/**
- * How `@handle message` starts an agent that is not already running.
- * - `model`: inject Claude Code's `agent_mention` reminder and let the main
- *   model spawn it with the `Agent` tool, which is what Claude Code does.
- * - `direct`: spawn it here, immediately, with the typed message as its prompt
- *   and no main-model turn spent.
- * - `off`: `@` means only "attach a file" again.
- *
- * Messaging a running agent and resuming a finished one are direct in every
- * mode — Claude Code only differs from us on the *new* invocation.
- */
-export type AgentMentionMode = 'model' | 'direct' | 'off';
+export type AgentMentionMode = 'direct' | 'off';
 
 /**
  * What survives a record's eviction so `@handle` keeps working. The live record
@@ -287,7 +274,7 @@ export interface AgentRecord {
   worktreeResult?: { hasChanges: boolean; branch?: string };
   /** The tool_use_id from the original Agent tool call. */
   toolCallId?: string;
-  /** Path to the streaming output transcript file. */
+  /** A legacy saved run can refer to an existing .output file. */
   outputFile?: string;
   /**
    * The agent's pi session file, when it was persisted (`persist_session`, or
@@ -296,8 +283,6 @@ export interface AgentRecord {
    * in-memory session, which leaves nothing to reopen.
    */
   sessionFile?: string;
-  /** Cleanup function for the output file stream subscription. */
-  outputCleanup?: () => void;
   /**
    * Lifetime usage breakdown, accumulated via `message_end` events. Survives
    * compaction. Total = input + output + cacheWrite (cacheRead deliberately
@@ -337,11 +322,7 @@ export interface AgentRecord {
   parentAgentId?: string;
   /** Effective inherited nesting cap for this branch. */
   maxSubagentDepth?: number;
-  /**
-   * Session id of the root (main) session this branch descends from. Nested
-   * spawns inherit it so their transcripts file under the same session
-   * directory as their ancestors' instead of the child session's own id.
-   */
+  /** The owning root session, inherited by nested launches. */
   rootSessionId?: string;
 }
 

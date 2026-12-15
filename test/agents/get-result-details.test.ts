@@ -46,7 +46,7 @@ const getResult = (b: BootedPi, context: any, agentId: string) =>
 
 describe("get_subagent_result details", () => {
   it("carries the agent id and final status for a live record", async () => {
-    hermetic = hermeticDir({ settings: { outputTranscript: false } });
+    hermetic = hermeticDir();
     vi.mocked(runAgent).mockResolvedValue({
       responseText: "THE-RESULT",
       session: { dispose: vi.fn(), messages: [] } as any,
@@ -77,7 +77,7 @@ describe("get_subagent_result details", () => {
   });
 
   it("carries the agent id and final status when answering from the saved record", async () => {
-    hermetic = hermeticDir({ settings: { outputTranscript: false } });
+    hermetic = hermeticDir();
     const branch: any[] = [];
     vi.mocked(runAgent).mockResolvedValue({
       responseText: "THE-RESULT",
@@ -119,7 +119,7 @@ describe("get_subagent_result details", () => {
   // lost before it settled. The text reports it stopped; `details` must agree,
   // or a host keeps showing it as working.
   it("reports a lost agent's saved record as stopped, not running", async () => {
-    hermetic = hermeticDir({ settings: { outputTranscript: false } });
+    hermetic = hermeticDir();
     const branch: any[] = [{
       type: "custom",
       customType: "subagents:record",

@@ -37,7 +37,7 @@ describe("toSubagentInfo", () => {
       lifetimeUsage: { input: 100, output: 50, cacheWrite: 10, cacheRead: 900, cost: 0.01 },
       ownUsage: { input: 40, output: 20, cacheWrite: 0, cacheRead: 300, cost: 0.004 },
       // Internal fields that must never reach a listener.
-      outputFile: "/tmp/a1.output",
+      rootSessionId: "root-session",
       resultConsumed: true,
       toolCallId: "tc-1",
     }));

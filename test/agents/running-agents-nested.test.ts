@@ -41,7 +41,7 @@ const theme = { fg: (_c: string, s: string) => s, bold: (s: string) => s } as an
  */
 function boot() {
   hermetic = hermeticDir({
-    settings: { outputTranscript: false, defaultJoinMode: "async" },
+    settings: { defaultJoinMode: "async" },
   });
   const b = makePi();
   subagentsExtension(b.pi);

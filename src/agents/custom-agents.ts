@@ -207,7 +207,6 @@ function loadOneFile(path: string, agents: Map<string, AgentConfig>, source: Age
     cacheRetention: fm.cache_retention === "none" || fm.cache_retention === "short" || fm.cache_retention === "long"
       ? fm.cache_retention
       : undefined,
-    outputTranscript: fm.output_transcript != null ? fm.output_transcript !== false : undefined,
     sessionDir: str(fm.session_dir),
     allowedSubagents: parseAllowedSubagents(fm.allowed_subagents),
     systemPrompt: body.trim(),

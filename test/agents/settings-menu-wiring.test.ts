@@ -664,6 +664,15 @@ describe("/agents → Settings filter and height", () => {
     expect(twice.page.closedItself).toBe(true);
   });
 
+  it("cycles Agent mentions between direct and off", async () => {
+    const agents = boot();
+    for (const agentMentions of ["off", "direct"]) {
+      const { ctx } = drivePage([..."agent mentions", DOWN, ENTER]);
+      await agents(ctx);
+      expect(readJson(globalFile())).toEqual({ agentMentions });
+    }
+  });
+
   it("Enter on the Prompt cache retention row saves short and applies it to the next spawn", async () => {
     const agents = boot();
     const { ctx, notify } = drivePage([..."prompt cache", DOWN, ENTER]);
@@ -705,6 +714,6 @@ describe("/agents → Settings filter and height", () => {
     expect(page.lines.length).toBeLessThanOrEqual(24);
     expect(page.lines[0]).toContain("Subagent Settings");
     expect(page.screen).toMatch(/^> Report usage to session +off\b/m);
-    expect(page.screen).toContain("(27/27)");
+    expect(page.screen).toContain("(26/26)");
   });
 });

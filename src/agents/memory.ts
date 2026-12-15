@@ -116,64 +116,23 @@ export function readMemoryIndex(memoryDir: string): string | undefined {
   return content;
 }
 
-/**
- * Build the memory block to inject into the agent's system prompt.
- * Also ensures the memory directory exists (creates it if needed).
- */
+/** The profile grants access to notes, not additional tools or a filing policy. */
 export function buildMemoryBlock(agentName: string, scope: MemoryScope, cwd: string): string {
-  const memoryDir = resolveMemoryDir(agentName, scope, cwd);
-  // Create the memory directory so the agent can immediately write to it
-  ensureMemoryDir(memoryDir);
-
-  const existingMemory = readMemoryIndex(memoryDir);
-
-  const header = `# Agent Memory
-
-You have a persistent memory directory at: ${memoryDir}/
+  const dir = resolveMemoryDir(agentName, scope, cwd);
+  ensureMemoryDir(dir);
+  const index = readMemoryIndex(dir);
+  return `# Agent Memory
 Memory scope: ${scope}
+Your persistent memory directory: ${dir}
+The first ${MAX_MEMORY_LINES} lines of MEMORY.md are included on startup.
 
-This memory persists across sessions. Use it to build up knowledge over time.`;
-
-  const memoryContent = existingMemory
-    ? `\n\n## Current MEMORY.md\n${existingMemory}`
-    : `\n\nNo MEMORY.md exists yet. Create one at ${join(memoryDir, "MEMORY.md")} to start building persistent memory.`;
-
-  const instructions = `
-
-## Memory Instructions
-- MEMORY.md is an index file — keep it concise (under 200 lines). Lines after 200 are truncated.
-- Store detailed memories in separate files within ${memoryDir}/ and link to them from MEMORY.md.
-- Each memory file should use this frontmatter format:
-  \`\`\`markdown
-  ---
-  name: <memory name>
-  description: <one-line description>
-  type: <user|feedback|project|reference>
-  ---
-  <memory content>
-  \`\`\`
-- Update or remove memories that become outdated. Check for existing memories before creating duplicates.
-- You have Read, Write, and Edit tools available for managing memory files.`;
-
-  return header + memoryContent + instructions;
+${index ?? "No MEMORY.md exists yet."}`;
 }
 
-/**
- * Build a read-only memory block for agents that lack write/edit tools.
- * Does NOT create the memory directory — agents can only consume existing memory.
- */
 export function buildReadOnlyMemoryBlock(agentName: string, scope: MemoryScope, cwd: string): string {
-  const memoryDir = resolveMemoryDir(agentName, scope, cwd);
-  const existingMemory = readMemoryIndex(memoryDir);
-
-  const header = `# Agent Memory (read-only)
-
+  const index = readMemoryIndex(resolveMemoryDir(agentName, scope, cwd));
+  return `# Agent Memory (read-only)
 Memory scope: ${scope}
-You have read-only access to memory. You can reference existing memories but cannot create or modify them.`;
 
-  const memoryContent = existingMemory
-    ? `\n\n## Current MEMORY.md\n${existingMemory}`
-    : `\n\nNo memory is available yet. Other agents or sessions with write access can create memories for you to consume.`;
-
-  return header + memoryContent;
+${index ?? "No memory is available yet."}`;
 }

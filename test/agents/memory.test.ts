@@ -233,7 +233,7 @@ describe("memory", () => {
       expect(block).toContain("Agent Memory");
       expect(block).toContain(join("agent-memory", "test-agent"));
       expect(block).toContain("No MEMORY.md exists yet");
-      expect(block).toContain("Memory Instructions");
+      expect(block).not.toContain("Memory Instructions");
     });
 
     it("builds memory block with existing MEMORY.md", () => {
@@ -253,9 +253,10 @@ describe("memory", () => {
       expect(existsSync(memDir)).toBe(true);
     });
 
-    it("includes Read/Write/Edit instructions", () => {
+    it("describes persistence and truncation without prescribing a format or promising tools", () => {
       const block = buildMemoryBlock("test-agent", "project", tmpDir);
-      expect(block).toContain("Read, Write, and Edit tools");
+      expect(block).toContain("200 lines");
+      expect(block).not.toMatch(/frontmatter|Write, and Edit|Create one at/);
     });
 
     it("uses correct directory for local scope", () => {

@@ -135,12 +135,12 @@ export default function background(pi) {
     "background_watch",
     "Watch a job or tool result",
     "Wake once on job exit or a tool result",
-    "Wake once on jobId exit (existing watch unchanged) or poll tool with args immediately, then every intervalSeconds (default 60). Wake on change from the first result. With a jq filter, wake on its first non-null output, even false.",
+    "Choose jobId for exit only, or tool + args for polling (now, then every intervalSeconds; default 60). Wake once on change from the first sample, or with a jq filter on the first non-null output, including false or zero.",
     object({
       jobId: opt(str),
       tool: opt(T.String({ minLength: 1, description: "Bare tool name, without a namespace. Each poll runs it." })),
       args: opt(T.Object({}, { additionalProperties: true })),
-      filter: opt(T.String({ minLength: 1, description: "jq on the structured result, or on a string for text tools." })),
+      filter: opt(T.String({ minLength: 1, description: "Polling only. jq receives the structured result, or a string for text tools." })),
       label,
       intervalSeconds: sec,
       timeoutSeconds: opt(

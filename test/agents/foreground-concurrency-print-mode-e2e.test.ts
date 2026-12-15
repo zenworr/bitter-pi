@@ -52,10 +52,7 @@ describe.skipIf(LIVE)("maxConcurrentForeground e2e (real pi agent loop)", () => 
     const dir = mkdtempSync(join(tmpdir(), "pi-fgconc-e2e-"));
     tmpDirs.push(dir);
     mkdirSync(join(dir, ".pi"), { recursive: true });
-    writeFileSync(
-      join(dir, ".pi", "subagents.json"),
-      JSON.stringify({ outputTranscript: false, ...settings }),
-    );
+    writeFileSync(join(dir, ".pi", "subagents.json"), JSON.stringify(settings));
     return dir;
   }
 

@@ -115,7 +115,6 @@ model: anthropic/claude-opus-4-6
 thinking: high
 max_turns: 30
 persist_session: true
-output_transcript: false
 session_dir: .seams/pi-sessions/seam-plan-reviewer
 allowed_subagents: scout, reviewer
 prompt_mode: replace
@@ -137,7 +136,6 @@ You are a security auditor.`);
     expect(agent.thinking).toBe("high");
     expect(agent.maxTurns).toBe(30);
     expect(agent.persistSession).toBe(true);
-    expect(agent.outputTranscript).toBe(false);
     expect(agent.sessionDir).toBe(".seams/pi-sessions/seam-plan-reviewer");
     expect(agent.allowedSubagents).toEqual(["scout", "reviewer"]);
     expect(agent.promptMode).toBe("replace");
@@ -183,7 +181,6 @@ Just a prompt.`);
     expect(agent.thinking).toBeUndefined();
     expect(agent.maxTurns).toBeUndefined();
     expect(agent.persistSession).toBeUndefined();
-    expect(agent.outputTranscript).toBeUndefined();
     expect(agent.sessionDir).toBeUndefined();
     expect(agent.allowedSubagents).toBeUndefined();
     expect(agent.promptMode).toBe("replace");
@@ -1187,10 +1184,6 @@ Prompt.`);
       expect(roundTrip({ builtinToolNames: [] }).builtinToolNames).toEqual([]);
     });
 
-    it.each([true, false, undefined])("preserves output_transcript: %s", (outputTranscript) => {
-      expect(roundTrip({ outputTranscript }).outputTranscript).toBe(outputTranscript);
-    });
-
     it("preserves the scalar and list fields it writes", () => {
       const loaded = roundTrip({
         displayName: "RT",
@@ -1202,7 +1195,6 @@ Prompt.`);
         disallowedTools: ["write"],
         inheritContext: true,
         runInBackground: true,
-        outputTranscript: false,
         isolated: true,
         memory: "project",
         isolation: "worktree",
@@ -1216,7 +1208,6 @@ Prompt.`);
       expect(loaded.disallowedTools).toEqual(["write"]);
       expect(loaded.inheritContext).toBe(true);
       expect(loaded.runInBackground).toBe(true);
-      expect(loaded.outputTranscript).toBe(false);
       expect(loaded.isolated).toBe(true);
       expect(loaded.memory).toBe("project");
       expect(loaded.isolation).toBe("worktree");

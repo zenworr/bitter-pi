@@ -120,40 +120,29 @@ describe("AgentManager — Bug 1 race condition (resultConsumed vs onComplete)",
   });
 });
 
-describe("AgentManager — spawnAndWait onSpawned + foreground output file wiring (#105)", () => {
+describe("AgentManager — spawnAndWait foreground onSpawned hook", () => {
   let manager: AgentManager;
   afterEach(() => manager?.dispose());
 
-  it("fields set on the record in onSpawned are visible when onSessionCreated fires", async () => {
-    // The load-bearing ordering guarantee: onSpawned fires synchronously inside
-    // spawn(), before runAgent's async onSessionCreated fires. index.ts relies on
-    // this to set record.outputFile so streamToOutputFile can pick it up.
+  it("makes the foreground record available for handoff before async session creation", async () => {
     manager = new AgentManager();
-    let capturedId: string | undefined;
-    let outputFileSeenAtSessionCreated: string | undefined;
+    const onSpawned = vi.fn();
+    const onSessionCreated = vi.fn();
 
     vi.mocked(runAgent).mockImplementation(async (_ctx, _type, _prompt, opts: any) => {
       const session = mockSession();
-      // Yield one microtask to mirror real behavior: in production, onSessionCreated
-      // fires async (after network/session setup). onSpawned fires synchronously
-      // inside spawn() before runAgent's promise even starts. This await lets the
-      // remainder of startAgent (record.promise = …, onSpawned?.()) finish first.
       await Promise.resolve();
       opts.onSessionCreated?.(session);
-      outputFileSeenAtSessionCreated = capturedId
-        ? manager.getRecord(capturedId)?.outputFile
-        : undefined;
       return { responseText: "done", session, aborted: false, steered: false };
     });
 
-    await manager.spawnAndWait(mockPi, mockCtx, "general-purpose", "test", {
-      description: "test",
-    }, (fgId) => {
-      capturedId = fgId;
-      manager.getRecord(fgId)!.outputFile = "/fake/agent.jsonl";
-    });
+    const { id } = await manager.spawnAndWait(mockPi, mockCtx, "general-purpose", "test", {
+      description: "test", onSessionCreated,
+    }, (fgId) => onSpawned(manager.getRecord(fgId)?.id));
 
-    expect(outputFileSeenAtSessionCreated).toBe("/fake/agent.jsonl");
+    expect(onSpawned).toHaveBeenCalledWith(id);
+    expect(onSessionCreated).toHaveBeenCalledOnce();
+    expect(onSpawned).toHaveBeenCalledBefore(onSessionCreated);
   });
 
   it("onSpawned id matches the id returned by spawnAndWait", async () => {
@@ -168,7 +157,7 @@ describe("AgentManager — spawnAndWait onSpawned + foreground output file wirin
     expect(spawnedId).toBe(id);
   });
 
-  it("restores the shared onSpawned callback before awaiting the foreground run", async () => {
+  it("does not leak the foreground onSpawned hook to another spawn", async () => {
     manager = new AgentManager();
     let finishFirst: ((value: any) => void) | undefined;
     vi.mocked(runAgent)
@@ -2619,55 +2608,29 @@ describe("AgentManager — background resume", () => {
     expect(resumeAgent).not.toHaveBeenCalled();
   });
 
-  // onStarted is where the Agent tool hangs output-file streaming. It must fire
-  // when the run actually begins — not when resume() returns — or a resume that
-  // is stopped while queued leaves a live session subscription behind: abort()
-  // drops a queued record without reaching settle(), which is what tears that
-  // subscription down.
-  it("fires onStarted when the run starts, not when a queued resume is registered", async () => {
-    manager = new AgentManager(undefined, 1); // maxConcurrent = 1
+  it.each([false, true])("drains a queued resume only if it was not stopped (stop: %s)", async stop => {
+    manager = new AgentManager(undefined, 1);
     const id = await spawnSettled(manager);
-
-    // Occupy the only slot with a run we can release on demand.
-    let releaseBlocker!: (v: any) => void;
-    vi.mocked(runAgent).mockImplementation(() => new Promise((resolve) => { releaseBlocker = resolve; }));
-    manager.spawn(mockPi, mockCtx, "general-purpose", "blocker", {
+    const { promise, resolve } = Promise.withResolvers<void>();
+    vi.mocked(runAgent).mockImplementationOnce(async () => {
+      await promise;
+      return { responseText: "done", session: mockSession(), aborted: false, steered: false };
+    });
+    const blockerId = manager.spawn(mockPi, mockCtx, "general-purpose", "blocker", {
       description: "blocker",
       isBackground: true,
     });
 
-    vi.mocked(resumeAgent).mockImplementation(() => new Promise(() => {}));
-    const onStarted = vi.fn();
-    const record = await manager.resume(id, "later", undefined, { isBackground: true, onStarted });
-
+    vi.mocked(resumeAgent).mockClear().mockImplementation(() => new Promise(() => {}));
+    const record = await manager.resume(id, "later", undefined, { isBackground: true });
     expect(record?.status).toBe("queued");
-    expect(onStarted).not.toHaveBeenCalled();
+    expect(resumeAgent).not.toHaveBeenCalled();
+    if (stop) expect(manager.abort(id)).toBe(true);
 
-    releaseBlocker({ responseText: "blocker done", session: mockSession(), aborted: false, steered: false });
-    await manager.getRecord(record!.id)!.promise?.catch(() => {});
-    await new Promise((r) => setTimeout(r, 0));
-
-    expect(manager.getRecord(id)!.status).toBe("running");
-    expect(onStarted).toHaveBeenCalledTimes(1);
-  });
-
-  it("never fires onStarted for a queued resume that is stopped before it drains", async () => {
-    manager = new AgentManager(undefined, 1); // maxConcurrent = 1
-    const id = await spawnSettled(manager);
-
-    vi.mocked(runAgent).mockImplementation(() => new Promise(() => {}));
-    manager.spawn(mockPi, mockCtx, "general-purpose", "blocker", {
-      description: "blocker",
-      isBackground: true,
-    });
-
-    vi.mocked(resumeAgent).mockImplementation(() => new Promise(() => {}));
-    const onStarted = vi.fn();
-    await manager.resume(id, "later", undefined, { isBackground: true, onStarted });
-
-    expect(manager.abort(id)).toBe(true);
-    expect(manager.getRecord(id)!.status).toBe("stopped");
-    expect(onStarted).not.toHaveBeenCalled();
+    resolve();
+    await manager.getRecord(blockerId)!.promise;
+    expect(manager.getRecord(id)!.status).toBe(stop ? "stopped" : "running");
+    expect(resumeAgent).toHaveBeenCalledTimes(stop ? 0 : 1);
   });
 });
 

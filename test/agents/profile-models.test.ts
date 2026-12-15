@@ -44,7 +44,7 @@ function launch(model: unknown) {
 beforeEach(async () => {
   available = models;
   home = hermeticDir({
-    settings: { toolDescriptionMode: "compact", agentMentions: "direct", outputTranscript: false, maxConcurrent: 1 },
+    settings: { toolDescriptionMode: "compact", agentMentions: "direct", maxConcurrent: 1 },
     agentFiles: { review: profile(JSON.stringify(ids)) },
   });
   boot = makePi();

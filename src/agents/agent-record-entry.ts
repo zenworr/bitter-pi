@@ -49,10 +49,7 @@ export interface AgentRecordEntryData {
   sessionFile?: string;
   /** Child leaf at checkpoint or completion. A resume on another branch can append to the same file. */
   sessionLeaf?: string;
-  /**
-   * The agent's `.output` transcript, when it writes one. It sits in the OS
-   * temp dir, so it can be gone while the session file is not.
-   */
+  /** Old runs may reference a separate temporary transcript. */
   outputFile?: string;
   /** Names to give back to the reopened agent, as the `@handle` path does. */
   handle?: string;
@@ -98,7 +95,6 @@ export function agentRecordEntryData(record: AgentRecord): AgentRecordEntryData 
     completedAt: record.completedAt,
     sessionFile: record.sessionFile,
     sessionLeaf: record.sessionFile ? record.session?.sessionManager?.getLeafId?.() ?? undefined : undefined,
-    outputFile: record.outputFile,
     handle: record.handle,
     alias: record.alias,
     worktreeLost: worktreeLost(record) || undefined,

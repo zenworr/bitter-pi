@@ -6,7 +6,6 @@ import { getAvailableTypes, registerAgents, setFallbackSubagent, setToolDescript
 import { loadCustomAgents } from "../../src/agents/custom-agents.ts";
 import { setScopeModelsEnabled } from "../../src/agents/model-scope.ts";
 import { createNestedSubagentTools, getMaxSubagentDepth, type NestedAgentManager, setMaxSubagentDepth } from "../../src/agents/nested-tools.ts";
-import { encodeCwd, setOutputTranscriptDefault } from "../../src/agents/output-file.ts";
 
 let cwd: string;
 let manager: NestedAgentManager;
@@ -150,7 +149,6 @@ describe("child-safe nested Agent tools", () => {
         maxSubagentDepth: 2,
         configCwd: cwd,
       }),
-      expect.any(Function), // onSpawned — attaches the child's transcript
     );
   });
 
@@ -565,7 +563,6 @@ describe("child-safe nested Agent tools", () => {
     expect(spawnAndWait).toHaveBeenCalledWith(
       expect.anything(), expect.anything(), "scout", "Do work",
       expect.objectContaining({ depth: 2, maxSubagentDepth: 3 }),
-      expect.any(Function),
     );
   });
 
@@ -663,33 +660,13 @@ describe("child-safe nested Agent tools", () => {
     expect(top.lifetimeUsage).toEqual({ input: 7, output: 3, cacheWrite: 1 });
   });
 
-  it("files a nested transcript under the root session, honoring output_transcript", async () => {
+  it.each([true, false])("passes the root session to nested spawns (background: %s)", async background => {
     records.set("parent-1", { id: "parent-1", status: "running", rootSessionId: "root-session" });
-    spawnAndWait.mockImplementation(async (_pi, _ctx, type, _prompt, options, onSpawned) => {
-      const record = { id: "child-1", type, status: "completed", result: "done", parentAgentId: options.parentAgentId };
-      records.set("child-1", record);
-      onSpawned?.("child-1");
-      return { id: "child-1", record };
-    });
+    const [agent] = tools();
+    await execute(agent, { subagent_type: "scout", description: "nested", prompt: "Do work", run_in_background: background });
 
-    // Real path construction (not mocked here), so clean up what it writes.
-    const transcriptRoot = join(tmpdir(), `pi-subagents-${process.getuid?.() ?? 0}`, encodeCwd(cwd));
-    try {
-      setOutputTranscriptDefault(true);
-      const [agent] = tools();
-      await execute(agent, { subagent_type: "scout", description: "traced", prompt: "Do work" });
-      expect(records.get("child-1").outputFile).toContain(join("root-session", "tasks", "child-1.output"));
-
-      // The child's own frontmatter still wins.
-      writeAgent("quiet", "output_transcript: false\n");
-      registerAgents(loadCustomAgents(cwd));
-      records.delete("child-1");
-      await execute(agent, { subagent_type: "quiet", description: "untraced", prompt: "Do work" });
-      expect(records.get("child-1").outputFile).toBeUndefined();
-    } finally {
-      setOutputTranscriptDefault(false);
-      rmSync(transcriptRoot, { recursive: true, force: true });
-    }
+    const dispatch = background ? spawn : spawnAndWait;
+    expect(dispatch.mock.calls[0][4]).toMatchObject({ parentAgentId: "parent-1", rootSessionId: "root-session" });
   });
 
   it("forwards the execution context to the manager unmodified", async () => {
