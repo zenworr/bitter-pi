@@ -23,7 +23,7 @@ function host(interrupt?: (args: string[]) => boolean) {
 }
 
 beforeEach(() => {
-  sandbox = realpathSync(mkdtempSync(join(tmpdir(), 'worktree-test-')));
+  sandbox = realpathSync.native(mkdtempSync(join(tmpdir(), 'worktree-test-')));
   for (const key of ['TMPDIR', 'TEMP', 'TMP']) vi.stubEnv(key, sandbox);
   for (const key of ['GIT_DIR', 'GIT_COMMON_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE']) vi.stubEnv(key, undefined);
   env = { PATH: process.env.PATH, HOME: sandbox, GIT_CONFIG_NOSYSTEM: '1', GIT_CEILING_DIRECTORIES: sandbox };
@@ -97,11 +97,13 @@ it('rejects missing HEAD, missing project directories, and interrupted adds befo
   await expect(checkout(interrupted, repo, 'failed')).rejects.toThrow('interrupted');
 });
 
-it('fails closed if the committed project path is a symlink out of the copy', async () => {
+it.each(['true', 'false'])('rejects a project symlink out of the copy with core.symlinks=%s', async symlinks => {
   const local = join(repo, 'local');
   symlinkSync(join(repo, 'pkg'), local, 'dir');
   git(repo, 'add', 'local');
   git(repo, 'commit', '-m', 'link to source');
+  expect(git(repo, 'ls-tree', 'HEAD', 'local')).toMatch(/^120000 /);
+  git(repo, 'config', 'core.symlinks', symlinks);
   rmSync(local);
   mkdirSync(local);
   await expect(checkout(host(), local, 'escaped')).rejects.toThrow('symlink');
@@ -110,7 +112,8 @@ it('fails closed if the committed project path is a symlink out of the copy', as
 it('rejects a failed post-checkout hook and reports the recoverable path', async () => {
   writeFileSync(join(repo, '.git/hooks/post-checkout'), '#!/bin/sh\necho partial > evidence\nexit 1\n', { mode: 0o755 });
   const failure = await checkout(host(), repo, 'hook').catch(error => String(error));
-  const path = git(repo, 'worktree', 'list', '--porcelain').split('worktree ')[2].split('\n')[0];
+  const listed = git(repo, 'worktree', 'list', '--porcelain').split('worktree ')[2].split(/\r?\n/)[0];
+  const path = realpathSync.native(listed);
   expect(failure).toContain(path);
   expect(readFileSync(join(path, 'evidence'), 'utf8')).toBe('partial\n');
 });

@@ -19,18 +19,20 @@ function runPi(...args: string[]) {
   const cwd = join(home, 'project');
   mkdirSync(cwd);
   mkdirSync(agentDir);
-  writeFileSync(join(agentDir, 'settings.json'), JSON.stringify({
-    defaultProvider: 'faux', defaultModel: 'faux-1', quietStartup: true,
-  }));
+  writeFileSync(join(agentDir, 'settings.json'), JSON.stringify({ quietStartup: true }));
 
-  const flags = ['-ne', '--no-mcp', '-ns', '-np', '-nc', '--no-session', '-e', agents, '-e', provider, '-p'];
+  // Pin the fixture even for prompt-less startup. The synthetic key is runtime-only.
+  const flags = [
+    '-ne', '--no-mcp', '-ns', '-np', '-nc', '--no-session', '-e', agents, '-e', provider,
+    '--provider', 'faux', '--model', 'faux-1', '--api-key', 'offline-test-only', '-p',
+  ];
   const run = spawnSync(process.execPath, [cli, ...flags, ...args], {
     cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 25_000, killSignal: 'SIGKILL',
     env: { PATH: process.env.PATH, HOME: home, PI_CODING_AGENT_DIR: agentDir, PI_OFFLINE: '1' },
   });
   if (run.error) throw new Error(run.stderr || run.error.message, { cause: run.error });
   expect(run.status, run.stderr).toBe(0);
-  expect(run.stderr).not.toMatch(/Extension error|stale|Unhandled|ERR_/i);
+  expect(run.stderr).not.toMatch(/Extension error|stale|Unhandled|ERR_|No models available|No API key found/i);
   const shutdown = JSON.parse(readFileSync(join(cwd, 'shutdown.json'), 'utf8'));
   expect(shutdown.reason).toBe('quit');
   if (!args.length) expect(shutdown.calls).toBe(0);

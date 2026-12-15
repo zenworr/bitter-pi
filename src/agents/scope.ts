@@ -1,14 +1,13 @@
-import { readFileSync, realpathSync } from 'node:fs';
-import { findPackageJSON } from 'node:module';
+import { readFileSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, dirname, resolve, sep } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { registerSessionResourceCleanup } from '@earendil-works/pi-ai';
 import {
   type AgentSession, type ExtensionAPI, type RegisteredTool, DefaultPackageManager, DefaultResourceLoader, SettingsManager,
   createCodemodeExtension, createEventBus, createMcpExtension, createToolSearchExtension, getAgentDir, parseArgs,
 } from '@earendil-works/pi-coding-agent';
 import type { Bridge, ChildOptions } from './types.ts';
+import { prompt, scopedRules } from './prompt.ts';
 
 const standard = ['read', 'bash', 'edit', 'write', 'grep', 'find', 'ls'];
 const builtins = [...standard, 'powershell'];
@@ -31,15 +30,20 @@ function aliases(path: string) {
   const name = (/^index\.[jt]s$/.test(base) ? basename(dirname(path)) : base.replace(/\.[jt]s$/, '')).toLowerCase();
   if (path.startsWith('builtin:')) return [name];
   try {
-    const file = realpathSync(path);
-    const manifest = findPackageJSON(pathToFileURL(file));
-    if (!manifest) return [name];
-    const pkg = JSON.parse(readFileSync(manifest, 'utf8'));
+    // Walk from one native path: no mixed Windows short/long paths or process-cached package boundaries.
+    const file = realpathSync.native(path);
+    let dir = dirname(file);
+    while (basename(dir) !== 'node_modules' && !statSync(join(dir, 'package.json'), { throwIfNoEntry: false })) {
+      if (dirname(dir) === dir) return [name];
+      dir = dirname(dir);
+    }
+    if (basename(dir) === 'node_modules') return [name];
+    const pkg = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'));
     const entries = pkg.pi?.extensions;
     if (typeof pkg.name !== 'string' || !Array.isArray(entries) || !entries.some(entry => {
       if (typeof entry !== 'string') return false;
-      const root = resolve(dirname(manifest), entry);
-      return file === root || file.startsWith(root + sep);
+      const child = relative(resolve(dir, entry), file);
+      return !isAbsolute(child) && child !== '..' && !child.startsWith('..' + sep);
     })) return [name];
     const short = basename(pkg.name).toLowerCase();
     return [name, short, ...(short === 'bitter-pi' && Object.hasOwn(legacy, name) ? legacy[name] : [])];
@@ -110,7 +114,7 @@ function toolPolicy(o: ChildOptions, cli: ReturnType<typeof parseArgs>, defaults
   return { tools, deny, selectors, owners, Registrations, unknown, mcp };
 }
 
-export async function scope(o: ChildOptions, systemPrompt: string) {
+export async function scope(o: ChildOptions, systemPrompt?: string) {
   const { ctx, job: { profile, isolated }, configCwd, resetHistory } = o;
   const cli = parseArgs(process.argv.slice(2));
   const agentDir = getAgentDir();
@@ -120,6 +124,8 @@ export async function scope(o: ChildOptions, systemPrompt: string) {
   const noSkills = isolated || profile.skills === false || Array.isArray(profile.skills);
   const extensions = isolated || profile.extensions === false ? [] : profile.extensions;
   const disabled = Array.isArray(extensions) && !extensions.length;
+  systemPrompt ??= prompt(o, tools);
+  if (disabled) systemPrompt = scopedRules(systemPrompt, o.parentTools, tools);
   const include = new Set<string>();
   let paths: string[] = [];
   for (const entry of Array.isArray(extensions) ? extensions : ['*']) {
@@ -158,6 +164,9 @@ export async function scope(o: ChildOptions, systemPrompt: string) {
   let session: AgentSession;
   let unsubscribe: (() => void) | undefined;
   function gate(pi: ExtensionAPI) {
+    if (!disabled && o.parentTools) pi.on('before_agent_start', ({ systemPromptOptions: opts }) => {
+      if (opts.customPrompt) opts.customPrompt = scopedRules(opts.customPrompt, o.parentTools, opts.selectedTools);
+    });
     pi.on('agent_end', resetHistory);
     pi.on('session_tree', resetHistory);
     pi.on('session_shutdown', () => { unsubscribe?.(); return resetHistory(); });

@@ -283,6 +283,32 @@ it.each(['deleted', 'empty', 'truncated', 'malformed tail', 'malformed message',
     }
   });
 
+it.each(['before_agent_start', 'tool_result'])('blocks a model switch at %s on live resume and permits a clean retry', async event => {
+  const t = await setup();
+  const path = join(t.cwd, 'switch.ts');
+  writeFileSync(path, `export default pi => pi.on('${event}', async (e, ctx) => {
+    if (e.type === 'before_agent_start' && e.prompt !== 'switch') return;
+    await pi.setModel(ctx.modelRegistry.find('faux', 'parent'));
+  });`);
+  t.configure('reviewer', path);
+  const { id } = await t.agent();
+  const models: string[] = [];
+  const allowed = event === 'tool_result' ? ['reviewer'] : [];
+  t.faux.setResponses(Array.from({ length: 3 }, (_, i) => (_ctx, _opts, _state, model) => {
+    models.push(model.id);
+    if (event === 'tool_result' && i === 0) {
+      return fauxAssistantMessage(fauxToolCall('read', { path }), { stopReason: 'toolUse' });
+    }
+    return fauxAssistantMessage('retry answer');
+  }));
+  const refused = await t.agent('switch', id);
+  expect.soft(models).toEqual(allowed);
+  expect.soft(refused).toMatchObject({ status: 'error', error: expect.stringMatching(/model/i) });
+  const retry = await t.agent('retry', id);
+  expect(retry, retry.error).toMatchObject({ id, status: 'completed', model: 'faux/reviewer', result: 'retry answer' });
+  expect(models).toEqual([...allowed, 'reviewer']);
+});
+
 it.each(['missing profile', 'unavailable model', 'disallowed model', 'post-bind switch'])(
   'preserves the checkpoint and retries immediately after %s', async reason => {
     const t = await setup();

@@ -1,5 +1,5 @@
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
-import { mkdtemp, realpath, rmdir } from 'node:fs/promises';
+import { lstat, mkdtemp, realpath, rmdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
@@ -24,7 +24,8 @@ export async function checkout(pi: ExtensionAPI, base: string, id: string) {
   let original: string;
   try {
     await git(base, 'worktree', 'add', '--detach', path, start);
-    if (await realpath(cwd) !== cwd) throw new Error('Project directory redirected by symlink');
+    const project = await lstat(cwd);
+    if (!project.isDirectory() || await realpath(cwd) !== cwd) throw new Error('Project path is a symlink or not a directory');
     const root = await git(cwd, 'rev-parse', '--show-toplevel');
     if (await realpath(root) !== path) {
       throw new Error('Project directory is not inside the new worktree');
