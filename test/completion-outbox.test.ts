@@ -61,6 +61,21 @@ describe("CompletionOutbox", () => {
       expect(outbox.take()).toBeUndefined();
     });
 
+    it("checks each distinct anchor once per take and rechecks parked results after a switch", () => {
+      let leaf = "left";
+      const active = vi.fn((anchor: string | null) => anchor === leaf);
+      outbox = new CompletionOutbox(send, () => running, active);
+      outbox.add({ ids: ["a", "b"], anchor: id => id === "a" ? "left" : "right", build: ids => message(ids.join(",")) });
+      outbox.add({ ...item("c"), anchor: () => "left" });
+      outbox.add({ ...item("d"), anchor: () => "right" });
+      expect(outbox.take()?.details).toEqual(details("a", [details("c")]));
+      expect(active).toHaveBeenCalledTimes(2);
+      leaf = "right";
+      active.mockClear();
+      expect(outbox.take()?.details).toEqual(details("b", [details("d")]));
+      expect(active).toHaveBeenCalledExactlyOnceWith("right");
+    });
+
     it("returns nothing when every pending result was read first", () => {
       outbox.add(item("a"));
       outbox.cancel("a");

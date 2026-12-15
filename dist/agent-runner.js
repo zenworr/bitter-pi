@@ -1,7 +1,7 @@
 /**
  * agent-runner.ts — Core execution engine: creates sessions, runs agents, collects results.
  */
-import { readFileSync } from "node:fs";
+import { closeSync, mkdirSync, openSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { createAgentSession, createCodemodeExtension, createMcpExtension, createToolSearchExtension, DefaultResourceLoader, getAgentDir, SessionManager, SettingsManager, } from "@earendil-works/pi-coding-agent";
@@ -828,11 +828,30 @@ function resolveConfiguredSessionDir(sessionDir, cwd) {
  * so it opens in place as before.
  */
 function reopenSession(file, parentSessionFile, sessionDir) {
+    // Pi's open() initializes missing and zero-byte files as new sessions.
+    const saved = statSync(file, { throwIfNoEntry: false });
+    if (!saved?.isFile() || saved.size === 0)
+        throw new Error("Cannot resume: saved child session is missing or empty.");
     const opened = SessionManager.open(file, sessionDir);
     const owner = opened.getHeader()?.parentSession;
     if (owner === undefined || owner === parentSessionFile)
         return opened;
-    return SessionManager.forkFrom(file, opened.getCwd(), sessionDir, { parentSession: parentSessionFile });
+    // forkFrom always names the source child as parent. Let Pi allocate the new
+    // header and path, then copy all entries verbatim so branch IDs survive.
+    const copy = SessionManager.create(opened.getCwd(), sessionDir, { parentSession: parentSessionFile });
+    const path = copy.getSessionFile();
+    mkdirSync(dirname(path), { recursive: true });
+    const fd = openSync(path, "wx", 0o600);
+    try {
+        writeFileSync(fd, `${JSON.stringify(copy.getHeader())}\n`);
+        for (const entry of opened.getEntries())
+            writeFileSync(fd, `${JSON.stringify(entry)}\n`);
+    }
+    finally {
+        closeSync(fd);
+    }
+    copy.setSessionFile(path);
+    return copy;
 }
 // Pi records virtual selections in model_change, but replies name their physical
 // targets. For physical models stop at the latest reply; don't rebuild history.
@@ -874,7 +893,7 @@ async function startAndRunAgent(stopper, ctx, type, prompt, options) {
     // spawn can reload the definitions while this one is waiting.
     let toolNames = getToolNamesForType(type);
     const env = await stopper.within(detectEnv(options.pi, effectiveCwd));
-    if (env === GAVE_UP)
+    if (env === GAVE_UP || stopper.stopped.aborted)
         throw stoppedDuringStartup();
     // All callers already have a record, a pool slot and an abort controller.
     // Yield between competing setups, never for the lifetime of a worker.
@@ -1091,7 +1110,8 @@ async function startAndRunAgent(stopper, ctx, type, prompt, options) {
         systemPromptOverride: () => systemPrompt,
         appendSystemPromptOverride: () => [],
     });
-    if (await stopper.within(runInChildSessionContext(() => loader.reload())) === GAVE_UP)
+    const reloaded = await stopper.within(runInChildSessionContext(() => loader.reload()));
+    if (reloaded === GAVE_UP || stopper.stopped.aborted)
         throw stoppedDuringStartup();
     // Plain entries in `tools:` are expected to be built-in names (extension tools
     // go through `ext:`), so an unknown name there is unambiguously a typo. Previously
@@ -1360,7 +1380,7 @@ async function startAndRunAgent(stopper, ctx, type, prompt, options) {
     }
     const creating = runInChildSessionContext(() => createAgentSession(sessionOpts));
     const created = await stopper.within(creating);
-    if (created === GAVE_UP) {
+    if (created === GAVE_UP || stopper.stopped.aborted) {
         // Not bound yet, so no `session_start` ran and a plain dispose is the whole teardown.
         creating.then(({ session }) => session.dispose(), () => { });
         throw stoppedDuringStartup();
@@ -1387,6 +1407,7 @@ async function startAndRunAgent(stopper, ctx, type, prompt, options) {
     // (e.g. loading credentials, setting up state). Tool gating already happened
     // at session construction via the `tools:` allowlist above — no separate
     // post-bind filter is needed. All ExtensionBindings fields are optional.
+    options.onSessionBinding?.();
     const binding = session.bindExtensions({
         onError: (err) => {
             options.onToolActivity?.({
@@ -1399,13 +1420,21 @@ async function startAndRunAgent(stopper, ctx, type, prompt, options) {
     // running, so the session must reach the manager, whose teardown emits
     // `session_shutdown` (#242). The tool scope below is never installed, so the
     // manager must not keep it for a resume either.
-    if (await stopper.within(binding) === GAVE_UP) {
-        return { responseText: "", session, aborted: false, steered: false, abandoned: ended(binding), unboundSession: true };
+    const unbound = { responseText: "", session, aborted: false, steered: false, unboundSession: true };
+    try {
+        if (await stopper.within(binding) === GAVE_UP)
+            return { ...unbound, abandoned: ended(binding) };
     }
+    catch (error) {
+        const failure = error instanceof Error ? error.message : String(error);
+        return { ...unbound, failure: failure || "Agent not started: extension binding failed." };
+    }
+    if (stopper.stopped.aborted)
+        return unbound;
     if (policy !== undefined && expected && (session.model?.provider !== expected.provider || session.model.id !== expected.id ||
         (Array.isArray(policy) && session.model.api === "pi-virtual"))) {
         const failure = `Agent not started: session did not select "${expected.provider}/${expected.id}".`;
-        return { responseText: "", session, aborted: false, steered: false, failure, unboundSession: true };
+        return { ...unbound, failure };
     }
     // With `allowedToolNames` unset, the registry is scoped by `excludeTools` but
     // the ACTIVE set still needs managing: pi activates only its four default

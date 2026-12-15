@@ -13,13 +13,13 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
-import { type AgentSession, type BeforeAgentStartEventResult, defineTool, type ExtensionAPI, type ExtensionCommandContext, type ExtensionContext, getAgentDir } from "@earendil-works/pi-coding-agent";
+import { type AgentBeforeSettleEvent, type AgentSession, type BeforeAgentStartEventResult, defineTool, type ExtensionAPI, type ExtensionCommandContext, type ExtensionContext, getAgentDir } from "@earendil-works/pi-coding-agent";
 import { Container, isKeyRelease, matchesKey, type ScrollViewScrollbar, type SettingItem, Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { abortable, waitForRecords } from "./abortable.js";
 import { hasAgentBadge, renderAgentName } from "./agent-color.js";
 import { AgentManager, isTopLevelAgent } from "./agent-manager.js";
-import { AGENT_RECORD_ENTRY_TYPE, type AgentRecordEntryData, agentRecordEntryData, findAgentRecordEntry, findLostAgentEntries, latestAgentRecordEntries, NOTIFICATION_MESSAGE_TYPE, reopenableAgents, reopenTarget, savedEntryAsNow } from "./agent-record-entry.js";
+import { AGENT_RECORD_ENTRY_TYPE, type AgentRecordEntryData, agentRecordEntryData, findAgentRecordEntries, findAgentRecordEntry, findLostAgentEntries, latestAgentRecordEntries, NOTIFICATION_MESSAGE_TYPE, reopenableAgents, reopenTarget, savedEntryAsNow } from "./agent-record-entry.js";
 import { getDefaultMaxTurns, getGraceTurns, getRememberAgents, getSessionLayout, normalizeMaxTurns, resolveEffectiveMaxTurns, SUBAGENT_TOOL_NAMES, setDefaultMaxTurns, setGraceTurns, setRememberAgents, setSessionLayout, steerAgent } from "./agent-runner.js";
 import { formatAgentTypeList, getAgentConfig, getAvailableTypes, getConfig, getFallbackSubagent, getModelLabelFromConfig, getToolDescriptionMode, isDefaultsDisabled, NO_FALLBACK, registerAgents, resolveSpawnType, resolveType, setDefaultsDisabled, setFallbackSubagent, setToolDescriptionMode } from "./agent-types.js";
 import { getCacheRetention, setCacheRetention } from "./cache-retention.js";
@@ -562,6 +562,7 @@ export default function (pi: ExtensionAPI) {
   // the manager returns the record for branches.start().
   let dispatchAnchor: Anchor | undefined;
   function dispatchAt<T>(anchor: Anchor, dispatch: () => T): T {
+    watchTurns();
     const previous = dispatchAnchor;
     dispatchAnchor = anchor;
     try { return dispatch(); } finally { dispatchAnchor = previous; }
@@ -1050,7 +1051,7 @@ export default function (pi: ExtensionAPI) {
             // a `group` holding it for its siblings, and a `group` spawn whose
             // turn has not ended yet (see the manager's onComplete).
             const run = branches.run(record);
-            return branches.active(run.anchor) && (groupJoin.isHolding(run.key) || turnGroupSpawns.has(run.key));
+            return (groupJoin.isHolding(run.key) || turnGroupSpawns.has(run.key)) && branches.active(run.anchor);
           },
           // Unguarded on purpose: the stop handler now runs the top-level check
           // itself off `getRecord`, and reports the refusal instead of the
@@ -1629,10 +1630,14 @@ export default function (pi: ExtensionAPI) {
   function registerTurnGroup() {
     const records = [...turnGroupSpawns.values()].filter(r => !r.resultConsumed && !branches.run(r).consumed);
     turnGroupSpawns.clear();
+    // completedAt precedes worktree cleanup. onComplete marks a deferred
+    // result even before its promise resolves; a queued stop has no promise.
+    const ready = (r: AgentRecord) => r.completedAt != null &&
+      (!r.promise || !manager.isRunPending(r) || awaitingOutbox.has(branches.run(r)));
     // One spawn is no group: it reports like any single completion.
     if (records.length < 2) {
       const [record] = records;
-      if (record?.completedAt != null) sendIndividualNudge(record);
+      if (record && ready(record)) sendIndividualNudge(record);
       return;
     }
     const groupId = `turn-${++turnGroupCounter}`;
@@ -1641,9 +1646,7 @@ export default function (pi: ExtensionAPI) {
     // deferred (see the manager's onComplete); feed them in now.
     for (const record of records) {
       record.groupId = groupId;
-      if (record.completedAt != null && !record.resultConsumed) {
-        groupJoin.onAgentComplete(branches.groupMember(record));
-      }
+      if (ready(record)) groupJoin.onAgentComplete(branches.groupMember(record));
     }
   }
 
@@ -1757,15 +1760,28 @@ export default function (pi: ExtensionAPI) {
 
   // The parent's tool batch is done and its next model call not yet made: the
   // boundary where completions are delivered, as in Claude Code.
-  pi.on("turn_end", (event) => {
-    registerTurnGroup();
-    outbox.onTurnEnd(event.message.role === "assistant" ? event.message.stopReason : undefined);
-  });
+  // Pi projects the branch even for a no-op handler. Arm at dispatch, not
+  // completion: another turn_end handler can be awaiting that completion.
+  let offTurn: (() => void) | undefined;
+  function watchTurns() {
+    if (offTurn) return;
+    offTurn = pi.on("turn_end", (event) => {
+      registerTurnGroup();
+      outbox.onTurnEnd(event.message.role === "assistant" ? event.message.stopReason : undefined);
+    });
+  }
   pi.on("agent_end", () => {
     outbox.onAgentEnd();
     return files.reset();
   });
-  pi.on("agent_settled", () => outbox.onAgentEnd());
+  pi.on("agent_settled", () => {
+    outbox.onAgentEnd();
+    // Keep delivery armed for group holds and parked branches, even after eviction.
+    if (!offTurn || manager.hasPendingRuns() || workflowRuns.size || turnGroupSpawns.size ||
+      awaitingOutbox.size || outbox.hasPending()) return;
+    offTurn();
+    offTurn = undefined;
+  });
 
   // ---- Headless drain (print / JSON mode) ----
   // Nothing follows a headless parent's run: pi prints its last message and
@@ -1780,11 +1796,11 @@ export default function (pi: ExtensionAPI) {
   /** Set by `session_shutdown`, which stops every workflow; one settling afterwards has no session to report to. */
   let sessionEnded = false;
   const isHeadless = (ctx: ExtensionContext) => ctx.mode === "print" || ctx.mode === "json";
-  const hasBackgroundWork = () => manager.hasRunning() || workflowRuns.size > 0;
+  // A terminal status can precede worktree cleanup and the completion notification.
+  const hasBackgroundWork = () => manager.hasPendingRuns() || workflowRuns.size > 0;
   const allBackgroundWorkSettled = () => Promise.allSettled([manager.waitForAll(), ...workflowRuns.keys()]);
   function describeBackgroundWork(): string {
-    const agents = manager.listAgents()
-      .filter(r => isTopLevelAgent(r) && (r.status === "running" || r.status === "queued")).length;
+    const agents = manager.listAgents().filter(r => isTopLevelAgent(r) && manager.isRunPending(r)).length;
     return [
       agents > 0 ? `${agents} agent${agents === 1 ? "" : "s"}` : "",
       workflowRuns.size > 0 ? `${workflowRuns.size} workflow${workflowRuns.size === 1 ? "" : "s"}` : "",
@@ -1797,16 +1813,24 @@ export default function (pi: ExtensionAPI) {
     ))) return { action: "warm" };
   });
 
-  pi.on("agent_start", () => { runStarted = true; });
+  // SDK runs can start before session_start. Only headless runs need the drain.
+  let offDrain: (() => void) | undefined;
+  pi.on("agent_start", (_event, ctx) => {
+    runStarted = true;
+    if (!offDrain && isHeadless(ctx)) offDrain = pi.on("agent_before_settle", drain);
+  });
 
-  pi.on("agent_before_settle", async (event, ctx) => {
-    if (!isHeadless(ctx) || !hasBackgroundWork()) return;
+  async function drain(event: AgentBeforeSettleEvent, ctx: ExtensionContext) {
+    if (!isHeadless(ctx)) return;
     // A failed or aborted final turn ends the run; forcing a continuation into
     // it would reopen a run pi is tearing down (mirrors CompletionOutbox.onTurnEnd,
     // which suppresses on "aborted"/"error"). pi already short-circuits the abort
     // case before this boundary; guarding it too is harmless and symmetric.
     if (event.outcome !== "completed") return;
-    process.stderr.write(
+    // A run can finish after the final turn_end but before this handler.
+    const waiting = hasBackgroundWork();
+    if (!waiting && !outbox.hasPending()) return;
+    if (waiting) process.stderr.write(
       `[pi-subagents] Waiting for background work to finish (${describeBackgroundWork()}). Press Ctrl+C to exit now.\n`,
     );
     // Per drain, as Claude Code measures from when the session last went idle.
@@ -1846,7 +1870,7 @@ export default function (pi: ExtensionAPI) {
       }],
       continue: true,
     };
-  });
+  }
 
   const buildTypeListText = () => formatAgentTypeList(getAvailableTypes(), getAgentConfig, false);
   const buildCompactTypeListText = () => formatAgentTypeList(getAvailableTypes(), getAgentConfig, true);
@@ -2740,6 +2764,7 @@ export default function (pi: ExtensionAPI) {
    */
   const workflowRuns = new Map<Promise<void>, boolean>();
   function trackWorkflowRun(run: Promise<void>, wakesParent: boolean): void {
+    if (wakesParent) watchTurns();
     workflowRuns.set(run, wakesParent);
     // `.catch` backstop: runWorkflowTask and notifyWorkflowFinished are both
     // non-throwing by contract, but this guarantees a detached run can never
@@ -3364,7 +3389,7 @@ export default function (pi: ExtensionAPI) {
   registerToolReportingUsage(defineTool({
     name: SUBAGENT_TOOL_NAMES.GET_RESULT,
     label: "Get Agent Result",
-    description: "Read agent results or list active and recent agents. Reading a finished result suppresses its pending notification.",
+    description: "Read agent results or list active and recent agents. One ID returns one record; lists and batches return arrays. Reading a finished result suppresses its pending notification.",
     promptSnippet: "List agents, read results or wait for any or all",
     outputSchema: Type.Union([controlSchema, Type.Array(controlSchema)]),
     parameters: Type.Object({
@@ -3375,7 +3400,7 @@ export default function (pi: ExtensionAPI) {
       ),
       wait: Type.Optional(
         Type.Union([Type.Boolean(), Type.Literal("all"), Type.Literal("any")], {
-          description: 'true or "all": wait for all. "any": wait for an unread result; already-read live results are omitted. Default: false.',
+          description: 'true or "all": wait for all. "any": wait for an unread result; previously read agents return status only. Default: false.',
         }),
       ),
       timeout_ms: Type.Optional(
@@ -3393,13 +3418,16 @@ export default function (pi: ExtensionAPI) {
       }
 
       const refs = typeof params.agent_id === "string" ? [params.agent_id] : params.agent_id;
-      const resolved = refs.map((ref): { ref: string; record?: AgentRecord; saved?: AgentRecordEntryData; parked?: CompletionRun | string } => {
-        const record = resolveAgentRef(ref);
+      const live = refs.map(resolveAgentRef);
+      const missing = refs.filter((_, i) => !live[i]);
+      const batch = missing.length ? findAgentRecordEntries(ctx, missing) : undefined;
+      const resolved = refs.map((ref, i): { ref: string; record?: AgentRecord; saved?: AgentRecordEntryData; parked?: CompletionRun | string } => {
+        const record = live[i];
         if (record) return isTopLevelAgent(record) ? { ref, record } : { ref };
         // Evicted, or lost to a reload: answer from the record the current
         // branch saved, by its id or by its handle or alias. Not through a
         // tombstone, which can be from another branch (`/tree`).
-        const saved = findAgentRecordEntry(ctx, ref, true);
+        const saved = batch?.get(ref);
         return saved ? { ref, saved } : { ref, parked: parkedRun(ref) };
       });
       // An id and a handle can name the same agent.

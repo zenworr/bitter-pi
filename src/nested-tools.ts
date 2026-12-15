@@ -392,7 +392,7 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
     name: NESTED_TOOL_NAMES[1],
     label: "Get Nested Agent Result",
     promptSnippet: "List your child agents, read results, or wait for any or all",
-    description: "Read child results by ID. Omit IDs to list children. Reading a finished result consumes its notification.",
+    description: "One child ID returns one record; an array or no IDs returns an array. Listing does not consume results. Reading a finished result consumes its notification.",
     outputSchema: Type.Union([controlSchema, Type.Array(controlSchema)]),
     parameters: Type.Object({
       agent_id: Type.Optional(Type.Union([Type.String(), Type.Array(Type.String(), { minItems: 1 })])),

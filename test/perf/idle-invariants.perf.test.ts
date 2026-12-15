@@ -44,6 +44,25 @@ describe("context usage — one stats scan per session change", () => {
 });
 
 describe("AgentWidget — no redraw clock without an active agent", () => {
+  it("prunes evicted IDs in linear work without reviving expired rows", () => {
+    let reads = 0;
+    const records = makeFleet({ running: 0, finished: 64 }).map(r => ({
+      ...r, get id() { reads++; return r.id; },
+    }));
+    const w = mountWidget(AgentWidget, records);
+    for (const r of records) w.widget.markFinished(r.id);
+    const evicted = records.pop()!;
+    reads = 0;
+    w.widget.onTurnStart();
+    expect(reads).toBeLessThanOrEqual(2 * records.length);
+    expect(w.render()).toEqual([]);
+
+    records.push(evicted);
+    w.update();
+    expect(w.render().join("\n")).toContain(evicted.description);
+    w.dispose();
+  });
+
   // Finished rows stay on screen for a while, but nothing in them changes on
   // its own; an 80 ms clock there redraws the whole TUI for minutes.
   it("stops its timer once the last agent finishes, even with finished rows shown", () => {

@@ -50,7 +50,10 @@ export function makePi(flags: Record<string, boolean | string> = {}): BootedPi {
     registerCommand: vi.fn((name: string, command: any) => commands.set(name, command)),
     registerFlag: vi.fn((name: string, options: any) => registeredFlags.set(name, options)),
     getFlag: vi.fn((name: string) => flags[name]),
-    on: vi.fn((event: string, handler: any) => lifecycle.set(event, handler)),
+    on: vi.fn((event: string, handler: any) => {
+      lifecycle.set(event, handler);
+      return () => { if (lifecycle.get(event) === handler) lifecycle.delete(event); };
+    }),
     events: {
       emit: vi.fn(),
       on: vi.fn(() => vi.fn()),

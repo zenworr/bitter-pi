@@ -1,7 +1,8 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { join, resolve } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { dirname, join, resolve } from "node:path";
+import * as sdk from "@earendil-works/pi-coding-agent";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 const {
   createAgentSession,
@@ -11,7 +12,6 @@ const {
   sessionManagerInMemory,
   sessionManagerCreate,
   sessionManagerOpen,
-  sessionManagerForkFrom,
   settingsManagerCreate,
   settingsManagerGetSessionDir,
 } = vi.hoisted(() => ({
@@ -34,7 +34,6 @@ const {
     getHeader: () => ({ parentSession: "/sessions/parent.jsonl" }),
     getCwd: () => "/child-cwd",
   })),
-  sessionManagerForkFrom: vi.fn(() => ({ kind: "forked-session-manager" })),
   settingsManagerGetSessionDir: vi.fn(() => undefined as string | undefined),
   settingsManagerCreate: vi.fn(() => ({ kind: "settings-manager", getSessionDir: settingsManagerGetSessionDir })),
 }));
@@ -85,7 +84,6 @@ vi.mock("@earendil-works/pi-coding-agent", () => ({
     inMemory: sessionManagerInMemory,
     create: sessionManagerCreate,
     open: sessionManagerOpen,
-    forkFrom: sessionManagerForkFrom,
   },
   SettingsManager: { create: settingsManagerCreate },
 }));
@@ -146,6 +144,7 @@ vi.mock("../src/nested-tools.js", async (importOriginal) => ({
   ]),
 }));
 
+import { AgentManager } from "../src/agent-manager.js";
 import {
   extensionCanonicalName,
   extensionCanonicalNames,
@@ -167,6 +166,7 @@ import {
 import { setCacheRetention } from "../src/cache-retention.js";
 import { detectEnv } from "../src/env.js";
 import { FairTurnQueue } from "../src/fair-turn-queue.js";
+import { historyFiles } from "../src/history.js";
 import { compileJsonSchema } from "../src/workflow/json-schema.js";
 
 /** The most recent session built by `createSession` — read by `lastToolsPassed()`. */
@@ -240,7 +240,6 @@ beforeEach(() => {
   sessionManagerInMemory.mockClear();
   sessionManagerCreate.mockClear();
   sessionManagerOpen.mockClear();
-  sessionManagerForkFrom.mockClear();
   // The setting is process-global; a test that flips it must not leak the
   // flip into the next one.
   setRememberAgents(true);
@@ -275,6 +274,31 @@ describe("agent-runner final output capture", () => {
     await expect(pending).rejects.toThrow("stopped before its session");
     await expect(disposed).rejects.toThrow("stopped before its session");
     expect(createAgentSession).not.toHaveBeenCalled();
+  });
+
+  it.each(["reload", "creation"])("does not bind a child after manager disposal during %s", async stage => {
+    const manager = new AgentManager();
+    const session = { ...createSession("unused").session, dispose: vi.fn() };
+    const reload = vi.spyOn(sdk.DefaultResourceLoader.prototype, "reload");
+    if (stage === "reload") reload.mockImplementationOnce(() => manager.dispose());
+    createAgentSession.mockImplementation(async () => {
+      await manager.dispose();
+      return { session };
+    });
+    const id = manager.spawn(pi, ctx, "Explore", "go", { description: "test", isBackground: true });
+    await manager.getRecord(id)!.promise;
+    reload.mockRestore();
+    expect(createAgentSession).toHaveBeenCalledTimes(stage === "reload" ? 0 : 1);
+    expect(session.dispose).toHaveBeenCalledTimes(stage === "reload" ? 0 : 1);
+    expect(session.bindExtensions).not.toHaveBeenCalled();
+    expect(session.prompt).not.toHaveBeenCalled();
+  });
+
+  it("hands a rejected bind to manager shutdown with its startup failure", async () => {
+    const { session } = createSession("unused");
+    session.bindExtensions.mockRejectedValue(new Error("startup failed"));
+    createAgentSession.mockResolvedValue({ session });
+    await expect(runAgent(ctx, "Explore", "go", { pi })).resolves.toMatchObject({ session, unboundSession: true, failure: "startup failed" });
   });
 
   it("binds extensions before prompting", async () => {
@@ -966,7 +990,34 @@ function lastLoaderOpts(): Record<string, unknown> {
   return defaultResourceLoaderCtor.mock.calls[0][0];
 }
 
+// Exercise fork ownership with real Pi files, not just the arguments to forkFrom.
+const { SessionManager: Disk } = await vi.importActual<typeof sdk>("@earendil-works/pi-coding-agent");
+
 describe("agent-runner session persistence", () => {
+  let dir: string;
+  let savedFile: string;
+  beforeAll(() => {
+    dir = mkdtempSync(join(tmpdir(), "child-resume-"));
+    const child = Disk.create(dir, dir);
+    child.appendMessage({ role: "user", content: "first", timestamp: 1 });
+    savedFile = child.getSessionFile()!;
+  });
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+  it.each(["missing", "empty"])("refuses to reopen a child without saved data (%s)", async kind => {
+    const sessions = vi.spyOn(sdk, "SessionManager", "get").mockReturnValue(Disk);
+    const file = join(dir, kind + ".jsonl");
+    if (kind === "empty") writeFileSync(file, "");
+    createAgentSession.mockResolvedValue({ session: createSession("unused").session });
+    try {
+      await expect(runAgent(ctx, "Explore", "continue", { pi, resumeSessionFile: file })).rejects.toThrow(/missing or empty/);
+      expect(statSync(file, { throwIfNoEntry: false })?.size).toBe(kind === "empty" ? 0 : undefined);
+      expect(createAgentSession).not.toHaveBeenCalled();
+    } finally {
+      sessions.mockRestore();
+    }
+  });
+
   it("persists by default, so a handle can reopen the conversation later", async () => {
     // `rememberAgents` defaults on: the session file is the only thing an
     // evicted agent leaves behind, so without it `@explore` after cleanup
@@ -1044,51 +1095,63 @@ describe("agent-runner session persistence", () => {
     const { session } = createSession("OK");
     createAgentSession.mockResolvedValue({ session });
 
-    await runAgent(ctx, "Explore", "carry on", { pi, resumeSessionFile: "/sessions/explore.jsonl" });
+    await runAgent(ctx, "Explore", "carry on", { pi, resumeSessionFile: savedFile });
 
     // Neither create nor inMemory: both would start an empty conversation, and
     // the point of a resume is that the history is already there.
     expect(sessionManagerCreate).not.toHaveBeenCalled();
     expect(sessionManagerInMemory).not.toHaveBeenCalled();
-    expect(sessionManagerOpen).toHaveBeenCalledWith("/sessions/explore.jsonl", "/normal/pi/sessions");
+    expect(sessionManagerOpen).toHaveBeenCalledWith(savedFile, "/normal/pi/sessions");
   });
 
   it("reopens the child in place when this parent spawned it", async () => {
     vi.mocked(getAgentConfig).mockReturnValueOnce(makeAgentConfig());
     createAgentSession.mockResolvedValue({ session: createSession("OK").session });
 
-    await runAgent(ctx, "Explore", "carry on", { pi, resumeSessionFile: "/sessions/explore.jsonl" });
+    await runAgent(ctx, "Explore", "carry on", { pi, resumeSessionFile: savedFile });
 
-    expect(sessionManagerForkFrom).not.toHaveBeenCalled();
+    expect(sessionManagerCreate).not.toHaveBeenCalled();
     expect(createAgentSession).toHaveBeenCalledWith(expect.objectContaining({
       sessionManager: expect.objectContaining({ kind: "reopened-session-manager" }),
     }));
   });
 
-  it("forks the child when another parent resumes it, leaving the original file to its own parent", async () => {
-    // pi's /fork and /clone copy the parent's saved agent records, so a second
-    // parent can resume the same child. Opening the file in place would
-    // interleave two histories in it.
-    vi.mocked(getAgentConfig).mockReturnValueOnce(makeAgentConfig());
-    settingsManagerGetSessionDir.mockReturnValue("/normal/pi/sessions");
-    sessionManagerOpen.mockReturnValueOnce({
-      kind: "reopened-session-manager",
-      getHeader: () => ({ parentSession: "/sessions/original-parent.jsonl" }),
-      getCwd: () => "/child-cwd",
-    });
-    createAgentSession.mockResolvedValue({ session: createSession("OK").session });
+  it.each(["flat", "per-parent"] as const)("forks once and keeps saved history readable by the new parent (%s)", async (layout) => {
+    const sessions = vi.spyOn(sdk, "SessionManager", "get").mockReturnValue(Disk);
+    const files = historyFiles();
+    try {
+      setSessionLayout(layout);
+      settingsManagerGetSessionDir.mockReturnValue(dir);
+      const original = join(dir, "original.jsonl");
+      const parent = Disk.create(dir, dir, { parentSession: original });
+      const child = Disk.create(dir, dir, { parentSession: original });
+      const first = child.appendMessage({ role: "user", content: "first", timestamp: 1 });
+      child.appendCustomEntry("side-branch");
+      child.branch(first);
+      child.appendCustomEntry("active");
+      createAgentSession.mockResolvedValue({ session: createSession("OK").session });
+      async function reopen(resumeSessionFile: string): Promise<sdk.SessionManager> {
+        await runAgent({ ...ctx, sessionManager: parent }, "Explore", "continue", { pi, resumeSessionFile });
+        return createAgentSession.mock.lastCall![0].sessionManager;
+      }
 
-    await runAgent(ctx, "Explore", "carry on", { pi, resumeSessionFile: "/sessions/explore.jsonl" });
-
-    expect(sessionManagerForkFrom).toHaveBeenCalledWith(
-      "/sessions/explore.jsonl",
-      "/child-cwd",
-      "/normal/pi/sessions",
-      { parentSession: "/sessions/parent.jsonl" },
-    );
-    expect(createAgentSession).toHaveBeenCalledWith(expect.objectContaining({
-      sessionManager: { kind: "forked-session-manager" },
-    }));
+      const copy = await reopen(child.getSessionFile()!);
+      const file = copy.getSessionFile()!;
+      expect(file).not.toBe(child.getSessionFile());
+      expect(dirname(file)).toBe(layout === "flat" ? dir : join(dir, parent.getSessionId()));
+      expect(copy.getCwd()).toBe(child.getCwd());
+      expect(copy.getEntries()).toEqual(child.getEntries());
+      const leafId = copy.appendMessage({ role: "user", content: "next", timestamp: 2 });
+      expect(Disk.open(child.getSessionFile()!).getEntries()).toEqual(child.getEntries());
+      expect.soft(Disk.open(file).getHeader()?.parentSession).toBe(parent.getSessionFile());
+      expect.soft((await reopen(file)).getSessionFile()).toBe(file);
+      const tool = files.subagentTool(() => ({ file, leafId, parent }));
+      await expect(tool.execute("call", { agent_id: "child" }, undefined, undefined, ctx))
+        .resolves.toMatchObject({ structuredContent: { count: 2 } });
+    } finally {
+      sessions.mockRestore();
+      await files.reset();
+    }
   });
 
   it("does not prepend the parent's conversation to a reopened one", async () => {
@@ -1111,7 +1174,7 @@ describe("agent-runner session persistence", () => {
     vi.mocked(getAgentConfig).mockReturnValueOnce(makeAgentConfig());
     const reopened = createSession("OK").session;
     createAgentSession.mockResolvedValueOnce({ session: reopened });
-    await runAgent(parentCtx, "Explore", "carry on", { pi, inheritContext: true, resumeSessionFile: "/sessions/explore.jsonl" });
+    await runAgent(parentCtx, "Explore", "carry on", { pi, inheritContext: true, resumeSessionFile: savedFile });
 
     expect(reopened.prompt).toHaveBeenCalledWith("carry on");
   });
@@ -1125,9 +1188,9 @@ describe("agent-runner session persistence", () => {
     } as any);
     createAgentSession.mockResolvedValue({ session: createSession("OK").session });
 
-    await runAgent(ctx, "Explore", "carry on", { pi, resumeSessionFile: "/sessions/explore.jsonl" });
+    await runAgent(ctx, "Explore", "carry on", { pi, resumeSessionFile: savedFile });
 
-    expect(sessionManagerForkFrom).not.toHaveBeenCalled();
+    expect(sessionManagerCreate).not.toHaveBeenCalled();
   });
 
   describe("the model and thinking level of a reopened session (#462)", () => {
@@ -1156,7 +1219,7 @@ describe("agent-runner session persistence", () => {
       });
       const session = { ...createSession("OK").session, model: fileModel };
       createAgentSession.mockResolvedValueOnce({ session });
-      await runAgent(parentCtx, "Explore", "carry on", { pi, resumeSessionFile: "/sessions/explore.jsonl" });
+      await runAgent(parentCtx, "Explore", "carry on", { pi, resumeSessionFile: savedFile });
       expect(session.prompt).toHaveBeenCalledWith("carry on");
       const opts = createAgentSession.mock.lastCall![0];
       expect(opts.model).toBeUndefined();
@@ -1175,7 +1238,7 @@ describe("agent-runner session persistence", () => {
       });
       const session = { ...createSession("OK").session, model: route };
       createAgentSession.mockResolvedValueOnce({ session });
-      await runAgent({ ...parentCtx, modelRegistry }, "Explore", "carry on", { pi, resumeSessionFile: "/sessions/explore.jsonl" });
+      await runAgent({ ...parentCtx, modelRegistry }, "Explore", "carry on", { pi, resumeSessionFile: savedFile });
       expect(session.prompt).toHaveBeenCalledWith("carry on");
     });
 
@@ -1185,7 +1248,7 @@ describe("agent-runner session persistence", () => {
         ...sessionManagerOpen(""),
         getLeafEntry: () => ({ type: "model_change", provider: "other", modelId: fileModel.id }),
       });
-      await expect(runAgent(parentCtx, "Explore", "carry on", { pi, resumeSessionFile: "/sessions/explore.jsonl" }))
+      await expect(runAgent(parentCtx, "Explore", "carry on", { pi, resumeSessionFile: savedFile }))
         .rejects.toThrow("Model not allowed");
       expect(createAgentSession).not.toHaveBeenCalled();
     });
@@ -1193,7 +1256,7 @@ describe("agent-runner session persistence", () => {
     it("refuses an unrecorded model rather than letting pi choose a default", async () => {
       vi.mocked(getAgentConfig).mockReturnValueOnce(makeAgentConfig({ model: ["pF/model-f"] }));
       sessionManagerOpen.mockReturnValueOnce({ ...sessionManagerOpen(""), getLeafEntry: () => undefined });
-      await expect(runAgent(parentCtx, "Explore", "carry on", { pi, resumeSessionFile: "/sessions/explore.jsonl" }))
+      await expect(runAgent(parentCtx, "Explore", "carry on", { pi, resumeSessionFile: savedFile }))
         .rejects.toThrow("no recorded model");
       expect(createAgentSession).not.toHaveBeenCalled();
     });
@@ -1217,13 +1280,13 @@ describe("agent-runner session persistence", () => {
       const message = "Could not restore model pB/model-b. Using pA/model-a";
       const session = { ...createSession("OK").session, dispose: vi.fn() };
       createAgentSession.mockResolvedValueOnce({ session, modelFallbackMessage: message });
-      await expect(runAgent(parentCtx, "Explore", "carry on", { pi, resumeSessionFile: "/sessions/explore.jsonl" }))
+      await expect(runAgent(parentCtx, "Explore", "carry on", { pi, resumeSessionFile: savedFile }))
         .rejects.toThrow(message);
       expect(session.prompt).not.toHaveBeenCalled();
       expect(session.dispose).toHaveBeenCalledTimes(1);
 
       createAgentSession.mockResolvedValueOnce({ session: createSession("OK").session });
-      await runAgent(parentCtx, "Explore", "carry on", { pi, resumeSessionFile: "/sessions/explore.jsonl" });
+      await runAgent(parentCtx, "Explore", "carry on", { pi, resumeSessionFile: savedFile });
       expect(parentCtx.ui.notify).not.toHaveBeenCalled();
     });
   });
@@ -1306,24 +1369,6 @@ describe("agent-runner session layout", () => {
     await runAgent(unsaved, "Explore", "go", { pi });
 
     expect(sessionManagerCreate).toHaveBeenCalledWith("/tmp", "/normal/pi/sessions", { parentSession: undefined });
-  });
-
-  it("puts the copy another parent's resume makes in that parent's folder", async () => {
-    vi.mocked(getAgentConfig).mockReturnValueOnce(makeAgentConfig());
-    sessionManagerOpen.mockReturnValueOnce({
-      kind: "reopened-session-manager",
-      getHeader: () => ({ parentSession: "/sessions/original-parent.jsonl" }),
-      getCwd: () => "/child-cwd",
-    });
-
-    await runAgent(parentCtx, "Explore", "carry on", { pi, resumeSessionFile: "/sessions/original-parent-id/explore.jsonl" });
-
-    expect(sessionManagerForkFrom).toHaveBeenCalledWith(
-      "/sessions/original-parent-id/explore.jsonl",
-      "/child-cwd",
-      join("/sessions", "parent-id"),
-      { parentSession: "/sessions/parent.jsonl" },
-    );
   });
 });
 
@@ -3902,6 +3947,37 @@ describe("agent-runner time limit and stop deadline", () => {
     expect(result.abandoned).toBeUndefined();
   });
 
+  it.each(["resolves", "rejects", "hangs"])("quit joins unpublished shutdown once when binding %s", async outcome => {
+    const manager = new AgentManager();
+    const onSessionCreated = vi.fn();
+    const start = Promise.withResolvers<void>();
+    const shutdown = Promise.withResolvers<void>();
+    const emit = vi.fn(() => shutdown.promise);
+    const session = { ...createSession("unused").session, dispose: vi.fn(), extensionRunner: { hasHandlers: () => true, emit } };
+    session.bindExtensions.mockReturnValue(start.promise);
+    createAgentSession.mockResolvedValue({ session });
+    manager.spawn(pi, ctx, "Explore", "go", { description: "test", isBackground: true, onSessionCreated });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(session.bindExtensions).toHaveBeenCalledOnce();
+
+    const exit = vi.fn();
+    const quit = manager.dispose().then(exit);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(exit).not.toHaveBeenCalled();
+    expect(emit).not.toHaveBeenCalled();
+    if (outcome === "resolves") start.resolve();
+    if (outcome === "rejects") start.reject(new Error("startup interrupted"));
+    await vi.advanceTimersByTimeAsync(outcome === "hangs" ? STOP_SETTLE_TIMEOUT_MS : 0);
+    expect(emit.mock.calls).toEqual([[{ type: "session_shutdown", reason: "quit" }]]);
+    expect(exit).not.toHaveBeenCalled();
+    if (outcome === "hangs") await vi.advanceTimersByTimeAsync(3_000);
+    else shutdown.resolve();
+    await quit;
+    expect(session.dispose).toHaveBeenCalledOnce();
+    expect(onSessionCreated).not.toHaveBeenCalled();
+    expect(session.prompt).not.toHaveBeenCalled();
+  });
+
   it("gives up on a stop while session_start never returns, handing the session back", async () => {
     vi.mocked(getAgentConfig).mockReturnValueOnce(makeAgentConfig());
     const { session } = createSession("unused");
@@ -4008,8 +4084,8 @@ describe("agent-runner abort signal forwarding", () => {
     const { session } = createSession("SHOULD NOT RUN");
     createAgentSession.mockResolvedValue({ session });
 
-    await runAgent(ctx, "Explore", "go", { pi, signal: controller.signal });
-
+    await expect(runAgent(ctx, "Explore", "go", { pi, signal: controller.signal })).rejects.toThrow("stopped before its session");
+    expect(createAgentSession).not.toHaveBeenCalled();
     expect(session.prompt).not.toHaveBeenCalled();
   });
 

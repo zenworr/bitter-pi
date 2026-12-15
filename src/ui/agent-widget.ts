@@ -576,9 +576,11 @@ export class AgentWidget {
         this.uiCtx.setStatus("subagents", undefined);
         this.lastStatusText = undefined;
       }
-      // Clean up stale entries
-      for (const [id] of this.finishedTurnAge) {
-        if (!allAgents.some(a => a.id === id)) this.finishedTurnAge.delete(id);
+      if (this.finishedTurnAge.size) {
+        const ids = new Set(allAgents.map(a => a.id));
+        for (const id of this.finishedTurnAge.keys()) {
+          if (!ids.has(id)) this.finishedTurnAge.delete(id);
+        }
       }
       return;
     }

@@ -77,24 +77,45 @@ function isAgentRecordEntryData(data) {
  * while that agent's live record still exists.
  */
 export function findAgentRecordEntry(ctx, id, matchHandle = false) {
+    return findAgentRecordEntries(ctx, [id], matchHandle).get(id);
+}
+/** One reverse walk for the requested refs only. Names stay provisional until exact ids are ruled out. */
+export function findAgentRecordEntries(ctx, refs, matchHandle = true) {
+    const pending = new Set(refs);
+    const found = new Map();
+    const names = new Map();
+    if (matchHandle)
+        for (const ref of pending)
+            names.set(ref.toLowerCase(), undefined);
     const entries = ctx.sessionManager.getBranch();
-    const wanted = id.toLowerCase();
-    let named;
     for (let i = entries.length - 1; i >= 0; i--) {
         const entry = entries[i];
         if (entry.type !== "custom" || entry.customType !== AGENT_RECORD_ENTRY_TYPE)
             continue;
-        if (!isAgentRecordEntryData(entry.data))
+        const data = entry.data;
+        if (!isAgentRecordEntryData(data))
             continue;
-        if (entry.data.id === id)
-            return entry.data;
-        if (matchHandle &&
-            named === undefined &&
-            (entry.data.handle?.toLowerCase() === wanted || entry.data.alias?.toLowerCase() === wanted)) {
-            named = entry.data;
+        if (pending.delete(data.id)) {
+            found.set(data.id, data);
+            if (!pending.size)
+                break;
+        }
+        if (!matchHandle)
+            continue;
+        for (const name of [data.handle, data.alias]) {
+            if (typeof name !== "string")
+                continue;
+            const key = name.toLowerCase();
+            if (names.has(key) && !names.get(key))
+                names.set(key, data);
         }
     }
-    return named;
+    for (const ref of pending) {
+        const named = names.get(ref.toLowerCase());
+        if (named)
+            found.set(ref, named);
+    }
+    return found;
 }
 /** `customType` of the notification messages this extension sends the model, the lost-work notice included. */
 export const NOTIFICATION_MESSAGE_TYPE = "subagent-notification";

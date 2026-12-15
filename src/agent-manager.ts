@@ -405,6 +405,8 @@ async function shutdownChildSession(session: AgentSession | undefined): Promise<
 export class AgentManager {
   private agents = new Map<string, AgentRecord>();
   private readonly startTurns = new FairTurnQueue();
+  // From session_start until publication or failed-start shutdown, never a live prompt.
+  private readonly bindings = new Map<AgentRecord, Promise<void>>();
   private cleanupInterval: ReturnType<typeof setInterval>;
   private onComplete?: OnAgentComplete;
   private onStart?: OnAgentStart;
@@ -433,8 +435,7 @@ export class AgentManager {
    * copying the repo is an awaited git call. This is what `awaitStartup` hands
    * callers that must fail their tool call on a startup failure, and what
    * `waitForAll` waits on while a record is "running" with no `promise` yet.
-   * Entries are dropped once the run is underway, and kept (rejected) after a
-   * startup failure so a late `awaitStartup` still sees it.
+   * `launch` drops entries on both success and failure, so only pending startups remain.
    */
   private startups = new Map<string, Promise<void>>();
 
@@ -465,7 +466,7 @@ export class AgentManager {
    * so neither can head-of-line-block the other, and every removal path
    * (`abort`, `abortAll`, `dispose`) stays a single filter.
    *
-   * `release` wakes a caller blocked in `spawnAndWait`, and is fired once the
+   * `release` wakes `spawnAndWait` and `waitForAll`, and is fired once the
    * entry's `start` has SETTLED rather than at drain time: startup is async
    * now, so releasing earlier would wake the caller before `record.promise`
    * exists and it would read a still-starting agent as one that never ran.
@@ -684,15 +685,7 @@ export class AgentManager {
       // A queued record never reaches startAgent's signal wiring, so arm the
       // parent abort here or Esc could not release the position.
       if (!this.armQueuedAbort(id, options.signal)) return id;
-      let release!: () => void;
-      record.startGate = new Promise<void>(resolve => { release = resolve; });
-      this.queue.push({
-        id,
-        pool,
-        start: () => this.launch(id, record, args, pool),
-        release: () => release(),
-      });
-      this.onCheckpoint?.(record);
+      this.enqueue(record, pool, () => this.launch(id, record, args, pool));
       options.onQueued?.(id, this.queue.filter(e => e.pool === pool).length - 1);
       return id;
     }
@@ -843,7 +836,6 @@ export class AgentManager {
     record.chargedPool = this.poolFor(record);
     record.status = "running";
     record.startedAt = Date.now();
-    record.startGate = undefined;
     this.chargePool(record.chargedPool, 1);
 
     // Worktree isolation: try to create a temporary git worktree. Strict —
@@ -911,7 +903,7 @@ export class AgentManager {
     else this.armParentAbort(record, options.signal);
     const detach = () => this.detachParentAbort(record);
 
-    const promise = runAgent(ctx, type, prompt, {
+    const run = runAgent(ctx, type, prompt, {
       pi,
       startTurns: this.startTurns,
       agentId: id,
@@ -961,7 +953,9 @@ export class AgentManager {
         depth: record.depth ?? 1,
         maxSubagentDepth: record.maxSubagentDepth,
       },
+      onSessionBinding: () => { this.bindings.set(record, teardown); },
       onSessionCreated: (session) => {
+        this.bindings.delete(record);
         record.session = session;
         // Capture now, while the session object exists: after eviction this
         // path is the only thing that can reopen the conversation, and an
@@ -1004,7 +998,13 @@ export class AgentManager {
         options.onSessionCreated?.(session);
         this.onCheckpoint?.(record);
       },
-    })
+    });
+    // Stop bounds the wait for binding. Join its shutdown on quit without
+    // waiting for unrelated worktree cleanup or extending a normal stop.
+    const teardown = run
+      .then(({ session, unboundSession }) => unboundSession ? shutdownChildSession(session) : undefined, () => {})
+      .finally(() => { this.bindings.delete(record); });
+    const promise = run
       .then(async ({ responseText, session, abandoned, unboundSession, structuredJson, structuredRetried, ...outcome }) => {
         this.settleOutcome(record, { text: responseText, abandoned, ...outcome });
         // Kept beside `result`, never inside it: `result` is prose meant for a
@@ -1012,8 +1012,7 @@ export class AgentManager {
         // this is a machine-readable payload one caller asked for by schema.
         record.structuredJson = structuredJson;
         record.structuredRetried = structuredRetried;
-        if (unboundSession) void shutdownChildSession(session);
-        else record.session = session;
+        if (!unboundSession) record.session = session;
 
         detach();
 
@@ -1202,6 +1201,13 @@ export class AgentManager {
     return true;
   }
 
+  private enqueue(record: AgentRecord, pool: Pool, start: () => Promise<void>): void {
+    let release!: () => void;
+    record.startGate = new Promise<void>(resolve => { release = resolve; });
+    this.queue.push({ id: record.id, pool, start, release });
+    this.onCheckpoint?.(record);
+  }
+
   /**
    * Start queued agents up to each pool's concurrency limit.
    *
@@ -1227,6 +1233,7 @@ export class AgentManager {
       // Startup is async now, so a release at drain time would wake a blocked
       // `spawnAndWait` while `record.promise` was still undefined, and it would
       // read a perfectly healthy agent as one that never ran.
+      record.startGate = undefined;
       void next.start().then(() => next.release(), () => next.release());
     }
   }
@@ -1389,27 +1396,18 @@ export class AgentManager {
 
       const start = () => this.startResume(id, record, prompt, signal, options);
       if (occupiesPoolSlot(record) && !this.poolHasRoom("background")) {
-        // At the concurrency limit — queue it, drains when a slot frees. A
-        // detached resume has no inline caller, hence nothing to release. The
-        // queue is shared with spawns, whose startup is async, so entries are
-        // promise-shaped even though a resume starts synchronously; failures
-        // land on the record here, since drainQueue no longer catches.
-        this.queue.push({
-          id,
-          pool: "background",
-          start: async () => {
-            try {
-              start();
-            } catch (err) {
-              record.status = "error";
-              record.error = err instanceof Error ? err.message : String(err);
-              record.completedAt = Date.now();
-              this.onComplete?.(record);
-            }
-          },
-          release: () => {},
+        // Like a queued spawn, this run has no promise until it starts.
+        record.promise = undefined;
+        this.enqueue(record, "background", async () => {
+          try {
+            start();
+          } catch (err) {
+            record.status = "error";
+            record.error = err instanceof Error ? err.message : String(err);
+            record.completedAt = Date.now();
+            this.onComplete?.(record);
+          }
         });
-        this.onCheckpoint?.(record);
       } else {
         start();
       }
@@ -1796,8 +1794,6 @@ export class AgentManager {
     // nothing can observe a session that is half torn down.
     record.session = undefined;
     this.agents.delete(id);
-    // A failed startup keeps its (rejected) entry so a late awaitStartup still
-    // sees it; drop it with the record so the map can't grow unbounded.
     this.startups.delete(id);
     // Fire-and-forget is right here and only here: this runs from the 60s cleanup timer
     // and from `clearCompleted()` on session boundaries, with the process staying alive,
@@ -1921,6 +1917,11 @@ export class AgentManager {
     this.tombstones.clear();
   }
 
+  /** Runs that can still deliver a completion, including cleanup after a terminal status. */
+  hasPendingRuns(): boolean {
+    return this.queue.length > 0 || this.startups.size > 0 || this.unsettled.size > 0;
+  }
+
   /** Whether any agents are still running or queued. */
   hasRunning(): boolean {
     return [...this.agents.values()].some(
@@ -1952,9 +1953,8 @@ export class AgentManager {
   /**
    * Resolve once `id`'s run and the runs of every agent it owns, directly or
    * transitively, have settled — true then, or false if `timeoutMs` passes
-   * first. Unlike `waitForAll`, it reads promises, not status: `abort()` marks
-   * a record "stopped" at once, while a tool call that ignores the signal can
-   * still be running, and only the promise says when it is not (#443).
+   * first. Unlike `waitForAll`, this includes abandoned prompts: a tool call
+   * that ignored a stop can still be writing after the run ends (#443).
    *
    * Loops until a pass finds nothing unsettled: a descendant can be spawned,
    * and a record resumed with a new promise, while the tree unwinds.
@@ -1986,6 +1986,7 @@ export class AgentManager {
 
   /** The startups and runs in `id`'s tree that have not settled yet. */
   private unsettledInTree(id: string): Promise<unknown>[] {
+    if (!this.startups.size && !this.unsettled.size && !this.abandoned.size) return [];
     const pending: Promise<unknown>[] = [];
     for (const record of this.agents.values()) {
       if (!this.isInTree(record, id)) continue;
@@ -2014,23 +2015,13 @@ export class AgentManager {
     return false;
   }
 
-  /** Wait for all running and queued agents to complete (including queued ones). */
+  /** Wait for all completions, not abandoned prompts that may never return. */
   async waitForAll(): Promise<void> {
-    // Loop because drainQueue respects the concurrency limit — as running
-    // agents finish they start queued ones, which need awaiting too.
-    while (true) {
+    while (this.hasPendingRuns()) {
       this.drainQueue();
-      const pending: Promise<unknown>[] = [];
-      for (const record of this.agents.values()) {
-        if (record.status !== "running" && record.status !== "queued") continue;
-        // An agent whose worktree is still being created is "running" with no
-        // `promise` yet — without its startup the wait would return too early.
-        const startup = this.startups.get(record.id);
-        if (startup) pending.push(startup);
-        if (record.promise) pending.push(record.promise);
-      }
-      if (pending.length === 0) break;
-      await Promise.allSettled(pending);
+      // Each startup or queue release can put a new run in the next pass.
+      const queued = this.queue.map(({ id }) => this.agents.get(id)?.startGate);
+      await Promise.allSettled([...queued, ...this.startups.values(), ...this.unsettled]);
     }
   }
 
@@ -2062,6 +2053,6 @@ export class AgentManager {
     // Awaited, unlike the eviction path: pi awaits this extension's `session_shutdown`
     // handler and the process exits right after it returns, so anything left unawaited
     // here never runs at all. Bounded — each call carries its own ceiling, concurrently.
-    await Promise.all(sessions.map(session => shutdownChildSession(session)));
+    await Promise.all([...this.bindings.values(), ...sessions.map(session => shutdownChildSession(session))]);
   }
 }

@@ -1,5 +1,6 @@
-import { readFile, stat } from "node:fs/promises";
-import { dirname } from "node:path";
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import { type ExtensionToolContext, SessionManager, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { afterEach, expect, it, vi } from "vitest";
 import { captureHistory, historyFiles } from "../src/history.js";
@@ -109,6 +110,22 @@ it("resolves on demand in the caller's scope and takes independent live snapshot
   }
   await files.reset();
   for (const { path } of [a, b]) await expect(stat(dirname(path))).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+it("decodes saved UTF-8 across chunks and keeps the final unterminated row", async ({ onTestFinished }) => {
+  const dir = await mkdtemp(join(tmpdir(), "saved-history-"));
+  onTestFinished(() => rm(dir, { recursive: true, force: true }));
+  const file = join(dir, "child.jsonl");
+  const child = SessionManager.inMemory();
+  // Three-byte characters span multiple 256 KiB reads and exceed the write buffer.
+  const text = "漢".repeat(300000);
+  user(child, "before");
+  user(child, text);
+  const leafId = user(child, "after");
+  await writeFile(file, [child.getHeader(), ...child.getEntries()].map(entry => JSON.stringify(entry)).join("\n"));
+  const parent = SessionManager.inMemory();
+  const { rows } = await run(files.subagentTool(() => ({ file, leafId, parent })));
+  expect(rows.map(r => r.text)).toEqual(["before", text, "after"]);
 });
 
 it("rejects stale live snapshots on branch change and edits", async () => {

@@ -24,7 +24,7 @@ vi.mock("../src/worktree.js", async () => {
 
 import { resumeAgent, runAgent } from "../src/agent-runner.js";
 import subagentsExtension from "../src/index.js";
-import { createWorktree } from "../src/worktree.js";
+import { cleanupWorktree, createWorktree } from "../src/worktree.js";
 import { type BootedPi, ctx, type Hermetic, hermeticDir, makePi } from "./helpers/boot-extension.js";
 
 const MANAGER_KEY = Symbol.for("pi-subagents:manager");
@@ -183,6 +183,8 @@ describe("completion ownership across /tree", () => {
     expect(parked.agents[0]).not.toHaveProperty("notificationPending");
     await vi.advanceTimersByTimeAsync(11 * 60_000);
     expect(await b.snapshot()).toEqual({ agents: [], deliveryPending: true });
+    b.lifecycle.get("agent_settled")();
+    expect(b.lifecycle.has("turn_end")).toBe(true);
     if (defaultJoinMode === "group") turnEnd(b);
     b.go("later");
     await vi.advanceTimersByTimeAsync(500);
@@ -283,6 +285,23 @@ describe("completion ownership across /tree", () => {
     await vi.advanceTimersByTimeAsync(500);
     expect(sentContents(b)[1]).toContain("again done");
     expect(await b.snapshot()).toEqual({ agents: [] });
+  });
+
+  it("does not walk back to a delivered, unread run on every RPC list", async () => {
+    vi.useFakeTimers();
+    const runs = controllableRuns();
+    const b = await tree();
+    await spawn(b, b.parentCtx, "alpha");
+    runs.settle("alpha");
+    await vi.advanceTimersByTimeAsync(0);
+    b.go("later");
+    const getEntry = vi.spyOn(b.parentCtx.sessionManager, "getEntry");
+    expect((await b.snapshot()).agents[0].notificationPending).toBe(true);
+    expect(getEntry).toHaveBeenCalledWith("later");
+    turnEnd(b);
+    getEntry.mockClear();
+    expect((await b.snapshot()).agents[0]).not.toHaveProperty("notificationPending");
+    expect(getEntry).not.toHaveBeenCalled();
   });
 
   it("reports a pending handoff even to a listener querying list inside the completion event", async () => {
@@ -427,6 +446,25 @@ describe("completion delivery to a running parent", () => {
     expect(sentContents(b)).toEqual([expect.stringContaining("alpha done")]);
   });
 
+  it("drains a headless completion between the final turn and settlement, preserving prior entries", async () => {
+    vi.useFakeTimers();
+    const runs = controllableRuns();
+    const b = await boot();
+    b.parentCtx.mode = "json";
+    await b.lifecycle.get("agent_start")({}, b.parentCtx);
+    await spawn(b, b.parentCtx, "alpha");
+    turnEnd(b, "stop");
+    await b.lifecycle.get("agent_end")({ type: "agent_end", messages: [] });
+    runs.settle("alpha");
+    await vi.advanceTimersByTimeAsync(0);
+    const first = { type: "custom", customType: "peer", data: 1 };
+    const settle = () => b.lifecycle.get("agent_before_settle")({ outcome: "completed", entries: [first] }, b.parentCtx);
+    expect(await settle()).toMatchObject({ continue: true, entries: [first, { content: expect.stringContaining("alpha done") }] });
+    expect(await settle()).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(sentContents(b)).toEqual([]);
+  });
+
   it("sends a completion that landed while the ending run was still open, once the run settles", async () => {
     vi.useFakeTimers();
     const runs = controllableRuns();
@@ -504,6 +542,33 @@ describe("a completion pending while its agent is resumed", () => {
       undefined, undefined, parentCtx,
     );
 
+  it("keeps turn delivery through cleanup, disarms at rest and re-arms on resume", async () => {
+    vi.useFakeTimers();
+    const runs = controllableRuns();
+    const b = await boot();
+    const cleanup = Promise.withResolvers<WorktreeModule.WorktreeCleanupResult>();
+    vi.mocked(createWorktree).mockResolvedValueOnce({ path: "/wt", workPath: "/wt", branch: "b", baseSha: "s" });
+    vi.mocked(cleanupWorktree).mockReturnValueOnce(cleanup.promise);
+    const id = agentIdOf(await spawn(b, b.parentCtx, "alpha", { isolation: "worktree" }));
+    turnEnd(b, "stop");
+    runs.settle("alpha");
+    await vi.advanceTimersByTimeAsync(0);
+    // Status is terminal but the notification is still behind worktree cleanup.
+    b.lifecycle.get("agent_settled")();
+    cleanup.resolve({ hasChanges: false });
+    await vi.advanceTimersByTimeAsync(0);
+    turnEnd(b);
+    expect(sentContents(b)).toEqual([expect.stringContaining("alpha done")]);
+    b.lifecycle.get("agent_settled")();
+    expect(b.lifecycle.has("turn_end")).toBe(false);
+
+    await resume(b, b.parentCtx, id, "again", true);
+    runs.settle("again");
+    await vi.advanceTimersByTimeAsync(0);
+    turnEnd(b);
+    expect(sentContents(b)).toEqual([expect.stringContaining("alpha done"), expect.stringContaining("again done")]);
+  });
+
   it("still reports the first run when a background resume starts before the boundary", async () => {
     vi.useFakeTimers();
     const runs = controllableRuns();
@@ -568,6 +633,35 @@ describe("`group` join mode — one notification per turn's batch", () => {
       return ok ? { path: "/tmp/wt", branch: "b", baseSha: "s", workPath: "/tmp/wt" } as any : undefined;
     });
   }
+
+  it.each([1, 2])("waits for cleanup before notifying once for a batch of %i", async size => {
+    vi.useFakeTimers();
+    const runs = controllableRuns();
+    const b = await boot({ defaultJoinMode: "group" });
+    const cleanup = Promise.withResolvers<WorktreeModule.WorktreeCleanupResult>();
+    vi.mocked(createWorktree).mockResolvedValueOnce({ path: "/wt", workPath: "/wt", branch: "b", baseSha: "s" });
+    vi.mocked(cleanupWorktree).mockReturnValueOnce(cleanup.promise);
+    await spawn(b, b.parentCtx, "isolated", { isolation: "worktree" });
+    if (size === 2) {
+      const sibling = spawn(b, b.parentCtx, "sibling");
+      await vi.advanceTimersByTimeAsync(0);
+      await sibling;
+      runs.settle("sibling");
+    }
+    runs.settle("isolated");
+    await vi.advanceTimersByTimeAsync(0);
+    turnEnd(b);
+    const early = sentContents(b);
+
+    cleanup.resolve({ hasChanges: true, branch: "saved-work" });
+    await vi.advanceTimersByTimeAsync(0);
+    turnEnd(b);
+    expect(sentContents(b)).toEqual([expect.stringContaining("saved-work")]);
+    expect(early).toEqual([]);
+    if (size === 2) expect(sentContents(b)[0]).toContain("sibling done");
+    b.lifecycle.get("agent_settled")();
+    expect(b.lifecycle.has("turn_end")).toBe(false);
+  });
 
   it("groups a turn's worktree spawns whose copies finish far apart", async () => {
     vi.useFakeTimers();

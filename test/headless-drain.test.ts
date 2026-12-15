@@ -61,11 +61,11 @@ describe("headless drain at agent_before_settle", () => {
   }
 
   it.each(["tui", "rpc"])("does not wait in %s mode, where the session stays open", async (mode) => {
-    const { booted, settle } = await boot(mode);
+    const { booted } = await boot(mode);
     expect(booted.lifecycle.get("cache_warming_decision")()).toBeUndefined();
 
     // The workflow is still running; an interactive parent must settle anyway.
-    await expect(settle()).resolves.toBeUndefined();
+    expect(booted.lifecycle.has("agent_before_settle")).toBe(false);
   });
 
   it.each(["error", "aborted"])("does not drain on a %s final turn, even with work pending", async (outcome) => {
@@ -88,6 +88,8 @@ describe("headless drain at agent_before_settle", () => {
     const context = ctx({ cwd: hermetic.dir, mode: "print" });
     await booted.lifecycle.get("session_start")({}, context);
 
+    await booted.lifecycle.get("agent_start")({}, context);
+    expect(booted.lifecycle.has("turn_end")).toBe(false);
     await expect(booted.lifecycle.get("agent_before_settle")(settleEvent, context)).resolves.toBeUndefined();
     expect(stderr.mock.calls.some((c: any[]) => String(c[0]).includes("Waiting for background work"))).toBe(false);
   });

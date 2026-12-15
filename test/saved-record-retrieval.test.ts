@@ -111,6 +111,47 @@ describe("get_subagent_result falls back to the saved record", () => {
     expect(out).toMatch(/saved record/i);
   });
 
+  it("walks the branch once for a batch, preferring exact ids over newer names", async () => {
+    let visits = 0;
+    const saved = (id: string, result: string, handle?: string, alias?: string) => ({
+      get type() { visits++; return "custom"; },
+      customType: "subagents:record",
+      data: { id, result, handle, alias, startedAt: 1, type: "Explore", description: id, status: "completed" },
+    });
+    const branch = [
+      ...Array.from({ length: 996 }, (_, i) => saved(String(i), "unrelated")),
+      saved("abc", "old", "explore"),
+      saved("def", "latest handle", "Explore"),
+      saved("abc", "resumed"),
+      saved("xyz", "newest", "plan", "abc"),
+    ];
+    const { tools } = boot(branch);
+    const getBranch = vi.fn(() => branch);
+    const context = ctx({ sessionManager: { getSessionId: () => "s1", getBranch } });
+    const read = (agent_id?: string | string[]) =>
+      tools.get("get_subagent_result").execute("tc-read", { agent_id }, undefined, undefined, context);
+
+    expect((await read()).structuredContent).toEqual([]);
+    expect(getBranch).not.toHaveBeenCalled();
+    expect((await read("xyz")).structuredContent.result).toBe("newest");
+    expect(visits).toBe(1);
+
+    visits = 0;
+    getBranch.mockClear();
+    const batch = await read(["abc", "ABC", "EXPLORE", "unknown"]);
+    expect(batch.structuredContent).toMatchObject([
+      { id: "abc", result: "resumed" },
+      { id: "xyz", result: "newest" },
+      { id: "def", result: "latest handle" },
+      { id: "unknown", status: "error" },
+    ]);
+    expect({ branches: getBranch.mock.calls.length, visits }).toEqual({ branches: 1, visits: branch.length });
+
+    visits = 0;
+    await read(["xyz", "abc", "xyz"]);
+    expect(visits).toBe(2);
+  });
+
   it("says when the saved run finished and how long ago (#436)", async () => {
     // A saved record outlives the run it came from by days in a long session;
     // without a date, an old result reads as current.

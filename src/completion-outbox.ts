@@ -135,11 +135,17 @@ export class CompletionOutbox {
   take(): OutboxMessage | undefined {
     if (this.timer) clearTimeout(this.timer);
     this.timer = undefined;
-    // A branch switch can happen even during the idle hold. Leave unrelated
-    // results parked until session_tree re-arms delivery on their branch.
+    if (!this.items.length) return undefined;
+    // Share ancestry walks only within this synchronous take. A later take
+    // can see a different leaf even without a session_tree event.
+    const active = new Map<Anchor, boolean>();
     const messages: OutboxMessage[] = [];
     for (const item of this.items) {
-      const ids = item.ids.filter(id => this.active(item.anchor?.(id) ?? null));
+      const ids = item.ids.filter(id => {
+        const anchor = item.anchor?.(id) ?? null;
+        if (!active.has(anchor)) active.set(anchor, this.active(anchor));
+        return active.get(anchor);
+      });
       if (!ids.length) continue;
       messages.push(item.build(ids));
       item.ids = item.ids.filter(id => !ids.includes(id));
