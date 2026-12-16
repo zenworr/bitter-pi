@@ -14,7 +14,7 @@ import {
 import { Type } from 'typebox';
 
 import { ancestors, walk } from '../shared/branch.ts';
-import { transcript } from '../shared/transcript.ts';
+import { transcript, transcriptDescription } from '../shared/transcript.ts';
 import { addHistoryNote } from '../shared/history-note.ts';
 
 type Manager = ExtensionContext['sessionManager'];
@@ -217,8 +217,7 @@ export default function history(pi: ExtensionAPI) {
     name: 'history_file',
     label: 'History',
     promptGuidelines: ['The history_file path expires at the end of the run (in Code Mode, at script end).'],
-    description:
-      'Read-only JSONL transcript of this branch, oldest first, including messages, tool calls and results from before compaction. Returns the file path and row count. Rows contain id, timestamp, role and text or tool arguments. The callId field links tool calls to results.',
+    description: `Transcript of the current conversation branch. ${transcriptDescription}`,
     parameters: Type.Object({}),
     outputSchema: Type.Object({ path: Type.String(), count: Type.Integer() }),
     async execute(call, _args, signal, _update, ctx) {

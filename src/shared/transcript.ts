@@ -2,6 +2,10 @@ import { setImmediate } from 'node:timers/promises';
 import { contentText } from '@earendil-works/pi-ai';
 import type { SessionEntry } from '@earendil-works/pi-coding-agent';
 
+export const transcriptDescription = 'Read-only JSONL, oldest first, including entries from before compaction. Returns the file path and row count. ' +
+  'Each row has id, timestamp and role. Roles user, assistant and custom carry text; bashExecution includes command and output text. ' +
+  'Tool calls are separate toolCall rows (tool, arguments), linked by callId to toolResult rows (tool, text, error).';
+
 // Model-visible arguments are data. Never spread a raw Pi entry or provider block into a row.
 function* records(e: SessionEntry) {
   const { id, timestamp } = e;
