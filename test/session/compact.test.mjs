@@ -51,6 +51,26 @@ test('ordinary prompt declares the standalone tool and its costs without trigger
   assert.match(help, /text/i);
 });
 
+test('a user /bitter-session-continue during the active continuation cannot release the original prompt', async t => {
+  let commandReturned = false;
+  const f = await compactFixture(t, {
+    replies: [batch(compact()), {
+      content: 'Finished.', delayed: true,
+      async onRequest() {
+        // The continuation request is in flight. Submit the command through Pi
+        // before the transport releases the final answer on the next tick.
+        await f.session.prompt('/bitter-session-continue');
+        commandReturned = true;
+      },
+    }],
+  });
+  await f.session.prompt(task);
+  assert.equal(f.session.getLastAssistantText(), 'Finished.', 'user command released the waiting prompt early');
+  assert(commandReturned);
+  assert(f.session.isIdle);
+  assertContinuation(f);
+});
+
 for (const checkpoints of [false, true]) {
   const mode = checkpoints ? 'Checkpoints' : 'Pi';
   test(`${mode}: standalone call ends its run, compacts once and resumes on the new context`, async t => {
@@ -67,6 +87,19 @@ for (const checkpoints of [false, true]) {
     assert.match(JSON.stringify(f.chats[0]), /Previous answer/);
     assert.doesNotMatch(JSON.stringify(f.chats[1]), /Previous answer/);
     assert.match(JSON.stringify(f.chats[1]), checkpoints ? /sealed-fixture/ : /Synthetic summary 1/);
+  });
+
+  test(`${mode}: SDK prompt itself awaits the delayed final answer without command bindings`, async t => {
+    const f = await compactFixture(t, {
+      checkpoints, replies: [batch(compact()), { content: 'Finished.', delayed: true }],
+    });
+    // This is the only promise awaited by a foreground delegated Agent. Inspect
+    // the transcript immediately, before any host could drain detached work.
+    await f.session.prompt(task);
+    assert.equal(f.cuts.length, 1);
+    assert.equal(f.session.getLastAssistantText(), 'Finished.', 'prompt returned before the final answer');
+    assert(f.session.isIdle);
+    assertContinuation(f);
   });
 
   test(`${mode}: custom instructions reach Pi's text summary, not a native checkpoint`, async t => {
@@ -159,9 +192,13 @@ test('short history fails before provider dispatch and still resumes', async t =
   assert.equal(f.summaries.length + f.native.length + f.cuts.length, 0);
 });
 
-test('a second explicit request in the continuation cannot recycle the first outcome', async t => {
-  const f = await compactFixture(t, { replies: [batch(compact()), batch(compact())] });
-  await f.run();
+test('prompt awaits a delayed answer across consecutive requests with different outcomes', async t => {
+  const f = await compactFixture(t, {
+    replies: [batch(compact()), batch(compact()), { content: 'Finished both requests.', delayed: true }],
+  });
+  await f.session.prompt(task);
+  assert.equal(f.session.getLastAssistantText(), 'Finished both requests.');
+  assert(f.session.isIdle);
   assert.deepEqual(starts(f), ['manual', 'manual']);
   assert.equal(f.chats.length, 3);
   assert.equal(f.summaries.length, 1);

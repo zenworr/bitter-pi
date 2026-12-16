@@ -84,7 +84,9 @@ export function snapshot(pi: ExtensionAPI, ctx: ExtensionContext) {
   const elapsed = (timestamp: string | null) => timestamp ? finite(Math.max(0, Math.floor((now.getTime() - Date.parse(timestamp)) / 1000))) : null;
   const sessionStartedAt = timestamp(manager.getHeader()?.timestamp);
   const model = ctx.model;
-  const current = ctx.getContextUsage();
+  // Pi cannot estimate some legacy histories (e.g. missing post-cut usage).
+  let current;
+  try { current = ctx.getContextUsage(); } catch { /* retain model limits and recorded totals */ }
   const used = finite(current?.tokens), window = finite(current?.contextWindow ?? model?.contextWindow);
   const { compaction } = pi.getSettings();
   const { enabled, reserveTokens: reserve } = SettingsManager.inMemory({ compaction }).getCompactionSettings(model);

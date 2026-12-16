@@ -10,7 +10,7 @@ import {
 } from '@earendil-works/pi-coding-agent';
 
 // Real Pi context estimates, tool dispatch and QuickJS; only the transport is scripted.
-test('standalone Session works directly and in Code Mode, without adding usage', { timeout: 20000 }, async t => {
+async function fixture(t) {
   const cwd = await mkdtemp(join(tmpdir(), 'bitter-info-'));
   t.after(() => rm(cwd, { force: true, recursive: true }));
   const model = getBuiltinModel('openai-codex', 'gpt-6-luna');
@@ -79,6 +79,26 @@ test('standalone Session works directly and in Code Mode, without adding usage',
     const ctx = session.extensionRunner.createContext();
     return (await tool.execute('snapshot', {}, undefined, undefined, ctx)).structuredContent;
   };
+  return { session, sm, answer, snapshot, errors, get turns() { return turns; } };
+}
+
+test('session_info retains the window when missing post-compaction usage breaks Pi context estimation', async t => {
+  const { session, sm, answer, snapshot } = await fixture(t);
+  const { contextWindow } = session.getContextUsage();
+  const legacy = answer(1);
+  delete legacy.usage;
+  sm.appendMessage(legacy);
+  assert.throws(() => session.getContextUsage(), TypeError);
+
+  const { context } = await snapshot();
+  assert.equal(context.used, null);
+  assert.equal(context.remaining, null);
+  assert.equal(context.window, contextWindow);
+});
+
+test('standalone Session works directly and in Code Mode, without adding usage', { timeout: 20000 }, async t => {
+  const f = await fixture(t);
+  const { session, snapshot, errors } = f;
   const before = await snapshot();
   assert.equal(before.usage.lastInference.input, 10);
   assert.deepEqual(before.context, {
@@ -91,7 +111,7 @@ test('standalone Session works directly and in Code Mode, without adding usage',
   });
   await session.prompt('run offline test');
   assert.deepEqual(errors, []);
-  assert.equal(turns, 3);
+  assert.equal(f.turns, 3);
   assert.equal(results.length, 2);
   const [direct, code] = results;
   assert.deepEqual(JSON.parse(direct.content[0].text), direct.structuredContent);

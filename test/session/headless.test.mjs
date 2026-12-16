@@ -13,7 +13,7 @@ const cli = join(pkg, JSON.parse(readFileSync(join(pkg, 'package.json'), 'utf8')
 const prompt = 'Compact and finish.';
 const final = 'COMPACT_FINAL_42';
 
-async function runPi(t, rpc, short) {
+async function runPi(t, { rpc = false, short = false, repeat = false }) {
   const home = mkdtempSync(join(tmpdir(), 'bitter-session-headless-'));
   t.after(() => rmSync(home, { recursive: true, force: true }));
   const agentDir = join(home, 'agent');
@@ -30,7 +30,10 @@ async function runPi(t, rpc, short) {
     '--provider', 'faux', '--model', 'faux-1', ...(rpc ? ['--mode', 'rpc'] : ['-p', prompt]),
   ], {
     cwd: home, timeout: 25000, killSignal: 'SIGKILL',
-    env: { PATH: process.env.PATH, HOME: home, PI_CODING_AGENT_DIR: agentDir, PI_OFFLINE: '1' },
+    env: {
+      PATH: process.env.PATH, HOME: home, PI_CODING_AGENT_DIR: agentDir, PI_OFFLINE: '1',
+      HEADLESS_REPEAT: repeat ? '1' : '0',
+    },
   });
   const closed = once(child, 'close');
   let stderr = '';
@@ -75,17 +78,16 @@ async function runPi(t, rpc, short) {
     const replies = output.filter(e => e.type === 'message_end' && e.message.role === 'assistant');
     assert.equal(replies.length, 2);
     assert.equal(replies[1].message.content[0].text, final);
-  } else {
-    assert.deepEqual(output, [final]);
   }
-  return JSON.parse(readFileSync(join(home, 'report.json'), 'utf8'));
+  return { output, ...JSON.parse(readFileSync(join(home, 'report.json'), 'utf8')) };
 }
 
 for (const rpc of [false, true]) {
   for (const short of [false, true]) {
     const outcome = short ? 'short-session failure' : 'hook compaction';
     test(`pi ${rpc ? '--mode rpc' : '-p'}: session_compact continues once after ${outcome}`, async t => {
-      const { reason, calls, continuation, failures, entries } = await runPi(t, rpc, short);
+      const { output, reason, calls, continuation, failures, entries } = await runPi(t, { rpc, short });
+      if (!rpc) assert.deepEqual(output, [final]);
       assert.equal(reason, 'quit');
       assert.equal(calls, 2);
       assert.deepEqual(entries.map(e => e.message?.role ?? e.type), [
@@ -102,9 +104,23 @@ for (const rpc of [false, true]) {
       } else {
         assert.deepEqual(failures, []);
         assert.equal(entries[3].fromHook, true);
-        assert.equal(entries[3].summary, 'Headless fixture summary');
+        assert.equal(entries[3].summary, 'Headless fixture summary 1');
         assert.match(continuation, /compacted/i);
       }
     });
   }
 }
+
+test('pi -p: waits for a delayed final answer after two consecutive session_compact calls', async t => {
+  const { output, reason, calls, continuation, failures, entries } = await runPi(t, { repeat: true });
+  assert.equal(reason, 'quit');
+  assert.deepEqual(failures, []);
+  assert.deepEqual(entries.filter(e => e.type === 'compaction').map(e => e.summary), [
+    'Headless fixture summary 1', 'Headless fixture summary 2',
+  ]);
+  assert.deepEqual({ calls, output }, { calls: 3, output: [final] });
+  assert.match(continuation, /compacted/i);
+  const cycle = ['assistant', 'toolResult', 'compaction', 'custom_message'];
+  assert.deepEqual(entries.map(e => e.message?.role ?? e.type), ['user', ...cycle, ...cycle, 'assistant']);
+  assert.equal(entries.at(-1).message.content[0].text, final);
+});
