@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Shorten tool names without aliases. Update tool lists, exclusions and Code Mode scripts to use `agent`, `agent_*`, `parent_history`, `job_*`, `history` and `archive`. Slash commands are unchanged.
+- Shorten tool names without aliases. Update tool lists, exclusions and Code Mode scripts to use `agent`, `agent_*`, `parent_history`, `job_*`, `history` and `archive`. The Jobs command is now `/jobs`, with `/jobs status` and `/jobs retry`.
 - Add the independent Session extension. Read a bounded snapshot with `session` or request Pi compaction and a single continuation with `compact`. Existing explicit extension filters must opt in.
 - Agents now defaults to `reportUsage: true`. Record own usage once per invocation and provider/model at completion rather than after every response. Parent session totals may increase; model context does not. Set `reportUsage: false` to opt out. Saved agents retain both direct and descendant-inclusive totals.
 - Preserve explicit summary instructions when a compaction request coincides with Pi's automatic threshold. Handle streamed Anthropic compaction blocks and separately reported compaction usage.

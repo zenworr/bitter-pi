@@ -58,7 +58,7 @@ const { id } = await tools.job_run({ command: "npm test", label: "Run tests" })
 return await tools.job_read({ id, view: "status", waitSeconds: 5 })
 ```
 
-`job_watch` wakes once on job exit or a change in a polled tool result. A busy agent gets evidence after its current tools finish, before the next model request; an idle agent starts a turn. A wake cannot interrupt an in-flight model request or tool. In the interactive UI, an unsent editor draft delays an idle wake until the editor is clear. Aborting a run pauses automatic delivery; `/background retry` retries pending evidence.
+`job_watch` wakes once on job exit or a change in a polled tool result. A busy agent gets evidence after its current tools finish, before the next model request; an idle agent starts a turn. A wake cannot interrupt an in-flight model request or tool. In the interactive UI, an unsent editor draft delays an idle wake until the editor is clear. Aborting a run pauses automatic delivery; `/jobs retry` retries pending evidence.
 
 `job_read({ id })` returns a bounded job tail or watch evidence. Optional views:
 
@@ -68,7 +68,7 @@ return await tools.job_read({ id, view: "status", waitSeconds: 5 })
 
 Reattaching to a job reuses its exit watch and deadline. Without a filter, the **entire** result is compared to the first sample, including changing timings. A jq filter wakes on its first non-null output (including `false` or `0`); tool errors wake directly.
 
-`job_list` or `/background status` shows activity. `job_cancel` takes a watch ID to cancel just the wake, or a job ID to stop the process group. Navigation, reload and shutdown clear work and files.
+In the terminal, `/jobs` opens the menu. `job_list` or `/jobs status` shows activity. `job_cancel` takes a watch ID to cancel just the wake, or a job ID to stop the process group. Navigation, reload and shutdown clear work and files.
 
 Above the editor, ▶ marks a running job, ◉ a standalone watch and ! a delivery problem. A linked exit watch appears on the job row. Labels, intervals, deadlines and elapsed times fit the available columns. Expand compact tool cards for arguments and evidence. The activity area uses 2, 4, 6 or 8 rows at terminal heights under 15, 15–24, 25–39 or 40+ respectively, including any overflow line.
 

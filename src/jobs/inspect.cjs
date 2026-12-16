@@ -97,7 +97,7 @@ async function inspect(ctx, c, events) {
         const help = confirm ? "Stop process group? y / n"
           : detail ? "↑↓ scroll · f follow · x stop · Esc back" : "↑↓ select · Enter inspect · Esc close";
         lines = [
-          theme.fg("accent", "Background"),
+          theme.fg("accent", "Jobs"),
           ...(warning ? [theme.fg("warning", warning)] : []),
           ...(rows.length ? rows : ["No activity on this branch"]),
           theme.fg("dim", help),

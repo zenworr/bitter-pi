@@ -208,7 +208,7 @@ function delivery(pi, getCtx, ready, take, changed, showIdle) {
   /** @param {Watch[]} [items] */
   function hold(items = claim?.items ?? []) {
     clearClaim();
-    for (const w of items) if (w.state === "ready") w.deliveryError = "Activation not confirmed; use /background retry";
+    for (const w of items) if (w.state === "ready") w.deliveryError = "Activation not confirmed; use /jobs retry";
     getCtx()?.ui?.notify?.("Background wake not confirmed; evidence is still available.", "warning");
     changed();
   }

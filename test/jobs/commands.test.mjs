@@ -154,7 +154,7 @@ test("bounded content fallback prefers structured results and leaves unknown out
   assert.equal(read(job, {}, { result: { ...sdkResult(JSON.stringify(job)), structuredContent: live } }), "▶ Verify");
 });
 
-test("background menu and direct commands share status and retry actions", async () => {
+test("/jobs menu and direct commands share status and retry actions", async () => {
   const commands = new Map();
   extension({
     events: { on() {} },
@@ -162,7 +162,8 @@ test("background menu and direct commands share status and retry actions", async
     registerTool() {},
     registerCommand: (name, spec) => commands.set(name, spec),
   });
-  const cmd = commands.get("background");
+  assert.deepEqual([...commands.keys()], ["jobs"]);
+  const cmd = commands.get("jobs");
   assert.deepEqual(
     cmd.getArgumentCompletions("s").map((a) => a.value),
     ["status"],
@@ -183,7 +184,7 @@ test("background menu and direct commands share status and retry actions", async
     ui: {
       select: (title, items) => {
         prompts.push(title);
-        if (title === "Background") return items[choice];
+        if (title === "Jobs") return items[choice];
       },
       custom: () => {
         inspected++;
@@ -201,8 +202,8 @@ test("background menu and direct commands share status and retry actions", async
   await cmd.handler("", ctx);
   await cmd.handler("retry", ctx);
   assert.equal(inspected, 2);
-  assert.deepEqual(prompts, ["Background", "Background", "Background"]);
+  assert.deepEqual(prompts, ["Jobs", "Jobs", "Jobs"]);
   assert.deepEqual(notices, Array(2).fill("No background results are waiting for delivery"));
   await cmd.handler("status extra", { ...ctx, mode: "rpc" });
-  assert.equal(notices.at(-1), "Use /background status or /background retry");
+  assert.equal(notices.at(-1), "Use /jobs status or /jobs retry");
 });
