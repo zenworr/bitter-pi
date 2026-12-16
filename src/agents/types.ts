@@ -34,13 +34,14 @@ export interface RecordData {
   startedAt: number; completedAt?: number; result?: string; error?: string; partial?: boolean;
   stopReason?: string; modelStopReason?: string; limit?: 'time' | 'turns'; stoppedByCaller?: boolean;
   sessionFile?: string; sessionLeaf?: string; worktreeLost?: boolean; outputFile?: string; background?: boolean;
+  usage?: Usage; ownUsage?: Usage;
   isolated?: boolean; interrupted?: boolean; disallowedTools?: string[]; cwd?: string;
 }
 export interface Job extends RecordData {
   owner?: Job; depth: number; anchor: string | null; profile: Profile;
   session?: AgentSession; model?: AgentModel; thinking?: ThinkingLevel; parentHistory?: HistoryAnchor;
   isolated: boolean; inheritContext: boolean; maxMinutes?: number; maxTurns?: number;
-  toolUses: number; turns: number; lastTool?: string; usage?: Usage; ownUsage?: Usage;
+  toolUses: number; turns: number; lastTool?: string;
   runTools?: number; runTokens?: number; contextPercent?: number;
   controller: AbortController; done: Promise<void>; settled: boolean; consumed: boolean; detached?: () => void;
   abandoned?: Promise<unknown>; steering: string[]; files: ReturnType<typeof import('./history.ts').historyFiles>;

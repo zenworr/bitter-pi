@@ -1,74 +1,333 @@
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { createAssistantMessageEventStream, fauxAssistantMessage, fauxProvider, fauxToolCall } from '@earendil-works/pi-ai';
-import type { AgentSession } from '@earendil-works/pi-coding-agent';
-import { expect, it } from 'vitest';
-import { agentCall, project, runPrintMode, toolResults } from '../helpers/print-mode-runner.ts';
+import {
+  createAssistantMessageEventStream, fauxAssistantMessage, fauxProvider, fauxToolCall,
+  type ToolCall, type Usage,
+} from '@earendil-works/pi-ai';
+import { createEventBus, SessionManager, type AgentSession } from '@earendil-works/pi-coding-agent';
+import { expect, it, vi } from 'vitest';
+import { agentCall, project, runPrintMode, toolResults, type Responder } from '../helpers/print-mode-runner.ts';
 
-const charges = [
-  { input: 1000, output: 400, cacheWrite: 100, cacheRead: 9000, totalTokens: 10_500,
-    cost: { input: 0.003, output: 0.008, cacheWrite: 0.0004, cacheRead: 0.0009, total: 0.0123 } },
-  { input: 2000, output: 600, cacheWrite: 200, cacheRead: 18_000, totalTokens: 20_800,
-    cost: { input: 0.002, output: 0.003, cacheWrite: 0.0009, cacheRead: 0.0018, total: 0.0077 } },
-];
+// Distinct components and exactly representable costs make even small duplicate charges visible.
+function usage(n: number): Usage {
+  return {
+    input: 101 * n, output: 7 * n, cacheRead: 901 * n, cacheWrite: 31 * n, totalTokens: 1040 * n,
+    cost: { input: n / 256, output: n / 128, cacheRead: n / 512, cacheWrite: n / 1024, total: 15 * n / 1024 },
+  };
+}
+const charge = (n: number, note = 'meter', provider = 'metered', model = 'reader') =>
+  ({ kind: 'subagent', provider, model, note, usage: usage(n) });
+const read = () => fauxToolCall('read', { path: '.pi/subagents.json' });
+const task = { subagent_type: 'meter', description: 'inspect', prompt: 'Inspect the project.', run_in_background: false };
 
-it.each([true, false])('accounts for child turns outside parent context (reportUsage: %s)', async reportUsage => {
-  const workspace = project({ reportUsage, rememberAgents: false });
+type Stats = ReturnType<AgentSession['getSessionStats']>;
+function expectDelta(before: Stats, after: Stats, n: number, reply = usage(0)) {
+  const expected = usage(n);
+  for (const key of ['input', 'output', 'cacheWrite', 'cacheRead', 'total'] as const) {
+    const field = key === 'total' ? 'totalTokens' : key;
+    expect(after.tokens[key] - before.tokens[key] - reply[field], key).toBe(expected[field]);
+  }
+  expect(after.cost - before.cost - reply.cost.total).toBeCloseTo(expected.cost.total, 12);
+}
+
+interface Turn {
+  units: number;
+  cost?: Usage['cost'];
+  tool?: ToolCall;
+  reason?: 'length' | 'error' | 'aborted';
+  provider?: string;
+  model?: string;
+  wait?: (signal: AbortSignal) => Promise<void>;
+}
+
+// Only the provider boundary is scripted. Pi owns the child loop, tools, events, persistence and stats.
+async function metered(turns: Turn[], options: {
+  settings?: Record<string, unknown>; globalReport?: boolean; respond?: Responder;
+} = {}) {
+  const workspace = project({ rememberAgents: false, ...options.settings });
+  if (options.globalReport !== undefined) {
+    writeFileSync(join(workspace.agentDir, 'subagents.json'), JSON.stringify({ reportUsage: options.globalReport }));
+  }
   workspace.profile('meter', 'model: metered/reader\ntools: read\nextensions: false');
-  writeFileSync(join(workspace.cwd, 'input.txt'), 'metered answer');
-  const call = agentCall({ subagent_type: 'meter', description: 'read', prompt: 'Read input.txt.', run_in_background: false });
-  const snapshots: ReturnType<AgentSession['getSessionStats']>[] = [];
+  workspace.profile('lead', 'model: metered/reader\nallowed_subagents: meter\nextensions: false');
+  const sessionManager = SessionManager.create(workspace.cwd, workspace.sessionDir);
+  const eventBus = createEventBus();
+  const live: unknown[] = [], completed: unknown[] = [];
+  eventBus.on('subagents:usage', e => live.push(structuredClone(e)));
+  eventBus.on('subagents:completed', e => completed.push(structuredClone(e)));
+  const snapshots: Stats[] = [];
   const run = await runPrintMode({
-    workspace,
-    respond: ctx => toolResults(ctx)[0] ?? call,
+    workspace, sessionManager, eventBus, respond: options.respond ?? (() => 'Ready.'),
     async duringTurn(parent) {
-      // The stock faux stream estimates tokens and always reports zero cost. Supply
-      // fixed usage at the provider boundary, not by inserting parent entries.
       const model = fauxProvider({ provider: 'metered', models: [{ id: 'reader' }] }).getModel();
       parent.modelRuntime.registerProvider(model.provider, {
         api: model.api, apiKey: 'offline', baseUrl: model.baseUrl, models: [model],
-        streamSimple(_, ctx) {
+        streamSimple(_, _ctx, request) {
+          const turn = turns[snapshots.length];
           snapshots.push(parent.getSessionStats());
-          const answer = toolResults(ctx, 'read')[0];
-          const reason = answer === undefined ? 'toolUse' : 'stop';
+          if (!turn) throw Error('Unexpected extra child inference');
+          const reason = turn.reason ?? (turn.tool ? 'toolUse' : 'stop');
           const message = {
-            ...fauxAssistantMessage(answer ?? fauxToolCall('read', { path: 'input.txt' }), { stopReason: reason }),
-            api: model.api, provider: model.provider, model: model.id, usage: charges[snapshots.length - 1],
+            ...fauxAssistantMessage(turn.tool ?? 'metered answer', { stopReason: reason,
+              errorMessage: reason === 'error' ? 'invalid request: rejected' : undefined }),
+            api: model.api, provider: turn.provider ?? model.provider, model: turn.model ?? model.id,
+            usage: { ...usage(turn.units), cost: turn.cost ?? usage(turn.units).cost },
           };
           const stream = createAssistantMessageEventStream();
           stream.push({ type: 'start', partial: message });
-          stream.push({ type: 'done', reason, message });
-          stream.end();
+          function finish() {
+            if (reason === 'error' || reason === 'aborted') stream.push({ type: 'error', reason, error: message });
+            else stream.push({ type: 'done', reason, message });
+            stream.end();
+          }
+          if (turn.wait) void turn.wait(request!.signal!).then(finish);
+          else finish();
           return stream;
         },
       });
     },
   });
-  expect(run.responseText).toContain('metered answer');
+  const parent = run.parentSession;
+  async function call(name: string, args: object, signal?: AbortSignal) {
+    const result = await parent.getToolDefinition(name)!.execute('test', args, signal, undefined,
+      parent.extensionRunner.createToolContext('test', signal));
+    return result.structuredContent;
+  }
+  const launch = (args = {}, signal?: AbortSignal) => call('Agent', { ...task, ...args }, signal);
+  const entries = () => sessionManager.getEntries().filter(e => e.type === 'usage');
+  return { parent, sessionManager, snapshots, live, completed, call, launch, entries };
+}
+
+it.each([
+  { name: 'default', settings: {}, globalReport: undefined, expected: 3 },
+  { name: 'global opt-out', settings: {}, globalReport: false, expected: 0 },
+  { name: 'project opt-out', settings: { reportUsage: false }, globalReport: true, expected: 0 },
+  { name: 'project opt-in', settings: { reportUsage: true }, globalReport: false, expected: 3 },
+])('reports once at completion, outside the parent transcript and context ($name)', async ({ settings, globalReport, expected }) => {
+  const { parent, snapshots, live, entries } = await metered([{ units: 1, tool: read() }, { units: 2 }], {
+    settings, globalReport, respond: ctx => toolResults(ctx)[0] ?? agentCall(task),
+  });
   expect(snapshots).toHaveLength(2);
   const [before, between] = snapshots;
-  // Native appendUsage is visible even before Agent returns, without adding
-  // anything to the parent's transcript or consuming its context window.
-  expect(between.tokens.total - before.tokens.total).toBe(reportUsage ? 10_500 : 0);
   expect(before.contextUsage?.percent).toBeGreaterThan(0);
-  expect(between.contextUsage).toEqual(before.contextUsage);
-  expect(between.totalMessages).toBe(before.totalMessages);
-
-  const parent = run.parentSession;
-  const entries = parent.sessionManager.getBranch().filter(e => e.type === 'usage');
-  expect(entries).toMatchObject(reportUsage ? charges.map(usage => ({
-    kind: 'subagent', provider: 'metered', model: 'reader', note: 'meter', usage,
-  })) : []);
-
-  // Subtract only the parent's final reply. A duplicate charge on the Agent
-  // tool result, or a dropped cache component, must change these deltas.
+  expect(between).toEqual(before);
+  expect(live).toMatchObject([{ usage: usage(1) }, { usage: usage(2) }]);
+  expect(entries()).toMatchObject(expected ? [charge(expected)] : []);
+  const tool = parent.messages.find(m => m.role === 'toolResult');
+  expect(tool).toMatchObject({ toolName: 'Agent', isError: false });
+  expect(tool?.usage).toBeUndefined();
   const last = parent.messages.at(-1);
   if (last?.role !== 'assistant') throw Error('Missing final parent reply');
+  // The parent echoes exactly what the provider saw in the tool result.
+  expect(parent.getLastAssistantText()).toContain('metered answer');
+  expect(parent.getLastAssistantText()).not.toMatch(/usage|cacheRead|totalTokens|cost|\d+ tokens/i);
   const after = parent.getSessionStats();
-  const expected = { input: 3000, output: 1000, cacheWrite: 300, cacheRead: 27_000, total: 31_300 };
-  for (const key of ['input', 'output', 'cacheWrite', 'cacheRead', 'total'] as const) {
-    const own = last.usage[key === 'total' ? 'totalTokens' : key];
-    expect(after.tokens[key] - before.tokens[key] - own, key).toBe(reportUsage ? expected[key] : 0);
+  expect(after.totalMessages - before.totalMessages).toBe(2); // Agent result and parent reply only
+  expectDelta(before, after, expected, last.usage);
+});
+
+it.each([true, false])('tracks nested live totals but bills only each invocation’s own work (reportUsage: %s)', async reportUsage => {
+  const { parent, launch, entries, live, completed, snapshots } = await metered([
+    { units: 1, tool: agentCall(task) }, { units: 2 }, { units: 4 },
+  ], { settings: { reportUsage } });
+  const before = parent.getSessionStats();
+  await expect(launch({ subagent_type: 'lead' })).resolves.toMatchObject({ status: 'completed' });
+  expect(live).toMatchObject([
+    { type: 'lead', depth: 1, usage: usage(1) }, { type: 'meter', depth: 2, usage: usage(2) },
+    { type: 'lead', depth: 1, usage: usage(4) },
+  ]);
+  expect(completed).toMatchObject([
+    { type: 'meter', ownUsage: usage(2), usage: usage(2) }, { type: 'lead', ownUsage: usage(5), usage: usage(7) },
+  ]);
+  // The grandchild has finished before the lead's last request, but the lead has not.
+  expectDelta(before, snapshots[2], reportUsage ? 2 : 0);
+  expect(entries()).toMatchObject(reportUsage ? [charge(2), charge(5, 'lead')] : []);
+  const after = parent.getSessionStats();
+  expectDelta(before, after, reportUsage ? 7 : 0);
+  expect(after.totalMessages).toBe(before.totalMessages);
+  expect(after.contextUsage).toEqual(before.contextUsage);
+});
+
+it('persists one delta per invocation, not per turn, lifetime total, or result read', async () => {
+  const { parent, sessionManager, launch, entries, call, snapshots } = await metered([
+    ...Array.from({ length: 10 }, () => ({ units: 1, tool: read() })), { units: 2 }, { units: 4 }, { units: 8 },
+  ], { settings: { rememberAgents: true } });
+  const before = parent.getSessionStats();
+  const start = sessionManager.getEntries().length;
+  await expect(launch()).resolves.toMatchObject({ status: 'completed' });
+  expect(entries()).toMatchObject([charge(12)]);
+  const afterLong = sessionManager.getEntries().length;
+  await expect(launch()).resolves.toMatchObject({ status: 'completed' });
+  // Eleven turns and one turn must grow the parent by the same number of entries, including custom records.
+  expect(sessionManager.getEntries().length - afterLong).toBe(afterLong - start);
+  await expect(launch({ resume: 'meter' })).resolves.toMatchObject({ status: 'completed' });
+  for (let i = 0; i < 2; i++) {
+    await expect(call('get_subagent_result', { agent_id: 'meter' })).resolves.toMatchObject({ status: 'completed' });
   }
-  expect(after.cost - before.cost - last.usage.cost.total).toBeCloseTo(reportUsage ? 0.02 : 0, 10);
+  expect(snapshots).toHaveLength(13);
+  expectDelta(before, snapshots[11], 12);
+  expectDelta(before, parent.getSessionStats(), 24);
+  expect(entries()).toMatchObject([charge(12), charge(4), charge(8)]);
+  const saved = SessionManager.open(sessionManager.getSessionFile()!);
+  expect(saved.getEntries().filter(e => e.type === 'usage')).toEqual(entries());
+});
+
+it('groups nonconsecutive responses by actual provider and model, not the selected profile model', async () => {
+  const { launch, entries } = await metered([
+    { units: 1, provider: 'routed', tool: read() }, { units: 2, provider: 'routed', model: 'writer', tool: read() },
+    { units: 4, tool: read() }, { units: 8, provider: 'routed' },
+  ]);
+  await expect(launch()).resolves.toMatchObject({ status: 'completed' });
+  expect(entries()).toHaveLength(3);
+  for (const expected of [charge(9, 'meter', 'routed'), charge(2, 'meter', 'routed', 'writer'), charge(4)]) {
+    expect(entries()).toContainEqual(expect.objectContaining(expected));
+  }
+});
+
+it.each(['error', 'length', 'aborted'] as const)('includes the terminal %s response and earlier work once', async reason => {
+  const { launch, entries } = await metered([{ units: 1, tool: read() }, { units: 2, reason }]);
+  await expect(launch()).resolves.toMatchObject({ status: 'error', modelStopReason: reason });
+  expect(entries()).toMatchObject([charge(3)]);
+});
+
+it('keeps token-only and cost-only charges even when the other component is zero', async () => {
+  const { launch, entries } = await metered([{ units: 1, cost: usage(0).cost }, { units: 0, cost: usage(2).cost }]);
+  await launch();
+  await launch();
+  expect(entries()).toMatchObject([
+    { usage: { ...usage(1), cost: usage(0).cost } }, { usage: { ...usage(0), cost: usage(2).cost } },
+  ]);
+});
+
+it('does not invent a charge for an unmetered failure', async () => {
+  const { launch, entries } = await metered([{ units: 0, reason: 'error' }]);
+  await expect(launch()).resolves.toMatchObject({ status: 'error', modelStopReason: 'error' });
+  expect(entries()).toEqual([]);
+});
+
+it.each([0, 1])('accounts at a turn limit with %i grace turns', async graceTurns => {
+  const { launch, entries, snapshots } = await metered([{ units: 1, tool: read() }, { units: 2 }], {
+    settings: { defaultMaxTurns: 1, graceTurns },
+  });
+  await expect(launch()).resolves.toMatchObject({ status: graceTurns ? 'steered' : 'aborted', limit: 'turns' });
+  expect(snapshots).toHaveLength(1 + graceTurns);
+  expect(entries()).toMatchObject([charge(graceTurns ? 3 : 1)]);
+});
+
+// Keep a real stream in flight until cancellation or an explicit test release. No sleep races.
+function pause() {
+  const gate = Promise.withResolvers<void>();
+  let request: AbortSignal | undefined;
+  return {
+    wait(signal: AbortSignal) {
+      request = signal;
+      signal.addEventListener('abort', () => gate.resolve(), { once: true });
+      return gate.promise;
+    },
+    release: gate.resolve,
+    async entered() {
+      await vi.waitFor(() => expect(request?.aborted).toBe(false), { timeout: 5000 });
+      return request!;
+    },
+  };
+}
+
+it.each(['caller', 'stop', 'timeout', 'shutdown'])('includes usage reported while cooperatively aborting on %s', async mode => {
+  const stream = pause();
+  const { parent, launch, call, entries } = await metered([
+    { units: 1, tool: read() }, { units: 2, reason: 'aborted', wait: stream.wait },
+  ]);
+  const before = parent.getSessionStats();
+  const caller = new AbortController();
+  // Advance only the time limit and its one-minute grace period, not the SDK's I/O.
+  if (mode === 'timeout') vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    const result = launch(mode === 'timeout' ? { max_minutes: 1 } : {}, caller.signal);
+    const signal = await stream.entered();
+    expect(entries()).toEqual([]);
+    if (mode === 'caller') caller.abort();
+    if (mode === 'stop') await call('stop_subagent', { agent_id: 'meter' });
+    if (mode === 'shutdown') await parent.extensionRunner.emit({ type: 'session_shutdown', reason: 'quit' });
+    if (mode === 'timeout') {
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(signal.aborted).toBe(false);
+      expect(entries()).toEqual([]);
+      await vi.advanceTimersByTimeAsync(60_000);
+    }
+    expect(signal.aborted).toBe(true);
+    await expect(result).resolves.toMatchObject({
+      status: mode === 'timeout' ? 'aborted' : 'stopped',
+      stopReason: mode === 'timeout' ? 'time' : mode === 'shutdown' ? 'session_end' : 'caller',
+    });
+    expect(entries()).toMatchObject([charge(3)]);
+    expectDelta(before, parent.getSessionStats(), 3);
+  } finally {
+    stream.release();
+    if (mode === 'timeout') vi.useRealTimers();
+  }
+});
+
+it('isolates overlapping invocations of the same profile that finish in reverse order', async () => {
+  const stream = pause();
+  const { launch, entries } = await metered([
+    { units: 1, tool: read() }, { units: 2, wait: stream.wait }, { units: 4 },
+  ]);
+  try {
+    const first = launch();
+    await stream.entered();
+    await expect(launch()).resolves.toMatchObject({ status: 'completed' });
+    expect(entries()).toMatchObject([charge(4)]);
+    stream.release();
+    await expect(first).resolves.toMatchObject({ status: 'completed' });
+    expect(entries()).toMatchObject([charge(4), charge(3)]);
+  } finally { stream.release(); }
+});
+
+it('attributes the complete invocation to the input in effect when the child finishes', async () => {
+  const stream = pause();
+  const { parent, launch, sessionManager, entries } = await metered([
+    { units: 1, tool: read() }, { units: 2, wait: stream.wait },
+  ], { respond(ctx) {
+    if (ctx.messages.filter(m => m.role === 'user').length > 1) stream.release();
+    return 'Ready.';
+  } });
+  try {
+    await launch({ run_in_background: true });
+    await stream.entered();
+    expect(entries()).toEqual([]);
+    await parent.prompt('A new input while the child is working.');
+    const branch = sessionManager.getBranch();
+    const latest = branch.findLastIndex(e => e.type === 'message' && e.message.role === 'user');
+    expect(branch.filter(e => e.type === 'message' && e.message.role === 'user')).toHaveLength(2);
+    expect(branch.slice(latest + 1).filter(e => e.type === 'usage')).toMatchObject([charge(3)]);
+    expect(entries()).toHaveLength(1);
+  } finally { stream.release(); }
+});
+
+it('parks nested charges off branch and flushes once only on return to the dispatch branch', async () => {
+  const stream = pause();
+  const { parent, launch, sessionManager: tree, entries } = await metered([
+    { units: 1, tool: agentCall(task) }, { units: 2, wait: stream.wait }, { units: 4 },
+  ]);
+  const branchCharges = () => tree.getBranch().filter(e => e.type === 'usage');
+  const root = tree.getBranch()[0].id;
+  try {
+    const result = launch({ subagent_type: 'lead' });
+    await stream.entered();
+    const dispatch = tree.getLeafId()!;
+    await parent.navigateTree(root);
+    stream.release();
+    await expect(result).resolves.toMatchObject({ status: 'completed' });
+    await parent.prompt('Work on another branch.');
+    const sibling = tree.getLeafId()!;
+    expect(entries()).toEqual([]);
+    await parent.navigateTree(dispatch);
+    const charged = tree.getLeafId()!;
+    expect(branchCharges()).toMatchObject([charge(2), charge(5, 'lead')]);
+    await parent.navigateTree(sibling);
+    expect(branchCharges()).toEqual([]);
+    await parent.navigateTree(charged);
+    expect(branchCharges()).toEqual(entries());
+    expect(entries()).toHaveLength(2);
+  } finally { stream.release(); }
 });

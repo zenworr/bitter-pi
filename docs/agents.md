@@ -49,7 +49,11 @@ Completions use one JSON line per agent with ID and status. Small answers arrive
 
 For exact messages and tool results, `subagent_history_file` exports read-only JSONL until run end. Saved exports require a matching branch leaf. Old records without that information may still support results and resume, but not history export. Keep the parent and child session files together. No second raw transcript is written.
 
+In Code Mode, `get_subagent_result` returns `ownUsage` (the agent alone) and `usage` (including descendants). These are lifetime totals across resumes, including saved totals when available. Older saved records can lack this information. Don't add a child's usage to its parent's inclusive total.
+
 ## Settings and integrations
+
+By default, `reportUsage` records each invocation's own model usage in the parent session at completion, including recorded usage on stop, timeout or error. Pi adds these charges to session statistics, not context. Nested agents report separately; resuming charges only new responses. One entry per provider/model is attributed to completion time, even if a new input arrived during the run. Unfinished usage can be lost on abrupt exit. Set `reportUsage: false` to opt out without losing live agent statistics.
 
 Use `~/.pi/agent/subagents.json` or a project’s `.pi/subagents.json`. For example:
 

@@ -10,13 +10,14 @@ import { errorText, isLive, summary } from './records.ts';
 
 const str = Type.Optional(Type.String()), num = Type.Optional(Type.Number()), flag = Type.Optional(Type.Boolean());
 const tokens = { input: Type.Number(), output: Type.Number(), cacheRead: Type.Number(), cacheWrite: Type.Number() };
+const metering = Type.Optional(Type.Object({ ...tokens, totalTokens: Type.Number(), cost: Type.Object({ ...tokens, total: Type.Number() }) }));
 const output = Type.Object({
   status: Type.String(), id: str, type: str, handle: str, alias: str, description: str,
   model: str, thinking: str, inheritContext: flag, maxMinutes: num, maxTurns: num, result: str, error: str,
   partial: flag, stopReason: str, modelStopReason: str, limit: str, settling: flag, saved: flag, parked: flag,
   alreadyRead: flag, outputFile: str, startedAt: num, completedAt: num, toolUses: num,
   timedOut: Type.Optional(Type.Boolean({ description: 'Wait expired; the agent is still pending.' })),
-  usage: Type.Optional(Type.Object({ ...tokens, totalTokens: Type.Number(), cost: Type.Object({ ...tokens, total: Type.Number() }) })),
+  ownUsage: metering, usage: metering,
 });
 type Data = Static<typeof output>;
 const field = (description: string) => Type.String({ description });
@@ -124,7 +125,7 @@ export function controls(app: Agents, initial?: Job): ToolDefinition[] {
   });
   const get = defineTool({
     name: 'get_subagent_result', label: 'Agent results', outputSchema: Type.Union([output, Type.Array(output)]),
-    description: 'Retrieve agent status and results, including results omitted from completion notifications. Reading a finished result suppresses its pending notification.',
+    description: 'Retrieve agent status and results, including results omitted from completion notifications. Reading a finished result suppresses its pending notification. Code Mode returns ownUsage for the agent alone and usage including descendants.',
     parameters: Type.Object({
       agent_id: Type.Optional(Type.Union([Type.String(), Type.Array(Type.String(), { minItems: 1 })],
         { description: `${ref}, or array. Omit to list active/recent agents without consuming results.` })),
