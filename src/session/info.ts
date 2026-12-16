@@ -111,7 +111,7 @@ function snapshot(pi: ExtensionAPI, ctx: ExtensionContext) {
 export function registerInfo(pi: ExtensionAPI) {
   pi.registerTool({
     name: 'session_info', label: 'Session info', parameters: Type.Object({}), outputSchema,
-    description: 'Read model, thinking level, UTC/local time, elapsed time, context usage and compaction threshold/count/last. Tokens, cache and estimated USD: last response, since last input message and whole session. Unknowns are null.',
+    description: 'Read the current model, thinking level, UTC and local time, elapsed time, context usage and automatic compaction threshold. Shows the number of compactions on this branch and the most recent one. Reports tokens, cache reads and writes, and estimated USD costs for the last response, since the last input message on this branch, and across the whole session. Unknown values are null.',
     annotations: { readOnlyHint: true },
     async execute(_id, _args, _signal, _update, ctx) {
       const structuredContent = snapshot(pi, ctx);
