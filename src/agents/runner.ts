@@ -230,7 +230,10 @@ async function drive(o: ChildOptions, task: string, hooks: Hooks) {
     if (valid) job.runTokens = (job.runTokens ?? 0) + tokens;
     if (!Number.isSafeInteger(capacity) || capacity <= 0) job.contextPercent = undefined;
     else if (valid && m.stopReason !== 'error' && m.stopReason !== 'aborted') job.contextPercent = tokens / capacity * 100;
-    if (m.usage) hooks.usage(m.usage, m.provider, m.model);
+    if (m.usage) {
+      const usage = m.usage.totalTokens === tokens ? m.usage : { ...m.usage, totalTokens: tokens };
+      hooks.usage(usage, m.provider, m.responseModel ?? m.model);
+    }
     const text = contentText(m.content, '').trim();
     const calls = m.content.some(b => b.type === 'toolCall');
     // Even an empty stop supersedes progress. Only interrupted turns can fall back to it.

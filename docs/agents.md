@@ -53,7 +53,7 @@ In Code Mode, `get_subagent_result` returns `ownUsage` (the agent alone) and `us
 
 ## Settings and integrations
 
-By default, `reportUsage` records each invocation's own model usage in the parent session at completion, including recorded usage on stop, timeout or error. Pi adds these charges to session statistics, not context. Nested agents report separately; resuming charges only new responses. One entry per provider/model is attributed to completion time, even if a new input arrived during the run. Unfinished usage can be lost on abrupt exit. Set `reportUsage: false` to opt out without losing live agent statistics.
+By default, `reportUsage` records each invocation's own model usage in the parent session at completion, including recorded usage on stop, timeout or error. Pi adds these charges to session statistics, not context. Nested agents report separately; resuming charges only new responses. One entry per provider/model is attributed to completion time, even if a new input arrived during the run. If you leave the dispatch branch, completed charges are held in memory until you return to that branch. Closing or reloading first discards parked charges; Pi cannot append them to an inactive branch. Unfinished usage can be lost on abrupt exit. Set `reportUsage: false` to opt out without losing live agent statistics.
 
 Use `~/.pi/agent/subagents.json` or a project’s `.pi/subagents.json`. For example:
 

@@ -3,7 +3,7 @@ import type { Usage } from '@earendil-works/pi-ai';
 import { DEFAULT_MAX_BYTES, type ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import type { Context, Job, RecordData } from './types.ts';
 
-export type Charge = { provider: string; model: string; usage: Usage };
+export type Charge = { provider: string; model: string; note: string; usage: Usage };
 const recordType = 'subagents:record';
 export const noticeType = 'subagent-notification';
 export const active = (r: RecordData) => r.status === 'queued' || r.status === 'running';
@@ -87,7 +87,8 @@ export class Records {
   private anchors = new Set<string>();
   private handles = new Map<string, string>();
   private deferred = new Map<Job, RecordData>();
-  private charges = new Map<Job, Iterable<Charge>>();
+  private manager?: Context['sessionManager'];
+  private charges = new Map<string, Charge[]>();
   private lost = new Set<string>();
   read = new WeakSet<RecordData>();
   constructor(private pi: ExtensionAPI) {}
@@ -102,7 +103,9 @@ export class Records {
   }
   restore(ctx: Context, live: Map<string, Job>, pending: Set<Job>) {
     this.saved.clear(); this.handles.clear(); this.anchors.clear(); this.lost.clear();
-    const needed = new Set([...live.values(), ...pending, ...this.deferred.keys(), ...this.charges.keys()].map(j => j.anchor));
+    this.manager = ctx.sessionManager;
+    const needed = new Set([...live.values(), ...pending, ...this.deferred.keys()].map(j => j.anchor));
+    for (const id of this.charges.keys()) needed.add(id);
     for (const e of ctx.sessionManager.getBranch()) {
       if (needed.has(e.id)) this.anchors.add(e.id);
       if (e.type === 'custom' && e.customType === recordType) {
@@ -119,7 +122,10 @@ export class Records {
       }
     }
     for (const [j, data] of this.deferred) if (this.here(j)) this.save(j, data);
-    for (const [j, charges] of this.charges) if (this.here(j)) this.report(j, charges);
+    for (const [anchor, charges] of this.charges) if (this.anchors.has(anchor)) {
+      this.charges.delete(anchor);
+      this.report(anchor, charges);
+    }
   }
 
   anchor(ctx: Context) {
@@ -128,14 +134,28 @@ export class Records {
     return id;
   }
   here(j: Job) { return !j.anchor || this.anchors.has(j.anchor); }
-  report(j: Job, charges: Iterable<Charge>) {
-    if (!this.here(j)) { this.charges.set(j, charges); return; }
-    this.charges.delete(j);
-    for (const charge of charges) this.pi.appendUsage({ kind: 'subagent', note: j.type, ...charge });
+  // Pi moves the leaf before awaiting session_tree handlers. An earlier handler
+  // can yield before restore() updates the display cache. Check the live path on write.
+  private onBranch(anchor: string | null) {
+    if (!anchor) return true;
+    const manager = this.manager;
+    if (!manager) return this.anchors.has(anchor);
+    for (let id = manager.getLeafId(); id; id = manager.getEntry(id)?.parentId ?? null)
+      if (id === anchor) return true;
+    return false;
+  }
+  report(anchor: string | null, charges: Iterable<Charge>) {
+    if (anchor && !this.onBranch(anchor)) {
+      const parked = this.charges.get(anchor) ?? [];
+      parked.push(...charges);
+      this.charges.set(anchor, parked);
+      return;
+    }
+    for (const charge of charges) this.pi.appendUsage({ kind: 'subagent', ...charge });
   }
   save(j: Job, data = snapshot(j)) {
     if (j.owner) return;
-    if (!this.here(j)) { this.deferred.set(j, data); return; }
+    if (!this.onBranch(j.anchor)) { this.deferred.set(j, data); return; }
     this.deferred.delete(j);
     this.lost.delete(j.id);
     this.pi.appendEntry(recordType, data);
