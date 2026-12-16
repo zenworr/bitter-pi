@@ -15,6 +15,7 @@ import { Type } from 'typebox';
 
 import { ancestors, walk } from '../shared/branch.ts';
 import { transcript } from '../shared/transcript.ts';
+import { addHistoryNote } from '../shared/history-note.ts';
 
 type Manager = ExtensionContext['sessionManager'];
 
@@ -184,20 +185,7 @@ export default function history(pi: ExtensionAPI) {
   const { tools, excludeTools } = parseArgs(process.argv.slice(2));
   if (excludeTools?.includes('recall') || tools?.includes('-recall')) return;
   const files = historyFiles();
-  pi.on('context_with_system', ({ messages }) => {
-    const cut = messages.findIndex((m) => m.role === 'compactionSummary');
-    if (cut === -1) return;
-    const message = messages[cut];
-    // Keep the note at the cut so later requests share a stable prefix.
-    if (pi.getActiveTools().includes('history_file'))
-      messages.splice(cut + 1, 0, {
-        role: 'custom',
-        customType: 'native-compaction:resume',
-        display: false,
-        timestamp: message.timestamp,
-        content: 'history_file includes messages and tool results from before compaction.',
-      });
-  });
+  pi.on('context_with_system', ({ messages }) => addHistoryNote(pi, messages));
   let release: (() => void) | undefined;
   pi.on('session_start', (_, ctx) => {
     release?.();

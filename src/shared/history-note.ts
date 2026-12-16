@@ -1,0 +1,15 @@
+import type { ContextWithSystemEvent, ExtensionAPI } from '@earendil-works/pi-coding-agent';
+
+// Native Claude compaction bypasses context_with_system. Keep this note at
+// the same position in both requests so the cached prefix survives later cuts.
+export function addHistoryNote(pi: ExtensionAPI, messages: ContextWithSystemEvent['messages']) {
+  const cut = messages.findIndex((m) => m.role === 'compactionSummary');
+  if (cut < 0 || !pi.getActiveTools().includes('history_file')) return;
+  messages.splice(cut + 1, 0, {
+    role: 'custom',
+    customType: 'native-compaction:resume',
+    display: false,
+    timestamp: messages[cut].timestamp,
+    content: 'history_file includes messages and tool results from before compaction.',
+  });
+}
