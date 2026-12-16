@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Add the independent Session extension. Read a bounded snapshot with `session_info` or request Pi compaction and a single continuation with `session_compact`. Existing explicit extension filters must opt in.
+- Agents now defaults to `reportUsage: true`. Record own usage once per invocation and provider/model at completion rather than after every response. Parent session totals may increase; model context does not. Set `reportUsage: false` to opt out. Saved agents retain both direct and descendant-inclusive totals.
+
 ## [0.7.3]
 
 - Fix avoidable prompt-cache misses in native Claude compaction ([#1](https://github.com/zenworr/bitter-pi/issues/1)). Preserve the session's tool order, strict schemas, Code Mode visibility and loadout descriptions. Repeat cuts now include the same History reminder as chat when active.
