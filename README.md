@@ -4,7 +4,7 @@
 
 Bitter Pi takes its cue from the Bitter Lesson. As models improve, access to computation, time, evidence and state should matter more than our guesses about how to use them. Prefer original records to inferred relevance, ordinary code to fixed workflows, explicit permissions to hidden decisions, and no extra model calls for orchestration. Measure what unused tools cost. Delete what better models make unnecessary.
 
-One Git package, six independent [Pi](https://pi.dev) extensions. Requires Pi 1.10+, Node.js 24+ and Git. No build step or external npm runtime dependencies.
+One Git package, seven independent [Pi](https://pi.dev) extensions. Requires Pi 1.10+, Node.js 24+ and Git. No build step or external npm runtime dependencies.
 
 ## Install
 
@@ -16,7 +16,7 @@ pi install git:github.com/zenworr/bitter-pi
 pi install --local git:github.com/zenworr/bitter-pi
 ```
 
-Either command enables **all six**, including cross-project Archive and provider-backed Checkpoints. For just History and Jobs, add this package object **instead** to `~/.pi/agent/settings.json` or a trusted project's `.pi/settings.json`, then start Pi:
+Either command enables **all seven**, including cross-project Archive and provider-backed Checkpoints. For just History and Jobs, add this package object **instead** to `~/.pi/agent/settings.json` or a trusted project's `.pi/settings.json`, then start Pi:
 
 ```json
 {
@@ -73,6 +73,13 @@ Reattaching to a job reuses its exit watch and deadline. Without a filter, the *
 Above the editor, ▶ marks a running job, ◉ a standalone watch and ! a delivery problem. A linked exit watch appears on the job row. Labels, intervals, deadlines and elapsed times fit the available columns. Expand compact tool cards for arguments and evidence. The activity area uses 2, 4, 6 or 8 rows at terminal heights under 15, 15–24, 25–39 or 40+ respectively, including any overflow line.
 
 Bash jobs require POSIX process groups (Linux or macOS, not native Windows). Only explicit watch filters require `jq`.
+
+## Session (`session`)
+
+- `session_info({})` reads the current model, effort, time, context, compaction count and last compaction, plus recorded usage. Call directly or in Code Mode. Context usage may be unknown after compaction. Automatic compaction triggers **above** the threshold, not at it.
+- `session_compact({})` requests Pi's normal compaction. Call it alone, directly, not inside Code Mode. Optional `instructions` select text summarization with Checkpoints. Compaction may consume quota. Pi resumes once on success or failure, not after cancellation or if a new turn supersedes the request. An internal command (`/bitter-session-continue`) checks for intervening work before delivering the result as a custom message, not user input. It does nothing without a pending continuation.
+
+`lastInference` is the latest assistant response on this branch. `sinceInput` starts after its last user-role message (including extension-generated user input). `session` includes abandoned branches. Usage totals separate direct charges from any recorded subagent charges. They reflect available records, not subscription billing: zero recorded cost doesn't imply free inference. Timestamps on delegated charges reflect completion time. Unavailable values are null.
 
 ## Store (`store`)
 

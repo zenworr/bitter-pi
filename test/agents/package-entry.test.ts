@@ -7,7 +7,7 @@ import { visibleWidth } from '@earendil-works/pi-tui';
 import { expect, it } from 'vitest';
 
 const source = fileURLToPath(new URL('../../', import.meta.url));
-const entries = ['agents', 'jobs', 'checkpoints', 'history', 'archive', 'store'];
+const entries = ['agents', 'jobs', 'checkpoints', 'history', 'archive', 'store', 'session'];
 const entry = (name: string) => `extensions/${name}.ts`;
 
 it('loads, reloads and filters the package without a dispatcher', async () => {
@@ -51,6 +51,8 @@ it('loads, reloads and filters the package without a dispatcher', async () => {
         expect(extensions.some(ext => ext.handlers.has('session_before_compact'))).toBe(has('checkpoints'));
         expect(tools.has('global_history_file')).toBe(has('archive'));
         expect(tools.get('store_keys')?.definition.exposure).toBe(has('store') ? 'codemode' : undefined);
+        expect(tools.has('session_info')).toBe(has('session'));
+        expect(tools.has('session_compact')).toBe(has('session'));
       }
     }
   } finally {

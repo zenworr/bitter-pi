@@ -19,7 +19,8 @@
       "./extensions/checkpoints.ts",
       "./extensions/history.ts",
       "./extensions/archive.ts",
-      "./extensions/store.ts"
+      "./extensions/store.ts",
+      "./extensions/session.ts"
     ]
   },
   "files": [
