@@ -183,7 +183,7 @@ function checkEvidence(messages, userInputs) {
   assert.deepEqual(messages.filter((m) => m !== delivered), userInputs);
 }
 
-test("a filtered notice waits for /background retry with its evidence intact", async (t) => {
+test("a filtered notice waits for /jobs retry with its evidence intact", async (t) => {
   const f = await watch(t);
   f.reply.resolve();
   await f.prompt;
@@ -206,7 +206,7 @@ test("a filtered notice waits for /background retry with its evidence intact", a
   assert.equal(JSON.parse(held.evidence), evidence);
 
   unfilter();
-  await f.session.prompt("/background retry");
+  await f.session.prompt("/jobs retry");
   await t.waitFor(() => assert.ok(f.requests.length >= 4), timing);
   await f.session.waitForIdle();
   assert.equal(f.requests.length, 4);

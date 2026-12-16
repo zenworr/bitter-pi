@@ -32,7 +32,7 @@ pi list
 
 For a subset, merge the [filtered package entry](../README.md#install) into the existing `packages` array **instead**. Replace any unfiltered entry rather than appending another. For example, the old native compaction package corresponds to `["extensions/checkpoints.ts", "extensions/history.ts"]`. Use only `["extensions/history.ts"]` for branch access without native compaction. A lone `+extensions/history.ts` adds to the default set and leaves all seven enabled.
 
-5. Check `pi config` in the relevant scope, then start Pi. Look for duplicate registrations at startup. If enabled, try `/agents` and `/background status`.
+5. Check `pi config` in the relevant scope, then start Pi. Look for duplicate registrations at startup. If enabled, try `/agents` and `/jobs status`.
 
 ### From 0.3
 
@@ -78,7 +78,7 @@ There is no workflow engine, scheduler, recipe bridge, schema-retry wrapper, or 
 
   **Checkpoint recovery.** An incompatible signed Claude checkpoint uses its existing text. If a provider rejects a restored checkpoint, Pi can retry that turn once with text. It reuses a saved handoff first. If an encrypted checkpoint is rejected or its source model is no longer configured, the **selected model** may receive earlier messages, tool arguments and tool results from this branch to reconstruct the missing summary. This can spend quota on up to four additional summary calls. No other branches or projects are read. Incomplete, oversized or unsupported input stops recovery rather than silently dropping the missing context. Ordinary authentication, billing and transient errors do not invalidate checkpoints.
 - **Agents:** keep saved Pi sessions in place. `agent_result({})` lists runs. Pass `agent_id` to read one or an array of IDs with `wait: "any"` or `wait: "all"` to wait for results. For tool activity use `agent_history({agent_id})` instead of `verbose`. With `inherit_context: true` a child can read the parent branch as it stood at dispatch via `parent_history({})`. Isolated children receive active text instead.
-- **Jobs:** `job_watch({jobId})` watches an existing job. With `tool` and `args`, every poll executes the tool. A `jq` filter wakes on its first non-null output, even `false` or `0`. `/background retry` retries unconfirmed wakes. Jobs, watches and files do not survive restart.
+- **Jobs:** `job_watch({jobId})` watches an existing job. With `tool` and `args`, every poll executes the tool. A `jq` filter wakes on its first non-null output, even `false` or `0`. `/jobs retry` retries unconfirmed wakes. Jobs, watches and files do not survive restart.
 - **Store:** keys remain in Pi's `codemode-store` session entries. No separate database or import is needed.
 
 ## Archive privacy and sync

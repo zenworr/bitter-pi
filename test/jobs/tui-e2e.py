@@ -80,37 +80,37 @@ export default (pi) => {
         ESC = "\x1b"
         try:
             until("TUI-READY")
-            # 1. Bare /background opens the menu; Escape closes it without side effects.
-            m = command("/background")
+            # 1. Bare /jobs opens the menu; Escape closes it without side effects.
+            m = command("/jobs")
             until("Status — inspect jobs and watches", m)
             until("Retry — deliver unconfirmed results", m)
             send(ESC, 0.4)
             # 2. Menu → Status opens the inspector with an empty branch, Escape closes.
-            m = command("/background")
+            m = command("/jobs")
             until("Status — inspect", m)
             send("\r", 0.4)
             until("No activity on this branch", m)
             send(ESC, 0.4)
-            # 3. Direct /background status opens it with a single Enter (no completion popup in the way).
-            m = command("/background status")
+            # 3. Direct /jobs status opens it with a single Enter (no completion popup in the way).
+            m = command("/jobs status")
             until("No activity on this branch", m)
             send(ESC, 0.4)
-            m = command("/background retry")
+            m = command("/jobs retry")
             until("No background results are waiting for delivery", m)
             # 4. Unknown subcommand gives usage, not a crash.
-            m = command("/background nonsense")
-            until("Use /background status or /background retry", m)
+            m = command("/jobs nonsense")
+            until("Use /jobs status or /jobs retry", m)
             # 5. /reload picks up changed package code (no stale ESM cache).
             src = home / "pkg/src/jobs/index.cjs"
-            src.write_text(src.read_text().replace('"Background status and delivery retry"', '"Background RELOADED-MARKER"'))
+            src.write_text(src.read_text().replace('"Inspect jobs and watches or retry undelivered results"', '"Jobs RELOADED-MARKER"'))
             m = command("/reload")
             until("TUI-READY:reload", m)
             m = len(seen)
-            send("/backgr", 0.6)
+            send("/job", 0.6)
             until("RELOADED-MARKER", m)
             send("\x15", 0.2)  # clear the editor line
             # 6. After reload the menu still works.
-            m = command("/background status")
+            m = command("/jobs status")
             until("No activity on this branch", m)
             send(ESC, 0.4)
             # 7. Both renderer slots together show one named row per tool, not raw arguments.

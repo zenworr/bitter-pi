@@ -146,8 +146,8 @@ function background(pi) {
     const rows = items.map((x) => `${x.kind} ${x.state} ${x.label ? clean(x.label) + " " : ""}${x.id}`);
     return [warning, rows.length ? rows.join("\n") : "No activity on this branch"].filter(Boolean).join("\n");
   }
-  pi.registerCommand("background", {
-    description: "Background status and delivery retry",
+  pi.registerCommand("jobs", {
+    description: "Inspect jobs and watches or retry undelivered results",
     getArgumentCompletions(prefix) {
       // A completion on a fully typed command would consume Enter instead of running it.
       if (/\s/.test(prefix)) return null;
@@ -159,13 +159,13 @@ function background(pi) {
     async handler(args, ctx) {
       let [action, ...rest] = args.trim().split(/\s+/);
       if (!action && ctx.mode === "tui") {
-        const choice = await ctx.ui.select("Background", actions.map((a) => a.label));
+        const choice = await ctx.ui.select("Jobs", actions.map((a) => a.label));
         if (!choice) return;
         action = actions.find((a) => a.label === choice)?.value ?? "";
       }
       if (action === "retry" && !rest.length) return retry(ctx);
       if (action !== "status" || rest.length) {
-        const usage = "Use /background status or /background retry";
+        const usage = "Use /jobs status or /jobs retry";
         if (ctx.mode === "print") process.stderr.write(usage + "\n");
         else ctx.ui.notify(usage, "info");
       } else if (ctx.mode === "tui") await inspect(ctx, c, pi.events);
