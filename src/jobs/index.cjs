@@ -22,29 +22,29 @@ const namespace = { name: "background", description: "Session-local jobs and one
 const inputs = {
   run: object({
     command: str, label,
-    wakeOnExit: opt(T.Boolean({ description: "Notify when the command finishes. Default false." })),
-    timeoutSeconds: sec,
+    wakeOnExit: opt(T.Boolean({ description: "Default false. If true, you receive an exit notification, which can start a turn when this session is idle." })),
+    timeoutSeconds: opt(T.Integer({ minimum: 1, description: "Stops the job after this many seconds. No time limit by default." })),
   }),
   watch: object({
-    jobId: opt(T.String({ minLength: 1, description: "Reuses any exit watch and deadline." })),
-    tool: opt(T.String({ minLength: 1, description: "Bare tool name, called each poll." })),
-    args: opt(T.Object(argFields, { additionalProperties: true })),
-    filter: opt(T.String({ minLength: 1, description: "jq on each result (fromjson for JSON text). The first non-null output triggers notification, even false or zero. Errors notify directly." })),
+    jobId: opt(T.String({ minLength: 1, description: "Job ID from background_run. Reuses an existing exit watch without resetting its deadline." })),
+    tool: opt(T.String({ minLength: 1, description: "Bare tool name. Each poll calls the tool again with the same arguments and can repeat its side effects." })),
+    args: opt(T.Object(argFields, { additionalProperties: true, description: "Required with tool, even if the argument object is empty." })),
+    filter: opt(T.String({ minLength: 1, description: "Optional jq filter on each tool result, including the first. Input is structured output when available, otherwise text (fromjson parses JSON text). The first non-null output triggers notification, even false or zero. Errors trigger notification directly." })),
     label,
     intervalSeconds: sec,
-    timeoutSeconds: opt(T.Integer({ minimum: 1, description: "From registration; stops only the watch." })),
+    timeoutSeconds: opt(T.Integer({ minimum: 1, description: "Seconds from registration until a timeout notification. The watch ends, but any linked job keeps running." })),
   }),
   list: object({
     kind: opt(kind), includeFinished: opt(T.Boolean()),
-    after: opt(T.String({ minLength: 1, description: "Pagination cursor returned as next by the previous call." })),
+    after: opt(T.String({ minLength: 1, description: "Pagination cursor returned as next on the previous page." })),
   }),
   read: object({
     id: str,
     view: opt(T.Union([T.Literal("status"), T.Literal("new")], {
-      description: '"status": metadata only. "new": job output since the previous "new" read, shared by all readers.',
+      description: '"status" returns metadata only. "new" returns job output since the previous "new" read. The first read starts at byte zero. All readers share this position.',
     })),
     cursor: opt(T.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER,
-      description: "Independent byte offset for job output. Mutually exclusive with view." })),
+      description: "Independent byte offset for job output. Does not advance the shared position. Cannot be combined with view." })),
     waitSeconds: opt(T.Integer({ minimum: 1,
       description: "Wait up to this many seconds for the job to finish before reading. Default: return immediately." })),
   }),
@@ -103,22 +103,22 @@ function background(pi) {
     });
   }
   register("run", "Run Bash with an optional exit wake",
-    "Run a Bash command asynchronously in the session working directory without stdin or a TTY. Returns a job ID. Set wakeOnExit for an exit notification.",
+    "Runs a Bash command in the background in this session’s working directory, without stdin or a TTY. Returns a job ID and, if wakeOnExit is true, a watch ID.",
     c.start);
   register("watch", "Wake once on job exit or a tool result",
-    "Notify once on job exit (jobId) or a change in a polled result (tool and args). Poll immediately, then every 60 seconds by default. Without a filter, compare the entire result to the first sample, including timings. Notifications arrive after current tools finish or start a turn if idle.",
+    "Creates a one-time notification for either a job exit (jobId) or a tool result (tool and args). Returns a watch ID. Polling starts immediately and repeats every 60 seconds by default. Without a filter, any change from the first result triggers notification, including changes in timing fields. Notifications arrive after current tools finish or start a turn if this session is idle.",
     c.watch, {
       reachesTools: (p) => typeof p.tool === "string" ? [p.tool] : [],
       promptGuidelines: ["Open-ended monitoring with background_watch requires a user request."],
     });
   register("list", "List background jobs and watches",
-    "List jobs and watches on the current session branch. Active items only by default. Navigation or reload clears jobs, watches and their files.",
+    "Lists jobs and watches on this session branch. Only active items appear by default. Changing branches, reloading or closing the session clears jobs, watches and their files.",
     c.list, { annotations: { readOnlyHint: true } });
   register("read", "Read job output or watch evidence",
-    "Read a job's latest output or a watch's evidence. Returns the output tail by default. Reading does not suppress notifications.",
+    "Returns the latest job output or watch evidence. Long output is limited to the tail, even with a cursor. Reading does not suppress notifications.",
     c.read);
   register("cancel", "Stop a job or cancel an unsent wake",
-    "Watch ID: stop waiting only. Job ID: stop process group and suppress unsent exit wake.",
+    "A watch ID cancels the notification without stopping the job. A job ID stops the process group and cancels any unsent exit notification.",
     c.cancel);
 
   pi.registerMessageRenderer?.("pi-background:notice:v1", (message, options, theme) => {

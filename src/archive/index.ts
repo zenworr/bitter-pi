@@ -44,12 +44,12 @@ export default function archive(pi: ExtensionAPI) {
     label: 'Global history',
     promptGuidelines: ['The global_history_file path expires when this run ends.'],
     description:
-      'Read-only conversation history across projects. With no arguments, exports user and assistant text with session, source, timestamp and role. Returns JSONL path and row count.',
+      'Exports conversation history across projects and returns a read-only JSONL path and row count. With no arguments, rows contain user or assistant text, session ID, source, timestamp and role.',
     parameters: Type.Object({
       session: Type.Optional(
         Type.String({
           minLength: 1,
-          description: 'Optional. Copy a row’s session value to include tool calls and results for that session on its original host.',
+          description: 'The full session field from an exported row. If supplied, returns only that session, including tool calls and results. This lookup works only on the original host.',
         }),
       ),
     }),

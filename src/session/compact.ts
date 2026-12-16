@@ -33,8 +33,8 @@ export function registerCompact(pi: ExtensionAPI) {
   }
   pi.registerTool({
     name: 'session_compact', label: 'Compact session', exposure: 'model-only',
-    description: 'Ask Pi to compact this session’s context. Call this tool directly and alone as the last action of the turn, not in a batch or Code Mode script. Compaction may consume provider quota. Pi resumes once after success or failure, unless cancelled or superseded by a new turn.',
-    parameters: Type.Object({ instructions: Type.Optional(Type.String({ description: 'Optional instructions for the summary. With Bitter Pi Checkpoints, providing instructions selects text summarization instead of a native checkpoint. Omit for normal compaction.' })) }),
+    description: 'Requests compaction of this session’s context as the final action of this turn. Pi starts one follow-up turn with the result, even if compaction fails. Cancellation, new input or navigation can prevent that follow-up. Only standalone calls are supported, not batches or Code Mode scripts. Compaction may consume provider quota.',
+    parameters: Type.Object({ instructions: Type.Optional(Type.String({ description: 'Optional summary instructions. With Bitter Pi Checkpoints, providing instructions selects a text summary instead of a native checkpoint.' })) }),
     async execute(id, { instructions }, signal, _update, ctx) {
       signal?.throwIfAborted();
       if (pending || !standalone(ctx, id)) throw new Error('Call session_compact alone, not in a batch or script.');

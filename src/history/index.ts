@@ -218,7 +218,7 @@ export default function history(pi: ExtensionAPI) {
     label: 'History',
     promptGuidelines: ['The history_file path expires at the end of the run (in Code Mode, at script end).'],
     description:
-      'Read-only JSONL for the current conversation branch, including messages and tool results from before compaction, oldest first. Returns path and row count. Rows: id, timestamp, role, text or tool arguments. callId links tool calls to results.',
+      'Read-only JSONL transcript of this branch, oldest first, including messages, tool calls and results from before compaction. Returns the file path and row count. Rows contain id, timestamp, role and text or tool arguments. The callId field links tool calls to results.',
     parameters: Type.Object({}),
     outputSchema: Type.Object({ path: Type.String(), count: Type.Integer() }),
     async execute(call, _args, signal, _update, ctx) {
