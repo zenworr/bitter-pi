@@ -16,8 +16,10 @@ const object = (properties) => T.Object(properties, { additionalProperties: fals
 const nullable = (schema) => T.Union([schema, T.Null()]);
 /** @type {Record<string, TUnknown>} */
 const argFields = {};
-const str = T.String({ minLength: 1 }), opt = T.Optional, label = opt(T.String());
-const sec = opt(T.Integer({ minimum: 1 })), kind = T.Union([T.Literal("job"), T.Literal("watch")]);
+const str = T.String({ minLength: 1 }), opt = T.Optional;
+const label = opt(T.String({ description: "Plain-text label for display." }));
+const itemId = T.String({ minLength: 1, description: "Job ID or watch ID." });
+const kind = T.Union([T.Literal("job"), T.Literal("watch")]);
 const namespace = { name: "background", description: "Session-local jobs and one-shot result watches." };
 const inputs = {
   run: object({
@@ -27,11 +29,11 @@ const inputs = {
   }),
   watch: object({
     jobId: opt(T.String({ minLength: 1, description: "Job ID from background_run. Reuses an existing exit watch without resetting its deadline." })),
-    tool: opt(T.String({ minLength: 1, description: "Bare tool name. Each poll calls the tool again with the same arguments and can repeat its side effects." })),
+    tool: opt(T.String({ minLength: 1, description: "Bare tool name. Each poll repeats the call and its side effects. Polling excludes background_run, background_watch and background_cancel. For background_read, waitSeconds and view: \"new\" are not supported." })),
     args: opt(T.Object(argFields, { additionalProperties: true, description: "Required with tool, even if the argument object is empty." })),
     filter: opt(T.String({ minLength: 1, description: "Optional jq filter on each tool result, including the first. Input is structured output when available, otherwise text (fromjson parses JSON text). The first non-null output triggers notification, even false or zero. Errors trigger notification directly." })),
     label,
-    intervalSeconds: sec,
+    intervalSeconds: opt(T.Integer({ minimum: 1, description: "Tool watches only. The first call runs immediately. The delay between polls defaults to 60 seconds." })),
     timeoutSeconds: opt(T.Integer({ minimum: 1, description: "Seconds from registration until a timeout notification. The watch ends, but any linked job keeps running." })),
   }),
   list: object({
@@ -39,7 +41,7 @@ const inputs = {
     after: opt(T.String({ minLength: 1, description: "Pagination cursor returned as next on the previous page." })),
   }),
   read: object({
-    id: str,
+    id: itemId,
     view: opt(T.Union([T.Literal("status"), T.Literal("new")], {
       description: '"status" returns metadata only. "new" returns job output since the previous "new" read. The first read starts at byte zero. All readers share this position.',
     })),
@@ -48,11 +50,11 @@ const inputs = {
     waitSeconds: opt(T.Integer({ minimum: 1,
       description: "Wait up to this many seconds for the job to finish before reading. Default: return immediately." })),
   }),
-  cancel: object({ id: str }),
+  cancel: object({ id: itemId }),
 };
 const meta = {
   id: str, kind, state: str, startedAt: T.Number(), linkedJobId: opt(str),
-  endedAt: opt(T.Number()), noticeState: opt(str), outcome: opt(str), label,
+  endedAt: opt(T.Number()), noticeState: opt(str), outcome: opt(str), label: opt(T.String()),
 };
 const outputs = {
   run: object({ id: str, watchId: opt(str) }),
@@ -106,7 +108,7 @@ function background(pi) {
     "Runs a Bash command in the background in this session’s working directory, without stdin or a TTY. Returns a job ID and, if wakeOnExit is true, a watch ID.",
     c.start);
   register("watch", "Wake once on job exit or a tool result",
-    "Creates a one-time notification for either a job exit (jobId) or a tool result (tool and args). Returns a watch ID. Polling starts immediately and repeats every 60 seconds by default. Without a filter, any change from the first result triggers notification, including changes in timing fields. Notifications arrive after current tools finish or start a turn if this session is idle.",
+    "Returns a watch ID for a one-time notification. A job exit watch (jobId) does not poll. Only tool watches (tool and args) accept intervalSeconds and filter. Without a filter, any change from the first poll triggers notification, including changes in timing fields. Notifications arrive after current tools finish or start a turn if this session is idle.",
     c.watch, {
       reachesTools: (p) => typeof p.tool === "string" ? [p.tool] : [],
       promptGuidelines: ["Open-ended monitoring with background_watch requires a user request."],

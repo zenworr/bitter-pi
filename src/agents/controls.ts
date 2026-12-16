@@ -82,11 +82,11 @@ export function controls(app: Agents, initial?: Job): ToolDefinition[] {
       prompt: field('Task for a new subagent or follow-up message on resume.'), description: field('Short label shown in the UI.'),
       ...(!initial && { name: Type.Optional(field('Optional alias, normalized to lowercase letters, digits, underscores and hyphens. Conflicts get a numeric suffix.')) }),
       subagent_type: Type.Optional(field('Profile name. Required for a new subagent. A resumed subagent keeps its original profile.')),
-      model: Type.Optional(field('Exact provider/model ID. A profile with a model list accepts only listed IDs and defaults to the first. Otherwise, an unpinned profile accepts a unique model ID or inherits your model.')),
+      model: Type.Optional(field('With a model list, only listed provider/model IDs are valid and the first is the default. Without a list or pin, the subagent inherits your model unless you specify a provider/model ID or a unique bare model ID.')),
       thinking: Type.Optional(field('off, minimal, low, medium, high, xhigh, max.')),
       max_minutes: Type.Optional(Type.Number({ exclusiveMinimum: 0, description: 'Minutes before Pi asks the subagent to finish this invocation. Pi stops it one minute later if still running. No time limit by default.' })),
       run_in_background: bool(`Default: ${!initial && app.settings.backgroundByDefault}.`),
-      resume: Type.Optional(field(`${ref} of a finished subagent. Continues the same conversation with the same model and thinking level. The new result replaces the previous one under the same ID.`)),
+      resume: Type.Optional(field(`${ref} of a finished subagent. Continues its conversation with the same profile, model and thinking level. The new result replaces the previous one under the same ID. Resume ignores isolated${app.settings.worktreeIsolation ? ', isolation' : ''} and inherit_context. Reopening from disk does not restore parent_history_file access.`)),
       isolated: bool('Built-in tools only, without extensions, skills or delegation. This does not isolate the filesystem.'),
       inherit_context: bool('Default false. Grants the subagent access to a snapshot of your conversation at launch via parent_history_file. Isolated subagents receive the active conversation text instead.'),
       ...(app.settings.worktreeIsolation && { isolation: Type.Optional(StringEnum(['off', 'worktree'],
@@ -164,7 +164,7 @@ export function controls(app: Agents, initial?: Job): ToolDefinition[] {
     name: 'steer_subagent', label: 'Steer agent',
     outputSchema: Type.Object({ status: Type.String(), id: str, error: str }),
     description: 'Sends a message to a running or queued subagent. Delivery does not interrupt a tool call in progress.',
-    parameters: Type.Object({ agent_id: id, message: Type.String() }),
+    parameters: Type.Object({ agent_id: id, message: field('Message to the subagent. Empty or whitespace-only messages are rejected.') }),
     async execute(_, { agent_id, message }) {
       const j = find(agent_id);
       if (!j || !isLive(j) || !app.steer(j, message)) return fail(missing(agent_id, true));

@@ -2,7 +2,7 @@ import { createReadStream } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { transcript } from "../shared/transcript.ts";
+import { transcript, transcriptDescription } from "../shared/transcript.ts";
 import { defineTool, type ExtensionContext, type FileEntry, type SessionEntry, SessionManager, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 
@@ -53,7 +53,7 @@ export async function readSaved({ file, leafId, parent }: Omit<Saved, 'leafId'> 
 }
 
 const outputSchema = Type.Object({ path: Type.String(), count: Type.Integer() });
-const format = "Read-only JSONL, oldest first, including messages, tool calls and results from before compaction. Returns the path and row count. The path expires when your run ends.";
+const format = `${transcriptDescription} The path expires when your run ends.`;
 const discard = (dir: string) => rm(dir, { recursive: true, force: true });
 
 // One lifetime per consuming run, including nested Code Mode calls.
