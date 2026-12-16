@@ -7,7 +7,7 @@ import { dirname, join, resolve } from 'node:path';
 import { setImmediate as tick } from 'node:timers/promises';
 
 const root = resolve(import.meta.dirname, '..');
-const suite = ['agents', 'jobs', 'checkpoints', 'history', 'archive', 'store'];
+const suite = ['agents', 'jobs', 'checkpoints', 'history', 'archive', 'store', 'session'];
 const rounds = 7;
 const now = () => performance.now();
 
@@ -175,7 +175,7 @@ async function measure(size, paths) {
 
 // Compare individual prompts, not medians: a single extra full-history pass matters.
 function checkIdle(core, candidate) {
-  for (const name of ['Agent', 'background_run', 'history_file', 'global_history_file']) {
+  for (const name of ['Agent', 'background_run', 'history_file', 'global_history_file', 'session_info', 'session_compact']) {
     assert(candidate.declared.includes(name), `missing declaration: ${name}`);
   }
   assert(candidate.indirect.includes('store_keys'), 'expected Code Mode-only store_keys');

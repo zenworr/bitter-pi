@@ -33,3 +33,20 @@ Request Pi compaction and continue once after success **or failure**, except use
 Parallel test authors own tests only. Main implementer owns product, package, docs and benchmark code. Review worker tests, typecheck, run repo suites and relevant headless integration tests. Independent Oracle reviews against this file before benchmarking. Resolve findings. Separate Agents/Session commits; no publish/install/restart requested.
 
 Benchmark the simplest correct implementation before optimizing. Synthetic fresh (~10), typical (1k), long (~32k entries/112 compactions/430 agents), extreme (100k) and pathological (1M) workloads; where practical compare locally to a read-only long session without printing contents or committing private data. Measure registration/startup, first and repeated snapshot cost vs `getContextUsage`, memory/retained state and JSON bytes. Check no work proportional to session age on unused paths and bounded output independent of age. Benchmark charge persistence at high turn counts. Optimize only measured bottlenecks, then rerun and report tradeoffs; no fragile invalidation, preemptive caching or duplicate indexes. Record evidence and residual limitations.
+
+## Review and validation record
+
+- Oracle re-review: all six findings closed. The lifecycle tests include superseding prompts at compaction end, replacement, cancellation, delayed delegated replies with no host idle binding, consecutive compactions in print mode and an unrelated command during a continuation. A guarded Pi command dispatches the result after queued work, without inserting a user-role message. The continuation waits for the final settled run, not an intermediate idle state.
+- Agents verifies actual ancestry at charge time, honors response-model attribution and token components, and holds off-branch charges by anchor rather than by child session. **Limitation:** Pi only appends to the active branch. Parked charges are lost on reload/exit before returning to that branch; no side database or automatic navigation was added.
+- Pi 1.10.0, Node 24.22.3: `npm run check` passed (298 Node tests, 253 Vitest tests, typecheck and offline evals). The package still fits its 10 KiB model-facing declaration budget (10,163 bytes over core). No new idle history passes. The delegate benchmark recorded exactly one usage entry at 1, 10 and 100 responses, with 1,709 / 1,727 / 1,736 total serialized parent bytes including lifecycle records.
+- Median milliseconds for `session_info` on synthetic fixtures, before and after the single reverse scan and fixed counters. Includes Pi's own context query. Reproduce via [benchmarks](../benchmarks/README.md#session-snapshots); timings are descriptive, not CI gates.
+
+| Entries | Before | After | Pi context alone (after) | Output bytes |
+| ---: | ---: | ---: | ---: | ---: |
+| 10 | 0.19 | 0.16 | 0.02 | 747 |
+| 1,000 | 1.18 | 0.59 | 0.33 | 922 |
+| 32,000 | 39.00 | 21.14 | 16.83 | 946 |
+| 100,000 | 108.39 | 52.15 | 45.12 | 934 |
+| 1,000,000 | 1,714.42 | 1,054.40 | 939.85 | 940 |
+
+Pi's context projection dominates the large workloads. Avoid caching historical state: that would add invalidation and maintenance costs without removing this dominant term. The response is bounded, not the time to inspect an arbitrarily large session.

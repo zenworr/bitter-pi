@@ -15,8 +15,7 @@ const outputSchema = Type.Object({
   usage: Type.Object({ lastInference: Type.Union([usage, Type.Null()]), sinceInput: Type.Union([totals, Type.Null()]), session: totals }),
 });
 
-const keys = ['input', 'output', 'cacheRead', 'cacheWrite', 'costUsd'] as const;
-type Counts = Record<typeof keys[number], number | null>;
+type Counts = Record<'input' | 'output' | 'cacheRead' | 'cacheWrite' | 'costUsd', number | null>;
 type Totals = { direct?: Counts; subagents?: Counts };
 const empty = (): Counts => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, costUsd: 0 });
 const finite = (n: unknown) => typeof n === 'number' && Number.isFinite(n) && n >= 0 ? n : null;
@@ -25,12 +24,15 @@ function recorded({ direct, subagents }: Totals) {
   return { direct: direct ?? add(empty(), undefined), ...(subagents && { subagents }) };
 }
 
+function sum(previous: number | null, delta?: number) {
+  return previous !== null && typeof delta === 'number' && delta >= 0 && Number.isFinite(delta) ? previous + delta : null;
+}
 function add(counts: Counts, charge: Usage | undefined) {
-  for (const key of keys) {
-    const value = finite(key === 'costUsd' ? charge?.cost?.total : charge?.[key]);
-    const previous = counts[key];
-    counts[key] = value === null || previous === null ? null : previous + value;
-  }
+  counts.input = sum(counts.input, charge?.input);
+  counts.output = sum(counts.output, charge?.output);
+  counts.cacheRead = sum(counts.cacheRead, charge?.cacheRead);
+  counts.cacheWrite = sum(counts.cacheWrite, charge?.cacheWrite);
+  counts.costUsd = sum(counts.costUsd, charge?.cost?.total);
   return counts;
 }
 
@@ -58,28 +60,34 @@ function localTime(now: Date) {
   return `${local}${offset < 0 ? '-' : '+'}${digits(Math.floor(Math.abs(offset) / 60))}:${digits(Math.abs(offset) % 60)}`;
 }
 
-export function snapshot(pi: ExtensionAPI, ctx: ExtensionContext) {
+function snapshot(pi: ExtensionAPI, ctx: ExtensionContext) {
   const manager = ctx.sessionManager;
   const session: Totals = {};
-  for (const entry of manager.getEntries()) accumulate(session, entry);
-  let sinceInput: Totals | null = null;
-  let lastInference: Counts | null = null;
-  let lastUserInputAt: string | null = null;
+  const sinceInput: Totals = {};
+  let input: string | null | undefined;
+  let lastInference: Counts | null | undefined;
   let count = 0, last = null;
-  for (const entry of manager.getBranch()) {
-    if (entry.type === 'message' && entry.message.role === 'user') {
-      lastUserInputAt = timestamp(entry.timestamp);
-      sinceInput = {};
-    }
-    if (entry.type === 'message' && entry.message.role === 'assistant') {
-      lastInference = entry.message.usage ? add(empty(), entry.message.usage) : null;
-    }
-    if (entry.type === 'compaction') {
+  // Parents precede children in Pi's append-only log. Follow only the current
+  // parent chain while summing all branches; no second branch copy or index.
+  const entries = manager.getEntries();
+  let next = manager.getLeafId();
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const entry = entries[i];
+    accumulate(session, entry);
+    if (entry.id !== next) continue;
+    next = entry.parentId;
+    if (entry.type === 'message') {
+      const message = entry.message;
+      if (message.role === 'user' && input === undefined) input = timestamp(entry.timestamp);
+      if (message.role === 'assistant' && lastInference === undefined)
+        lastInference = message.usage ? add(empty(), message.usage) : null;
+    } else if (entry.type === 'compaction') {
       count++;
-      last = { timestamp: timestamp(entry.timestamp), tokensBefore: finite(entry.tokensBefore) };
+      last ??= { timestamp: timestamp(entry.timestamp), tokensBefore: finite(entry.tokensBefore) };
     }
-    if (sinceInput) accumulate(sinceInput, entry);
+    if (input === undefined) accumulate(sinceInput, entry);
   }
+  const lastUserInputAt = input ?? null;
   const now = new Date();
   const elapsed = (timestamp: string | null) => timestamp ? finite(Math.max(0, Math.floor((now.getTime() - Date.parse(timestamp)) / 1000))) : null;
   const sessionStartedAt = timestamp(manager.getHeader()?.timestamp);
@@ -96,14 +104,14 @@ export function snapshot(pi: ExtensionAPI, ctx: ExtensionContext) {
       sessionStartedAt, sessionDurationSeconds: elapsed(sessionStartedAt), lastUserInputAt, sinceUserInputSeconds: elapsed(lastUserInputAt) },
     context: { used, window, remaining: window !== null && used !== null ? Math.max(0, window - used) : null,
       autoCompaction: enabled, threshold: enabled && window !== null ? window - reserve : null, reserve },
-    compactions: { count, last }, usage: { lastInference, sinceInput: sinceInput && recorded(sinceInput), session: recorded(session) },
+    compactions: { count, last }, usage: { lastInference: lastInference ?? null, sinceInput: input === undefined ? null : recorded(sinceInput), session: recorded(session) },
   };
 }
 
 export function registerInfo(pi: ExtensionAPI) {
   pi.registerTool({
     name: 'session_info', label: 'Session info', parameters: Type.Object({}), outputSchema,
-    description: 'Read model, thinking level, UTC and local time, elapsed time, context usage, automatic compaction threshold, count and last compaction. Includes recorded tokens, cache reads/writes and estimated USD costs for the last response, since the last input message and across the session. Unknown values are null.',
+    description: 'Read model, thinking level, UTC/local time, elapsed time, context usage and compaction threshold/count/last. Tokens, cache and estimated USD: last response, since last input message and whole session. Unknowns are null.',
     annotations: { readOnlyHint: true },
     async execute(_id, _args, _signal, _update, ctx) {
       const structuredContent = snapshot(pi, ctx);

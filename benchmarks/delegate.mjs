@@ -1,7 +1,7 @@
 // node benchmarks/delegate.mjs [path/to/extensions/agents.ts]   (Node 24)
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { Server, Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve, sep } from 'node:path';
@@ -33,7 +33,7 @@ if (!process.permission) {
   assert(entry && cwd === join(home, 'project') && process.env.PI_OFFLINE === '1');
   let blocked = 0;
   globalThis.fetch = Socket.prototype.connect = Server.prototype.listen = () => { blocked++; throw Error('offline'); };
-  const { contentText, fauxProvider, fauxAssistantMessage, InMemoryCredentialStore } = await import('@earendil-works/pi-ai');
+  const { contentText, fauxProvider, fauxAssistantMessage, fauxToolCall, InMemoryCredentialStore } = await import('@earendil-works/pi-ai');
   const { createAgentSession, createEventBus, DefaultResourceLoader, initTheme, ModelRuntime,
     SessionManager, SettingsManager, VERSION } = await import('@earendil-works/pi-coding-agent');
   assert.equal(VERSION, '1.10.0');
@@ -132,11 +132,36 @@ if (!process.permission) {
     assert.equal(faux.state.callCount, calls);
     return verified[0];
   }
+  // Fixed model, increasing turns: persistent charges should scale with invocations only.
+  const metering = [];
+  async function multiTurn(turns) {
+    const before = sessionManager.getEntryCount();
+    const start = events.length;
+    const answer = fauxAssistantMessage('done');
+    faux.setResponses(Array.from({ length: turns }, (_, i) => i === turns - 1 ? answer
+      : fauxAssistantMessage(fauxToolCall('read', { path: 'fixture.txt' }), { stopReason: 'toolUse' })));
+    const result = await session.getToolDefinition('Agent').execute('meter', {
+      prompt: 'Read fixture', description: 'Read fixture', subagent_type: 'general-purpose', run_in_background: false,
+    }, undefined, undefined, runner.createToolContext('meter', undefined));
+    const entries = sessionManager.getEntries().slice(before);
+    const charges = entries.filter(e => e.type === 'usage' && e.kind === 'subagent');
+    const live = events.slice(start).filter(e => e.name === 'usage');
+    assert(!result.isError && result.structuredContent.result === 'done');
+    assert.equal(live.length, turns);
+    assert.equal(charges.length, 1);
+    assert.equal(charges[0].usage.totalTokens, live.reduce((n, e) => n + e.data.usage.totalTokens, 0));
+    metering.push({ turns, charges: charges.length, entries: entries.length,
+      parentBytes: entries.reduce((n, e) => n + Buffer.byteLength(JSON.stringify(e)) + 1, 0) });
+  }
   try {
     await session.bindExtensions({ onError: e => errors.push(e) });
     for (let i = 0; i < 12; i++) {
       await batch('resume', 1, await batch('serial', 1));
       await batch('concurrent', 4);
+    }
+    if (entry === join(root, 'extensions/agents.ts')) {
+      writeFileSync(join(cwd, 'fixture.txt'), 'Synthetic evidence');
+      for (const turns of [1, 10, 100]) await multiTurn(turns);
     }
   } finally {
     await runner.emit({ type: 'session_shutdown', reason: 'quit' });
@@ -144,7 +169,7 @@ if (!process.permission) {
     assert.deepEqual(errors, []);
     assert.equal(blocked, 0);
   }
-  const report = { entry, sdk: VERSION, node: process.version, calls, children: ids.size, blocked,
+  const report = { entry, metering, sdk: VERSION, node: process.version, calls, children: ids.size, blocked,
     loadMs, loadPlusFirstMs: loadMs + samples.serial[0].ms, lifetimeMismatches: mismatches.length };
   for (const [kind, [first, ...warm]] of Object.entries(samples)) {
     const median = key => warm.map(r => r[key]).sort((a, b) => a - b)[Math.floor(warm.length / 2)];
