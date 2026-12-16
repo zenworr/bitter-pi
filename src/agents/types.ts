@@ -52,7 +52,7 @@ export type Bridge = {
   poll(): { message: Parameters<AgentSession['sendCustomMessage']>[0] } | { changed: Promise<void> } | undefined;
 };
 export type ChildOptions = {
-  ctx: Context; job: Job; settings: Settings; cwd: string; configCwd: string; worktreeBase?: string;
+  ctx: Context; job: Job; settings: Settings; cwd: string; config: Context; worktreeBase?: string;
   resumeFile?: string; customTools: ToolDefinition[]; resetHistory: () => Promise<void>;
   parentTools?: Pick<ToolDefinition, 'name' | 'promptGuidelines'>[];
 };

@@ -15,7 +15,7 @@ function standalone(ctx: ExtensionContext, id: string) {
   return false;
 }
 
-type Request = { instructions?: string; outcome?: string };
+type Request = { instructions?: string; outcome?: string; settlingSession?: string; deferred?: AbortSignal };
 const success = 'Context compacted.';
 const failure = (message: string) => `Compaction failed: ${message.slice(0, 1000)}`;
 
@@ -52,9 +52,29 @@ export function registerCompact(pi: ExtensionAPI) {
   pi.on('session_before_fork', clear);
   pi.on('session_before_tree', clear);
   pi.on('session_shutdown', () => { clear(); finish(); });
+  // Threshold compaction ignores customInstructions in Pi 1.10. Defer only
+  // our own instructed cut to the normal manual path at settlement. If
+  // Checkpoints runs first, it can also skip preparing an unused native cut.
+  // Steering can trigger a real threshold cut *before* the next turn_start.
+  pi.on('agent_end', (_, ctx) => {
+    if (pending?.instructions) pending.settlingSession = ctx.sessionManager.getSessionId();
+  });
+  pi.events?.on('bitter-pi:pending-text-cut', query => {
+    if (pending?.settlingSession && query instanceof Set) query.add(pending.settlingSession);
+  });
+  pi.on('session_before_compact', ({ reason, signal }) => {
+    if (reason === 'threshold' && pending?.settlingSession && !signal.aborted) {
+      pending.deferred = signal;
+      return { cancel: true };
+    }
+  });
   // Pi may already compact at the threshold before reaching agent_settled.
   pi.on('session_compact', () => { if (pending) pending.outcome = success; });
   pi.on('session_compact_failed', event => {
+    if (event.aborted && event.reason === 'threshold' && pending?.deferred && !pending.deferred.aborted) {
+      pending.deferred = undefined;
+      return;
+    }
     if (event.aborted) clear();
     else if (pending) pending.outcome = event.errorMessage || 'Compaction failed.';
   });

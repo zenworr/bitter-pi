@@ -4,7 +4,9 @@ Delegate a task, not a workflow. `Agent` starts a Pi session. The caller decides
 
 ## Profiles
 
-Profiles are Markdown files. For example, put this in `~/.pi/agent/agents/reviewer.md`, replacing the model IDs with ones configured in Pi:
+Profiles are Markdown files. Pi's project trust decision governs project profiles, subagent settings, model scope and custom tool descriptions. Global configuration still applies in untrusted projects.
+
+For example, put this in `~/.pi/agent/agents/reviewer.md`, replacing the model IDs with ones configured in Pi:
 
 ```md
 ---
@@ -23,7 +25,7 @@ A profile body replaces the parent instructions by default. `prompt_mode: append
 
 - `tools` selects built-ins. Extensions can still register their own tools. Use `extensions: false` to omit them, or [select specific entries](migration.md#agent-profiles-and-selectors). `disallowed_tools` takes precedence. `skills` can also be disabled or a list of names to preload.
 - `allowed_subagents: [reviewer]` permits named children; `all` permits all profiles within the depth limit. Custom profiles cannot delegate by default. Each caller controls only its own children. Nested calls default to foreground.
-- `isolation: worktree` runs a new agent in a separate Git checkout. This differs from `isolated`. Dirty changes are committed on a separate branch, or the checkout is retained on failure. Worktree runs cannot be resumed after cleanup.
+- `isolation: worktree` runs a new agent in a separate Git checkout. This differs from `isolated`. The checkout starts from HEAD, not your working copy. Local edits and untracked files are absent. On success, tracked changes and new non-ignored files are saved on a separate branch. Cleanup discards ignored files and prevents resume. Failed runs keep their checkout.
 - **Not a sandbox.** Bash can still access local files. Tool restrictions aren't OS permissions. Trust profiles, extensions, project instructions and the models receiving context accordingly.
 
 The terminal roster sits above the editor. Running (●) and queued (○) agents share a [height budget](../README.md#jobs-jobs) with jobs and watches. Overflow counts show how many items of each kind are hidden. By default background agents show details and foreground agents show their names until detached. Use `widgetMode: "all"` for details on both. The title shortens before the statistics disappear. On narrow screens ↻ is turns and ⚙ is tool calls. Tool names stay in `/agents`.
@@ -47,13 +49,13 @@ return { errors: batch.filter(r => r.error), results: ids.length
 
 Completions use one JSON line per agent with ID and status. Small answers arrive in full; `truncated: true` marks an omitted payload, not a failed agent. An exceptional batch too large even for individual statuses returns an `agents` array of IDs or a count with the listing tool. Notifications do not count as reads. Resuming replaces the previous invocation under that ID. A wait timeout leaves the work running. `get_subagent_result({})` lists live and recent runs without consuming results. Pass one ID or handle for a record, an array for a batch. Reading a finished result suppresses an unsent notification; `wait: "any"` doesn't repeat already-read answers. For a follow-up use `Agent` with `resume`, a new description and prompt. The saved conversation determines the profile. `max_minutes` applies to this invocation only, with one minute to wrap up. Explicit `max_turns` profile caps and `defaultMaxTurns` are off by default. `graceTurns` adds no extra turns unless configured; a natural final answer never triggers a wrap-up request just because it reached the cap. Call `stop_subagent` to cancel the tree or `steer_subagent` to send guidance.
 
-For exact messages and tool results, `subagent_history_file` exports read-only JSONL until run end. Saved exports require a matching branch leaf. Old records without that information may still support results and resume, but not history export. Keep the parent and child session files together. No second raw transcript is written.
+For exact messages and tool results, `subagent_history_file` exports read-only JSONL until run end. Saved exports require a matching branch leaf. Historical cache-warming entries after that leaf do not prevent export or cold resume. Old records without that information may still support results and resume, but not history export. Keep the parent and child session files together. No second raw transcript is written.
 
 In Code Mode, `get_subagent_result` returns `ownUsage` (the agent alone) and `usage` (including descendants). These are lifetime totals across resumes, including saved totals when available. Older saved records can lack this information. Don't add a child's usage to its parent's inclusive total.
 
 ## Settings and integrations
 
-By default, `reportUsage` records each invocation's own model usage in the parent session at completion, including recorded usage on stop, timeout or error. Pi adds these charges to session statistics, not context. Nested agents report separately; resuming charges only new responses. One entry per provider/model is attributed to completion time, even if a new input arrived during the run. If you leave the dispatch branch, completed charges are held in memory until you return to that branch. Closing or reloading first discards parked charges; Pi cannot append them to an inactive branch. Unfinished usage can be lost on abrupt exit. Set `reportUsage: false` to opt out without losing live agent statistics.
+Idle subagents do not warm the cache. Active requests keep Pi's cache retention and warming settings. Delegated sessions compact on demand rather than prefetching a checkpoint that could outlive the invocation. By default, `reportUsage` records each invocation's own usage at completion, including recorded tool, compaction and active cache-warming charges, even on stop, timeout or error. Pi adds these charges to session statistics, not context. Nested agents report separately; resuming charges only new work. One entry per provider/model is attributed to completion time, even if a new input arrived during the run. If you leave the dispatch branch, completed charges are held in memory until you return to that branch. Closing or reloading first discards parked charges; Pi cannot append them to an inactive branch. Unfinished usage can be lost on abrupt exit. Set `reportUsage: false` to opt out without losing live agent statistics.
 
 Use `~/.pi/agent/subagents.json` or a project’s `.pi/subagents.json`. For example:
 

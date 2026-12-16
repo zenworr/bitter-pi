@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { type AgentBeforeSettleEvent, type ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { stripTerminalSequences, Text, truncateToWidth, visibleWidth } from '@earendil-works/pi-tui';
 import { cell, elapsed, short } from '../shared/activity.ts';
@@ -62,8 +63,8 @@ export default function agents(pi: ExtensionAPI) {
     mention: (ctx, handle, message) => app.mention(ctx, handle, message),
   });
   app.refresh = panel.refresh;
-  const initial = controls(app);
-  for (const tool of initial) pi.registerTool(tool);
+  const tools = controls(app);
+  for (const tool of tools) pi.registerTool(tool);
   type Receipt = {
     id: string; name?: string; description: string; status: string; resultPreview?: string;
     runTools?: number; runTokens?: number; toolUses?: number; totalTokens?: number; durationMs?: number;
@@ -157,14 +158,20 @@ export default function agents(pi: ExtensionAPI) {
   }
 
   pi.on('session_start', (_, ctx) => {
-    const locationChanged = app.cwd !== ctx.cwd;
+    const trusted = ctx.isProjectTrusted();
+    // The factory already loaded global settings and profiles for an untrusted start.
+    const reload = trusted || !!app.ctx;
     app.cwd = ctx.cwd;
+    if (reload) Object.assign(app.settings, settings(ctx.cwd, trusted));
     app.restore(ctx);
-    if (locationChanged || ctx.isProjectTrusted()) {
-      if (locationChanged) Object.assign(app.settings, settings(ctx.cwd));
+    if (reload) {
       app.reload(ctx);
+      // Re-registering an unchanged tool makes Pi rebuild the whole tool inventory.
       const [agent] = controls(app);
-      if (locationChanged || agent.description !== initial[0].description) pi.registerTool(agent);
+      if (agent.description !== tools[0].description || !isDeepStrictEqual(agent.parameters, tools[0].parameters)) {
+        pi.registerTool(agent);
+        tools[0] = agent;
+      }
     }
     offRpc ??= rpc(app);
   });

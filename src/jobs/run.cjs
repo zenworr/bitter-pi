@@ -7,6 +7,31 @@ const { appendTail } = require('./output.cjs');
 const { later, cancel } = require('./timer.cjs');
 /** @import { JobProcess, JobReason, OutputStream } from './types.ts' */
 
+// A clean host exit can bypass session shutdown. Share one synchronous fallback
+// across sessions and module reloads, only while detached groups are live.
+function exitRegistry() {
+  /** @type {Set<() => void>} */ const active = new Set();
+  return { active, exit() { for (const kill of active) kill(); } };
+}
+
+/** @param {() => void} kill */
+function track(kill) {
+  const key = Symbol.for('bitter-pi:jobs:exit:v1');
+  /** @type {ReturnType<typeof exitRegistry>} */
+  const shared = Reflect.get(process, key) ?? exitRegistry();
+  if (!shared.active.size) {
+    Reflect.set(process, key, shared);
+    process.on('exit', shared.exit);
+  }
+  shared.active.add(kill);
+  return () => {
+    if (shared.active.delete(kill) && !shared.active.size) {
+      process.off('exit', shared.exit);
+      Reflect.deleteProperty(process, key);
+    }
+  };
+}
+
 /**
  * @param {JobProcess} j @param {string} command @param {string} cwd
  * @param {number | undefined} timeout @param {() => void} onChange
@@ -33,6 +58,7 @@ function run(j, command, cwd, timeout, onChange, onDone, out) {
   try {
     child = start();
   } catch (e) {
+    j.exitCode = null;
     removeScript();
     throw e;
   }
@@ -50,6 +76,8 @@ function run(j, command, cwd, timeout, onChange, onDone, out) {
         cleanupError = e.code;
     }
   }
+  // The host can exit before the asynchronous 'spawn' event.
+  const untrack = child.pid ? track(kill) : undefined;
   j.stop = why => {
     if (killed || child.exitCode !== null || child.signalCode !== null || j.state === 'draining') return false;
     killed = true;
@@ -79,6 +107,7 @@ function run(j, command, cwd, timeout, onChange, onDone, out) {
     j.error = e.code ?? 'spawn failed';
   });
   child.once('exit', () => {
+    untrack?.(); // Don't retain a reusable group ID while output drains.
     cancel(deadline);
     kill();
     j.state = 'draining';
@@ -90,12 +119,13 @@ function run(j, command, cwd, timeout, onChange, onDone, out) {
     }, 500).unref();
   });
   child.once('close', async (code, signal) => {
+    untrack?.();
     removeScript();
     cancel(deadline);
     clearTimeout(drain);
     await out.close();
     j.state = 'finished';
-    j.exitCode = child.exitCode ?? code;
+    j.exitCode = reason === 'start_error' ? null : (child.exitCode ?? code);
     j.signal = child.signalCode ?? signal;
     j.reason = cleanupError ? 'cleanup_error' : (reason ?? (signal ? 'signal' : 'exit'));
     j.endedAt = Date.now();

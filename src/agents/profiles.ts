@@ -16,9 +16,9 @@ function json(path: string): Record<string, unknown> {
   }
 }
 
-export function settings(cwd: string): Settings {
+export function settings(cwd: string, trusted: boolean): Settings {
   const global = json(join(getAgentDir(), 'subagents.json'));
-  const project = json(join(cwd, '.pi', 'subagents.json'));
+  const project = trusted ? json(join(cwd, '.pi', 'subagents.json')) : {};
   // Validate each layer independently: a typo must not erase a valid global limit.
   const get = <T>(key: keyof Settings, parse: (value: unknown) => T) => parse(project[key]) ?? parse(global[key]);
   const integer = (key: keyof Settings, min: number, max: number, fallback: number) => get(key, value =>
@@ -204,7 +204,9 @@ export function profiles(cwd: string, opts: Settings, trusted: boolean, strict =
   }
   try { for (const path of packageFiles(cwd, trusted, opts.packageAgents)) load(path, true); }
   catch (error) { warn(`Cannot discover package agents: ${error}`); }
-  for (const dir of [getAgentDir(), join(cwd, '.agents'), join(cwd, '.pi')]) {
+  const dirs = [getAgentDir()];
+  if (trusted) dirs.push(join(cwd, '.agents'), join(cwd, '.pi'));
+  for (const dir of dirs) {
     for (const path of markdown(join(dir, 'agents'))) load(path, false);
   }
   lastWarnings = warnings;
@@ -255,14 +257,14 @@ function resolveModel(registry: Context['modelRegistry'], input: string, listed:
   return model;
 }
 
-function enabledModels(cwd: string) {
-  const project = json(join(cwd, '.pi', 'settings.json')).enabledModels;
+function enabledModels(cwd: string, trusted: boolean) {
+  const project = trusted ? json(join(cwd, '.pi', 'settings.json')).enabledModels : undefined;
   const scope = Array.isArray(project) ? project : json(join(getAgentDir(), 'settings.json')).enabledModels;
   return new Set<string>(Array.isArray(scope) ? scope.filter(v => typeof v === 'string' && v.includes('/') && !/[*?]/.test(v)) : []);
 }
 
 export function choose(
-  ctx: Context, p: Profile, requested: string | undefined, opts: Settings, resume?: ModelId, cwd = ctx.cwd,
+  ctx: Context, p: Profile, requested: string | undefined, opts: Settings, resume?: ModelId, config = ctx,
 ): AgentModel | undefined {
   const policyModel = policy(p.model);
   const allowed = Array.isArray(policyModel) ? policyModel : undefined;
@@ -280,7 +282,9 @@ export function choose(
     throw new Error(`Model not allowed: "${fullId(resume)}". Profile pinned to "${pin}".`);
   }
   if (!opts.scopeModels || !model) return model;
-  const enabled = enabledModels(cwd);
+  // Model policy belongs to the project that configured the agent, even when
+  // the caller is a nested session in a separate, untrusted checkout.
+  const enabled = enabledModels(config.cwd, config.isProjectTrusted());
   if (enabled.size && !enabled.has(fullId(model))) {
     // Scope restricts caller choices, not a user's pin, authored default or inherited model.
     const explicit = resume ? !allowed || input !== allowed[0] : requested !== undefined;

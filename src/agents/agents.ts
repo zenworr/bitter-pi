@@ -24,7 +24,7 @@ const runner = () => runtime ??= import('./runner.ts');
 export class Agents {
   ctx?: Context;
   cwd = process.cwd();
-  settings = settings(this.cwd);
+  settings = settings(this.cwd, false);
   registry = profiles(this.cwd, this.settings, false, this.settings.strictAgentFiles);
   jobs = new Map<string, Job>();
   records: Records;
@@ -112,8 +112,8 @@ export class Agents {
         JSON.stringify([tools, disallowedTools, extensions, excludeExtensions, skills, allowedSubagents, isolated, isolation, inheritContext]);
       if (capabilities(live.profile) !== capabilities(p)) throw Error('Agent permissions changed. Start a new agent.');
     }
-    const model = !old ? choose(ctx, p, a.model, opts, undefined, this.cwd) : live?.session?.model;
-    if (model && old && (p.model || opts.scopeModels)) choose(ctx, p, undefined, opts, model, this.cwd);
+    const model = !old ? choose(ctx, p, a.model, opts, undefined, this.ctx) : live?.session?.model;
+    if (model && old && (p.model || opts.scopeModels)) choose(ctx, p, undefined, opts, model, this.ctx);
     const inheritContext = live?.inheritContext ?? (!old && (p.inheritContext ?? a.inherit_context ?? false));
     const isolated = old ? !!(old.isolated || p.isolated) : p.isolated ?? !!a.isolated;
     const background = external || ((old ? a.run_in_background : p.runInBackground ?? a.run_in_background) ?? (!owner && opts.backgroundByDefault));
@@ -173,7 +173,7 @@ export class Agents {
   private async execute(j: Job, ctx: Context, text: string, cwd: string, tree: boolean, old: RecordData | undefined, started: () => void) {
     const { signal } = j.controller;
     const reopen = !!old && !j.session;
-    // Lifetime totals include earlier invocations and children. Only charge this run's own responses.
+    // Lifetime totals include earlier invocations and children. Only charge this run's own usage.
     const charges = new Map<string, Charge>();
     let work: Awaited<ReturnType<typeof checkout>> | undefined;
     try {
@@ -187,7 +187,7 @@ export class Agents {
         if (j.profile.allowedSubagents && j.depth < this.settings.maxSubagentDepth) customTools.push(...controls(this, j));
         if (j.parentHistory) customTools.push(j.files.parentTool(j.parentHistory));
       }
-      await run({ job: j, ctx, configCwd: this.cwd, cwd: work?.cwd ?? cwd, worktreeBase: work && cwd,
+      await run({ job: j, ctx, config: this.ctx ?? ctx, cwd: work?.cwd ?? cwd, worktreeBase: work && cwd,
         resumeFile: reopen ? old?.sessionFile : undefined, settings: this.settings,
         parentTools: !j.session && j.profile.promptMode === 'append' ? (j.owner?.session ?? this.pi).getAllTools() : undefined,
         customTools: customTools.filter(t => !j.profile.disallowedTools?.includes(t.name)), resetHistory: j.files.reset,
@@ -200,7 +200,7 @@ export class Agents {
         children: () => j.profile.allowedSubagents ? this.list(j) : [],
         usage: (usage, provider, model) => {
           if (j.settled) return;
-          this.usage(j, usage);
+          this.usage(j, usage, provider, model);
           if (!this.settings.reportUsage || (!usage.totalTokens && !usage.cost.total)) return;
           const key = JSON.stringify([provider, model]);
           const charge = charges.get(key);
@@ -287,11 +287,11 @@ export class Agents {
     this.spawn(ctx, { description: message.slice(0, 80), prompt: message, resume: r?.id,
       subagent_type: p?.name ?? r!.type }, undefined, ctx.cwd, true);
   }
-  private usage(job: Job, usage: Usage) {
+  private usage(job: Job, usage: Usage, provider: string, model: string) {
     job.ownUsage = add(job.ownUsage, usage);
     for (let r: Job | undefined = job; r; r = r.owner) r.usage = add(r.usage, usage);
     this.pi.events.emit('subagents:usage', { id: job.id, type: job.type, description: job.description, depth: job.depth,
-      parentAgentId: job.owner?.id, model: job.model?.id, thinking: job.thinking, usage });
+      parentAgentId: job.owner?.id, provider, model, thinking: job.thinking, usage });
   }
   settling(j: Job) { return !!j.abandoned || (j.controller.signal.aborted && !j.settled); }
   info(r: RecordData) {

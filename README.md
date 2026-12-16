@@ -58,7 +58,7 @@ const { id } = await tools.background_run({ command: "npm test", label: "Run tes
 return await tools.background_read({ id, view: "status", waitSeconds: 5 })
 ```
 
-`background_watch` wakes once on job exit or a change in a polled tool result. A busy agent gets evidence after its current tools finish, before the next model request; an idle agent starts a turn. A wake cannot interrupt an in-flight model request or tool. Aborting a run pauses automatic delivery; `/background retry` retries pending evidence.
+`background_watch` wakes once on job exit or a change in a polled tool result. A busy agent gets evidence after its current tools finish, before the next model request; an idle agent starts a turn. A wake cannot interrupt an in-flight model request or tool. In the interactive UI, an unsent editor draft delays an idle wake until the editor is clear. Aborting a run pauses automatic delivery; `/background retry` retries pending evidence.
 
 `background_read({ id })` returns a bounded job tail or watch evidence. Optional views:
 
@@ -72,7 +72,7 @@ Reattaching to a job reuses its exit watch and deadline. Without a filter, the *
 
 Above the editor, ▶ marks a running job, ◉ a standalone watch and ! a delivery problem. A linked exit watch appears on the job row. Labels, intervals, deadlines and elapsed times fit the available columns. Expand compact tool cards for arguments and evidence. The activity area uses 2, 4, 6 or 8 rows at terminal heights under 15, 15–24, 25–39 or 40+ respectively, including any overflow line.
 
-Bash jobs require POSIX process groups (Linux or macOS, not native Windows). Only explicit watch filters require `jq`.
+Jobs run Bash with Pi’s process environment, not the interactive Bash tool’s shell configuration or command prefix. Output previews are bounded; full logs use temporary storage until cleanup. Jobs require POSIX process groups (Linux or macOS, not native Windows). Normal process exit stops live groups, but forced termination can leave processes or files behind. Only explicit watch filters require `jq`.
 
 ## Session (`session`)
 

@@ -48,7 +48,8 @@ it('loads, reloads and filters the package without a dispatcher', async () => {
         expect(tools.has('SubagentWorkflow')).toBe(false);
         expect(tools.has('background_run')).toBe(has('jobs'));
         expect(tools.has('history_file')).toBe(has('history'));
-        expect(extensions.some(ext => ext.handlers.has('session_before_compact'))).toBe(has('checkpoints'));
+        expect(extensions.filter(ext => ext.handlers.has('session_before_compact')).map(ext => ext.path).sort())
+          .toEqual(['checkpoints', 'session'].filter(has).map(name => join(source, entry(name))));
         expect(tools.has('global_history_file')).toBe(has('archive'));
         expect(tools.get('store_keys')?.definition.exposure).toBe(has('store') ? 'codemode' : undefined);
         expect(tools.has('session_info')).toBe(has('session'));

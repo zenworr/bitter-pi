@@ -18,6 +18,10 @@ export async function checkout(pi: ExtensionAPI, base: string, id: string) {
   }
   const start = await git(base, 'rev-parse', 'HEAD');
   const prefix = await git(base, 'rev-parse', '--show-prefix');
+  // Check the pinned commit before allocating a worktree or running checkout hooks.
+  if (prefix && !await git(base, '--literal-pathspecs', 'ls-tree', '-d', '--full-tree', start, '--', prefix.slice(0, -1))) {
+    throw new Error('Cannot create worktree: project path must be a directory in HEAD, not a symlink');
+  }
   const path = await mkdtemp(join(await realpath(tmpdir()), 'pi-agent-'));
   const cwd = resolve(path, prefix);
   const identity = () => git(path, 'rev-parse', '--absolute-git-dir');

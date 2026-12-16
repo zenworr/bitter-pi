@@ -1,6 +1,8 @@
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Agents } from '../../src/agents/agents.ts';
+import { controls } from '../../src/agents/controls.ts';
 import { choose, profiles, roster, select, settings } from '../../src/agents/profiles.ts';
 import type { Context, Profile, Settings } from '../../src/agents/types.ts';
 
@@ -12,12 +14,12 @@ const models = [fast, other, mirror];
 const ids = ['local/org/fast', 'local/other:free'];
 const audit: Profile = { name: 'audit', description: 'Check. Report.', prompt: '' };
 
-function context(available = models) {
+function context(available = models, trusted = true) {
   const modelRegistry = {
     getAvailable: () => available, getAll: () => models,
     find: (provider: string, id: string) => models.find(m => m.provider === provider && m.id === id),
   };
-  return { cwd, model: mirror, modelRegistry, ui: { notify: vi.fn() } } as unknown as Context;
+  return { cwd, isProjectTrusted: () => trusted, model: mirror, modelRegistry, ui: { notify: vi.fn() } } as unknown as Context;
 }
 function write(path: string, content: unknown) {
   const file = join(cwd, path);
@@ -27,6 +29,7 @@ function write(path: string, content: unknown) {
 }
 const agent = (fields: string, name = 'review', dir = '.pi') =>
   write(`${dir}/agents/${name}.md`, `---\n${fields}\n---\nDo the work.\n`);
+const trustedSettings = () => settings(cwd, true);
 const load = (trusted = true, strict = false) => profiles(cwd, opts, trusted, strict);
 const silent = () => vi.spyOn(console, 'warn').mockImplementation(() => {});
 
@@ -35,7 +38,7 @@ beforeEach(() => {
   agentDir = join(cwd, 'home');
   vi.stubEnv('HOME', agentDir);
   vi.stubEnv('PI_CODING_AGENT_DIR', agentDir);
-  opts = settings(cwd);
+  opts = trustedSettings();
 });
 afterEach(() => {
   vi.restoreAllMocks();
@@ -57,37 +60,66 @@ describe('effective settings', () => {
       maxSubagentDepth: 17, defaultMaxTurns: 0.5, graceTurns: -1, headlessWaitMinutes: 1441,
       defaultJoinMode: 'bad', backgroundByDefault: 'true', showCost: true, fleetView: false,
       packageAgents: [null, 8, '', ' team '], fallbackSubagent: false, extra: true });
-    const view = JSON.parse(JSON.stringify(settings(cwd)));
+    const view = JSON.parse(JSON.stringify(trustedSettings()));
     expect(view).toEqual({ ...opts, maxConcurrent: 1, maxConcurrentNested: 0, maxConcurrentForeground: 1024,
       graceTurns: 2, defaultJoinMode: 'group', backgroundByDefault: false, sessionLayout: 'flat',
       agentMentions: 'off', packageAgents: ['team'], fallbackSubagent: 'none', showCost: true, fleetView: false });
     write('.pi/subagents.json', { agentMentions: 'model', fallbackSubagent: ' Plan ' });
-    expect(settings(cwd)).toMatchObject({ agentMentions: 'direct', fallbackSubagent: 'Plan', packageAgents: ['Team'] });
+    expect(trustedSettings()).toMatchObject({ agentMentions: 'direct', fallbackSubagent: 'Plan', packageAgents: ['Team'] });
+  });
+
+  it('keeps global settings and profiles until Pi trusts the project', () => {
+    write('home/subagents.json', { scopeModels: true });
+    write('.pi/subagents.json', { scopeModels: false, disableDefaultAgents: true });
+    agent('description: user', 'review', 'home');
+    agent('description: workspace', 'review', '.agents');
+    agent('description: local', 'plan');
+    opts = settings(cwd, false);
+    expect(opts.scopeModels).toBe(true);
+    const registry = load(false);
+    expect([...registry.keys()]).toEqual(['general-purpose', 'review']);
+    expect(registry.get('review')?.description).toBe('user');
+    opts = settings(cwd, true);
+    expect(opts.scopeModels).toBe(false);
+    expect([...load().keys()]).toEqual(['review', 'plan']);
+  });
+
+  it('resolves custom Agent descriptions only from trusted sources, including before session_start', () => {
+    write('home/subagents.json', { toolDescriptionMode: 'custom' });
+    write('home/agent-tool-description.md', 'Global template');
+    write('.pi/agent-tool-description.md', 'Project template');
+    const app = new Agents({} as Agents['pi']);
+    app.cwd = cwd;
+    expect(controls(app)[0].description).toBe('Global template');
+    app.ctx = context(models, false);
+    expect(controls(app)[0].description).toBe('Global template');
+    app.ctx = context();
+    expect(controls(app)[0].description).toBe('Project template');
   });
 
   it('honors global and project usage opt-outs and ignores invalid project overrides', () => {
     write('home/subagents.json', { reportUsage: false });
-    expect(settings(cwd).reportUsage).toBe(false);
+    expect(trustedSettings().reportUsage).toBe(false);
     write('.pi/subagents.json', { reportUsage: 'true' });
-    expect(settings(cwd).reportUsage).toBe(false);
+    expect(trustedSettings().reportUsage).toBe(false);
     write('.pi/subagents.json', { reportUsage: true });
-    expect(settings(cwd).reportUsage).toBe(true);
+    expect(trustedSettings().reportUsage).toBe(true);
     write('home/subagents.json', { reportUsage: true });
     write('.pi/subagents.json', { reportUsage: false });
-    expect(settings(cwd).reportUsage).toBe(false);
+    expect(trustedSettings().reportUsage).toBe(false);
   });
 
   it('maps legacy smart joins to async even over a global group setting and keeps custom descriptions', () => {
     write('home/subagents.json', { defaultJoinMode: 'group', toolDescriptionMode: 'custom' });
     write('.pi/subagents.json', { defaultJoinMode: 'smart' });
-    expect(settings(cwd)).toMatchObject({ defaultJoinMode: 'async', toolDescriptionMode: 'custom' });
+    expect(trustedSettings()).toMatchObject({ defaultJoinMode: 'async', toolDescriptionMode: 'custom' });
   });
 
   it('isolates malformed settings and reports the path', () => {
     const warn = silent();
     write('home/subagents.json', { scopeModels: true });
     const broken = write('.pi/subagents.json', '{');
-    expect(settings(cwd).scopeModels).toBe(true);
+    expect(trustedSettings().scopeModels).toBe(true);
     expect(warn).toHaveBeenCalledWith(expect.stringContaining(broken));
   });
 });
@@ -319,6 +351,16 @@ run_in_background: false`);
     const ambiguous = context([...models, { ...other, provider: 'gateway' }]);
     expect(() => choose(ambiguous, audit, 'other:free', opts)).toThrow(/Ambiguous.*gateway\/other:free, local\/other:free/);
     expect(choose(ambiguous, audit, ids[1], opts)).toBe(other);
+  });
+
+  it('uses only global enabledModels for untrusted launches and resumes', () => {
+    write('home/settings.json', { enabledModels: [ids[0]] });
+    write('.pi/settings.json', { enabledModels: [ids[1]] });
+    opts.scopeModels = true;
+    const ctx = context(models, false);
+    expect(choose(ctx, audit, ids[0], opts)).toBe(fast);
+    expect(() => choose(ctx, audit, ids[1], opts)).toThrow('not in scope');
+    expect(() => choose(ctx, audit, undefined, opts, other)).toThrow('not in scope');
   });
 
   it('keeps differently cased model IDs distinct even if a configured ID is unavailable', () => {

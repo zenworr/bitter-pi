@@ -18,8 +18,9 @@ import {
 
 type Block = {
   type: 'compaction';
-  content: string;
-  signature: string;
+  content: string | null;
+  encrypted_content?: string | null;
+  signature?: string | null;
   tool_changes?: { type: string; tool?: { name?: string; server_name?: string } }[] | null;
 };
 type Item = { type: 'compaction'; encrypted_content: string };
@@ -36,6 +37,7 @@ type Request = {
   input?: Input;
 };
 type Iteration = {
+  type?: string;
   input_tokens: number;
   output_tokens: number;
   cache_read_input_tokens?: number;
@@ -177,6 +179,7 @@ async function request(
   options: SimpleStreamOptions,
 ) {
   options.signal?.throwIfAborted();
+  let finalUsage: Partial<Iteration> | undefined;
   let iterations: Iteration[] | undefined;
   const stream = ctx.modelRegistry.streamSimple(
     model,
@@ -193,8 +196,11 @@ async function request(
         return options.onPayload?.(payload, target);
       },
       onProviderStreamEvent(data, target) {
-        const { type, usage } = data as { type: string; usage?: { iterations?: Iteration[] } };
-        if (type === 'message_delta') iterations = usage?.iterations;
+        const { type, usage } = data as { type: string; usage?: Partial<Iteration> & { iterations?: Iteration[] } };
+        if (type === 'message_delta' && usage) {
+          finalUsage = usage;
+          iterations = usage.iterations ?? iterations;
+        }
         return options.onProviderStreamEvent?.(data, target);
       },
     },
@@ -202,8 +208,22 @@ async function request(
   const result = await stream.result();
   options.signal?.throwIfAborted();
   const { usage, provider, model: id } = result;
-  if (!usage.totalTokens && iterations) {
-    for (const step of iterations) {
+  // Pi 1.10 stops processing the compaction message_delta at its unknown stop
+  // reason, before applying cumulative counts. Omitted fields keep their start values.
+  const final = provider === 'anthropic' && result.rawStopReason === 'compaction' ? finalUsage : undefined;
+  if (final) {
+    usage.input = final.input_tokens ?? usage.input;
+    usage.output = final.output_tokens ?? usage.output;
+    usage.cacheRead = final.cache_read_input_tokens ?? usage.cacheRead;
+    usage.cacheWrite = final.cache_creation_input_tokens ?? usage.cacheWrite;
+    usage.cacheWrite1h = final.cache_creation?.ephemeral_1h_input_tokens ?? usage.cacheWrite1h;
+  }
+  // Direct Anthropic excludes compaction iterations from the message totals.
+  // Claude Code already includes them. Zero totals use the full iteration list.
+  if (usage.input || usage.output || usage.cacheRead || usage.cacheWrite)
+    iterations = provider === 'anthropic' ? iterations?.filter(step => step.type === 'compaction') : undefined;
+  if (final || iterations?.length) {
+    for (const step of iterations ?? []) {
       usage.input += step.input_tokens;
       usage.output += step.output_tokens;
       usage.cacheRead += step.cache_read_input_tokens ?? 0;
@@ -263,6 +283,7 @@ export async function compact(
 ) {
   let item: Item | undefined;
   let block: Block | undefined;
+  let blockIndex: number | undefined;
   let users: User[] = [];
   let inserted: ReturnType<typeof restore> = undefined;
   const prefix = pi.getSettings().images?.blockImages ? messages.map(withoutImages) : messages;
@@ -289,12 +310,25 @@ export async function compact(
       return { ...body, input: [...body.input, { type: 'compaction_trigger' }] };
     },
     onProviderStreamEvent(data) {
-      const { type, response, content_block } = data as {
+      const { type, response, index, content_block, delta } = data as {
         type: string;
         response?: { status: string; output?: Item[] };
+        index?: number;
         content_block?: Block;
+        delta?: { type: string; content: string | null; encrypted_content?: string | null };
       };
-      if (type === 'content_block_start' && content_block?.type === 'compaction') block = content_block;
+      if (type === 'content_block_start' && content_block?.type === 'compaction') {
+        block = content_block;
+        blockIndex = model.provider === 'anthropic' ? index : undefined;
+      }
+      if (block && blockIndex !== undefined && index === blockIndex) {
+        if (type === 'content_block_delta' && delta?.type === 'compaction_delta') {
+          // The delta carries the final value, not a fragment. Keep the start's signed metadata.
+          block = { ...block, content: delta.content };
+          if ('encrypted_content' in delta) block.encrypted_content = delta.encrypted_content;
+        }
+        if (type === 'content_block_stop') blockIndex = undefined;
+      }
       if (type !== 'response.completed' && type !== 'response.done') return;
       if (response?.status === 'completed' && response.output?.length === 1) item = response.output[0];
     },
@@ -310,7 +344,7 @@ export async function compact(
   if (result.rawStopReason === 'compaction') {
     const diagnostic = result.diagnostics?.find((d) => d.type === 'claude-code.compaction');
     block ??= diagnostic?.details?.block as Block | undefined;
-    if (block?.type !== 'compaction' || !block.signature || !block.content.trim()) return;
+    if (block?.type !== 'compaction' || !block.signature || !block.content?.trim()) return;
     return { summary: block.content, details: { native, window: { block } } };
   }
   if (result.stopReason !== 'stop' || item?.type !== 'compaction' || !item.encrypted_content) return;

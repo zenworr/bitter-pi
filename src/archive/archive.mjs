@@ -24,7 +24,6 @@ import { sessions } from './opencode.mjs';
 /** @import { Entry, Row, Doc, Source, Input, Saved, Snapshot, Meta, Local, Combined, View, ExcludeRow } from './types.ts' */
 /** @typedef {ReturnType<typeof locations>} Roots */
 
-const cacheVersion = 7;
 const adapters = { pi, claude, codex };
 export function locations(home = homedir(), env = process.env) {
   const data = env.XDG_DATA_HOME || join(home, '.local/share');
@@ -364,6 +363,12 @@ function render(input, host, out, buffer, excluded, target, saved, prior) {
   return { size, count };
 }
 
+// Recount peer rows in old combined views without rebuilding local history.
+/** @param {Local | Combined} index */
+function cacheVersion(index) {
+  return 'inputs' in index ? 7 : 8;
+}
+
 // The index holds source metadata, edit IDs and byte ranges. Never reuse offsets from
 // an interrupted/concurrent refresh against a different output inode.
 /** @param {string} path @returns {((Local | Combined) & Meta) | undefined} */
@@ -371,14 +376,14 @@ function readIndex(path) {
   try {
     /** @type {(Local | Combined) & Meta} */
     const index = JSON.parse(readFileSync(path + '.meta', 'utf8'));
-    if (index.version === cacheVersion && index.stamp && index.stamp === stamp(path)) return index;
+    if (index.version === cacheVersion(index) && index.stamp && index.stamp === stamp(path)) return index;
   } catch {
     /* Missing or stale cache. */
   }
 }
 /** @template {Local | Combined} T @param {string} temp @param {string} path @param {T} index */
 function publish(temp, path, index) {
-  const meta = { ...index, version: cacheVersion, stamp: stamp(temp) };
+  const meta = { ...index, version: cacheVersion(index), stamp: stamp(temp) };
   writeFileSync(temp + '.meta', JSON.stringify(meta), { mode: 0o600 });
   renameSync(temp, path);
   renameSync(temp + '.meta', path + '.meta');
@@ -517,11 +522,14 @@ function combinedView(roots, work, index) {
     try {
       // An atomic peer replacement can race the cache lookup above.
       other = stamp(remote);
+      let unterminated = false;
       for (let n; (n = readSync(remote, buffer)); ) {
         const part = buffer.subarray(0, n);
         write(out, part);
         for (let i = part.indexOf(10); i !== -1; i = part.indexOf(10, i + 1)) count++;
+        unterminated = part[n - 1] !== 10;
       }
+      if (unterminated) count++;
     } finally {
       closeSync(remote);
     }

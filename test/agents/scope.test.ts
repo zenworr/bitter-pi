@@ -64,7 +64,7 @@ async function open(profile: Partial<Profile> = {}, options: { trusted?: boolean
   const o = {
     ctx: { cwd, isProjectTrusted: () => options.trusted ?? true, ui: { notify } },
     job: { profile: { name: 'tester', ...profile }, isolated: profile.isolated ?? false },
-    cwd: target, configCwd: cwd, customTools, resetHistory,
+    cwd: target, config: { cwd }, customTools, resetHistory,
   } as unknown as ChildOptions;
   const { bind, narrow, ...config } = await scope(o, 'only child');
   const faux = fauxProvider({ models: [{ id: 'test', contextWindow: 200_000 }] });
@@ -102,6 +102,15 @@ it('separates omitted, empty, explicit and denied built-ins, including PowerShel
   expect(disabled.active()).toEqual(['Agent']);
   await disabled.call('Agent');
   expect(disabled.resetHistory).toHaveBeenCalledOnce();
+});
+
+it('identifies delegated sessions to loaded extensions before session_start, even without Jobs', async () => {
+  const probe = plugin('delegation', `
+    let child = false;
+    pi.events.on('bitter-pi:delegated', () => { child = true; });
+    pi.on('session_start', () => { if (!child) throw Error('Missing child marker'); });
+  `);
+  await open({ extensions: [probe], tools: ['read'] });
 });
 
 it('keeps isolated sessions free of extensions, skills, prompts, and context files', async () => {

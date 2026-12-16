@@ -8,8 +8,8 @@ import { agentCall, firstUserText, isSubagentContext, project, runPrintMode, too
 
 it('foreground Agent returns the delayed final answer after session_compact', async () => {
   const workspace = project({ rememberAgents: false });
-  const session = fileURLToPath(new URL('../../../extensions/session.ts', import.meta.url));
-  workspace.profile('worker', `extensions: ${session}\ntools: read`);
+  const extension = fileURLToPath(new URL('../../../extensions/session.ts', import.meta.url));
+  workspace.profile('worker', `extensions: ${extension}\ntools: read`);
   // Cut inside the child's first turn so even a fresh child gets a real Pi summary.
   writeFileSync(join(workspace.agentDir, 'settings.json'), JSON.stringify({
     compaction: { enabled: false, keepRecentTokens: 1 },
@@ -41,4 +41,15 @@ it('foreground Agent returns the delayed final answer after session_compact', as
   expect(run.results[0]).toContain('Status: completed');
   expect(run.responseText).toContain(final);
   expect(requests).toEqual(['compact', 'summary', 'resumed']);
+  const entries = run.parentSession.sessionManager.getEntries();
+  const record = entries.findLast(e => e.type === 'custom' && e.customType === 'subagents:record');
+  if (record?.type !== 'custom') throw Error('Missing child record');
+  const { id } = record.data as { id: string };
+  const { session } = run.manager.getRecord(id) as { session: typeof run.parentSession };
+  const summary = session.sessionManager.getEntries().find(e => e.type === 'compaction');
+  expect(summary?.usage?.totalTokens).toBeGreaterThan(0);
+  const { total: totalTokens, ...tokens } = session.getSessionStats().tokens;
+  const usage = { ...tokens, totalTokens };
+  expect(record.data).toMatchObject({ ownUsage: usage, usage });
+  expect(entries.filter(e => e.type === 'usage')).toMatchObject([{ kind: 'subagent', provider: 'faux', model: 'faux-1', usage }]);
 });

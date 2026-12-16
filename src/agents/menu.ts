@@ -136,6 +136,6 @@ export async function menu(ctx: Context, app: API) {
     await mkdir(dirname(file), { recursive: true });
     await writeFile(file, next, { flag: original === undefined ? 'wx' : 'w' });
   });
-  if (settings) Object.assign(app.settings, readSettings(ctx.cwd));
+  if (settings) Object.assign(app.settings, readSettings(ctx.cwd, ctx.isProjectTrusted()));
   ctx.ui.notify(`Updated ${file}. Use /reload to refresh tools.`);
 }

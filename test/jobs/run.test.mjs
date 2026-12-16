@@ -1,0 +1,105 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { readFile } from "node:fs/promises";
+import { createRequire } from "node:module";
+import test from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
+
+const require = createRequire(import.meta.url);
+const runner = require.resolve("../../src/jobs/run.cjs");
+
+function start(command, cwd = process.cwd(), onChange = () => {}) {
+  const job = { state: "starting", bytes: 0, tail: Buffer.alloc(0) };
+  const { promise: done, resolve } = Promise.withResolvers();
+  require(runner).run(job, command, cwd, undefined, () => onChange(job), resolve, {
+    write: () => true, async close() {},
+  });
+  return { job, done };
+}
+
+test("failed spawn has no exit code or exit listener", async () => {
+  const before = process.listeners("exit");
+  const { job, done } = start("true", runner + ".missing");
+  await done;
+  assert.equal(job.reason, "start_error");
+  assert.equal(job.error, "ENOENT");
+  assert.equal(job.exitCode, null);
+  const invalid = {};
+  assert.throws(() => require(runner).run(invalid, "\0", process.cwd()), { code: "ERR_INVALID_ARG_VALUE" });
+  assert.equal(invalid.exitCode, null);
+  assert.deepEqual(process.listeners("exit"), before);
+});
+
+test("the hook covers immediate host exit but is gone when the job starts draining", async () => {
+  const before = process.listeners("exit");
+  let draining;
+  const { done } = start("true", process.cwd(), job => {
+    if (job.state === "draining") draining = process.listeners("exit");
+  });
+  assert.equal(process.listenerCount("exit"), before.length + 1);
+  await done;
+  assert.deepEqual(draining, before);
+});
+
+test("overlapping sessions share one exit hook across reloads and forget finished jobs", async (t) => {
+  const before = process.listeners("exit");
+  const first = start("exit 7");
+  delete require.cache[runner];
+  const second = start("exec sleep 10");
+  t.after(() => {
+    second.job.stop?.("cancelled");
+    return second.done;
+  });
+  const hooks = process.listeners("exit").filter(fn => !before.includes(fn));
+  assert.equal(hooks.length, 1);
+  await first.done;
+  assert.equal(first.job.exitCode, 7);
+  assert.ok(process.listeners("exit").includes(hooks[0]));
+
+  const kill = t.mock.method(process, "kill", () => true);
+  try {
+    hooks[0]();
+    assert.equal(kill.mock.callCount(), 1);
+  } finally {
+    kill.mock.restore();
+  }
+  second.job.stop("cancelled");
+  await second.done;
+  assert.deepEqual(process.listeners("exit"), before);
+});
+
+async function stopped(pid) {
+  try {
+    if (process.platform !== "linux") {
+      process.kill(pid, 0);
+      return false;
+    }
+    // An orphan can remain a zombie until the host's init reaps it.
+    return (await readFile(`/proc/${pid}/stat`, "utf8")).split(") ")[1][0] === "Z";
+  } catch (e) {
+    if (e.code === "ESRCH" || e.code === "ENOENT") return true;
+    throw e;
+  }
+}
+
+test("clean host exit stops both the detached shell and its descendant", async () => {
+  const host = spawnSync(process.execPath, ["--input-type=commonjs", "-e", `
+    require('./host.cjs').DEFAULT_MAX_BYTES = 1024;
+    const job = { bytes: 0, tail: Buffer.alloc(0) };
+    require('./run.cjs').run(job, 'sleep 10 & echo $$ $!; wait', process.cwd(), undefined,
+      () => {}, () => process.exit(1), {
+        write(chunk) {
+          require('node:fs').writeSync(1, chunk);
+          if (chunk.includes(10)) process.exit(0);
+          return true;
+        },
+        async close() {},
+      });
+  `], { cwd: new URL("../../src/jobs/", import.meta.url), encoding: "utf8", timeout: 5000 });
+  assert.equal(host.status, 0, host.stderr);
+  assert.match(host.stdout, /^\d+ \d+\n$/);
+  for (const pid of host.stdout.trim().split(" ").map(Number)) {
+    for (let i = 0; i < 100 && !(await stopped(pid)); i++) await delay(10);
+    assert.ok(await stopped(pid), `job process ${pid} survived host exit`);
+  }
+});

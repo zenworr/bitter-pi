@@ -61,16 +61,17 @@ function skill(name: string, cwd?: string) {
   return `(Skill "${name}" not found)`;
 }
 
-export function prompt({ ctx, job, cwd, configCwd, worktreeBase }: ChildOptions): string {
+export function prompt({ ctx, job, cwd, config, worktreeBase }: ChildOptions): string {
   const { profile } = job;
   const { prompt: role, skills, name } = profile;
   const append = profile.promptMode === 'append';
   const parts = [append && (parent(ctx) || 'You are a general-purpose coding agent.'), `<active_agent name="${name}"/>`,
     !append && 'You are a pi coding agent sub-agent.', `# Environment\nWorking directory: ${cwd}\nPlatform: ${process.platform}`];
-  if (worktreeBase) parts.push(`<worktree_isolation>\nYour working directory is an isolated git worktree copy of ${worktreeBase}.
+  if (worktreeBase) parts.push(`<worktree_isolation>\nThis Git worktree starts at HEAD of ${worktreeBase}, without uncommitted changes or untracked files.
+Ignored files are not retained after cleanup.
 Work only in ${cwd}, never in ${worktreeBase}, even if other instructions name that path.\n</worktree_isolation>`);
   if (role.trim()) parts.push(append ? `<agent_instructions>\n${role}\n</agent_instructions>` : role);
-  const project = ctx.isProjectTrusted?.() === false ? undefined : configCwd;
+  const project = ctx.isProjectTrusted?.() === false ? undefined : config.cwd;
   if (!job.isolated && Array.isArray(skills)) {
     for (const id of skills.filter(valid)) parts.push(`# Preloaded Skill: ${id}\n${skill(id, project)}`);
   }
