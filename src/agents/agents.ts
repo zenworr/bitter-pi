@@ -5,7 +5,7 @@ import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import type { Usage } from '@earendil-works/pi-ai';
 import { captureHistory, historyFiles } from './history.ts';
 import { profiles, settings, select, choose } from './profiles.ts';
-import { add, errorText, isLive, Records } from './records.ts';
+import { add, errorText, isLive, Records, type Charge } from './records.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { controls } from './controls.ts';
 import type { checkout } from './worktree.ts';
@@ -131,7 +131,7 @@ export class Agents {
       files: live?.files ?? historyFiles(), session: live?.session, sessionFile: old?.sessionFile, sessionLeaf: old?.sessionLeaf,
       turns: 0, runTools: 0, runTokens: 0, toolUses: live?.toolUses ?? 0,
       cwd: cwd !== ctx.cwd ? cwd : undefined, worktreeLost: tree || undefined,
-      usage: live?.usage && add(undefined, live.usage), ownUsage: live?.ownUsage && add(undefined, live.ownUsage),
+      usage: old?.usage && add(undefined, old.usage), ownUsage: old?.ownUsage && add(undefined, old.ownUsage),
       controller: new AbortController(), done: done.promise, started: started.promise,
       settled: false, consumed: false, steering: [],
     };
@@ -173,6 +173,8 @@ export class Agents {
   private async execute(j: Job, ctx: Context, text: string, cwd: string, tree: boolean, old: RecordData | undefined, started: () => void) {
     const { signal } = j.controller;
     const reopen = !!old && !j.session;
+    // Lifetime totals include earlier invocations and children. Only charge this run's own responses.
+    const charges = new Map<string, Charge>();
     let work: Awaited<ReturnType<typeof checkout>> | undefined;
     try {
       signal.throwIfAborted();
@@ -196,9 +198,19 @@ export class Agents {
           this.records.save(j); started(); this.emit('started', j); this.refresh();
         },
         children: () => j.profile.allowedSubagents ? this.list(j) : [],
-        usage: u => this.usage(j, u), compact: (reason, tokensBefore) => this.emit('compacted', j, { reason, tokensBefore }),
+        usage: (usage, provider, model) => {
+          if (j.settled) return;
+          this.usage(j, usage);
+          if (!this.settings.reportUsage || !usage.totalTokens && !usage.cost.total) return;
+          const key = JSON.stringify([provider, model]);
+          const charge = charges.get(key);
+          if (charge) add(charge.usage, usage);
+          else charges.set(key, { provider, model, usage: add(undefined, usage) });
+        },
+        compact: (reason, tokensBefore) => this.emit('compacted', j, { reason, tokensBefore }),
       });
     } catch (error) { if (!signal.aborted) j.error = errorText(error); }
+    if (charges.size) this.records.report(j, charges.values());
     const children = j.profile.allowedSubagents ? this.list(j) : [];
     for (const k of children) if (!k.settled) this.stop(k);
     if (children.some(k => !k.settled || k.abandoned)) {
@@ -278,18 +290,16 @@ export class Agents {
   private usage(job: Job, usage: Usage) {
     job.ownUsage = add(job.ownUsage, usage);
     for (let r: Job | undefined = job; r; r = r.owner) r.usage = add(r.usage, usage);
-    if (this.settings.reportUsage && job.model && this.records.here(job)) this.pi.appendUsage({
-      kind: 'subagent', provider: job.model.provider, model: job.model.id, note: job.type, usage });
     this.pi.events.emit('subagents:usage', { id: job.id, type: job.type, description: job.description, depth: job.depth,
       parentAgentId: job.owner?.id, model: job.model?.id, thinking: job.thinking, usage });
   }
   settling(j: Job) { return !!j.abandoned || (j.controller.signal.aborted && !j.settled); }
   info(r: RecordData) {
     const { id, type, status, description, sessionFile, startedAt, completedAt, result, error, stopReason } = r;
-    const job = isLive(r) ? r : undefined, u = job?.usage;
+    const job = isLive(r) ? r : undefined, u = r.usage;
     return { id, type, status, description, sessionFile, startedAt, completedAt, result, error, stopReason,
       depth: job?.depth ?? 1, durationMs: (completedAt ?? Date.now()) - startedAt, toolUses: job?.toolUses ?? 0,
-      parentAgentId: job?.owner?.id, isBackground: r.background, ownUsage: job?.ownUsage, usage: u,
+      parentAgentId: job?.owner?.id, isBackground: r.background, ownUsage: r.ownUsage, usage: u,
       tokens: u && { input: u.input, output: u.output, total: u.input + u.output + u.cacheWrite },
       ...(job && this.settling(job) && { settling: true }),
       ...(job && this.pending.has(job) && this.records.here(job) && { notificationPending: true }) };

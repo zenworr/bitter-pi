@@ -3,6 +3,7 @@ import type { Usage } from '@earendil-works/pi-ai';
 import { DEFAULT_MAX_BYTES, type ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import type { Context, Job, RecordData } from './types.ts';
 
+export type Charge = { provider: string; model: string; usage: Usage };
 const recordType = 'subagents:record';
 export const noticeType = 'subagent-notification';
 export const active = (r: RecordData) => r.status === 'queued' || r.status === 'running';
@@ -15,6 +16,10 @@ export function add(total: Usage | undefined, delta: Usage) {
     total[k] += delta[k];
     total.cost[k] += delta.cost[k];
   }
+  for (const k of ['reasoning', 'imageOutput', 'cacheWrite1h'] as const) {
+    if (delta[k] != null) total[k] = (total[k] ?? 0) + delta[k];
+  }
+  if (total.cost.totalFromProvider && !delta.cost.totalFromProvider) total.cost.totalFromProvider = false;
   total.totalTokens += delta.totalTokens;
   total.cost.total += delta.cost.total;
   return total;
@@ -27,9 +32,10 @@ export function summary(r: RecordData, result = true) {
     id, type, status, description, startedAt, handle, alias, completedAt, limit, modelStopReason,
     stopReason: r.stopReason ?? (r.stoppedByCaller ? 'caller' : modelStopReason),
     partial: r.partial || ['error', 'stopped', 'aborted'].includes(status) || undefined,
+    usage: r.usage, ownUsage: r.ownUsage,
     ...(isLive(r) ? {
       model: r.model && `${r.model.provider}/${r.model.id}`, thinking: r.thinking, inheritContext: r.inheritContext,
-      maxMinutes: r.maxMinutes, maxTurns: r.maxTurns, toolUses: r.toolUses, usage: r.usage,
+      maxMinutes: r.maxMinutes, maxTurns: r.maxTurns, toolUses: r.toolUses,
       alreadyRead: r.consumed || undefined, settling: !!r.abandoned || (!r.settled && !active(r)) || undefined,
     } : { saved: true, outputFile: r.outputFile }),
     ...(result && (!isLive(r) || r.settled) ? { result: r.result, error: r.error } : {}),
@@ -41,6 +47,7 @@ export function snapshot(j: Job): RecordData {
     stoppedByCaller, stopReason, modelStopReason, sessionFile, worktreeLost, background } = j;
   return { id, type, status, description, handle, alias, startedAt, completedAt, limit, error, result, partial,
     stoppedByCaller, stopReason, modelStopReason, sessionFile, worktreeLost, background, isolated: j.isolated,
+    usage: j.usage && add(undefined, j.usage), ownUsage: j.ownUsage && add(undefined, j.ownUsage),
     disallowedTools: j.disallowedTools, cwd: j.cwd, sessionLeaf: sessionFile ? j.session?.sessionManager.getLeafId() ?? j.sessionLeaf : undefined };
 }
 
@@ -80,6 +87,7 @@ export class Records {
   private anchors = new Set<string>();
   private handles = new Map<string, string>();
   private deferred = new Map<Job, RecordData>();
+  private charges = new Map<Job, Iterable<Charge>>();
   private lost = new Set<string>();
   read = new WeakSet<RecordData>();
   constructor(private pi: ExtensionAPI) {}
@@ -94,7 +102,7 @@ export class Records {
   }
   restore(ctx: Context, live: Map<string, Job>, pending: Set<Job>) {
     this.saved.clear(); this.handles.clear(); this.anchors.clear(); this.lost.clear();
-    const needed = new Set([...live.values(), ...pending, ...this.deferred.keys()].map(j => j.anchor));
+    const needed = new Set([...live.values(), ...pending, ...this.deferred.keys(), ...this.charges.keys()].map(j => j.anchor));
     for (const e of ctx.sessionManager.getBranch()) {
       if (needed.has(e.id)) this.anchors.add(e.id);
       if (e.type === 'custom' && e.customType === recordType) {
@@ -111,6 +119,7 @@ export class Records {
       }
     }
     for (const [j, data] of this.deferred) if (this.here(j)) this.save(j, data);
+    for (const [j, charges] of this.charges) if (this.here(j)) this.report(j, charges);
   }
 
   anchor(ctx: Context) {
@@ -119,6 +128,11 @@ export class Records {
     return id;
   }
   here(j: Job) { return !j.anchor || this.anchors.has(j.anchor); }
+  report(j: Job, charges: Iterable<Charge>) {
+    if (!this.here(j)) { this.charges.set(j, charges); return; }
+    this.charges.delete(j);
+    for (const charge of charges) this.pi.appendUsage({ kind: 'subagent', note: j.type, ...charge });
+  }
   save(j: Job, data = snapshot(j)) {
     if (j.owner) return;
     if (!this.here(j)) { this.deferred.set(j, data); return; }

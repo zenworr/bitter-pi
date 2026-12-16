@@ -49,7 +49,7 @@ describe('effective settings', () => {
       maxSubagentDepth: 2, defaultMaxTurns: 0, graceTurns: 0, headlessWaitMinutes: 0, defaultJoinMode: 'async',
       backgroundByDefault: true, worktreeIsolation: true, rememberAgents: true, sessionLayout: 'per-parent',
       disableDefaultAgents: false, strictAgentFiles: false, agentMentions: 'direct', fleetView: true,
-      widgetMode: 'background', showModel: false, showCost: false, reportUsage: false, scopeModels: false,
+      widgetMode: 'background', showModel: false, showCost: false, reportUsage: true, scopeModels: false,
       cacheRetention: 'inherit', toolDescriptionMode: 'full' });
     write('home/subagents.json', { maxConcurrent: 1, graceTurns: 2, defaultJoinMode: 'group',
       backgroundByDefault: false, sessionLayout: 'flat', agentMentions: false, packageAgents: '  Team ' });
@@ -63,6 +63,18 @@ describe('effective settings', () => {
       agentMentions: 'off', packageAgents: ['team'], fallbackSubagent: 'none', showCost: true, fleetView: false });
     write('.pi/subagents.json', { agentMentions: 'model', fallbackSubagent: ' Plan ' });
     expect(settings(cwd)).toMatchObject({ agentMentions: 'direct', fallbackSubagent: 'Plan', packageAgents: ['Team'] });
+  });
+
+  it('honors global and project usage opt-outs and ignores invalid project overrides', () => {
+    write('home/subagents.json', { reportUsage: false });
+    expect(settings(cwd).reportUsage).toBe(false);
+    write('.pi/subagents.json', { reportUsage: 'true' });
+    expect(settings(cwd).reportUsage).toBe(false);
+    write('.pi/subagents.json', { reportUsage: true });
+    expect(settings(cwd).reportUsage).toBe(true);
+    write('home/subagents.json', { reportUsage: true });
+    write('.pi/subagents.json', { reportUsage: false });
+    expect(settings(cwd).reportUsage).toBe(false);
   });
 
   it('maps legacy smart joins to async even over a global group setting and keeps custom descriptions', () => {

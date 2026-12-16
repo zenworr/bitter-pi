@@ -52,7 +52,7 @@ export function settings(cwd: string): Settings {
     scopeModels: get('scopeModels', flag) ?? false,
     showModel: get('showModel', flag) ?? false,
     showCost: get('showCost', flag) ?? false,
-    reportUsage: get('reportUsage', flag) ?? false,
+    reportUsage: get('reportUsage', flag) ?? true,
   };
 }
 

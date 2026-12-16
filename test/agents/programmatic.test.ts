@@ -13,8 +13,8 @@ import { firstUserText, project, tools, toolResults } from './helpers/print-mode
 const task = { subagent_type: 'audit', prompt: 'inspect', description: 'review', name: 'Lead' };
 const callTool = (name: string, args = {}) => reply(fauxToolCall(name, args), { stopReason: 'toolUse' });
 
-async function setup(maxConcurrent = 2) {
-  const { cwd, agentDir, profile, sessionDir } = project({ maxConcurrent });
+async function setup(settings = {}) {
+  const { cwd, agentDir, profile, sessionDir } = project({ maxConcurrent: 2, ...settings });
   profile('audit', 'model: [faux/reviewer]\ntools: read\nextensions: false\nskills: false');
   profile('append', 'tools: read\nprompt_mode: append');
   writeFileSync(agentDir + '/settings.json', JSON.stringify({ defaultTools: ['+codemode'] }));
@@ -141,7 +141,7 @@ it('wait:any returns only fresh results, times out only the pending job and leav
 });
 
 it('direct SDK controls steer live work, cancel queued work before inference and list without consuming', async () => {
-  const { direct, faux, eventBus } = await setup(1);
+  const { direct, faux, eventBus, sessionManager } = await setup({ maxConcurrent: 1 });
   const started = Promise.withResolvers<void>(), release = Promise.withResolvers<void>(), done = Promise.withResolvers<void>();
   eventBus.on('subagents:completed', () => done.resolve());
   faux.setResponses([
@@ -159,6 +159,7 @@ it('direct SDK controls steer live work, cancel queued work before inference and
     expect(steer.structuredContent).toStrictEqual({ id: expect.any(String), status: 'sent' });
     const stop = await direct('stop_subagent', { agent_id: 'audit-2' });
     expect(stop.structuredContent).toMatchObject({ status: 'stopped', partial: true });
+    expect(sessionManager.getEntries().filter(e => e.type === 'usage')).toEqual([]);
   } finally { release.resolve(); }
   await done.promise;
   const list = await direct('get_subagent_result');
@@ -168,6 +169,25 @@ it('direct SDK controls steer live work, cancel queued work before inference and
   expect(one.structuredContent).toMatchObject([{ status: 'completed', result: 'revised' }]);
   expect(one.structuredContent).not.toHaveProperty('0.alreadyRead');
   expect(faux.state.callCount).toBe(2);
+});
+
+it('retains live events and structured usage in Code Mode when parent accounting is disabled', async () => {
+  const { script, sessionManager, eventBus } = await setup({ reportUsage: false });
+  const events: unknown[] = [];
+  eventBus.on('subagents:usage', event => events.push(event));
+  const { job, fetched, list } = await script(`
+    const job = await tools.Agent({ ...task, run_in_background: false });
+    const fetched = await tools.get_subagent_result({ agent_id: job.id });
+    const list = await tools.get_subagent_result({});
+    return { job, fetched, list };
+  `, reply('done'));
+  expect(job.usage.totalTokens).toBeGreaterThan(0);
+  expect(events).toMatchObject([{ id: job.id, usage: job.usage }]);
+  for (const row of [job, fetched, ...list]) {
+    expect(row).toMatchObject({ id: job.id, usage: job.usage, ownUsage: job.usage });
+  }
+  expect(list).toHaveLength(1);
+  expect(sessionManager.getEntries().filter(e => e.type === 'usage')).toEqual([]);
 });
 
 it('requires a profile only when creating a conversation', async () => {

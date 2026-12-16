@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { contentText, fauxAssistantMessage, fauxProvider, fauxToolCall } from '@earendil-works/pi-ai';
+import { contentText, createAssistantMessageEventStream, fauxAssistantMessage, fauxProvider, fauxToolCall } from '@earendil-works/pi-ai';
 import {
   type AgentSession, createAgentSession, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager,
 } from '@earendil-works/pi-coding-agent';
@@ -73,8 +73,9 @@ async function setup(settings = {}) {
   const records = () => parent.sessionManager.getBranch().flatMap(e =>
     e.type === 'custom' && e.customType === 'subagents:record' ? [e.data as RecordData] : []);
   const saved = () => records().at(-1)!;
+  const charges = () => parent.sessionManager.getEntries().filter(e => e.type === 'usage');
   faux.setResponses(['answer one', 'answer two', 'answer three'].map(text => fauxAssistantMessage(text)));
-  return { agent, result, history, restart, records, saved, configure, faux, cwd, sessionDir, profile, call, get parent() { return parent; } };
+  return { agent, result, history, restart, records, saved, charges, configure, faux, cwd, sessionDir, profile, call, get parent() { return parent; } };
 }
 
 function trackJobs() {
@@ -128,6 +129,79 @@ it('resets private roster counters on warm resume but preserves lifetime totals'
   }
 });
 
+it('keeps own and inclusive lifetime usage through warm and cold resumes, charging only each invocation', async () => {
+  const t = await setup(), current = trackJobs();
+  const model = fauxProvider({ provider: 'metered', models: [{ id: 'reviewer' }] }).getModel();
+  const profile = 'model: metered/reviewer\ntools: read\nextensions: false\nskills: false';
+  t.profile('audit', profile + '\nallowed_subagents: leaf');
+  t.profile('leaf', profile);
+  // Powers of two identify each response even when parent and leaf share a model.
+  const usage = (n: number) => ({ input: n, output: 2 * n, cacheRead: 3 * n, cacheWrite: 4 * n, totalTokens: 10 * n,
+    cost: { input: n / 1024, output: n / 512, cacheRead: n / 256, cacheWrite: n / 128, total: 15 * n / 1024 } });
+  const replies = [fauxToolCall('Agent', { subagent_type: 'leaf', description: 'inspect', prompt: 'inspect', run_in_background: false }),
+    'leaf answer', 'first answer', 'warm answer', 'cold answer'];
+  const counts: number[] = [];
+  t.parent.modelRuntime.registerProvider(model.provider, {
+    api: model.api, apiKey: 'offline', baseUrl: model.baseUrl, models: [model],
+    streamSimple() {
+      const i = counts.length;
+      counts.push(t.charges().length);
+      const reason = i === 0 ? 'toolUse' : 'stop';
+      const message = { ...fauxAssistantMessage(replies[i], { stopReason: reason }), usage: usage(2 ** i),
+        api: model.api, provider: model.provider, model: model.id };
+      const stream = createAssistantMessageEventStream();
+      stream.push({ type: 'start', partial: message });
+      stream.push({ type: 'done', reason, message });
+      stream.end();
+      return stream;
+    },
+  });
+  const totals = (own: number) => ({ ownUsage: usage(own), usage: usage(own + 2) });
+  const first = await t.agent();
+  expect(first).toMatchObject({ result: 'first answer', ...totals(5) });
+  const { id } = first;
+  const description = t.parent.getToolDefinition('get_subagent_result')!.description;
+  expect(description).toMatch(/\bownUsage\b/);
+  expect(description).toMatch(/\busage\b/);
+  const fetched = await t.call('get_subagent_result', { agent_id: id });
+  expect(fetched.structuredContent).toMatchObject(totals(5));
+  expect(fetched).not.toHaveProperty('usage');
+  expect(contentText(fetched.content)).not.toMatch(/usage|totalTokens|cacheRead|cost/i);
+  expect(await t.agent('warm', id)).toMatchObject({ result: 'warm answer', ...totals(13) });
+  expect(current().runTokens).toBe(usage(8).totalTokens);
+  expect(t.saved()).toMatchObject(totals(13));
+  expect(t.records().filter(r => r.status === 'running').at(-1)).toMatchObject(totals(5));
+  await t.restart();
+  expect(await t.result(id)).toMatchObject({ saved: true, ...totals(13) });
+  expect(await t.agent('cold', id)).toMatchObject({ result: 'cold answer', ...totals(29) });
+  expect(current().runTokens).toBe(usage(16).totalTokens);
+  expect(t.records().filter(r => r.status === 'completed')).toMatchObject([totals(5), totals(13), totals(29)]);
+  // Only the leaf has completed by the time the audit agent requests its second turn.
+  expect(counts).toEqual([0, 0, 1, 2, 3]);
+  expect(t.charges()).toMatchObject([2, 5, 8, 16].map(n => ({ kind: 'subagent', provider: 'metered', model: 'reviewer', usage: usage(n) })));
+});
+
+it('resumes a legacy record without inventing totals or charging for its existing transcript', async () => {
+  const t = await setup({ reportUsage: false });
+  const { id } = await t.agent();
+  t.parent.sessionManager.appendCustomEntry('subagents:record', { ...t.saved(), usage: undefined, ownUsage: undefined });
+  writeFileSync(join(t.cwd, '.pi/subagents.json'), '{}');
+  await t.restart();
+  const legacy = await t.result(id);
+  expect(legacy).toMatchObject({ id, saved: true, result: 'answer one' });
+  expect(legacy).not.toHaveProperty('usage');
+  expect(legacy).not.toHaveProperty('ownUsage');
+  expect(t.charges()).toEqual([]);
+  const resumed = await t.agent('continue', id);
+  const messages = SessionManager.open(t.saved().sessionFile!).getBranch().flatMap(e =>
+    e.type === 'message' && e.message.role === 'assistant' ? [e.message.usage] : []);
+  expect(messages).toHaveLength(2);
+  const usage = messages[1];
+  expect(resumed).toMatchObject({ id, result: 'answer two', usage, ownUsage: usage });
+  expect(t.saved()).toMatchObject({ usage, ownUsage: usage });
+  expect(t.charges()).toMatchObject([{ kind: 'subagent', usage }]);
+});
+
 it('uses the physical context window behind a virtual selection', async () => {
   const t = await setup(), current = trackJobs();
   const model = t.parent.modelRuntime.getPhysicalModel('faux', 'reviewer')!;
@@ -136,6 +210,7 @@ it('uses the physical context window behind a virtual selection', async () => {
   t.profile('audit', 'model: faux/router\nextensions: false');
   await t.agent();
   expect(current().contextPercent).toBe(current().runTokens! / model.contextWindow * 100);
+  expect(t.charges()).toMatchObject([{ kind: 'subagent', provider: 'faux', model: 'reviewer' }]);
 });
 
 it('forgets pre-compaction context without clearing invocation usage', async () => {

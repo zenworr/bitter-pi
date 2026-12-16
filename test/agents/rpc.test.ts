@@ -189,10 +189,12 @@ it('parks a completion off branch and delivers it once when returning to its dis
     expect.soft(agents[0].notificationPending).toBeUndefined();
     await parent.prompt('sibling turn');
     expect(JSON.stringify(tree.getBranch())).not.toContain('ONLY_ON_ORIGINAL');
+    expect(tree.getEntries().filter(e => e.type === 'usage')).toEqual([]);
     await parent.navigateTree(leaf);
     await vi.waitFor(() => expect(notices()).toHaveLength(1), { timeout: 5000 });
     await parent.waitForIdle();
     expect(notices()).toMatchObject([{ content: expect.stringContaining('ONLY_ON_ORIGINAL') }]);
+    expect(tree.getBranch().filter(e => e.type === 'usage')).toMatchObject([{ kind: 'subagent' }]);
     expect((await rpc('list')).deliveryPending).toBeUndefined();
   } finally { release.resolve('cleanup'); }
 });
