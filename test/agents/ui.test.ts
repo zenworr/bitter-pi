@@ -60,7 +60,7 @@ function setup(jobs: Job[] = [], mode: Context['mode'] = 'tui') {
   };
   const hasUI = mode === 'tui' || mode === 'rpc';
   const ctx = { cwd, mode, hasUI, ui: screen, isProjectTrusted: () => true } as unknown as Context;
-  const config = settings(cwd);
+  const config = settings(cwd, ctx.isProjectTrusted());
   const app = {
     settings: config, profiles: vi.fn<() => Profile[]>(() => [...profiles(cwd, config, true).values()]),
     list: vi.fn(() => jobs), mention: vi.fn(async () => {}), stop: vi.fn(() => true),
@@ -525,7 +525,7 @@ describe('configuration', () => {
       return '{"agentMentions":"off"}';
     });
     await menu('Settings', dir);
-    expect(settings(ctx.cwd).maxConcurrent).toBe(5);
+    expect(settings(ctx.cwd, ctx.isProjectTrusted()).maxConcurrent).toBe(5);
     expect(screen.notify).toHaveBeenLastCalledWith(expect.stringContaining('Changed'), 'error');
   });
 });

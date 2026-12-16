@@ -48,9 +48,11 @@ interface Turn {
 
 // Only the provider boundary is scripted. Pi owns the child loop, tools, events, persistence and stats.
 async function metered(turns: Turn[], options: {
-  settings?: Record<string, unknown>; globalReport?: boolean; respond?: Responder;
+  settings?: Record<string, unknown>; globalReport?: boolean; respond?: Responder; warming?: 'idle' | 'streaming' | 'off';
 } = {}) {
   const workspace = project({ rememberAgents: false, ...options.settings });
+  const requests: { retention?: string; maxTokens?: number }[] = [];
+  if (options.warming) writeFileSync(join(workspace.agentDir, 'settings.json'), JSON.stringify({ cacheWarming: options.warming }));
   if (options.globalReport !== undefined) {
     writeFileSync(join(workspace.agentDir, 'subagents.json'), JSON.stringify({ reportUsage: options.globalReport }));
   }
@@ -66,9 +68,14 @@ async function metered(turns: Turn[], options: {
     workspace, sessionManager, eventBus, respond: options.respond ?? (() => 'Ready.'),
     async duringTurn(parent) {
       const model = fauxProvider({ provider: 'metered', models: [{ id: 'reader' }] }).getModel();
+      if (options.warming) {
+        model.cost = { input: 12, output: 15, cacheRead: 0.1, cacheWrite: 12 };
+        model.promptCache = { short: 11, long: 11 }; // Pi refreshes after one second.
+      }
       parent.modelRuntime.registerProvider(model.provider, {
         api: model.api, apiKey: 'offline', baseUrl: model.baseUrl, models: [model],
         streamSimple(_, _ctx, request) {
+          requests.push({ retention: request?.cacheRetention, maxTokens: request?.maxTokens });
           const turn = turns[snapshots.length];
           snapshots.push(parent.getSessionStats());
           if (!turn) throw Error('Unexpected extra child inference');
@@ -106,7 +113,7 @@ async function metered(turns: Turn[], options: {
   }
   const launch = (args = {}, signal?: AbortSignal) => call('Agent', { ...task, ...args }, signal);
   const entries = () => sessionManager.getEntries().filter(e => e.type === 'usage');
-  return { parent, sessionManager, snapshots, live, completed, call, launch, entries };
+  return { parent, sessionManager, snapshots, live, completed, call, launch, entries, requests, manager: run.manager };
 }
 
 it.each([
@@ -265,6 +272,75 @@ function pause() {
     },
   };
 }
+
+it('counts distinct tool, standalone and branch summary usage even off the final child branch', async () => {
+  const stream = pause();
+  const { launch, entries, manager, live } = await metered([{ units: 1, wait: stream.wait }]);
+  try {
+    const { id } = await launch({ run_in_background: true }) as { id: string };
+    await stream.entered();
+    const job = manager.getRecord(id) as { session: AgentSession; ownUsage?: Usage };
+    const child = job.session.sessionManager;
+    // These are separate SDK records, even when two have identical token counts.
+    const fork = child.getLeafId();
+    child.appendMessage({ role: 'toolResult', toolCallId: 'call', toolName: 'lookup', timestamp: Date.now(),
+      content: [], isError: false, usage: usage(2) });
+    child.appendUsage('native-compaction', 'external', 'writer', usage(2));
+    child.branchWithSummary(fork, 'Summary', undefined, true, usage(4));
+    stream.release();
+    await manager.waitForAll();
+    expect(job.ownUsage).toEqual(usage(9));
+    expect(live).toContainEqual(expect.objectContaining({ provider: 'external', model: 'writer', usage: usage(2) }));
+    expect(entries()).toMatchObject([charge(7), charge(2, 'meter', 'external', 'writer')]);
+  } finally { stream.release(); }
+});
+
+it.each([
+  ['idle', false], ['idle', true], ['streaming', false], ['off', true],
+] as const)('respects %s warming only during active work (isolated: %s)', async (warming, isolated) => {
+  const stream = pause();
+  const { launch, requests, entries, parent } = await metered([
+    { units: 50, tool: read() }, { units: 51, wait: stream.wait }, { units: 2, responseModel: 'refresher' },
+  ], { warming, settings: { cacheRetention: 'long' } });
+  const active = warming !== 'off';
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+  try {
+    const result = launch({ isolated });
+    await stream.entered();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(requests.map(r => r.retention)).toEqual(active ? ['long', 'long', 'long'] : ['long', 'long']);
+    if (active) expect(requests[2].maxTokens).toBe(1);
+    stream.release();
+    const total = usage(active ? 103 : 101);
+    await expect(result).resolves.toMatchObject({ status: 'completed', ownUsage: total, usage: total });
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(requests).toHaveLength(active ? 3 : 2);
+    expect(entries()).toMatchObject(active ? [charge(101), charge(2, 'meter', 'metered', 'refresher')] : [charge(101)]);
+    expect(parent.settingsManager.getCacheWarmingMode()).toBe('idle');
+    expect(SettingsManager.create(parent.sessionManager.getCwd()).getCacheWarmingMode()).toBe(warming);
+  } finally { stream.release(); vi.useRealTimers(); }
+});
+
+it('cold resumes past a historical cache warm without billing it or accepting other suffixes', async () => {
+  const { launch, manager, entries, sessionManager } = await metered([{ units: 1 }, { units: 2 }], {
+    settings: { rememberAgents: true },
+  });
+  vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
+  try {
+    const { id } = await launch() as { id: string };
+    const saved = sessionManager.getEntries().findLast(e => e.type === 'custom' && e.customType === 'subagents:record');
+    if (saved?.type !== 'custom') throw Error('Missing child checkpoint');
+    const file = (saved.data as { sessionFile: string }).sessionFile;
+    await vi.advanceTimersByTimeAsync(660_000);
+    expect(manager.getRecord(id)).toBeUndefined();
+    SessionManager.open(file).appendUsage('cache_warm', 'metered', 'reader', usage(8));
+    await expect(launch({ resume: id })).resolves.toMatchObject({ status: 'completed', ownUsage: usage(3) });
+    await vi.advanceTimersByTimeAsync(660_000);
+    SessionManager.open(file).appendUsage('other', 'metered', 'reader', usage(16));
+    await expect(launch({ resume: id })).resolves.toMatchObject({ status: 'error', error: 'Saved child branch changed.' });
+    expect(entries()).toMatchObject([charge(1), charge(2)]);
+  } finally { vi.useRealTimers(); }
+});
 
 it.each(['caller', 'stop', 'timeout', 'shutdown'])('includes usage reported while cooperatively aborting on %s', async mode => {
   const stream = pause();

@@ -16,6 +16,15 @@ export function captureHistory(manager: Manager): HistoryAnchor {
   return { manager, leaf: manager.getLeafEntry(), session: manager.getSessionId() };
 }
 
+// Idle cache warming can append usage after the parent records completion.
+export function matchesSavedLeaf({ manager, leaf }: HistoryAnchor, leafId: string): boolean {
+  while (leaf && leaf.id !== leafId) {
+    if (leaf.type !== "usage" || leaf.kind !== "cache_warm" || !leaf.parentId) return false;
+    leaf = manager.getEntry(leaf.parentId);
+  }
+  return leaf?.id === leafId;
+}
+
 // SessionManager.open can rewrite empty or legacy files. Load read-only, without
 // blocking on the entire file or accepting a later run's branch as this one's.
 export async function readSaved({ file, leafId, parent }: Omit<Saved, 'leafId'> & { leafId?: string }, signal: AbortSignal): Promise<HistoryAnchor> {
@@ -45,8 +54,8 @@ export async function readSaved({ file, leafId, parent }: Omit<Saved, 'leafId'> 
           throw Error('Broken child session chain.');
         ids.add(entry.id);
       }
-      const child = SessionManager.inMemory(header.cwd, undefined, entries);
-      if (child.getLeafId() && (!leafId || child.getLeafId() === leafId)) return captureHistory(child);
+      const history = captureHistory(SessionManager.inMemory(header.cwd, undefined, entries));
+      if (history.leaf && (leafId === undefined || matchesSavedLeaf(history, leafId))) return history;
     }
   } catch { signal.throwIfAborted(); }
   throw new Error("Subagent history unavailable.");

@@ -27,7 +27,7 @@ function put(file: string, body: string) {
 function options(profile: Partial<Profile> = {}, parent = 'Parent policy.') {
   const ctx = { cwd: project, getSystemPrompt: () => parent, isProjectTrusted: () => true };
   const job = { profile: { name: 'review', prompt: 'Role text.', ...profile }, isolated: false };
-  return { ctx, job, cwd: project, configCwd: project } as ChildOptions;
+  return { ctx, job, cwd: project, config: ctx } as ChildOptions;
 }
 
 it('retains the parent policy prefix and examples, dropping only Pi inventory and generated suffix', () => {

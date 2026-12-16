@@ -6,7 +6,7 @@ import { setImmediate } from 'node:timers/promises';
 import { contentText, type Usage } from '@earendil-works/pi-ai';
 import { calculateContextTokens, createAgentSession, SessionManager, type AgentSession, type ModelRuntime } from '@earendil-works/pi-coding-agent';
 import { choose } from './profiles.ts';
-import { readSaved } from './history.ts';
+import { matchesSavedLeaf, readSaved } from './history.ts';
 import { inherited } from './prompt.ts';
 import { completion } from './records.ts';
 import { scope } from './scope.ts';
@@ -38,8 +38,9 @@ async function sessions({ ctx, job, settings, resumeFile, cwd }: ChildOptions, d
   // open() would initialize a missing or empty file as a fresh conversation.
   const stat = statSync(resumeFile, { throwIfNoEntry: false });
   if (!stat?.isFile() || !stat.size) throw Error('Saved child session is missing or empty.');
-  const { manager: old, leaf } = await readSaved({ file: resumeFile, parent: ctx.sessionManager }, job.controller.signal);
-  if (job.sessionLeaf && leaf?.id !== job.sessionLeaf &&
+  const saved = await readSaved({ file: resumeFile, parent: ctx.sessionManager }, job.controller.signal);
+  const { manager: old, leaf } = saved;
+  if (job.sessionLeaf && !matchesSavedLeaf(saved, job.sessionLeaf) &&
       !(job.interrupted && old.getBranch().some(e => e.id === job.sessionLeaf))) throw Error('Saved child branch changed.');
   const owner = old.getHeader()?.parentSession;
   if (!owner || owner === parentSession) {
@@ -68,15 +69,15 @@ async function open(o: ChildOptions) {
   const manager = await sessions(o, process.env.PI_CODING_AGENT_SESSION_DIR ?? loader.settingsManager.getSessionDir());
   signal.throwIfAborted();
   if (resumeFile && (job.profile.model || settings.scopeModels)) {
-    const pin = typeof job.profile.model === 'string' && choose(ctx, job.profile, undefined, settings);
+    const pin = typeof job.profile.model === 'string' && choose(ctx, job.profile, undefined, settings, undefined, o.config);
     let entry = manager.getLeafEntry();
     while (entry) {
       if (entry.type === 'model_change') {
-        job.model = choose(ctx, job.profile, undefined, settings, { provider: entry.provider, id: entry.modelId }, o.configCwd);
+        job.model = choose(ctx, job.profile, undefined, settings, { provider: entry.provider, id: entry.modelId }, o.config);
         break;
       }
       if ((!pin || pin.api !== 'pi-virtual') && entry.type === 'message' && entry.message.role === 'assistant') {
-        job.model = choose(ctx, job.profile, undefined, settings, { provider: entry.message.provider, id: entry.message.model }, o.configCwd);
+        job.model = choose(ctx, job.profile, undefined, settings, { provider: entry.message.provider, id: entry.message.model }, o.config);
         break;
       }
       entry = entry.parentId ? manager.getEntry(entry.parentId) : undefined;
@@ -84,6 +85,7 @@ async function open(o: ChildOptions) {
     if (!entry) throw Error('Cannot verify saved agent model.');
   }
   // Binding can append a new name, model or effort. Don't advance the saved leaf on a rejected resume.
+  const appended = additions(manager);
   const persist = manager._persist;
   const staged: Parameters<typeof persist>[0][] = [];
   if (resumeFile) manager._persist = entry => { staged.push(entry); };
@@ -115,8 +117,30 @@ async function open(o: ChildOptions) {
       manager._persist = persist;
       for (const entry of staged) manager._persist(entry);
     }
-    return session;
+    return { session, appended };
   } catch (error) { await shutdown(session); throw error; }
+}
+
+// Pi reports manual/auto summaries, boundary drafts, standalone usage and messages
+// through different events. Read each committed entry once, including bind-time work.
+function additions(manager: SessionManager) {
+  let count = manager.getEntryCount(), leaf = manager.getLeafId();
+  return () => {
+    const end = manager.getEntryCount();
+    if (end === count) return;
+    const entries = [];
+    let id = manager.getLeafId();
+    while (id && entries.length < end - count) {
+      const entry = manager.getEntry(id)!;
+      entries.push(entry);
+      id = entry.parentId;
+    }
+    // Only a branch change can put new entries outside the current leaf's ancestry.
+    const added = id === leaf && entries.length === end - count ? entries.reverse() : manager.getEntries().slice(count);
+    count = end;
+    leaf = manager.getLeafId();
+    return added;
+  };
 }
 
 interface Hooks {
@@ -164,7 +188,8 @@ async function drive(o: ChildOptions, task: string, hooks: Hooks) {
   const { job, settings } = o, { signal } = job.controller;
   signal.throwIfAborted();
   const fresh = !job.session;
-  const session = job.session ?? await hooks.child.run(true, () => open(o));
+  const { session, appended } = job.session ? { session: job.session, appended: additions(job.session.sessionManager) }
+    : await hooks.child.run(true, () => open(o));
   if (signal.aborted) { if (fresh) await shutdown(session); return; }
   job.session = session;
   job.sessionFile = session.sessionFile;
@@ -186,11 +211,34 @@ async function drive(o: ChildOptions, task: string, hooks: Hooks) {
     grace = setTimeout(() => job.controller.abort(), 60_000).unref();
   }, Math.min(job.maxMinutes * 60_000, 2 ** 31 - 1)).unref();
   let selected = session.model, physical = selected;
+  function meter() {
+    const entries = appended();
+    if (!entries) return;
+    for (const entry of entries) {
+      const message = entry.type === 'message' ? entry.message : undefined;
+      const value = message?.role === 'assistant' || message?.role === 'toolResult' ? message.usage
+        : 'usage' in entry ? entry.usage : undefined;
+      if (!value) continue;
+      const tokens = calculateContextTokens(value);
+      if (Number.isSafeInteger(tokens) && tokens > 0) job.runTokens = (job.runTokens ?? 0) + tokens;
+      const usage = value.totalTokens === tokens ? value : { ...value, totalTokens: tokens };
+      if (entry.type === 'usage') hooks.usage(usage, entry.provider, entry.model);
+      else if (message?.role === 'assistant') hooks.usage(usage, message.provider, message.responseModel ?? message.model);
+      else {
+        // Tool results and summaries carry no model identity in Pi's session format.
+        const model = session.model ?? job.model!;
+        hooks.usage(usage, model.provider, model.id);
+      }
+    }
+  }
   const off = session.subscribe(e => {
     if (job.abandoned) return;
-    if (e.type !== 'message_update' && selected !== session.model) {
-      selected = session.model;
-      job.contextPercent = undefined;
+    if (e.type !== 'message_update') {
+      meter();
+      if (selected !== session.model) {
+        selected = session.model;
+        job.contextPercent = undefined;
+      }
     }
     if (e.type === 'tool_execution_start') {
       job.toolUses++; job.runTools = (job.runTools ?? 0) + 1; job.lastTool = e.toolName;
@@ -227,13 +275,8 @@ async function drive(o: ChildOptions, task: string, hooks: Hooks) {
     const capacity = physical && physical.provider === m.provider && physical.id === m.model ? physical.contextWindow : 0;
     const tokens = m.usage ? calculateContextTokens(m.usage) : 0;
     const valid = Number.isSafeInteger(tokens) && tokens > 0;
-    if (valid) job.runTokens = (job.runTokens ?? 0) + tokens;
     if (!Number.isSafeInteger(capacity) || capacity <= 0) job.contextPercent = undefined;
     else if (valid && m.stopReason !== 'error' && m.stopReason !== 'aborted') job.contextPercent = tokens / capacity * 100;
-    if (m.usage) {
-      const usage = m.usage.totalTokens === tokens ? m.usage : { ...m.usage, totalTokens: tokens };
-      hooks.usage(usage, m.provider, m.responseModel ?? m.model);
-    }
     const text = contentText(m.content, '').trim();
     const calls = m.content.some(b => b.type === 'toolCall');
     // Even an empty stop supersedes progress. Only interrupted turns can fall back to it.
@@ -297,7 +340,10 @@ async function drive(o: ChildOptions, task: string, hooks: Hooks) {
     }
   } finally {
     off(); clearTimeout(clock); clearTimeout(grace);
-    if (!job.abandoned && !job.result) partial();
+    if (!job.abandoned) {
+      meter();
+      if (!job.result) partial();
+    }
     if (signal.aborted || job.error) session.clearQueue();
     signal.removeEventListener('abort', onAbort);
     if (!signal.aborted) bridge?.close();

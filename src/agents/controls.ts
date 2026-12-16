@@ -56,7 +56,9 @@ function description(app: Agents, owner?: Job) {
   const profiles = [...app.registry.values()].filter(p => !allowed || allowed === 'all' || allowed.some(n => n.toLowerCase() === p.name.toLowerCase()));
   const types = roster(profiles);
   if (!owner && app.settings.toolDescriptionMode === 'custom') {
-    for (const dir of [join(app.cwd, '.pi'), getAgentDir()]) {
+    const dirs = [getAgentDir()];
+    if (app.ctx?.isProjectTrusted()) dirs.unshift(join(app.cwd, '.pi'));
+    for (const dir of dirs) {
       try {
         const template = readFileSync(join(dir, 'agent-tool-description.md'), 'utf8').trim();
         if (template) return template.replaceAll('{{typeList}}', () => types);
@@ -90,7 +92,7 @@ export function controls(app: Agents, initial?: Job): ToolDefinition[] {
       isolated: bool('Built-in tools only, without extensions, skills or delegation. This does not isolate the filesystem.'),
       inherit_context: bool('Default false. Grants the subagent access to a snapshot of your conversation at launch via parent_history_file. Isolated subagents receive the active conversation text instead.'),
       ...(app.settings.worktreeIsolation && { isolation: Type.Optional(StringEnum(['off', 'worktree'],
-        { description: 'With worktree, the subagent runs in a separate Git checkout and commits changes to a separate branch. The run cannot resume after cleanup.' })) }),
+        { description: 'Worktree runs start in a separate Git checkout of HEAD (no uncommitted changes or untracked files). Changes are committed to a separate branch. Cleanup discards ignored files and prevents resume.' })) }),
     }),
     async execute(_, args, signal, update, ctx) {
       signal?.throwIfAborted();

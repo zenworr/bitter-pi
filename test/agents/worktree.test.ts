@@ -86,13 +86,33 @@ it('saves edits and existing commits on distinct branches, without changing the 
   expect(existsSync(b.path)).toBe(false);
 });
 
-it('rejects missing HEAD, missing project directories, and interrupted adds before launch', async () => {
+it('starts from HEAD only and discards ignored output on cleanup', async () => {
+  writeFileSync(join(repo, 'pkg', 'file'), 'staged');
+  git(repo, 'add', 'pkg/file');
+  writeFileSync(join(repo, 'local'), 'untracked');
+  writeFileSync(join(repo, '.git/info/exclude'), 'ignored\n');
+  const tree = await checkout(host(), repo, 'clean');
+  expect(readFileSync(join(tree.cwd, 'pkg', 'file'), 'utf8')).toBe('initial');
+  expect(existsSync(join(tree.cwd, 'local'))).toBe(false);
+  writeFileSync(join(tree.cwd, 'ignored'), 'temporary');
+  expect(await tree.finish('clean', false)).toEqual({ lost: false, note: '' });
+  expect(existsSync(tree.path)).toBe(false);
+});
+
+it('rejects an untracked project directory before adding a worktree', async () => {
+  const local = join(repo, 'pkg', 'local');
+  mkdirSync(local);
+  const calls = vi.fn(() => false);
+  await expect(checkout(host(calls), local, 'local')).rejects.toThrow('directory in HEAD');
+  expect(calls).not.toHaveBeenCalledWith(expect.arrayContaining(['worktree', 'add']));
+  expect(git(repo, 'worktree', 'list').split('\n')).toHaveLength(1);
+});
+
+it('rejects missing HEAD and interrupted adds before launch', async () => {
   const empty = join(sandbox, 'empty');
   mkdirSync(empty);
   git(empty, 'init');
   await expect(checkout(host(), empty, 'empty')).rejects.toThrow('rev-parse');
-  mkdirSync(join(repo, 'local'));
-  await expect(checkout(host(), join(repo, 'local'), 'local')).rejects.toThrow('worktree');
   const interrupted = host(args => args[0] === 'worktree' && args[1] === 'add');
   await expect(checkout(interrupted, repo, 'failed')).rejects.toThrow('interrupted');
 });

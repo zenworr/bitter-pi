@@ -115,7 +115,7 @@ function toolPolicy(o: ChildOptions, cli: ReturnType<typeof parseArgs>, defaults
 }
 
 export async function scope(o: ChildOptions, systemPrompt?: string) {
-  const { ctx, job: { profile, isolated }, configCwd, resetHistory } = o;
+  const { ctx, job: { profile, isolated }, config: { cwd: configCwd }, resetHistory } = o;
   const cli = parseArgs(process.argv.slice(2));
   const agentDir = getAgentDir();
   const settings = SettingsManager.create(configCwd, agentDir, { projectTrusted: ctx.isProjectTrusted() });
@@ -223,6 +223,10 @@ export async function scope(o: ChildOptions, systemPrompt?: string) {
   // The trusted configuration belongs to the parent, not an unrelated execution directory.
   const settingsManager = resolve(o.cwd) === resolve(configCwd) ? settings
     : SettingsManager.inMemory(settings.getSettings(), { projectTrusted: false });
+  // Cap only this child's global-only warming mode. Pi cancels refreshes on settle;
+  // setCacheWarmingMode would persist to the user's settings, even from a child.
+  const warming = settings.getCacheWarmingMode.bind(settings);
+  settingsManager.getCacheWarmingMode = () => warming() === 'off' ? 'off' : 'streaming';
   return {
     resourceLoader, settingsManager, tools: disabled ? tools : undefined, excludeTools: [...deny],
     bind(child: AgentSession): Bridge | undefined {
@@ -232,6 +236,7 @@ export async function scope(o: ChildOptions, systemPrompt?: string) {
         unsubscribe?.();
         void resetHistory().catch(() => {});
       });
+      events.emit('bitter-pi:delegated', true);
       let bridge: Bridge | undefined;
       events.emit('pi-background:child:v1', { attach: (value: Bridge) => { bridge = value; } });
       return bridge;

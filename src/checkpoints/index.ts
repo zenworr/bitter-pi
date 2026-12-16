@@ -301,6 +301,11 @@ export default function checkpoints(pi: ExtensionAPI) {
     inserted = sent;
   });
 
+  // A speculative request can outlive a delegated run's final usage and saved leaf.
+  // Child sessions still compact on demand at the normal Pi boundary.
+  let delegated = false;
+  pi.events.on('bitter-pi:delegated', () => { delegated = true; });
+
   // Prefetch one reserve ahead. Only Pi decides when to install the result.
   pi.on('message_end', ({ message }, ctx) => {
     if (message.role !== 'assistant') return;
@@ -329,20 +334,28 @@ export default function checkpoints(pi: ExtensionAPI) {
       });
       return;
     }
-    if (job || !['stop', 'toolUse'].includes(message.stopReason)) return;
+    if (delegated || job || !['stop', 'toolUse'].includes(message.stopReason)) return;
     const model = nativeModel(ctx);
     if (!model) return;
     const { compaction } = pi.getSettings();
     const settings = SettingsManager.inMemory({ compaction }).getCompactionSettings(model);
     const threshold = model.contextWindow - 2 * settings.reserveTokens;
-    if (settings.enabled && calculateContextTokens(message.usage) >= threshold)
-      job = start(pi, ctx, model, settings.keepRecentTokens, hidden);
+    if (!settings.enabled || calculateContextTokens(message.usage) < threshold) return;
+    // Tool execution follows message_end. An instructed cut won't use a native prefetch.
+    if (message.content.some(b => b.type === 'toolCall' && b.name === 'session_compact' &&
+      typeof b.arguments.instructions === 'string' && b.arguments.instructions.trim())) return;
+    job = start(pi, ctx, model, settings.keepRecentTokens, hidden);
   });
 
   pi.on('session_before_compact', async (event, ctx) => {
     const { preparation, signal, customInstructions, willRetry, reason } = event;
     // Pi checks the threshold before it allows the failed turn to settle.
-    if (offRecovery && reason === 'threshold') return { cancel: true };
+    if (reason === 'threshold') {
+      if (offRecovery) return { cancel: true };
+      const deferred = new Set<string>();
+      pi.events.emit('bitter-pi:pending-text-cut', deferred);
+      if (deferred.has(ctx.sessionManager.getSessionId())) return cancel();
+    }
     if (signal.aborted) {
       cancel();
       return { cancel: true };

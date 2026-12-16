@@ -2,8 +2,8 @@ import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { type ExtensionToolContext, SessionManager, type ToolDefinition } from "@earendil-works/pi-coding-agent";
-import { afterEach, expect, it, vi } from "vitest";
-import { captureHistory, historyFiles } from "../../src/agents/history.ts";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
+import { captureHistory, historyFiles, matchesSavedLeaf, readSaved } from "../../src/agents/history.ts";
 
 const files = historyFiles();
 const ctx = {} as ExtensionToolContext;
@@ -112,20 +112,51 @@ it("resolves on demand in the caller's scope and takes independent live snapshot
   for (const { path } of [a, b]) await expect(stat(dirname(path))).rejects.toMatchObject({ code: "ENOENT" });
 });
 
-it("decodes saved UTF-8 across chunks and keeps the final unterminated row", async ({ onTestFinished }) => {
+async function savedChild() {
   const dir = await mkdtemp(join(tmpdir(), "saved-history-"));
   onTestFinished(() => rm(dir, { recursive: true, force: true }));
   const file = join(dir, "child.jsonl");
-  const child = SessionManager.inMemory();
+  const child = SessionManager.inMemory(), parent = SessionManager.inMemory();
+  const jsonl = () => [child.getHeader(), ...child.getEntries()].map(entry => JSON.stringify(entry)).join("\n");
+  const history = (leafId: string) => run(files.subagentTool(() => ({ file, leafId, parent })));
+  return { file, child, parent, jsonl, history };
+}
+
+it("decodes saved UTF-8 across chunks and keeps the final unterminated row", async () => {
+  const { file, child, jsonl, history } = await savedChild();
   // Three-byte characters span multiple 256 KiB reads and exceed the write buffer.
   const text = "漢".repeat(300000);
   user(child, "before");
   user(child, text);
   const leafId = user(child, "after");
-  await writeFile(file, [child.getHeader(), ...child.getEntries()].map(entry => JSON.stringify(entry)).join("\n"));
-  const parent = SessionManager.inMemory();
-  const { rows } = await run(files.subagentTool(() => ({ file, leafId, parent })));
-  expect(rows.map(r => r.text)).toEqual(["before", text, "after"]);
+  await writeFile(file, jsonl());
+  expect((await history(leafId)).rows.map(r => r.text)).toEqual(["before", text, "after"]);
+});
+
+it("accepts only idle cache warm usage descending from the saved leaf and retains the actual tip", async () => {
+  const { file, child, parent, jsonl, history } = await savedChild();
+  const root = user(child, "root"), leafId = user(child, "saved");
+  const usage = (kind = "cache_warm") => child.appendUsage(kind, "provider", "model", {
+    input: 1, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 1,
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+  });
+  usage();
+  const tip = usage();
+  await writeFile(file, jsonl() + "\n");
+  expect((await history(leafId)).rows.map(r => r.text)).toEqual(["root", "saved"]);
+  const loaded = await readSaved({ file, parent }, new AbortController().signal);
+  expect(matchesSavedLeaf(loaded, leafId)).toBe(true);
+  expect(loaded.leaf?.id).toBe(tip.id);
+  await expect(history(root)).rejects.toThrow("unavailable");
+
+  usage("subagent");
+  usage();
+  await writeFile(file, jsonl() + "\n");
+  await expect(history(leafId)).rejects.toThrow("unavailable");
+  child.branch(root);
+  usage();
+  await writeFile(file, jsonl() + "\n");
+  await expect(history(leafId)).rejects.toThrow("unavailable");
 });
 
 it("rejects stale live snapshots on branch change and edits", async () => {

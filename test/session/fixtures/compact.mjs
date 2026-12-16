@@ -117,7 +117,7 @@ export async function compactFixture(t, options = {}) {
             pi.on('session_before_compact', event => { instructions.push(event.customInstructions); });
             pi.on('session_shutdown', event => { events.push(event); });
           },
-          ...(options.checkpoints ? [checkpoints] : []), session,
+          ...(!options.checkpoints ? [session] : options.sessionFirst ? [session, checkpoints] : [checkpoints, session]),
         ],
       },
     });

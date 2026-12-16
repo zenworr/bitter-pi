@@ -101,6 +101,25 @@ test('combine sources and peer prose, expand only the named local session', (t) 
   assert.deepEqual(view().texts.sort(), ['first', 'other', 'second']);
 });
 
+test('peer count includes an unterminated last row but not an empty file', (t) => {
+  const { roots, view } = fixture(t);
+  const peer = join(roots.cache, 'peer.jsonl');
+  const remote = { session: 'remote:pi:one', source: 'pi', role: 'user', text: 'peer' };
+  writeFileSync(peer, '');
+  assert.deepEqual(view().texts, ['first']);
+  writeFileSync(peer, lines(remote) + JSON.stringify({ ...remote, text: 'last' }));
+  const all = view();
+  assert.deepEqual(all.texts, ['first', 'peer', 'last']);
+  assert.deepEqual(view().stamp, all.stamp);
+
+  // Version 7 cached the newline count even when the last row was complete.
+  const path = join(roots.cache, 'global.jsonl.meta');
+  const meta = JSON.parse(readFileSync(path, 'utf8'));
+  writeFileSync(path, JSON.stringify({ ...meta, version: 7, count: 2 }));
+  assert.deepEqual(view().texts, all.texts);
+  assert.equal(JSON.parse(readFileSync(path, 'utf8')).local, meta.local);
+});
+
 test('Claude agent records after a preamble stay out of prose and tool details', (t) => {
   const { roots, view } = fixture(t);
   const sessionId = 'mixed';

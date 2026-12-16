@@ -116,6 +116,21 @@ for (const checkpoints of [false, true]) {
     assert.equal(f.cuts[0].usage.totalTokens, 100);
   });
 
+  test(`${mode}: threshold defers to explicit instructions without a second summary`, async t => {
+    const instructions = 'Preserve the exact marker Z71';
+    const f = await compactFixture(t, { checkpoints, replies: [{ ...batch(compact({ instructions })), tokens: 9200 }] });
+    await f.run();
+    assert.deepEqual(starts(f), ['threshold', 'manual']);
+    assert.deepEqual(f.instructions, [undefined, instructions]);
+    assert.equal(f.native.length, 0);
+    assert.equal(f.summaries.length, 1);
+    assert(f.summaries[0].includes(instructions));
+    assert.equal(f.cuts.length, 1);
+    assert.equal(f.continuations.length, 1);
+    assert.equal(f.chats.length, 2);
+    assert.equal(text(f.chats[1].at(-1)), 'Context compacted.');
+  });
+
   test(`${mode}: failed summarization continues once without a second attempt`, async t => {
     const f = await compactFixture(t, {
       checkpoints, fail: true, replies: [batch(compact({ instructions: 'Retain open tasks' }))],
@@ -249,6 +264,23 @@ test('abort the tool run before settlement', async t => {
   assertNoRequest(f);
 });
 
+test('Session first: cancelling the deferred text cut does not resume or suppress the next native cut', async t => {
+  const f = await compactFixture(t, {
+    checkpoints: true, sessionFirst: true,
+    replies: [{ ...batch(compact({ instructions: 'Keep X203' })), tokens: 9200 }],
+    onSummary() { if (f.chats.length === 1 && !f.native.length) f.session.abortCompaction(); },
+  });
+  await f.run();
+  assert.deepEqual(starts(f), ['threshold', 'manual']);
+  assert.equal(f.summaries.length, 1);
+  assert.equal(f.native.length + f.cuts.length + f.continuations.length, 0);
+  f.replies.push({ content: 'Done' });
+  await f.run();
+  assert.equal(f.native.length, 1);
+  assert.equal(f.cuts.length, 1);
+  assert.equal(f.chats.length, 2);
+});
+
 test('failed threshold compaction resumes once without adding a manual retry', async t => {
   const f = await compactFixture(t, { fail: true, replies: [threshold()] });
   await f.run();
@@ -263,15 +295,35 @@ test('failed threshold compaction resumes once without adding a manual retry', a
   assert.match(text(f.chats[1].at(-1)), /fail|error/i);
 });
 
-test('abort an intervening auto-compaction without a manual fallback', async t => {
-  const f = await compactFixture(t, { replies: [threshold()] });
-  f.session.subscribe(e => { if (e.type === 'compaction_start') f.session.abortCompaction(); });
-  await f.run();
-  assert.deepEqual(starts(f), ['threshold']);
-  assert.equal(f.events.find(e => e.type === 'compaction_end').aborted, true);
-  assert.equal(f.chats.length, 1);
-  assert.equal(f.cuts.length + f.continuations.length, 0);
-});
+for (const instructions of [undefined, 'Preserve the marker']) {
+  test('abort an intervening auto-compaction without a manual fallback' + (instructions ? ' (custom)' : ''), async t => {
+    const f = await compactFixture(t, { replies: [{ ...batch(compact({ instructions })), tokens: 9200 }] });
+    f.session.subscribe(e => { if (e.type === 'compaction_start') f.session.abortCompaction(); });
+    await f.run();
+    assert.deepEqual(starts(f), ['threshold']);
+    assert.equal(f.events.find(e => e.type === 'compaction_end').aborted, true);
+    assert.equal(f.chats.length, 1);
+    assert.equal(f.cuts.length + f.continuations.length, 0);
+  });
+}
+
+for (const checkpoints of [false, true]) {
+  test(`steering supersedes instructions but keeps the threshold cut (Checkpoints: ${checkpoints})`, async t => {
+    const f = await compactFixture(t, {
+      checkpoints, replies: [{ ...batch(compact({ instructions: 'Superseded' })), tokens: 9200 }],
+    });
+    let sent;
+    f.session.subscribe(e => { if (e.type === 'tool_execution_end') sent = f.session.steer('Revised task'); });
+    await f.run();
+    await sent;
+    assert.deepEqual(starts(f), ['threshold']);
+    assert.equal(f.cuts.length, 1);
+    assert.equal(f.native.length, Number(checkpoints));
+    assert.equal(f.continuations.length, 0);
+    assert.equal(f.chats.length, 2);
+    assert.equal(text(f.chats[1].at(-1)), 'Revised task');
+  });
+}
 
 for (const at of ['tool_execution_start', 'tool_execution_end']) {
   test(`user steering at ${at} supersedes compaction`, async t => {

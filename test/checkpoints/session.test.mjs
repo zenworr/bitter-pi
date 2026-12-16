@@ -9,6 +9,7 @@ import { getBuiltinModel } from '@earendil-works/pi-ai/providers/all';
 import {
   createAgentSession,
   createCodemodeExtension,
+  createEventBus,
   DefaultResourceLoader,
   getLatestCompactionEntry,
   ModelRuntime,
@@ -199,7 +200,9 @@ async function fixture(t, model, options = {}) {
     return stream;
   };
   const open = async (target, manager) => {
+    const eventBus = createEventBus();
     const resourceLoader = new DefaultResourceLoader({
+      eventBus,
       cwd: dir,
       agentDir: dir,
       settingsManager,
@@ -229,6 +232,7 @@ async function fixture(t, model, options = {}) {
       noTools: options.wireKey ? undefined : 'builtin',
       resourceLoader,
     });
+    if (options.delegated) eventBus.emit('bitter-pi:delegated', true);
     await session.bindExtensions({
       mode: 'rpc',
       uiContext: options.ui,
@@ -301,6 +305,16 @@ for (const model of [codex, claude, anthropic]) {
     assert.deepEqual(f.sm.getBranch().find((e) => e.type === 'compaction').systemMessage.toolsAdded, oldTools);
   });
 }
+
+test('delegated sessions compact on demand without a speculative request surviving settlement', async t => {
+  const f = await fixture(t, codex, { delegated: true });
+  await f.session.prompt('Start prefetch.');
+  assert.equal(f.native.length, 0);
+  const cut = await f.session.compact();
+  assert.equal(cut.summary, deferred);
+  assert.equal(f.native.length, 1);
+  assert.equal(f.sm.getEntries().filter(e => e.type === 'usage' && e.kind === 'native-compaction').length, 1);
+});
 
 for (const model of [codex, claude, anthropic]) {
   test(
