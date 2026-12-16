@@ -4,7 +4,7 @@ import { validateToolCall } from '@earendil-works/pi-ai';
 import { watchFilter } from './watch.mjs';
 
 function normalize(name, args) {
-  if (name === 'Agent') {
+  if (name === 'agent') {
     delete args.description; // UI only; required by the schema
     if (args.resume) {
       delete args.subagent_type; // ignored on resume
@@ -14,14 +14,14 @@ function normalize(name, args) {
     if (args.inherit_context === false) delete args.inherit_context;
     if (args.run_in_background === true) delete args.run_in_background;
   }
-  if (name === 'get_subagent_result') {
+  if (name === 'agent_result') {
     if (args.wait === true) args.wait = 'all';
     if (args.wait === false) delete args.wait;
     if (args.wait === undefined && args.timeout_ms === 0) delete args.timeout_ms;
     if (Array.isArray(args.agent_id)) args.agent_id = args.agent_id.map(s => s.toLowerCase()).sort();
   }
   if (typeof args.agent_id === 'string') args.agent_id = args.agent_id.toLowerCase();
-  if (name === 'background_list' && args.includeFinished === false) delete args.includeFinished;
+  if (name === 'job_list' && args.includeFinished === false) delete args.includeFinished;
   if (name === 'read') {
     args.path = args.path.replace(/^\.\//, '');
     if (args.offset === 1) delete args.offset;
@@ -43,7 +43,7 @@ export function scoreChoice({ id, call }, calls, tools) {
   };
   const args = structuredClone(calls[0].arguments);
   if (!valid(call.name, args)) return miss;
-  if (call.name === 'background_run' || call.name === 'background_watch') {
+  if (call.name === 'job_run' || call.name === 'job_watch') {
     if (args.label && /[\x00-\x1f]/.test(args.label)) return miss;
     delete args.label;
   }

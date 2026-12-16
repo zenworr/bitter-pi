@@ -41,5 +41,5 @@ it('bounds large batches and pathological labels without clipping JSON', () => {
     expect(Buffer.byteLength(content)).toBeLessThanOrEqual(DEFAULT_MAX_BYTES);
     expect(JSON.parse(content)).toEqual({ agents: batch.map(j => j.id), truncated: true });
   }
-  expect(JSON.parse(completion([...jobs, ...jobs, ...jobs]).content)).toEqual({ finished: 3072, truncated: true, list: 'get_subagent_result' });
+  expect(JSON.parse(completion([...jobs, ...jobs, ...jobs]).content)).toEqual({ finished: 3072, truncated: true, list: 'agent_result' });
 });

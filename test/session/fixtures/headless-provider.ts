@@ -6,7 +6,7 @@ export default function (pi: ExtensionAPI) {
   const faux = fauxProvider();
   const failures: SessionCompactFailedEvent[] = [];
   const repeat = process.env.HEADLESS_REPEAT === '1';
-  const compact = () => fauxAssistantMessage(fauxToolCall('session_compact', {}), { stopReason: 'toolUse' });
+  const compact = () => fauxAssistantMessage(fauxToolCall('compact', {}), { stopReason: 'toolUse' });
   let continuation: string | undefined;
   faux.setResponses([
     compact(),

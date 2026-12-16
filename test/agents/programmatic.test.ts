@@ -72,7 +72,7 @@ it.each([true, false])('keeps generated tool guidance aligned with the actual gr
     content = getCurrentSystemPrompt(ctx.messages);
     return reply('ok');
   }]);
-  const result = await direct('Agent', { ...task, subagent_type: 'append', run_in_background: false, isolated });
+  const result = await direct('agent', { ...task, subagent_type: 'append', run_in_background: false, isolated });
   expect(result.structuredContent).toMatchObject({ result: 'ok' });
   expect(available.includes('codemode')).toBe(!isolated);
   expect(content.includes('Use codemode to batch')).toBe(!isolated);
@@ -84,8 +84,8 @@ it('joins parallel Code Mode launches in one ordered batch, deduplicating aliase
   const { script } = await setup();
   const answer: FauxResponseFactory = ctx => reply(`checked ${firstUserText(ctx)}`);
   const { jobs, rows } = await script(`
-    const jobs = await Promise.all(['left', 'right'].map(prompt => tools.Agent({ ...task, prompt })));
-    const rows = await tools.get_subagent_result({
+    const jobs = await Promise.all(['left', 'right'].map(prompt => tools.agent({ ...task, prompt })));
+    const rows = await tools.agent_result({
       agent_id: [jobs[1].id, '@LEAD-2', 'missing', jobs[0].handle], wait: 'all', timeout_ms: 5000
     });
     return { jobs, rows };
@@ -120,13 +120,13 @@ it('wait:any returns only fresh results, times out only the pending job and leav
     return reply('ready');
   };
   const { first, next, steer, stopped, read } = await script(`
-    const jobs = await Promise.all(['slow', 'fast'].map(prompt => tools.Agent({ ...task, prompt })));
+    const jobs = await Promise.all(['slow', 'fast'].map(prompt => tools.agent({ ...task, prompt })));
     const agent_id = jobs.map(job => job.id);
-    const first = await tools.get_subagent_result({ agent_id, wait: 'any', timeout_ms: 5000 });
-    const next = await tools.get_subagent_result({ agent_id, wait: 'any', timeout_ms: 0 });
-    const steer = await tools.steer_subagent({ agent_id: 'audit', message: 'revise' });
-    const stopped = await tools.stop_subagent({ agent_id: '@lead' });
-    const read = await tools.get_subagent_result({ agent_id: 'lead-2' });
+    const first = await tools.agent_result({ agent_id, wait: 'any', timeout_ms: 5000 });
+    const next = await tools.agent_result({ agent_id, wait: 'any', timeout_ms: 0 });
+    const steer = await tools.agent_steer({ agent_id: 'audit', message: 'revise' });
+    const stopped = await tools.agent_stop({ agent_id: '@lead' });
+    const read = await tools.agent_result({ agent_id: 'lead-2' });
     return { first, next, steer, stopped, read };
   `, worker, worker);
   expect(first).toMatchObject([{ status: 'running' }, { status: 'completed', result: 'ready' }]);
@@ -148,24 +148,24 @@ it('direct SDK controls steer live work, cancel queued work before inference and
     async () => { started.resolve(); await release.promise; return reply('initial'); },
     ctx => reply(JSON.stringify(ctx.messages.at(-1)).includes('revise') ? 'revised' : 'missed'),
   ]);
-  const [a, b] = await Promise.all([direct('Agent', task), direct('Agent', task)]);
+  const [a, b] = await Promise.all([direct('agent', task), direct('agent', task)]);
   expect(a.structuredContent).toMatchObject({ status: 'running', alias: 'lead' });
   expect(b.structuredContent).toMatchObject({ status: 'queued', alias: 'lead-2' });
   await started.promise;
   try {
-    const pending = await direct('get_subagent_result', { agent_id: ['lead', 'lead-2'], wait: true, timeout_ms: 0 });
+    const pending = await direct('agent_result', { agent_id: ['lead', 'lead-2'], wait: true, timeout_ms: 0 });
     expect(pending.structuredContent).toMatchObject([{ status: 'running', timedOut: true }, { status: 'queued', timedOut: true }]);
-    const steer = await direct('steer_subagent', { agent_id: '@LEAD', message: 'revise' });
+    const steer = await direct('agent_steer', { agent_id: '@LEAD', message: 'revise' });
     expect(steer.structuredContent).toStrictEqual({ id: expect.any(String), status: 'sent' });
-    const stop = await direct('stop_subagent', { agent_id: 'audit-2' });
+    const stop = await direct('agent_stop', { agent_id: 'audit-2' });
     expect(stop.structuredContent).toMatchObject({ status: 'stopped', partial: true });
     expect(sessionManager.getEntries().filter(e => e.type === 'usage')).toEqual([]);
   } finally { release.resolve(); }
   await done.promise;
-  const list = await direct('get_subagent_result');
+  const list = await direct('agent_result');
   expect(list.structuredContent).toMatchObject([{ status: 'stopped' }, { status: 'completed' }]);
   expect(JSON.stringify(list)).not.toContain('revised');
-  const one = await direct('get_subagent_result', { agent_id: ['lead'], wait: 'any' });
+  const one = await direct('agent_result', { agent_id: ['lead'], wait: 'any' });
   expect(one.structuredContent).toMatchObject([{ status: 'completed', result: 'revised' }]);
   expect(one.structuredContent).not.toHaveProperty('0.alreadyRead');
   expect(faux.state.callCount).toBe(2);
@@ -176,9 +176,9 @@ it('retains live events and structured usage in Code Mode when parent accounting
   const events: unknown[] = [];
   eventBus.on('subagents:usage', event => events.push(event));
   const { job, fetched, list } = await script(`
-    const job = await tools.Agent({ ...task, run_in_background: false });
-    const fetched = await tools.get_subagent_result({ agent_id: job.id });
-    const list = await tools.get_subagent_result({});
+    const job = await tools.agent({ ...task, run_in_background: false });
+    const fetched = await tools.agent_result({ agent_id: job.id });
+    const list = await tools.agent_result({});
     return { job, fetched, list };
   `, reply('done'));
   expect(job.usage.totalTokens).toBeGreaterThan(0);
@@ -193,10 +193,10 @@ it('retains live events and structured usage in Code Mode when parent accounting
 it('requires a profile only when creating a conversation', async () => {
   const { direct, script } = await setup();
   const args = { prompt: 'recheck', description: 'continue' };
-  expect((await direct('Agent', args)).structuredContent).toMatchObject({ status: 'error', error: expect.stringContaining('subagent_type') });
+  expect((await direct('agent', args)).structuredContent).toMatchObject({ status: 'error', error: expect.stringContaining('subagent_type') });
   const { first, next } = await script(`
-    const first = await tools.Agent({ ...task, run_in_background: false });
-    const next = await tools.Agent({ resume: first.id, description: 'continue', prompt: 'recheck', run_in_background: false });
+    const first = await tools.agent({ ...task, run_in_background: false });
+    const next = await tools.agent({ resume: first.id, description: 'continue', prompt: 'recheck', run_in_background: false });
     return { first, next };
   `, reply('first'), reply('second'));
   expect(next).toMatchObject({ id: first.id, type: 'audit', model: 'faux/reviewer', result: 'second' });
@@ -205,13 +205,13 @@ it('requires a profile only when creating a conversation', async () => {
 it('does not send an old completion pointing at a resumed ID after the tool batch', async () => {
   const { script } = await setup();
   const answer = await script(`
-    const first = await tools.Agent({ ...task, run_in_background: true });
+    const first = await tools.agent({ ...task, run_in_background: true });
     for (let i = 0; i < 100; i++) {
-      const [row] = await tools.get_subagent_result({});
+      const [row] = await tools.agent_result({});
       if (row?.status === 'completed') break;
       await tools.read({ path: '.pi/subagents.json' });
     }
-    const next = await tools.Agent({ resume: first.id, description: 'continue', prompt: 'next', run_in_background: false });
+    const next = await tools.agent({ resume: first.id, description: 'continue', prompt: 'next', run_in_background: false });
     return { reused: next.id === first.id, result: next.result };
   `, reply('prior'.repeat(600)), reply('new answer'));
   expect(answer).toEqual({ reused: true, result: 'new answer' });
@@ -222,21 +222,21 @@ it('gates parent history, resumes by alias and exports only visible child histor
   sessionManager.appendCustomMessageEntry('private', 'HIDDEN_PARENT', false);
   const grants: boolean[] = [], contexts: string[] = [];
   const child = (stage: string): FauxResponseFactory => ctx => {
-    grants.push(tools(ctx).includes('parent_history_file'));
+    grants.push(tools(ctx).includes('parent_history'));
     contexts.push(JSON.stringify(ctx.messages));
-    return stage === 'granted' ? callTool('parent_history_file') : reply([fauxThinking('HIDDEN_CHILD'), fauxText(stage)]);
+    return stage === 'granted' ? callTool('parent_history') : reply([fauxThinking('HIDDEN_CHILD'), fauxText(stage)]);
   };
   let parentHistory = '';
   const { first, resumed, file, rows } = await script(`
-    const first = await tools.Agent({ ...task, run_in_background: false, thinking: 'high' });
-    const resumed = await tools.Agent({ ...task, resume: '@LEAD', prompt: 'again', run_in_background: false,
+    const first = await tools.agent({ ...task, run_in_background: false, thinking: 'high' });
+    const resumed = await tools.agent({ ...task, resume: '@LEAD', prompt: 'again', run_in_background: false,
       inherit_context: true, subagent_type: 'Plan', model: 'faux/parent', thinking: 'off' });
-    const file = await tools.subagent_history_file({ agent_id: 'lead' });
+    const file = await tools.agent_history({ agent_id: 'lead' });
     const rows = (await tools.read({ path: file.path })).trim().split('\\n').map(JSON.parse);
-    await tools.Agent({ ...task, inherit_context: true, run_in_background: false });
+    await tools.agent({ ...task, inherit_context: true, run_in_background: false });
     return { first, resumed, file, rows };
   `, child('initial'), child('continued'), child('granted'), ctx => {
-    parentHistory = readFileSync(JSON.parse(toolResults(ctx, 'parent_history_file')[0]).path, 'utf8');
+    parentHistory = readFileSync(JSON.parse(toolResults(ctx, 'parent_history')[0]).path, 'utf8');
     return reply('read');
   });
   expect(grants).toEqual([false, false, true]);
@@ -254,14 +254,14 @@ it('gates parent history, resumes by alias and exports only visible child histor
 
 it('rejects a registered but unauthorized model before inference and returns structured errors to scripts', async () => {
   const { direct, script, faux } = await setup();
-  const denied = await direct('Agent', { ...task, model: 'faux/parent' });
+  const denied = await direct('agent', { ...task, model: 'faux/parent' });
   expect(denied.isError).toBe(true);
   expect(denied.structuredContent).toStrictEqual({ status: 'error', error: expect.stringMatching(/not allowed.*faux\/parent.*faux\/reviewer/i) });
   expect(faux.state.callCount).toBe(0);
   const out = await script(`
-    const denied = await tools.Agent({ ...task, model: 'faux/parent' });
-    const missing = await tools.get_subagent_result({ agent_id: 'lead' });
-    return { denied, missing, list: await tools.get_subagent_result({}) };
+    const denied = await tools.agent({ ...task, model: 'faux/parent' });
+    const missing = await tools.agent_result({ agent_id: 'lead' });
+    return { denied, missing, list: await tools.agent_result({}) };
   `);
   expect(out).toStrictEqual({ denied: denied.structuredContent, list: [],
     missing: { id: 'lead', status: 'error', error: expect.stringContaining('lead') } });

@@ -15,7 +15,7 @@ import checkpoints from '../../../extensions/checkpoints.ts';
 import session from '../../../extensions/session.ts';
 
 const model = { ...getBuiltinModel('openai-codex', 'gpt-6-luna'), contextWindow: 10000 };
-export const compact = (args = {}) => fauxToolCall('session_compact', args);
+export const compact = (args = {}) => fauxToolCall('compact', args);
 export const batch = (...calls) => ({ content: calls });
 // Keep the cut before this user message, not in the middle of the tool turn. Pi may
 // legitimately issue *two* summary requests when splitting a turn.

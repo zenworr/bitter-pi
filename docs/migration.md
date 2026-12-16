@@ -4,7 +4,7 @@ The seven entries ship in one Git repository. The package filter controls what P
 
 ## Upgrading from 0.7.x
 
-- If you explicitly list extensions, add `extensions/session.ts` to enable `session_info` and `session_compact`. Unfiltered installs load Session automatically. It does not require Checkpoints or Code Mode.
+- If you explicitly list extensions, add `extensions/session.ts` to enable `session` and `compact`. Unfiltered installs load Session automatically. It does not require Checkpoints or Code Mode.
 - Agents now reports usage to Pi by default, once per invocation and provider/model at completion. Set `reportUsage: false` in `subagents.json` to opt out. See [agent usage accounting](agents.md) for what the totals include.
 
 ## Replace the old registrations
@@ -40,7 +40,7 @@ Remove `extensions/receipts.ts` from filters. Code Mode returns Pi’s original 
 
 The only built-in agent is `general-purpose`. Define [profiles](agents.md) named `Explore` or `Plan` before dispatching or resuming those types. Unknown or disabled profiles now fail unless you explicitly set `fallbackSubagent`. Use full provider/model IDs or a unique exact model ID where the profile permits. Compact descriptions now display as authored; the legacy `smart` join mode is called `async`. Profile `memory` no longer injects the first 200 lines of a file. No memory files are deleted. The implicit five-turn extension of legacy turn caps is gone; set `graceTurns: 5` explicitly if desired. Put required instructions in the profile itself.
 
-Background agent messages keep the `subagent-notification` type. New content is JSONL, not XML. A row marked `truncated` omits the answer; use `get_subagent_result` with its ID for the complete record. Previously saved messages are not rewritten.
+Background agent messages keep the `subagent-notification` type. New content is JSONL, not XML. A row marked `truncated` omits the answer; use `agent_result` with its ID for the complete record. Previously saved messages are not rewritten.
 
 ## Agent profiles and selectors
 
@@ -62,7 +62,7 @@ Use **selectors** in profiles and **entry paths** in Pi's package filter. The le
 
 ```yaml
 extensions: [history]
-tools: read, grep, ext:history/history_file
+tools: read, grep, ext:history/history
 ```
 
 An `ext:` selector narrows tools; it doesn't load a missing extension. Exclusions win. These settings are not an OS sandbox.
@@ -73,12 +73,12 @@ There is no workflow engine, scheduler, recipe bridge, schema-retry wrapper, or 
 
 ## Saved state and tool names
 
-- **History and Archive:** replace `recall` with `history_file` and `memory_search` with `global_history_file` in tool lists and exclusions. These return file paths and row counts, not search hits. Old exact opt-outs are recognized for compatibility, not as callable tools.
+- **History and Archive:** replace `recall` with `history` and `memory_search` with `archive` in tool lists and exclusions. These return file paths and row counts, not search hits. Old exact opt-outs are recognized for compatibility, not as callable tools.
 - **Checkpoints:** resume existing Pi sessions without conversion. Native replay requires the original provider, API, base URL and model. Keep the original route available: switching away from an encrypted OpenAI or Codex checkpoint may need it to generate a text handoff. Claude Code needs a [provider supporting signed compaction](https://github.com/zenworr/pi-claude-code). Other unsupported routes use Pi summaries. Prefetch can spend quota even if the checkpoint isn't used.
 
   **Checkpoint recovery.** An incompatible signed Claude checkpoint uses its existing text. If a provider rejects a restored checkpoint, Pi can retry that turn once with text. It reuses a saved handoff first. If an encrypted checkpoint is rejected or its source model is no longer configured, the **selected model** may receive earlier messages, tool arguments and tool results from this branch to reconstruct the missing summary. This can spend quota on up to four additional summary calls. No other branches or projects are read. Incomplete, oversized or unsupported input stops recovery rather than silently dropping the missing context. Ordinary authentication, billing and transient errors do not invalidate checkpoints.
-- **Agents:** keep saved Pi sessions in place. `get_subagent_result({})` lists runs. Pass `agent_id` to read one or an array of IDs with `wait: "any"` or `wait: "all"` to wait for results. For tool activity use `subagent_history_file({agent_id})` instead of `verbose`. With `inherit_context: true` a child can read the parent branch as it stood at dispatch via `parent_history_file({})`. Isolated children receive active text instead.
-- **Jobs:** `background_watch({jobId})` watches an existing job. With `tool` and `args`, every poll executes the tool. A `jq` filter wakes on its first non-null output, even `false` or `0`. `/background retry` retries unconfirmed wakes. Jobs, watches and files do not survive restart.
+- **Agents:** keep saved Pi sessions in place. `agent_result({})` lists runs. Pass `agent_id` to read one or an array of IDs with `wait: "any"` or `wait: "all"` to wait for results. For tool activity use `agent_history({agent_id})` instead of `verbose`. With `inherit_context: true` a child can read the parent branch as it stood at dispatch via `parent_history({})`. Isolated children receive active text instead.
+- **Jobs:** `job_watch({jobId})` watches an existing job. With `tool` and `args`, every poll executes the tool. A `jq` filter wakes on its first non-null output, even `false` or `0`. `/background retry` retries unconfirmed wakes. Jobs, watches and files do not survive restart.
 - **Store:** keys remain in Pi's `codemode-store` session entries. No separate database or import is needed.
 
 ## Archive privacy and sync
@@ -104,7 +104,7 @@ Set exclusions before the first read or export. For example, in `exclude.json`:
 }
 ```
 
-Use `source:id` here, not the full `session` value required by `global_history_file({session})`. Source names are `pi`, `claude`, `codex` and `opencode`. Labels match whole Pi session names or OpenCode titles, ignoring case and surrounding whitespace. Use IDs for untitled sessions and fallback excerpts.
+Use `source:id` here, not the full `session` value required by `archive({session})`. Source names are `pi`, `claude`, `codex` and `opencode`. Labels match whole Pi session names or OpenCode titles, ignoring case and surrounding whitespace. Use IDs for untitled sessions and fallback excerpts.
 
 `exclude.json` filters sessions and labels, not entire applications. To omit a source from a **one-off export**, point its data root at an empty directory for that command only. For example, `CODEX_HOME=/path/to/empty node src/archive/export.mjs` skips the normal Codex directory. Archive reads `sessions/` under `PI_CODING_AGENT_DIR` and `CODEX_HOME`, `projects/` under `CLAUDE_CONFIG_DIR` and `opencode/opencode.db` under `XDG_DATA_HOME`. Changing `XDG_DATA_HOME` also changes the fallback location. These overrides don't filter existing peer or fallback rows by source, and normal reads can repopulate the cache.
 

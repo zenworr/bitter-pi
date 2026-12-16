@@ -79,7 +79,7 @@ export function controls(app: Agents, initial?: Job): ToolDefinition[] {
   const id = field(`Subagent ${ref}.`);
   const files = initial?.files ?? app.files;
   const tool = defineTool({
-    name: 'Agent', label: 'Agent', description: description(app, initial), outputSchema: output,
+    name: 'agent', label: 'Agent', description: description(app, initial), outputSchema: output,
     parameters: Type.Object({
       prompt: field('Task for a new subagent or follow-up message on resume.'), description: field('Short label shown in the UI.'),
       ...(!initial && { name: Type.Optional(field('Optional alias, normalized to lowercase letters, digits, underscores and hyphens. Conflicts get a numeric suffix.')) }),
@@ -88,9 +88,9 @@ export function controls(app: Agents, initial?: Job): ToolDefinition[] {
       thinking: Type.Optional(field('off, minimal, low, medium, high, xhigh, max.')),
       max_minutes: Type.Optional(Type.Number({ exclusiveMinimum: 0, description: 'Minutes before Pi asks the subagent to finish this invocation. Pi stops it one minute later if still running. No time limit by default.' })),
       run_in_background: bool(`Default: ${!initial && app.settings.backgroundByDefault}.`),
-      resume: Type.Optional(field(`${ref} of a finished subagent. Continues its conversation with the same profile, model and thinking level. The new result replaces the previous one under the same ID. Resume ignores isolated${app.settings.worktreeIsolation ? ', isolation' : ''} and inherit_context. Reopening from disk does not restore parent_history_file access.`)),
+      resume: Type.Optional(field(`${ref} of a finished subagent. Continues its conversation with the same profile, model and thinking level. The new result replaces the previous one under the same ID. Resume ignores isolated${app.settings.worktreeIsolation ? ', isolation' : ''} and inherit_context. Reopening from disk does not restore parent_history access.`)),
       isolated: bool('Built-in tools only, without extensions, skills or delegation. This does not isolate the filesystem.'),
-      inherit_context: bool('Default false. Grants the subagent access to a snapshot of your conversation at launch via parent_history_file. Isolated subagents receive the active conversation text instead.'),
+      inherit_context: bool('Default false. Grants the subagent access to a snapshot of your conversation at launch via parent_history. Isolated subagents receive the active conversation text instead.'),
       ...(app.settings.worktreeIsolation && { isolation: Type.Optional(StringEnum(['off', 'worktree'],
         { description: 'Worktree runs start in a separate Git checkout of HEAD (no uncommitted changes or untracked files). Changes are committed to a separate branch. Cleanup discards ignored files and prevents resume.' })) }),
     }),
@@ -126,7 +126,7 @@ export function controls(app: Agents, initial?: Job): ToolDefinition[] {
     },
   });
   const get = defineTool({
-    name: 'get_subagent_result', label: 'Agent results', outputSchema: Type.Union([output, Type.Array(output)]),
+    name: 'agent_result', label: 'Agent results', outputSchema: Type.Union([output, Type.Array(output)]),
     description: 'Returns subagent status and results, including answers omitted from completion notifications. Receiving a notification does not mark a result as read. Reading a finished result suppresses its pending notification. In Code Mode, ownUsage covers the subagent alone and usage includes its descendants. Both totals span resumes.',
     parameters: Type.Object({
       agent_id: Type.Optional(Type.Union([Type.String(), Type.Array(Type.String(), { minItems: 1 })],
@@ -163,7 +163,7 @@ export function controls(app: Agents, initial?: Job): ToolDefinition[] {
     },
   });
   const steer = defineTool({
-    name: 'steer_subagent', label: 'Steer agent',
+    name: 'agent_steer', label: 'Steer agent',
     outputSchema: Type.Object({ status: Type.String(), id: str, error: str }),
     description: 'Sends a message to a running or queued subagent. Delivery does not interrupt a tool call in progress.',
     parameters: Type.Object({ agent_id: id, message: field('Message to the subagent. Empty or whitespace-only messages are rejected.') }),
@@ -175,7 +175,7 @@ export function controls(app: Agents, initial?: Job): ToolDefinition[] {
     },
   });
   const stop = defineTool({
-    name: 'stop_subagent', label: 'Stop agent', outputSchema: output,
+    name: 'agent_stop', label: 'Stop agent', outputSchema: output,
     description: 'Cancels a running or queued subagent and its descendants. Returns any available partial output.',
     parameters: Type.Object({ agent_id: id }),
     async execute(_, { agent_id }, signal) {

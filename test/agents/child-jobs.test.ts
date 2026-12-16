@@ -44,7 +44,7 @@ posix('wakeOnExit reaches the next child request inside the tool loop exactly on
     });
     // Hold the tool result until the watch is ready, without racing the shell against Pi.
     pi.on('tool_result', async e => {
-      if (e.toolName === 'background_run') await ready.promise;
+      if (e.toolName === 'job_run') await ready.promise;
     });
     pi.on('agent_end', () => { events.push('end'); });
     pi.on('agent_settled', () => { events.push('settled'); });
@@ -52,8 +52,8 @@ posix('wakeOnExit reaches the next child request inside the tool loop exactly on
   const run = await runPrintMode({
     workspace,
     respond: delegate(launch(), ctx => {
-      const result = ctx.messages.findIndex(m => m.role === 'toolResult' && m.toolName === 'background_run');
-      if (result === -1) return fauxToolCall('background_run', {
+      const result = ctx.messages.findIndex(m => m.role === 'toolResult' && m.toolName === 'job_run');
+      if (result === -1) return fauxToolCall('job_run', {
         command: 'printf "proof-%s" 547', wakeOnExit: true,
       });
       evidence = ctx.messages.slice(result + 1).flatMap(m => m.role === 'user' ? [contentText(m.content)] : []).join('\n');
@@ -88,19 +88,19 @@ posix('wakeOnExit continues an idle child exactly once and returns the evidence 
     workspace,
     respond: delegate(launch(), ctx => {
       requests.push(JSON.stringify(ctx.messages));
-      if (requests.length === 1) return fauxToolCall('background_run', {
+      if (requests.length === 1) return fauxToolCall('job_run', {
         command: 'until test -f release; do sleep .02; done; printf "proof-%s" 831; exit 23',
         wakeOnExit: true, timeoutSeconds: 15,
       });
       if (requests.length === 2) {
-        [receipt] = toolResults(ctx, 'background_run');
+        [receipt] = toolResults(ctx, 'job_run');
         return 'Waiting for the job.';
       }
       return requests.at(-1)!.includes('proof-831') ? 'Child saw proof-831' : 'Missing evidence';
     }),
   });
-  expect(calls).toEqual(['background_run']);
-  expect(run.parentSession.messages.flatMap(m => m.role === 'toolResult' ? [m.toolName] : [])).toEqual(['Agent']);
+  expect(calls).toEqual(['job_run']);
+  expect(run.parentSession.messages.flatMap(m => m.role === 'toolResult' ? [m.toolName] : [])).toEqual(['agent']);
   expect(requests).toHaveLength(3);
   expect(settled).toBe(2);
   expect(notices).toHaveLength(1);
@@ -135,7 +135,7 @@ posix.each([
   const run = await runPrintMode({
     workspace,
     respond: delegate(launch(detached), async () => {
-      if (++requests === 1) return fauxToolCall('background_run', {
+      if (++requests === 1) return fauxToolCall('job_run', {
         command: 'echo $$ > pid; exec sleep 30', wakeOnExit: detached,
       });
       await vi.waitFor(() => {
@@ -204,14 +204,14 @@ it.each([false, true])('handles one direct activation, then reopens only on resu
       const results = toolResults(ctx);
       if (!results.length) return launch(stop);
       if (results.length === 2) return results[1];
-      if (stop && !toolResults(ctx, 'stop_subagent').length) {
+      if (stop && !toolResults(ctx, 'agent_stop').length) {
         await preflight.promise;
-        return fauxToolCall('stop_subagent', { agent_id: 'job-owner' });
+        return fauxToolCall('agent_stop', { agent_id: 'job-owner' });
       }
       return agentCall({ resume: 'job-owner', description: 'continue', prompt: 'explicit resume', run_in_background: false });
     },
   });
-  if (stop) expect(toolResults(run.parentSession, 'stop_subagent')[0]).toMatch(/stopped/i);
+  if (stop) expect(toolResults(run.parentSession, 'agent_stop')[0]).toMatch(/stopped/i);
   else expect(run.results[0]).toContain('woke once');
   expect(run.results[1]).toContain('resumed');
   expect(childCalls).toEqual(stop ? ['waiting', 'resumed'] : ['waiting', 'woke once', 'resumed']);

@@ -6,7 +6,7 @@ import { fauxToolCall } from '@earendil-works/pi-ai';
 import { expect, it } from 'vitest';
 import { agentCall, firstUserText, isSubagentContext, project, runPrintMode, toolResults, tools } from '../helpers/print-mode-runner.ts';
 
-it('foreground Agent returns the delayed final answer after session_compact', async () => {
+it('foreground agent returns the delayed final answer after compact', async () => {
   const workspace = project({ rememberAgents: false });
   const extension = fileURLToPath(new URL('../../../extensions/session.ts', import.meta.url));
   workspace.profile('worker', `extensions: ${extension}\ntools: read`);
@@ -26,9 +26,9 @@ it('foreground Agent returns the delayed final answer after session_compact', as
         return 'Archived child context';
       }
       if (!isSubagentContext(ctx)) return toolResults(ctx)[0] ?? call;
-      if (!requests.length && tools(ctx).includes('session_compact')) {
+      if (!requests.length && tools(ctx).includes('compact')) {
         requests.push('compact');
-        return fauxToolCall('session_compact', {});
+        return fauxToolCall('compact', {});
       }
       requests.push(input.includes('Archived child context') ? 'resumed' : 'missing summary');
       // Neither the child nor the parent gets a host-provided idle drain.

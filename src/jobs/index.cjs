@@ -20,7 +20,7 @@ const str = T.String({ minLength: 1 }), opt = T.Optional;
 const label = opt(T.String({ description: "Plain-text label for display." }));
 const itemId = T.String({ minLength: 1, description: "Job ID or watch ID." });
 const kind = T.Union([T.Literal("job"), T.Literal("watch")]);
-const namespace = { name: "background", description: "Session-local jobs and one-shot result watches." };
+const namespace = { name: "job", description: "Session-local jobs and one-shot result watches." };
 const inputs = {
   run: object({
     command: str, label,
@@ -28,8 +28,8 @@ const inputs = {
     timeoutSeconds: opt(T.Integer({ minimum: 1, description: "Stops the job after this many seconds. No time limit by default." })),
   }),
   watch: object({
-    jobId: opt(T.String({ minLength: 1, description: "Job ID from background_run. Reuses an existing exit watch without resetting its deadline." })),
-    tool: opt(T.String({ minLength: 1, description: "Bare tool name. Each poll repeats the call and its side effects. Polling excludes background_run, background_watch and background_cancel. For background_read, waitSeconds and view: \"new\" are not supported." })),
+    jobId: opt(T.String({ minLength: 1, description: "Job ID from job_run. Reuses an existing exit watch without resetting its deadline." })),
+    tool: opt(T.String({ minLength: 1, description: "Bare tool name. Each poll repeats the call and its side effects. Polling excludes job_run, job_watch and job_cancel. For job_read, waitSeconds and view: \"new\" are not supported." })),
     args: opt(T.Object(argFields, { additionalProperties: true, description: "Required with tool, even if the argument object is empty." })),
     filter: opt(T.String({ minLength: 1, description: "Optional jq filter on each tool result, including the first. Input is structured output when available, otherwise text (fromjson parses JSON text). The first non-null output triggers notification, even false or zero. Errors trigger notification directly." })),
     label,
@@ -90,7 +90,7 @@ function background(pi) {
    */
   function register(key, title, description, fn, extras) {
     pi.registerTool({
-      name: `background_${key}`, namespace, label: title, description,
+      name: `job_${key}`, namespace, label: title, description,
       parameters: inputs[key], outputSchema: outputs[key], ...extras,
       ...renderers(key, c.label),
       async execute(_, p, signal, _update, ctx) {
@@ -111,7 +111,7 @@ function background(pi) {
     "Returns a watch ID for a one-time notification. A job exit watch (jobId) does not poll. Only tool watches (tool and args) accept intervalSeconds and filter. Without a filter, any change from the first poll triggers notification, including changes in timing fields. Notifications arrive after current tools finish or start a turn if this session is idle.",
     c.watch, {
       reachesTools: (p) => typeof p.tool === "string" ? [p.tool] : [],
-      promptGuidelines: ["Open-ended monitoring with background_watch requires a user request."],
+      promptGuidelines: ["Open-ended monitoring with job_watch requires a user request."],
     });
   register("list", "List background jobs and watches",
     "Lists jobs and watches on this session branch. Only active items appear by default. Changing branches, reloading or closing the session clears jobs, watches and their files.",

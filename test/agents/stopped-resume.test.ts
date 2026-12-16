@@ -57,11 +57,11 @@ async function setup(extension = 'false') {
     return result.structuredContent;
   }
   async function start() {
-    const job = await call('Agent', { subagent_type: 'audit', prompt: 'inspect', description: 'inspect', run_in_background: true });
+    const job = await call('agent', { subagent_type: 'audit', prompt: 'inspect', description: 'inspect', run_in_background: true });
     expect(job).toMatchObject({ status: 'running', id: expect.any(String) });
     return (job as { id: string }).id;
   }
-  const resume = (id: string) => call('Agent', { subagent_type: 'audit', prompt: 'translate', description: 'translate',
+  const resume = (id: string) => call('agent', { subagent_type: 'audit', prompt: 'translate', description: 'translate',
     resume: id, run_in_background: false });
   const charges = () => parent.sessionManager.getEntries().filter(e => e.type === 'usage');
   return { faux, call, start, resume, restart, charges };
@@ -81,23 +81,23 @@ it('reopens a stopped child at the leaf written when its uncancellable tool fina
   const id = await start();
   const signal = await entered.promise;
   const ref = { agent_id: id };
-  const { usage } = await call('get_subagent_result', ref) as Pick<RecordData, 'usage'>;
+  const { usage } = await call('agent_result', ref) as Pick<RecordData, 'usage'>;
   try {
     expect(usage?.totalTokens).toBeGreaterThan(0);
     expect(charges()).toEqual([]);
     // Let the real five-second stop deadline expire while the tool still holds the turn open.
-    expect(await call('stop_subagent', ref)).toMatchObject({ id, status: 'stopped', stopReason: 'caller', settling: true,
+    expect(await call('agent_stop', ref)).toMatchObject({ id, status: 'stopped', stopReason: 'caller', settling: true,
       usage, ownUsage: usage });
     expect(charges()).toMatchObject([{ kind: 'subagent', usage }]);
     expect(signal.aborted).toBe(true);
   } finally { release.resolve(); }
   await vi.waitFor(async () => {
-    const job = await call('get_subagent_result', ref);
+    const job = await call('agent_result', ref);
     expect(job).toMatchObject({ id, status: 'stopped' });
     expect(job).not.toHaveProperty('settling');
   });
   async function history() {
-    const { path } = await call('subagent_history_file', ref) as { path: string };
+    const { path } = await call('agent_history', ref) as { path: string };
     return readFileSync(path, 'utf8').trim().split('\n').map(line => JSON.parse(line));
   }
   const visible = await history();
@@ -108,7 +108,7 @@ it('reopens a stopped child at the leaf written when its uncancellable tool fina
   const saved = await restart();
   // Reopen must work via a current checkpoint, not a relaxed branch check.
   expect.soft(saved.sessionLeaf).toBe(SessionManager.open(saved.sessionFile!).getLeafId());
-  expect(await call('get_subagent_result', ref)).toMatchObject({ id, status: 'stopped', saved: true, stopReason: 'caller',
+  expect(await call('agent_result', ref)).toMatchObject({ id, status: 'stopped', saved: true, stopReason: 'caller',
     usage, ownUsage: usage });
   expect(charges()).toMatchObject([{ kind: 'subagent', usage }]); // The late checkpoint must not charge again.
   await expect.soft(history()).resolves.toEqual(visible);
@@ -133,8 +133,8 @@ it('does not deliver pending steering from a stopped request on live resume', as
   ]);
   const id = await start();
   await entered.promise;
-  expect(await call('steer_subagent', { agent_id: id, message: 'audit the logs' })).toEqual({ id, status: 'sent' });
-  const stopped = await call('stop_subagent', { agent_id: id }) as Pick<RecordData, 'ownUsage'>;
+  expect(await call('agent_steer', { agent_id: id, message: 'audit the logs' })).toEqual({ id, status: 'sent' });
+  const stopped = await call('agent_stop', { agent_id: id }) as Pick<RecordData, 'ownUsage'>;
   expect(stopped).toMatchObject({ id, status: 'stopped', stopReason: 'caller' });
   // The faux provider reports usage even though its aborted reply is discarded.
   expect(stopped.ownUsage?.totalTokens).toBeGreaterThan(0);

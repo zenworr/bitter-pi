@@ -134,21 +134,21 @@ def tools_roundtrip():
     """Every tool through Code Mode: run, read with cursor, list, cancel, watch validation errors."""
     pi = Pi("tools_roundtrip", main=[
         code("""
-const a = await tools.background_run({command: 'printf one; sleep 0.2; printf two', label: 'echo'});
-const b = await tools.background_run({command: 'sleep 30', label: 'sleeper'});
-while ((await tools.background_read({id: a.id})).state !== 'finished');
-const ra = await tools.background_read({id: a.id});
-const rb = await tools.background_read({id: b.id});
-const later = await tools.background_read({id: a.id, cursor: ra.cursor});
-const list = await tools.background_list({});
-const all = await tools.background_list({includeFinished: true});
-const c = await tools.background_cancel({id: b.id});
-while ((await tools.background_read({id: b.id})).state !== 'finished');
-const rb2 = await tools.background_read({id: b.id});
+const a = await tools.job_run({command: 'printf one; sleep 0.2; printf two', label: 'echo'});
+const b = await tools.job_run({command: 'sleep 30', label: 'sleeper'});
+while ((await tools.job_read({id: a.id})).state !== 'finished');
+const ra = await tools.job_read({id: a.id});
+const rb = await tools.job_read({id: b.id});
+const later = await tools.job_read({id: a.id, cursor: ra.cursor});
+const list = await tools.job_list({});
+const all = await tools.job_list({includeFinished: true});
+const c = await tools.job_cancel({id: b.id});
+while ((await tools.job_read({id: b.id})).state !== 'finished');
+const rb2 = await tools.job_read({id: b.id});
 const errs = [];
-for (const bad of [{}, {tool:'ticket_status'}, {jobId: a.id, tool: 'x', args: {}, filter: '.'}, {intent: 'x', tool: 'ticket_status', args: {}, filter: '.'}, {tool: 'background_watch', args: {}, filter: '.'}])
-  try { await tools.background_watch(bad); errs.push('accepted'); } catch (e) { errs.push(String(e.message).slice(0, 60)); }
-let unknown; try { await tools.background_read({id: 'job_nope'}); } catch (e) { unknown = e.message; }
+for (const bad of [{}, {tool:'ticket_status'}, {jobId: a.id, tool: 'x', args: {}, filter: '.'}, {intent: 'x', tool: 'ticket_status', args: {}, filter: '.'}, {tool: 'job_watch', args: {}, filter: '.'}])
+  try { await tools.job_watch(bad); errs.push('accepted'); } catch (e) { errs.push(String(e.message).slice(0, 60)); }
+let unknown; try { await tools.job_read({id: 'job_nope'}); } catch (e) { unknown = e.message; }
 return {ra, rb: rb.state, later: later.output, listed: list.items.map(x => x.label), all: all.items.length, cancel: c, rb2: {state: rb2.state, reason: rb2.reason, signal: rb2.signal}, errs, unknown};
 """),
         {"text": "done"},
@@ -171,7 +171,7 @@ return {ra, rb: rb.state, later: later.output, listed: list.items.map(x => x.lab
 def idle_wake_preserves_context():
     """An idle job wakes once with its exit evidence and the original conversation."""
     pi = Pi("idle_wake", main=[
-        code("return await tools.background_run({command: 'while ! test -f ../gate; do sleep 0.05; done; printf job-output-xyz; exit 7', wakeOnExit: true, label: 'gated'})"),
+        code("return await tools.job_run({command: 'while ! test -f ../gate; do sleep 0.05; done; printf job-output-xyz; exit 7', wakeOnExit: true, label: 'gated'})"),
         {"text": "registered"},
         {"text": "woke and handled"},
     ])
@@ -203,8 +203,8 @@ def idle_wake_preserves_context():
 def busy_results_join_run():
     """A job and a tool watch become ready inside Bash. Both steer the very next request, once."""
     pi = Pi("busy", main=[
-        code("const j = await tools.background_run({command: 'while ! test -f ../gate; do sleep .05; done; printf quick-result; exit 23', wakeOnExit: true});"
-             "const w = await tools.background_watch({tool:'ticket_status', args:{id:'busy'}, filter:'select(.state != \"open\")', intervalSeconds:1});"
+        code("const j = await tools.job_run({command: 'while ! test -f ../gate; do sleep .05; done; printf quick-result; exit 23', wakeOnExit: true});"
+             "const w = await tools.job_watch({tool:'ticket_status', args:{id:'busy'}, filter:'select(.state != \"open\")', intervalSeconds:1});"
              "return [j, w]"),
         # Release both sources only after the slow tool starts, then wait for actual readiness.
         {"tool": {"name": "bash", "arguments": {
@@ -249,7 +249,7 @@ def busy_results_join_run():
 def tool_watch_match_and_timeout():
     """Deterministic tool watch: null keeps waiting, a match wakes once; a timeout wakes with timeout."""
     pi = Pi("tool_watch", main=[
-        code("const a = await tools.background_watch({tool: 'ticket_status', args: {id: 'T1'}, filter: 'select(.state == \"closed\") | .state', intervalSeconds: 1}); const b = await tools.background_watch({tool: 'ticket_status', args: {id: 'T2'}, filter: 'select(.state == \"never\")', intervalSeconds: 1, timeoutSeconds: 2}); return [a, b]"),
+        code("const a = await tools.job_watch({tool: 'ticket_status', args: {id: 'T1'}, filter: 'select(.state == \"closed\") | .state', intervalSeconds: 1}); const b = await tools.job_watch({tool: 'ticket_status', args: {id: 'T2'}, filter: 'select(.state == \"never\")', intervalSeconds: 1, timeoutSeconds: 2}); return [a, b]"),
         {"text": "waiting"}, {"text": "waiting"}, {"text": "handled"}, {"text": "handled"}, {"text": "handled"},
     ])
     try:
@@ -275,18 +275,18 @@ def tool_watch_match_and_timeout():
 @scenario
 def obsolete_watch_arguments():
     """Neither direct calls nor Code Mode may turn an obsolete request into an exit watch."""
-    pi = Pi("obsolete", main=[code("return await tools.background_run({command: 'sleep 30'})")])
+    pi = Pi("obsolete", main=[code("return await tools.job_run({command: 'sleep 30'})")])
     try:
         pi.prompt()
         job = pi.last_value()["id"]
         args = {"jobId": job, "intent": "check"}
         pi.script([
-            {"tool": {"name": "background_watch", "arguments": args}},
-            code("try { await tools.background_watch(" + json.dumps(args) + "); return 'accepted' } "
-                 "catch (e) { return {error: e.message, watches: (await tools.background_list({kind:'watch', includeFinished:true})).items} }"),
+            {"tool": {"name": "job_watch", "arguments": args}},
+            code("try { await tools.job_watch(" + json.dumps(args) + "); return 'accepted' } "
+                 "catch (e) { return {error: e.message, watches: (await tools.job_list({kind:'watch', includeFinished:true})).items} }"),
         ])
         pi.prompt("watch")
-        direct = next(e for e in pi.events if e.get("type") == "tool_execution_end" and e.get("toolName") == "background_watch" and not e.get("parentToolCallId"))
+        direct = next(e for e in pi.events if e.get("type") == "tool_execution_end" and e.get("toolName") == "job_watch" and not e.get("parentToolCallId"))
         assert direct["isError"] and "intent" in direct["result"]["content"][0]["text"], direct
         nested = pi.last_value()
         assert "intent" in nested["error"] and nested["watches"] == [], nested
@@ -297,7 +297,7 @@ def obsolete_watch_arguments():
 @scenario
 def tool_watch_change():
     """Unfiltered polls stay quiet until the result changes, then report the new value once."""
-    pi = Pi("change", main=[code("return await tools.background_watch({tool:'ticket_status', args:{id:'T9'}, intervalSeconds:1})")])
+    pi = Pi("change", main=[code("return await tools.job_watch({tool:'ticket_status', args:{id:'T9'}, intervalSeconds:1})")])
     try:
         pi.prompt()
         polls = pi.dir / "ticket.log"
@@ -314,11 +314,11 @@ def tool_watch_change():
 @scenario
 def big_batch_keeps_evidence_valid():
     """Sixteen results in one wake, each larger than its share of the context-sized budget: every item is a parseable notice; shortened JSON
-    evidence stays valid JSON and points at background_read, which still returns the full evidence."""
+    evidence stays valid JSON and points at job_read, which still returns the full evidence."""
     pi = Pi("big_batch", main=[
-        code("const ids = []; for (let i = 0; i < 16; i++) ids.push((await tools.background_run({command: `head -c 20000 /dev/zero | tr '\\\\0' '\\\"'; exit ${i % 3}`, wakeOnExit: true})).id); "
+        code("const ids = []; for (let i = 0; i < 16; i++) ids.push((await tools.job_run({command: `head -c 20000 /dev/zero | tr '\\\\0' '\\\"'; exit ${i % 3}`, wakeOnExit: true})).id); "
              # Stay busy until every job has exited, so all results steer the next turn as one batch.
-             "for (const id of ids) while ((await tools.background_read({id})).state !== 'finished'); return ids"),
+             "for (const id of ids) while ((await tools.job_read({id})).state !== 'finished'); return ids"),
         {"text": "ok"},
     ])
     try:
@@ -326,8 +326,8 @@ def big_batch_keeps_evidence_valid():
         time.sleep(1.5)
         notices = pi.latest_batch()
         assert len(notices) == 16, f"batch incomplete to exercise the per-item budget: {len(notices)}"
-        # The pointer works: background_read on a delivered watch returns the full, unshortened evidence.
-        pi.script([code(f"return await tools.background_read({{id: {json.dumps(notices[0]['id'])}}})"), {"text": "read"}])
+        # The pointer works: job_read on a delivered watch returns the full, unshortened evidence.
+        pi.script([code(f"return await tools.job_read({{id: {json.dumps(notices[0]['id'])}}})"), {"text": "read"}])
         pi.prompt("read it")
         for n in notices:
             ev = json.loads(n["evidence"])  # must be valid JSON
@@ -343,13 +343,13 @@ def big_batch_keeps_evidence_valid():
 @scenario
 def big_batch_tool_matches_keep_value():
     """Twelve tool watches match together with JSON values: each shortened notice still shows the start of the matched
-    value (valid JSON preview) and its pointer resolves to the full value with background_read."""
+    value (valid JSON preview) and its pointer resolves to the full value with job_read."""
     pad = '\\"x\\" ' * 4000
     pi = Pi("big_batch_match", main=[
-        code("const ids = []; for (let i = 0; i < 12; i++) ids.push((await tools.background_watch({tool: 'ticket_status', args: {id: 'B' + i}, "
+        code("const ids = []; for (let i = 0; i < 12; i++) ids.push((await tools.job_watch({tool: 'ticket_status', args: {id: 'B' + i}, "
              "filter: 'select(.state != \"open\") | {id, state, pad: " + json.dumps(pad).replace("'", "\\'") + "}', intervalSeconds: 1})).id);"
              # Stay busy while every watch matches, so all results steer the next turn as one batch.
-             "for (const id of ids) while ((await tools.background_read({id})).state === 'waiting'); return ids"),
+             "for (const id of ids) while ((await tools.job_read({id})).state === 'waiting'); return ids"),
         {"text": "ok"}, {"text": "ok"},
     ])
     try:
@@ -363,9 +363,9 @@ def big_batch_tool_matches_keep_value():
             ev = json.loads(n["evidence"])
             assert "preview" in ev, (len(notices), n)
             assert n["outcome"] == "match" and ev["preview"].startswith('{"id":"B') and '"state":"done"' in ev["preview"], ev
-            # Each value (~32 KB) fits one result, so no file; the note points to background_read for the rest.
-            assert "background_read" in ev["note"] or "Full evidence" in ev["note"], ev
-        pi.script([code("const r = []; for (const id of " + json.dumps([n["id"] for n in notices]) + ") r.push((await tools.background_read({id})).evidence.length); return r"), {"text": "read"}])
+            # Each value (~32 KB) fits one result, so no file; the note points to job_read for the rest.
+            assert "job_read" in ev["note"] or "Full evidence" in ev["note"], ev
+        pi.script([code("const r = []; for (const id of " + json.dumps([n["id"] for n in notices]) + ") r.push((await tools.job_read({id})).evidence.length); return r"), {"text": "read"}])
         pi.prompt("read them")
         lengths = pi.last_value()
         assert len(lengths) == 12 and min(lengths) > 1000, lengths
@@ -387,11 +387,11 @@ def agent_prompt_describes_tools_without_recipes():
                 declared.update((t["name"], t["description"].split("\n\nCodemode:")[0]) for t in msg.get("toolsAdded", []))
                 system += "\n" + (msg.get("content") or "") + "\n" + "\n".join((msg.get("sections") or {}).values())
         lines = [l.strip() for l in system.splitlines()]
-        for tool in ["background_run", "background_watch", "background_list", "background_read", "background_cancel"]:
+        for tool in ["job_run", "job_watch", "job_list", "job_read", "job_cancel"]:
             assert len(declared.get(tool, "")) > 12, f"no direct description for {tool}"
             assert not any(l.startswith(f"- {tool}:") for l in lines), f"duplicate snippet for {tool}"
-        assert "Open-ended monitoring with background_watch requires a user request." in system
-        assert not any(l.startswith("- Use background_") for l in lines)
+        assert "Open-ended monitoring with job_watch requires a user request." in system
+        assert not any(l.startswith("- Use job_") for l in lines)
     finally:
         pi.close()
 
@@ -401,7 +401,7 @@ def job_timeout_is_not_replaceable():
     """A job killed by its own timeout has its answer: attaching {jobId} again returns the same delivered watch
     and causes no extra wake (one exit, one notice)."""
     pi = Pi("job_timeout", main=[
-        code("const j = await tools.background_run({command: 'sleep 30', wakeOnExit: true, timeoutSeconds: 1}); return j"),
+        code("const j = await tools.job_run({command: 'sleep 30', wakeOnExit: true, timeoutSeconds: 1}); return j"),
         {"text": "ok"}, {"text": "ok"}, {"text": "saw it"},
     ])
     try:
@@ -410,7 +410,7 @@ def job_timeout_is_not_replaceable():
         time.sleep(1)
         result = pi.last_value()
         job, watch = result["id"], result["watchId"]
-        pi.script([code(f"const a = await tools.background_watch({{jobId: {json.dumps(job)}}}); const b = await tools.background_watch({{jobId: {json.dumps(job)}}}); return [a.id, b.id]"),
+        pi.script([code(f"const a = await tools.job_watch({{jobId: {json.dumps(job)}}}); const b = await tools.job_watch({{jobId: {json.dumps(job)}}}); return [a.id, b.id]"),
                            {"text": "ok"}, {"text": "ok"}, {"text": "ok"}])
         pi.prompt("again")
         time.sleep(1.5)
@@ -426,12 +426,12 @@ def job_timeout_is_not_replaceable():
 def ready_deadline_is_not_replaced_and_cancel_reaches_it():
     """Before delivery a watch timeout is still the job's only link; cancelling the job suppresses it."""
     pi = Pi("ready_deadline", main=[
-        code("const j = await tools.background_run({command: 'sleep 30'});"
-             "const w = await tools.background_watch({jobId: j.id, timeoutSeconds: 1});"
-             "while ((await tools.background_read(w)).state !== 'ready');"
-             "const again = await tools.background_watch({jobId: j.id});"
-             "const c = await tools.background_cancel({id: j.id});"
-             "return {same: again.id === w.id, changed: c.changed, state: (await tools.background_read(w)).noticeState}"),
+        code("const j = await tools.job_run({command: 'sleep 30'});"
+             "const w = await tools.job_watch({jobId: j.id, timeoutSeconds: 1});"
+             "while ((await tools.job_read(w)).state !== 'ready');"
+             "const again = await tools.job_watch({jobId: j.id});"
+             "const c = await tools.job_cancel({id: j.id});"
+             "return {same: again.id === w.id, changed: c.changed, state: (await tools.job_read(w)).noticeState}"),
     ])
     try:
         pi.prompt()
@@ -446,17 +446,17 @@ def ready_deadline_is_not_replaced_and_cancel_reaches_it():
 def pruned_links_keep_the_right_guard():
     """After pruning, only the job whose watch timed out can get another exit watch."""
     pi = Pi("pruned", main=[
-        code("const a = await tools.background_run({command: 'exit 0', wakeOnExit: true});"
-             "const b = await tools.background_run({command: 'while ! test -f ../gate; do sleep .05; done; printf retried'});"
-             "const w = await tools.background_watch({jobId: b.id, timeoutSeconds: 1});"
-             "while ((await tools.background_read(w)).state !== 'ready'); return {a: a.id, b: b.id}"),
+        code("const a = await tools.job_run({command: 'exit 0', wakeOnExit: true});"
+             "const b = await tools.job_run({command: 'while ! test -f ../gate; do sleep .05; done; printf retried'});"
+             "const w = await tools.job_watch({jobId: b.id, timeoutSeconds: 1});"
+             "while ((await tools.job_read(w)).state !== 'ready'); return {a: a.id, b: b.id}"),
     ])
     try:
         pi.prompt()
         ids = pi.last_value()
-        pi.script([code("for (let i = 0; i < 1030; i++) { const w = await tools.background_watch({tool: 'ticket_status', args: {id: 'X'}}); await tools.background_cancel(w); }"
-                        f"let answered; try {{ await tools.background_watch({{jobId: {json.dumps(ids['a'])}}}); answered = 'allowed' }} catch (e) {{ answered = String(e.message) }}"
-                        f"const retry = await tools.background_watch({{jobId: {json.dumps(ids['b'])}}});"
+        pi.script([code("for (let i = 0; i < 1030; i++) { const w = await tools.job_watch({tool: 'ticket_status', args: {id: 'X'}}); await tools.job_cancel(w); }"
+                        f"let answered; try {{ await tools.job_watch({{jobId: {json.dumps(ids['a'])}}}); answered = 'allowed' }} catch (e) {{ answered = String(e.message) }}"
+                        f"const retry = await tools.job_watch({{jobId: {json.dumps(ids['b'])}}});"
                         "return {answered, retry: retry.id}")])
         pi.prompt("retry", timeout=90)
         r = pi.tool_results()[-1]
@@ -473,16 +473,16 @@ def no_friction_limits():
     30-day interval all work; a 3 MB job output pages without loss."""
     big_cmd = "x=" + "a" * 1_000_000 + "\nprintf ${#x}"
     pi = Pi("nolimits", main=[
-        code("const j = await tools.background_run({command: " + json.dumps(big_cmd) + ", label: " + json.dumps("L" * 100_000) + "});"
-             "while ((await tools.background_read({id: j.id})).state !== 'finished');"
-             "const w = await tools.background_watch({tool: 'ticket_status', args: {id: 'N1'}, filter: " + json.dumps(".state # " + "z" * 200_000) + "});"
-             "const slow = await tools.background_watch({tool: 'ticket_status', args: {id: 'N2'}, filter: 'empty', intervalSeconds: 30 * 86400});"
-             "while ((await tools.background_read({id: w.id})).noticeState === 'waiting');"
-             "const big = await tools.background_run({command: 'head -c 3000000 /dev/zero | tr \\\\0 y'});"
-             "while ((await tools.background_read({id: big.id})).state !== 'finished');"
+        code("const j = await tools.job_run({command: " + json.dumps(big_cmd) + ", label: " + json.dumps("L" * 100_000) + "});"
+             "while ((await tools.job_read({id: j.id})).state !== 'finished');"
+             "const w = await tools.job_watch({tool: 'ticket_status', args: {id: 'N1'}, filter: " + json.dumps(".state # " + "z" * 200_000) + "});"
+             "const slow = await tools.job_watch({tool: 'ticket_status', args: {id: 'N2'}, filter: 'empty', intervalSeconds: 30 * 86400});"
+             "while ((await tools.job_read({id: w.id})).noticeState === 'waiting');"
+             "const big = await tools.job_run({command: 'head -c 3000000 /dev/zero | tr \\\\0 y'});"
+             "while ((await tools.job_read({id: big.id})).state !== 'finished');"
              # Like Pi's bash tool: the result shows the last 50 KB; the full output is in outputFile.
-             "const br = await tools.background_read({id: big.id});"
-             "return {out: (await tools.background_read({id: j.id})).output, matched: (await tools.background_read({id: w.id})).evidence, slow: slow.id, shown: br.output.length, truncated: br.truncated, file: br.outputFile}"),
+             "const br = await tools.job_read({id: big.id});"
+             "return {out: (await tools.job_read({id: j.id})).output, matched: (await tools.job_read({id: w.id})).evidence, slow: slow.id, shown: br.output.length, truncated: br.truncated, file: br.outputFile}"),
         {"text": "ok"},
     ])
     try:
@@ -500,7 +500,7 @@ def large_output_goes_to_a_file_like_pi():
     """A job with 3 MB of output wakes the agent with at most 50 KB in total, ending with its final line and the
     path of a 0600 file that holds all of it; the file is removed when the session ends."""
     pi = Pi("bigfile", main=[
-        code("return await tools.background_run({command: 'while ! test -f ../gate; do sleep 0.05; done; head -c 3000000 /dev/zero | tr \\\\0 q; echo; echo LAST-LINE', wakeOnExit: true})"),
+        code("return await tools.job_run({command: 'while ! test -f ../gate; do sleep 0.05; done; head -c 3000000 /dev/zero | tr \\\\0 q; echo; echo LAST-LINE', wakeOnExit: true})"),
         {"text": "ok"}, {"text": "woke"},
     ])
     try:
@@ -526,7 +526,7 @@ def shutdown_kills_process_groups():
     """Quitting Pi stops background jobs and their descendants."""
     marker = f"pibg-orphan-{os.getpid()}-{int(time.time())}"
     pi = Pi("shutdown", main=[
-        code("await tools.background_run({command: 'bash ../spawn.sh'}); return 'ok'"),
+        code("await tools.job_run({command: 'bash ../spawn.sh'}); return 'ok'"),
         {"text": "ok"}, {"text": "ok"},
     ])
     # One normal child and one that ignores SIGTERM, both renamed so pgrep can find them.
@@ -546,9 +546,9 @@ def reload_resets_and_cleans():
     """/reload stops jobs and clears watches, and the reloaded extension still works."""
     marker = f"pibg-reload-{os.getpid()}-{int(time.time())}"
     pi = Pi("reload", main=[
-        code(f"await tools.background_run({{command: 'exec -a {marker} sleep 300'}}); return 'ok'"),
+        code(f"await tools.job_run({{command: 'exec -a {marker} sleep 300'}}); return 'ok'"),
         {"text": "ok"},
-        code("const l = await tools.background_list({includeFinished: true}); const r = await tools.background_run({command: 'printf after-reload', wakeOnExit: true}); return {count: l.items.length, r}"),
+        code("const l = await tools.job_list({includeFinished: true}); const r = await tools.job_run({command: 'printf after-reload', wakeOnExit: true}); return {count: l.items.length, r}"),
         {"text": "ok"}, {"text": "ok"}, {"text": "ok"},
     ])
     try:
@@ -569,7 +569,7 @@ def reload_resets_and_cleans():
 def status_bus_snapshot():
     """The status event bus reports counts the statusline and reload control rely on."""
     pi = Pi("status", main=[
-        code("const j = await tools.background_run({command: 'sleep 30'}); const w = await tools.background_watch({jobId: j.id}); return {j, w}"),
+        code("const j = await tools.job_run({command: 'sleep 30'}); const w = await tools.job_watch({jobId: j.id}); return {j, w}"),
     ], extra_env={"E2E_STATUS": "1"})
     try:
         pi.prompt()
@@ -585,7 +585,7 @@ def status_bus_snapshot():
 def result_during_foreign_compaction():
     """A result that becomes ready during someone else's compaction is still delivered."""
     pi = Pi("foreign_compaction", main=[
-        code("return await tools.background_run({command: 'while ! test -f ../gate; do sleep 0.05; done; printf during-compact', wakeOnExit: true})"),
+        code("return await tools.job_run({command: 'while ! test -f ../gate; do sleep 0.05; done; printf during-compact', wakeOnExit: true})"),
         {"text": "ok"}, {"text": "ok"}, {"text": "delivered"},
     ])
     try:
@@ -610,7 +610,7 @@ def vetoed_continuation_still_delivers():
     """A veto at the last turn, or at settlement for a late result, must not lose the evidence."""
     for boundary in ("turn_end", "agent_before_settle"):
         pi = Pi(f"veto-{boundary}", main=[
-            code("return await tools.background_run({command: 'while ! test -f ../gate; do sleep .05; done; printf vetoed-result; exit 23', wakeOnExit: true})"),
+            code("return await tools.job_run({command: 'while ! test -f ../gate; do sleep .05; done; printf vetoed-result; exit 23', wakeOnExit: true})"),
             {"text": "done"}, {"text": "handled"},
         ], extra_env={"E2E_VETO": boundary})
         try:
@@ -632,7 +632,7 @@ def vetoed_continuation_still_delivers():
 def cancel_finished_job_suppresses_wake():
     """Cancelling a finished job's ID suppresses its unsent exit wake."""
     pi = Pi("cancel_exited", main=[
-        code("const j = await tools.background_run({command: 'printf should-not-wake', wakeOnExit: true}); while ((await tools.background_read({id: j.id})).state !== 'finished'); const c = await tools.background_cancel({id: j.id}); return c"),
+        code("const j = await tools.job_run({command: 'printf should-not-wake', wakeOnExit: true}); while ((await tools.job_read({id: j.id})).state !== 'finished'); const c = await tools.job_cancel({id: j.id}); return c"),
         {"text": "ok"}, {"text": "ok"}, {"text": "unexpected"},
     ])
     try:

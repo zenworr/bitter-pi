@@ -33,9 +33,9 @@ Use plain `extensions/<name>.ts` paths. **A `+path` alone still loads everything
 
 ## History, Checkpoints and Archive
 
-- **History** (`history`) reads the current branch. `history_file({})` returns `{path, count}` for read-only JSONL, oldest first, including messages, tool arguments and results from before compaction. Read it in the same run (same script in Code Mode).
+- **History** (`history`) reads the current branch. `history({})` returns `{path, count}` for read-only JSONL, oldest first, including messages, tool arguments and results from before compaction. Read it in the same run (same script in Code Mode).
 - **Checkpoints** (`checkpoints`) changes what the model carries forward. Pi decides when to compact. `/compact` requests it now; `/compact <instructions>` requests a text summary. Supported OpenAI, Codex and Anthropic models can use native checkpoints. **Background compaction, handoffs and [checkpoint recovery](docs/migration.md) consume provider quota.** If the original checkpoint is unusable, recovery may summarize earlier branch messages and tool results with the selected model. History works without Checkpoints and vice versa.
-- **Archive** (`archive`) spans projects. `global_history_file({})` returns a JSONL path and row count for user and assistant text from Pi, Codex, Claude Code and OpenCode. Pass a row’s `session` value for local tool details. The path expires at run end; the local text cache persists. Excerpts sent to a model reach its provider. [Exclude sources or sessions before sharing](docs/migration.md#archive-privacy-and-sync).
+- **Archive** (`archive`) spans projects. `archive({})` returns a JSONL path and row count for user and assistant text from Pi, Codex, Claude Code and OpenCode. Pass a row’s `session` value for local tool details. The path expires at run end; the local text cache persists. Excerpts sent to a model reach its provider. [Exclude sources or sessions before sharing](docs/migration.md#archive-privacy-and-sync).
 
 ## Agents (`agents`)
 
@@ -43,24 +43,24 @@ Open `/agents` to inspect runs and manage [profiles](docs/agents.md). In `~/.pi/
 
 ```js
 // Code Mode (pi --tools +codemode). Set run_in_background: false for an inline result.
-const { id } = await tools.Agent({
+const { id } = await tools.agent({
   subagent_type: "general-purpose", description: "Find callers", prompt: "Where is parseConfig called?"
 })
-return await tools.get_subagent_result({ agent_id: id, wait: true, timeout_ms: 5000 })
+return await tools.agent_result({ agent_id: id, wait: true, timeout_ms: 5000 })
 ```
 
-Top-level agents default to background. Agents share a live activity area above the editor with Jobs; `/agents` opens full details. A timeout ends the wait, not the agent. Direct waits leave Code Mode workers free. Use `steer_subagent` to redirect, `stop_subagent` to cancel, or `Agent` with `resume` to continue a finished run. `subagent_history_file({agent_id})` reads its conversation.
+Top-level agents default to background. Agents share a live activity area above the editor with Jobs; `/agents` opens full details. A timeout ends the wait, not the agent. Direct waits leave Code Mode workers free. Use `agent_steer` to redirect, `agent_stop` to cancel, or `agent` with `resume` to continue a finished run. `agent_history({agent_id})` reads its conversation.
 
 ## Jobs (`jobs`)
 
 ```js
-const { id } = await tools.background_run({ command: "npm test", label: "Run tests" })
-return await tools.background_read({ id, view: "status", waitSeconds: 5 })
+const { id } = await tools.job_run({ command: "npm test", label: "Run tests" })
+return await tools.job_read({ id, view: "status", waitSeconds: 5 })
 ```
 
-`background_watch` wakes once on job exit or a change in a polled tool result. A busy agent gets evidence after its current tools finish, before the next model request; an idle agent starts a turn. A wake cannot interrupt an in-flight model request or tool. In the interactive UI, an unsent editor draft delays an idle wake until the editor is clear. Aborting a run pauses automatic delivery; `/background retry` retries pending evidence.
+`job_watch` wakes once on job exit or a change in a polled tool result. A busy agent gets evidence after its current tools finish, before the next model request; an idle agent starts a turn. A wake cannot interrupt an in-flight model request or tool. In the interactive UI, an unsent editor draft delays an idle wake until the editor is clear. Aborting a run pauses automatic delivery; `/background retry` retries pending evidence.
 
-`background_read({ id })` returns a bounded job tail or watch evidence. Optional views:
+`job_read({ id })` returns a bounded job tail or watch evidence. Optional views:
 
 - `view: "status"` skips the output and evidence entirely. For jobs it includes the number of bytes produced, even while running.
 - `view: "new"` returns a job's new output since the previous such read, starting at byte zero. All callers share one position per job. A blank string means no new complete text. The same tail limit applies: check `truncated` and the file reference if you need the full output.
@@ -68,7 +68,7 @@ return await tools.background_read({ id, view: "status", waitSeconds: 5 })
 
 Reattaching to a job reuses its exit watch and deadline. Without a filter, the **entire** result is compared to the first sample, including changing timings. A jq filter wakes on its first non-null output (including `false` or `0`); tool errors wake directly.
 
-`background_list` or `/background status` shows activity. `background_cancel` takes a watch ID to cancel just the wake, or a job ID to stop the process group. Navigation, reload and shutdown clear work and files.
+`job_list` or `/background status` shows activity. `job_cancel` takes a watch ID to cancel just the wake, or a job ID to stop the process group. Navigation, reload and shutdown clear work and files.
 
 Above the editor, ▶ marks a running job, ◉ a standalone watch and ! a delivery problem. A linked exit watch appears on the job row. Labels, intervals, deadlines and elapsed times fit the available columns. Expand compact tool cards for arguments and evidence. The activity area uses 2, 4, 6 or 8 rows at terminal heights under 15, 15–24, 25–39 or 40+ respectively, including any overflow line.
 
@@ -76,8 +76,8 @@ Jobs run Bash with Pi’s process environment, not the interactive Bash tool’s
 
 ## Session (`session`)
 
-- `session_info({})` reads the current model, effort, time, context, compaction count and last compaction, plus recorded usage. Call directly or in Code Mode. Context usage may be unknown after compaction. Automatic compaction triggers **above** the threshold, not at it.
-- `session_compact({})` requests Pi's normal compaction. Call it alone, directly, not inside Code Mode. Optional `instructions` select text summarization with Checkpoints. Pi resumes once on success or failure, not after cancellation or if a new turn supersedes the request. An internal command (`/bitter-session-continue`) checks for intervening work before delivering the result as a custom message, not user input. It does nothing without a pending continuation.
+- `session({})` reads the current model, effort, time, context, compaction count and last compaction, plus recorded usage. Call directly or in Code Mode. Context usage may be unknown after compaction. Automatic compaction triggers **above** the threshold, not at it.
+- `compact({})` requests Pi's normal compaction. Call it alone, directly, not inside Code Mode. Optional `instructions` select text summarization with Checkpoints. Pi resumes once on success or failure, not after cancellation or if a new turn supersedes the request. An internal command (`/bitter-session-continue`) checks for intervening work before delivering the result as a custom message, not user input. It does nothing without a pending continuation.
 
 `lastInference` is the latest assistant response on this branch. `sinceInput` starts after its last user-role message (including extension-generated user input). `session` includes abandoned branches. Usage totals separate direct charges from any recorded subagent charges. They reflect available records, not subscription billing: zero recorded cost doesn't imply free inference. Timestamps on delegated charges reflect completion time. Unavailable values are null.
 

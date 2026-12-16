@@ -10,7 +10,7 @@ function standalone(ctx: ExtensionContext, id: string) {
     if (e.message.role === 'toolResult') continue;
     if (e.message.role !== 'assistant') return false;
     const calls = e.message.content.filter(block => block.type === 'toolCall');
-    return calls.length === 1 && calls[0].id === id && calls[0].name === 'session_compact';
+    return calls.length === 1 && calls[0].id === id && calls[0].name === 'compact';
   }
   return false;
 }
@@ -32,12 +32,12 @@ export function registerCompact(pi: ExtensionAPI) {
     if (ready) { ready = undefined; finish(); }
   }
   pi.registerTool({
-    name: 'session_compact', label: 'Compact session', exposure: 'model-only',
+    name: 'compact', label: 'Compact session', exposure: 'model-only',
     description: 'Requests compaction of this session’s context as the final action of this turn. Pi starts one follow-up turn with the result, even if compaction fails. Cancellation, new input or navigation can prevent that follow-up. Only standalone calls are supported, not batches or Code Mode scripts.',
     parameters: Type.Object({ instructions: Type.Optional(Type.String({ description: 'Optional summary instructions. With Bitter Pi Checkpoints, providing instructions selects a text summary instead of a native checkpoint.' })) }),
     async execute(id, { instructions }, signal, _update, ctx) {
       signal?.throwIfAborted();
-      if (pending || !standalone(ctx, id)) throw new Error('Call session_compact alone, not in a batch or script.');
+      if (pending || !standalone(ctx, id)) throw new Error('Call compact alone, not in a batch or script.');
       if (ctx.hasPendingMessages()) throw new Error('Handle pending messages before compacting.');
       if (!pi.getCommands().some(c => c.source === 'extension' && c.name === dispatch))
         throw new Error('Session continuation command unavailable or ambiguous.');
@@ -82,7 +82,7 @@ export function registerCompact(pi: ExtensionAPI) {
   // Queue a guarded command behind them, not an irrevocable model request. Pi
   // dispatches extension commands before input processing, without a user entry.
   pi.registerCommand(dispatch, {
-    description: 'Internal: deliver a pending session_compact result if not superseded.',
+    description: 'Internal: deliver a pending compaction result if not superseded.',
     async handler(_args, ctx) {
       const content = ready;
       if (!content) return;

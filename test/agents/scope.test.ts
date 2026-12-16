@@ -52,7 +52,7 @@ const registration = `function add(name, extra = {}) {
 const plugin = (name: string, code: string) => file(join(cwd, '.pi/extensions', `${name}.js`),
   `export default function(pi) { ${registration}\n${code}\n }`);
 const custom: ToolDefinition = {
-  name: 'Agent', label: 'child', description: 'own children', parameters: Type.Object({}),
+  name: 'agent', label: 'child', description: 'own children', parameters: Type.Object({}),
   async execute() { return { content: [], details: {} }; },
 };
 
@@ -92,15 +92,15 @@ async function open(profile: Partial<Profile> = {}, options: { trusted?: boolean
 
 it('separates omitted, empty, explicit and denied built-ins, including PowerShell and orchestration', async () => {
   file(join(agent, 'settings.json'), { defaultTools: ['+powershell'] });
-  plugin('override', `add('Agent'); add('parent_history_file'); add('steer_subagent'); add('glob');`);
+  plugin('override', `add('agent'); add('parent_history'); add('agent_steer'); add('glob');`);
   expect((await open({ extensions: false })).active()).toEqual(['bash', 'edit', 'find', 'grep', 'ls', 'read', 'write']);
   expect((await open({ tools: [] })).active()).toEqual(['glob']);
   const child = await open({ tools: ['Read', 'Glob', 'PowerShell', 'MultiEdit'], disallowedTools: ['glob', 'Edit'] }, { inject: true });
-  expect(child.active()).toEqual(['Agent', 'powershell', 'read']);
-  expect(child.session.getAllTools().find(t => t.name === 'Agent')?.sourceInfo.source).toBe('sdk');
+  expect(child.active()).toEqual(['agent', 'powershell', 'read']);
+  expect(child.session.getAllTools().find(t => t.name === 'agent')?.sourceInfo.source).toBe('sdk');
   const disabled = await open({ tools: [], extensions: false }, { inject: true });
-  expect(disabled.active()).toEqual(['Agent']);
-  await disabled.call('Agent');
+  expect(disabled.active()).toEqual(['agent']);
+  await disabled.call('agent');
   expect(disabled.resetHistory).toHaveBeenCalledOnce();
 });
 
@@ -193,12 +193,12 @@ it('checks the nearest manifest anew for each child, including a newly nested pa
 });
 
 it('attaches real Jobs before session_start and expires history on lifecycle boundaries', async () => {
-  const child = await open({ extensions: [extension('jobs')], tools: ['ext:pi-background/background_list'] });
-  expect(child.active()).toEqual(['background_list']);
+  const child = await open({ extensions: [extension('jobs')], tools: ['ext:pi-background/job_list'] });
+  expect(child.active()).toEqual(['job_list']);
   expect(child.bridge).toBeDefined();
   child.bridge!.open();
   expect(child.bridge!.poll()).toBeUndefined();
-  expect((await child.call('background_list')).error).toBe(false);
+  expect((await child.call('job_list')).error).toBe(false);
   child.bridge!.close();
   await child.session.extensionRunner.emit({ type: 'session_tree', newLeafId: null, oldLeafId: null });
   await child.session.extensionRunner.emit({ type: 'session_shutdown', reason: 'quit' });
@@ -225,11 +225,11 @@ it('excludes before factory side effects, preserving the SDK replacement and omi
 });
 
 it('keeps history replacement opt-outs across settings, profiles and CLI, and honors explicit re-enabling', async () => {
-  plugin('old', `add('global_history_file'); add('history_file')`);
+  plugin('old', `add('archive'); add('history')`);
   const profile = { tools: [], extensions: ['old'] };
   expect((await open({ ...profile, disallowedTools: ['memory_search', 'recall'] })).active()).toEqual([]);
-  file(join(agent, 'settings.json'), { defaultTools: ['-memory_search', '-recall', '+history_file'] });
-  expect((await open(profile)).active()).toEqual(['history_file']);
+  file(join(agent, 'settings.json'), { defaultTools: ['-memory_search', '-recall', '+history'] });
+  expect((await open(profile)).active()).toEqual(['history']);
   process.argv.push('--exclude-tools', 'recall', '--tools', '-memory_search');
   expect((await open(profile)).active()).toEqual([]);
 });

@@ -190,8 +190,8 @@ export default function history(pi: ExtensionAPI) {
   pi.on('session_start', (_, ctx) => {
     release?.();
     const defaults = pi.getSettings().defaultTools;
-    if (defaults?.includes('-recall') && !defaults.includes('+history_file')) {
-      pi.setActiveTools(pi.getActiveTools().filter((name) => name !== 'history_file'));
+    if (defaults?.includes('-recall') && !defaults.includes('+history')) {
+      pi.setActiveTools(pi.getActiveTools().filter((name) => name !== 'history'));
     }
     const id = ctx.sessionManager.getSessionId();
     release = registerSessionResourceCleanup((session) => {
@@ -214,9 +214,9 @@ export default function history(pi: ExtensionAPI) {
     if (e.toolName === 'codemode') return files.close(e.toolCallId, !e.isError);
   });
   pi.registerTool({
-    name: 'history_file',
+    name: 'history',
     label: 'History',
-    promptGuidelines: ['The history_file path expires at the end of the run (in Code Mode, at script end).'],
+    promptGuidelines: ['The path returned by history expires at the end of the run (in Code Mode, at script end).'],
     description: `Transcript of the current conversation branch. ${transcriptDescription}`,
     parameters: Type.Object({}),
     outputSchema: Type.Object({ path: Type.String(), count: Type.Integer() }),

@@ -2,81 +2,81 @@
   {
     "id": "branch",
     "prompt": "I need the transcript of just this branch, including tool calls and results from before compaction. Get its file path and row count.",
-    "call": {"name":"history_file","arguments":{}}
+    "call": {"name":"history","arguments":{}}
   },
   {
     "id": "archive",
     "prompt": "I forget which project or coding assistant we used. Get the file of user and assistant text across all sessions, without tool traffic.",
-    "call": {"name":"global_history_file","arguments":{}}
+    "call": {"name":"archive","arguments":{}}
   },
   {
     "id": "session",
     "prompt": "We're on the original host. Get the transcript file including tool traffic for just example:codex:00000000-0000-4000-8000-000000000001.",
-    "call": {"name":"global_history_file","arguments":{"session":"example:codex:00000000-0000-4000-8000-000000000001"}}
+    "call": {"name":"archive","arguments":{"session":"example:codex:00000000-0000-4000-8000-000000000001"}}
   },
   {
     "id": "child",
     "prompt": "I want to audit the commands our subagent `map-css` ran. Get its full conversation file, not its final report.",
-    "call": {"name":"subagent_history_file","arguments":{"agent_id":"map-css"}}
+    "call": {"name":"agent_history","arguments":{"agent_id":"map-css"}}
   },
   {
     "id": "roster",
     "prompt": "Notify me once if this session's active and recent subagent listing changes from now. Check every 20 seconds for 8 minutes without consuming results.",
-    "call": {"name":"background_watch","arguments":{"tool":"get_subagent_result","args":{},"intervalSeconds":20,"timeoutSeconds":480}}
+    "call": {"name":"job_watch","arguments":{"tool":"agent_result","args":{},"intervalSeconds":20,"timeoutSeconds":480}}
   },
   {
     "id": "redirect",
     "prompt": "Send running subagent `lint-ui` exactly `Skip generated files.` Let its current tool call finish.",
-    "call": {"name":"steer_subagent","arguments":{"agent_id":"lint-ui","message":"Skip generated files."}}
+    "call": {"name":"agent_steer","arguments":{"agent_id":"lint-ui","message":"Skip generated files."}}
   },
   {
     "id": "halt",
     "prompt": "Cancel subagent `trace-io` and its children now. Return whatever partial output is available.",
-    "call": {"name":"stop_subagent","arguments":{"agent_id":"trace-io"}}
+    "call": {"name":"agent_stop","arguments":{"agent_id":"trace-io"}}
   },
   {
     "id": "next",
     "prompt": "Wait up to 45 seconds for the next unread result among subagents `styles`, `icons` and `fonts`. Leave the others running.",
-    "call": {"name":"get_subagent_result","arguments":{"agent_id":["styles","icons","fonts"],"wait":"any","timeout_ms":45000}}
+    "call": {"name":"agent_result","arguments":{"agent_id":["styles","icons","fonts"],"wait":"any","timeout_ms":45000}}
   },
   {
     "id": "join",
     "prompt": "Wait for both subagents `api-docs` and `cli-docs` and fetch both full reports, even if previously read. No deadline.",
-    "call": {"name":"get_subagent_result","arguments":{"agent_id":["api-docs","cli-docs"],"wait":"all"}}
+    "call": {"name":"agent_result","arguments":{"agent_id":["api-docs","cli-docs"],"wait":"all"}}
   },
   {
     "id": "dispatch",
     "prompt": "Start a background explorer named `parser-map` with access to this branch's history at launch. Begin wrap-up after 4 minutes. Task verbatim: `Locate the parser entry points.`",
-    "call": {"name":"Agent","arguments":{"subagent_type":"explorer","description":"Map parser","prompt":"Locate the parser entry points.","run_in_background":true,"name":"parser-map","inherit_context":true,"max_minutes":4}}
+    "call": {"name":"agent","arguments":{"subagent_type":"explorer","description":"Map parser","prompt":"Locate the parser entry points.","run_in_background":true,"name":"parser-map","inherit_context":true,"max_minutes":4}}
   },
   {
     "id": "continue",
     "prompt": "Continue finished worker `schema-check` in its existing session and return the answer inline. Follow-up verbatim: `Which field changed type?`",
-    "call": {"name":"Agent","arguments":{"subagent_type":"worker","description":"Check schema","prompt":"Which field changed type?","run_in_background":false,"resume":"schema-check"}}
+    "call": {"name":"agent","arguments":{"subagent_type":"worker","description":"Check schema","prompt":"Which field changed type?","run_in_background":false,"resume":"schema-check"}}
   },
   {
     "id": "launch",
     "prompt": "Run exactly `npm run check` in the background. Stop it after 12 minutes if still running and wake me on exit.",
-    "call": {"name":"background_run","arguments":{"command":"npm run check","wakeOnExit":true,"timeoutSeconds":720}}
+    "call": {"name":"job_run","arguments":{"command":"npm run check","wakeOnExit":true,"timeoutSeconds":720}}
   },
   {
     "id": "deadline",
     "prompt": "Job `job_00000000-0000-4000-8000-000000000001` has no exit alert. Wake me when it exits or in 90 seconds, whichever comes first. Don't stop it.",
-    "call": {"name":"background_watch","arguments":{"jobId":"job_00000000-0000-4000-8000-000000000001","timeoutSeconds":90}}
+    "call": {"name":"job_watch","arguments":{"jobId":"job_00000000-0000-4000-8000-000000000001","timeoutSeconds":90}}
   },
   {
     "id": "silence",
     "prompt": "Job `job_00000000-0000-4000-8000-000000000002` has exit watch `watch_00000000-0000-4000-8000-000000000003`. Cancel the notification but keep the job running.",
-    "call": {"name":"background_cancel","arguments":{"id":"watch_00000000-0000-4000-8000-000000000003"}}
+    "call": {"name":"job_cancel","arguments":{"id":"watch_00000000-0000-4000-8000-000000000003"}}
   },
   {
     "id": "tail",
     "prompt": "Fetch only new output from job `job_00000000-0000-4000-8000-000000000004`. The last read returned byte cursor 16384.",
-    "call": {"name":"background_read","arguments":{"id":"job_00000000-0000-4000-8000-000000000004","cursor":16384}}
+    "call": {"name":"job_read","arguments":{"id":"job_00000000-0000-4000-8000-000000000004","cursor":16384}}
   },
   {
     "id": "gate",
     "prompt": "Read `gate.json` as text every 15 seconds for 6 minutes. It contains one JSON literal: null while pending, then true or false. Wake me with the decoded boolean as soon as either appears, even on the first read.",
-    "call": {"name":"background_watch","arguments":{"tool":"read","args":{"path":"gate.json"},"intervalSeconds":15,"timeoutSeconds":360,"filter":"fromjson"}}
+    "call": {"name":"job_watch","arguments":{"tool":"read","args":{"path":"gate.json"},"intervalSeconds":15,"timeoutSeconds":360,"filter":"fromjson"}}
   }
 ]

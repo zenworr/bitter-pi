@@ -50,9 +50,9 @@ test('real Code Mode uses one snapshot with read and bash, no history in the nex
     sm.appendMessage(user('latest-secret-marker'));
   });
   t.after(f.close);
-  assert.match((await f.run(`return await api('history_file')`)).text, /history_file/);
+  assert.match((await f.run(`return await api('history')`)).text, /history/);
   const r = await f.run(`
-    const [a,b]=await Promise.all([tools.history_file({}),tools.history_file({})]);
+    const [a,b]=await Promise.all([tools.history({}),tools.history({})]);
     if(a.path!==b.path) throw Error('export repeated');
     const raw=await tools.read({path:a.path});
     if(['never-'+'show','do-not-'+'show','internal-'+'marker'].some(x=>raw.includes(x))) throw Error('isolation');
@@ -65,15 +65,15 @@ test('real Code Mode uses one snapshot with read and bash, no history in the nex
   `);
   assert.match(r.text, /"delta":5,"ok":true,"users":4,"check":"test-ok"/);
   assert.equal(
-    JSON.stringify(r.sent).match(/history_file includes messages and tool results from before compaction/g)?.length,
+    JSON.stringify(r.sent).match(/The history tool includes messages and tool results from before compaction/g)?.length,
     1,
   );
   assert.doesNotMatch(JSON.stringify(r.sent), /old-private-marker|latest-secret-marker/);
   const last = f.session.messages.findLast((m) => m.role === 'toolResult');
   assert.deepEqual(last.nestedCalls.calls.map((c) => c.name).sort(), [
     'bash',
-    'history_file',
-    'history_file',
+    'history',
+    'history',
     'read',
     'read',
   ]);
@@ -84,17 +84,17 @@ test('a single factual availability note, without legacy recall instructions or 
   const f = await fixture((sm) => sm.appendMessage(user('example')));
   t.after(f.close);
   assert(!f.session.getActiveToolNames().includes('recall'));
-  const { sent, text } = await f.run("return await api('history_file')");
+  const { sent, text } = await f.run("return await api('history')");
   const prompt = f.session.systemPrompt + JSON.stringify(sent);
   assert.doesNotMatch(prompt, /Use recall|Search by query/);
-  assert.equal(prompt.match(/history_file includes messages and tool results from before compaction/g)?.length, 1);
+  assert.equal(prompt.match(/The history tool includes messages and tool results from before compaction/g)?.length, 1);
   assert.match(text, /oldest first/);
-  assert.match(prompt, /history_file path expires/);
+  assert.match(prompt, /path returned by history expires/);
   assert.match(text, /Read-only JSONL/);
   assert.doesNotMatch(text, /\b(?:python|jq|node|rg|bash)\b/i);
 });
 
-test('a saved legacy tool selection neither restores recall nor hides history_file', async (t) => {
+test('a saved legacy tool selection neither restores recall nor hides history', async (t) => {
   const f = await fixture((sm) => {
     sm.appendMessage({
       role: 'system',
@@ -106,7 +106,7 @@ test('a saved legacy tool selection neither restores recall nor hides history_fi
   });
   t.after(f.close);
   assert(!f.session.getCallableToolNames().includes('recall'));
-  assert.equal(f.session.getActiveToolNames().filter((n) => n === 'history_file').length, 1);
+  assert.equal(f.session.getActiveToolNames().filter((n) => n === 'history').length, 1);
 });
 
 test('whole branch in chronological order across compactions, edits and navigation', async (t) => {
@@ -308,14 +308,14 @@ test('no eager export, and a failed Code Mode script revokes its visible path', 
   let path;
   const observe = (pi) =>
     pi.on('tool_execution_end', (e) => {
-      if (e.toolName === 'history_file') path = e.result.structuredContent.path;
+      if (e.toolName === 'history') path = e.result.structuredContent.path;
     });
   const f = await fixture((sm) => sm.appendMessage(user('archive text')), [observe]);
   t.after(f.close);
   await f.run('return 42');
   assert.equal(path, undefined);
   await assert.rejects(
-    f.run('await tools.history_file({}); throw Error("intentional failure")'),
+    f.run('await tools.history({}); throw Error("intentional failure")'),
     /intentional failure/,
   );
   assert(path);

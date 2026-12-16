@@ -75,7 +75,7 @@ async function watch(t, beforeJobs = () => {}) {
       );
       if (requests.length === 1) {
         const args = { tool: "ticket", args: {}, filter: "." };
-        return { tool: { name: "background_watch", arguments: args } };
+        return { tool: { name: "job_watch", arguments: args } };
       }
       if (requests.length === 2) await reply.promise;
       return { text: "ack" };
@@ -105,7 +105,7 @@ async function watch(t, beforeJobs = () => {}) {
   }
   async function read() {
     const ctx = session.extensionRunner.createToolContext("inspect");
-    const { result } = await ctx.executeTool("background_read", { id: await ready.promise });
+    const { result } = await ctx.executeTool("job_read", { id: await ready.promise });
     return result.structuredContent;
   }
   return { session, requests, prompt, sample, reply, ready: ready.promise, readyDuringCall, read, downstream };

@@ -107,8 +107,8 @@ export async function fixture(seed, extra = []) {
   });
   const errors = [];
   await session.bindExtensions({ mode: 'rpc', onError: (e) => errors.push(e.error) });
-  assert(session.getActiveToolNames().includes('history_file'));
-  assert(session.getCallableToolNames().includes('history_file'));
+  assert(session.getActiveToolNames().includes('history'));
+  assert(session.getCallableToolNames().includes('history'));
   session.subscribe((e) => {
     if (e.type === 'tool_execution_start' && e.toolName === 'codemode') elapsed = performance.now();
     if (e.type === 'tool_execution_end') {

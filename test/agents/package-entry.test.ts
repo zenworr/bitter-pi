@@ -7,7 +7,12 @@ import { visibleWidth } from '@earendil-works/pi-tui';
 import { expect, it } from 'vitest';
 
 const source = fileURLToPath(new URL('../../', import.meta.url));
-const entries = ['agents', 'jobs', 'checkpoints', 'history', 'archive', 'store', 'session'];
+const inventory: Record<string, string[]> = {
+  agents: ['agent', 'agent_result', 'agent_steer', 'agent_stop', 'agent_history'],
+  jobs: ['job_run', 'job_read', 'job_list', 'job_watch', 'job_cancel'],
+  checkpoints: [], history: ['history'], archive: ['archive'], store: ['store_keys'], session: ['session', 'compact'],
+};
+const entries = Object.keys(inventory);
 const entry = (name: string) => `extensions/${name}.ts`;
 
 it('loads, reloads and filters the package without a dispatcher', async () => {
@@ -26,10 +31,11 @@ it('loads, reloads and filters the package without a dispatcher', async () => {
         expect(extensions.map(ext => ext.path).sort()).toEqual(names.map(name => join(source, entry(name))).sort());
         const has = (name: string) => names.includes(name);
         const tools = new Map(extensions.flatMap(ext => [...ext.tools]));
-        expect(tools.has('Agent')).toBe(has('agents'));
+        // Compare registrations before the Map can hide duplicate names or extra aliases.
+        expect(extensions.flatMap(ext => [...ext.tools.keys()]).sort()).toEqual(names.flatMap(name => inventory[name]).sort());
         expect(extensions.some(ext => ext.handlers.has('cache_warming_decision'))).toBe(false);
         if (names === entries) {
-          const render = extensions.find(ext => ext.tools.has('Agent'))!.messageRenderers.get('subagent-notification')!;
+          const render = extensions.find(ext => ext.tools.has('agent'))!.messageRenderers.get('subagent-notification')!;
           const details = { name: 'review', id: 'opaque-id', description: 'Inspect the report', status: 'completed', resultPreview: 'Verified.' };
           const theme = { fg: (_: string, value: string) => value } as Theme;
           const receipt = (expanded: boolean, others: typeof details[] = []) => render({ customType: 'subagent-notification',
@@ -45,15 +51,9 @@ it('loads, reloads and filters the package without a dispatcher', async () => {
           }
         }
         expect(extensions.some(ext => ext.commands.has('agents'))).toBe(has('agents'));
-        expect(tools.has('SubagentWorkflow')).toBe(false);
-        expect(tools.has('background_run')).toBe(has('jobs'));
-        expect(tools.has('history_file')).toBe(has('history'));
         expect(extensions.filter(ext => ext.handlers.has('session_before_compact')).map(ext => ext.path).sort())
           .toEqual(['checkpoints', 'session'].filter(has).map(name => join(source, entry(name))));
-        expect(tools.has('global_history_file')).toBe(has('archive'));
         expect(tools.get('store_keys')?.definition.exposure).toBe(has('store') ? 'codemode' : undefined);
-        expect(tools.has('session_info')).toBe(has('session'));
-        expect(tools.has('session_compact')).toBe(has('session'));
       }
     }
   } finally {

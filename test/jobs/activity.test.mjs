@@ -63,7 +63,7 @@ function fixture(t, executeTool) {
     call: async (n, p) =>
       (
         await tools
-          .get("background_" + n)
+          .get("job_" + n)
           .execute("", p, undefined, undefined, ctx)
       ).structuredContent,
   };
@@ -195,7 +195,7 @@ test("tool watch accepts false as evidence; status event does not include result
 });
 test("raw watch calls reject obsolete fields before creating or reusing a watch", async (t) => {
   const f = fixture(t);
-  const spec = f.tools.get("background_watch");
+  const spec = f.tools.get("job_watch");
   assert.equal(f.tools.size, 5);
   assert.equal(spec.parameters.additionalProperties, false);
   assert.equal(Object.hasOwn(spec.parameters.properties, "intent"), false);
@@ -282,7 +282,7 @@ test("source failures preserve the tool's message, including oversized evidence"
 });
 test("background controls cannot be scheduled, directly or through a reader", async (t) => {
   const f = fixture(t, () => f.call("run", { command: "true" }));
-  for (const tool of ["background_run", "background_watch", "background_cancel"]) {
+  for (const tool of ["job_run", "job_watch", "job_cancel"]) {
     f.ctx.tools.push({ name: tool });
     await assert.rejects(f.call("watch", { tool, args: {} }), /recursive/);
   }

@@ -26,7 +26,7 @@ test("compact wakes color only the mark by outcome and keep the label on one lin
     ["cancelled", '{"signal":"SIGKILL"}', "[muted]○"],
     ["match", '{"exitCode":1}', "[accent]◆"],
     ["exit", '{"exitCode":null}', "[dim]?"],
-    ["exit", "Preview shortened; background_read returns more.", "[dim]?"],
+    ["exit", "Preview shortened; job_read returns more.", "[dim]?"],
     ["other", job.evidence, "[dim]?"],
   ]) {
     const row = { ...job, outcome, evidence, label: " \x1b[31mVerify\x1b[0m\n build " };
@@ -66,7 +66,7 @@ test("compact batches count outcomes, with problems first", () => {
 // Real Pi omits structuredContent even for tools declaring an output schema.
 const sdkResult = text => ({ content: [{ type: "text", text }], details: {} });
 function card(key, args, value, options = {}) {
-  const tool = tools["background_" + key];
+  const tool = tools["job_" + key];
   const { expanded = false, isPartial = false, width = 300, result = sdkResult(JSON.stringify(value)) } = options;
   const ctx = { args, state: {}, expanded, isPartial, isError: false, ...options };
   const call = tool.renderCall(args, plain, ctx);
@@ -81,7 +81,7 @@ test("one compact row replaces the pending call; expansion keeps raw arguments a
   assert.equal(card("run", run, value), "↗ Verify");
   assert.equal(card("run", { command: run.command }, value), "↗ Job");
   assert.equal(card("run", run, value, { expanded: true }),
-    'background_run\ncommand: ' + run.command + '\nlabel: Verify\nwakeOnExit: true\n' + JSON.stringify(value));
+    'job_run\ncommand: ' + run.command + '\nlabel: Verify\nwakeOnExit: true\n' + JSON.stringify(value));
   const watch = { tool: "build", args: { target: "all" }, filter: ".ok", label: "Check" };
   assert.equal(card("watch", watch, { id: job.id }), "◉ Check");
   assert.equal(card("watch", { ...watch, label: undefined }, { id: job.id }), "◉ build");
@@ -95,7 +95,7 @@ const read = (v, args = {}, options) => card("read", { id: v.id, ...args }, v, o
 
 test("collapsed job rows reuse only the last width and respect invalidation", () => {
   const result = sdkResult(JSON.stringify({ ...live, label: "Verify dashboard layout" }));
-  const row = tools.background_read.renderResult(result, {}, plain, { args: {}, state: {} });
+  const row = tools.job_read.renderResult(result, {}, plain, { args: {}, state: {} });
   const wide = row.render(80);
   assert.equal(row.render(80), wide);
   assert.notDeepEqual(row.render(12), wide);
@@ -141,10 +141,10 @@ test("only explicit diagnostics, never guessed outcomes or arbitrary output", ()
   assert.equal(read({ ...live, reason: "exit", exitCode: null }), "? Verify");
   assert.equal(read({ id: job.id, kind: "watch", state: "waiting" }), "◉ Watch");
   assert.equal(read({ ...job, kind: "watch", state: "cancelled" }), "○ Verify");
-  assert.notEqual(tools.background_read.annotations?.readOnlyHint, true);
+  assert.notEqual(tools.job_read.annotations?.readOnlyHint, true);
   assert.equal(read(live, {}, { isError: true }), "✗ Read");
   assert.equal(read(live, {}, { isError: true, expanded: true }),
-    'background_read\nid: job_opaque\n' + JSON.stringify(live));
+    'job_read\nid: job_opaque\n' + JSON.stringify(live));
 });
 
 test("bounded content fallback prefers structured results and leaves unknown output for expansion", () => {

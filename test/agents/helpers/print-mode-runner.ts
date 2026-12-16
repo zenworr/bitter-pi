@@ -46,7 +46,7 @@ export function project(settings: Record<string, unknown> = {}) {
 }
 
 export function agentCall(args: { prompt: string; description: string; [key: string]: unknown }) {
-  return fauxToolCall('Agent', { subagent_type: 'general-purpose', ...args });
+  return fauxToolCall('agent', { subagent_type: 'general-purpose', ...args });
 }
 
 export function isSubagentContext(ctx: Context) {
@@ -63,7 +63,7 @@ export function tools(ctx: Context) {
   return getCurrentTools(ctx.messages).map(tool => tool.name);
 }
 
-export function toolResults(ctx: Context | AgentSession, name = 'Agent'): string[] {
+export function toolResults(ctx: Context | AgentSession, name = 'agent'): string[] {
   return ctx.messages.flatMap(message => message.role === 'toolResult' && message.toolName === name
     ? [message.content.map(block => block.type === 'text' ? block.text : '').join('')]
     : []);
@@ -77,7 +77,7 @@ export function receiptId(receipt: string, nested = false) {
 }
 
 export function poll(receipt: string, nested = false) {
-  return fauxToolCall('get_subagent_result', { agent_id: receiptId(receipt, nested), wait: true });
+  return fauxToolCall('agent_result', { agent_id: receiptId(receipt, nested), wait: true });
 }
 
 type Reply = string | FauxContentBlock | FauxContentBlock[] | AssistantMessage;
@@ -144,7 +144,7 @@ export async function runPrintMode(options: RunOptions) {
     const resourceLoader = new DefaultResourceLoader({
       cwd, agentDir, eventBus: options.eventBus,
       additionalExtensionPaths: [extension, ...(options.extensionPaths ?? [])],
-      systemPromptOverride: () => 'Delegate work with Agent and report the results.',
+      systemPromptOverride: () => 'Delegate work with the agent tool and report the results.',
       noPromptTemplates: true, noThemes: true, noContextFiles: true,
     });
     await resourceLoader.reload();

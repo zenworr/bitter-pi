@@ -117,13 +117,13 @@ for (const mode of [
       const code =
         mode === "cleanup"
           ? n === 1
-            ? `for(const label of ['temporary','intentional']) await tools.background_run({command:'sleep 60',label});return 'ready'`
-            : `const {items}=await tools.background_list({});const target=items.find(x=>x.label==='temporary');const r=await tools.background_cancel({id:target.id});return {cancelled:r.changed,kept:items.find(x=>x.label==='intentional').label}`
+            ? `for(const label of ['temporary','intentional']) await tools.job_run({command:'sleep 60',label});return 'ready'`
+            : `const {items}=await tools.job_list({});const target=items.find(x=>x.label==='temporary');const r=await tools.job_cancel({id:target.id});return {cancelled:r.changed,kept:items.find(x=>x.label==='intentional').label}`
           : mode === "mcp"
-            ? `return await tools.background_watch({tool:'mcp__inbox__history',args:{},intervalSeconds:1,filter:'.structuredContent.messages[]|select(.author=="Alex")|.text'})`
+            ? `return await tools.job_watch({tool:'mcp__inbox__history',args:{},intervalSeconds:1,filter:'.structuredContent.messages[]|select(.author=="Alex")|.text'})`
             : ["idle-job", "cancel-tree", "stale-token"].includes(mode)
-              ? `return await tools.background_run({command:"while ! test -f gate; do sleep .02; done; printf fixture-job-value; exit 23",wakeOnExit:true})`
-              : `const name=(await searchTools('ticket-reader')).find(t=>t.name==='ticket_reader').name; const ids=[]; for (const v of ['blue-evidence','green-evidence']) ids.push((await tools.background_watch({tool:v==='blue-evidence'?'ticket-reader':name,args:{v},filter:'.'})).id); return ids`;
+              ? `return await tools.job_run({command:"while ! test -f gate; do sleep .02; done; printf fixture-job-value; exit 23",wakeOnExit:true})`
+              : `const name=(await searchTools('ticket-reader')).find(t=>t.name==='ticket_reader').name; const ids=[]; for (const v of ['blue-evidence','green-evidence']) ids.push((await tools.job_watch({tool:v==='blue-evidence'?'ticket-reader':name,args:{v},filter:'.'})).id); return ids`;
       if (n === 1 || (mode === "cleanup" && n === 3)) return { code };
       if (n === 2 && ["busy-pair", "reject-draft", "dispose-ready"].includes(mode))
         await new Promise((resolve) => { unblock = resolve; });

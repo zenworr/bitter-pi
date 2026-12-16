@@ -138,7 +138,7 @@ function renderers(key, lookup) {
       const args = /** @type {Fields} */ (input ?? {});
       if (context.expanded) {
         const lines = Object.entries(args).map(([k, v]) => k + ": " + (typeof v === "string" ? v : JSON.stringify(v)));
-        return new Text(theme.fg("toolTitle", "background_" + key) + "\n" + display(lines.join("\n")), 0, 0);
+        return new Text(theme.fg("toolTitle", "job_" + key) + "\n" + display(lines.join("\n")), 0, 0);
       }
       if (!context.isPartial) return empty;
       return row(theme, "pending", callName(args));

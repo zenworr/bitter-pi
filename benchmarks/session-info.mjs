@@ -73,7 +73,7 @@ async function measure(rows, modelRuntime, model, expected) {
   try {
     await session.bindExtensions({ mode: 'rpc' });
     const ctx = session.extensionRunner.createToolContext('measure', undefined);
-    const tool = session.getToolDefinition('session_info');
+    const tool = session.getToolDefinition('session');
     const info = () => tool.execute('measure', {}, undefined, undefined, ctx);
     global.gc();
     const initial = heap(), start = now();
