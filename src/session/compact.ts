@@ -23,7 +23,14 @@ export function registerCompact(pi: ExtensionAPI) {
   const dispatch = 'bitter-session-continue';
   let pending: Request | undefined;
   let ready: string | undefined;
-  function clear() { pending = undefined; ready = undefined; }
+  // A host may not bind command waitForIdle, and Pi can become idle between
+  // consecutive cuts. Keep the dispatch alive through the final settled run.
+  let chain: PromiseWithResolvers<void> | undefined;
+  function finish() { chain?.resolve(); chain = undefined; }
+  function clear() {
+    pending = undefined;
+    if (ready) { ready = undefined; finish(); }
+  }
   pi.registerTool({
     name: 'session_compact', label: 'Compact session', exposure: 'model-only',
     description: 'Compact this session using Pi and continue once after success or failure, unless cancelled. May consume provider quota. Call alone as the last tool of the turn.',
@@ -44,7 +51,7 @@ export function registerCompact(pi: ExtensionAPI) {
   pi.on('session_before_switch', clear);
   pi.on('session_before_fork', clear);
   pi.on('session_before_tree', clear);
-  pi.on('session_shutdown', clear);
+  pi.on('session_shutdown', () => { clear(); finish(); });
   // Pi may already compact at the threshold before reaching agent_settled.
   pi.on('session_compact', () => { if (pending) pending.outcome = success; });
   pi.on('session_compact_failed', event => {
@@ -58,15 +65,17 @@ export function registerCompact(pi: ExtensionAPI) {
     description: 'Internal: deliver a pending session_compact result if not superseded.',
     async handler(_args, ctx) {
       const content = ready;
+      if (!content) return;
       ready = undefined;
-      if (!content || !ctx.isIdle() || ctx.hasPendingMessages()) return;
+      if (!ctx.isIdle() || ctx.hasPendingMessages()) return finish();
+      const final = chain ??= Promise.withResolvers<void>();
       pi.sendMessage({ customType: 'bitter-pi:compact', content, display: false }, { triggerTurn: true });
-      await ctx.waitForIdle(); // Keep print and RPC hosts alive through the continuation.
+      await final.promise;
     },
   });
   pi.on('agent_settled', async (event, ctx) => {
     const request = pending;
-    if (!request) return;
+    if (!request) return finish();
     try {
       if (event.aborted || !ctx.isIdle() || ctx.hasPendingMessages()) return;
       // Manual compaction waits for idle. Here Pi is idle but still defers a
@@ -79,6 +88,9 @@ export function registerCompact(pi: ExtensionAPI) {
         ready = content;
         pi.sendUserMessage(`/${dispatch}`, { expandPromptTemplates: true });
       }
-    } finally { if (pending === request) pending = undefined; }
+    } finally {
+      if (pending === request) pending = undefined;
+      if (!ready) finish();
+    }
   });
 }

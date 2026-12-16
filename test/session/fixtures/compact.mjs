@@ -86,6 +86,8 @@ export async function compactFixture(t, options = {}) {
     tools.push(getCurrentTools(messages).map(t => t.name));
     chats.push(request.input);
     const next = replies.shift() ?? { content: 'Finished.' };
+    if (next.onRequest) await next.onRequest();
+    if (next.delayed) await setImmediate();
     return assistant(next.content, next.tokens);
   }
   modelRuntime.streamSimple = (target, { messages }, opts) => {
@@ -124,7 +126,8 @@ export async function compactFixture(t, options = {}) {
       services, sessionManager: target.sessionManager, sessionStartEvent: target.sessionStartEvent,
       model, noTools: options.code ? undefined : 'builtin',
     });
-    await result.session.bindExtensions({ mode: 'rpc', onError: error => errors.push(error.error) });
+    // No commandContextActions: as in delegated Agents, ctx.waitForIdle() is a no-op.
+    await result.session.bindExtensions({ onError: error => errors.push(error.error) });
     result.session.subscribe(event => {
       if (['agent_start', 'agent_end', 'agent_settled', 'compaction_start', 'compaction_end'].includes(event.type))
         events.push(event);
@@ -142,13 +145,7 @@ export async function compactFixture(t, options = {}) {
     get continuations() { return this.entries.filter(e => e.type === 'custom_message'); },
     async run(input = task) {
       await runtime.session.prompt(input);
-      // ctx.compact is callback-based. Both prompt() and waitForIdle() can resolve
-      // before its completion callback submits the custom turn. Let those callbacks
-      // run, wait for real Pi idle, then observe any further queued work.
-      await setImmediate();
-      await runtime.session.waitForIdle();
-      await setImmediate();
-      assert(runtime.session.isIdle);
+      assert(runtime.session.isIdle, 'prompt returned before the session settled');
     },
   };
 }
