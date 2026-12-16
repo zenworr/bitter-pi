@@ -201,16 +201,16 @@ export class Agents {
         usage: (usage, provider, model) => {
           if (j.settled) return;
           this.usage(j, usage);
-          if (!this.settings.reportUsage || !usage.totalTokens && !usage.cost.total) return;
+          if (!this.settings.reportUsage || (!usage.totalTokens && !usage.cost.total)) return;
           const key = JSON.stringify([provider, model]);
           const charge = charges.get(key);
           if (charge) add(charge.usage, usage);
-          else charges.set(key, { provider, model, usage: add(undefined, usage) });
+          else charges.set(key, { provider, model, note: j.type, usage: add(undefined, usage) });
         },
         compact: (reason, tokensBefore) => this.emit('compacted', j, { reason, tokensBefore }),
       });
     } catch (error) { if (!signal.aborted) j.error = errorText(error); }
-    if (charges.size) this.records.report(j, charges.values());
+    if (charges.size) this.records.report(j.anchor, charges.values());
     const children = j.profile.allowedSubagents ? this.list(j) : [];
     for (const k of children) if (!k.settled) this.stop(k);
     if (children.some(k => !k.settled || k.abandoned)) {

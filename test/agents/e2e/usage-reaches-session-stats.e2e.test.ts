@@ -4,8 +4,12 @@ import {
   createAssistantMessageEventStream, fauxAssistantMessage, fauxProvider, fauxToolCall,
   type ToolCall, type Usage,
 } from '@earendil-works/pi-ai';
-import { createEventBus, SessionManager, type AgentSession } from '@earendil-works/pi-coding-agent';
-import { expect, it, vi } from 'vitest';
+import {
+  createAgentSession, createEventBus, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager,
+  type AgentSession,
+} from '@earendil-works/pi-coding-agent';
+import { expect, it, onTestFinished, vi } from 'vitest';
+import agents from '../../../extensions/agents.ts';
 import { agentCall, project, runPrintMode, toolResults, type Responder } from '../helpers/print-mode-runner.ts';
 
 // Distinct components and exactly representable costs make even small duplicate charges visible.
@@ -33,10 +37,12 @@ function expectDelta(before: Stats, after: Stats, n: number, reply = usage(0)) {
 interface Turn {
   units: number;
   cost?: Usage['cost'];
+  totalTokens?: 0 | 'missing';
   tool?: ToolCall;
   reason?: 'length' | 'error' | 'aborted';
   provider?: string;
   model?: string;
+  responseModel?: string;
   wait?: (signal: AbortSignal) => Promise<void>;
 }
 
@@ -67,11 +73,16 @@ async function metered(turns: Turn[], options: {
           snapshots.push(parent.getSessionStats());
           if (!turn) throw Error('Unexpected extra child inference');
           const reason = turn.reason ?? (turn.tool ? 'toolUse' : 'stop');
+          const billed = usage(turn.units);
+          if (turn.cost) billed.cost = turn.cost;
+          // Some providers omit the required total or leave its zero initializer untouched.
+          if (turn.totalTokens === 'missing') Reflect.deleteProperty(billed, 'totalTokens');
+          else if (turn.totalTokens !== undefined) billed.totalTokens = turn.totalTokens;
           const message = {
             ...fauxAssistantMessage(turn.tool ?? 'metered answer', { stopReason: reason,
               errorMessage: reason === 'error' ? 'invalid request: rejected' : undefined }),
             api: model.api, provider: turn.provider ?? model.provider, model: turn.model ?? model.id,
-            usage: { ...usage(turn.units), cost: turn.cost ?? usage(turn.units).cost },
+            responseModel: turn.responseModel, usage: billed,
           };
           const stream = createAssistantMessageEventStream();
           stream.push({ type: 'start', partial: message });
@@ -184,6 +195,17 @@ it('groups nonconsecutive responses by actual provider and model, not the select
   }
 });
 
+it('prefers responseModel when a single requested model routes to different response models', async () => {
+  const { launch, entries } = await metered([
+    { units: 1, responseModel: 'reader-a', tool: read() }, { units: 2, responseModel: 'reader-b', tool: read() },
+    { units: 4, responseModel: 'reader-a' },
+  ]);
+  await expect(launch()).resolves.toMatchObject({ status: 'completed' });
+  expect(entries()).toHaveLength(2);
+  expect(entries()).toContainEqual(expect.objectContaining(charge(5, 'meter', 'metered', 'reader-a')));
+  expect(entries()).toContainEqual(expect.objectContaining(charge(2, 'meter', 'metered', 'reader-b')));
+});
+
 it.each(['error', 'length', 'aborted'] as const)('includes the terminal %s response and earlier work once', async reason => {
   const { launch, entries } = await metered([{ units: 1, tool: read() }, { units: 2, reason }]);
   await expect(launch()).resolves.toMatchObject({ status: 'error', modelStopReason: reason });
@@ -197,6 +219,18 @@ it('keeps token-only and cost-only charges even when the other component is zero
   expect(entries()).toMatchObject([
     { usage: { ...usage(1), cost: usage(0).cost } }, { usage: { ...usage(0), cost: usage(2).cost } },
   ]);
+});
+
+it.each(['missing', 0] as const)('counts positive token components at zero cost with totalTokens=%s', async totalTokens => {
+  const cost = usage(0).cost;
+  const { parent, launch, entries } = await metered([{ units: 1, totalTokens, cost }]);
+  const before = parent.getSessionStats();
+  await expect(launch()).resolves.toMatchObject({ status: 'completed' });
+  const { input, output, cacheRead, cacheWrite } = usage(1);
+  expect(entries()).toMatchObject([{ kind: 'subagent', usage: { input, output, cacheRead, cacheWrite, cost } }]);
+  const after = parent.getSessionStats();
+  expect(after.tokens.total - before.tokens.total).toBe(input + output + cacheRead + cacheWrite);
+  expect(after.cost).toBe(before.cost);
 });
 
 it('does not invent a charge for an unmetered failure', async () => {
@@ -303,6 +337,64 @@ it('attributes the complete invocation to the input in effect when the child fin
     expect(entries()).toHaveLength(1);
   } finally { stream.release(); }
 });
+
+it('parks a completion while an earlier session_tree handler holds the new leaf before Agents refreshes', async () => {
+  // The print-mode helper loads Agents first. Use ordered SDK factories to expose the navigation race.
+  const { cwd, agentDir, profile } = project({ rememberAgents: false });
+  profile('meter', 'extensions: false');
+  vi.stubEnv('HOME', agentDir).stubEnv('PI_CODING_AGENT_DIR', agentDir);
+  onTestFinished(() => { vi.unstubAllEnvs(); });
+  const tree = SessionManager.inMemory(cwd);
+  const root = tree.appendCustomEntry('root');
+  const sibling = tree.appendCustomEntry('sibling');
+  tree.branch(root);
+  tree.appendCustomEntry('original');
+  const stream = pause();
+  const faux = fauxProvider({ models: [{ id: 'reader' }] });
+  faux.setResponses([async (_, options) => {
+    await stream.wait(options!.signal!);
+    return fauxAssistantMessage('metered answer');
+  }]);
+  const modelRuntime = await ModelRuntime.create({ refreshOnCreate: false, modelsPath: null });
+  modelRuntime.registerNativeProvider(faux.provider);
+  await modelRuntime.setRuntimeApiKey('faux', 'test');
+  const settingsManager = SettingsManager.inMemory({ retry: { enabled: false } }, { projectTrusted: true });
+  let pausedAt: string | null | undefined;
+  const resourceLoader = new DefaultResourceLoader({
+    cwd, agentDir, settingsManager, noContextFiles: true, noSkills: true,
+    extensionFactories: [pi => {
+      pi.on('session_tree', async event => {
+        if (event.newLeafId !== sibling) return;
+        pausedAt = tree.getLeafId();
+        stream.release();
+        await result; // Agents has not received session_tree yet, but Pi already changed branches.
+      });
+    }, agents],
+  });
+  await resourceLoader.reload();
+  const { session } = await createAgentSession({
+    cwd, agentDir, modelRuntime, model: faux.getModel(), sessionManager: tree, settingsManager, resourceLoader,
+  });
+  onTestFinished(async () => {
+    stream.release();
+    try { await session.extensionRunner.emit({ type: 'session_shutdown', reason: 'quit' }); }
+    finally { session.dispose(); }
+  });
+  await session.bindExtensions({});
+  const result = session.getToolDefinition('Agent')!.execute('test', task, undefined, undefined,
+    session.extensionRunner.createToolContext('test', undefined));
+  await stream.entered();
+  const dispatch = tree.getLeafId()!;
+  await session.navigateTree(sibling);
+  expect(pausedAt).toBe(sibling);
+  await expect(result).resolves.toMatchObject({ structuredContent: { status: 'completed' } });
+  expect.soft(tree.getBranch().filter(e => e.type === 'usage')).toEqual([]);
+  await session.navigateTree(dispatch);
+  const charges = tree.getBranch().filter(e => e.type === 'usage');
+  expect(charges).toMatchObject([{ kind: 'subagent', provider: 'faux', model: 'reader' }]);
+  expect(charges[0].usage.totalTokens).toBeGreaterThan(0);
+  expect(tree.getEntries().filter(e => e.type === 'usage')).toEqual(charges);
+}, 10_000);
 
 it('parks nested charges off branch and flushes once only on return to the dispatch branch', async () => {
   const stream = pause();
