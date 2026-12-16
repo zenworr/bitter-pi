@@ -34,7 +34,7 @@ function assertNoRequest(f) {
   assert.equal(f.summaries.length + f.native.length + f.cuts.length + f.continuations.length, 0);
 }
 
-test('ordinary prompt declares the standalone tool and its costs without triggering extra work', async t => {
+test('ordinary prompt declares standalone compaction and continuation without triggering extra work', async t => {
   const f = await compactFixture(t, { replies: [] });
   await f.run();
   assertNoRequest(f);
@@ -42,11 +42,12 @@ test('ordinary prompt declares the standalone tool and its costs without trigger
   const declaration = f.messages.flatMap(m => m.toolsAdded ?? []).find(tool => tool.name === 'session_compact');
   assert.match(declaration.description, /alone|standalone|by itself/i);
   assert.match(declaration.description, /last|final/i);
-  assert.match(declaration.description, /quota|cost|charge/i);
+  assert.match(declaration.description, /follow-up|continue|resume/i);
   assert.deepEqual(Object.keys(declaration.parameters.properties), ['instructions']);
   assert.equal(declaration.parameters.properties.instructions.type, 'string');
   assert.deepEqual(declaration.parameters.required ?? [], []);
   const help = `${declaration.description} ${declaration.parameters.properties.instructions.description}`;
+  assert.doesNotMatch(help, /quota|cost|charge/i);
   assert.match(help, /checkpoints/i);
   assert.match(help, /text/i);
 });
