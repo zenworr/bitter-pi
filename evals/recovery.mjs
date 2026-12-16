@@ -16,7 +16,7 @@ const result = ({ name, id }, text, isError) => ({
 async function fixture({ request, prior, runs = [], last, summary, task, ticket, expected }) {
   const sm = SessionManager.inMemory('/project'), hooks = {};
   let tool;
-  history({ registerTool: t => tool = t, on: (name, fn) => hooks[name] = fn, getActiveTools: () => ['history_file'] });
+  history({ registerTool: t => tool = t, on: (name, fn) => hooks[name] = fn, getActiveTools: () => ['history'] });
   const root = sm.appendMessage(user(request));
   sm.appendMessage(say('Discarded fork: code 912-S.'));
   sm.branch(root);
@@ -42,7 +42,7 @@ async function fixture({ request, prior, runs = [], last, summary, task, ticket,
   hooks.context_with_system({ messages });
   const on = convertToLlm(messages);
   assert.deepEqual(on, [off[0], on[1], off[1]]);
-  assert.match(contentText(on[1].content), /history_file/);
+  assert.match(contentText(on[1].content), /history tool includes messages and tool results from before compaction/);
 
   // Capture once, before either arm. No model-supplied path ever reaches the filesystem.
   let lines;
@@ -62,7 +62,7 @@ async function fixture({ request, prior, runs = [], last, summary, task, ticket,
     if (!schema || !args || typeof args !== 'object' || Array.isArray(args) ||
       Object.keys(args).some(k => !Object.hasOwn(schema.properties, k))) return null;
     try { validateToolCall(tools, b); } catch { return null; }
-    if (b.name === 'history_file') return JSON.stringify({ path, count: lines.length });
+    if (b.name === 'history') return JSON.stringify({ path, count: lines.length });
     // Use the raw path, not a coerced, resolved or normalized value.
     const src = files.get(args.path);
     if (!src || [args.offset, args.limit].some(n => n != null && (!Number.isSafeInteger(n) || n < 1))) return null;
@@ -91,7 +91,7 @@ async function run(f, arm, request) {
     messages.push(reply);
     for (const b of calls) {
       const data = f.serve(b);
-      if (b.name === 'history_file') score.history++;
+      if (b.name === 'history') score.history++;
       if (b.name === 'read') {
         score.reads++;
         // Literal exposure, not proof of use: even 'unknown' occurs in the task instruction.
@@ -108,13 +108,13 @@ async function run(f, arm, request) {
 
 async function check(row) {
   const f = await fixture(row), { expected, serve } = f;
-  const lookup = call('history_file', {}), read = call('read', { path });
+  const lookup = call('history', {}), read = call('read', { path });
   const data = serve(read), count = data.split('\n').length;
   assert.deepEqual(JSON.parse(serve(lookup)), { path, count });
   assert(!data.includes('Discarded fork') && data.includes(expected));
   assert.equal(f.on.some(m => contentText(m.content).includes(expected)), row.id === 'visible' || expected === 'unknown');
   assert.equal(serve(call('read', { path: 'ticket.txt' })), row.ticket ?? null);
-  for (const bad of [call('bash', {}), call('history_file', { path }), call('read', { path: [path] }),
+  for (const bad of [call('bash', {}), call('history', { path }), call('read', { path: [path] }),
     call('read', { path: '/project/../session/history.jsonl' }), call('read', { path, offset: 0 })]) {
     assert.equal(serve(bad), null);
   }

@@ -85,7 +85,7 @@ async function runPi(t, { rpc = false, short = false, repeat = false }) {
 for (const rpc of [false, true]) {
   for (const short of [false, true]) {
     const outcome = short ? 'short-session failure' : 'hook compaction';
-    test(`pi ${rpc ? '--mode rpc' : '-p'}: session_compact continues once after ${outcome}`, async t => {
+    test(`pi ${rpc ? '--mode rpc' : '-p'}: compact continues once after ${outcome}`, async t => {
       const { output, reason, calls, continuation, failures, entries } = await runPi(t, { rpc, short });
       if (!rpc) assert.deepEqual(output, [final]);
       assert.equal(reason, 'quit');
@@ -93,7 +93,7 @@ for (const rpc of [false, true]) {
       assert.deepEqual(entries.map(e => e.message?.role ?? e.type), [
         'user', 'assistant', 'toolResult', ...(short ? [] : ['compaction']), 'custom_message', 'assistant',
       ]);
-      assert.equal(entries[2].message.toolName, 'session_compact');
+      assert.equal(entries[2].message.toolName, 'compact');
       assert.equal(entries[2].message.isError, false);
       assert.equal(continuation, entries.at(-2).content);
       if (short) {
@@ -111,7 +111,7 @@ for (const rpc of [false, true]) {
   }
 }
 
-test('pi -p: waits for a delayed final answer after two consecutive session_compact calls', async t => {
+test('pi -p: waits for a delayed final answer after two consecutive compact calls', async t => {
   const { output, reason, calls, continuation, failures, entries } = await runPi(t, { repeat: true });
   assert.equal(reason, 'quit');
   assert.deepEqual(failures, []);

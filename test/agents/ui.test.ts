@@ -256,7 +256,7 @@ describe('fleet', () => {
     clock.mockReturnValue(60_000);
     const minute = component.render(80);
     expect(stripTerminalSequences(minute[0])).toMatch(/8 turns +17 tools +12k tok +48% ctx +1:00$/);
-    for (const tool of ['grep', 'read', undefined, 'background_watch', undefined]) {
+    for (const tool of ['grep', 'read', undefined, 'job_watch', undefined]) {
       work.lastTool = tool;
       refresh();
       expect(component.render(80)).toBe(minute);

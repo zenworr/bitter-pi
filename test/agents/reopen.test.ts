@@ -59,7 +59,7 @@ async function setup(settings = {}) {
   const call = (name: string, args: object) => parent.getToolDefinition(name)!.execute(
     'test', args, undefined, undefined, parent.extensionRunner.createToolContext('test', undefined));
   const agent = async (prompt = 'first task', resume?: string, options: { inherit_context?: boolean; isolated?: boolean } = {}) => {
-    const result = await call('Agent', { prompt, description: prompt, run_in_background: false, ...options,
+    const result = await call('agent', { prompt, description: prompt, run_in_background: false, ...options,
       ...(resume ? { resume, subagent_type: 'Plan', model: 'faux/parent', thinking: 'off' }
         : { name: 'review', subagent_type: 'audit', thinking: 'high' }) });
     const data = result.structuredContent as Pick<RecordData, 'id' | 'status' | 'error'>;
@@ -67,9 +67,9 @@ async function setup(settings = {}) {
     if (!resume) expect(data.status, data.error).toBe('completed');
     return data;
   };
-  const result = async (agent_id: string) => (await call('get_subagent_result', { agent_id })).structuredContent;
+  const result = async (agent_id: string) => (await call('agent_result', { agent_id })).structuredContent;
   const history = async (agent_id: string) =>
-    ((await call('subagent_history_file', { agent_id })).structuredContent as { path: string }).path;
+    ((await call('agent_history', { agent_id })).structuredContent as { path: string }).path;
   const records = () => parent.sessionManager.getBranch().flatMap(e =>
     e.type === 'custom' && e.customType === 'subagents:record' ? [e.data as RecordData] : []);
   const saved = () => records().at(-1)!;
@@ -88,7 +88,7 @@ it.each([false, true])('refreshes once after queue promotion, before preflight f
   const t = await setup({ maxConcurrentForeground: 1 });
   const spawn = vi.spyOn(Agents.prototype, 'spawn');
   onTestFinished(() => spawn.mockRestore());
-  const launch = (prompt: string) => t.call('Agent', { prompt, description: prompt, subagent_type: 'audit', run_in_background: false });
+  const launch = (prompt: string) => t.call('agent', { prompt, description: prompt, subagent_type: 'audit', run_in_background: false });
   const calls = [launch('first'), launch('second')];
   const app = spawn.mock.contexts[0] as Agents;
   const [first, second] = app.list();
@@ -138,7 +138,7 @@ it('keeps own and inclusive lifetime usage through warm and cold resumes, chargi
   // Powers of two identify each response even when parent and leaf share a model.
   const usage = (n: number) => ({ input: n, output: 2 * n, cacheRead: 3 * n, cacheWrite: 4 * n, totalTokens: 10 * n,
     cost: { input: n / 1024, output: n / 512, cacheRead: n / 256, cacheWrite: n / 128, total: 15 * n / 1024 } });
-  const replies = [fauxToolCall('Agent', { subagent_type: 'leaf', description: 'inspect', prompt: 'inspect', run_in_background: false }),
+  const replies = [fauxToolCall('agent', { subagent_type: 'leaf', description: 'inspect', prompt: 'inspect', run_in_background: false }),
     'leaf answer', 'first answer', 'warm answer', 'cold answer'];
   const counts: number[] = [];
   t.parent.modelRuntime.registerProvider(model.provider, {
@@ -160,10 +160,10 @@ it('keeps own and inclusive lifetime usage through warm and cold resumes, chargi
   const first = await t.agent();
   expect(first).toMatchObject({ result: 'first answer', ...totals(5) });
   const { id } = first;
-  const description = t.parent.getToolDefinition('get_subagent_result')!.description;
+  const description = t.parent.getToolDefinition('agent_result')!.description;
   expect(description).toMatch(/\bownUsage\b/);
   expect(description).toMatch(/\busage\b/);
-  const fetched = await t.call('get_subagent_result', { agent_id: id });
+  const fetched = await t.call('agent_result', { agent_id: id });
   expect(fetched.structuredContent).toMatchObject(totals(5));
   expect(fetched).not.toHaveProperty('usage');
   expect(contentText(fetched.content)).not.toMatch(/usage|totalTokens|cacheRead|cost/i);
@@ -307,9 +307,9 @@ it('does not strand the fleet, hold a slot or issue a request when its first che
   const t = await setup();
   const write = vi.spyOn(t.parent.sessionManager, 'appendCustomEntry').mockImplementationOnce(() => { throw Error('disk full'); });
   try {
-    const launch = await t.call('Agent', { prompt: 'first', description: 'failed write', subagent_type: 'audit' });
+    const launch = await t.call('agent', { prompt: 'first', description: 'failed write', subagent_type: 'audit' });
     expect(launch.structuredContent).toMatchObject({ status: 'error', error: 'disk full' });
-    expect((await t.call('get_subagent_result', {})).structuredContent).toEqual([]);
+    expect((await t.call('agent_result', {})).structuredContent).toEqual([]);
     expect(t.faux.state.callCount).toBe(0);
   } finally { write.mockRestore(); }
   expect(await t.agent('retry')).toMatchObject({ result: 'answer one' });
@@ -393,14 +393,14 @@ it('keeps the original parent grant on live resume, but cannot regrant it on col
   t.faux.setResponses(Array.from({ length: 5 }, () => ctx => {
     const last = ctx.messages.at(-1);
     if (last?.role === 'toolResult') {
-      const { path } = JSON.parse(toolResults(ctx, 'parent_history_file').at(-1)!);
+      const { path } = JSON.parse(toolResults(ctx, 'parent_history').at(-1)!);
       paths.push(path);
       snapshots.push(texts(path));
       return fauxAssistantMessage('read');
     }
-    grants.push(tools(ctx).includes('parent_history_file'));
+    grants.push(tools(ctx).includes('parent_history'));
     if (grants.length === 3) return fauxAssistantMessage('cold');
-    return fauxAssistantMessage([fauxToolCall('parent_history_file', {})], { stopReason: 'toolUse' });
+    return fauxAssistantMessage([fauxToolCall('parent_history', {})], { stopReason: 'toolUse' });
   }));
   const { id } = await t.agent('start', undefined, { inherit_context: true });
   user(t.parent.sessionManager, 'later parent');

@@ -32,7 +32,7 @@ async function fixture(sm = SessionManager.inMemory()) {
     on(event, handler) { if (event === 'session_start') starts.push(handler); },
     getThinkingLevel: () => ctx.thinkingLevel, getSettings: () => structuredClone(settings),
   });
-  const tool = tools.find(t => t.name === 'session_info');
+  const tool = tools.find(t => t.name === 'session');
   async function info() {
     const result = await tool.execute('info', {}, undefined, undefined, ctx);
     assert.ok(!result.isError);
@@ -49,7 +49,7 @@ async function fixture(sm = SessionManager.inMemory()) {
   return { sm, settings, ctx, tool, info, starts };
 }
 
-test('session_info is a read-only, no-argument direct tool with structured output and no prompt guidelines', async () => {
+test('session is a read-only, no-argument direct tool with structured output and no prompt guidelines', async () => {
   const { tool, info } = await fixture();
   assert.equal(tool.exposure ?? 'direct', 'direct');
   assert.equal(tool.annotations?.readOnlyHint, true);

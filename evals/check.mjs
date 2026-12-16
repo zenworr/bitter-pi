@@ -124,12 +124,12 @@ export async function check(load, surface) {
       assert(!matches() && !matches(call, call) && !matches({ ...call, name: 'codemode' }), id);
       assert(!change({ unexpected: true }), id);
       for (const key of Object.keys(call.arguments)) assert(!change({ [key]: null }), id + ':' + key);
-      if (call.name === 'Agent') {
+      if (call.name === 'agent') {
         const { subagent_type, ...withoutProfile } = call.arguments;
         assert.equal(matches({ ...call, arguments: withoutProfile }), !!call.arguments.resume);
       }
       if (id === 'join') assert(change({ wait: true, agent_id: ['cli-docs', 'API-DOCS'] }) && !change({ wait: 'any' }));
-      if (call.name === 'background_watch') {
+      if (call.name === 'job_watch') {
         if (call.arguments.filter) checkFilter(row, surface(id).tools);
         else assert(!change({ filter: '.' }), id);
         assert(!change({ timeoutSeconds: call.arguments.timeoutSeconds + 1 }), id);

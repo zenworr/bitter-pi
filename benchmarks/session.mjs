@@ -2,9 +2,9 @@ import { createReadStream } from 'node:fs';
 import { createInterface } from 'node:readline';
 
 const known = new Set(['read', 'bash', 'edit', 'write', 'grep', 'find', 'ls', 'codemode', 'tool_search',
-  'web_search', 'web_fetch', 'history_file', 'global_history_file', 'store_keys', 'Agent',
-  'subagent_history_file', 'parent_history_file', 'get_subagent_result', 'steer_subagent', 'stop_subagent',
-  'background_run', 'background_watch', 'background_read', 'background_list', 'background_cancel']);
+  'web_search', 'web_fetch', 'history', 'archive', 'session', 'compact', 'store_keys', 'agent',
+  'agent_history', 'parent_history', 'agent_result', 'agent_steer', 'agent_stop',
+  'job_run', 'job_watch', 'job_read', 'job_list', 'job_cancel']);
 const safeName = name => known.has(name) ? name : 'other';
 const timed = ms => Number.isFinite(ms) && ms >= 0;
 const oversizedAboveChars = 10_000;

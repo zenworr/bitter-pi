@@ -175,7 +175,7 @@ async function measure(size, paths) {
 
 // Compare individual prompts, not medians: a single extra full-history pass matters.
 function checkIdle(core, candidate) {
-  for (const name of ['Agent', 'background_run', 'history_file', 'global_history_file', 'session_info', 'session_compact']) {
+  for (const name of ['agent', 'job_run', 'history', 'archive', 'session', 'compact']) {
     assert(candidate.declared.includes(name), `missing declaration: ${name}`);
   }
   assert(candidate.indirect.includes('store_keys'), 'expected Code Mode-only store_keys');

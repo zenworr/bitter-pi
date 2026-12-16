@@ -23,15 +23,15 @@ export default (pi) => {
   const provider = fauxProvider({ tokensPerSecond: 100000 });
   let id;
   pi.on('tool_execution_end', e => {
-    if (e.toolName === 'background_run') id = JSON.parse(e.result.content[0].text).id;
+    if (e.toolName === 'job_run') id = JSON.parse(e.result.content[0].text).id;
   });
   provider.setResponses([
-    reply(call('background_run', {label: 'Format check', timeoutSeconds: 30,
+    reply(call('job_run', {label: 'Format check', timeoutSeconds: 30,
       command: 'printf done; while ! test -f gate; do sleep .05; done; exit 7'}), {stopReason: 'toolUse'}),
-    () => reply(call('background_watch', {jobId: id}), {stopReason: 'toolUse'}),
-    () => reply(call('background_read', {id, view: 'status', waitSeconds: 1}), {stopReason: 'toolUse'}),
-    () => reply(call('background_read', {id, view: 'new'}), {stopReason: 'toolUse'}),
-    () => reply(call('background_read', {id, view: 'new'}), {stopReason: 'toolUse'}),
+    () => reply(call('job_watch', {jobId: id}), {stopReason: 'toolUse'}),
+    () => reply(call('job_read', {id, view: 'status', waitSeconds: 1}), {stopReason: 'toolUse'}),
+    () => reply(call('job_read', {id, view: 'new'}), {stopReason: 'toolUse'}),
+    () => reply(call('job_read', {id, view: 'new'}), {stopReason: 'toolUse'}),
     reply('WAITING'), reply('RESUMED'),
   ]);
   pi.registerProvider(provider.provider);
@@ -122,7 +122,7 @@ export default (pi) => {
             until("TUI-IDLE", m)
             compact = screen_since(m)
             assert re.search(r"▶ Format check · \d+:\d\d · 4 B", compact), compact[-1500:]
-            assert not any(s in compact for s in ("printf done", "job_", "watch_", "background_run"))
+            assert not any(s in compact for s in ("printf done", "job_", "watch_", "job_run"))
             m = len(seen)
             send("\x0f")  # Ctrl+O: raw command, arguments and JSON
             until("command: printf done; while ! test -f gate", m)

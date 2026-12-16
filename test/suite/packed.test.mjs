@@ -24,13 +24,13 @@ test('the bundled Pi CLI loads the packed suite without a build or node_modules'
     export default pi => pi.on('session_start', () => {
       writeFileSync('loaded.json', JSON.stringify(pi.getAllTools().map(t => [t.name,t.exposure])));
     });`);
-  const tools = ['Agent', 'get_subagent_result', 'stop_subagent', 'steer_subagent', 'subagent_history_file',
-    'background_run', 'background_watch', 'background_list', 'background_read', 'background_cancel',
-    'history_file', 'global_history_file', 'store_keys', 'session_info', 'session_compact'];
+  const tools = ['agent', 'agent_result', 'agent_stop', 'agent_steer', 'agent_history',
+    'job_run', 'job_watch', 'job_list', 'job_read', 'job_cancel',
+    'history', 'archive', 'store_keys', 'session', 'compact'];
   for (const [extensions, expected] of [
     [undefined, tools],
-    [['extensions/history.ts'], ['history_file']],
-    [['extensions/session.ts'], ['session_info', 'session_compact']],
+    [['extensions/history.ts'], ['history']],
+    [['extensions/session.ts'], ['session', 'compact']],
   ]) {
     writeFileSync(join(cwd, 'settings.json'), JSON.stringify({ packages: [{ source, extensions }], defaultTools: ['+codemode'] }));
     const result = join(cwd, 'loaded.json');
@@ -41,9 +41,9 @@ test('the bundled Pi CLI loads the packed suite without a build or node_modules'
     });
     const loaded = new Map(JSON.parse(readFileSync(result)));
     assert.deepEqual(tools.filter(k => loaded.has(k)), expected);
-    if (expected.includes('session_info')) {
-      assert.equal(loaded.get('session_info'), 'direct');
-      assert.equal(loaded.get('session_compact'), 'model-only');
+    if (expected.includes('session')) {
+      assert.equal(loaded.get('session'), 'direct');
+      assert.equal(loaded.get('compact'), 'model-only');
     }
     assert(!loaded.has('SubagentWorkflow'));
     if (!extensions) assert.equal(loaded.get('store_keys'), 'codemode');

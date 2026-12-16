@@ -80,7 +80,7 @@ Work only in ${cwd}, never in ${worktreeBase}, even if other instructions name t
 
 export function inherited(job: Job): string {
   if (!job.isolated || !job.inheritContext || !job.parentHistory) return '';
-  if (job.profile.disallowedTools?.includes('parent_history_file')) return '';
+  if (job.profile.disallowedTools?.includes('parent_history')) return '';
   const { manager, leaf, session } = job.parentHistory;
   if (!leaf || session !== manager.getSessionId() || manager.getEntry(leaf.id) !== leaf) return '';
   const parts: string[] = [];

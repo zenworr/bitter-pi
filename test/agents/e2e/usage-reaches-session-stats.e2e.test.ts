@@ -111,7 +111,7 @@ async function metered(turns: Turn[], options: {
       parent.extensionRunner.createToolContext('test', signal));
     return result.structuredContent;
   }
-  const launch = (args = {}, signal?: AbortSignal) => call('Agent', { ...task, ...args }, signal);
+  const launch = (args = {}, signal?: AbortSignal) => call('agent', { ...task, ...args }, signal);
   const entries = () => sessionManager.getEntries().filter(e => e.type === 'usage');
   return { parent, sessionManager, snapshots, live, completed, call, launch, entries, requests, manager: run.manager };
 }
@@ -132,7 +132,7 @@ it.each([
   expect(live).toMatchObject([{ usage: usage(1) }, { usage: usage(2) }]);
   expect(entries()).toMatchObject(expected ? [charge(expected)] : []);
   const tool = parent.messages.find(m => m.role === 'toolResult');
-  expect(tool).toMatchObject({ toolName: 'Agent', isError: false });
+  expect(tool).toMatchObject({ toolName: 'agent', isError: false });
   expect(tool?.usage).toBeUndefined();
   const last = parent.messages.at(-1);
   if (last?.role !== 'assistant') throw Error('Missing final parent reply');
@@ -180,7 +180,7 @@ it('persists one delta per invocation, not per turn, lifetime total, or result r
   expect(sessionManager.getEntries().length - afterLong).toBe(afterLong - start);
   await expect(launch({ resume: 'meter' })).resolves.toMatchObject({ status: 'completed' });
   for (let i = 0; i < 2; i++) {
-    await expect(call('get_subagent_result', { agent_id: 'meter' })).resolves.toMatchObject({ status: 'completed' });
+    await expect(call('agent_result', { agent_id: 'meter' })).resolves.toMatchObject({ status: 'completed' });
   }
   expect(snapshots).toHaveLength(13);
   expectDelta(before, snapshots[11], 12);
@@ -356,7 +356,7 @@ it.each(['caller', 'stop', 'timeout', 'shutdown'])('includes usage reported whil
     const signal = await stream.entered();
     expect(entries()).toEqual([]);
     if (mode === 'caller') caller.abort();
-    if (mode === 'stop') await call('stop_subagent', { agent_id: 'meter' });
+    if (mode === 'stop') await call('agent_stop', { agent_id: 'meter' });
     if (mode === 'shutdown') await parent.extensionRunner.emit({ type: 'session_shutdown', reason: 'quit' });
     if (mode === 'timeout') {
       await vi.advanceTimersByTimeAsync(60_000);
@@ -457,7 +457,7 @@ it('parks a completion while an earlier session_tree handler holds the new leaf 
     finally { session.dispose(); }
   });
   await session.bindExtensions({});
-  const result = session.getToolDefinition('Agent')!.execute('test', task, undefined, undefined,
+  const result = session.getToolDefinition('agent')!.execute('test', task, undefined, undefined,
     session.extensionRunner.createToolContext('test', undefined));
   await stream.entered();
   const dispatch = tree.getLeafId()!;

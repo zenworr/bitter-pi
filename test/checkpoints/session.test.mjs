@@ -238,7 +238,7 @@ async function fixture(t, model, options = {}) {
       uiContext: options.ui,
       onError: (e) => errors.push(e.error),
     });
-    const active = options.lookup ? ['history_file', lookup.name] : ['history_file'];
+    const active = options.lookup ? ['history', lookup.name] : ['history'];
     if (!options.wireKey) assert.deepEqual(session.getActiveToolNames().sort(), active);
     return session;
   };
@@ -299,7 +299,7 @@ for (const model of [codex, claude, anthropic]) {
       assert.deepEqual(getCurrentTools(systems).find((tool) => tool.name === lookup.name), lookup);
     }
     for (const request of f.sent) {
-      assert.deepEqual((request.tools ?? request.input[0].tools).toSorted(), ['history_file', lookup.name]);
+      assert.deepEqual((request.tools ?? request.input[0].tools).toSorted(), ['history', lookup.name]);
     }
     assert.deepEqual(f.sm.getBranch()[0].message.toolsAdded, oldTools);
     assert.deepEqual(f.sm.getBranch().find((e) => e.type === 'compaction').systemMessage.toolsAdded, oldTools);
@@ -343,23 +343,23 @@ for (const model of [codex, claude, anthropic]) {
       const session = await f.reopen(model);
       await session.prompt('Continue.');
       const wire = f.sent.at(-1);
-      assert.match(JSON.stringify(wire), /history_file includes messages and tool results from before compaction/);
-      assert.doesNotMatch(JSON.stringify(session.messages), /history_file includes messages and tool results from before compaction/);
+      assert.match(JSON.stringify(wire), /The history tool includes messages and tool results from before compaction/);
+      assert.doesNotMatch(JSON.stringify(session.messages), /The history tool includes messages and tool results from before compaction/);
       if (model === codex) {
-        assert.deepEqual(wire.input[0].tools, ['history_file']);
+        assert.deepEqual(wire.input[0].tools, ['history']);
         assert.deepEqual(
           wire.input.find((x) => x.type === 'compaction'),
           item,
         );
       } else {
-        assert.deepEqual(wire.tools, ['history_file']);
+        assert.deepEqual(wire.tools, ['history']);
         assert.deepEqual((wire.frames?.[0].message ?? wire.messages[0]).content[0], block);
         if (model === anthropic) assert.deepEqual(wire.betas, ['base', 'compact-2026-09-04']);
       }
       const other = await f.reopen(model === codex ? claude : codex);
       assert.equal(f.handoffs.length, 0);
       await other.prompt('Switch.');
-      assert.equal(JSON.stringify(f.sent.at(-1)).match(/history_file includes messages and tool results from before compaction/g)?.length, 1);
+      assert.equal(JSON.stringify(f.sent.at(-1)).match(/The history tool includes messages and tool results from before compaction/g)?.length, 1);
       if (model === codex) {
         assert.equal(f.handoffs[0].model.id, codex.id);
         assert.doesNotMatch(
@@ -518,12 +518,12 @@ for (const provider of ['openai', 'openai-codex']) {
     const next = await f.reopen(model);
     await next.prompt(prompts[2]);
     const replay = sequence(f.sent[0]);
-    assert.match(replay[prompts.length + 1], /history_file includes messages and tool results from before compaction/);
+    assert.match(replay[prompts.length + 1], /The history tool includes messages and tool results from before compaction/);
     assert.deepEqual(replay, [...prompts, item, replay[prompts.length + 1], prompts[2]]);
     await next.prompt('Continue.');
     const first = f.sent[0].input;
     assert.deepEqual(f.sent[1].input.slice(0, first.length), first);
-    assert.equal(JSON.stringify(f.sent[1]).match(/history_file includes messages and tool results from before compaction/g)?.length, 1);
+    assert.equal(JSON.stringify(f.sent[1]).match(/The history tool includes messages and tool results from before compaction/g)?.length, 1);
     assert.equal(f.handoffs.length, 0);
   });
 }
@@ -558,7 +558,7 @@ for (const model of [claude, anthropic]) {
   for (const [label, tool_changes, signed] of [
     ['null changes', null, true],
     ['empty changes', [], true],
-    ['active tools', [addition('history_file'), addition(lookup.name)], true],
+    ['active tools', [addition('history'), addition(lookup.name)], true],
     ['active Pi alias', [addition('mcp__pi__project_lookup'), mcp('pi')], true],
     ['same name on another server', [mcp('other')], false],
     ['removed extension', [removal('calendar_sync')], false],
@@ -587,7 +587,7 @@ for (const model of [claude, anthropic]) {
       const session = await f.reopen(model);
       await session.reload();
       await session.prompt('Continue.');
-      assert.deepEqual(f.sent[0].tools.toSorted(), ['history_file', lookup.name]);
+      assert.deepEqual(f.sent[0].tools.toSorted(), ['history', lookup.name]);
       assert.match(JSON.stringify(f.sent[0]), /Retained answer/);
       assert.deepEqual(getLatestCompactionEntry(session.sessionManager.getBranch()).details.window.block, saved);
       await session.compact();
@@ -635,7 +635,7 @@ for (const [auth, wireKey, history] of [['OAuth', 'sk-ant-oat-offline', true], [
       enabled: true,
       answer: (m, _, n) => assistant(m, 'Reply. '.repeat(60), n === 3 ? 8400 : 100),
     });
-    if (!history) f.session.setActiveToolsByName(f.session.getActiveToolNames().filter(n => n !== 'history_file'));
+    if (!history) f.session.setActiveToolsByName(f.session.getActiveToolNames().filter(n => n !== 'history'));
     for (let i = 0; i < 2; i++) {
       await f.session.prompt('Start.');
       await f.session.prompt('More.');
@@ -651,7 +651,7 @@ for (const [auth, wireKey, history] of [['OAuth', 'sk-ant-oat-offline', true], [
       assert(warm.system.some(b => b.text.includes('Synthetic test.')));
       if (i) {
         assert.deepEqual(warm.messages[0].content[0], block);
-        assert.equal(JSON.stringify(warm.messages).includes('history_file includes messages'), history);
+        assert.equal(JSON.stringify(warm.messages).includes('The history tool includes messages'), history);
       }
       assert.deepEqual(cut.compaction, { type: 'summarize' });
       assert.deepEqual(cut.betas, [...new Set([...warm.betas, 'compact-2026-09-04'])]);
@@ -1212,7 +1212,7 @@ test('billing stop during background compaction stops tool-loop continuation', a
         return {
           ...assistant(m, '', 8150),
           stopReason: 'toolUse',
-          content: [{ type: 'toolCall', id: 'call1', name: 'history_file', arguments: {} }],
+          content: [{ type: 'toolCall', id: 'call1', name: 'history', arguments: {} }],
         };
     },
   });
@@ -1298,13 +1298,13 @@ test('direct calls refresh the same file within a run and revoke it at agent end
         return {
           ...assistant(m, ''),
           stopReason: 'toolUse',
-          content: [{ type: 'toolCall', id: 'history-' + n, name: 'history_file', arguments: {} }],
+          content: [{ type: 'toolCall', id: 'history-' + n, name: 'history', arguments: {} }],
         };
     },
   });
   const reads = [];
   f.session.subscribe((e) => {
-    if (e.type === 'tool_execution_end' && e.toolName === 'history_file' && !e.isError) {
+    if (e.type === 'tool_execution_end' && e.toolName === 'history' && !e.isError) {
       const { path, count } = JSON.parse(e.result.content[0].text);
       reads.push({ path, count, body: readFileSync(path, 'utf8') });
     }

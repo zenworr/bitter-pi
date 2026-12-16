@@ -6,7 +6,7 @@ import {
   agentCall, firstUserText, poll, project, receiptId, runPrintMode, toolResults, tools,
 } from './helpers/print-mode-runner.ts';
 
-const nested = ['Agent', 'get_subagent_result', 'steer_subagent', 'stop_subagent', 'subagent_history_file'];
+const nested = ['agent', 'agent_result', 'agent_steer', 'agent_stop', 'agent_history'];
 
 function spawn(type: string, prompt: string, background = false) {
   return agentCall({ subagent_type: type, description: prompt, prompt, run_in_background: background });
@@ -104,13 +104,13 @@ it('holds a background child through its own foreground delegation and retrieves
       const [result] = toolResults(ctx);
       if (task === 'delegate') return result ?? spawn('worker', 'nested work');
       if (!result) return spawn('delegator', 'delegate', true);
-      return toolResults(ctx, 'get_subagent_result')[0] ?? poll(result);
+      return toolResults(ctx, 'agent_result')[0] ?? poll(result);
     },
   });
   expect(run.responseText).toContain('BACKGROUND_NESTED_RESULT');
   expect(calls.filter(task => task === 'delegate')).toHaveLength(2);
   expect(calls.filter(task => task === 'nested work')).toHaveLength(1);
-  expect(toolResults(run.parentSession, 'get_subagent_result')[0]).toContain('BACKGROUND_NESTED_RESULT');
+  expect(toolResults(run.parentSession, 'agent_result')[0]).toContain('BACKGROUND_NESTED_RESULT');
 });
 
 it('keeps a child open for both background grandchildren and returns its revised answer', async () => {
@@ -160,7 +160,7 @@ it('delivers only the unread nested result, in one drain turn', async () => {
       const [receipt] = toolResults(ctx);
       if (task !== 'collect') return receipt ?? spawn('collector', 'collect');
       if (!receipt) return [spawn('worker', 'worker-read', true), spawn('worker', 'worker-unread', true)];
-      [fetched] = toolResults(ctx, 'get_subagent_result');
+      [fetched] = toolResults(ctx, 'agent_result');
       if (!fetched) return poll(receipt, true);
       const rows = completions(ctx);
       if (!rows.length) return 'COLLECTOR_DONE_EARLY';
@@ -192,8 +192,8 @@ it('delivers an oversized nested completion once and leaves its full result unre
       id = receiptId(receipt, true);
       const [notice] = completions(ctx);
       if (!notice) return 'Waiting for the report.';
-      const [fetched] = toolResults(ctx, 'get_subagent_result');
-      if (!fetched) return fauxToolCall('get_subagent_result', { agent_id: notice.id, wait: 'any' });
+      const [fetched] = toolResults(ctx, 'agent_result');
+      if (!fetched) return fauxToolCall('agent_result', { agent_id: notice.id, wait: 'any' });
       return fetched.includes(answer) ? 'FULL_REPORT_RECEIVED' : 'Missing report';
     },
   });
@@ -235,13 +235,13 @@ it('denies get and steer to a sibling while the nested agent and its owner are s
           await blocked;
           return 'OWNER_NESTED_ID:' + nestedId;
         }
-        const [result] = toolResults(ctx, 'get_subagent_result');
+        const [result] = toolResults(ctx, 'agent_result');
         if (task === 'probe-child') {
           await vi.waitFor(() => expect(childRunning && nestedId).toBeTruthy(), { timeout: 5000 });
-          if (!result) return fauxToolCall('get_subagent_result', { agent_id: nestedId });
+          if (!result) return fauxToolCall('agent_result', { agent_id: nestedId });
           get = result;
-          [steer] = toolResults(ctx, 'steer_subagent');
-          if (!steer) return fauxToolCall('steer_subagent', { agent_id: nestedId, message: 'foreign guidance' });
+          [steer] = toolResults(ctx, 'agent_steer');
+          if (!steer) return fauxToolCall('agent_steer', { agent_id: nestedId, message: 'foreign guidance' });
           return 'OWNERSHIP_PROBE_DONE';
         }
         if (!receipts.length) return spawn('owner', 'owner-child', true);

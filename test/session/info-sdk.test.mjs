@@ -44,8 +44,8 @@ async function fixture(t) {
     content: [call ? { type: 'toolCall', id: `c${input}`, ...call } : { type: 'text', text: 'done' }],
   });
   const script = [
-    { name: 'session_info', arguments: {} },
-    { name: 'codemode', arguments: { code: `const s = await tools.session_info({});
+    { name: 'session', arguments: {} },
+    { name: 'codemode', arguments: { code: `const s = await tools.session({});
       return [s.usage.lastInference.input, s.usage.sinceInput.direct.input, s.usage.session.direct.input,
         s.usage.session.subagents.input, s.context.autoCompaction, s.context.threshold];` } },
   ];
@@ -72,17 +72,17 @@ async function fixture(t) {
   });
   const errors = [];
   await session.bindExtensions({ mode: 'rpc', onError: e => errors.push(e.error) });
-  assert.ok(session.getActiveToolNames().includes('session_info'));
-  assert.ok(session.getCallableToolNames().includes('session_info'));
+  assert.ok(session.getActiveToolNames().includes('session'));
+  assert.ok(session.getCallableToolNames().includes('session'));
   const snapshot = async () => {
-    const tool = session.getToolDefinition('session_info');
+    const tool = session.getToolDefinition('session');
     const ctx = session.extensionRunner.createContext();
     return (await tool.execute('snapshot', {}, undefined, undefined, ctx)).structuredContent;
   };
   return { session, sm, answer, snapshot, errors, get turns() { return turns; } };
 }
 
-test('session_info retains the window when missing post-compaction usage breaks Pi context estimation', async t => {
+test('session retains the window when missing post-compaction usage breaks Pi context estimation', async t => {
   const { session, sm, answer, snapshot } = await fixture(t);
   const { contextWindow } = session.getContextUsage();
   const legacy = answer(1);

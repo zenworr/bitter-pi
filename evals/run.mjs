@@ -15,9 +15,9 @@ function surfaces() {
       cwd, timeout: 30000, env: { HOME: cwd, TMPDIR: cwd, PI_CODING_AGENT_DIR: join(cwd, 'agent'), PI_OFFLINE: '1' },
     }));
     assert(main.tools.some(t => t.name === 'codemode'));
-    assert(!main.tools.some(t => ['store_keys', 'parent_history_file'].includes(t.name)));
+    assert(!main.tools.some(t => ['store_keys', 'parent_history'].includes(t.name)));
     assert.match(main.systemPrompt, /<codemode>[^]*store_keys/);
-    const roster = main.tools.find(t => t.name === 'Agent').description;
+    const roster = main.tools.find(t => t.name === 'agent').description;
     assert.match(roster, /worker:.*example\/astra.*example\/terra/);
     assert.match(roster, /explorer:.*example\/terra.*example\/astra/);
     return id => id === 'handoff' ? delegated : main;

@@ -70,7 +70,7 @@ export function completion(jobs: Job[]) {
   if (Buffer.byteLength(content) > DEFAULT_MAX_BYTES) {
     content = JSON.stringify({ agents: jobs.map(j => j.id), truncated: true });
     if (Buffer.byteLength(content) > DEFAULT_MAX_BYTES)
-      content = JSON.stringify({ finished: jobs.length, truncated: true, list: 'get_subagent_result' });
+      content = JSON.stringify({ finished: jobs.length, truncated: true, list: 'agent_result' });
   }
   const [first, ...others] = jobs.map(j => ({
     id: j.id, type: j.type, name: j.alias ?? j.handle, description: j.description, status: j.status,

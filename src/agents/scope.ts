@@ -11,8 +11,8 @@ import { prompt, scopedRules } from './prompt.ts';
 
 const standard = ['read', 'bash', 'edit', 'write', 'grep', 'find', 'ls'];
 const builtins = [...standard, 'powershell'];
-const reserved = ['Agent', 'get_subagent_result', 'steer_subagent', 'stop_subagent',
-  'subagent_history_file', 'parent_history_file'];
+const reserved = ['agent', 'agent_result', 'agent_steer', 'agent_stop',
+  'agent_history', 'parent_history'];
 const legacy: Record<string, string[]> = {
   agents: ['pi-subagents', 'dist'], jobs: ['pi-background', 'src'], archive: ['pi-global-memory', 'src'],
   history: ['pi-native-compaction', 'src'], checkpoints: ['pi-native-compaction', 'src'], store: ['codemode-store'],
@@ -61,7 +61,7 @@ function toolPolicy(o: ChildOptions, cli: ReturnType<typeof parseArgs>, defaults
   const deny = new Set([...reserved.filter(name => !injected.includes(name)), ...(cli.excludeTools ?? [])]);
   for (const name of profile.disallowedTools ?? []) deny.add(name).add(toolName(name));
   for (const entry of cli.tools ?? []) if (entry.startsWith('-')) deny.add(entry.slice(1));
-  for (const [old, name] of [['memory_search', 'global_history_file'], ['recall', 'history_file']]) {
+  for (const [old, name] of [['memory_search', 'archive'], ['recall', 'history']]) {
     const off = defaults.includes(`-${old}`) || defaults.includes(`-${name}`);
     if (deny.has(old) || (off && !defaults.includes(`+${name}`))) deny.add(name);
   }

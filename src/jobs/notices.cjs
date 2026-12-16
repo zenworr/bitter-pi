@@ -25,7 +25,7 @@ const brief = (s, n) => {
   return s.slice(0, end) + "…";
 };
 // A notice line for one item within `budget` bytes. Large evidence becomes a valid JSON summary with a preview
-// and a pointer to background_read, which returns everything.
+// and a pointer to job_read, which returns everything.
 /** @param {Watch} w @param {number} budget */
 function render(w, budget) {
   const line = (evidence = "") =>
@@ -45,7 +45,7 @@ function render(w, budget) {
     ? `Preview shortened. Full evidence: ${w.file}`
     : w.fileError
       ? `Evidence truncated: ${w.fileError}`
-      : `Preview shortened; background_read({id: "${w.id}"}) returns more.`;
+      : `Preview shortened; job_read({id: "${w.id}"}) returns more.`;
   // Only job exits have an output tail. User projections are opaque.
   const job = w.jobId && raw ? JSON.parse(raw) : undefined;
   for (let n = Math.floor(budget / 2); n >= 16; n = Math.floor(n / 2)) {

@@ -125,7 +125,7 @@ it('delegates foreground, retrieves background output by ID, then dispatches an 
       const receipts = toolResults(ctx);
       if (!receipts.length) return agentCall({ prompt: 'Foreground', description: 'first', run_in_background: false });
       if (receipts.length === 1) return agentCall({ prompt: 'Background', description: 'second', run_in_background: true });
-      const fetched = toolResults(ctx, 'get_subagent_result');
+      const fetched = toolResults(ctx, 'agent_result');
       if (!fetched.length) return poll(receipts[1]);
       if (receipts.length === 2) {
         return agentCall({ prompt: 'Inspect', description: 'third', subagent_type: 'inspector', run_in_background: false });
@@ -134,12 +134,12 @@ it('delegates foreground, retrieves background output by ID, then dispatches an 
     },
   });
   const calls = run.parentSession.messages.flatMap(message => message.role === 'assistant'
-    ? message.content.flatMap(block => block.type === 'toolCall' && block.name === 'Agent' ? [block.arguments] : [])
+    ? message.content.flatMap(block => block.type === 'toolCall' && block.name === 'agent' ? [block.arguments] : [])
     : []);
   expect(calls).toMatchObject([
     { run_in_background: false }, { run_in_background: true }, { subagent_type: 'inspector' },
   ]);
   expect(run.results[1]).toMatch(/background/i);
-  expect(toolResults(run.parentSession, 'get_subagent_result')[0]).toContain('BG_OK');
+  expect(toolResults(run.parentSession, 'agent_result')[0]).toContain('BG_OK');
   expect(run.responseText).toMatch(/SELF-SMOKE COMPLETE.*FG_OK.*BG_OK.*INSPECTED/s);
 });

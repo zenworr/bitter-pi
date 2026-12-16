@@ -96,9 +96,9 @@ try {
   }
   await measure('cold code mode', () => f.run('return 42'), /42/, 1);
   await measure('empty code mode', () => f.run('return 42'), /42/);
-  const request = 'return (await tools.history_file({})).count > ' + n;
+  const request = 'return (await tools.history({})).count > ' + n;
   // The current script is itself in history. Build needles at runtime so we don't count our own code.
-  const search = `const {path}=await tools.history_file({});const r=await tools.bash({command:'rg -F -c BLUE-'+'FINCH '+JSON.stringify(path)});return [r.exit_code,Number(r.output)]`;
+  const search = `const {path}=await tools.history({});const r=await tools.bash({command:'rg -F -c BLUE-'+'FINCH '+JSON.stringify(path)});return [r.exit_code,Number(r.output)]`;
   async function cold(code) {
     await f.session.extensionRunner.emit({
       type: 'session_tree',
@@ -115,7 +115,7 @@ try {
     'warm export + 3 rg',
     () =>
       f.run(
-        `const {path}=await tools.history_file({}); const counts=await Promise.all(['BLUE-'+'FINCH','Request'+' #','foo'+' bar'].map(async word=>Number((await tools.bash({command:'rg -F -c '+JSON.stringify(word)+' '+JSON.stringify(path)})).output)));return counts`,
+        `const {path}=await tools.history({}); const counts=await Promise.all(['BLUE-'+'FINCH','Request'+' #','foo'+' bar'].map(async word=>Number((await tools.bash({command:'rg -F -c '+JSON.stringify(word)+' '+JSON.stringify(path)})).output)));return counts`,
       ),
     new RegExp('\\[1,' + (Math.ceil(n / 10) - 1) + ',' + (n - Math.ceil(n / 10)) + '\\]'),
   );

@@ -440,9 +440,9 @@ function controller(pi, showIdle) {
     const names = c.tools.map(t => t.name);
     const matches = names.includes(p.tool) ? [p.tool]
       : names.filter(n => n.replace(/^[0-9]|[^a-zA-Z0-9_$]/gu, "_") === p.tool);
-    if (matches.length !== 1 || ["background_run", "background_watch", "background_cancel"].includes(matches[0]))
+    if (matches.length !== 1 || ["job_run", "job_watch", "job_cancel"].includes(matches[0]))
       fail("invalid: ambiguous, recursive or unavailable source");
-    if (matches[0] === "background_read") {
+    if (matches[0] === "job_read") {
       if (p.args.waitSeconds !== undefined) fail("invalid: tool watches cannot use waitSeconds");
       if (p.args.view === "new") fail("invalid: tool watches cannot use view:new");
     }

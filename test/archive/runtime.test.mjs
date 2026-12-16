@@ -66,7 +66,7 @@ test('saved memory_search loadout upgrades; direct and Code Mode calls share the
     return stream;
   };
 
-  const name = 'global_history_file';
+  const name = 'archive';
   const cache = join(process.env.XDG_CACHE_HOME, 'pi-global-memory');
   const saved = join(cwd, 'resume.jsonl');
   const original = SessionManager.create(cwd, join(cwd, '.pi/agent/sessions/project'));
@@ -174,7 +174,7 @@ test('saved memory_search loadout upgrades; direct and Code Mode calls share the
   const script = (code) => ({ name: 'codemode', arguments: { code } });
   const [detail, read] = await run(
     { code: true },
-    script(`const file = await tools.global_history_file({session:${JSON.stringify(rows[0].session)}});
+    script(`const file = await tools.archive({session:${JSON.stringify(rows[0].session)}});
       store('file', file.path); return file.count;`),
     script(`const path = load('file'); const data = await tools.read({path});
       return {path, rows: data.trim().split('\\n').map(JSON.parse)};`),

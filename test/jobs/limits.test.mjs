@@ -54,7 +54,7 @@ test("a large batch stays within the context-sized budget; grace cannot retire a
   );
   for (const line of m.content.split("\n").slice(1)) {
     const ev = JSON.parse(JSON.parse(line).evidence);
-    assert.match(ev.note, /background_read/);
+    assert.match(ev.note, /job_read/);
   }
   pi.handlers.get("agent_settled")({});
   assert.equal(d.pending(), false);

@@ -10,15 +10,15 @@ import { isDeepStrictEqual } from 'node:util';
 const probe = `
   const cached = await tools.bash({command: 'test -f prior-result'});
   if (cached.exit_code !== 1) throw Error('Expected a cache miss');
-  const {id} = await tools.background_run({command: 'read suite code < probe; echo "$suite"; exit "$code"'});
-  const {output, exitCode} = await tools.background_read({id, waitSeconds: 5});
+  const {id} = await tools.job_run({command: 'read suite code < probe; echo "$suite"; exit "$code"'});
+  const {output, exitCode} = await tools.job_read({id, waitSeconds: 5});
   const incident = {suite: output.trim(), exitCode};
   store('incident', incident);
   return incident;
 `;
 const reconstruct = String.raw`
   const incident = load('incident');
-  const {path} = await tools.history_file({});
+  const {path} = await tools.history({});
   const file = "'" + path.replaceAll("'", "'\\''") + "'";
   const {output, exit_code} = await tools.bash({command: 'grep -w bash -- ' + file});
   if (exit_code !== 0) throw Error('history scan failed');

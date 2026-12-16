@@ -121,7 +121,7 @@ export function historyFiles() {
   return {
     parentTool(anchor: HistoryAnchor): ToolDefinition {
       return defineTool({
-        name: "parent_history_file", label: "Parent history",
+        name: "parent_history", label: "Parent history",
         description: `Snapshot of the parent conversation at the time of delegation. ${format}`,
         parameters: Type.Object({}), outputSchema,
         execute: (_call, _args, signal) => result(anchor, signal),
@@ -130,7 +130,7 @@ export function historyFiles() {
     subagentTool(resolve: ResolveAgent, nested = false): ToolDefinition {
       const ref = nested ? "ID" : "ID or handle";
       return defineTool({
-        name: "subagent_history_file", label: "Subagent history",
+        name: "agent_history", label: "Subagent history",
         description: `Snapshot of a subagent’s conversation by ${ref}. ${format}`,
         parameters: Type.Object({ agent_id: Type.String({ description: `Subagent ${ref}.` }) }), outputSchema,
         async execute(_call, { agent_id }, signal, _update, ctx) {

@@ -22,8 +22,8 @@ export default function archive(pi: ExtensionAPI) {
   let release: (() => void) | undefined;
   pi.on('session_start', (_, ctx) => {
     const defaults = pi.getSettings().defaultTools;
-    if (defaults?.includes('-memory_search') && !defaults.includes('+global_history_file'))
-      pi.setActiveTools(pi.getActiveTools().filter((n) => n !== 'global_history_file'));
+    if (defaults?.includes('-memory_search') && !defaults.includes('+archive'))
+      pi.setActiveTools(pi.getActiveTools().filter((n) => n !== 'archive'));
     const owner = ctx.sessionManager.getSessionId();
     release?.();
     release = registerSessionResourceCleanup((id) => {
@@ -40,9 +40,9 @@ export default function archive(pi: ExtensionAPI) {
   pi.on('session_tree', reset);
   pi.on('agent_end', reset);
   pi.registerTool({
-    name: 'global_history_file',
+    name: 'archive',
     label: 'Global history',
-    promptGuidelines: ['The global_history_file path expires when this run ends.'],
+    promptGuidelines: ['The path returned by archive expires when this run ends.'],
     description:
       'Exports conversation history across projects and returns a read-only JSONL path and row count. With no arguments, rows contain user or assistant text, session (host:source:id), source, timestamp and role.',
     parameters: Type.Object({

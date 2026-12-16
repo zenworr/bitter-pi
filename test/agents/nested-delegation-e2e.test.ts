@@ -24,7 +24,7 @@ it.each([false, true])('delegates through an opted-in child (nested background: 
           });
         }
         if (!background) return 'orchestrator saw: ' + spawned;
-        const [result] = toolResults(ctx, 'get_subagent_result');
+        const [result] = toolResults(ctx, 'agent_result');
         return result ? 'orchestrator polled: ' + result : poll(spawned, true);
       }
       if (spawned) return 'parent saw: ' + spawned;
@@ -32,9 +32,9 @@ it.each([false, true])('delegates through an opted-in child (nested background: 
     },
   });
 
-  expect(observed.get('delegate')).toEqual(expect.arrayContaining(['Agent', 'get_subagent_result', 'steer_subagent']));
+  expect(observed.get('delegate')).toEqual(expect.arrayContaining(['agent', 'agent_result', 'agent_steer']));
   expect(observed.get('leaf')).toBeDefined();
-  expect(observed.get('leaf')).not.toContain('Agent');
+  expect(observed.get('leaf')).not.toContain('agent');
   expect(run.results[0]).toContain(background ? 'orchestrator polled' : 'orchestrator saw');
   expect(run.results[0]).toContain(marker);
   expect(run.responseText).toContain(marker);

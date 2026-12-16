@@ -84,7 +84,7 @@ describe('effective settings', () => {
     expect([...load().keys()]).toEqual(['review', 'plan']);
   });
 
-  it('resolves custom Agent descriptions only from trusted sources, including before session_start', () => {
+  it('resolves custom agent tool descriptions only from trusted sources, including before session_start', () => {
     write('home/subagents.json', { toolDescriptionMode: 'custom' });
     write('home/agent-tool-description.md', 'Global template');
     write('.pi/agent-tool-description.md', 'Project template');

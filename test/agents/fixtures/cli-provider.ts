@@ -9,7 +9,7 @@ function call(name: string, args: ToolCall['arguments']) {
 }
 
 function delegate(prompt: string, background: boolean) {
-  return call('Agent', { subagent_type: 'general-purpose', description: prompt, prompt, run_in_background: background });
+  return call('agent', { subagent_type: 'general-purpose', description: prompt, prompt, run_in_background: background });
 }
 
 // Sessions share this provider. Route by transcript, never by the order requests arrive.
@@ -20,9 +20,9 @@ function reply({ messages }: TranscriptContext) {
   if (last.role === 'toolResult') {
     if (last.isError) throw Error(text);
     if (last.toolName === 'bash') return fauxAssistantMessage(text);
-    if (last.toolName !== 'Agent') throw Error('Unexpected tool: ' + last.toolName);
+    if (last.toolName !== 'agent') throw Error('Unexpected tool: ' + last.toolName);
     if (text.startsWith('Agent ID:')) return fauxAssistantMessage('started');
-    // Foreground results, including the grandchild's, must travel back through Agent.
+    // Foreground results, including the grandchild's, must travel back through agent.
     const token = text.match(/\b\w+_TOKEN_\d+\b/)?.[0];
     if (!token) throw Error('Missing child answer: ' + text);
     return fauxAssistantMessage(token);
@@ -56,7 +56,7 @@ export default function (pi: ExtensionAPI) {
   faux.setResponses(Array(8).fill(reply));
   pi.registerProvider(faux.provider);
   pi.on('session_start', () => {
-    if (!pi.getActiveTools().includes('Agent')) throw Error('Agents did not load');
+    if (!pi.getActiveTools().includes('agent')) throw Error('Agents did not load');
   });
   pi.on('session_shutdown', ({ reason }) => {
     writeFileSync('shutdown.json', JSON.stringify({ reason, calls: faux.state.callCount }));

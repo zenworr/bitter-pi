@@ -1,6 +1,6 @@
 # Agents
 
-Delegate a task, not a workflow. `Agent` starts a Pi session. The caller decides what to delegate, which context to share, how many agents to use, and what to do with the evidence. There is no planner, judge or summarizer in the dispatch path.
+Delegate a task, not a workflow. `agent` starts a Pi session. The caller decides what to delegate, which context to share, how many agents to use, and what to do with the evidence. There is no planner, judge or summarizer in the dispatch path.
 
 ## Profiles
 
@@ -21,7 +21,7 @@ Report concrete discrepancies with file references. Do not edit files.
 
 The filename supplies the name unless `name` is set. To define a specialist, for example, save this profile as `Explore.md` for evidence gathering or `Plan.md` for planning, with your own description and role. A **scalar** `model: provider/id` locks the model. A **list** permits exact provider/model IDs only, defaulting to the first, without trying another on failure. Omit `model` to inherit or accept a caller selection. `thinking`, `isolated`, `inherit_context` and `run_in_background` in the profile override launch arguments. A live resume keeps its session; if capabilities change, start a new agent. A cold resume requires the saved model to remain available and permitted.
 
-A profile body replaces the parent instructions by default. `prompt_mode: append` keeps parent policy, excluding Pi’s generated tool inventory. `inherit_context: true` is separate: it grants `parent_history_file` at dispatch, not at the time of a later read. Live resumes keep the original grant. Disk reopens do not recreate it. An isolated child instead receives active conversation text when explicitly granted. It has built-in tools only: no extension tools, skill loading or delegation.
+A profile body replaces the parent instructions by default. `prompt_mode: append` keeps parent policy, excluding Pi’s generated tool inventory. `inherit_context: true` is separate: it grants `parent_history` at dispatch, not at the time of a later read. Live resumes keep the original grant. Disk reopens do not recreate it. An isolated child instead receives active conversation text when explicitly granted. It has built-in tools only: no extension tools, skill loading or delegation.
 
 - `tools` selects built-ins. Extensions can still register their own tools. Use `extensions: false` to omit them, or [select specific entries](migration.md#agent-profiles-and-selectors). `disallowed_tools` takes precedence. `skills` can also be disabled or a list of names to preload.
 - `allowed_subagents: [reviewer]` permits named children; `all` permits all profiles within the depth limit. Custom profiles cannot delegate by default. Each caller controls only its own children. Nested calls default to foreground.
@@ -37,21 +37,21 @@ Single-agent completions include the task title, tool and token totals, and elap
 ## Results and evidence
 
 ```js
-// Code Mode. Use the IDs returned by Agent, not a task's display description.
-const batch = await Promise.all(['parser', 'writer'].map(part => tools.Agent({
+// Code Mode. Use the IDs returned by tools.agent, not the task descriptions.
+const batch = await Promise.all(['parser', 'writer'].map(part => tools.agent({
   subagent_type: 'reviewer', description: `Review ${part}`,
   prompt: `Check the ${part} in the current diff.`, run_in_background: true
 })))
 const ids = batch.flatMap(r => r.id ? [r.id] : [])
 return { errors: batch.filter(r => r.error), results: ids.length
-  ? await tools.get_subagent_result({agent_id: ids, wait: 'any', timeout_ms: 10000}) : [] }
+  ? await tools.agent_result({agent_id: ids, wait: 'any', timeout_ms: 10000}) : [] }
 ```
 
-Completions use one JSON line per agent with ID and status. Small answers arrive in full; `truncated: true` marks an omitted payload, not a failed agent. An exceptional batch too large even for individual statuses returns an `agents` array of IDs or a count with the listing tool. Notifications do not count as reads. Resuming replaces the previous invocation under that ID. A wait timeout leaves the work running. `get_subagent_result({})` lists live and recent runs without consuming results. Pass one ID or handle for a record, an array for a batch. Reading a finished result suppresses an unsent notification; `wait: "any"` doesn't repeat already-read answers. For a follow-up use `Agent` with `resume`, a new description and prompt. The saved conversation determines the profile. `max_minutes` applies to this invocation only, with one minute to wrap up. Explicit `max_turns` profile caps and `defaultMaxTurns` are off by default. `graceTurns` adds no extra turns unless configured; a natural final answer never triggers a wrap-up request just because it reached the cap. Call `stop_subagent` to cancel the tree or `steer_subagent` to send guidance.
+Completions use one JSON line per agent with ID and status. Small answers arrive in full; `truncated: true` marks an omitted payload, not a failed agent. An exceptional batch too large even for individual statuses returns an `agents` array of IDs or a count with the listing tool. Notifications do not count as reads. Resuming replaces the previous invocation under that ID. A wait timeout leaves the work running. `agent_result({})` lists live and recent runs without consuming results. Pass one ID or handle for a record, an array for a batch. Reading a finished result suppresses an unsent notification; `wait: "any"` doesn't repeat already-read answers. For a follow-up use `agent` with `resume`, a new description and prompt. The saved conversation determines the profile. `max_minutes` applies to this invocation only, with one minute to wrap up. Explicit `max_turns` profile caps and `defaultMaxTurns` are off by default. `graceTurns` adds no extra turns unless configured; a natural final answer never triggers a wrap-up request just because it reached the cap. Call `agent_stop` to cancel the tree or `agent_steer` to send guidance.
 
-For exact messages and tool results, `subagent_history_file` exports read-only JSONL until run end. Saved exports require a matching branch leaf. Historical cache-warming entries after that leaf do not prevent export or cold resume. Old records without that information may still support results and resume, but not history export. Keep the parent and child session files together. No second raw transcript is written.
+For exact messages and tool results, `agent_history` exports read-only JSONL until run end. Saved exports require a matching branch leaf. Historical cache-warming entries after that leaf do not prevent export or cold resume. Old records without that information may still support results and resume, but not history export. Keep the parent and child session files together. No second raw transcript is written.
 
-In Code Mode, `get_subagent_result` returns `ownUsage` (the agent alone) and `usage` (including descendants). These are lifetime totals across resumes, including saved totals when available. Older saved records can lack this information. Don't add a child's usage to its parent's inclusive total.
+In Code Mode, `agent_result` returns `ownUsage` (the agent alone) and `usage` (including descendants). These are lifetime totals across resumes, including saved totals when available. Older saved records can lack this information. Don't add a child's usage to its parent's inclusive total.
 
 ## Settings and integrations
 

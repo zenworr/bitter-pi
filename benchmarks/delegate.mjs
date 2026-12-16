@@ -78,7 +78,7 @@ if (!process.permission) {
       await gate.promise;
       return fauxAssistantMessage('ok:' + prompt);
     }));
-    const agent = session.getToolDefinition('Agent');
+    const agent = session.getToolDefinition('agent');
     const before = sessionManager.getEntryCount(), cursor = events.length, start = now();
     const pending = prompts.map(prompt => agent.execute(prompt, { prompt, description: prompt,
       subagent_type: 'general-purpose', run_in_background: false, resume: previous?.id },
@@ -140,7 +140,7 @@ if (!process.permission) {
     const answer = fauxAssistantMessage('done');
     faux.setResponses(Array.from({ length: turns }, (_, i) => i === turns - 1 ? answer
       : fauxAssistantMessage(fauxToolCall('read', { path: 'fixture.txt' }), { stopReason: 'toolUse' })));
-    const result = await session.getToolDefinition('Agent').execute('meter', {
+    const result = await session.getToolDefinition('agent').execute('meter', {
       prompt: 'Read fixture', description: 'Read fixture', subagent_type: 'general-purpose', run_in_background: false,
     }, undefined, undefined, runner.createToolContext('meter', undefined));
     const entries = sessionManager.getEntries().slice(before);

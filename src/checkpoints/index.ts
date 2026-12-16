@@ -342,7 +342,7 @@ export default function checkpoints(pi: ExtensionAPI) {
     const threshold = model.contextWindow - 2 * settings.reserveTokens;
     if (!settings.enabled || calculateContextTokens(message.usage) < threshold) return;
     // Tool execution follows message_end. An instructed cut won't use a native prefetch.
-    if (message.content.some(b => b.type === 'toolCall' && b.name === 'session_compact' &&
+    if (message.content.some(b => b.type === 'toolCall' && b.name === 'compact' &&
       typeof b.arguments.instructions === 'string' && b.arguments.instructions.trim())) return;
     job = start(pi, ctx, model, settings.keepRecentTokens, hidden);
   });

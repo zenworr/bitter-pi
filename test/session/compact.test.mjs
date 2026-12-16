@@ -4,14 +4,14 @@ import { fauxToolCall } from '@earendil-works/pi-ai';
 import { batch, compact, compactFixture, task } from './fixtures/compact.mjs';
 
 // A compaction awaited from inside tool execution would wait for its own run to finish.
-const test = (name, fn) => nodeTest(`session_compact: ${name}`, { timeout: 10000 }, fn);
+const test = (name, fn) => nodeTest(`compact: ${name}`, { timeout: 10000 }, fn);
 const starts = f => f.events.filter(e => e.type === 'compaction_start').map(e => e.reason);
 const text = message => message.content.map(b => b.text).join('');
 const threshold = () => ({ ...batch(compact()), tokens: 9200 });
 
 function assertContinuation(f, { reason = 'manual', short = false } = {}) {
   assert.deepEqual(starts(f), [reason]);
-  assert.deepEqual(f.results.map(r => [r.toolName, r.isError]), [['session_compact', false]]);
+  assert.deepEqual(f.results.map(r => [r.toolName, r.isError]), [['compact', false]]);
   assert.equal(f.chats.length, 2);
   assert.deepEqual(f.events.filter(e => e.type !== 'agent_settled').map(e => e.type), [
     'agent_start', 'agent_end', 'compaction_start', 'compaction_end', 'agent_start', 'agent_end',
@@ -39,7 +39,7 @@ test('ordinary prompt declares standalone compaction and continuation without tr
   await f.run();
   assertNoRequest(f);
   assert.equal(f.chats.length, 1);
-  const declaration = f.messages.flatMap(m => m.toolsAdded ?? []).find(tool => tool.name === 'session_compact');
+  const declaration = f.messages.flatMap(m => m.toolsAdded ?? []).find(tool => tool.name === 'compact');
   assert.match(declaration.description, /alone|standalone|by itself/i);
   assert.match(declaration.description, /last|final/i);
   assert.match(declaration.description, /follow-up|continue|resume/i);
@@ -225,27 +225,27 @@ test('prompt awaits a delayed answer across consecutive requests with different 
 
 for (const order of ['first', 'last', 'twice']) {
   test(`reject the entire compact request in mixed or conflicting batches (${order})`, async t => {
-    const info = fauxToolCall('session_info', {});
+    const info = fauxToolCall('session', {});
     const calls = order === 'twice' ? [compact(), compact()] : order === 'first' ? [compact(), info] : [info, compact()];
     const f = await compactFixture(t, { replies: [batch(...calls)] });
     await f.run();
     assertNoRequest(f);
-    assert.deepEqual(f.results.map(r => [r.toolCallId, r.isError]), calls.map(c => [c.id, c.name === 'session_compact']));
+    assert.deepEqual(f.results.map(r => [r.toolCallId, r.isError]), calls.map(c => [c.id, c.name === 'compact']));
     assert.equal(f.chats.length, 2, 'ordinary tool-result turn should still run');
     assert.equal(f.events.filter(e => e.type === 'agent_start').length, 1);
   });
 }
 
 test('Code Mode only keeps compact directly visible, but a real script cannot invoke it', async t => {
-  const code = `const info = await tools.session_info({});
-    if (!info.model) throw Error('session_info unavailable');
-    try { await tools.session_compact({}); return 'unexpected success'; }
+  const code = `const info = await tools.session({});
+    if (!info.model) throw Error('session unavailable');
+    try { await tools.compact({}); return 'unexpected success'; }
     catch (e) { return 'blocked: ' + e.message; }`;
   const f = await compactFixture(t, { code: 'only', replies: [batch(fauxToolCall('codemode', { code }))] });
   await f.run();
-  assert(f.tools[0].includes('session_compact'));
-  assert(!f.tools[0].includes('session_info'));
-  assert(!f.session.getCallableToolNames().includes('session_compact'));
+  assert(f.tools[0].includes('compact'));
+  assert(!f.tools[0].includes('session'));
+  assert(!f.session.getCallableToolNames().includes('compact'));
   assert.equal(f.results.length, 1);
   assert.match(text(f.results[0]), /blocked: /);
   assert.equal(f.results[0].isError, false);

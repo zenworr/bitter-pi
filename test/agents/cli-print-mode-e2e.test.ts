@@ -45,7 +45,7 @@ it('pi -p boots Agents with no prompt and exits quietly', () => {
   expect(stderr).not.toContain('[pi-subagents]');
 }, 30_000);
 
-it('foreground: prints the answer returned by Agent', () => {
+it('foreground: prints the answer returned by agent', () => {
   const { stdout, stderr } = runPi('foreground');
   expect(stdout.trim()).toBe('FG_TOKEN_31');
   expect(stderr).not.toContain('Waiting for background work to finish');
@@ -64,7 +64,7 @@ it('JSON: streams the parent’s initial reply and its follow-up after backgroun
   const { stdout, stderr } = runPi('--mode', 'json', 'json');
   expect(stderr).toContain('Waiting for background work to finish');
   const events = stdout.split('\n').filter(Boolean).map(line => JSON.parse(line));
-  const receipt = events.find(e => e.type === 'tool_execution_end' && e.toolName === 'Agent');
+  const receipt = events.find(e => e.type === 'tool_execution_end' && e.toolName === 'agent');
   const notices = events.filter(e => e.type === 'entry_appended' && e.entry.type === 'custom_message'
     && e.entry.customType === 'subagent-notification');
   expect(notices.map(e => JSON.parse(e.entry.content))).toMatchObject([
@@ -72,7 +72,7 @@ it('JSON: streams the parent’s initial reply and its follow-up after backgroun
   ]);
   const replies = events.filter(e => e.type === 'message_end' && e.message.role === 'assistant');
   expect(replies.map(e => e.message.content[0])).toMatchObject([
-    { type: 'toolCall', name: 'Agent', arguments: { run_in_background: true } },
+    { type: 'toolCall', name: 'agent', arguments: { run_in_background: true } },
     { type: 'text', text: 'started' },
     { type: 'text', text: 'JSON_TOKEN_84' },
   ]);
