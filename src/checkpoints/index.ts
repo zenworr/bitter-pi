@@ -25,6 +25,7 @@ import {
   route,
 } from './native.ts';
 import { ancestors } from '../shared/branch.ts';
+import { addHistoryNote } from '../shared/history-note.ts';
 
 type Checkpoint = NonNullable<ReturnType<typeof checkpoint>>;
 type Replay = { leaf: string | null; saved: Checkpoint | null };
@@ -87,17 +88,23 @@ function unchanged(sm: ExtensionContext['sessionManager'], anchor: string, allow
 }
 
 // Pi's transcript may refer to extensions that disappeared or changed schema.
-// Fold tool deltas, not prompt text or historical calls. A compaction prefix can
-// end before the latest delta, so project those declarations from the registry.
-function projectTools(pi: ExtensionAPI, messages: ContextWithSystemEvent['messages'], prefix = false) {
-  const systems = messages.filter((m): m is SystemMessage => m.role === 'system');
-  if (!systems.length || (!prefix && !systems.some((m, i) => m.toolsRemoved?.length || (i && m.toolsAdded?.length)))) return;
+// Fold the same tool deltas for chat and compaction, even when the last change
+// falls in the retained tail. Only declarations, never tail content, move up.
+type Messages = ContextWithSystemEvent['messages'];
+function projectTools(pi: ExtensionAPI, messages: Messages, all?: Messages, hidden?: string[]) {
+  const systems = (all ?? messages).filter((m): m is SystemMessage => m.role === 'system');
+  if (!systems.length || (!all && !systems.some((m, i) => m.toolsRemoved?.length || (i && m.toolsAdded?.length)))) return;
   const registered = new Map(pi.getAllTools().map((t) => [t.name, t]));
-  const active = prefix ? new Set(pi.getActiveTools()) : undefined;
+  const active = all ? new Set(pi.getActiveTools()) : undefined;
   const tools = getCurrentTools(systems).flatMap((t) => {
-    if (active && !active.has(t.name)) return [];
+    if (active && (!active.has(t.name) || hidden?.includes(t.name))) return [];
     const live = registered.get(t.name);
-    return live ? [prefix ? toToolDeclaration(live) : t] : [];
+    if (!live) return [];
+    // Pi 1.10's registry omits constrainedSampling and loadout descriptions.
+    // Rebuilding an unchanged declaration changes the provider's cache key.
+    // Only refresh a stale schema (e.g. /compact before the first turn after reload).
+    if (all && JSON.stringify(t.parameters) !== JSON.stringify(live.parameters)) return [toToolDeclaration(live)];
+    return [t];
   });
   let head = true;
   for (let i = 0; i < messages.length; i++) {
@@ -109,7 +116,7 @@ function projectTools(pi: ExtensionAPI, messages: ContextWithSystemEvent['messag
   }
 }
 
-function start(pi: ExtensionAPI, ctx: ExtensionContext, model: Model<Api>, keep: number) {
+function start(pi: ExtensionAPI, ctx: ExtensionContext, model: Model<Api>, keep: number, hidden?: string[]) {
   const sm = ctx.sessionManager;
   // Let Pi project edits and message types, but don't index months of archived entries.
   const path = [];
@@ -120,7 +127,7 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, model: Model<Api>, keep:
     if (e.id === boundary) break;
   }
   const previous = lookup(path);
-  const { entries } = buildSessionProjection(path.reverse());
+  const { entries, messages: all } = buildSessionProjection(path.reverse());
   // Direct compaction requests bypass Pi's context hook. Never compact a placeholder.
   const summary = entries[0]?.messages.find((m) => m.role === 'compactionSummary');
   if (summary && (isDeferred(summary.summary) || previous?.disabled)) {
@@ -150,7 +157,8 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, model: Model<Api>, keep:
   const release = registerSessionResourceCleanup((id) => {
     if (!id || id === sessionId) controller.abort();
   });
-  projectTools(pi, prefix, true);
+  projectTools(pi, prefix, all, hidden);
+  if (summary && (model.provider === 'anthropic' || model.provider === 'claude-code')) addHistoryNote(pi, prefix);
   const result = compact(pi, ctx, model, convertToLlm(prefix), previous, keep, controller.signal)
     .catch(() => undefined)
     .finally(release);
@@ -158,6 +166,12 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, model: Model<Api>, keep:
 }
 
 export default function checkpoints(pi: ExtensionAPI) {
+  // Pi applies loadout visibility (e.g. Code Mode only) after context hooks,
+  // not in the stored transcript used by a direct compaction request.
+  let hidden: string[] | undefined;
+  pi.on('before_agent_start', ({ systemPromptOptions }) => {
+    hidden = systemPromptOptions.hiddenTools;
+  });
   let active: Replay | undefined;
   let job: ReturnType<typeof start>;
   let inserted: Checkpoint | undefined;
@@ -174,8 +188,12 @@ export default function checkpoints(pi: ExtensionAPI) {
     cancel();
     active = undefined;
   }
-  pi.on('session_start', reset);
-  pi.on('session_tree', reset);
+  function resetBranch() {
+    hidden = undefined;
+    reset();
+  }
+  pi.on('session_start', resetBranch);
+  pi.on('session_tree', resetBranch);
   pi.on('session_compact', reset);
   pi.on('session_shutdown', cancel);
   pi.on('model_select', cancel);
@@ -318,7 +336,7 @@ export default function checkpoints(pi: ExtensionAPI) {
     const settings = SettingsManager.inMemory({ compaction }).getCompactionSettings(model);
     const threshold = model.contextWindow - 2 * settings.reserveTokens;
     if (settings.enabled && calculateContextTokens(message.usage) >= threshold)
-      job = start(pi, ctx, model, settings.keepRecentTokens);
+      job = start(pi, ctx, model, settings.keepRecentTokens, hidden);
   });
 
   pi.on('session_before_compact', async (event, ctx) => {
@@ -358,7 +376,7 @@ export default function checkpoints(pi: ExtensionAPI) {
       if (failure) return failure;
       if (!ctx.model || route(ctx.model) !== route(model)) return { cancel: true };
     }
-    job ??= start(pi, ctx, model, preparation.settings.keepRecentTokens);
+    job ??= start(pi, ctx, model, preparation.settings.keepRecentTokens, hidden);
     if (!job) return prepareText();
     const running = job;
     const abort = () => running.controller.abort();

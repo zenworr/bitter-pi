@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.7.3]
+
+- Fix avoidable prompt-cache misses in native Claude compaction ([#1](https://github.com/zenworr/bitter-pi/issues/1)). Preserve the session's tool order, strict schemas, Code Mode visibility and loadout descriptions. Repeat cuts now include the same History reminder as chat when active.
+- Check the serialized Anthropic request against the matching chat prefix for automatic and manual compaction. No settings changes or session conversion required.
+
 ## [0.7.2]
 
 - Clarify delegation, resuming, inherited context and waiting for results. Omit ambiguous extension labels from agent profiles.
