@@ -6,9 +6,15 @@
 
 A successful script can include deliberate nonzero exits. Durations overlap, so don't sum them. No provider or pre-dispatch time is inferred. Character counts measure text, not tokens or the full content read by a script.
 
+## Session snapshots
+
+Run `node --expose-gc benchmarks/session-info.mjs` for in-memory 10, 1k, 32k, 100k and 1M-entry workloads (the largest can take several seconds and substantial memory). Or pass `--file /path/to/selected.jsonl` to load a physical session into memory without writing it. This is an offline local test using a faux model and isolated settings. No model requests are made. Keep real-session results private. The benchmark reports counts, sizes and timing rather than any transcript content.
+
+`firstMs` times the first tool call after SDK setup. `medianMs` includes context estimates, historical accounting and serialization. Each iteration alternates order with a bare Pi `getContextUsage()` control (`piContextMs`). The tool output must stay under 2 KiB for these fixtures. Heap deltas after the first call and after forced GC are indicative, **not** peak allocation or leak measurements. No timing thresholds are enforced.
+
 ## Delegation
 
-Run `node benchmarks/delegate.mjs` or pass a different trusted Agents entry file as its one argument. This exercises the real Agent tool against a faux provider in a temporary project. Each of 12 rounds launches one child, resumes its session, then launches four more concurrently. The four must all reach the provider before any can finish. The benchmark checks the saved messages, result identity, per-request usage and lifetime totals. It runs in a separate process with filesystem permissions and no provider credentials or network requests.
+Run `node benchmarks/delegate.mjs` or pass a different trusted Agents entry file as its one argument. This exercises the real Agent tool against a faux provider in a temporary project. Each of 12 rounds launches one child, resumes its session, then launches four more concurrently. The four must all reach the provider before any can finish. The benchmark checks the saved messages, result identity, per-request usage and lifetime totals. It runs in a separate process with filesystem permissions and no provider credentials or network requests. With the bundled Agents entry, a separate metering pass adds 1-, 10- and 100-response invocations, verifies one parent charge per invocation and reports serialized entry sizes. These extra calls are not part of the 12 timed rounds.
 
 Timings are milliseconds per operation (per entire batch for concurrent). The first round is reported separately from the warm medians. `loadMs` times SDK resource loading; `loadPlusFirstMs` adds the first launch so moving startup work to first use is visible. `sync` ends after dispatch returns promises; `firstFaux` and `toFaux` measure first and last arrival at the provider. `tail` includes receipt of replies and finalization. Compare alternating runs on the same host; the numbers measure local overhead, not remote model latency.
 

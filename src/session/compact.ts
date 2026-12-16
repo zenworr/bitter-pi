@@ -33,8 +33,8 @@ export function registerCompact(pi: ExtensionAPI) {
   }
   pi.registerTool({
     name: 'session_compact', label: 'Compact session', exposure: 'model-only',
-    description: 'Compact this session using Pi and continue once after success or failure, unless cancelled. May consume provider quota. Call alone as the last tool of the turn.',
-    parameters: Type.Object({ instructions: Type.Optional(Type.String({ description: 'Custom summarization instructions. Selects text summarization with Bitter Pi Checkpoints. Omit for default compaction.' })) }),
+    description: 'Compact via Pi and resume once on success or failure, not cancellation. May use quota. Call alone as the last tool.',
+    parameters: Type.Object({ instructions: Type.Optional(Type.String({ description: 'Summary instructions. Selects text summarization with Bitter Pi Checkpoints; omit for default.' })) }),
     async execute(id, { instructions }, signal, _update, ctx) {
       signal?.throwIfAborted();
       if (pending || !standalone(ctx, id)) throw new Error('Call session_compact alone, not in a batch or script.');
