@@ -37,19 +37,19 @@ These aren’t drop-in replacements. For example, Archive lets the model search 
 
 ## Performance
 
-In a fresh session, all seven extensions together added about **3 milliseconds per reply**. Starting Pi with an empty cache took **0.65 seconds longer**.
+In a fresh session, all seven extensions together added about **2.5 milliseconds per reply**. Starting Pi with an empty cache took **0.64 seconds longer**.
 
 These are median times for Pi to handle a fixed reply after startup. No tools ran, and there was no waiting for a model or network.
 
 | Saved conversation | Stock Pi | With Bitter Pi |
 | --- | ---: | ---: |
-| Fresh session | 1.5 ms | 4.1 ms |
-| About 1,000 exchanges | 4.2 ms | 7.3 ms |
-| 180,000 exchanges (5.86 GB) | 1.71 s | 1.79 s |
+| Fresh session | 1.5 ms | 4.0 ms |
+| About 1,000 exchanges | 4.0 ms | 7.4 ms |
+| 180,000 exchanges (5.86 GB) | 1.65 s | 1.71 s |
 
-The largest test simulated **900 compactions**. The saved conversation took up 5.86 GB on disk, not in the model’s context. Preparing the full transcript for search took 15 seconds on first request.
+The largest test simulated **900 compactions**. The saved conversation took up 5.86 GB on disk, not in the model’s context. Preparing the full transcript for search took 14.7 seconds the first time. A second request reused the file.
 
-**Parallel work:** The default limit is 10 subagents. Raising it to **256** let Pi start all 256 at once and collect their fixed replies in 0.67 seconds. Real tasks also depend on your provider’s speed and rate limits.
+**Parallel work:** The default limit is 10 subagents. With the limit raised to **256**, Pi ran 256 subagents concurrently and collected their fixed replies in a median of 0.71 seconds. Real tasks also depend on your provider’s speed and rate limits.
 
 [How we measured performance](benchmarks/README.md#scale-tests) · [Raw measurements](benchmarks/results/0.8.0.jsonl)
 

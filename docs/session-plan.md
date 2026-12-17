@@ -36,6 +36,8 @@ Benchmark the simplest correct implementation before optimizing. Synthetic fresh
 
 ## Review and validation record
 
+These figures document the original Session implementation. See [current measurements](../benchmarks/README.md#session-snapshots) for the full suite rerun.
+
 - Oracle re-review: all six findings closed. The lifecycle tests include superseding prompts at compaction end, replacement, cancellation, delayed delegated replies with no host idle binding, consecutive compactions in print mode and an unrelated command during a continuation. A guarded Pi command dispatches the result after queued work, without inserting a user-role message. The continuation waits for the final settled run, not an intermediate idle state.
 - Agents verifies actual ancestry at charge time, honors response-model attribution and token components, and holds off-branch charges by anchor rather than by child session. **Limitation:** Pi only appends to the active branch. Parked charges are lost on reload/exit before returning to that branch; no side database or automatic navigation was added.
 - Pi 1.10.0, Node 24.22.3: `npm run check` passed (314 Node tests, 267 Vitest tests, typecheck and offline evals). The default suite adds 13,644 declaration bytes over core on both fresh and restored sessions (down from 13,860 before shortening tool names). This triggers the 11 KiB review warning. Tool exposure is unchanged. No new idle history passes. The delegate benchmark recorded exactly one usage entry at 1, 10 and 100 responses, with 1,709 / 1,727 / 1,736 total serialized parent bytes including lifecycle records.
