@@ -37,6 +37,44 @@ test('a shared bus never hands UI or panel objects to other screens or callbacks
   first.release(); second.release();
 });
 
+test('linked wake and process deadlines remain independent even when sharing one narrow row', t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 10000 });
+  const { pi, screen, draw, state } = fixture();
+  const job = { kind: 'job', id: 'opaque-job', state: 'running', label: '\x1b[31m測試\x1b[0m\u202e\n👩‍💻',
+    startedAt: 5000, deadlineAt: 100000, link: 'watch' };
+  const watch = { kind: 'watch', id: 'watch', state: 'waiting', source: 'job', jobId: job.id,
+    startedAt: 9000, deadlineAt: 25500, params: { args: { token: 'PRIVATE' } } };
+  const records = new Map([[job.id, job], [watch.id, watch]]);
+  const jobs = roster(pi, screen, records, layout);
+  t.after(() => { jobs.update([]); jobs.release(); });
+  const update = () => jobs.update([job, watch]);
+  update();
+  assert.equal(draw(80).length, 1);
+  assert.match(draw(80)[0], /^▶ 測試 👩‍💻 +on exit +job 1:30 left +watch 0:16 left +0:05$/);
+  assert.match(draw(32)[0], /J1:30 W0:16 +0:05$/);
+  for (let w = 0; w <= 100; w++) {
+    const [line] = draw(w);
+    assert.ok(visibleWidth(line) <= w);
+    assert.doesNotMatch(line, /PRIVATE|opaque|\u202e|\n/);
+  }
+  t.mock.timers.tick(5000);
+  assert.match(draw(80)[0], /job 1:25 left +watch 0:11 left/);
+  watch.deadlineAt = 26000;
+  update();
+  assert.equal(state.renders, 1);
+  delete job.deadlineAt;
+  update();
+  assert.match(draw(80)[0], /on exit +watch 0:11 left/);
+  watch.state = 'ready'; watch.outcome = 'timeout'; watch.unanswered = true;
+  update();
+  assert.match(draw(80)[0], /^! .*watch timed out/);
+  assert.doesNotMatch(draw(80)[0], /left/);
+  job.state = 'finished'; watch.unanswered = false;
+  jobs.update([watch]);
+  assert.match(draw(80)[0], /^! .*job timed out/);
+  assert.doesNotMatch(draw(80)[0], /left/);
+});
+
 for (const jobsFirst of [true, false]) test(`one responsive roster, Jobs first: ${jobsFirst}`, t => {
   const { pi, screen, state, terminal, draw } = fixture();
   const now = Date.now();

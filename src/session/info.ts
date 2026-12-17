@@ -1,6 +1,8 @@
 import { SettingsManager, type ExtensionAPI, type ExtensionContext, type SessionEntry } from '@earendil-works/pi-coding-agent';
 import type { Usage } from '@earendil-works/pi-ai';
 import { Type } from 'typebox';
+import { sessionCards } from '../shared/activity.ts';
+const { sessionCard } = sessionCards();
 
 const number = Type.Union([Type.Number(), Type.Null()]);
 const string = Type.Union([Type.String(), Type.Null()]);
@@ -60,6 +62,7 @@ function localTime(now: Date) {
   return `${local}${offset < 0 ? '-' : '+'}${digits(Math.floor(Math.abs(offset) / 60))}:${digits(Math.abs(offset) % 60)}`;
 }
 
+export type Snapshot = ReturnType<typeof snapshot>;
 function snapshot(pi: ExtensionAPI, ctx: ExtensionContext) {
   const manager = ctx.sessionManager;
   const session: Totals = {};
@@ -110,6 +113,7 @@ function snapshot(pi: ExtensionAPI, ctx: ExtensionContext) {
 
 export function registerInfo(pi: ExtensionAPI) {
   pi.registerTool({
+    ...sessionCard,
     name: 'session', label: 'Session info', parameters: Type.Object({}), outputSchema,
     description: 'Shows the model, thinking level, UTC and local time, session duration and time since the last input message. Includes context usage, the automatic compaction threshold, and this branch’s compaction count and latest compaction time. Reports tokens, cache reads and writes, and estimated USD costs for three scopes: last model response, since the last input on this branch, and all branches combined. Subagent totals are separate. Unknown values are null.',
     annotations: { readOnlyHint: true },

@@ -4,9 +4,12 @@ import { defineTool, getAgentDir, type ToolDefinition } from '@earendil-works/pi
 import { Type, type Static } from 'typebox';
 import { StringEnum } from '@earendil-works/pi-ai';
 import type { Agents } from './agents.ts';
+import { agentCards } from '../shared/activity.ts';
 import type { Args, Job, RecordData } from './types.ts';
 import { roster } from './profiles.ts';
 import { errorText, isLive, summary } from './records.ts';
+
+const { cardDetails, cards } = agentCards();
 
 const str = Type.Optional(Type.String()), num = Type.Optional(Type.Number()), flag = Type.Optional(Type.Boolean());
 const tokens = { input: Type.Number(), output: Type.Number(), cacheRead: Type.Number(), cacheWrite: Type.Number() };
@@ -22,15 +25,6 @@ const output = Type.Object({
 type Data = Static<typeof output>;
 const field = (description: string) => Type.String({ description });
 const bool = (description: string) => Type.Optional(Type.Boolean({ description }));
-function result(text: string, structuredContent: Data | Data[], isError = false) {
-  for (const row of Array.isArray(structuredContent) ? structuredContent : [structuredContent])
-    for (const key of Object.keys(row) as (keyof Data)[]) if (row[key] === undefined) delete row[key];
-  return { content: [{ type: 'text' as const, text }], details: {}, structuredContent, isError };
-}
-function fail(e: unknown) {
-  const error = errorText(e);
-  return result(error, { status: 'error', error }, true);
-}
 function report(d: Data) {
   const label = d.error && !d.type ? d.error : `Agent: ${d.id} (${d.description})\nType: ${d.type} | Status: ${d.status}`;
   return [label, d.timedOut && 'Wait timed out.', d.settling && 'Still settling.', d.partial && d.result && 'Partial output.',
@@ -78,7 +72,18 @@ export function controls(app: Agents, initial?: Job): ToolDefinition[] {
     : `${running ? 'Running agent' : 'Agent'} not found: "${id}".`;
   const id = field(`Subagent ${ref}.`);
   const files = initial?.files ?? app.files;
+  function result(text: string, structuredContent: Data | Data[], isError = false, name?: string) {
+    for (const row of Array.isArray(structuredContent) ? structuredContent : [structuredContent])
+      for (const key of Object.keys(row) as (keyof Data)[]) if (row[key] === undefined) delete row[key];
+    const details = initial ? {} : cardDetails(structuredContent, name);
+    return { content: [{ type: 'text' as const, text }], details, structuredContent, isError };
+  }
+  function fail(e: unknown) {
+    const error = errorText(e);
+    return result(error, { status: 'error', error }, true);
+  }
   const tool = defineTool({
+    ...(!initial && cards.agent),
     name: 'agent', label: 'Agent', description: description(app, initial), outputSchema: output,
     parameters: Type.Object({
       prompt: field('Task for a new subagent or follow-up message on resume.'), description: field('Short label shown in the UI.'),
@@ -105,7 +110,8 @@ export function controls(app: Agents, initial?: Job): ToolDefinition[] {
         await j.started;
         if (j.status === 'error') { app.consume(j); return result(report(summary(j)), summary(j), true); }
       }
-      if (!j.background) {
+      const foreground = !j.background;
+      if (foreground) {
         const abort = () => { if (!j.background) app.stop(j); };
         const detached = Promise.withResolvers<void>();
         if (!initial) j.detached = () => { j.background = true; app.records.save(j); detached.resolve(); };
@@ -118,7 +124,9 @@ export function controls(app: Agents, initial?: Job): ToolDefinition[] {
       if (j.background) {
         const names = [j.handle, j.alias].filter(Boolean).join(', ');
         if (initial) return result(`Agent ${j.id}: ${j.status}.`, summary(j, false));
-        return result(`Agent ID: ${j.id}${names ? ` (${names})` : ''} · background · ${j.status}`, summary(j, false));
+        const launched = result(`Agent ID: ${j.id}${names ? ` (${names})` : ''} · background · ${j.status}`, summary(j, false));
+        if (foreground) Object.assign(launched.details, { detached: true });
+        return launched;
       }
       const data = summary(j);
       app.consume(j);
@@ -126,6 +134,7 @@ export function controls(app: Agents, initial?: Job): ToolDefinition[] {
     },
   });
   const get = defineTool({
+    ...(!initial && cards.result),
     name: 'agent_result', label: 'Agent results', outputSchema: Type.Union([output, Type.Array(output)]),
     description: 'Returns subagent status and results, including answers omitted from completion notifications. Receiving a notification does not mark a result as read. Reading a finished result suppresses its pending notification. In Code Mode, ownUsage covers the subagent alone and usage includes its descendants. Both totals span resumes.',
     parameters: Type.Object({
@@ -163,6 +172,7 @@ export function controls(app: Agents, initial?: Job): ToolDefinition[] {
     },
   });
   const steer = defineTool({
+    ...(!initial && cards.steer),
     name: 'agent_steer', label: 'Steer agent',
     outputSchema: Type.Object({ status: Type.String(), id: str, error: str }),
     description: 'Sends a message to a running or queued subagent. Delivery does not interrupt a tool call in progress.',
@@ -171,10 +181,11 @@ export function controls(app: Agents, initial?: Job): ToolDefinition[] {
       const j = find(agent_id);
       if (!j || !isLive(j) || !app.steer(j, message)) return fail(missing(agent_id, true));
       const status = j.session && j.status !== 'queued' ? 'sent' : 'queued';
-      return result(`Message ${status} for ${j.id}.`, { id: j.id, status });
+      return result(`Message ${status} for ${j.id}.`, { id: j.id, status }, false, j.alias ?? j.handle);
     },
   });
   const stop = defineTool({
+    ...(!initial && cards.stop),
     name: 'agent_stop', label: 'Stop agent', outputSchema: output,
     description: 'Cancels a running or queued subagent and its descendants. Returns any available partial output.',
     parameters: Type.Object({ agent_id: id }),

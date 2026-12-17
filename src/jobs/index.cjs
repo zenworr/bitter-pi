@@ -5,7 +5,6 @@ const { controller } = require("./controller.cjs");
 const { clean } = require("./notices.cjs");
 const { capResult } = require("./output.cjs");
 const { display, noticeSummary, renderers } = require("./render.cjs");
-const { inspect } = require("./inspect.cjs");
 
 /** @import { ExtensionAPI, ExtensionContext, ExtensionToolContext, ToolDefinition } from "@earendil-works/pi-coding-agent" */
 /** @import { Static, TProperties, TSchema, TUnknown } from "typebox" */
@@ -92,7 +91,7 @@ function background(pi) {
     pi.registerTool({
       name: `job_${key}`, namespace, label: title, description,
       parameters: inputs[key], outputSchema: outputs[key], ...extras,
-      ...renderers(key, c.label),
+      ...renderers(key, c.card),
       async execute(_, p, signal, _update, ctx) {
         signal?.throwIfAborted();
         if ("label" in p && p.label && clean(p.label) !== p.label)
@@ -158,17 +157,13 @@ function background(pi) {
     },
     async handler(args, ctx) {
       let [action, ...rest] = args.trim().split(/\s+/);
-      if (!action && ctx.mode === "tui") {
-        const choice = await ctx.ui.select("Jobs", actions.map((a) => a.label));
-        if (!choice) return;
-        action = actions.find((a) => a.label === choice)?.value ?? "";
-      }
+      if (!action && ctx.mode === "tui") action = "status";
       if (action === "retry" && !rest.length) return retry(ctx);
       if (action !== "status" || rest.length) {
         const usage = "Use /jobs status or /jobs retry";
         if (ctx.mode === "print") process.stderr.write(usage + "\n");
         else ctx.ui.notify(usage, "info");
-      } else if (ctx.mode === "tui") await inspect(ctx, c, pi.events);
+      } else if (ctx.mode === "tui") await require("./inspect.cjs").inspect(ctx, c, pi.events);
       else if (ctx.mode === "print") process.stdout.write(summary() + "\n");
       else ctx.ui.notify(summary(), "info");
     },

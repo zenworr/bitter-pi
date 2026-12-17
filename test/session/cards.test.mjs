@@ -1,0 +1,118 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { initTheme, ToolExecutionComponent } from '@earendil-works/pi-coding-agent';
+import { stripTerminalSequences, visibleWidth } from '@earendil-works/pi-tui';
+import { historyFiles } from '../../src/agents/history.ts';
+import history from '../../extensions/history.ts';
+import archive from '../../extensions/archive.ts';
+import session from '../../extensions/session.ts';
+
+// Run through Pi's real call/result slots. In particular these lose structuredContent.
+const tools = new Map();
+const pi = { on() {}, registerCommand() {}, registerTool: t => tools.set(t.name, t) };
+for (const activate of [history, archive, session]) activate(pi);
+const files = historyFiles();
+pi.registerTool(files.parentTool({}));
+pi.registerTool(files.subagentTool(() => undefined));
+initTheme('dark');
+function view(name, args = {}) {
+  const tool = tools.get(name);
+  assert.ok(tool);
+  const card = new ToolExecutionComponent(name, 'test', args, {}, tool, { requestRender() {} }, '/');
+  card.setArgsComplete();
+  const render = (width = 80) => {
+    const lines = card.render(width);
+    for (const row of lines) {
+      assert(visibleWidth(row) <= width, `${width}: ${row}`);
+      assert.doesNotMatch(row, /\x1b\]|\x07|\u202e/);
+    }
+    return lines.map(stripTerminalSequences).map(s => s.trimEnd()).filter(Boolean);
+  };
+  return { card, render, finish(text, isError = false) {
+    card.updateResult({ content: [{ type: 'text', text }], details: {}, isError });
+    return render();
+  } };
+}
+const totals = costUsd => ({ input: 12344, output: 3492, cacheRead: 283600, cacheWrite: 100, costUsd });
+const data = {
+  model: { id: 'test-模型', provider: 'offline', thinking: 'high' },
+  time: { sessionDurationSeconds: 127, sinceUserInputSeconds: 12, timezone: 'UTC', utc: '2026-04-04T00:00:00Z' },
+  usage: { lastInference: totals(0.003), sinceInput: { direct: totals(0.01) }, session: { direct: totals(3), subagents: totals(2) } },
+  context: { used: 152000, window: 200000, remaining: 48000, threshold: 180000, reserve: 20000, autoCompaction: true },
+  compactions: { count: 1, last: { timestamp: '2026-01-01', tokensBefore: 185000 } },
+};
+
+test('session shows only recorded costs and a bounded snapshot; expanded rows separate direct and delegated usage', () => {
+  const { card, render, finish } = view('session');
+  assert.match(render()[0], /… Session/);
+  const lines = finish(JSON.stringify(data));
+  assert.equal(lines.length, 3);
+  assert.match(lines[0], /test-模型 · high · 2:07/);
+  assert.match(lines[1], /76% · 152k . 200k · 1 compaction$/);
+  assert.match(lines[2], /\$0.01 since input · \$5.00 session/);
+  assert.match(render(40).at(-1), /\$5.00 session/);
+  card.setExpanded(true);
+  for (const w of [120, 40, 80]) {
+    const body = render(w).join('\n');
+    for (const word of ['Last reply', 'Since input', 'Agents', '180,000', '185,000', '283,600', '<$0.01', '$2.00', '$3.00'])
+      assert(body.includes(word), word);
+  }
+  card.setExpanded(false);
+  assert.deepEqual(render(), lines);
+  const unknown = finish(JSON.stringify({ ...data, context: { ...data.context, used: null },
+    usage: { sinceInput: null, session: { direct: totals(null), subagents: totals(0.1) } } }));
+  assert.doesNotMatch(unknown.join(' '), /0%|\$|NaN|undefined/);
+});
+
+test('transcript cards show a count and scope, never an opaque path or ID until expanded', () => {
+  for (const [name, title, args] of [['agent_history', 'Agent history', { agent_id: 'worker-4' }],
+    ['history', 'History'], ['parent_history', 'Parent history'], ['archive', 'Archive', { session: 'host:pi:secret' }]]) {
+    const { card, render, finish } = view(name, args);
+    const rows = finish(JSON.stringify({ path: '/private/a  b/猫.jsonl', count: 32401 }));
+    assert.equal(rows.length, 1);
+    assert(rows[0].includes(title));
+    assert.match(rows[0], /32,401 rows/);
+    assert.doesNotMatch(rows[0], /private|secret/);
+    if (name === 'agent_history') assert.match(rows[0], /@worker-4/);
+    card.setExpanded(true);
+    assert.match(render().join(' '), /private\/a  b/);
+    if (name === 'archive') assert.match(render().join(' '), /host:pi:secret/);
+  }
+});
+
+test('compact reports the request, not the eventual outcome; failures and edits stay legible and safe', () => {
+  const { card, render, finish } = view('compact', { instructions: 'Remember K505' });
+  assert.deepEqual(finish('Compaction requested at the end of this run.'), ['↗ Compaction requested']);
+  card.setExpanded(true);
+  assert.match(render().join(' '), /Remember K505/);
+  card.setExpanded(false);
+  const invalid = 'Validation failed for tool "compact":\nReceived arguments:\n{"instructions":"SECRET"}';
+  assert.doesNotMatch(finish(invalid, true).join(' '), /SECRET/);
+  card.setExpanded(true);
+  assert.doesNotMatch(render().join(' '), /SECRET/);
+  card.setExpanded(false);
+  assert.match(finish('Waiting for input', true)[0], /✗ Compaction · Waiting for input/);
+  for (const name of ['session', 'history', 'compact']) {
+    const v = view(name);
+    const bad = 'failure \x1b]52;c;private\x07\u202e';
+    assert.match(v.finish(bad, true)[0], /✗ .*failure/);
+    assert.match(v.finish(bad)[0], /\? .*failure/);
+  }
+});
+
+test('rendered snapshots fit narrow terminals across theme changes, cached frames, partial updates and replay', () => {
+  for (const name of ['session', 'archive', 'compact']) {
+    const v = view(name, { session: 'a界'.repeat(100), instructions: '界'.repeat(120) });
+    v.card.markExecutionStarted();
+    v.card.updateResult({ content: [], details: {} }, true);
+    assert.equal(v.render().length, 1);
+    v.finish(JSON.stringify(name === 'session' ? data : { count: 1, path: '猫'.repeat(50) }));
+    for (const expanded of [true, false]) {
+      v.card.setExpanded(expanded);
+      for (const scheme of ['light', 'dark']) {
+        initTheme(scheme); v.card.invalidate();
+        for (const w of [8, 24, 40, 80, 120]) assert.deepEqual(v.render(w), v.render(w));
+      }
+    }
+  }
+});

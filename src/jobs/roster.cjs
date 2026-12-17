@@ -1,3 +1,4 @@
+const { shortId } = require('./render.cjs');
 const { stripTerminalSequences, truncateToWidth, visibleWidth } = require('./host.cjs');
 /** @typedef {typeof import('../shared/activity.ts')} Layout */
 /** @import { ExtensionAPI, ExtensionContext, Theme } from '@earendil-works/pi-coding-agent' */
@@ -9,21 +10,30 @@ function row(x, records) {
   const job = x.kind === 'job';
   const link = job && x.link ? records.get(x.link) : undefined;
   const watch = !job ? x : link?.kind === 'watch' && (link.state === 'waiting' || link.state === 'ready') ? link : undefined;
-  const label = x.label || watch?.label || (job ? 'Background job' : x.source);
-  const note = watch?.deliveryError ? 'retry' : watch?.state === 'ready' ? (watch.outcome === 'timeout' ? 'watch timed out' : 'pending')
+  const label = x.label || watch?.label || (job ? shortId(x.id) || 'Background job' : x.source);
+  const timeout = watch?.jobId && !watch.unanswered && !job ? 'job timed out' : 'watch timed out';
+  const note = watch?.deliveryError ? 'retry' : watch?.state === 'ready' ? (watch.outcome === 'timeout' ? timeout : 'pending')
     : job && x.state !== 'running' ? x.state : watch?.interval ? 'every ' + watch.interval + 's'
     : watch?.state === 'waiting' ? 'on exit' : '';
-  return { job, text: stripTerminalSequences(label.slice(0, 512)).replace(/[\s\p{Cc}]+/gu, ' '),
-    start: x.startedAt, deadline: x.deadlineAt, note };
+  return { job, text: stripTerminalSequences(label.slice(0, 512)).replace(/[\s\p{Cc}\p{Bidi_Control}]+/gu, ' ').trim(),
+    start: x.startedAt, note, deadline: job && (x.state === 'running' || x.state === 'starting') ? x.deadlineAt : undefined,
+    watchDeadline: watch?.state === 'waiting' ? watch.deadlineAt : undefined };
 }
 
 /** @param {ReturnType<typeof row>} item @param {number} width @param {number} now @param {Theme} theme @param {Layout} layout */
-function draw({job, text, note, start, deadline}, width, now, theme, {cell, elapsed}) {
-  const icon = note === 'retry' || note === 'watch timed out' ? theme.fg('warning', '! ') : job ? theme.fg('accent', '▶ ') : theme.fg('thinkingHigh', '◉ ');
+function draw({job, text, note, start, deadline, watchDeadline}, width, now, theme, {cell, elapsed}) {
+  const warning = note === 'retry' || note.endsWith('timed out');
+  const icon = warning ? theme.fg('warning', '! ') : job ? theme.fg('accent', '▶ ') : theme.fg('thinkingHigh', '◉ ');
   const clock = width < 11 ? '' : elapsed(now - start).padStart(6);
-  const limit = deadline && width >= 58 ? elapsed(deadline - now) + ' left  ' : '';
-  const detail = width >= 30 && note ? note + '  ' : '';
-  const tail = detail + limit + clock;
+  const room = width - 10 - clock.length;
+  // The exit wake may give up independently of the process. Never merge the two clocks.
+  const j = deadline ? elapsed(deadline - now + 999) : '';
+  const w = watchDeadline ? elapsed(watchDeadline - now + 999) : '';
+  let limits = (j ? 'job ' + j + ' left  ' : '') + (w ? (job ? 'watch ' : '') + w + ' left  ' : '');
+  if (limits.length > room) limits = (j ? 'J' + j + ' ' : '') + (w ? 'W' + w + ' ' : '');
+  if (limits.length > room || (warning && limits.length + note.length + 2 > room)) limits = '';
+  const detail = note && (warning || width >= 30) && note.length + 2 + limits.length <= room ? note + '  ' : '';
+  const tail = detail + limits + clock;
   return truncateToWidth(icon + theme.fg('text', cell(text, Math.max(1, width - 2 - visibleWidth(tail)))) + theme.fg('dim', tail), width);
 }
 

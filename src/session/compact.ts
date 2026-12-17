@@ -1,5 +1,7 @@
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
 import { Type } from 'typebox';
+import { sessionCards } from '../shared/activity.ts';
+const { compactCard } = sessionCards();
 
 // Only the model can request this boundary. A nested tool cannot terminate the
 // enclosing script, and termination is only honored for an entire tool batch.
@@ -32,6 +34,7 @@ export function registerCompact(pi: ExtensionAPI) {
     if (ready) { ready = undefined; finish(); }
   }
   pi.registerTool({
+    ...compactCard,
     name: 'compact', label: 'Compact session', exposure: 'model-only',
     description: 'Requests compaction of this session’s context as the final action of this turn. Pi starts one follow-up turn with the result, even if compaction fails. Cancellation, new input or navigation can prevent that follow-up. Only standalone calls are supported, not batches or Code Mode scripts.',
     parameters: Type.Object({ instructions: Type.Optional(Type.String({ description: 'Optional summary instructions. With Bitter Pi Checkpoints, providing instructions selects a text summary instead of a native checkpoint.' })) }),

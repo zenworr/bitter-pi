@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { join } from 'node:path';
 import { type ExtensionAPI, type InputEvent, Theme } from '@earendil-works/pi-coding-agent';
 import {
-  type AutocompleteProvider, CombinedAutocompleteProvider, type Component, stripTerminalSequences, visibleWidth,
+  type AutocompleteProvider, CombinedAutocompleteProvider, type Component, getKeybindings, stripTerminalSequences, visibleWidth,
 } from '@earendil-works/pi-tui';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { profiles, settings } from '../../src/agents/profiles.ts';
@@ -48,6 +48,12 @@ function setup(jobs: Job[] = [], mode: Context['mode'] = 'tui') {
   let provider: AutocompleteProvider;
   const files = new CombinedAutocompleteProvider([], cwd, null);
   const screen = {
+    frames: [] as string[][],
+    custom: vi.fn(async factory => {
+      const component = factory(tui, theme, getKeybindings(), vi.fn());
+      screen.frames.push(component.render(100).map(stripTerminalSequences));
+      component.dispose?.();
+    }),
     notify: vi.fn(), setStatus: vi.fn(), getEditorText: vi.fn(() => ''),
     select: vi.fn(async (_title: string, rows: string[]) => {
       const choice = choices.shift();
@@ -75,7 +81,11 @@ function setup(jobs: Job[] = [], mode: Context['mode'] = 'tui') {
     roster: () => widgets.get('bitter:activity') as Component,
     key: (data: string) => key(data),
     input: (text: string, fields: Partial<InputEvent> = {}) => hooks.input({ source: 'interactive', text, ...fields }, ctx),
-    menu: (...steps: string[]) => { choices.push(...steps); return commands.agents.handler('', ctx); },
+    menu: () => commands.agents.handler('', ctx),
+    dialogs: (...steps: string[]) => {
+      choices.push(...steps);
+      return commands.agents.handler('', { ...ctx, mode: 'rpc' });
+    },
     complete: (text: string) => provider.getSuggestions([text], 0, text.length, { signal: new AbortController().signal }),
   };
 }
@@ -120,8 +130,22 @@ describe('TUI mentions', () => {
     expect(app.mention).not.toHaveBeenCalled();
   });
 
+  it('reuses bounded labels through a completion, but revalidates direct dispatch', async () => {
+    const { app, complete, input } = setup();
+    app.profiles.mockReturnValue([{ name: 'review', description: '\x1b[31mred\n\u202e' + 'x'.repeat(5000), prompt: '' }]);
+    for (const prefix of ['@', '@r', '@re', '@rev', '@re', '@rev']) {
+      const item = (await complete(prefix))?.items[0];
+      expect(item?.value).toBe('@review');
+      expect(item?.description).toMatch(/^Start · red x{1,256}$/);
+    }
+    expect(app.profiles).toHaveBeenCalledTimes(1);
+    app.profiles.mockReturnValue([]);
+    expect(await input('@review hi')).toBeUndefined();
+    expect(app.mention).not.toHaveBeenCalled();
+  });
+
   it('uses only dialogs and text widgets in RPC, never intercepting @ input', async () => {
-    const { input, screen, app, refresh, menu, widgets } = setup([job({ background: true })], 'rpc');
+    const { input, screen, app, refresh, dialogs: menu, widgets } = setup([job({ background: true })], 'rpc');
     await input('@explore help', { source: 'rpc' });
     await input('@explore help');
     refresh();
@@ -142,7 +166,7 @@ describe('TUI mentions', () => {
   it.each(['print', 'json'] as const)('leaves %s input and UI alone', async mode => {
     const { input, screen, app, refresh, menu } = setup([job()], mode);
     await input('@explore help');
-    await menu('Fleet');
+    await menu();
     refresh();
     expect(screen.onTerminalInput).not.toHaveBeenCalled();
     expect(screen.addAutocompleteProvider).not.toHaveBeenCalled();
@@ -173,7 +197,9 @@ describe('fleet', () => {
     expect(key('\x1b[D')).toBeUndefined();
     expect(key('\x1b[B')).toEqual({ consume: true });
     expect(key('\x1b[D')).toEqual({ consume: true });
-    await vi.waitFor(() => expect(screen.select).toHaveBeenCalledWith(expect.stringContaining('Fleet'), expect.any(Array)));
+    await vi.waitFor(() => expect(screen.custom).toHaveBeenCalledOnce());
+    expect(screen.frames[0][0]).toContain('Runs');
+    expect(screen.select).not.toHaveBeenCalled();
     app.list.mockReturnValue([]);
     refresh();
     expect(widgets.get('bitter:activity')).toBeUndefined();
@@ -181,6 +207,30 @@ describe('fleet', () => {
     expect(key('\x02')).toBeUndefined();
     dispose();
     expect(unsubscribe).toHaveBeenCalledOnce();
+  });
+
+  it('feeds the mounted menu through refresh even with the activity panel disabled, then disconnects', async () => {
+    const live = job({ background: true });
+    const { app, screen, refresh, menu, tui } = setup([live]);
+    Object.assign(app.settings, { widgetMode: 'off', fleetView: false });
+    const frames: string[] = [];
+    screen.custom.mockImplementationOnce(async factory => {
+      const component = factory(tui, theme, getKeybindings(), vi.fn());
+      frames.push(component.render(80).map(stripTerminalSequences).join('\n'));
+      Object.assign(live, { status: 'completed', settled: true, completedAt: Date.now() });
+      refresh();
+      frames.push(component.render(80).map(stripTerminalSequences).join('\n'));
+      component.dispose();
+    });
+    await menu();
+    expect(frames[0]).toContain('› ● @explore');
+    expect(frames[1]).toContain('› ✓ @explore');
+    expect(screen.setWidget).not.toHaveBeenCalled();
+    expect(tui.requestRender).toHaveBeenCalledOnce();
+    app.list.mockReturnValue([]);
+    refresh();
+    expect(tui.requestRender).toHaveBeenCalledOnce();
+    expect(app.profiles).not.toHaveBeenCalled();
   });
 
   it('keeps aligned rows and an exact overflow count across phone, laptop and desktop widths', () => {
@@ -377,7 +427,7 @@ describe('fleet', () => {
     expect(stripTerminalSequences(roster().render(16)[0])).toMatch(/^● @explore +0:00$/);
     expect(key('\x1b[B')).toBeUndefined();
     await menu();
-    expect(screen.select.mock.calls[0][1][0]).toContain('grep my-model:high 50 tokens ~$0.0030 Find things');
+    expect(screen.frames[0].join('\n')).toMatch(/Find things[\s\S]*grep · my-model:high.*<\$0.01/);
     app.settings.widgetMode = 'background';
     refresh();
     expect(widgets.get('bitter:activity')).toBeUndefined();
@@ -396,7 +446,7 @@ describe('fleet', () => {
 
   it('never offers control of children or routes their private handles and IDs', async () => {
     const child = job({ id: 'child-id', handle: 'inner', alias: 'nested', owner: job(), detached: vi.fn() });
-    const { app, menu, input, complete, screen } = setup([child]);
+    const { app, dialogs: menu, input, complete, screen } = setup([child]);
     app.profiles.mockReturnValue([{ name: 'child-id', description: 'collides', prompt: '' }]);
     await menu('1.', 'Stop');
     expect(screen.select.mock.calls.at(-1)?.[1]).toEqual(['Conversation', 'Details & usage']);
@@ -407,7 +457,7 @@ describe('fleet', () => {
 
   it('does not send a stale menu action to a replacement with the same ID', async () => {
     const live = job();
-    const { app, screen, menu } = setup([live]);
+    const { app, screen, dialogs: menu } = setup([live]);
     screen.editor.mockImplementationOnce(async () => {
       app.list.mockReturnValue([job({ owner: job({ id: 'other' }) })]);
       return 'new goal';
@@ -419,7 +469,7 @@ describe('fleet', () => {
 
   it('controls an active job by ID, supports cancel, and resumes an existing conversation directly', async () => {
     const live = job({ status: 'queued' });
-    const { app, menu, screen, ctx } = setup([live]);
+    const { app, dialogs: menu, screen, ctx } = setup([live], 'rpc');
     screen.editor.mockResolvedValueOnce('  adjust this ');
     await menu('1.', 'Steer');
     expect(app.steer).toHaveBeenCalledWith(live.id, 'adjust this');
@@ -436,12 +486,12 @@ describe('fleet', () => {
     live.sessionFile = join(ctx.cwd, 'not-read.jsonl');
     screen.editor.mockResolvedValueOnce('next');
     await menu('1.', 'Resume');
-    expect(app.mention).toHaveBeenCalledWith(ctx, 'explore', 'next');
+    expect(app.mention).toHaveBeenCalledWith(ctx, live.id, 'next');
   });
 
   it('shows the saved branch, tool activity and usage without provider internals or consuming the answer', async () => {
     const saved = job({ status: 'completed', settled: true, usage: { totalTokens: 321 } as Job['usage'] });
-    const { menu, screen, ctx } = setup([saved]);
+    const { dialogs: menu, screen, ctx } = setup([saved]);
     saved.sessionFile = join(ctx.cwd, 'test.jsonl');
     saved.sessionLeaf = 'answer';
     const messages = [
@@ -468,7 +518,7 @@ describe('fleet', () => {
 
 describe('configuration', () => {
   it('creates a project Markdown profile and toggles only the header, without model involvement', async () => {
-    const { app, ctx, menu, screen } = setup();
+    const { app, ctx, dialogs: menu, screen } = setup();
     const dir = join(ctx.cwd, '.pi');
     const file = join(dir, 'agents', 'custom.md');
     const content = '\uFEFF---\r\nname: My Reviewer\r\nenabled: true # keep\r\n---\r\nenabled: true\r\n';
@@ -484,7 +534,7 @@ describe('configuration', () => {
   });
 
   it('shadows built-ins without editing installed files and restores them on delete', async () => {
-    const { app, ctx, menu } = setup();
+    const { app, ctx, dialogs: menu } = setup();
     const dir = join(ctx.cwd, 'global');
     await menu('general-purpose', 'Disable', dir);
     const profile = () => app.profiles().find(p => p.name === 'general-purpose');
@@ -496,7 +546,7 @@ describe('configuration', () => {
   });
 
   it('applies scoped settings and routes explicitly selected profiles without another turn', async () => {
-    const { app, ctx, menu, screen, input } = setup();
+    const { app, ctx, dialogs: menu, screen, input } = setup();
     const dir = join(ctx.cwd, '.pi');
     screen.editor.mockResolvedValueOnce('{"agentMentions":"off","widgetMode":"all"}');
     await menu('Settings', dir);
@@ -505,11 +555,11 @@ describe('configuration', () => {
     expect(app.mention).not.toHaveBeenCalled();
     screen.editor.mockResolvedValueOnce('prepare a plan');
     await menu('general-purpose', 'Message');
-    expect(app.mention).toHaveBeenCalledWith(ctx, 'general-purpose', 'prepare a plan');
+    expect(app.mention).toHaveBeenCalledWith({ ...ctx, mode: 'rpc' }, 'general-purpose', 'prepare a plan');
   });
 
   it('rejects unsafe names, invalid settings and overwriting a concurrent change', async () => {
-    const { ctx, menu, screen } = setup();
+    const { ctx, dialogs: menu, screen } = setup();
     const dir = join(ctx.cwd, '.pi');
     const file = join(dir, 'subagents.json');
     screen.input.mockResolvedValueOnce('../bad');

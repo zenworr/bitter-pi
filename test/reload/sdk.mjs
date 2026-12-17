@@ -23,8 +23,8 @@ for await (const _ of createInterface({ input: process.stdin })) {
   await jobs.commands.get('jobs').handler('status', {
     mode: 'tui', sessionManager,
     ui: { custom(build) {
-      const view = build({ requestRender() {} }, { fg: (_, text) => text });
-      inspector = view.render(100).at(-2);
+      const view = build({ requestRender() {} }, { fg: (_, text) => text, bold: text => text });
+      inspector = view.render(100).slice(-2);
       view.dispose();
     } },
   });
