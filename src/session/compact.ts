@@ -56,8 +56,8 @@ export function registerCompact(pi: ExtensionAPI) {
   pi.on('session_before_tree', clear);
   pi.on('session_shutdown', () => { clear(); finish(); });
   // Threshold compaction ignores customInstructions in Pi 1.10. Defer only
-  // our own instructed cut to the normal manual path at settlement. If
-  // Checkpoints runs first, it can also skip preparing an unused native cut.
+  // our own instructed cut to the normal manual path at settlement.
+  // Checkpoints must skip that threshold request even if it runs first.
   // Steering can trigger a real threshold cut *before* the next turn_start.
   pi.on('agent_end', (_, ctx) => {
     if (pending?.instructions) pending.settlingSession = ctx.sessionManager.getSessionId();

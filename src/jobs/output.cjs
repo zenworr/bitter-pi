@@ -1,6 +1,6 @@
 'use strict';
-const { DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, truncateHead, truncateTail } = require('./host.cjs');
-/** @import { Activity, Artifact, JobOutput, ReadPreview } from './types.ts' */
+const { DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, truncateTail } = require('./host.cjs');
+/** @import { JobOutput } from './types.ts' */
 
 // The full stream lives on disk. Keep only enough recent bytes for a Pi result.
 const TAIL_BYTES = 4 * DEFAULT_MAX_BYTES;
@@ -20,13 +20,6 @@ function appendTail(j, chunk) {
   const start = (end - chunk.length) % TAIL_BYTES;
   const written = chunk.copy(j.tail, start);
   if (written < chunk.length) chunk.copy(j.tail, 0, written);
-}
-
-/** @param {Artifact} x @param {'output' | 'evidence'} kind */
-function fileFields(x, kind) {
-  if (x.file) return kind === 'output' ? { outputFile: x.file } : { evidenceFile: x.file };
-  if (!x.fileError) return {};
-  return kind === 'output' ? { outputFileError: x.fileError } : { evidenceFileError: x.fileError };
 }
 
 // The slice may start inside a UTF-8 character.
@@ -57,7 +50,7 @@ function readOutput(j, cursor) {
     output: t.content,
     cursor: first + end,
     ...(t.truncated || from < tailStart ? { truncated: true } : {}),
-    ...fileFields(j, 'output'),
+    ...(j.file ? { outputFile: j.file } : j.fileError ? { outputFileError: j.fileError } : {}),
     outputIncomplete: j.incomplete,
   };
 }
@@ -70,20 +63,13 @@ function prefix(text, n) {
   return b.toString('utf8', 0, end);
 }
 
-/** @param {string} text */
-function headOf(text) {
-  // Bound line splitting. Compact JSON may exceed the budget in its first line alone.
-  const h = truncateHead(text.slice(0, DEFAULT_MAX_BYTES + 1));
-  return h.firstLineExceedsLimit ? { ...h, content: prefix(text, DEFAULT_MAX_BYTES) } : h;
-}
-
 /** @param {unknown} value */
 const size = value => Buffer.byteLength(JSON.stringify(value));
 
 /**
  * Cap the serialized result, including JSON escaping and pagination metadata.
- * @template {Partial<ReadPreview> & {id?: string, label?: string, source?: string,
- *   items?: Activity[], next?: string, omitted?: number}} T
+ * @template {{id?: string, label?: string, output?: string, truncated?: boolean,
+ *   items?: {id: string, label?: string}[], next?: string, omitted?: number}} T
  * @param {T} value
  */
 function capResult(value) {
@@ -111,23 +97,16 @@ function capResult(value) {
     return value;
   }
   if (value.label && Buffer.byteLength(value.label) > 200) value.label = prefix(value.label, 200) + '…';
-  if (value.source && Buffer.byteLength(value.source) > 200) value.source = prefix(value.source, 200) + '…';
-  // Job output keeps its end; watch evidence keeps its start.
-  /** @type {('output' | 'evidence')[]} */
-  const fields = ['output', 'evidence'];
-  for (const k of fields) {
-    while (value[k]) {
-      const over = size(value) - DEFAULT_MAX_BYTES;
-      if (over <= 0) return value;
-      const text = value[k], len = Buffer.byteLength(text);
-      const drop = Math.max(over, Math.ceil(len / 4));
-      value[k] = k === 'output' ? decode(Buffer.from(text).subarray(drop)) : prefix(text, Math.max(0, len - drop));
-      value.truncated = true;
-    }
+  while (value.output) {
+    const over = size(value) - DEFAULT_MAX_BYTES;
+    if (over <= 0) break;
+    const bytes = Buffer.from(value.output);
+    value.output = decode(bytes.subarray(Math.max(over, Math.ceil(bytes.length / 4))));
+    value.truncated = true;
   }
   return value;
 }
 
 module.exports = {
-  DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, TAIL_BYTES, appendTail, readOutput, fileFields, headOf, capResult,
+  DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, TAIL_BYTES, appendTail, readOutput, capResult,
 };

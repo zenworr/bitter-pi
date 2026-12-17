@@ -1,13 +1,12 @@
 'use strict';
 const { mkdtempSync, createWriteStream, rmSync } = require('node:fs');
-const { writeFile } = require('node:fs/promises');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { randomBytes } = require('node:crypto');
 /** @import { Writable } from 'node:stream' */
-/** @import { Artifact, OutputStream } from './types.ts' */
+/** @import { JobOutput, OutputStream } from './types.ts' */
 
-/** @param {Artifact} x @param {unknown} error */
+/** @param {JobOutput} x @param {unknown} error */
 function failed(x, error) {
   x.file = undefined;
   x.fileError = error instanceof Error ? error.message : String(error);
@@ -17,21 +16,21 @@ function failed(x, error) {
 /** @param {{open?: (path: string, options: {mode: number, flags: 'wx'}) => Writable}} [options] */
 function outputFiles({ open = createWriteStream } = {}) {
   /** @type {string | undefined} */ let dir;
-  /** @param {string} id @param {string} ext */
-  function path(id, ext) {
+  /** @param {string} id */
+  function path(id) {
     dir ??= mkdtempSync(join(tmpdir(), 'pi-background-'));
-    return join(dir, `${id}-${randomBytes(4).toString('hex')}${ext}`);
+    return join(dir, `${id}-${randomBytes(4).toString('hex')}.log`);
   }
   /** @param {string} [file] */
   function remove(file) {
     if (file) rmSync(file, { force: true });
   }
   return {
-    /** @param {Artifact} x @returns {OutputStream} */
+    /** @param {JobOutput} x @returns {OutputStream} */
     stream(x) {
       /** @type {Writable} */ let s;
       try {
-        x.file = path(x.id, '.log');
+        x.file = path(x.id);
         s = open(x.file, { mode: 0o600, flags: 'wx' });
       } catch (e) {
         failed(x, e);
@@ -62,16 +61,6 @@ function outputFiles({ open = createWriteStream } = {}) {
           return closed;
         },
       };
-    },
-    /** @param {Artifact} x @param {string} text */
-    async save(x, text) {
-      try {
-        x.file = path(x.id, text.trimStart().startsWith('{') ? '.json' : '.txt');
-        await writeFile(x.file, text, { mode: 0o600, flag: 'wx' });
-      } catch (e) {
-        remove(x.file);
-        failed(x, e);
-      }
     },
     remove,
     clear() {

@@ -16,7 +16,7 @@ const prompt = message('u', 'user', 'question');
 
 test('Claude uses native IDs, falls back to the filename and omits marked agent artifacts', () => {
   assert.equal(session(prompt, '/project/not-main.jsonl'), 'main');
-  assert.equal(session({ type: 'file-history-snapshot' }, '/project/fallback.jsonl'), 'fallback');
+  assert.equal(session({ type: 'file-history-snapshot' }, '/project/main.jsonl'), 'main');
   assert.equal(session({ ...prompt, isSidechain: true }, '/project/main.jsonl'), null);
   assert.equal(session({ ...prompt, agentId: 'child' }, '/project/agent-child.jsonl'), null);
   assert.equal(session(prompt, '/project/agent-child.jsonl'), 'main');

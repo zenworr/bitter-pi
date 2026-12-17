@@ -2,15 +2,18 @@
 
 ## Unreleased
 
-- Redesign `/agents` and `/jobs`, add a read-only conversation viewer and show bounded, expandable summaries for direct tool calls. Waits, jobs and watches distinguish their deadlines without new timers. No change to tool declarations or model-facing results.
+- Redesign `/agents` and `/jobs`, add a read-only conversation viewer and show bounded, expandable summaries for direct tool calls. Show wait limits and process deadlines without extra timers.
 
-- Shorten tool names without aliases. Update tool lists, exclusions and Code Mode scripts to use `agent`, `agent_*`, `parent_history`, `job_*`, `history` and `archive`. The Jobs command is now `/jobs`, with `/jobs status` and `/jobs retry`.
+- Shorten tool names without aliases. Update tool lists, exclusions and Code Mode scripts to use `agent`, `agent_*`, `parent_history`, `job_*`, `history` and `archive`. Use `/jobs` and `/jobs retry`.
 - Add the independent Session extension. Read a bounded snapshot with `session` or request Pi compaction and a single continuation with `compact`. Existing explicit extension filters must opt in.
 - Agents now defaults to `reportUsage: true`. Record own usage once per invocation and provider/model at completion rather than after every response. Parent session totals may increase; model context does not. Set `reportUsage: false` to opt out. Saved agents retain both direct and descendant-inclusive totals.
 - Preserve explicit summary instructions when a compaction request coincides with Pi's automatic threshold. Handle streamed Anthropic compaction blocks and separately reported compaction usage.
-- Avoid speculative checkpoint requests in delegated sessions, stop idle cache warming for finished subagents, accept historical cache-warming entries on resume and include recorded compaction and tool usage in delegation totals.
+- Stop idle cache warming for finished subagents, accept historical cache-warming entries on resume and include recorded compaction and tool usage in delegation totals.
 - Simplify Agents to local Markdown profiles and one shared concurrency limit. Provide `general-purpose` only without custom files. Use one handle per top-level run and exact provider/model IDs. Respect Pi project trust.
-- Remove automatic worktrees, grouped joins, turn caps, profile fallback, package discovery, custom selectors, cache overrides, direct mentions, configuration editors and the control RPC. See [migration](docs/migration.md#agent-profiles) before updating.
+- Remove automatic worktrees, grouped joins, turn caps, profile fallback, package discovery, custom selectors, cache overrides, direct mentions, configuration editors and the control RPC.
+- Jobs now uses one ID for the process and its notification. Toggle it with `job_watch({ id, enabled })`. Remove tool polling, jq, separate watch records and shared read positions. Keep independent cursors and limit exit notifications to 4 KiB per job.
+- Compact only on demand. Remove speculative compaction and automatic history reconstruction. A rejected encrypted checkpoint without usable text stops the request.
+- Remove old tool-name translations, obsolete checkpoint formats and fallback excerpt ingestion. Check tool exclusions before enabling cross-project Archive. Preserve [Archive exclusion and snapshot settings](docs/archive.md).
 - Stop detached job groups on normal host exit, report no exit code for failed starts, and count the last peer archive row even without a trailing newline.
 
 ## [0.7.3]
@@ -60,7 +63,7 @@
 
 ## [0.4.0]
 
-- Remove Receipts and its automatic Code Mode annotations. Keep offline profiling. [Upgrade notes](docs/migration.md#from-03).
+- Remove Receipts and its automatic Code Mode annotations. Keep offline profiling.
 - Agents uses exact model IDs and the authored profile description. Unknown profiles fail by default. The only built-in is `general-purpose`. Remove automatic profile memory injection, cache-warming overrides and merge advice.
 - Explicit turn caps no longer force another inference after a final answer. Extra grace turns are opt-in.
 - Archive excludes Claude agent-marked messages after session preambles. Existing caches rebuild on first use.
@@ -91,4 +94,4 @@ First Git release. One Pi package with six independently selectable entries:
 - **Archive** reads conversation text across Pi, Codex, Claude Code and OpenCode, with local session details on request.
 - **Store** lists committed Code Mode keys and sizes on the active branch.
 
-The unfiltered package enables all six. [Migration and rollback](docs/migration.md) covers standalone registrations, legacy profile selectors and existing Archive paths.
+The unfiltered package enables all six.

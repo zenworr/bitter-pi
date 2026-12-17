@@ -8,8 +8,6 @@ One Git package, seven independent [Pi](https://pi.dev) extensions. Requires Pi 
 
 ## Install
 
-Already using a standalone extension? [Migrate first](docs/migration.md) to avoid registering it twice.
-
 ```bash
 pi install git:github.com/zenworr/bitter-pi
 # Or, for this project only:
@@ -34,8 +32,8 @@ Use plain `extensions/<name>.ts` paths. **A `+path` alone still loads everything
 ## History, Checkpoints and Archive
 
 - **History** (`history`) reads the current branch. `history({})` returns `{path, count}` for read-only JSONL, oldest first, including messages, tool arguments and results from before compaction. Read it in the same run (same script in Code Mode).
-- **Checkpoints** (`checkpoints`) changes what the model carries forward. Pi decides when to compact. `/compact` requests it now; `/compact <instructions>` requests a text summary. Supported OpenAI, Codex and Anthropic models can use native checkpoints. **Background compaction, handoffs and [checkpoint recovery](docs/migration.md) consume provider quota.** If the original checkpoint is unusable, recovery may summarize earlier branch messages and tool results with the selected model. History works without Checkpoints and vice versa.
-- **Archive** (`archive`) spans projects. `archive({})` returns a JSONL path and row count for user and assistant text from Pi, Codex, Claude Code and OpenCode. Pass a row’s `session` value for local tool details. The path expires at run end; the local text cache persists. Excerpts sent to a model reach its provider. [Exclude sources or sessions before sharing](docs/migration.md#archive-privacy-and-sync).
+- **Checkpoints** (`checkpoints`) changes what the model carries forward. Pi decides when to compact. `/compact` requests it now; `/compact <instructions>` requests a text summary. Supported OpenAI, Codex and Anthropic models can use native checkpoints. **Native requests run only when Pi compacts.** Switching away from an encrypted checkpoint can require a text handoff from the original provider, API, base URL and model. Keep that route available. A rejected checkpoint can retry once with existing text. Without a usable handoff, Pi stops rather than reconstructing earlier history. Claude Code requires a [provider supporting signed compaction](https://github.com/zenworr/pi-claude-code).
+- **Archive** (`archive`) spans projects. `archive({})` returns a JSONL path and row count for user and assistant text from Pi, Codex, Claude Code and OpenCode. Pass a row’s `session` value for local tool details. The path expires at run end; the local text cache persists. Excerpts sent to a model reach its provider. [Review exclusions and snapshot privacy](docs/archive.md).
 
 ## Agents (`agents`)
 
@@ -58,21 +56,19 @@ const { id } = await tools.job_run({ command: "npm test", label: "Run tests" })
 return await tools.job_read({ id, view: "status", waitSeconds: 5 })
 ```
 
-`job_watch` wakes once on job exit or a change in a polled tool result. A busy agent gets evidence after its current tools finish, before the next model request; an idle agent starts a turn. A wake cannot interrupt an in-flight model request or tool. In the interactive UI, an unsent editor draft delays an idle wake until the editor is clear. Aborting a run pauses automatic delivery; `/jobs retry` retries pending evidence.
+Each job has one ID. Set `wakeOnExit: true` at launch or use `job_watch({ id, enabled: true })` later, even after exit. Disable it with `enabled: false` without stopping the command. A sent notification cannot be repeated. `job_cancel({ id })` stops the process group and cancels an unsent notification.
 
-`job_read({ id })` returns a bounded job tail or watch evidence. Optional views:
+An exit notification includes status and a short output tail (up to 4 KiB per JSON line and 50 KiB or 128 jobs per batch). A busy session receives it after current tools finish, before the next request. An idle session starts a turn unless an editor draft or dialog blocks delivery. A wake cannot interrupt an in-flight model request or tool. Aborting pauses automatic delivery; `/jobs retry` retries pending notifications.
 
-- `view: "status"` skips the output and evidence entirely. For jobs it includes the number of bytes produced, even while running.
-- `view: "new"` returns a job's new output since the previous such read, starting at byte zero. All callers share one position per job. A blank string means no new complete text. The same tail limit applies: check `truncated` and the file reference if you need the full output.
-- For independent readers use an explicit byte `cursor` instead of a view. Default reads, explicit cursors and status checks never move the shared position. Reading never suppresses a pending wake. Tool watches cannot wait or advance a cursor.
+- `job_read({ id })` returns status and a bounded tail. Use `view: "status"` for metadata only. Pass the previous byte `cursor` for incremental output. Each reader owns its offset; check `truncated` and `outputFile` if a read falls behind. Reading never suppresses a wake.
+- `waitSeconds` limits a read's wait, not the process. `timeoutSeconds` at launch stops the job.
+- `job_list({})` includes live jobs and pending notifications. `includeFinished: true` also lists up to 128 retained finished jobs. Pass `next` as `after` for another page.
 
-Reattaching to a job reuses its exit watch and deadline. Without a filter, the **entire** result is compared to the first sample, including changing timings. A jq filter wakes on its first non-null output (including `false` or `0`); tool errors wake directly.
+Open `/jobs` to inspect output. Enter opens a job; ↑↓ scroll, ←→ pan, `f` follows or pauses, `i` shows paths, `w` toggles the wake and `x` stops with confirmation. Esc goes back. Outside the TUI, `/jobs` shows an activity summary. The shared roster uses at most 2, 4, 6 or 8 rows at terminal heights under 15, 15–24, 25–39 or 40+. Countdown times are limits, not completion estimates.
 
-In the terminal, `/jobs` and `/jobs status` open the inspector. Enter opens output or evidence. Use ↑↓ to scroll, ←→ to pan, `f` to follow or pause, `i` for files and IDs, `w` to switch between a job and its exit watch, and `x` to stop or cancel with confirmation. Esc goes back. `job_cancel` takes a watch ID to cancel just the wake, or a job ID to stop the process group. Navigation, reload and shutdown clear work and files.
+Jobs use Bash with Pi’s process environment, not the interactive Bash tool’s shell configuration or command prefix. Jobs require POSIX process groups. Full logs live in temporary storage. Navigation, reload and shutdown clear jobs and logs. Normal exit stops live process groups, but forced termination can leave processes or files behind.
 
-Above the editor, ▶ marks a running job, ◉ a standalone watch and ! a delivery problem. A linked exit watch appears on the job row. Labels, intervals, deadlines and elapsed times fit the available columns. Expand direct tool cards for arguments and bounded output previews. A countdown is time until a limit, not a completion estimate. Pending waits use existing redraws; completed cards are snapshots. Pi renders calls inside Code Mode. The activity area uses 2, 4, 6 or 8 rows at terminal heights under 15, 15–24, 25–39 or 40+ respectively, including any overflow line.
-
-Jobs run Bash with Pi’s process environment, not the interactive Bash tool’s shell configuration or command prefix. Output previews are bounded; full logs use temporary storage until cleanup. Jobs require POSIX process groups (Linux or macOS, not native Windows). Normal process exit stops live groups, but forced termination can leave processes or files behind. Only explicit watch filters require `jq`.
+For integrations, emit `bitter-pi:jobs:status` with `{ sessionId, respond }` for a synchronous `{ sessionId, busy, visibleCount }` reply, or listen to `bitter-pi:jobs:changed`. The count is zero while the roster handles display. Use `busy` for maintenance; no reply is not confirmation of idleness.
 
 ## Session (`session`)
 
@@ -89,7 +85,7 @@ In Code Mode (`pi --tools +codemode`), `await tools.store_keys({})` lists commit
 
 Use `.ts` for Pi entry points and extension code by default. There are two exceptions, both checked by the same strict TypeScript configuration (`checkJs`):
 
-- `.mjs` runs directly in Node outside the Pi loader: Archive's worker and export code, and the Jobs `jq` worker.
+- `.mjs` runs directly in Node outside the Pi loader: Archive’s worker, its standalone export and shared transcript projection.
 - `.cjs` runs the synchronous Jobs implementation and presentation helpers without a TypeScript transform at startup. [Jobs](extensions/jobs.ts) and the [view adapter](src/shared/activity.ts) refresh their own modules on reload and use Pi's TUI, including on bare Git installs.
 
 For loader changes, test a [helper-only update and reload](test/reload/update.test.mjs) and compare cold startup **plus first use**, not just import time.
@@ -98,6 +94,6 @@ For loader changes, test a [helper-only update and reload](test/reload/update.te
 
 Run `npm ci --ignore-scripts`, then `npm run check` for type checks, tests and offline evaluation. `npm run bench` compares a fresh Pi and a restored long session with and without the suite. See [benchmarks](benchmarks/README.md) and [synthetic model evaluations](evals/README.md). Live model requests are opt-in.
 
-[Migration and rollback](docs/migration.md) · [Changelog](CHANGELOG.md) · [MIT](LICENSE)
+[Changelog](CHANGELOG.md) · [MIT](LICENSE)
 
 The Agents extension builds on [tintinweb/pi-subagents](https://github.com/tintinweb/pi-subagents) via the [zenworr fork](https://github.com/zenworr/pi-subagents). [Upstream MIT notice](licenses/pi-subagents.txt).

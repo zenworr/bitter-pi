@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { Worker } from 'node:worker_threads';
 import { once } from 'node:events';
 import { registerSessionResourceCleanup } from '@earendil-works/pi-ai';
-import { parseArgs, type ExtensionAPI } from '@earendil-works/pi-coding-agent';
+import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { Type } from 'typebox';
 import { transcriptCard } from '../shared/activity.ts';
 
@@ -12,8 +12,6 @@ type View = { path: string; count: number };
 const remove = (path: string) => rm(path, { recursive: true, force: true });
 
 export default function archive(pi: ExtensionAPI) {
-  const args = parseArgs(process.argv.slice(2));
-  if (args.excludeTools?.includes('memory_search') || args.tools?.includes('-memory_search')) return;
   const active = new Set<string>();
   const reset = async () => {
     const paths = [...active];
@@ -22,9 +20,6 @@ export default function archive(pi: ExtensionAPI) {
   };
   let release: (() => void) | undefined;
   pi.on('session_start', (_, ctx) => {
-    const defaults = pi.getSettings().defaultTools;
-    if (defaults?.includes('-memory_search') && !defaults.includes('+archive'))
-      pi.setActiveTools(pi.getActiveTools().filter((n) => n !== 'archive'));
     const owner = ctx.sessionManager.getSessionId();
     release?.();
     release = registerSessionResourceCleanup((id) => {

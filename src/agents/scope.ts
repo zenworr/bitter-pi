@@ -32,9 +32,6 @@ export async function scope(o: ChildOptions, systemPrompt = prompt(o)) {
   for (const entry of cli.tools ?? []) if (entry.startsWith('-')) deny.add(entry.slice(1));
   for (const name of cli.excludeTools ?? []) deny.add(name);
   for (const name of profile.disallowedTools ?? []) deny.add(name);
-  // Respect the same in-place opt-outs as History and Archive, even in Code Mode.
-  if (defaults.includes('-recall') && !defaults.includes('+history')) deny.add('history');
-  if (defaults.includes('-memory_search') && !defaults.includes('+archive')) deny.add('archive');
   const injected = isolated ? [] : o.customTools.map(tool => tool.name);
   for (const name of reserved) if (!injected.includes(name)) deny.add(name);
   const requested = profile.tools ?? builtins;
@@ -86,9 +83,8 @@ export async function scope(o: ChildOptions, systemPrompt = prompt(o)) {
         unsubscribe?.();
         void resetHistory().catch(() => {});
       });
-      events.emit('bitter-pi:delegated', true);
       let bridge: Bridge | undefined;
-      events.emit('pi-background:child:v1', { attach: (value: Bridge) => { bridge = value; } });
+      events.emit('bitter-pi:jobs:child', { attach: (value: Bridge) => { bridge = value; } });
       return bridge;
     },
     narrow(child: AgentSession) {

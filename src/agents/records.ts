@@ -81,8 +81,8 @@ export function completion(jobs: Job[]) {
   }
   const [first, ...others] = jobs.map(j => ({
     id: j.id, type: j.type, name: j.handle, description: j.description, status: j.status,
-    resultPreview: (j.error || j.result)?.slice(0, 500), toolUses: j.toolUses, turnCount: j.turns,
-    durationMs: j.completedAt! - j.startedAt, totalTokens: j.usage?.totalTokens ?? 0,
+    resultPreview: (j.error || j.result)?.slice(0, 500),
+    durationMs: j.completedAt! - j.startedAt,
     runTools: j.runTools, runTokens: j.runTokens,
   }));
   return { customType: noticeType, content, display: true, details: { ...first, others } };

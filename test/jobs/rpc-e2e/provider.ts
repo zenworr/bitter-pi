@@ -39,11 +39,34 @@ export default function (pi: any) {
     appendFileSync(`${dir}/main.log`, JSON.stringify({ messages: JSON.stringify(messages) }) + "\n");
     return next();
   }));
-  if (process.env.E2E_STATUS || process.env.E2E_VETO)
-    pi.events.on("pi-background:status:changed:v1", (s: any) => {
-      writeFileSync(`${dir}/status.json`, JSON.stringify(s));
-      if (s.counts.readyNotices) writeFileSync(`${dir}/ready-${s.counts.readyNotices}`, "");
+  if (process.env.E2E_STATUS) {
+    pi.events.on("bitter-pi:jobs:changed", (s: any) => writeFileSync(`${dir}/status.json`, JSON.stringify(s)));
+    pi.registerCommand("e2e-status", { handler: async (_: string, ctx: any) => {
+      pi.events.emit("bitter-pi:jobs:status", {
+        sessionId: ctx.sessionManager.getSessionId(),
+        respond: (s: any) => appendFileSync(`${dir}/replies.log`, JSON.stringify(s) + "\n"),
+      });
+    }});
+  }
+  // Hold a Pi boundary until the real job reads finish. The status bus intentionally
+  // doesn't distinguish jobs that are running from those awaiting delivery.
+  const waits: (() => Promise<void>)[] = [];
+  if (process.env.E2E_VETO || process.env.E2E_BUSY) {
+    pi.registerTool({
+      name: "stage_exit", label: "Stage exit", description: "Track a gated fixture job for synchronization.",
+      parameters: { type: "object", properties: { id: { type: "string" } }, required: ["id"] },
+      async execute(_call: string, { id }: { id: string }, _signal: unknown, _update: unknown, ctx: any) {
+        waits.push(async () => {
+          const { result } = await ctx.executeTool("job_read", { id, view: "status", waitSeconds: 5 });
+          if (result.structuredContent?.wake !== "pending") throw Error("Missing pending exit: " + id);
+        });
+        return { content: [{ type: "text", text: id }], details: {} };
+      },
     });
+  }
+  if (process.env.E2E_BUSY) pi.on("tool_result", async (e: any) => {
+    if (e.toolName === "bash") await Promise.all(waits.map(wait => wait()));
+  });
   // Hold a manual compaction open while a result becomes ready.
   pi.on("session_before_compact", async (e: any) => {
     appendFileSync(`${dir}/compactions.log`, "compact\n");
@@ -58,10 +81,10 @@ export default function (pi: any) {
       if (e.type === "message_end" && e.message.stopReason !== "stop") return;
       off();
       writeFileSync(`${dir}/gate`, "");
-      while (!existsSync(`${dir}/ready-1`)) await new Promise((r) => setTimeout(r, 25));
+      await Promise.all(waits.map(wait => wait()));
     });
     const veto = (e: any) => {
-      if (!e.entries.some((x: any) => x.customType === "pi-background:notice:v1")) return;
+      if (!e.entries.some((x: any) => x.customType === "bitter-pi:job-exit")) return;
       appendFileSync(`${dir}/veto.log`, e.type + "\n");
       return { continue: false };
     };
@@ -70,15 +93,4 @@ export default function (pi: any) {
   }
   // RPC mode has no built-in /reload; this performs the same runtime reload the TUI command does.
   pi.registerCommand("e2e-reload", { description: "Reload the runtime", handler: async (_a: string, ctx: any) => ctx.reload() });
-  pi.registerTool({
-    name: "ticket_status",
-    label: "Ticket status",
-    description: "Read the fixture ticket state.",
-    parameters: { type: "object", properties: { id: { type: "string" } }, required: ["id"] },
-    async execute(_id: string, p: any) {
-      const state = existsSync(`${dir}/ticket-${p.id}`) ? readFileSync(`${dir}/ticket-${p.id}`, "utf8") : "open";
-      appendFileSync(`${dir}/ticket.log`, state + "\n");
-      return { content: [{ type: "text", text: JSON.stringify({ id: p.id, state }) }], structuredContent: { id: p.id, state }, details: {} };
-    },
-  });
 }

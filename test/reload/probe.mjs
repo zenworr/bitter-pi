@@ -1,9 +1,9 @@
-// Ask both versions of the real Jobs status channel. Exactly one must answer.
+// Ask both fixture revisions. Exactly one listener must answer after reload.
 export function status(events, sessionId) {
   const replies = [];
-  for (const version of ['v1', 'v2']) {
-    events.emit('pi-background:status:request:' + version, {
-      sessionId, respond: snapshot => replies.push(version + ':' + snapshot.quiescence),
+  for (const [version, channel] of [['v1', 'bitter-pi:jobs:status'], ['v2', 'bitter-pi:jobs:status-updated']]) {
+    events.emit(channel, {
+      sessionId, respond: snapshot => replies.push(version + ':' + (snapshot.busy ? 'busy' : 'idle')),
     });
   }
   return replies.join(',');

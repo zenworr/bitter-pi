@@ -10,45 +10,46 @@ let render;
 extension({
   events: { on() {} }, on() {}, registerCommand() {},
   registerTool(tool) { tools[tool.name] = tool; },
-  registerMessageRenderer(_, fn) { render = fn; },
+  registerMessageRenderer(name, fn) { assert.equal(name, "bitter-pi:job-exit"); render = fn; },
 });
-const job = { id: "watch_opaque", label: "Verify", source: "job", outcome: "exit", evidence: '{"exitCode":0}' };
+const job = { id: "job_opaque", label: "Verify", reason: "exit", exitCode: 0, signal: null, output: "" };
 const notice = (...rows) => ({ content: ["header", ...rows.map(row => JSON.stringify(row))].join("\n") });
 const view = (message, expanded = false, theme = plain) =>
   render(message, { expanded }, theme).render(160).map(s => s.trimEnd()).join("\n");
 
 test("compact wakes color only the mark by outcome and keep the label on one line", () => {
   const theme = { fg: (color, s) => `[${color}]${s}` };
-  for (const [outcome, evidence, mark] of [
-    ["exit", '{"exitCode":0,"signal":null}', "[success]✓"],
-    ["exit", '{"exitCode":1}', "[error]✗"],
-    ["exit", '{"exitCode":null,"signal":"SIGTERM"}', "[error]✗"],
-    ["timeout", '{"signal":"SIGKILL"}', "[warning]◷"],
-    ["cancelled", '{"signal":"SIGKILL"}', "[muted]○"],
-    ["match", '{"exitCode":1}', "[accent]◆"],
-    ["exit", '{"exitCode":null}', "[dim]?"],
-    ["exit", "Preview shortened; job_read returns more.", "[dim]?"],
-    ["other", job.evidence, "[dim]?"],
+  for (const [reason, exitCode, signal, mark] of [
+    ["exit", 0, null, "[success]✓"],
+    ["exit", 1, null, "[error]✗"],
+    ["exit", null, "SIGTERM", "[error]✗"],
+    ["timeout", null, "SIGKILL", "[warning]◷"],
+    ["cancelled", null, "SIGKILL", "[muted]○"],
+    ["exit", null, null, "[dim]?"],
+    ["other", 0, null, "[dim]?"],
   ]) {
-    const row = { ...job, outcome, evidence, label: " \x1b[31mVerify\x1b[0m\n build " };
+    const row = { ...job, reason, exitCode, signal, label: " \x1b[31mVerify\x1b[0m\n build " };
     assert.equal(view(notice(row), false, theme), `${mark} [muted]Verify build`);
   }
-  for (const outcome of ["signal", "start_error", "cleanup_error", "check_error", "tool_error"])
-    assert.equal(view(notice({ ...job, outcome })), "✗ Verify");
-  assert.equal(view(notice({ source: "poll", outcome: "match", evidence: "false" })), "◆ poll");
+  for (const reason of ["signal", "start_error", "cleanup_error"])
+    assert.equal(view(notice({ ...job, reason })), "✗ Verify");
   assert.equal(view({ content: "header\ninvalid" }), "? Background");
 });
 
-test("real shortened job evidence retains exit metadata; expanded notices keep the raw payload", (t) => {
-  const jobId = "job_opaque";
-  const evidence = JSON.stringify({ jobId, exitCode: 7, signal: null, reason: "exit", output: "x".repeat(60000) });
+test("a shortened notice retains exit metadata and elapsed time; expansion keeps the raw payload", (t) => {
+  const tail = Buffer.from("x".repeat(60000) + "END");
+  const pending = { id: job.id, label: job.label, wake: "pending", state: "finished", reason: "exit",
+    exitCode: 7, signal: null, tail, bytes: tail.length, startedAt: 1000, endedAt: 66321 };
   const handlers = {};
   const d = delivery({ on(k, fn) { handlers[k] = fn; return () => delete handlers[k]; } }, () => ({}),
-    () => [{ ...job, jobId, evidence, durationMs: 65321 }], () => {}, () => {});
+    () => [pending], () => {}, () => {});
   t.after(() => d.reset());
   d.watch();
   const [message] = handlers.agent_before_settle({ outcome: "completed", entries: [] }).entries;
-  assert.match(message.content, /outputEnd/);
+  const line = JSON.parse(message.content.split("\n")[1]);
+  assert.equal(line.truncated, true);
+  assert.ok(line.output.endsWith("END"));
+  assert.equal(line.exitCode, 7);
   assert.equal(view(message), "✗ Verify · 1:05");
   assert.doesNotMatch(message.content, /durationMs/);
   const original = notice(job);
@@ -58,9 +59,9 @@ test("real shortened job evidence retains exit metadata; expanded notices keep t
 
 test("compact batches count outcomes, with problems first", () => {
   assert.equal(view(notice(...Array(50).fill(job))), "✓ 50 background results");
-  const mixed = notice(job, job, { ...job, outcome: "match" }, { ...job, outcome: "tool_error" }, {});
+  const mixed = notice(job, job, { ...job, reason: "timeout" }, { ...job, reason: "start_error" }, {});
   mixed.details = { durationMs: 60000 };
-  assert.equal(view(mixed), "✗ 1  ? 1  ◆ 1  ✓ 2 · 5 background results");
+  assert.equal(view(mixed), "✗ 1  ◷ 1  ? 1  ✓ 2 · 5 background results");
 });
 
 // Like ToolExecutionComponent: the slots share args/state, not components.
@@ -77,21 +78,25 @@ function card(key, args, value, options = {}) {
 
 test("one compact row replaces the pending call; expansion keeps raw arguments and result JSON", () => {
   const run = { command: 'printf "hello"\nexit 7', label: "Verify", wakeOnExit: true };
-  const value = { id: "job_opaque", watchId: "watch_opaque" };
+  const value = { id: job.id };
   assert.equal(card("run", run, value, { isPartial: true }), "… Verify");
   assert.equal(card("run", run, value), "↗ Verify · wake on exit");
-  assert.equal(card("run", { command: run.command }, value), "↗ Job · wake on exit");
+  assert.equal(card("run", { command: run.command }, value), "↗ Job");
+  assert.equal(card("run", { command: run.command, wakeOnExit: true }, value), "↗ Job · wake on exit");
   assert.equal(card("run", run, value, { expanded: true }),
     'job_run\ncommand: ' + run.command + '\nlabel: Verify\nwakeOnExit: true\n↗ Verify · wake on exit\n' + JSON.stringify(value));
-  const watch = { tool: "build", args: { target: "all" }, filter: ".ok", label: "Check" };
-  assert.equal(card("watch", watch, { id: job.id }), "◉ Check · every 60s");
-  assert.equal(card("watch", { ...watch, label: undefined }, { id: job.id }), "◉ build · every 60s");
-  assert.match(card("watch", watch, { id: job.id }, { expanded: true }), /args: {"target":"all"}\nfilter: \.ok/);
-  assert.equal(card("list", {}, { items: [job] }), "1 activity");
-  assert.equal(card("cancel", { id: job.id }, { id: job.id, kind: "watch", changed: true, state: "cancelled" }), "○ Watch · cancelled");
+  const watch = { id: job.id, enabled: true };
+  const enabled = { id: job.id, changed: true, wake: "enabled" };
+  assert.equal(card("watch", watch, enabled), "◉ Job · wake on exit");
+  assert.equal(card("watch", watch, { ...enabled, wake: "pending" }), "◉ Job · wake pending");
+  assert.equal(card("watch", watch, { ...enabled, changed: false, wake: "sent" }), "◉ Job · wake sent · unchanged");
+  assert.equal(card("watch", { ...watch, enabled: false }, { ...enabled, wake: "off" }), "○ Job · wake off");
+  assert.match(card("watch", watch, enabled, { expanded: true }), /id: job_opaque\nenabled: true/);
+  assert.equal(card("list", {}, { items: [live] }), "1 job");
+  assert.equal(card("cancel", { id: job.id }, { id: job.id, changed: true, state: "stopping" }), "○ Job · stopping");
 });
 
-const live = { id: "job_opaque", kind: "job", label: "Verify", state: "running" };
+const live = { id: "job_opaque", label: "Verify", state: "running", wake: "off" };
 const read = (v, args = {}, options) => card("read", { id: v.id, ...args }, v, options);
 
 test("collapsed job rows reuse only the last width and respect invalidation", () => {
@@ -114,9 +119,8 @@ test("read snapshots use job time and byte metadata, not tool latency or preview
   assert.equal(read({ ...status, endedAt: 63000, state: "finished", reason: "exit", exitCode: 0 }, { view: "status" }),
     "✓ Verify · exit 0 · 1:02 · 1.5 KiB");
   const done = { ...live, state: "finished", reason: "exit", exitCode: 1, durationMs: 3500, cursor: 500, output: "界" };
-  assert.equal(read(done, { view: "new" }), "✗ Verify · exit 1 · 0:03 · 500 B · +3 B");
-  assert.equal(read({ ...done, output: "" }, { view: "new" }), "✗ Verify · exit 1 · 0:03 · 500 B · no new output");
-  assert.equal(read({ ...done, truncated: true }, { view: "new" }), "✗ Verify · exit 1 · 0:03 · 500 B · truncated");
+  assert.equal(read(done, { cursor: 497 }), "✗ Verify · exit 1 · 0:03 · 500 B · +3 B");
+  assert.equal(read({ ...done, truncated: true }), "✗ Verify · exit 1 · 0:03 · 500 B · truncated");
   assert.equal(read({ ...done, truncated: true }, { cursor: 125 }), "✗ Verify · exit 1 · 0:03 · 500 B · +375 B · truncated");
   assert.equal(read({ ...done, output: "" }, { cursor: 500 }), "✗ Verify · exit 1 · 0:03 · 500 B · no new output");
   const narrow = read({ ...live, label: "a".repeat(5000), cursor: 0 }, {}, { width: 20 });
@@ -134,15 +138,14 @@ test("live elapsed time freezes at the first result and is never invented on rep
 
 test("only explicit diagnostics, never guessed outcomes or arbitrary output", () => {
   assert.equal(read(job), "✓ Verify · exit 0");
-  assert.equal(read({ ...job, source: "poll", outcome: "tool_error", evidence: "secret" }), "✗ Verify · tool error");
-  assert.equal(read({ ...job, error: "delivery failed" }), "✗ Verify · exit 0 · delivery failed");
+  assert.equal(read({ ...job, wake: "pending", deliveryError: "not confirmed" }), "✓ Verify · exit 0 · /jobs retry · wake pending");
+  assert.equal(read({ ...job, error: "ENOENT" }), "✗ Verify · exit 0 · ENOENT");
   assert.equal(read({ ...job, error: "Verify failed" }), "✗ Verify · exit 0 · error");
   assert.equal(read({ ...job, error: "failed: " + job.id }), "✗ Verify · exit 0 · error");
   assert.equal(read({ ...live, output: "error: panic" }), "▶ Verify");
   assert.equal(read({ ...live, reason: "exit", exitCode: null }), "? Verify · exited");
-  assert.equal(read({ id: job.id, kind: "watch", state: "waiting" }), "◉ Watch · waiting");
-  assert.equal(read({ ...job, kind: "watch", state: "cancelled" }), "○ Verify · cancelled");
-  assert.notEqual(tools.job_read.annotations?.readOnlyHint, true);
+  assert.equal(read({ ...job, reason: "cancelled" }), "○ Verify · cancelled");
+  assert.equal(tools.job_read.annotations?.readOnlyHint, true);
   assert.equal(read(live, {}, { isError: true }), "✗ Read · failed");
   assert.equal(read(live, {}, { isError: true, expanded: true }),
     'job_read\nid: job_opaque\n✗ Read · failed\nResult\n' + JSON.stringify(live));
@@ -185,56 +188,55 @@ test("waits start at execution, tick on redraw only, and never turn a wait into 
   assert.doesNotMatch(read({ ...live, state: "finished", reason: "exit", exitCode: 0 }, args), /wait|timeout/);
 });
 
-test("live status and exit watch take one frozen snapshot of the actual independent deadlines", t => {
+test("live status freezes the job deadline and reports wake state independently", t => {
   t.mock.timers.enable({ apis: ["Date"], now: 10000 });
   let lookups = 0;
-  const meta = { label: "Verify", state: "running", deadlineAt: 70000, wake: "waiting", watchDeadline: 24000 };
+  const meta = { label: "Verify", state: "running", deadlineAt: 70000, wake: "enabled" };
   const tool = renderers("read", () => { lookups++; return { ...meta }; });
   const ctx = { state: {}, args: { id: live.id, view: "status" }, executionStarted: true };
-  const result = sdkResult(JSON.stringify({ ...live, label: undefined, startedAt: 5000 }));
+  const result = sdkResult(JSON.stringify({ ...live, label: undefined, startedAt: 5000, wake: "enabled" }));
   const draw = expanded => ctx.lastComponent = tool.renderResult({ ...result }, { expanded }, plain, ctx);
   const first = draw(true);
   assert.equal(draw(true), first);
   t.mock.timers.tick(3000);
   meta.label = "Changed";
   const frozen = draw(false);
-  assert.deepEqual(frozen.render(100), ["▶ Verify · 0:05 · job 1:00 left · watch 0:14 left"]);
+  assert.deepEqual(frozen.render(100), ["▶ Verify · 0:05 · job 1:00 left · wake on exit"]);
   assert.equal(lookups, 1);
   assert.equal(draw(false), frozen);
-  const watch = renderers("watch", () => ({ label: "Original", state: "waiting", deadlineAt: 24000 }));
-  const args = { jobId: live.id, label: "Ignored", timeoutSeconds: 999 };
-  const id = { id: job.id };
-  assert.deepEqual(watch.renderResult(sdkResult(JSON.stringify(id)), {}, plain, { args, state: {}, executionStarted: true }).render(80),
-    ["◉ Original · on exit · watch 0:11 left"]);
-  assert.equal(card("watch", args, id), "◉ Ignored · on exit");
+  const watch = renderers("watch", () => ({ ...meta, label: "Original" }));
+  const args = { id: live.id, enabled: true };
+  const enabled = { id: live.id, changed: true, wake: "enabled" };
+  assert.deepEqual(watch.renderResult(sdkResult(JSON.stringify(enabled)), {}, plain, { args, state: {}, executionStarted: true }).render(80),
+    ["◉ Original · wake on exit"]);
+  assert.equal(card("watch", args, enabled), "◉ Job · wake on exit");
   assert.equal(read({ ...live, deadlineAt: 70000 }), "▶ Verify");
   assert.equal(card("run", { command: "SECRET", timeoutSeconds: 120 }, { id: live.id }), "↗ Job · job limit 2:00");
 });
 
-test("job timeout, independent watch timeout, signals, unsent wakes and paged lists stay distinct", () => {
-  const watch = { ...job, kind: "watch", linkedJobId: live.id, outcome: "timeout", state: "ready" };
-  assert.equal(read({ ...watch, evidence: "" }), "◷ Verify · watch timed out · wake pending");
-  assert.equal(read({ ...watch, evidence: '{"reason":"timeout","signal":"SIGKILL"}' }), "◷ Verify · job timed out · wake pending");
+test("timeouts, signals, unsent wakes and paged lists stay distinct", () => {
+  const pending = { ...live, reason: "timeout", state: "finished", wake: "pending" };
+  assert.equal(read(pending), "◷ Verify · job timed out · wake pending");
   assert.equal(read({ ...live, state: "finished", signal: "SIGTERM", reason: "signal" }), "✗ Verify · SIGTERM");
   assert.equal(read({ ...live, state: "finished", reason: "timeout", signal: "SIGKILL" }), "◷ Verify · job timed out");
   const finished = { ...live, state: "finished" };
   assert.equal(card("cancel", {}, { ...finished, changed: false }), "○ Verify · unchanged · finished");
   assert.equal(card("cancel", {}, { ...finished, changed: true }), "○ Verify · wake cancelled · finished");
-  const items = [live, watch, watch];
-  assert.equal(card("list", {}, { items: [...items, { ...live, state: "finished" }, { ...watch, state: "cancelled" }] }),
-    "1 job · 2 watches · 2 finished");
+  const items = [live, pending, pending];
+  assert.equal(card("list", {}, { items: [...items, finished, { ...finished, wake: "sent" }] }),
+    "1 job · 2 wakes pending · 2 finished");
   const id = "job_fa19bc98-0000-4000-8000-000000000000";
   assert.equal(card("run", { command: "SECRET" }, { id }), "↗ Job #fa19bc");
   assert.equal(read({ ...live, id, label: undefined }), "▶ Job #fa19bc");
-  assert.equal(card("list", {}, { items, omitted: 7, next: "PRIVATE" }), "1 job · 2 watches · +7 more");
-  assert.equal(card("list", {}, { items, warning: "PRIVATE" }), "! Cleanup uncertain · 1 job · 2 watches");
-  assert.equal(card("watch", { tool: "build", args: { target: "PRIVATE" }, filter: "PRIVATE" }, {},
-    { isError: true, result: sdkResult("invalid: PRIVATE") }), "✗ build · invalid input");
+  assert.equal(card("list", {}, { items, omitted: 7, next: "PRIVATE" }), "1 job · 2 wakes pending · +7 more");
+  assert.equal(card("list", {}, { items, warning: "PRIVATE" }), "! Cleanup uncertain · 1 job · 2 wakes pending");
+  assert.equal(card("watch", { id: "PRIVATE", enabled: true }, {},
+    { isError: true, result: sdkResult("invalid: PRIVATE") }), "✗ Wake · invalid input");
 });
 
-test("expansion decodes actual output and evidence once, preserving sanitized paths and diagnostics", t => {
-  const evidence = JSON.stringify({ output: "first\n\x1b[31mlast\x1b[0m\u202e", outputFile: "/tmp/full.log", exitCode: 2 });
-  const value = { ...job, evidence, evidenceFile: "/tmp/proof", evidenceFileError: "write failed" };
+test("expansion decodes output once, preserving sanitized paths and diagnostics", t => {
+  const value = { ...job, output: "first\n\x1b[31mlast\x1b[0m\u202e", outputFile: "/tmp/full.log",
+    exitCode: 2, outputFileError: "write failed", deliveryError: "not confirmed" };
   const result = sdkResult(JSON.stringify(value));
   const ctx = { args: { id: job.id }, state: {} };
   const parse = t.mock.method(JSON, "parse");
@@ -247,11 +249,12 @@ test("expansion decodes actual output and evidence once, preserving sanitized pa
   const all = wide.map(s => s.trimEnd()).join("\n");
   assert.match(all, /Output\nfirst\nlast/);
   assert.match(all, /outputFile: \/tmp\/full.log/);
-  assert.match(all, /evidenceFile: \/tmp\/proof/);
+  assert.match(all, /deliveryError: not confirmed/);
   assert.match(all, /write failed/);
+  assert.match(all, /exitCode: 2/);
   assert.doesNotMatch(all, /\x1b|\u202e/);
   draw(false); draw(true);
-  assert.equal(parse.mock.callCount(), 2);
+  assert.equal(parse.mock.callCount(), 1);
 });
 
 test("32 kB snapshots render only 16 payload rows and retain whole UTF-8 characters at the byte cap", () => {
@@ -259,14 +262,11 @@ test("32 kB snapshots render only 16 payload rows and retain whole UTF-8 charact
   const lines = read(value, {}, { expanded: true, width: 80 }).split("\n");
   assert.equal(lines.filter(s => s === "foo").length, 16);
   assert.ok(lines.length <= 28);
-  for (const tail of [false, true]) {
-    const text = "界".repeat(2000);
-    const result = tail ? { ...live, output: text } : { ...job, source: "poll", evidence: text };
-    const expanded = stripTerminalSequences(read(result, {}, { expanded: true, width: 400 }));
-    assert.equal(expanded.match(/界/gu).length, Math.floor(4096 / 3));
-    assert.doesNotMatch(expanded, /�/);
-    assert.match(expanded, /Truncated · \/jobs/);
-  }
+  const result = { ...live, output: "界".repeat(2000) };
+  const expanded = stripTerminalSequences(read(result, {}, { expanded: true, width: 400 }));
+  assert.equal(expanded.match(/界/gu).length, Math.floor(4096 / 3));
+  assert.doesNotMatch(expanded, /�/);
+  assert.match(expanded, /Truncated · \/jobs/);
 });
 
 test("expanded previews bound lines, bytes and narrow wraps; explicitly expanded arguments stay complete", () => {
@@ -285,12 +285,9 @@ test("expanded previews bound lines, bytes and narrow wraps; explicitly expanded
       }
     }
   }
-  const result = read({ ...job, source: "poll", outcome: "match", evidence: "FIRST\n" + "foo\n".repeat(7000) + "END" }, {}, { expanded: true });
-  assert.match(result, /Evidence\nFIRST/);
-  assert.doesNotMatch(result, /END/);
 });
 
-test("/jobs opens the inspector directly; retry also works before the first inspection", async () => {
+test("/jobs opens the inspector directly; retry also works before the first inspection", async t => {
   const commands = new Map();
   extension({
     events: { on() {} },
@@ -301,12 +298,12 @@ test("/jobs opens the inspector directly; retry also works before the first insp
   assert.deepEqual([...commands.keys()], ["jobs"]);
   const cmd = commands.get("jobs");
   assert.deepEqual(
-    cmd.getArgumentCompletions("s").map((a) => a.value),
-    ["status"],
+    cmd.getArgumentCompletions("r").map((a) => a.value),
+    ["retry"],
   );
   assert.deepEqual(
     cmd.getArgumentCompletions("").map((a) => a.value),
-    ["status", "retry"],
+    ["retry"],
   );
   // A complete subcommand must not keep a completion open; Pi would apply it instead of running.
   assert.equal(cmd.getArgumentCompletions("status"), null);
@@ -327,11 +324,18 @@ test("/jobs opens the inspector directly; retry also works before the first insp
   await cmd.handler("retry", ctx);
   assert.equal(inspected, 0);
   await cmd.handler("", ctx);
-  await cmd.handler("status", ctx);
-  assert.equal(inspected, 2);
+  assert.equal(inspected, 1);
   assert.deepEqual(notices, ["No background results are waiting for delivery"]);
-  await cmd.handler("status", { ...ctx, mode: "rpc" });
+  await cmd.handler("", { ...ctx, mode: "rpc" });
   assert.equal(notices.at(-1), "No activity on this branch");
-  await cmd.handler("status extra", { ...ctx, mode: "rpc" });
-  assert.equal(notices.at(-1), "Use /jobs status or /jobs retry");
+  for (const arg of ["status", "retry extra"]) {
+    await cmd.handler(arg, ctx);
+    assert.equal(notices.at(-1), "Use /jobs or /jobs retry");
+    assert.equal(inspected, 1);
+  }
+  const lines = [];
+  t.mock.method(process.stdout, "write", s => { lines.push(s); return true; });
+  await cmd.handler("", { mode: "print" });
+  await cmd.handler("retry", { mode: "print" });
+  assert.deepEqual(lines, ["No activity on this branch\n", "No background results are waiting for delivery\n"]);
 });

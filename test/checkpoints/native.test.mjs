@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { calculateCost } from '@earendil-works/pi-ai';
 import { getBuiltinModel } from '@earendil-works/pi-ai/providers/all';
-import { compact } from '../../src/checkpoints/native.ts';
+import { compact, deferred } from '../../src/checkpoints/native.ts';
 
 const anthropic = getBuiltinModel('anthropic', 'claude-opus-5-5');
 const shell = {
@@ -25,7 +25,7 @@ async function run(events, usage, model = anthropic) {
         async result() {
           for (const event of events) await opts.onProviderStreamEvent(event, target);
           return {
-            provider: target.provider, model: target.id, stopReason: 'error', rawStopReason: 'compaction',
+            provider: target.provider, api: target.api, model: target.id, stopReason: 'error', rawStopReason: 'compaction',
             usage: usage ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: {} },
           };
         },
@@ -45,7 +45,7 @@ test('Anthropic fills the signed shell from the matching compaction delta verbat
 });
 
 test('Anthropic does not save a failed or unsigned compaction', async () => {
-  assert.equal((await run([start, delta(null)])).result, undefined);
+  for (const content of [null, '   ', deferred]) assert.equal((await run([start, delta(content)])).result, undefined);
   const unsigned = { ...start, content_block: { ...shell, signature: null } };
   assert.equal((await run([unsigned, delta('unsigned')])).result, undefined);
 });

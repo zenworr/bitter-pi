@@ -10,17 +10,8 @@ export function* sessions(path, target) {
   const db = new DatabaseSync(path, { readOnly: true, timeout: 1000 });
   try {
     db.exec('BEGIN');
-    const columns = new Set(
-      db
-        .prepare('PRAGMA table_info(session)')
-        .all()
-        .map((row) => row.name),
-    );
-    /** @param {string} key */
-    const optional = (key) => (columns.has(key) ? key : `NULL AS ${key}`);
     const full = typeof target === 'string';
-    const list =
-      db.prepare(`SELECT id, ${optional('directory')}, ${optional('title')}, ${optional('parent_id')}
+    const list = db.prepare(`SELECT id, directory, title, parent_id
       FROM session ${full ? 'WHERE id = ?' : ''} ORDER BY time_created, id`);
     const messages = db.prepare(`SELECT id, data ->> '$.role' AS role,
       coalesce(data ->> '$.parentID', data ->> '$.parent_id') AS parentId,

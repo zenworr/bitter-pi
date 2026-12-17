@@ -3,12 +3,12 @@ import { readdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { Type } from 'typebox';
 import { registerSessionResourceCleanup } from '@earendil-works/pi-ai';
-import { Text, TruncatedText, sliceByColumn, stripTerminalSequences, truncateToWidth, visibleWidth } from '@earendil-works/pi-tui';
+import { Text, TruncatedText, sliceByColumn, stripTerminalSequences, truncateToWidth, visibleWidth, wrapTextWithAnsi } from '@earendil-works/pi-tui';
 import { DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, truncateHead, truncateTail } from '@earendil-works/pi-coding-agent';
 
 // Pi supplies the SDK even on a bare Git install. Node loads the synchronous Jobs
 // graph natively. Refresh only our own files; existing sessions retain their graph.
-export const host = { loadActivity: () => import('../src/shared/activity.ts'), visibleWidth, Type, registerSessionResourceCleanup, Text, TruncatedText, sliceByColumn, stripTerminalSequences, truncateToWidth,
+export const host = { loadActivity: () => import('../src/shared/activity.ts'), visibleWidth, wrapTextWithAnsi, Type, registerSessionResourceCleanup, Text, TruncatedText, sliceByColumn, stripTerminalSequences, truncateToWidth,
   DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, truncateHead, truncateTail };
 const load = createRequire(import.meta.url);
 const dir = dirname(load.resolve('../src/jobs/index.cjs'));

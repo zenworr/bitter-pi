@@ -18,7 +18,7 @@ async function until(get, matches) {
   assert.fail("Timed out waiting for " + JSON.stringify(value));
 }
 
-async function setup(t, executeTool) {
+async function setup(t) {
   const cwd = await mkdtemp(join(tmpdir(), "bitter-jobs-"));
   const events = {},
     tools = {};
@@ -43,8 +43,6 @@ async function setup(t, executeTool) {
       await tools[name].execute("test", args, signal, undefined, {
         cwd: dir,
         sessionManager: manager,
-        tools: [...Object.values(tools), { name: "wrapper" }],
-        executeTool,
       })
     ).structuredContent;
   const read = (id, cursor) => call("job_read", { id, cursor });
@@ -76,7 +74,7 @@ test("a handle runs once, returns both streams and the exit code, and supports i
   assert.equal(a.state, "running");
   assert.ok(!Object.hasOwn(a, "durationMs"));
   await delay(10);
-  assert.deepEqual(await p.read(id), a, "idle polls must not trigger a plain watch");
+  assert.deepEqual(await p.read(id), a, "repeated reads must not change the snapshot");
   assert.equal((await p.read(id, a.cursor)).output, "");
   const wait = () => p.call("job_read", { id, cursor: a.cursor, waitSeconds: 5 });
   const pending = wait();
@@ -99,7 +97,7 @@ test("a handle runs once, returns both streams and the exit code, and supports i
 
 test("read timeout returns a snapshot without stopping the job or changing its wake", async (t) => {
   const p = await setup(t);
-  const { id, watchId } = await p.call("job_run", {
+  const { id } = await p.call("job_run", {
     command: "printf ready; exec sleep 60",
     wakeOnExit: true,
   });
@@ -111,92 +109,66 @@ test("read timeout returns a snapshot without stopping the job or changing its w
   assert.equal(r.state, "running");
   assert.equal(r.output, "ready");
   assert.deepEqual(await p.read(id), r);
-  assert.equal((await p.read(watchId)).state, "waiting");
-  await assert.rejects(
-    p.call("job_read", { id: watchId, waitSeconds: 1 }),
-    /only applies to jobs/,
-  );
+  assert.equal(r.wake, "enabled");
 });
 
-test("status is minimal and new reads advance only their own complete-byte cursor", async (t) => {
+test("status excludes output and a byte cursor advances only over complete characters", async (t) => {
   const p = await setup(t);
-  const { id, watchId } = await p.call("job_run", {
+  const { id } = await p.call("job_run", {
     command: "printf 'a\\xf0\\x9f'; while ! test -f go; do sleep .02; done; printf '\\x90\\x88b'; exit 7",
     label: "test",
     wakeOnExit: true,
   });
-  const status = (id, waitSeconds) => p.call("job_read", { id, view: "status", waitSeconds });
-  const next = (id, waitSeconds) => p.call("job_read", { id, view: "new", waitSeconds });
-  const running = await until(() => status(id), r => r.bytes === 3);
+  const status = (waitSeconds) => p.call("job_read", { id, view: "status", waitSeconds });
+  const running = await until(() => status(), r => r.bytes === 3);
   const a = await p.read(id, 0);
-  const job = { id, kind: "job", startedAt: a.startedAt };
-  assert.deepEqual(running, { ...job, state: "running", bytes: 3 });
+  const job = { id, label: "test", startedAt: a.startedAt };
+  assert.deepEqual(JSON.parse(JSON.stringify(running)), {
+    ...job, state: "running", wake: "enabled", bytes: 3, exitCode: null, signal: null,
+  });
+  assert.equal(a.bytes, 3);
   assert.equal(a.output, "a");
   assert.equal(a.cursor, 1);
-  assert.deepEqual(await next(id), a);
-  assert.equal((await next(id)).output, "");
-  const w = { id: watchId, kind: "watch", startedAt: (await p.read(watchId)).startedAt };
-  assert.deepEqual(await status(watchId), { ...w, state: "waiting" });
-  await assert.rejects(next(watchId), /only applies to jobs/);
-  await assert.rejects(status(watchId, 5), /only applies to jobs/);
-  const other = await p.start("printf other");
-  assert.equal((await next(other, 5)).output, "other");
+  assert.deepEqual(await p.read(id), a);
+  assert.equal((await p.read(id, a.cursor)).output, "");
 
-  const pending = status(id, 5);
+  const pending = status(5);
   await writeFile(join(p.cwd, "go"), "");
   const done = await pending;
   const full = await p.read(id);
-  assert.deepEqual(done, {
-    ...job, state: "finished", bytes: 6, endedAt: full.endedAt, reason: "exit", exitCode: 7,
+  assert.deepEqual(JSON.parse(JSON.stringify(done)), {
+    ...job, state: "finished", wake: "pending", bytes: 6, endedAt: full.endedAt,
+    reason: "exit", exitCode: 7, signal: null, durationMs: full.endedAt - a.startedAt,
   });
   assert.equal(full.output, "a🐈b");
+  assert.equal(full.bytes, 6);
   const b = await p.read(id, a.cursor);
   assert.equal(b.output, "🐈b");
-  assert.deepEqual(await next(id), b);
-  assert.equal((await next(id)).output, "");
+  assert.equal(b.cursor, 6);
+  assert.deepEqual(await p.read(id, a.cursor), b);
   assert.deepEqual(await p.read(id), full);
-  assert.deepEqual(await status(watchId), { ...w, state: "ready", outcome: "exit" });
-  assert.equal(JSON.parse((await p.read(watchId)).evidence).output, full.output);
 });
 
-test("invalid and aborted waits do not consume new output", async (t) => {
+test("invalid and aborted waits do not consume output; concurrent readers are independent", async (t) => {
   const p = await setup(t);
   const id = await p.start("printf ready; exec sleep 60");
   await until(() => p.read(id), r => r.output === "ready");
   const wait = (args, signal) => p.call("job_read", { id, waitSeconds: 5, ...args }, p.cwd, signal);
-  for (const view of ["status", "new"]) {
-    await assert.rejects(wait({ view, cursor: 0 }, AbortSignal.timeout(1000)), /cursor/);
-  }
+  await assert.rejects(wait({ view: "status", cursor: 0 }, AbortSignal.timeout(1000)), /cursor/);
+  await assert.rejects(wait({ view: "new" }, AbortSignal.timeout(1000)), /invalid|view/);
+  await assert.rejects(wait({}, AbortSignal.abort()), { name: "AbortError" });
   const ctrl = new AbortController();
-  const pending = wait({ view: "new" }, ctrl.signal);
+  const pending = wait({ cursor: 0 }, ctrl.signal);
   setImmediate(() => ctrl.abort());
   await assert.rejects(pending, { name: "AbortError" });
   assert.equal(getEventListeners(ctrl.signal, "abort").length, 0);
   const { signal } = new AbortController();
-  const readers = [wait({ view: "new" }, signal), wait({ view: "new" }, signal)];
-  await until(() => getEventListeners(signal, "abort").length, n => n === 2);
+  const readers = [wait({ cursor: 0 }, signal), wait({ cursor: 0 }, signal), wait({ cursor: 2 }, signal)];
+  await until(() => getEventListeners(signal, "abort").length, n => n === 3);
   await p.cancel(id);
-  assert.deepEqual((await Promise.all(readers)).map(r => r.output), ["ready", ""]);
+  assert.deepEqual((await Promise.all(readers)).map(r => r.output), ["ready", "ready", "ady"]);
+  assert.equal(getEventListeners(signal, "abort").length, 0);
   assert.equal((await p.read(id)).output, "ready");
-});
-
-test("tool watches cannot wait or consume new output, even through a wrapper", async (t) => {
-  const p = await setup(t, (_, args) => p.call("job_read", args));
-  const id = await p.start("printf ready; exec sleep 60");
-  await until(() => p.read(id), r => r.output === "ready");
-  const watch = (tool, args) => p.call("job_watch", { tool, args });
-  const wait = { id, waitSeconds: 1 }, next = { id, view: "new" };
-  await assert.rejects(watch("job_read", wait), /waitSeconds/);
-  await assert.rejects(watch("job_read", next), /new/);
-  assert.deepEqual((await p.call("job_list", { kind: "watch" })).items, []);
-  await p.cancel((await watch("job_read", { id })).id);
-  await p.cancel((await watch("job_read", { id, view: "status" })).id);
-  for (const args of [wait, next]) {
-    const nested = await watch("wrapper", args);
-    const r = await until(() => p.read(nested.id), (r) => r.outcome);
-    assert.match(r.evidence, /recursive background control/);
-  }
-  assert.equal((await p.call("job_read", next)).output, "ready");
 });
 
 test("aborting a read leaves the job and other readers alone", async (t) => {
@@ -227,9 +199,9 @@ test("large output: a result shows Pi's 50 KB tail, the file holds all of it, no
   const r = await p.end(id);
   // cursor counts bytes; the cat is 4 bytes in UTF-8.
   assert.equal(r.cursor, 3000006);
-  const next = () => p.call("job_read", { id, view: "new" });
-  assert.deepEqual(await next(), r);
-  assert.deepEqual(await next(), await p.read(id, r.cursor));
+  assert.equal(r.bytes, r.cursor);
+  assert.deepEqual(await p.read(id, 0), r);
+  assert.equal((await p.read(id, r.cursor)).output, "");
   assert.ok(Buffer.byteLength(r.output) <= 50 * 1024);
   assert.ok(r.output.endsWith("🐈ok"));
   assert.equal(r.truncated, true);
@@ -240,6 +212,18 @@ test("large output: a result shows Pi's 50 KB tail, the file holds all of it, no
   // A cursor returns only newer output.
   assert.equal((await p.read(id, r.cursor - 2)).output, "ok");
   await assert.rejects(p.read(id, r.cursor + 1), /outside available range/);
+});
+
+test("a short log over Pi's line limit retains the full private output file", async (t) => {
+  const p = await setup(t);
+  const r = await p.end(await p.start("printf 'line %s\\n' {1..3000}"));
+  const text = Array.from({ length: 3000 }, (_, i) => "line " + (i + 1) + "\n").join("");
+  assert.ok(r.bytes < 50 * 1024);
+  assert.equal(r.bytes, Buffer.byteLength(text));
+  assert.equal(r.truncated, true);
+  assert.equal(r.output, text.trimEnd().split("\n").slice(-2000).join("\n"));
+  assert.equal(await readFile(r.outputFile, "utf8"), text);
+  assert.equal((await stat(r.outputFile)).mode & 0o777, 0o600);
 });
 
 test("cancel signals the group; silent jobs leave warming to Pi", async (t) => {
@@ -298,6 +282,7 @@ test("a descendant in another group cannot hold the handle open", async (t) => {
   });
   const result = await p.end(id);
   assert.equal(result.exitCode, 7);
+  assert.equal(result.outputIncomplete, true);
   process.kill(pid, 0);
   assert.equal(p.warm(), undefined);
 });
@@ -332,21 +317,36 @@ test("failed launch becomes a terminal result", async (t) => {
 test("branch navigation and shutdown retire handles and warming", async (t) => {
   const p = await setup(t);
   for (const event of ["session_tree", "session_shutdown"]) {
-    const id = await p.start("exec sleep 60");
+    const { id } = await p.call("job_run", { command: "printf live; exec sleep 60", wakeOnExit: true });
+    const r = await until(() => p.read(id), r => r.output === "live");
+    assert.ok(r.outputFile);
+    const { signal } = new AbortController();
+    const waiting = assert.rejects(p.call("job_read", { id, view: "status", waitSeconds: 5 }, p.cwd, signal), /unknown or expired/);
+    await until(() => getEventListeners(signal, "abort").length, n => n === 1);
     await p.events[event]();
+    await waiting;
+    assert.equal(getEventListeners(signal, "abort").length, 0);
+    await assert.rejects(stat(r.outputFile), { code: "ENOENT" });
     await assert.rejects(p.read(id), /unknown or expired/);
     assert.equal(p.warm(), undefined);
   }
 });
 
-test("old completions expire without evicting live work", async (t) => {
+test("job timeout kills the group, preserves output and leaves the exit wake pending", async (t) => {
   const p = await setup(t);
-  const live = await p.start("exec sleep 60");
-  const first = await p.start("true");
-  await p.end(first);
-  for (let i = 0; i < 128; ++i) await p.end(await p.start("true"));
-  await assert.rejects(p.read(first), /unknown or expired/);
-  assert.equal((await p.read(live)).state, "running");
+  const { id } = await p.call("job_run", {
+    command: "printf ready; exec sleep 60", timeoutSeconds: 1, wakeOnExit: true,
+  });
+  const r = await p.call("job_read", { id, waitSeconds: 5 });
+  assert.equal(r.state, "finished");
+  assert.equal(r.reason, "timeout");
+  assert.equal(r.signal, "SIGKILL");
+  assert.equal(r.exitCode, null);
+  assert.equal(r.output, "ready");
+  assert.equal(r.wake, "pending");
+  assert.deepEqual(await p.cancel(id), { id, changed: true, state: "finished" });
+  assert.equal((await p.read(id)).wake, "off");
+  assert.deepEqual(await p.cancel(id), { id, changed: false, state: "finished" });
 });
 
 test("every tool result stays within Pi's 50 KB, even with escaping and long labels", async (t) => {
@@ -361,13 +361,13 @@ test("every tool result stays within Pi's 50 KB, even with escaping and long lab
   assert.equal(read.truncated, true);
   assert.ok(read.outputFile);
   assert.equal((await readFile(read.outputFile, "utf8")).length, 51200);
-  for (let i = 0; i < 40; i++)
-    await p.call("job_run", {
-      command: "true",
-      label: "M".repeat(5000),
-    });
+  const status = await p.call("job_read", { id, view: "status" });
+  assert.ok(Buffer.byteLength(JSON.stringify(status)) <= 50 * 1024);
+  assert.equal(status.bytes, 51200);
+  assert.equal(status.output, undefined);
   const list = await p.call("job_list", { includeFinished: true });
   assert.ok(Buffer.byteLength(JSON.stringify(list)) <= 50 * 1024);
+  assert.deepEqual(list.items.map(x => x.id), [id]);
 });
 
 test("incremental reads never split a UTF-8 character", async (t) => {

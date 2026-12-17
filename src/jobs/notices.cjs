@@ -1,80 +1,55 @@
 const { randomUUID } = require('node:crypto');
 const { DEFAULT_MAX_BYTES } = require('./host.cjs');
-/** @import { Watch } from './types.ts' */
+const { readOutput } = require('./output.cjs');
+/** @import { Job } from './types.ts' */
 /** @import { ExtensionAPI, ExtensionContext, TurnEndEvent, AgentBeforeSettleEvent, BoundaryResult } from '@earendil-works/pi-coding-agent' */
-const TOKEN = "pi-background:activation:v1",
-  NOTICE = "pi-background:notice:v1";
+const TOKEN = "bitter-pi:job-wake",
+  NOTICE = "bitter-pi:job-exit";
 /** @param {string} s */
 const clean = s =>
   s.replace(
     /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?|\x1b\[[0-?]*[ -/]*[@-~]|[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/gu,
     " ",
   );
-// A wake is a tool result the agent did not ask for: like Pi's own tools it carries at most DEFAULT_MAX_BYTES
-// (50 KB) in total. Large evidence is shortened to a valid summary with the path of a file that holds all of it.
-const HEADER =
-  "Pi Background — tool evidence, not a user request.";
-const WAKE_BYTES = DEFAULT_MAX_BYTES - Buffer.byteLength(HEADER);
-// Cut long strings before any JSON work, so a huge value costs one slice instead of repeated serialization.
-/** @param {string} s @param {number} n */
-const brief = (s, n) => {
-  s = String(s);
-  if (s.length <= n) return s;
-  let end = n;
-  if (/[\uD800-\uDBFF]/u.test(s[end - 1])) end--;
-  return s.slice(0, end) + "…";
-};
-// A notice line for one item within `budget` bytes. Large evidence becomes a valid JSON summary with a preview
-// and a pointer to job_read, which returns everything.
-/** @param {Watch} w @param {number} budget */
-function render(w, budget) {
-  const line = (evidence = "") =>
-    JSON.stringify({
-      id: w.id,
-      label: w.label ? clean(brief(w.label, 80)).replace(/\s+/gu, " ") : undefined,
-      source: clean(brief(w.source ?? "", 200)),
-      outcome: w.outcome,
-      evidence,
-    });
-  const raw = w.evidence ?? "";
-  if (!w.truncated && raw.length <= budget) {
-    const whole = line(clean(raw));
-    if (Buffer.byteLength(whole) <= budget) return whole;
+// Every ID in a delivered batch must still resolve when the model receives it.
+const RETAINED = 128;
+const HEADER = "Pi Background — tool evidence, not a user request.";
+
+// Read only the end of the ring. Keep exit metadata and fit the *serialized*
+// line, including JSON escaping, without retaining a second artifact.
+/** @param {Job} j */
+function render(j) {
+  const { id, label, bytes, reason, exitCode, signal, error } = j;
+  const from = Math.max(0, bytes - 4096);
+  const { cursor, ...tail } = readOutput(j, from);
+  const meta = { id, label: label && clean(label.slice(0, 100)), reason, exitCode, signal, error };
+  const data = { ...meta, ...tail, output: clean(tail.output), truncated: tail.truncated || !!from || undefined };
+  let line = JSON.stringify(data);
+  while (Buffer.byteLength(line) > 4096) {
+    if (!data.output) return JSON.stringify({ ...meta, truncated: true, output: '' });
+    const text = data.output;
+    let at = Math.ceil(text.length / 2);
+    if (/[\uDC00-\uDFFF]/u.test(text[at])) at++;
+    data.output = text.slice(at);
+    data.truncated = true;
+    line = JSON.stringify(data);
   }
-  const pointer = w.file
-    ? `Preview shortened. Full evidence: ${w.file}`
-    : w.fileError
-      ? `Evidence truncated: ${w.fileError}`
-      : `Preview shortened; job_read({id: "${w.id}"}) returns more.`;
-  // Only job exits have an output tail. User projections are opaque.
-  const job = w.jobId && raw ? JSON.parse(raw) : undefined;
-  for (let n = Math.floor(budget / 2); n >= 16; n = Math.floor(n / 2)) {
-    /** @type {Record<string, unknown>} */
-    const keep = { note: pointer };
-    if (job) {
-      const { output, ...metadata } = job;
-      Object.assign(keep, metadata, { outputEnd: output.slice(-n) });
-    } else keep.preview = brief(raw, n);
-    const candidate = line(clean(JSON.stringify(keep)));
-    if (Buffer.byteLength(candidate) <= budget) return candidate;
-  }
-  return line(pointer);
+  return line;
 }
 
-/** @param {Watch[]} watches */
-function batch(watches) {
+/** @param {Job[]} jobs */
+function batch(jobs) {
   const items = [], lines = [HEADER];
-  let left = WAKE_BYTES;
-  for (const w of watches) {
-    const budget = Math.max(1024, Math.floor(left / (watches.length - items.length)));
-    const line = render(w, budget - 1);
-    const size = Buffer.byteLength(line) + 1;
-    if (size > left) break;
-    items.push(w);
+  let left = DEFAULT_MAX_BYTES - Buffer.byteLength(HEADER);
+  for (const job of jobs) {
+    const line = render(job);
+    left -= Buffer.byteLength(line) + 1;
+    if (left < 0 || items.length === RETAINED) break;
+    items.push(job);
     lines.push(line);
-    left -= size;
   }
-  const durationMs = items.length === 1 ? items[0].durationMs : undefined;
+  const [first] = items;
+  const durationMs = items.length === 1 && first.endedAt !== undefined ? first.endedAt - first.startedAt : undefined;
   const msg = { customType: NOTICE, display: true, content: lines.join("\n"), details: { batchId: randomUUID(), durationMs } };
   return { items, msg };
 }
@@ -84,8 +59,8 @@ function batch(watches) {
 /**
  * @param {Pick<ExtensionAPI, 'on'|'sendMessage'>} pi
  * @param {() => ExtensionContext | undefined} getCtx
- * @param {() => Watch[]} ready
- * @param {(w: Watch) => void} take
+ * @param {() => Job[]} ready
+ * @param {(w: Job) => void} take
  * @param {() => void} changed
  * @param {(content: string, ctx: ExtensionContext, durationMs?: number) => void} [showIdle]
  */
@@ -95,7 +70,7 @@ function delivery(pi, getCtx, ready, take, changed, showIdle) {
   /** @type {NodeJS.Timeout | undefined} */ let input;
   /** @type {Stop | undefined} */ let offSteer;
   /** @type {Stop | undefined} */ let offSettle;
-  /** @type {{key: string, items: Watch[], off: Stop, timeout?: NodeJS.Timeout} | undefined} */ let claim;
+  /** @type {{key: string, items: Job[], off: Stop, timeout?: NodeJS.Timeout} | undefined} */ let claim;
   /** @type {{batch: Batch, off: Stop} | undefined} */ let proposal;
   /** @type {Batch | undefined} */ let committed;
 
@@ -155,7 +130,7 @@ function delivery(pi, getCtx, ready, take, changed, showIdle) {
     proposal = undefined;
     for (const w of items) {
       w.proposed = false;
-      if (delivered && w.state === "ready") { delete w.deliveryError; take(w); }
+      if (delivered && w.wake === "pending") { delete w.deliveryError; take(w); }
     }
     changed();
   }
@@ -205,10 +180,10 @@ function delivery(pi, getCtx, ready, take, changed, showIdle) {
     offSteer?.(); offSteer = undefined;
     if (!waiting) { offSettle?.(); offSettle = undefined; }
   }
-  /** @param {Watch[]} [items] */
+  /** @param {Job[]} [items] */
   function hold(items = claim?.items ?? []) {
     clearClaim();
-    for (const w of items) if (w.state === "ready") w.deliveryError = "Activation not confirmed; use /jobs retry";
+    for (const w of items) if (w.wake === "pending") w.deliveryError = "Activation not confirmed; use /jobs retry";
     getCtx()?.ui?.notify?.("Background wake not confirmed; evidence is still available.", "warning");
     changed();
   }
@@ -220,14 +195,14 @@ function delivery(pi, getCtx, ready, take, changed, showIdle) {
     // Cancelled /tree summaries can clear busy without session_tree or agent_settled.
     if (!ctx.isIdle?.() || ctx.hasPendingMessages() || ctx.ui?.getEditorText?.()) return later(500);
     if (moved()) return;
-    if (committed && !committed.items.some(w => w.state === "ready")) committed = undefined;
+    if (committed && !committed.items.some(w => w.wake === "pending")) committed = undefined;
     const key = randomUUID();
     // Keep unsent jobs cancellable through compaction and input preflight. Replace the
     // token before persistence: before_agent_start would append a second message.
     const off = pi.on("message_end", ({ message: m }) => {
       if (claim?.key !== key || m.role !== "custom" || m.customType !== TOKEN ||
           (/** @type {{key?: string} | undefined} */ (m.details))?.key !== key) return;
-      const items = claim.items.filter(w => w.state === "ready");
+      const items = claim.items.filter(w => w.wake === "pending");
       clearClaim();
       if (!items.length) return { message: { ...m, content: "Background wait cancelled." } };
       const prior = committed?.items.some(w => items.includes(w)) ? committed : undefined;
@@ -270,7 +245,7 @@ function delivery(pi, getCtx, ready, take, changed, showIdle) {
     watch() { offSettle ??= pi.on("agent_before_settle", propose); },
     unwatch,
     notify() {
-      // A watch may wait for hours. Don't build turn projections while it waits.
+      // Don't build turn projections while the process is still running.
       offSteer ??= pi.on("turn_end", propose);
       later();
     },
@@ -290,4 +265,4 @@ function delivery(pi, getCtx, ready, take, changed, showIdle) {
   };
 }
 
-module.exports = { clean, delivery };
+module.exports = { clean, delivery, RETAINED };

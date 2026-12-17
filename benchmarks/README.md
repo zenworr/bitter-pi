@@ -22,7 +22,11 @@ Timings are milliseconds per operation (per entire batch for concurrent). The fi
 
 ## Terminal views
 
-Run `node --experimental-transform-types --expose-gc benchmarks/visual.mjs` with Node 24. This uses synthetic data, Pi’s actual tool execution component, and in-memory UI callbacks, not terminal I/O. It measures 2,400 historical cards, 500-entry menus, repeated navigation and resizing, a mixed activity panel with 200 live entries, and output following. Follow samples use the real output ring and decoder. A busy second with 100 changing frames is limited to four reads, and unchanged frames must not read output. These timings compare CPU work per sample, not refresh latency: the old inspector polled every 250 ms, while the new inspector follows existing frames (typically once a second during idle activity). Menu open timings include the former selector versus the new inspector and omit the first dynamic import. Heap deltas after closing menus are noisy even with forced GC. Compare alternating runs on the same host; use the cold-start and Jobs latency benchmarks alongside it. Jobs CPU measurements include the benchmark’s own 5 ms event-loop probe.
+Run `node --experimental-transform-types --expose-gc benchmarks/visual.mjs` with Node 24. This uses synthetic data, Pi’s actual tool execution component, and in-memory UI callbacks, not terminal I/O. It measures 2,400 historical cards, 500-entry menus, repeated navigation and resizing, a mixed activity panel with 200 live entries, and output following. Follow samples use the real output ring and decoder. A busy second with 100 changing frames is limited to four reads, and unchanged frames must not read output. These timings compare CPU work per sample, not refresh latency: the inspector follows existing frames (typically once a second during idle activity). Menu open timings omit the first dynamic import. Heap deltas after closing menus are noisy even with forced GC. Compare alternating runs on the same host; use the cold-start and Jobs latency benchmarks alongside it.
+
+## Jobs latency
+
+Run `node benchmarks/jobs/latency.mjs` on a POSIX host. It measures idle overhead, a 64 MiB local output stream, and 32 concurrent sleeping jobs with exit wakes enabled. The benchmark reports startup time, status events, CPU, RSS change and event-loop delay over a 2.5-second sample. CPU measurements include the benchmark’s own 5 ms event-loop probe.
 
 ## Idle turns
 

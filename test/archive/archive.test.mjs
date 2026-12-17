@@ -28,7 +28,6 @@ function fixture(t) {
     ...locations(home, {}),
     host: 'local',
     exclude: join(home, 'exclude.json'),
-    fallback: join(home, 'fallback.jsonl'),
   };
   for (const dir of [roots.pi, roots.claude, roots.cache]) mkdirSync(dir, { recursive: true });
   const file = join(roots.pi, 'one.jsonl');
@@ -112,10 +111,10 @@ test('peer count includes an unterminated last row but not an empty file', (t) =
   assert.deepEqual(all.texts, ['first', 'peer', 'last']);
   assert.deepEqual(view().stamp, all.stamp);
 
-  // Version 7 cached the newline count even when the last row was complete.
+  // A stale combined index must not force a local rebuild.
   const path = join(roots.cache, 'global.jsonl.meta');
   const meta = JSON.parse(readFileSync(path, 'utf8'));
-  writeFileSync(path, JSON.stringify({ ...meta, version: 7, count: 2 }));
+  writeFileSync(path, JSON.stringify({ ...meta, version: -1, count: 2 }));
   assert.deepEqual(view().texts, all.texts);
   assert.equal(JSON.parse(readFileSync(path, 'utf8')).local, meta.local);
 });
@@ -139,7 +138,7 @@ test('Claude agent records after a preamble stay out of prose and tool details',
   assert.deepEqual(view('local:claude:mixed').texts, ['main']);
 });
 
-test('upgrade rebuilds unchanged sources; peer replacement never enters the local export', (t) => {
+test('stale indexes invalidate unchanged sources; peer replacement never enters the local export', (t) => {
   const { roots, file, view } = fixture(t);
   const local = join(roots.cache, 'local.jsonl');
   const peer = join(roots.cache, 'peer.jsonl');
@@ -153,11 +152,11 @@ test('upgrade rebuilds unchanged sources; peer replacement never enters the loca
   writeFileSync(file, lines(header, user, system));
   const before = view();
   const inode = statSync(local).ino;
-  // Simulate the old projection version with otherwise valid stamps and byte ranges.
+  // Invalidate the version but leave valid stamps and byte ranges.
   for (const name of ['local', 'global']) {
     const path = join(roots.cache, name + '.jsonl.meta');
     const meta = JSON.parse(readFileSync(path, 'utf8'));
-    writeFileSync(path, JSON.stringify({ ...meta, version: 6 }));
+    writeFileSync(path, JSON.stringify({ ...meta, version: -1 }));
   }
   const after = view();
   assert.notEqual(statSync(local).ino, inode);
@@ -308,7 +307,7 @@ test('fork, incremental and full reads pin one prefix across concurrent appends'
   assert.deepEqual(append(message('v', '第二')), ['first']);
   assert.deepEqual(append(message('w', 'third')), ['first', '第二']);
   // A rename in the indexed tail forces a full projection. The concurrent
-  // append still belongs to the next view, not the fallback's CRC.
+  // append still belongs to the next view, not this snapshot's CRC.
   appendFileSync(file, lines({ type: 'session_info', name: 'renamed', id: 'name' }));
   assert.deepEqual(append({ type: 'session_info', name: 'later' }), ['first', '第二', 'third']);
   const edit = { type: 'context_edit', targetId: 'u' };
@@ -409,15 +408,12 @@ test('changing exclusions invalidates cached prose and blocks direct expansion',
   assert.deepEqual(view().texts, ['first']);
 });
 
-test('exclude session labels and fallback IDs; excerpts cannot be expanded', (t) => {
+test('normalized whole labels exclude cached prose and direct expansion', (t) => {
   const { roots, file, view } = fixture(t);
-  appendFileSync(file, lines({ type: 'session_info', name: 'Private' }));
-  const old = { source: 'pi', session: 'local:pi:gone', role: 'user', text: 'excerpt', excerpt: true };
-  writeFileSync(roots.fallback, lines(old, { ...old, excerpt: false }));
-  assert.deepEqual(view().texts.sort(), ['excerpt', 'first']);
-  assert.throws(() => view(old.session), /not found/i);
-  assert.throws(() => view('local:fallback:gone'), /not found/i);
-  writeFileSync(roots.exclude, JSON.stringify({ sessions: ['pi:gone'], labels: ['private'] }));
+  appendFileSync(file, lines({ type: 'session_info', name: '  Ｐrivate  ' }));
+  writeFileSync(roots.exclude, JSON.stringify({ labels: ['priv'] }));
+  assert.deepEqual(view().texts, ['first']);
+  writeFileSync(roots.exclude, JSON.stringify({ labels: ['private'] }));
   assert.deepEqual(view().rows, []);
-  assert.throws(() => view('local:pi:one'), /excluded|disabled|not found/i);
+  assert.throws(() => view('local:pi:one'), /not found/i);
 });

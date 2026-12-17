@@ -80,13 +80,12 @@ test('real Code Mode uses one snapshot with read and bash, no history in the nex
   assert.doesNotMatch(JSON.stringify(last), /old-private-marker|latest-secret-marker/);
 });
 
-test('a single factual availability note, without legacy recall instructions or tool recipes', async (t) => {
+test('a single factual availability note without tool recipes', async (t) => {
   const f = await fixture((sm) => sm.appendMessage(user('example')));
   t.after(f.close);
-  assert(!f.session.getActiveToolNames().includes('recall'));
+  assert.equal(f.session.getActiveToolNames().filter((n) => n === 'history').length, 1);
   const { sent, text } = await f.run("return await api('history')");
   const prompt = f.session.systemPrompt + JSON.stringify(sent);
-  assert.doesNotMatch(prompt, /Use recall|Search by query/);
   assert.equal(prompt.match(/The history tool includes messages and tool results from before compaction/g)?.length, 1);
   assert.match(text, /oldest first/);
   assert.match(prompt, /path returned by history expires/);
@@ -94,19 +93,19 @@ test('a single factual availability note, without legacy recall instructions or 
   assert.doesNotMatch(text, /\b(?:python|jq|node|rg|bash)\b/i);
 });
 
-test('a saved legacy tool selection neither restores recall nor hides history', async (t) => {
-  const f = await fixture((sm) => {
-    sm.appendMessage({
-      role: 'system',
-      content: '',
-      timestamp: Date.now(),
-      toolsAdded: [{ name: 'recall', description: 'Old search', parameters: { type: 'object' } }],
-    });
-    sm.appendMessage(user('old transcript'));
-  });
-  t.after(f.close);
-  assert(!f.session.getCallableToolNames().includes('recall'));
-  assert.equal(f.session.getActiveToolNames().filter((n) => n === 'history').length, 1);
+test('branch rows omit parent links and preserve empty messages and block positions', async (t) => {
+  const { sm, start } = setup(t);
+  const u = sm.appendMessage(user([{ type: 'image', data: 'hidden', mimeType: 'image/png' }]));
+  const a = sm.appendMessage(assistant([
+    { type: 'text', text: ' ' },
+    { type: 'thinking', thinking: 'hidden' },
+    { type: 'text', text: 'after' },
+  ]));
+  const c = sm.appendCustomMessageEntry('note', '', true);
+  const rows = await read(await start());
+  assert.deepEqual(rows.map(({ id, text }) => [id, text]), [[u, ''], [a + ':1', ' '], [a + ':3', 'after'], [c, '']]);
+  assert(rows.every((row) => !('parentId' in row)));
+  assert.doesNotMatch(JSON.stringify(rows), /hidden/);
 });
 
 test('whole branch in chronological order across compactions, edits and navigation', async (t) => {

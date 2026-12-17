@@ -1,52 +1,41 @@
 "use strict";
 const { loadActivity, sliceByColumn, truncateToWidth, visibleWidth, stripTerminalSequences } = require("./host.cjs");
-const { bytes, linkedExit, shortId } = require("./render.cjs");
+const { bytes, shortId } = require("./render.cjs");
 const { CHANGED } = require("./status.cjs");
 
 /** @import { EventBus, ExtensionContext, Theme } from "@earendil-works/pi-coding-agent" */
-/** @import { Item, ReadPreview } from "./types.ts" */
-/** @typedef {Pick<ReturnType<typeof import('./controller.cjs').controller>, 'inspectAll' | 'inspectItem' | 'read' | 'cancel'>} Inspector */
+/** @import { Job } from "./types.ts" */
+/** @typedef {Pick<ReturnType<typeof import('./controller.cjs').controller>, 'inspectAll' | 'inspectItem' | 'read' | 'watch' | 'cancel'>} Inspector */
 
 /** @param {string} s */
 const printable = s => s.replace(/[\x00-\x09\x0b-\x1f\x7f-\x9f\p{Bidi_Control}\p{Cs}\u2028\u2029]/gu, " ");
 /** @param {string} s */
 const line = s => printable(stripTerminalSequences(s.slice(0, 512))).replace(/\s+/gu, " ").trim();
-/** @param {Item} x */
-const live = x => x.kind === "job" ? x.state !== "finished" : x.state === "waiting" || x.state === "ready";
-/** @param {Item} x */
-const actionable = x => x.kind === "job" ? x.state === "starting" || x.state === "running" : live(x) && !x.proposed;
+/** @param {Job} x */
+const live = x => x.state !== "finished";
+/** @param {Job} x */
+const stoppable = x => x.state === "starting" || x.state === "running";
+/** @param {Job} x */
+const canToggle = x => x.wake !== "sent" && !x.proposed;
 
-// Waiting exit watches are reached from their job. Once ready, cancelled or
-// orphaned they have a row of their own, independent of the job's lifetime.
-/** @param {Item[]} items @param {Inspector} c */
-function group(items, c) {
-  /** @type {Item[]} */ const active = [];
-  /** @type {Item[]} */ const history = [];
+// A finished job remains active for delivery, but its process clock is frozen.
+/** @param {Job[]} items */
+function group(items) {
+  /** @type {Job[]} */ const active = [];
+  /** @type {Job[]} */ const history = [];
   for (let i = items.length - 1; i >= 0; i--) {
     const x = items[i];
-    if (x.state === "waiting" && x.jobId) {
-      const job = c.inspectItem(x.jobId);
-      if (job?.kind === "job" && live(job) && job.link === x.id) continue;
-    }
-    (live(x) ? active : history).push(x);
+    (live(x) || x.wake === "pending" ? active : history).push(x);
   }
   return { rows: active.concat(history), count: active.length };
 }
 
-/** @param {Item} x @param {Theme} theme */
+/** @param {Job} x @param {Theme} theme */
 function status(x, theme) {
-  const wake = x.kind === "watch";
-  const reason = wake ? x.outcome : x.reason;
-
-  if (x.state === "cancelled" || reason === "cancelled") return [theme.fg("muted", "○"), "cancelled"];
-  if (wake && x.deliveryError) return [theme.fg("error", "✗"), "/jobs retry"];
+  const { reason } = x;
+  if (reason === "cancelled") return [theme.fg("muted", "○"), "cancelled"];
   if (reason === "timeout") return [theme.fg("warning", "◷"), "timeout"];
-  if (reason?.endsWith("_error") || reason === "signal") return [theme.fg("error", "✗"), !wake && x.signal || reason.replace("_", " ")];
-  if (wake) {
-    if (x.state === "submitted" && x.jobId) return [theme.fg("muted", "↗"), "delivered"];
-    if (x.state === "submitted") return [theme.fg("success", "✓"), reason === "match" ? "matched" : "delivered"];
-    return [theme.fg("thinkingHigh", "◉"), x.state === "ready" ? "ready" : x.jobId ? "on exit" : `every ${x.interval}s`];
-  }
+  if (reason?.endsWith("_error") || reason === "signal") return [theme.fg("error", "✗"), x.signal || reason.replace("_", " ")];
   if (live(x)) return [theme.fg("accent", "▶"), x.state];
   if (x.exitCode === 0) return [theme.fg("success", "✓"), "done"];
   return [theme.fg("error", "✗"), x.exitCode == null ? "failed" : `exit ${x.exitCode}`];
@@ -54,16 +43,16 @@ function status(x, theme) {
 
 // Only the explicitly opened info page wraps. Don't ellipsize a copyable ID
 // or path, or segment a whole output tail on every resize.
-/** @param {Item} x @param {number} width */
+/** @param {Job} x @param {number} width */
 function info(x, width) {
   const fields = [x.id];
   if (x.deadlineAt) fields.push(`Time limit: ${(x.deadlineAt - x.startedAt) / 1000}s`);
-  if (x.kind === "watch") {
-    if (x.jobId) fields.push("Linked job", x.jobId);
-    else fields.push("Tool", line(x.source));
-    if (x.jobFile) fields.push("Job output", x.jobFile);
-  } else if (x.link) fields.push("Exit watch", x.link);
-  if (x.file) fields.push(x.kind === "job" ? "Output file" : "Evidence file", x.file);
+  fields.push("Exit wake: " + x.wake);
+  if (x.file) fields.push("Output file", x.file);
+  if (x.reason) fields.push("Reason: " + x.reason);
+  if (x.exitCode != null) fields.push("Exit code: " + x.exitCode);
+  if (x.signal) fields.push("Signal: " + x.signal);
+  for (const error of [x.error, x.fileError, x.deliveryError]) if (error) fields.push(line(error));
   const rows = [], segments = new Intl.Segmenter(undefined, { granularity: "grapheme" });
   for (const field of fields) {
     let row = "", used = 0;
@@ -83,7 +72,7 @@ async function inspect(ctx, c, events) {
   const { cell, elapsed, hints } = await loadActivity();
   return ctx.ui.custom((tui, theme, keys, done) => {
     const hint = hints(keys);
-    /** @type {Item[]} */ let items = [];
+    /** @type {Job[]} */ let items = [];
     /** @type {string | undefined} */ let warning;
     /** @type {string[] | undefined} */ let lines;
     /** @type {string[]} */ let body = [];
@@ -93,22 +82,15 @@ async function inspect(ctx, c, events) {
     let index = 0, count = 0, width = 0, height = 0, page = 1, scroll = 0;
     /** @type {string | undefined} */ let detail;
     let showInfo = false, confirm = false, follow = true, disposed = false;
-    /** @type {number | string | undefined} */ let stamp;
-    let truncated = false, incomplete = false, saved = 0, length = 0, column = 0, tick = 0, readAt = 0;
-    /** @type {string | undefined} */ let outcome;
-    const current = () => items[index] && c.inspectItem(detail ?? items[index].id);
-    /** @param {Item} item */
-    function linked(item) {
-      const id = item.kind === "job" ? item.link : item.jobId;
-      return id ? c.inspectItem(id) : undefined;
-    }
+    /** @type {number | undefined} */ let stamp;
+    let truncated = false, saved = 0, length = 0, column = 0, tick = 0, readAt = 0;
+    const current = () => items[index] && c.inspectItem(items[index].id);
     function invalidate() { lines = infoRows = undefined; cache.clear(); }
     function paint() { lines = undefined; tui.requestRender(); }
     /** @param {string} [id] */
     function open(id) {
       detail = id;
-      showInfo = confirm = truncated = incomplete = false;
-      outcome = undefined;
+      showInfo = confirm = truncated = false;
       follow = true;
       stamp = infoRows = undefined;
       scroll = column = 0;
@@ -119,15 +101,11 @@ async function inspect(ctx, c, events) {
       const id = detail ?? items[index]?.id;
       const snapshot = c.inspectAll();
       warning = snapshot.warning;
-      ({ rows: items, count } = group(snapshot.items, c));
+      ({ rows: items, count } = group(snapshot.items));
       index = id ? items.findIndex(x => x.id === id) : 0;
-      if (index < 0 && detail) {
-        const watch = c.inspectItem(detail);
-        if (watch?.kind === "watch") index = items.findIndex(x => x.id === watch.jobId);
-      }
       if (index < 0) { index = 0; open(); }
       const item = current();
-      if (confirm && (!item || !actionable(item))) confirm = false;
+      if (confirm && (!item || !stoppable(item))) confirm = false;
       invalidate();
       tui.requestRender();
     }
@@ -146,11 +124,10 @@ async function inspect(ctx, c, events) {
         const h = tui.terminal?.rows ?? 24, item = detail ? current() : undefined;
         // The existing activity widget already requests frames for live work.
         // Bytes advance even for a split UTF-8 character; cursor need not.
-        const version = item && (item.kind === "job" ? item.bytes ?? 0 : item.evidence ?? "");
+        const version = item?.bytes;
         const now = count && (item ? live(item) : index < count + page) ? Date.now() : 0;
-        // Spinners and streaming text can repaint much faster than the old
-        // 250 ms poll. Never decode faster, except on open/resume or finality.
-        const changed = item && !showInfo && stamp !== version && (stamp === undefined || !live(item) || item.kind === "watch"
+        // Bound decoding during streaming redraws, except on open/resume or completion.
+        const changed = item && !showInfo && stamp !== version && (stamp === undefined || !live(item)
           || (follow && (now < readAt || now - readAt >= 250)));
         const second = Math.floor(now / 1000);
         if (lines && width === w && height === h && !changed && second === tick) return lines;
@@ -167,20 +144,19 @@ async function inspect(ctx, c, events) {
           const space = w - visibleWidth(right) - 1;
           return space < 7 ? truncateToWidth(left, w, "…") : cell(left, space) + " " + theme.fg("dim", right);
         }
-        /** @param {Item} x @param {boolean} selected */
+        /** @param {Job} x @param {boolean} selected */
         function row(x, selected) {
           const [mark, state] = status(x, theme);
-          const label = line(x.label || "") || (x.kind === "job" ? shortId(x.id) || "Job" : x.jobId ? "Exit watch" : line(x.source));
+          const label = line(x.label || "") || shortId(x.id) || "Job";
           const prefix = detail ? "" : selected ? theme.fg("accent", "› ") : "  ";
           const name = theme.fg(selected ? "accent" : "text", label);
-          const watch = x.kind === "job" && live(x) ? linked(x) : undefined;
-          const wake = watch?.state === "waiting";
-          const badge = wake ? theme.fg("thinkingHigh", " ◉") : "";
+          const badge = x.deliveryError ? theme.fg("warning", " !")
+            : x.wake === "enabled" || x.wake === "pending" ? theme.fg("thinkingHigh", " ◉") : "";
           const stats = [];
-          if (w >= 64 && x.kind === "job" && x.bytes) stats.push(bytes(x.bytes));
-          if (w >= 48 && x.startedAt && (x.endedAt || now)) stats.push(elapsed((x.endedAt ?? now) - x.startedAt));
-          if (w >= 36 && x.deadlineAt && actionable(x)) stats.push(elapsed(x.deadlineAt - now + 999) + " left");
-          if (wake && w >= 36) stats.push(watch.deadlineAt && w >= 68 ? "wake " + elapsed(watch.deadlineAt - now + 999) + " left" : "on exit");
+          if (w >= 64 && x.bytes) stats.push(bytes(x.bytes));
+          if (w >= 48 && (x.endedAt != null || now)) stats.push(elapsed((x.endedAt ?? now) - x.startedAt));
+          if (w >= 36 && x.deadlineAt && stoppable(x)) stats.push(elapsed(x.deadlineAt - now + 999) + " left");
+          if (w >= 36 && x.wake !== "off") stats.push(x.deliveryError ? "/jobs retry" : x.wake === "enabled" ? "on exit" : "wake " + x.wake);
           stats.push(state);
           return pair(prefix + mark + badge + " " + (detail ? theme.bold(name) : name), stats.join("  "));
         }
@@ -206,59 +182,48 @@ async function inspect(ctx, c, events) {
           help = !items.length ? "Esc close" : compact ? "↑↓  Enter inspect  Esc close" : "↑↓ select  Enter inspect  Esc close  PgUp/Dn page";
         } else {
           rows.push(row(item, true));
-          const job = item.kind === "job";
           if (changed) {
-            const result = /** @type {ReadPreview} */ (c.read({ id: item.id }));
+            const result = c.read({ id: item.id });
             stamp = version;
             readAt = now;
             truncated = !!result.truncated;
-            const exit = !job && item.jobId && linkedExit({ source: 'job', linkedJobId: item.jobId, evidence: result.evidence });
-            if (exit) {
-              truncated ||= !!exit.truncated;
-              incomplete = !!exit.outputIncomplete;
-              outcome = exit.signal ? line(String(exit.signal)) : Number.isInteger(exit.exitCode) ? 'exit ' + exit.exitCode
-                : line(String(exit.reason || 'unknown'));
-              if (exit.error || exit.outputFileError) outcome += ' · ' + line(String(exit.error || exit.outputFileError));
-            }
-            const output = exit && typeof exit.output === 'string' ? exit.output : result.output || result.evidence;
             // Escape sequences can span lines. Strip those first, but process
             // Unicode controls only for rows that actually reach the viewport.
-            body = stripTerminalSequences(output || (job ? "(no output)" : "(no evidence)")).split("\n");
+            body = (stripTerminalSequences(result.output || "") || "(no output)").split("\n");
             if (body.at(-1) === "") body.pop();
           }
-          const error = item.fileError || (job ? item.error : item.state === "ready" && item.deliveryError);
-          if (error) rows.push(clip(theme.fg("error", line(error))));
-          if (outcome) rows.push(clip(theme.fg(outcome === 'exit 0' ? 'success' : 'error', 'Job · ' + outcome)));
-          if (!showInfo && (truncated || incomplete || (job && item.incomplete))) {
+          if (!showInfo) {
+            const errors = [item.error, item.fileError, item.deliveryError && "/jobs retry · " + item.deliveryError];
+            for (const error of errors) if (error) rows.push(clip(theme.fg("error", line(error))));
+          }
+          if (!showInfo && (truncated || item.incomplete)) {
             const issues = [];
-            if (incomplete || (job && item.incomplete)) issues.push("Output incomplete");
-            if (truncated) issues.push(job || outcome ? "Truncated · latest output" : "Truncated · first part");
+            if (item.incomplete) issues.push("Output incomplete");
+            if (truncated) issues.push("Truncated · latest output");
             rows.push(clip(theme.fg("warning", issues.join(" · "))));
           }
           page = Math.max(1, budget - rows.length - 2);
           const content = showInfo ? (infoRows ??= info(item, w)) : body;
           length = content.length;
           const end = Math.max(0, length - page);
-          scroll = follow && job && !showInfo ? end : Math.min(scroll, end);
-          const mode = showInfo ? "Info" : !job ? "Evidence" : !live(item) ? "Output" : follow ? "Following" : "Paused";
+          scroll = follow && !showInfo ? end : Math.min(scroll, end);
+          const mode = showInfo ? "Info" : !live(item) ? "Output" : follow ? "Following" : "Paused";
           const pan = column && !showInfo ? " · col " + (column + 1) : "";
           rows.push(pair(theme.fg("muted", mode + pan), `${scroll + 1}–${Math.min(length, scroll + page)}/${length}`));
           for (let i = scroll; i < Math.min(length, scroll + page); i++) {
             const value = printable(content[i]);
             rows.push(theme.fg("text", clip(pan ? sliceByColumn(value, column, w, true) : value)));
           }
-          const action = actionable(item) ? job ? "  x stop" : "  x cancel" : "";
-          const path = item.file || (!job && item.jobFile);
-          const toggle = job && live(item) ? follow ? "  f pause" : "  f follow" : "";
-          const link = linked(item) ? job ? "  w watch" : "  w job" : "";
-          const controls = (w >= 68 ? "  ←→ pan" : "") + toggle + action + link + (path ? "  i path" : "  i info");
+          const stop = stoppable(item) ? "  x stop" : "";
+          const toggle = live(item) ? follow ? "  f pause" : "  f follow" : "";
+          const wake = canToggle(item) ? "  w wake" + (item.wake === "off" ? " on" : " off") : "";
+          const controls = (w >= 68 ? "  ←→ pan" : "") + toggle + stop + wake + (item.file ? "  i path" : "  i info");
+          const short = "↑↓" + (toggle ? " f" : "") + (stop ? " x" : "") + (wake ? " w" : "") + " i Esc";
           help = showInfo ? "↑↓ scroll  Esc back" : w >= controls.length + 20 ? "↑↓ scroll" + controls + "  Esc back"
-            : w >= controls.length + 7 ? "↑↓" + controls + "  Esc" : "↑↓" + controls.replace(/ [a-z]+(?=  |$)/g, "") + "  Esc";
+            : w >= controls.length + 7 ? "↑↓" + controls + "  Esc" : short;
         }
         if (confirm && item) {
-          const job = item.kind === "job";
-          const prompt = w < 24 ? job ? "Stop? y/n" : "Cancel? y/n"
-            : job ? w < 42 ? "Stop job + wake? y/n" : "Stop process group and cancel wake? y / n" : "Cancel wake only? y / n";
+          const prompt = w < 24 ? "Stop? y/n" : w < 42 ? "Stop job + wake? y/n" : "Stop process group and cancel wake? y / n";
           rows.push(clip(theme.fg("warning", prompt)));
         } else rows.push(clip(theme.fg("dim", hint(help))));
         return lines = rows;
@@ -267,7 +232,7 @@ async function inspect(ctx, c, events) {
         const item = current();
         if (confirm) {
           confirm = false;
-          if (data === "y" && item && actionable(item)) c.cancel({ id: item.id });
+          if (data === "y" && item && stoppable(item)) c.cancel({ id: item.id });
         } else if (keys.matches(data, "tui.select.cancel")) {
           if (showInfo) { showInfo = false; scroll = saved; }
           else if (detail) open();
@@ -285,22 +250,17 @@ async function inspect(ctx, c, events) {
             if (keys.matches(data, "tui.editor.cursorLeft")) column = Math.max(0, column - step);
             else if (body.slice(scroll, scroll + page).some(s => visibleWidth(printable(s)) > column + width)) column += step;
           } else if (!detail && keys.matches(data, "tui.select.confirm")) open(item.id);
-          else if (detail && !showInfo && data === "w") {
-            const other = linked(item);
-            if (other) {
-              open(other.id);
-              const i = items.findIndex(x => x.id === other.id);
-              if (i >= 0) index = i;
-            }
+          else if (detail && !showInfo && data === "w" && canToggle(item)) {
+            try { c.watch({ id: item.id, enabled: item.wake === "off" }, ctx); }
+            catch { ctx.ui.notify("Could not change the exit wake", "error"); }
           } else if (detail && data === "i") {
             if (!showInfo) saved = scroll;
             showInfo = !showInfo;
             scroll = showInfo ? 0 : saved;
-          } else if (detail && !showInfo && data === "f" && item.kind === "job" && live(item)) {
+          } else if (detail && !showInfo && data === "f" && live(item)) {
             follow = !follow;
             if (follow) readAt = -Infinity;
-          }
-          else if (detail && !showInfo && data === "x" && actionable(item)) confirm = true;
+          } else if (detail && !showInfo && data === "x" && stoppable(item)) confirm = true;
           else return;
         } else return;
         paint();

@@ -33,7 +33,6 @@ export function locations(home = homedir(), env = process.env) {
     codex: join(env.CODEX_HOME || join(home, '.codex'), 'sessions'),
     opencode: join(data, 'opencode/opencode.db'),
     exclude: join(env.XDG_CONFIG_HOME || join(home, '.config'), 'pi-global-memory/exclude.json'),
-    fallback: join(data, 'pi-global-memory/fallback.jsonl'),
     cache: join(env.XDG_CACHE_HOME || join(home, '.cache'), 'pi-global-memory'),
     host: hostname(),
   };
@@ -159,7 +158,7 @@ function* records(first, stream, parse = (line) => JSON.parse(line.toString())) 
   for (const line of stream) yield parse(line);
 }
 
-/** @param {Input & {source: Source}} input @param {Buffer} buffer @param {string | undefined} target
+/** @param {Input} input @param {Buffer} buffer @param {string | undefined} target
  * @param {ExcludeRow} excluded @param {string} host @param {Saved} [saved] @returns {Generator<Doc>} */
 function* documents(input, buffer, target, excluded, host, saved) {
   const { source, path } = input;
@@ -237,8 +236,6 @@ function inputs(roots) {
   const { opencode: path } = roots,
     db = stamp(path);
   if (db) list.push({ source: 'opencode', path, version: db + ':' + stamp(path + '-wal') });
-  const fallback = roots.fallback && stamp(roots.fallback);
-  if (fallback) list.push({ source: 'fallback', path: roots.fallback, version: fallback });
   return list;
 }
 
@@ -323,16 +320,6 @@ function render(input, host, out, buffer, excluded, target, saved, prior) {
   let count = 0,
     size = 0,
     text = '';
-  if (input.source === 'fallback') {
-    for (const line of lines(input.path, buffer)) {
-      /** @type {{ excerpt?: boolean; source: string; session: string }} */
-      const row = JSON.parse(line.toString());
-      if (!row.excerpt || excluded(row.source, row.session.split(':').slice(2).join(':'))) continue;
-      text += JSON.stringify(row) + '\n';
-      count++;
-    }
-    return { size: write(out, text), count };
-  }
   const docs = documents(input, buffer, target, excluded, host, saved);
   for (const { id, cwd, title, rows, append } of docs) {
     if (excluded(input.source, id, title)) continue;
@@ -363,11 +350,7 @@ function render(input, host, out, buffer, excluded, target, saved, prior) {
   return { size, count };
 }
 
-// Recount peer rows in old combined views without rebuilding local history.
-/** @param {Local | Combined} index */
-function cacheVersion(index) {
-  return 'inputs' in index ? 7 : 8;
-}
+const cacheVersion = 9;
 
 // The index holds source metadata, edit IDs and byte ranges. Never reuse offsets from
 // an interrupted/concurrent refresh against a different output inode.
@@ -376,14 +359,14 @@ function readIndex(path) {
   try {
     /** @type {(Local | Combined) & Meta} */
     const index = JSON.parse(readFileSync(path + '.meta', 'utf8'));
-    if (index.version === cacheVersion(index) && index.stamp && index.stamp === stamp(path)) return index;
+    if (index.version === cacheVersion && index.stamp && index.stamp === stamp(path)) return index;
   } catch {
     /* Missing or stale cache. */
   }
 }
 /** @template {Local | Combined} T @param {string} temp @param {string} path @param {T} index */
 function publish(temp, path, index) {
-  const meta = { ...index, version: cacheVersion(index), stamp: stamp(temp) };
+  const meta = { ...index, version: cacheVersion, stamp: stamp(temp) };
   writeFileSync(temp + '.meta', JSON.stringify(meta), { mode: 0o600 });
   renameSync(temp, path);
   renameSync(temp + '.meta', path + '.meta');

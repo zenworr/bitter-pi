@@ -20,7 +20,7 @@ for await (const _ of createInterface({ input: process.stdin })) {
   for (const start of jobs.handlers.get('session_start')) await start({}, { sessionManager });
   // Exercise the inspector on both sides, not just registration of /jobs.
   let inspector;
-  await jobs.commands.get('jobs').handler('status', {
+  await jobs.commands.get('jobs').handler('', {
     mode: 'tui', sessionManager,
     ui: { custom(build) {
       const view = build({ requestRender() {} }, { fg: (_, text) => text, bold: text => text });

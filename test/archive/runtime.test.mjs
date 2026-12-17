@@ -1,12 +1,12 @@
 // Real Pi loader, saved loadout, tool pipeline and QuickJS. Only the model is scripted.
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { copyFile, mkdtemp, rm } from 'node:fs/promises';
+import { copyFile, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 
-test('saved memory_search loadout upgrades; direct and Code Mode calls share the archive', async (t) => {
+test('direct and Code Mode calls share the archive across sessions', async (t) => {
   const cwd = await mkdtemp(join(tmpdir(), 'pi-global-test-'));
   t.after(() => rm(cwd, { recursive: true, force: true }));
   // Set roots before Pi or any worker can resolve them. Node runs this file in its own process.
@@ -70,21 +70,13 @@ test('saved memory_search loadout upgrades; direct and Code Mode calls share the
   const cache = join(process.env.XDG_CACHE_HOME, 'pi-global-memory');
   const saved = join(cwd, 'resume.jsonl');
   const original = SessionManager.create(cwd, join(cwd, '.pi/agent/sessions/project'));
-  const legacy = (pi) =>
-    pi.registerTool({
-      name: 'memory_search',
-      label: 'Old search',
-      description: 'Old search',
-      parameters: { type: 'object', properties: { query: { type: 'string' } } },
-      execute: async () => ({ content: [{ type: 'text', text: 'old evidence' }] }),
-    });
+  await writeFile(join(cwd, 'example.txt'), 'example output');
 
-  async function run({ old = false, excluded = false, code = false } = {}, ...script) {
+  async function run({ sessionManager = SessionManager.open(saved), excluded, code = false }, ...script) {
     const settingsManager = SettingsManager.inMemory({
       cacheWarming: 'off',
       compaction: { enabled: false },
       ...(code && { defaultTools: ['+codemode'] }),
-      ...(excluded === 'legacy-setting' && { defaultTools: ['-memory_search'] }),
     });
     const resourceLoader = new DefaultResourceLoader({
       cwd,
@@ -95,17 +87,10 @@ test('saved memory_search loadout upgrades; direct and Code Mode calls share the
       noSkills: true,
       noThemes: true,
       noPromptTemplates: true,
-      additionalExtensionPaths: old ? [] : [join(import.meta.dirname, '../../extensions/archive.ts')],
-      extensionFactories: old ? [legacy] : code ? [createCodemodeExtension({ models: false })] : [],
+      additionalExtensionPaths: [join(import.meta.dirname, '../../extensions/archive.ts')],
+      extensionFactories: code ? [createCodemodeExtension({ models: false })] : [],
     });
-    const argv = process.argv;
-    const cli = excluded && excluded !== 'legacy-setting';
-    if (cli) process.argv = [...argv.slice(0, 2), '--exclude-tools', excluded];
-    try {
-      await resourceLoader.reload();
-    } finally {
-      process.argv = argv;
-    }
+    await resourceLoader.reload();
     assert.deepEqual(resourceLoader.getExtensions().errors, []);
     const { session } = await createAgentSession({
       cwd,
@@ -114,25 +99,22 @@ test('saved memory_search loadout upgrades; direct and Code Mode calls share the
       resourceLoader,
       model,
       modelRuntime,
-      excludeTools: cli ? [excluded] : [],
-      sessionManager: old ? original : code ? SessionManager.inMemory(cwd) : SessionManager.open(saved),
+      excludeTools: excluded === 'exclude' ? [name] : [],
+      tools: excluded === 'modifier' ? ['-archive'] : undefined,
+      sessionManager,
     });
     const errors = [],
       results = [];
     try {
       await session.bindExtensions({ mode: 'rpc', onError: (e) => errors.push(e.error) });
-      for (const names of [session.getActiveToolNames(), session.getCallableToolNames()]) {
-        assert.equal(names.includes('memory_search'), old);
-        assert.equal(names.includes(name), !old && !excluded);
-      }
+      for (const names of [session.getActiveToolNames(), session.getCallableToolNames()])
+        assert.equal(names.includes(name), !excluded);
       if (!code) assert.equal(existsSync(cache), false, 'archive created before first call');
       if (excluded) return;
-      if (!old) {
-        const { description } = session.getAllTools().find((tool) => tool.name === name);
-        assert.match(description, /JSONL/i);
-        assert.doesNotMatch(description, /\b(always|must|should|grep|rg|jq|python|node|hindsight)\b/i);
-        assert.doesNotMatch(session.systemPrompt, /memory_search|old evidence|hindsight/i);
-      }
+      const { description } = session.getAllTools().find((tool) => tool.name === name);
+      assert.match(description, /JSONL/i);
+      assert.doesNotMatch(description, /\b(always|must|should|grep|rg|jq|python|node|hindsight)\b/i);
+      assert.doesNotMatch(session.systemPrompt, /example output|hindsight/i);
       session.subscribe((e) => {
         if (e.type === 'tool_execution_end' && !e.parentToolCallId) results.push(e.result);
       });
@@ -149,11 +131,10 @@ test('saved memory_search loadout upgrades; direct and Code Mode calls share the
     }
   }
 
-  await run({ old: true }, { name: 'memory_search', arguments: { query: 'example' } });
+  await run({ sessionManager: original }, { name: 'read', arguments: { path: 'example.txt' } });
   await copyFile(original.getSessionFile(), saved);
-  await run({ excluded: name });
-  await run({ excluded: 'memory_search' });
-  await run({ excluded: 'legacy-setting' });
+  await run({ excluded: 'exclude' });
+  await run({ excluded: 'modifier' });
   const [direct, prose] = await run({}, { name, arguments: {} }, (result) => ({
     name: 'read',
     arguments: { path: JSON.parse(result.content[0].text).path },
@@ -173,7 +154,7 @@ test('saved memory_search loadout upgrades; direct and Code Mode calls share the
   // Read the detailed file on a later model turn in the same run, not just inside its creating script.
   const script = (code) => ({ name: 'codemode', arguments: { code } });
   const [detail, read] = await run(
-    { code: true },
+    { code: true, sessionManager: SessionManager.inMemory(cwd) },
     script(`const file = await tools.archive({session:${JSON.stringify(rows[0].session)}});
       store('file', file.path); return file.count;`),
     script(`const path = load('file'); const data = await tools.read({path});
@@ -189,7 +170,7 @@ test('saved memory_search loadout upgrades; direct and Code Mode calls share the
     full.rows.map((r) => r.role),
     ['user', 'toolCall', 'toolResult', 'assistant'],
   );
-  assert.deepEqual(full.rows[1].arguments, { query: 'example' });
-  assert.equal(full.rows[2].text, 'old evidence');
+  assert.deepEqual(full.rows[1].arguments, { path: 'example.txt' });
+  assert.equal(full.rows[2].text, 'example output');
   assert.equal(existsSync(full.path), false);
 });

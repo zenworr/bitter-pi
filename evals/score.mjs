@@ -1,7 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
 import { Check } from 'typebox/value';
-import { validateToolCall } from '@earendil-works/pi-ai';
-import { watchFilter } from './watch.mjs';
 
 function normalize(name, args) {
   if (name === 'agent') {
@@ -22,50 +20,25 @@ function normalize(name, args) {
   }
   if (typeof args.agent_id === 'string') args.agent_id = args.agent_id.toLowerCase();
   if (name === 'job_list' && args.includeFinished === false) delete args.includeFinished;
-  if (name === 'read') {
-    args.path = args.path.replace(/^\.\//, '');
-    if (args.offset === 1) delete args.offset;
-    if (Number.isInteger(args.limit) && args.limit > 0) delete args.limit;
-  }
+  if (name === 'job_run' && args.wakeOnExit === false) delete args.wakeOnExit;
+  if (name === 'job_read' && args.cursor === 0) delete args.cursor;
   return args;
 }
 
-export function choice(row, calls, tools) {
-  return scoreChoice(row, calls, tools).exact;
-}
-
-export function scoreChoice({ id, call }, calls, tools) {
-  const miss = { exact: false };
-  if (calls.length !== 1 || calls[0]?.name !== call.name) return miss;
-  const valid = (name, args) => {
-    const tool = tools.find(t => t.name === name);
-    return tool && Check(tool.parameters, args);
-  };
+export function choice({ id, call }, calls, tools) {
+  if (calls.length !== 1 || calls[0]?.name !== call.name) return false;
+  const tool = tools.find(t => t.name === call.name);
   const args = structuredClone(calls[0].arguments);
-  if (!valid(call.name, args)) return miss;
-  if (call.name === 'job_run' || call.name === 'job_watch') {
-    if (args.label && /[\x00-\x1f]/.test(args.label)) return miss;
-    delete args.label;
-  }
+  if (!tool || !Check(tool.parameters, args)) return false;
+  if (call.name === 'job_read' && args.view !== undefined && args.cursor !== undefined) return false;
   const gold = structuredClone(call.arguments);
-  if (gold.tool) {
-    if (args.tool !== gold.tool) return miss;
-    // The nested tool validates its own arguments at poll time. In particular,
-    // optional null fields such as read.offset are omitted by Pi, not a miss.
-    try { args.args = validateToolCall(tools, { name: args.tool, arguments: args.args }); }
-    catch { return miss; }
-    normalize(args.tool, args.args);
-    if (gold.filter) {
-      delete args.filter;
-      delete gold.filter;
-    }
+  if (call.name === 'job_run') {
+    if (args.label && /[\x00-\x1f\x7f-\x9f]/.test(args.label)) return false;
+    if (gold.label === undefined) delete args.label;
   }
   if (id === 'dispatch' && ['example/terra', 'example/astra'].includes(args.model)) delete args.model;
   if (args.name && ['terra', 'astra'].includes(id) && /^[a-zA-Z0-9_-]+$/.test(args.name)) delete args.name;
-  if (!isDeepStrictEqual(normalize(call.name, args), normalize(call.name, gold))) return miss;
-  if (!call.arguments.filter) return { exact: true };
-  const filter = watchFilter(id, calls[0].arguments.filter);
-  return { exact: filter === 'match', filter };
+  return isDeepStrictEqual(normalize(call.name, args), normalize(call.name, gold));
 }
 
 export function grade(expected, text) {

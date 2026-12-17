@@ -3,7 +3,7 @@ import type { Theme } from '@earendil-works/pi-coding-agent';
 import * as tui from '@earendil-works/pi-tui';
 
 export type Section = {
-  name: 'agent' | 'job' | 'watch'; count: number; timed: boolean;
+  name: 'agent' | 'job'; count: number; timed: boolean;
   render(width: number, limit: number, now: number, theme: Theme): string[];
 };
 

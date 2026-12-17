@@ -7,66 +7,48 @@ const { capResult } = require("./output.cjs");
 const { display, noticeSummary, renderers } = require("./render.cjs");
 
 /** @import { ExtensionAPI, ExtensionContext, ExtensionToolContext, ToolDefinition } from "@earendil-works/pi-coding-agent" */
-/** @import { Static, TProperties, TSchema, TUnknown } from "typebox" */
+/** @import { Static, TProperties, TSchema } from "typebox" */
 
 /** @template {TProperties} P @param {P} properties */
 const object = (properties) => T.Object(properties, { additionalProperties: false });
 /** @template {TSchema} S @param {S} schema */
 const nullable = (schema) => T.Union([schema, T.Null()]);
-/** @type {Record<string, TUnknown>} */
-const argFields = {};
 const str = T.String({ minLength: 1 }), opt = T.Optional;
 const label = opt(T.String({ description: "Plain-text label for display." }));
-const itemId = T.String({ minLength: 1, description: "Job ID or watch ID." });
-const kind = T.Union([T.Literal("job"), T.Literal("watch")]);
-const namespace = { name: "job", description: "Session-local jobs and one-shot result watches." };
+const namespace = { name: "job", description: "Session-local background jobs." };
 const inputs = {
   run: object({
     command: str, label,
-    wakeOnExit: opt(T.Boolean({ description: "Default false. If true, you receive an exit notification, which can start a turn when this session is idle." })),
-    timeoutSeconds: opt(T.Integer({ minimum: 1, description: "Stops the job after this many seconds. No time limit by default." })),
+    wakeOnExit: opt(T.Boolean({ description: "Send an exit notification, which can start a turn if idle. Default false." })),
+    timeoutSeconds: opt(T.Integer({ minimum: 1, description: "Stop the process after this many seconds. No limit by default." })),
   }),
-  watch: object({
-    jobId: opt(T.String({ minLength: 1, description: "Job ID from job_run. Reuses an existing exit watch without resetting its deadline." })),
-    tool: opt(T.String({ minLength: 1, description: "Bare tool name. Each poll repeats the call and its side effects. Polling excludes job_run, job_watch and job_cancel. For job_read, waitSeconds and view: \"new\" are not supported." })),
-    args: opt(T.Object(argFields, { additionalProperties: true, description: "Required with tool, even if the argument object is empty." })),
-    filter: opt(T.String({ minLength: 1, description: "Optional jq filter on each tool result, including the first. Input is structured output when available, otherwise text (fromjson parses JSON text). The first non-null output triggers notification, even false or zero. Errors trigger notification directly." })),
-    label,
-    intervalSeconds: opt(T.Integer({ minimum: 1, description: "Tool watches only. The first call runs immediately. The delay between polls defaults to 60 seconds." })),
-    timeoutSeconds: opt(T.Integer({ minimum: 1, description: "Seconds from registration until a timeout notification. The watch ends, but any linked job keeps running." })),
-  }),
+  watch: object({ id: str, enabled: T.Boolean() }),
   list: object({
-    kind: opt(kind), includeFinished: opt(T.Boolean()),
-    after: opt(T.String({ minLength: 1, description: "Pagination cursor returned as next on the previous page." })),
+    includeFinished: opt(T.Boolean()),
+    after: opt(T.String({ minLength: 1, description: "Cursor from the previous page’s `next`." })),
   }),
   read: object({
-    id: itemId,
-    view: opt(T.Union([T.Literal("status"), T.Literal("new")], {
-      description: '"status" returns metadata only. "new" returns job output since the previous "new" read. The first read starts at byte zero. All readers share this position.',
-    })),
+    id: str,
+    view: opt(T.Literal("status", { description: "Return metadata only, without output." })),
     cursor: opt(T.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER,
-      description: "Independent byte offset for job output. Does not advance the shared position. Cannot be combined with view." })),
-    waitSeconds: opt(T.Integer({ minimum: 1,
-      description: "Wait up to this many seconds for the job to finish before reading. Default: return immediately." })),
+      description: "Byte offset. The previous cursor returns new output. Incompatible with view." })),
+    waitSeconds: opt(T.Integer({ minimum: 1, description: "Wait up to this many seconds for completion. Default: no wait." })),
   }),
-  cancel: object({ id: itemId }),
+  cancel: object({ id: str }),
 };
+const wake = T.Union([T.Literal("off"), T.Literal("enabled"), T.Literal("pending"), T.Literal("sent")]);
 const meta = {
-  id: str, kind, state: str, startedAt: T.Number(), linkedJobId: opt(str),
-  endedAt: opt(T.Number()), noticeState: opt(str), outcome: opt(str), label: opt(T.String()),
+  id: str, state: str, wake, startedAt: T.Number(), endedAt: opt(T.Number()), label: opt(T.String()), deliveryError: opt(str),
 };
 const outputs = {
-  run: object({ id: str, watchId: opt(str) }),
-  watch: object({ id: str }),
-  cancel: object({ id: str, kind, changed: T.Boolean(), state: str }),
+  run: object({ id: str }),
+  watch: object({ id: str, changed: T.Boolean(), wake }),
+  cancel: object({ id: str, changed: T.Boolean(), state: str }),
   list: object({ items: T.Array(object(meta)), warning: opt(str), omitted: opt(T.Integer()), next: opt(str) }),
-  read: T.Object({
-    ...meta,
-    watchId: opt(str), intervalSeconds: opt(T.Number()), deadlineAt: opt(T.Number()),
-    bytes: opt(T.Integer()), output: opt(T.String()), cursor: opt(T.Integer()), truncated: opt(T.Boolean()),
-    outputFile: opt(str), outputFileError: opt(str), evidenceFile: opt(str), evidenceFileError: opt(str),
-    outputIncomplete: opt(T.Boolean()), exitCode: opt(nullable(T.Integer())), signal: opt(nullable(str)),
-    durationMs: opt(T.Number()), error: opt(str), reason: opt(str), source: opt(str), evidence: opt(T.String()),
+  read: object({
+    ...meta, bytes: T.Number(), output: opt(T.String()), cursor: opt(T.Integer()), truncated: opt(T.Boolean()),
+    outputFile: opt(str), outputFileError: opt(str), outputIncomplete: opt(T.Boolean()),
+    exitCode: nullable(T.Integer()), signal: nullable(str), durationMs: opt(T.Number()), error: opt(str), reason: opt(str),
   }),
 };
 /** @typedef {keyof typeof inputs} Key */
@@ -85,7 +67,7 @@ function background(pi) {
    * @param {string} title
    * @param {string} description
    * @param {(p: Params<K>, ctx: ExtensionToolContext, signal?: AbortSignal) => Result<K> | Promise<Result<K>>} fn
-   * @param {Pick<ToolDefinition, "annotations" | "reachesTools" | "promptGuidelines">} [extras]
+   * @param {Pick<ToolDefinition, "annotations">} [extras]
    */
   function register(key, title, description, fn, extras) {
     pi.registerTool({
@@ -94,6 +76,7 @@ function background(pi) {
       ...renderers(key, c.card),
       async execute(_, p, signal, _update, ctx) {
         signal?.throwIfAborted();
+        if (Object.keys(p).some(k => !Object.hasOwn(inputs[key].properties, k))) throw Error("invalid: unsupported parameter");
         if ("label" in p && p.label && clean(p.label) !== p.label)
           throw Error("invalid: plain text label required");
         // Yield so tight Code Mode polling loops can't starve process exits, output or timers.
@@ -103,35 +86,25 @@ function background(pi) {
       },
     });
   }
-  register("run", "Run Bash with an optional exit wake",
-    "Runs a Bash command in the background in this session’s working directory, without stdin or a TTY. Returns a job ID and, if wakeOnExit is true, a watch ID.",
-    c.start);
-  register("watch", "Wake once on job exit or a tool result",
-    "Returns a watch ID for a one-time notification. A job exit watch (jobId) does not poll. Only tool watches (tool and args) accept intervalSeconds and filter. Without a filter, any change from the first poll triggers notification, including changes in timing fields. Notifications arrive after current tools finish or start a turn if this session is idle.",
-    c.watch, {
-      reachesTools: (p) => typeof p.tool === "string" ? [p.tool] : [],
-      promptGuidelines: ["Open-ended monitoring with job_watch requires a user request."],
-    });
-  register("list", "List background jobs and watches",
-    "Lists jobs and watches on this session branch. Only active items appear by default. Changing branches, reloading or closing the session clears jobs, watches and their files.",
+  register("run", "Run a background job",
+    "Runs Bash in the background in this session’s working directory, without stdin or a TTY. Returns a job ID.", c.start);
+  register("watch", "Set exit notification",
+    "Toggles exit notification without stopping the job. Finished jobs can notify immediately. Delivery can start a turn if idle. Sent notifications cannot be repeated.", c.watch);
+  register("list", "List jobs",
+    "Lists active jobs and pending notifications by default. Changing branches, reloading or closing the session clears jobs and their files.",
     c.list, { annotations: { readOnlyHint: true } });
-  register("read", "Read job output or watch evidence",
-    "Returns the latest job output or watch evidence. Long output is limited to the tail, even with a cursor. Reading does not suppress notifications.",
-    c.read);
-  register("cancel", "Stop a job or cancel an unsent wake",
-    "A watch ID cancels the notification without stopping the job. A job ID stops the process group and cancels any unsent exit notification.",
-    c.cancel);
+  register("read", "Read job output",
+    "Returns job status and output, limited to the tail even with a cursor. Reading does not suppress notifications.",
+    c.readTool, { annotations: { readOnlyHint: true } });
+  register("cancel", "Stop a job",
+    "Stops the job’s process group and cancels any unsent notification.", c.cancel);
 
-  pi.registerMessageRenderer?.("pi-background:notice:v1", (message, options, theme) => {
+  pi.registerMessageRenderer?.("bitter-pi:job-exit", (message, options, theme) => {
     const content = String(message.content);
     if (options.expanded) return new Text(theme.fg("text", display(content)), 0, 0);
     const details = /** @type {{ durationMs?: number } | undefined} */ (message.details);
     return new TruncatedText(noticeSummary(content, theme, details?.durationMs));
   });
-  const actions = [
-    { value: "status", label: "Status — inspect jobs and watches" },
-    { value: "retry", label: "Retry — deliver unconfirmed results" },
-  ];
   /** @param {ExtensionContext} ctx */
   function retry(ctx) {
     const n = c.retry();
@@ -142,25 +115,20 @@ function background(pi) {
   }
   function summary() {
     const { items, warning } = c.list({ includeFinished: false });
-    const rows = items.map((x) => `${x.kind} ${x.state} ${x.label ? clean(x.label) + " " : ""}${x.id}`);
+    const rows = items.map((x) => `${x.state} ${x.label ? clean(x.label) + " " : ""}${x.id}`);
     return [warning, rows.length ? rows.join("\n") : "No activity on this branch"].filter(Boolean).join("\n");
   }
   pi.registerCommand("jobs", {
-    description: "Inspect jobs and watches or retry undelivered results",
+    description: "Inspect jobs or retry undelivered results",
     getArgumentCompletions(prefix) {
-      // A completion on a fully typed command would consume Enter instead of running it.
-      if (/\s/.test(prefix)) return null;
-      const matches = actions.filter((a) => a.value.startsWith(prefix) && a.value !== prefix);
-      return matches.length ? matches.map(({ value, label }) => ({
-        value, label: value, description: label.split(" — ")[1],
-      })) : null;
+      return prefix !== "retry" && "retry".startsWith(prefix)
+        ? [{ value: "retry", label: "retry", description: "Retry undelivered results" }] : null;
     },
     async handler(args, ctx) {
-      let [action, ...rest] = args.trim().split(/\s+/);
-      if (!action && ctx.mode === "tui") action = "status";
-      if (action === "retry" && !rest.length) return retry(ctx);
-      if (action !== "status" || rest.length) {
-        const usage = "Use /jobs status or /jobs retry";
+      const action = args.trim();
+      if (action === "retry") return retry(ctx);
+      if (action) {
+        const usage = "Use /jobs or /jobs retry";
         if (ctx.mode === "print") process.stderr.write(usage + "\n");
         else ctx.ui.notify(usage, "info");
       } else if (ctx.mode === "tui") await require("./inspect.cjs").inspect(ctx, c, pi.events);

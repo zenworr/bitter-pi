@@ -92,10 +92,15 @@ test('OpenCode streams ordered prose; full view interleaves tool states without 
   assert.doesNotMatch(JSON.stringify(s), /hidden/);
 });
 
-test('OpenCode supports legacy session columns and surfaces malformed JSON', (t) => {
+test('OpenCode fails closed without the columns used for exclusions and child filtering', (t) => {
+  const { path, db } = fixture(t);
+  db.exec('ALTER TABLE session DROP COLUMN title');
+  assert.throws(() => collect(path), /no such column: title/);
+  assert.throws(() => collect(path, 'child'), /no such column: title/);
+});
+
+test('OpenCode surfaces malformed JSON', (t) => {
   const { path, db, message } = fixture(t);
-  db.exec('ALTER TABLE session DROP COLUMN title; ALTER TABLE session DROP COLUMN directory;');
-  assert.equal(collect(path).length, 4);
   message('u', 's', { role: 'user' });
   db.exec("INSERT INTO part VALUES ('p', 'u', '{', 1)");
   assert.throws(() => collect(path), /malformed JSON/);

@@ -31,32 +31,32 @@
   },
   {
     "id": "page",
-    "prompt": "Continue listing this branch’s watches, including finished ones. The previous page returned next = `watch_00000000-0000-4000-8000-000000000001`.",
-    "call": {"name":"job_list","arguments":{"kind":"watch","includeFinished":true,"after":"watch_00000000-0000-4000-8000-000000000001"}}
+    "prompt": "Continue listing this branch’s jobs, including finished ones. The previous page returned next = `job_00000000-0000-4000-8000-000000000001`.",
+    "call": {"name":"job_list","arguments":{"includeFinished":true,"after":"job_00000000-0000-4000-8000-000000000001"}}
   },
   {
-    "id": "churn",
-    "prompt": "For five minutes, check the first page of active background jobs every 12 seconds. Notify me once if that listing changes from now.",
-    "call": {"name":"job_watch","arguments":{"tool":"job_list","args":{"kind":"job"},"intervalSeconds":12,"timeoutSeconds":300}}
+    "id": "active",
+    "prompt": "Show me the first page of active background jobs, including any that have finished but still have a notification pending. Leave out other finished jobs.",
+    "call": {"name":"job_list","arguments":{}}
   },
   {
-    "id": "code",
-    "prompt": "Sample job `job_00000000-0000-4000-8000-000000000002` every 8 seconds for 2 minutes. Wake me with just its first numeric exit code, including zero, even if already available.",
-    "call": {"name":"job_watch","arguments":{"tool":"job_read","args":{"id":"job_00000000-0000-4000-8000-000000000002"},"intervalSeconds":8,"timeoutSeconds":120,"filter":".exitCode"}}
+    "id": "late",
+    "prompt": "The build `job_00000000-0000-4000-8000-000000000002` finished with notifications off. Enable its exit notification now. Don't rerun it or fetch the log yourself.",
+    "call": {"name":"job_watch","arguments":{"id":"job_00000000-0000-4000-8000-000000000002","enabled":true}}
   },
   {
-    "id": "backlog",
-    "prompt": "Read `pending.txt` every 30 seconds for 10 minutes. It holds a single nonnegative JSON integer. Wake me with the count as soon as it reaches 8 or more, including on the first check.",
-    "call": {"name":"job_watch","arguments":{"tool":"read","args":{"path":"pending.txt"},"intervalSeconds":30,"timeoutSeconds":600,"filter":"fromjson | select(. >= 8)"}}
+    "id": "quiet",
+    "prompt": "Run exactly `npm run build:docs` in the background with the label `docs build`. No time limit or exit notification.",
+    "call": {"name":"job_run","arguments":{"command":"npm run build:docs","label":"docs build"}}
   },
   {
-    "id": "evidence",
-    "prompt": "What triggered watch `watch_00000000-0000-4000-8000-000000000003`? Fetch the recorded evidence preview without rerunning the check.",
-    "call": {"name":"job_read","arguments":{"id":"watch_00000000-0000-4000-8000-000000000003"}}
+    "id": "log",
+    "prompt": "The exit alert for `job_00000000-0000-4000-8000-000000000003` was truncated. Get its latest output and any saved output path without rerunning the command.",
+    "call": {"name":"job_read","arguments":{"id":"job_00000000-0000-4000-8000-000000000003"}}
   },
   {
     "id": "abort",
-    "prompt": "Stop the build job `job_00000000-0000-4000-8000-000000000004` and its subprocesses. Its exit alert `watch_00000000-0000-4000-8000-000000000005` should not fire.",
+    "prompt": "Stop the build job `job_00000000-0000-4000-8000-000000000004` and its subprocesses. Suppress any unsent exit alert too.",
     "call": {"name":"job_cancel","arguments":{"id":"job_00000000-0000-4000-8000-000000000004"}}
   },
   {

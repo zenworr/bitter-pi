@@ -5,12 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setImmediate } from 'node:timers/promises';
 import { registerSessionResourceCleanup } from '@earendil-works/pi-ai';
-import {
-  parseArgs,
-  type ExtensionAPI,
-  type ExtensionContext,
-  type SessionEntry,
-} from '@earendil-works/pi-coding-agent';
+import type { ExtensionAPI, ExtensionContext, SessionEntry } from '@earendil-works/pi-coding-agent';
 import { Type } from 'typebox';
 
 import { ancestors, walk } from '../shared/branch.ts';
@@ -182,18 +177,11 @@ export function historyFiles(idleMs = 120_000) {
 }
 
 export default function history(pi: ExtensionAPI) {
-  // Respect exact CLI opt-outs from the previous tool during an in-place upgrade.
-  const { tools, excludeTools } = parseArgs(process.argv.slice(2));
-  if (excludeTools?.includes('recall') || tools?.includes('-recall')) return;
   const files = historyFiles();
   pi.on('context_with_system', ({ messages }) => addHistoryNote(pi, messages));
   let release: (() => void) | undefined;
   pi.on('session_start', (_, ctx) => {
     release?.();
-    const defaults = pi.getSettings().defaultTools;
-    if (defaults?.includes('-recall') && !defaults.includes('+history')) {
-      pi.setActiveTools(pi.getActiveTools().filter((name) => name !== 'history'));
-    }
     const id = ctx.sessionManager.getSessionId();
     release = registerSessionResourceCleanup((session) => {
       if (!session || session === id) {

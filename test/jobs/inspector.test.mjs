@@ -4,11 +4,10 @@ import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 import "../../extensions/jobs.ts";
 import { inspect } from "../../src/jobs/inspect.cjs";
 
-const job = (id, fields) => ({ id, kind: "job", label: id, startedAt: 0, bytes: 0, state: "running", ...fields });
-const watch = (id, fields) => ({ id, kind: "watch", label: id, source: "job", startedAt: 0, state: "waiting", ...fields });
+const job = (id, fields) => ({ id, label: id, startedAt: 1000, bytes: 0, state: "running", wake: "off", ...fields });
 const keys = { left: "tui.editor.cursorLeft", right: "tui.editor.cursorRight", enter: "tui.select.confirm", esc: "tui.select.cancel", home: "tui.editor.cursorLineStart", end: "tui.editor.cursorLineEnd" };
 async function fixture(...items) {
-  const terminal = { rows: 24 }, calls = { reads: [], stops: [], off: 0, paints: 0, done: 0 };
+  const terminal = { rows: 24 }, calls = { reads: [], stops: [], toggles: [], off: 0, paints: 0, done: 0 };
   let view, change;
   const theme = {
     fg: (color, s) => `\x1b[${({ accent: 36, success: 32, error: 31, warning: 33, dim: 2 })[color] ?? 39}m${s}\x1b[39m`,
@@ -28,8 +27,20 @@ async function fixture(...items) {
       calls.reads.push(p);
       return find(p.id);
     },
+    watch(p, owner) {
+      calls.toggles.push({ ...p, owner: owner === ctx });
+      const j = find(p.id);
+      j.wake = !p.enabled ? "off" : j.state === "finished" ? "pending" : "enabled";
+      delete j.deliveryError;
+      change();
+      return { id: p.id, changed: true, wake: j.wake };
+    },
     cancel: ({ id }) => calls.stops.push(id),
-  }, { on(_, fn) { change = (sessionId = "test") => fn({ sessionId }); return () => calls.off++; } });
+  }, { on(name, fn) {
+    assert.equal(name, "bitter-pi:jobs:changed");
+    change = (sessionId = "test") => fn({ sessionId, busy: true, visibleCount: 0 });
+    return () => calls.off++;
+  } });
   const draw = (width = 80) => {
     const rows = view.render(width);
     assert(rows.every(r => visibleWidth(r) <= width));
@@ -41,33 +52,33 @@ async function fixture(...items) {
   return { view, items, terminal, calls, change, draw, press };
 }
 
-test("live first, linked wake folded but independently inspectable and cancellable", async () => {
-  const j = job("Compile", { link: "Wake", output: "building…" }), w = watch("Wake", { jobId: j.id });
-  const f = await fixture(j, w, job("Past", { state: "finished", exitCode: 0 }), job("Late", { state: "finished", reason: "timeout" }));
+test("one row per job, active first; toggle wake in place and confirm process stop separately", async t => {
+  t.mock.method(Date, "now", () => 6000);
+  const j = job("Compile", { wake: "enabled", output: "building…" });
+  const f = await fixture(j, job("Past", { state: "finished", endedAt: 3000, exitCode: 0 }),
+    job("Late", { state: "finished", endedAt: 4000, reason: "timeout" }));
   const list = f.draw();
-  assert.match(list, /1 live · 2 finished.*1\/3\n› ▶ ◉ Compile +on exit +running\n  ◷ Late +timeout\n  ✓ Past +done/);
-  assert.doesNotMatch(list, /Wake|building/);
+  assert.match(list, /1 live · 2 finished.*1\/3\n› ▶ ◉ Compile +0:05 +on exit +running\n  ◷ Late +0:03 +timeout\n  ✓ Past +0:02 +done/);
+  assert.doesNotMatch(list, /building/);
   assert.equal(f.calls.reads.length, 0);
   assert.match(f.view.render(80)[0], /\x1b\[1m/);
   assert.match(f.view.render(80)[1], /\x1b\[36m›/);
   assert.match(f.view.render(80).at(-1), /\x1b\[2m/);
   f.press("enter");
-  assert.match(f.draw(), /building…\n.*w watch/);
+  assert.match(f.draw(), /building…\n.*w wake off/);
+  assert.match(f.draw(20), /↑↓ f x w i Esc/);
   f.press("x");
   assert.match(f.draw(), /Stop process group.*y \/ n/);
   f.press("esc", "w");
-  assert.match(f.draw(), /◉ Wake.*on exit\nEvidence/);
-  f.press("x");
-  assert.match(f.draw(), /Cancel wake only/);
-  f.press("n", "x", "y");
-  assert.deepEqual(f.calls.stops, [w.id]);
-  w.state = "cancelled";
-  f.change();
-  assert.doesNotMatch(f.draw(), /x cancel/);
-  f.press("w", "x", "y");
-  assert.deepEqual(f.calls.stops, [w.id, j.id]);
-  f.press("esc");
-  assert.match(f.draw(), /▶ Compile[\s\S]*○ Wake/);
+  assert.match(f.draw(), /▶ Compile .*running[\s\S]*building…\n.*w wake on/);
+  assert.doesNotMatch(f.draw(), /on exit|◉/);
+  f.press("w");
+  assert.match(f.draw(), /▶ ◉ Compile .*on exit[\s\S]*w wake off/);
+  assert.deepEqual(f.calls.toggles, [false, true].map(enabled => ({ id: j.id, enabled, owner: true })));
+  assert.deepEqual(f.calls.reads, [{ id: j.id }]);
+  assert.deepEqual(f.calls.stops, []);
+  f.press("x", "n", "x", "y");
+  assert.deepEqual(f.calls.stops, [j.id]);
 });
 
 test("follow decodes only on byte changes; pause, info, resize and final output are independent", async () => {
@@ -81,7 +92,9 @@ test("follow decodes only on byte changes; pause, info, resize and final output 
   f.draw();
   f.press("pageUp");
   assert.match(f.draw(), /Paused +9–19\/30/);
-  f.press("i");
+  f.press("w");
+  assert.match(f.draw(), /Paused +9–19\/30[\s\S]*w wake off/);
+  f.press("w", "i");
   f.draw();
   f.press("esc");
   j.output += "fresh\n";
@@ -93,22 +106,23 @@ test("follow decodes only on byte changes; pause, info, resize and final output 
   assert.equal(f.calls.reads.length, 2);
   f.press("home");
   assert.match(f.draw(), /Paused +1–11\/31/);
-  Object.assign(j, { state: "finished", exitCode: 7, output: "final only", bytes: 100, incomplete: true });
+  Object.assign(j, { state: "finished", endedAt: 8000, exitCode: 7, output: "final only", bytes: 100, incomplete: true });
   f.change();
-  assert.match(f.draw(), /✗ Smoke +100 B +exit 7\nOutput incomplete.*\nOutput +1–1\/1\nfinal only/);
+  assert.match(f.draw(), /✗ Smoke +100 B +0:07 +exit 7\nOutput incomplete.*\nOutput +1–1\/1\nfinal only/);
   assert.doesNotMatch(f.draw(), /x stop|line |follow/);
   assert.equal(f.calls.reads.length, 3);
 });
 
-test("safe Unicode cells, scrollable complete paths, current evidence and no stale output on expiry", async () => {
-  const file = "/tmp/a b/" + "👩‍💻猫".repeat(16) + "/evidence.json";
-  const w = watch("Check", { label: "a\x1b[31m\n\u202e" + "猫".repeat(5000), interval: 3, source: "poll" });
-  const f = await fixture(job("Other", { output: "second" }), w);
+test("safe Unicode cells, scrollable complete paths, current output and no stale selection on expiry", async () => {
+  const file = "/tmp/a b/" + "👩‍💻猫".repeat(16) + "/output.log";
+  const j = job("Check", { label: "a\x1b[31m\n\u202e" + "猫".repeat(5000) });
+  const f = await fixture(job("Other", { output: "second" }), j);
   for (const width of [1, 8, 24, 43, 120]) assert.doesNotMatch(f.draw(width), /\u202e/);
   f.press("enter");
-  assert.match(f.draw(), /no evidence/);
-  Object.assign(w, { state: "ready", outcome: "match", evidence: "\x1b]52;c;danger\x07hello\x9b\u202e", file, truncated: true });
+  assert.match(f.draw(), /no output/);
+  Object.assign(j, { bytes: 24, output: "\x1b]52;c;danger\x07hello\x9b\u202e", file, truncated: true });
   f.change();
+  f.press("f", "f");
   assert.match(f.draw(), /hello/);
   assert.doesNotMatch(f.draw(), /danger|\x07|\x9b|\u202e/);
   f.press("i");
@@ -116,21 +130,22 @@ test("safe Unicode cells, scrollable complete paths, current evidence and no sta
   f.press("esc", "x");
   f.items.pop();
   f.change();
-  f.press("y", "enter");
+  f.press("y", "w", "enter");
   assert.match(f.draw(), /second/);
-  assert.doesNotMatch(f.draw(), /hello|evidence|danger/);
+  assert.doesNotMatch(f.draw(), /hello|danger/);
   assert.deepEqual(f.calls.stops, []);
+  assert.deepEqual(f.calls.toggles, []);
 });
 
-test("deadlines use existing redraws, linked wakes stay distinct and wide output pans without re-reading", async t => {
+test("process countdown uses existing redraws and wide output pans without re-reading", async t => {
   const clock = t.mock.method(Date, "now", () => 60000);
-  const j = job("Build", { link: "Wake", startedAt: 10000, deadlineAt: 180000, bytes: 2048, output: "猫".repeat(30) + "TAIL" });
-  const f = await fixture(j, watch("Wake", { jobId: j.id, deadlineAt: 90000 }));
-  assert.match(f.draw(), /2 KiB +0:50 +2:00 left +wake 0:30 left/);
+  const j = job("Build", { wake: "enabled", startedAt: 10000, deadlineAt: 180000, bytes: 2048, output: "猫".repeat(30) + "TAIL" });
+  const f = await fixture(j);
+  assert.match(f.draw(), /2 KiB +0:50 +2:00 left +on exit +running/);
   f.press("enter");
   const paints = f.calls.paints;
   clock.mock.mockImplementation(() => 61000);
-  assert.match(f.draw(), /0:51 +1:59 left +wake 0:29 left/);
+  assert.match(f.draw(), /0:51 +1:59 left +on exit +running/);
   assert.equal(f.calls.paints, paints);
   assert.doesNotMatch(f.draw(48), /TAIL/);
   f.press("right");
@@ -140,21 +155,44 @@ test("deadlines use existing redraws, linked wakes stay distinct and wide output
   assert.equal(f.calls.reads.length, 1);
 });
 
-test("linked watch shows its output rather than escaped evidence JSON", async () => {
-  const f = await fixture(watch("Smoke", { jobId: "gone", state: "submitted", outcome: "exit",
-    evidence: JSON.stringify({ jobId: "gone", exitCode: 7, outputIncomplete: true, truncated: true, output: "first\nsecond" }) }));
-  f.press("enter");
-  assert.match(f.draw(), /Job · exit 7\nOutput incomplete · Truncated · latest output[\s\S]*first\nsecond/);
-  assert.doesNotMatch(f.draw(), /jobId|exitCode/);
+test("late wake tracks the same finished job across active/history reordering; pending can be disabled but sent is final", async t => {
+  t.mock.method(Date, "now", () => 60000);
+  const j = job("Smoke", { state: "finished", endedAt: 9000, reason: "exit", exitCode: 7, output: "first\nsecond", incomplete: true, truncated: true });
+  const f = await fixture(j, job("Live"));
+  f.press("down", "enter");
+  assert.match(f.draw(), /✗ Smoke +0:08 +exit 7\nOutput incomplete · Truncated · latest output[\s\S]*first\nsecond\n.*w wake on/);
+  f.press("w");
+  assert.match(f.draw(), /✗ ◉ Smoke +0:08 +wake pending +exit 7/);
+  f.press("esc");
+  assert.match(f.draw(), /2 live · 0 finished[\s\S]*› ✗ ◉ Smoke/);
+  f.press("enter", "w", "esc");
+  assert.match(f.draw(), /1 live · 1 finished[\s\S]*› ✗ Smoke/);
+  f.press("enter", "w");
+  j.proposed = true;
+  f.change();
+  assert.doesNotMatch(f.draw(), /w wake|x stop/);
+  f.press("w");
+  Object.assign(j, { proposed: false, wake: "sent" });
+  f.change();
+  f.press("w", "x", "y");
+  assert.match(f.draw(), /✗ Smoke +0:08 +wake sent +exit 7/);
+  assert.doesNotMatch(f.draw(), /w wake|x stop/);
+  assert.deepEqual(f.calls.toggles, [true, false, true].map(enabled => ({ id: j.id, enabled, owner: true })));
+  assert.deepEqual(f.calls.stops, []);
 });
 
-test("escaped evidence larger than a wire record still shows the real exit status after expiry", async () => {
-  const evidence = JSON.stringify({ jobId: "gone", exitCode: 23, output: "\0".repeat(20000) + "\nfailed" });
-  const f = await fixture(watch("Build", { jobId: "gone", state: "submitted", outcome: "exit", evidence }));
+test("failed delivery keeps the process result, retry hint, diagnostics and complete job info", async () => {
+  const f = await fixture(job("Build", { state: "finished", endedAt: 5000, deadlineAt: 12000, reason: "signal", signal: "SIGINT",
+    wake: "pending", deliveryError: "not confirmed", fileError: "disk full", output: "failed" }));
+  assert.match(f.draw(), /1 live · 0 finished[\s\S]*✗ ! Build .*\/jobs retry +SIGINT/);
   f.press("enter");
-  const screen = f.draw();
-  assert.match(screen, /Job · exit 23[\s\S]*failed/);
-  assert.doesNotMatch(screen, /jobId|exitCode/);
+  assert.match(f.draw(), /disk full\n\/jobs retry · not confirmed[\s\S]*failed\n.*w wake off/);
+  f.press("i", "w");
+  assert.match(f.draw(), /Time limit: 11s\nExit wake: pending\nReason: signal\nSignal: SIGINT/);
+  assert.deepEqual(f.calls.toggles, []);
+  f.press("esc", "w");
+  assert.doesNotMatch(f.draw(), /retry|not confirmed/);
+  assert.match(f.draw(), /SIGINT\ndisk full[\s\S]*failed\n.*w wake on/);
 });
 
 test("spinner and streaming redraws cannot increase output sampling, but completion is immediate", async t => {
@@ -177,7 +215,7 @@ test("spinner and streaming redraws cannot increase output sampling, but complet
   assert.match(f.draw(), /end/);
 });
 
-test("navigation formats only visible changed rows and never schedules a polling timer", async t => {
+test("navigation formats only visible changed rows and never schedules another timer", async t => {
   t.mock.method(Date, "now", () => 60000);
   const interval = t.mock.method(globalThis, "setInterval");
   let labels = 0;

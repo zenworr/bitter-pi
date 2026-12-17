@@ -70,7 +70,7 @@ module.exports = function display(tui) {
         const text = first?.type === 'text' ? first.text : '';
         if (!ctx.isError && text && text.length <= 16384) {
           try { return draw(text, theme, expanded, /** @type {Record<string, unknown>} */ (ctx.args ?? {})); }
-          catch { /* Older or externally edited result: retain a readable fallback. */ }
+          catch { /* Malformed tool result. */ }
         }
         const reason = ctx.isError && validation(text) ? 'Invalid arguments' : clean(text.slice(0, expanded ? 4096 : 180));
         const label = theme.fg(ctx.isError ? 'error' : 'dim', ctx.isError ? '✗ ' : '? ') + title;
