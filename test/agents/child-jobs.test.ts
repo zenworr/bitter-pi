@@ -30,7 +30,9 @@ function fixture(
 }
 afterEach(() => { vi.unstubAllGlobals(); });
 
-it('wakeOnExit reaches the next child request inside the tool loop exactly once', async () => {
+// These four cases launch real Bash process groups, unavailable on native Windows.
+const posix = it.skipIf(process.platform === 'win32');
+posix('wakeOnExit reaches the next child request inside the tool loop exactly once', async () => {
   const events: string[] = [];
   let status: unknown;
   let evidence = '';
@@ -68,7 +70,7 @@ it('wakeOnExit reaches the next child request inside the tool loop exactly once'
   expect(run.responseText).toContain('Child saw proof-547');
 });
 
-it('wakeOnExit continues an idle child exactly once and returns the evidence', async () => {
+posix('wakeOnExit continues an idle child exactly once and returns the evidence', async () => {
   const notices: string[] = [];
   const calls: string[] = [];
   let settled = 0;
@@ -117,7 +119,7 @@ it('wakeOnExit continues an idle child exactly once and returns the evidence', a
   expect(existsSync(evidence.outputFile)).toBe(false);
 });
 
-it.each([
+posix.each([
   { detached: false, when: 'a run with no wake ends' },
   { detached: true, when: 'the parent quits while a detached child awaits a wake' },
 ])('reaps the live process when $when', async ({ detached }) => {
