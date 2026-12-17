@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
+import { basename } from 'node:path';
 import { zstdDecompressSync } from 'node:zlib';
 import { runCell, suite } from './offline.mjs';
 
@@ -18,7 +19,7 @@ function exec(program, args, options) {
   return result.stdout;
 }
 
-// Optional proxy: tokenize precisely JSON.stringify(input), including tools, NOT provider framing.
+// Optional proxy: tokenize the prompt text and JSON.stringify(input) separately, without provider framing.
 // Bypass tiktoken's downloader entirely, including on a cache miss or corrupt ranks.
 function tokenize(inputs, python) {
   return JSON.parse(exec(python, ['-IB', '-c', `
@@ -47,14 +48,14 @@ function reply(item) {
     { headers: { 'content-type': 'text/event-stream' } });
 }
 
-async function measure(all) {
+async function measure(paths) {
   const { InMemoryCredentialStore } = await import('@earendil-works/pi-ai');
   const { getBuiltinModel } = await import('@earendil-works/pi-ai/providers/all');
   const { createAgentSession, createCodemodeExtension, DefaultResourceLoader, initTheme,
     ModelRuntime, SessionManager, SettingsManager } = await import('@earendil-works/pi-coding-agent');
   initTheme('dark');
   const cwd = process.cwd(), agentDir = process.env.PI_CODING_AGENT_DIR;
-  const paths = all ? suite : [];
+  const all = paths.length > 0;
   const settingsManager = SettingsManager.inMemory({ defaultTools: ['+codemode'], transport: 'sse',
     cacheWarming: 'off', retry: { enabled: false, provider: { maxRetries: 0 } },
     compaction: { enabled: false, keepRecentTokens: 40 } });
@@ -167,26 +168,38 @@ function check(rows, all) {
 
 if (process.permission) {
   for (const name of files) writeFileSync(name, `Sample ${name}: λ = 42\n`);
-  console.log(JSON.stringify([await measure(false), await measure(true)]));
+  const original = suite.filter(path => basename(path) !== 'system.ts');
+  console.log(JSON.stringify([await measure([]), await measure(original), await measure(suite)]));
 } else {
   const [, , option, python] = process.argv;
   assert(process.argv.length === 2 || (process.argv.length === 4 && option === '--tiktoken' && python));
-  const [stock, all] = runCell(import.meta.filename, []);
-  const baseline = check(stock, false), candidate = check(all, true);
+  const [stock, original, all] = runCell(import.meta.filename, []);
+  const baseline = check(stock, false), without = check(original, true), candidate = check(all, true);
+  // In the two Bitter Pi runs, only the developer message may change.
+  for (const [i, row] of original.entries()) {
+    const [tools, prompt, ...rest] = JSON.parse(row.json).input;
+    const [current, replacement, ...tail] = JSON.parse(all[i].json).input;
+    assert.deepEqual(current, tools);
+    assert.deepEqual(tail, rest);
+    assert.match(prompt.content, /Use codemode to batch/);
+    assert.match(replacement.content, /Code Mode runs JavaScript/);
+    assert.match(replacement.content, /The session tool shows/);
+  }
   // Pair only identical user/tool traffic; stock Pi has no Bitter Pi native checkpoint.
   for (const [i, row] of stock.entries()) {
     assert.equal(row.step, all[i].step);
     assert.deepEqual(JSON.parse(row.json).input.slice(2), JSON.parse(all[i].json).input.slice(2));
   }
-  if (python) {
-    const counts = tokenize([...stock, ...all].map(r => JSON.stringify(JSON.parse(r.json).input)), python);
-    assert.equal(counts.length, stock.length + all.length);
-    [...baseline, ...candidate].forEach((r, i) => { r.inputJsonO200k = counts[i]; });
-  }
+  const inputs = [...stock, ...original, ...all].map(r => JSON.parse(r.json).input);
+  const counts = python && tokenize(inputs.flatMap(input => [JSON.stringify(input), input[1].content]), python);
+  [...baseline, ...without, ...candidate].forEach((r, i) => {
+    r.promptBytes = Buffer.byteLength(inputs[i][1].content);
+    if (counts) [r.inputJsonO200k, r.promptO200k] = counts.slice(i * 2, i * 2 + 2);
+  });
   for (const [i, row] of candidate.entries()) {
     const base = baseline[i];
     console.log(JSON.stringify({ model: `openai-codex/${modelId}`, round: i < 4 ? 1 : 2, step: all[i].step,
-      stock: base, all7: row, extraJsonBytes: base && row.jsonBytes - base.jsonBytes,
+      stock: base, all7: without[i], all8: row, extraJsonBytes: base && row.jsonBytes - base.jsonBytes,
       extraInputBytes: base && row.inputBytes - base.inputBytes,
       extraInputJsonO200k: base && python && row.inputJsonO200k - base.inputJsonO200k }));
   }

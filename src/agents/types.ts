@@ -48,5 +48,6 @@ export type Bridge = {
 export type ChildOptions = {
   ctx: Context; job: Job; settings: Settings; cwd: string;
   resumeFile?: string; customTools: ToolDefinition[]; resetHistory: () => Promise<void>;
+  parentPrompt?: string;
   parentTools?: Pick<ToolDefinition, 'name' | 'promptGuidelines'>[];
 };

@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.9.0]
+
+- [System](README.md#system) replaces Pi’s default instructions with a description of the agent’s capabilities. It keeps Pi’s documentation index, project instructions, skills and tool constraints. Unlike Pi’s default prompt, it doesn’t prescribe which tool to use for file operations or how concise replies should be. An explicit system prompt still takes precedence.
+- The full package enables System on upgrade. To keep Pi’s original prompt, disable `extensions/system.ts` in `pi config` and run `/reload`. If you select extensions individually, add that path to enable System.
+- Repeated native OpenAI and Codex compactions now include the same History reminder as the preceding request. A user message with identical text is still preserved.
+- The [performance report](benchmarks/README.md) now measures active sessions, rendering, concurrent agents and jobs, and the requests Pi sends before and after compaction.
+
 ## [0.8.0]
 
 ### Upgrading

@@ -1,13 +1,12 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { setImmediate as tick } from 'node:timers/promises';
 
 const root = resolve(import.meta.dirname, '..');
-const suite = ['agents', 'jobs', 'checkpoints', 'history', 'archive', 'store', 'session'];
 const rounds = 7;
 const now = () => performance.now();
 
@@ -220,7 +219,8 @@ if (process.permission) {
 } else {
   const scale = args.length === 1 && args[0] === '--scale';
   const custom = args.length && !scale;
-  const paths = custom ? args.map(p => realpathSync(p)) : suite.map(name => join(root, 'extensions', name + '.ts'));
+  const paths = custom ? args.map(p => realpathSync(p)) :
+    JSON.parse(readFileSync(join(root, 'package.json'))).pi.extensions.map(path => join(root, path));
   for (const size of scale ? ['scale'] : ['fresh', 'long']) {
     const core = run('core', size, []);
     report(core);

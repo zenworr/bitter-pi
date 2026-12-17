@@ -6,6 +6,7 @@ import {
 import type { Bridge, ChildOptions } from './types.ts';
 import { prompt, scopedRules } from './prompt.ts';
 import { builtins } from './profiles.ts';
+import { describe, editConstraint, introduction } from '../system/index.ts';
 
 const reserved = ['agent', 'agent_result', 'agent_steer', 'agent_stop',
   'agent_history', 'parent_history'];
@@ -38,13 +39,21 @@ export async function scope(o: ChildOptions, systemPrompt = prompt(o)) {
   for (const name of [...builtins, 'powershell']) if (cli.noBuiltinTools || !requested.includes(name)) deny.add(name);
   const local = [...requested, ...injected].filter(name => !deny.has(name));
   if (disabled) systemPrompt = scopedRules(systemPrompt, o.parentTools, local);
+  // Isolated sessions have no gate hook to supply the built-in edit constraint.
+  const allowsEdit = !cli.tools || cli.tools.some(t => t === 'edit' || /^[+-]/.test(t));
+  if (isolated && o.parentTools?.some(t => t.name === 'edit') && systemPrompt.startsWith(introduction + '\n\n') &&
+      !cli.noTools && allowsEdit && local.includes('edit')) {
+    systemPrompt += '\n\n' + editConstraint;
+  }
 
   const events = createEventBus();
   let session: AgentSession;
   let unsubscribe: (() => void) | undefined;
   function gate(pi: ExtensionAPI) {
     if (o.parentTools) pi.on('before_agent_start', ({ systemPromptOptions: opts }) => {
-      if (opts.customPrompt) opts.customPrompt = scopedRules(opts.customPrompt, o.parentTools, opts.selectedTools);
+      // System keeps capabilities after the cwd boundary. Rebuild them for the child’s own tools.
+      if (opts.customPrompt?.startsWith(introduction + '\n\n')) describe(pi, opts, true);
+      else if (opts.customPrompt) opts.customPrompt = scopedRules(opts.customPrompt, o.parentTools, opts.selectedTools);
     });
     pi.on('agent_end', resetHistory);
     pi.on('session_tree', resetHistory);

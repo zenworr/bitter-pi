@@ -3,8 +3,7 @@ import { buildSessionContext } from '@earendil-works/pi-coding-agent';
 import type { ChildOptions, Context, Job } from './types.ts';
 
 // A forced prompt without Pi's cwd boundary is opaque. Never strip examples in project policy.
-function parent(ctx: Context) {
-  const text = ctx.getSystemPrompt();
+function parent(ctx: Context, text = ctx.getSystemPrompt()) {
   const end = text.lastIndexOf(`\n\n<cwd>\n${ctx.cwd.replaceAll('\\', '/')}\n</cwd>`);
   if (end < 0) return text;
   let head = text.slice(0, end).replace(/\n\n<model>\nYou are powered by the model [^\n]+\n<\/model>$/, '');
@@ -29,10 +28,10 @@ export function scopedRules(text: string, tools: ChildOptions['parentTools'], ac
   });
 }
 
-export function prompt({ ctx, job: { profile }, cwd }: ChildOptions): string {
+export function prompt({ ctx, job: { profile }, cwd, parentPrompt }: ChildOptions): string {
   const { prompt: role, name } = profile;
   const append = profile.promptMode === 'append';
-  const parts = [append && (parent(ctx) || 'You are a general-purpose coding agent.'), `<active_agent name="${name}"/>`,
+  const parts = [append && (parent(ctx, parentPrompt) || 'You are a general-purpose coding agent.'), `<active_agent name="${name}"/>`,
     !append && 'You are a pi coding agent sub-agent.', `# Environment\nWorking directory: ${cwd}\nPlatform: ${process.platform}`];
   if (role.trim()) parts.push(append ? `<agent_instructions>\n${role}\n</agent_instructions>` : role);
   return parts.filter(Boolean).join('\n\n');

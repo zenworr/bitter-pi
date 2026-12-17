@@ -55,7 +55,7 @@ A profile can also set `thinking`, `isolated`, `inherit_context` and `run_in_bac
 
 ### Instructions and conversation access
 
-The Markdown body normally replaces the parent’s instructions. Set `prompt_mode: append` to keep them and add the body, excluding Pi’s generated tool list.
+The Markdown body normally replaces the parent’s instructions. Set `prompt_mode: append` to keep them and add the body, excluding Pi’s generated tool list. With [System](context.md#system), an append profile keeps the parent’s instructions and Pi documentation index. It doesn’t inherit descriptions of tools available only to the parent.
 
 Sharing instructions doesn’t share the conversation. With `inherit_context: true`, a subagent can call `parent_history` to read a snapshot taken at launch. It won’t see later messages. Resuming the same live session keeps the snapshot, but reopening from disk can’t restore it.
 

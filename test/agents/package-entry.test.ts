@@ -11,7 +11,7 @@ const source = fileURLToPath(new URL('../../', import.meta.url));
 const inventory: Record<string, string[]> = {
   agents: ['agent', 'agent_result', 'agent_steer', 'agent_stop', 'agent_history'],
   jobs: ['job_run', 'job_read', 'job_list', 'job_watch', 'job_cancel'],
-  checkpoints: [], history: ['history'], archive: ['archive'], store: ['store_keys'], session: ['session', 'compact'],
+  checkpoints: [], history: ['history'], archive: ['archive'], store: ['store_keys'], session: ['session', 'compact'], system: [],
 };
 const entries = Object.keys(inventory);
 const entry = (name: string) => `extensions/${name}.ts`;

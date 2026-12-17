@@ -119,6 +119,19 @@ export class Agents {
       controller: new AbortController(), done: done.promise, started: started.promise,
       settled: false, consumed: false, steering: [],
     };
+    // Capture append policy at launch: a queued child may start after the parent run ends.
+    let parentPrompt: string | undefined;
+    if (!j.session && p.promptMode === 'append') {
+      parentPrompt = ctx.getSystemPrompt();
+      if (fromMenu && ctx.isIdle() && 'getSystemPromptOptions' in ctx && typeof ctx.getSystemPromptOptions === 'function') {
+        const base = ctx.getSystemPromptOptions();
+        if (base.customPrompt === undefined && base.forceSystemPrompt === undefined) {
+          this.pi.events.emit('bitter-pi:system:policy', (policy: string) => {
+            parentPrompt = parentPrompt?.replace(/^You are a coding assistant running inside pi,[^]*?\n<\/docs>/, () => policy);
+          });
+        }
+      }
+    }
     const queued = this.slots >= opts.maxConcurrent;
     if (!owner) {
       if (queued || (background && (!old || live))) {
@@ -133,7 +146,7 @@ export class Agents {
     const begin = () => {
       this.queue.delete(j);
       this.slots++;
-      void this.execute(j, ctx, a.prompt, old, queued, started.resolve).catch(error => {
+      void this.execute(j, ctx, a.prompt, old, queued, started.resolve, parentPrompt).catch(error => {
         j.error = errorText(error); j.status = 'error'; j.settled = true;
       }).finally(() => {
         this.slots--;
@@ -147,7 +160,7 @@ export class Agents {
     this.refresh();
     return j;
   }
-  private async execute(j: Job, ctx: Context, text: string, old: RecordData | undefined, queued: boolean, started: () => void) {
+  private async execute(j: Job, ctx: Context, text: string, old: RecordData | undefined, queued: boolean, started: () => void, parentPrompt?: string) {
     const { signal } = j.controller;
     const reopen = !!old && !j.session;
     // Lifetime totals include earlier invocations and children. Only charge this run's own usage.
@@ -162,7 +175,7 @@ export class Agents {
         if (j.profile.allowedSubagents && j.depth < this.settings.maxSubagentDepth) customTools.push(...controls(this, j));
         if (j.parentHistory) customTools.push(j.files.parentTool(j.parentHistory));
       }
-      await run({ job: j, ctx, cwd: ctx.cwd,
+      await run({ job: j, ctx, cwd: ctx.cwd, parentPrompt,
         resumeFile: reopen ? old?.sessionFile : undefined, settings: this.settings,
         parentTools: !j.session && j.profile.promptMode === 'append' ? (j.owner?.session ?? this.pi).getAllTools() : undefined,
         customTools: customTools.filter(t => !j.profile.disallowedTools?.includes(t.name)), resetHistory: j.files.reset,

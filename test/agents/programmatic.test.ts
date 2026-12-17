@@ -8,15 +8,18 @@ import {
 } from '@earendil-works/pi-coding-agent';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import agents from '../../extensions/agents.ts';
+import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
+import system from '../../extensions/system.ts';
 import { firstUserText, project, tools, toolResults } from './helpers/print-mode-runner.ts';
 
 const task = { subagent_type: 'audit', prompt: 'inspect', description: 'review', name: 'Lead' };
 const callTool = (name: string, args = {}) => reply(fauxToolCall(name, args), { stopReason: 'toolUse' });
 
-async function setup(settings = {}) {
+async function setup(settings = {}, withSystem = false) {
   const { cwd, agentDir, profile, sessionDir } = project({ maxConcurrent: 2, ...settings });
   profile('audit', 'model: [faux/reviewer]\ntools: read\nextensions: false\nskills: false');
   profile('append', 'tools: read\nprompt_mode: append');
+  if (withSystem) profile('editor', 'tools: read, edit\nprompt_mode: append\nextensions: false');
   writeFileSync(agentDir + '/settings.json', JSON.stringify({ defaultTools: ['+codemode'] }));
   const previous = process.cwd();
   onTestFinished(() => { process.chdir(previous); vi.unstubAllEnvs(); });
@@ -29,8 +32,11 @@ async function setup(settings = {}) {
   await modelRuntime.setRuntimeApiKey('faux', 'test');
   await modelRuntime.refresh({ allowNetwork: false });
   const settingsManager = SettingsManager.inMemory({ defaultTools: ['+codemode'], retry: { enabled: false } }, { projectTrusted: true });
+  const policy = (pi: ExtensionAPI) => {
+    pi.on('before_agent_start', ({ systemPromptOptions }) => { systemPromptOptions.promptGuidelines.push('Parent-only policy.'); });
+  };
   const resourceLoader = new DefaultResourceLoader({
-    cwd, agentDir, settingsManager, extensionFactories: [agents, createCodemodeExtension()],
+    cwd, agentDir, settingsManager, extensionFactories: [agents, createCodemodeExtension(), ...(withSystem ? [system, policy] : [])],
     noContextFiles: true, noSkills: true, noPromptTemplates: true, noThemes: true,
   });
   await resourceLoader.reload();
@@ -55,12 +61,12 @@ async function setup(settings = {}) {
     await session.prompt('PARENT_ONLY');
     const [output] = toolResults(session, 'codemode');
     expect(output, output).toMatch(/^Script completed/);
-    expect(session.getLastAssistantText()).toBe('done');
+    expect(session.getLastAssistantText(), output).toBe('done');
     expect(faux.state.callCount).toBe(2 + children.length);
     expect(session.messages.some(m => m.role === 'custom' && m.customType === 'subagent-notification')).toBe(false);
     return JSON.parse(output.split('Output:\n')[1]);
   }
-  return { direct, script, faux, sessionManager };
+  return { direct, script, faux, sessionManager, runner: session.extensionRunner };
 }
 
 it.each([true, false])('keeps generated tool guidance aligned with the actual grant (isolated: %s)', async isolated => {
@@ -77,6 +83,63 @@ it.each([true, false])('keeps generated tool guidance aligned with the actual gr
   expect(content.includes('Use codemode to batch')).toBe(!isolated);
   expect(content).toContain('Use read to examine files');
   expect(content).not.toContain('Use edit for targeted changes');
+});
+
+it.each([true, false])('System describes only the append child’s own tools (isolated: %s)', async isolated => {
+  const { script } = await setup({}, true);
+  let content = '';
+  const result = await script(`return await tools.agent({ ...task, subagent_type: 'append', run_in_background: false, isolated: ${isolated} });`, ctx => {
+    content = getCurrentSystemPrompt(ctx.messages);
+    return reply('checked');
+  });
+  expect(result.result).toBe('checked');
+  expect(content).toContain('You are a coding agent running inside Pi.');
+  expect(content).toContain('Parent-only policy.');
+  expect(content).toContain('docs/extensions.md');
+  expect(content.includes('Code Mode runs')).toBe(!isolated);
+  expect(content).not.toMatch(/oldText|delegate work|PI_\*/);
+});
+
+it.each([true, false])('keeps policy, docs and edit constraints without discovered extensions (isolated: %s)', async isolated => {
+  const { script } = await setup({}, true);
+  let content = '';
+  await script(`return await tools.agent({ ...task, subagent_type: 'editor', run_in_background: false, isolated: ${isolated} });`, ctx => {
+    content = getCurrentSystemPrompt(ctx.messages);
+    expect(tools(ctx)).toContain('edit');
+    return reply('checked');
+  });
+  expect(content).toContain('Parent-only policy.');
+  expect(content).toContain('docs/extensions.md');
+  expect(content.match(/oldText/g)).toHaveLength(1);
+  expect(content).not.toContain('delegate work');
+});
+
+it('omits isolated edit guidance when the CLI limits the child to read', async () => {
+  const { script } = await setup({}, true);
+  const argv = process.argv;
+  onTestFinished(() => { process.argv = argv; });
+  process.argv = [process.execPath, 'pi', '--tools', 'read,agent'];
+  let content = '';
+  await script("return await tools.agent({ ...task, subagent_type: 'editor', run_in_background: false, isolated: true });", ctx => {
+    content = getCurrentSystemPrompt(ctx.messages);
+    expect(tools(ctx)).toEqual(['read']);
+    return reply('checked');
+  });
+  expect(content).toContain('Parent-only policy.');
+  expect(content).not.toContain('oldText');
+});
+
+it('uses System for a profile launched from the idle /agents menu', async () => {
+  const { runner, faux } = await setup({}, true);
+  const ctx = runner.createCommandContext();
+  const ui = { ...ctx.ui, editor: async () => 'check', select: async (_: string, rows: string[]) =>
+    rows.find(s => s.startsWith('append ')) ?? 'Message' };
+  let prompt = '';
+  faux.setResponses([request => { prompt = getCurrentSystemPrompt(request.messages); return reply('checked'); }]);
+  await runner.getCommand('agents')!.handler('', { ...ctx, mode: 'rpc', hasUI: true, ui });
+  await vi.waitFor(() => expect(prompt).toContain('You are a coding agent running inside Pi.'), { timeout: 3000 });
+  expect(prompt).toContain('docs/extensions.md');
+  expect(prompt).not.toContain('Use edit for targeted changes');
 });
 
 it('reads parallel Code Mode launches in order, deduplicating handles and retaining missing IDs', async () => {

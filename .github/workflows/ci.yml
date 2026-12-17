@@ -27,6 +27,7 @@ jobs:
       - name: Check locked Pi
         run: npm run check
       - run: npm run bench
+      - run: node benchmarks/prefix.mjs
       - run: node benchmarks/delegate.mjs
       - name: Check latest Pi
         run: |

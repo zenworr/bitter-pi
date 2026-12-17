@@ -1,5 +1,19 @@
 # Context and history
 
+## System
+
+System changes the instructions Pi sends with each new request from the user. It also applies when an extension starts a run, for example after a background job finishes. See the [side-by-side comparison](../README.md#system).
+
+Pi still supplies the model with the same tool definitions. System describes the capabilities available at the start of the run. If another extension changes the active tools during a run, Pi updates the tool definitions immediately. System refreshes its description at the start of the next run. If you install System alone, you get the new introduction and Pi documentation index without references to missing Bitter Pi tools.
+
+System keeps project instructions, skills, the model name, the working directory and instructions from other extensions. It also keeps constraints such as exact edit matches and the lifetime of a History export. In Code Mode’s `only` mode, Pi lists tools available through scripts in its own Code Mode section.
+
+- `SYSTEM.md` and `--system-prompt` replace the default prompt. System leaves these alone.
+- `APPEND_SYSTEM.md` and `--append-system-prompt` add instructions to the prompt, including when System is active.
+- To keep the other extensions but return to Pi’s original prompt, disable `extensions/system.ts` in `pi config` and run `/reload`. If you list extensions individually, add or remove that path in the [package entry](../README.md#installing-individual-extensions).
+
+System doesn’t poll Session, start subagents or change when Pi compacts automatically.
+
 ## History
 
 History gives the model access to the full conversation on the current branch, including messages, tool arguments and results from before compaction. For other sessions or projects, see [Archive](archive.md). For a subagent’s conversation, see [Agents](agents.md#results-and-evidence).
