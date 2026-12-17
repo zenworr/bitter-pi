@@ -45,22 +45,20 @@ Replace any existing Bitter Pi entry. A `+` prefix on the paths leaves all seven
 
 ## Performance
 
-With all seven extensions installed, Pi took about **2.5 ms longer per reply** in a fresh session. Starting Pi with an empty cache took an extra 0.64 seconds.
+We timed the same configuration change in stock Pi and with all seven extensions enabled. Pi read two files, edited one, ran a validator in Bash and checked the result in Code Mode. The tools ran against real files. We scripted the model’s replies to keep network and inference time out of the comparison.
 
-Times below are medians for a scripted reply after startup, excluding tools and network latency.
-
-| Saved conversation | Stock Pi | With Bitter Pi |
+| Previous exchanges | Stock Pi | With Bitter Pi |
 | --- | ---: | ---: |
-| Fresh session | 1.5 ms | 4.0 ms |
-| About 1,000 exchanges | 4.0 ms | 7.4 ms |
-| 180,000 exchanges | 1.65 s | 1.71 s |
+| 1,000 | 82 ms | 96 ms |
+| 10,000 | 187 ms | 231 ms |
+| 100,000 | 2.20 s | 2.24 s |
 
-The largest session occupied 5.86 GB on disk. After 900 simulated compactions, Pi reopened it with a summary and eight exchanges in context. History took 14.7 seconds to prepare the full transcript for search and reused it on the next request.
+These are medians over 22 prompts per configuration. The largest session contained 1,000 compaction records. At that size, both versions could pause noticeably while processing a prompt. The longest pause per prompt was typically about 0.77 seconds in both.
 
-In a separate test, Pi started **256 subagents** and collected their scripted replies in a median of 0.71 seconds. We raised the default limit from 10 and held back all replies until every subagent was running.
+We also measured how long Pi took to draw a conversation with 80 tool calls. With Bitter Pi installed, scrolling three lines took about 0.14 ms and adding a line to a streaming reply took 1.13 ms. These times exclude terminal I/O.
 
-A future evaluation will compare how well agents solve the same difficult tasks with and without Bitter Pi.
+We also ran **32 subagents and eight background jobs** while the main session checked two files. That check took about 51 ms, up from 8 ms without background work. In a separate [scale test](benchmarks/README.md#scale-tests), we raised the default limit of 10 subagents to 256 and ran all 256 concurrently.
 
-[How we ran the tests](benchmarks/README.md#scale-tests) · [Raw measurements](benchmarks/results/0.8.0.jsonl)
+The [performance report](benchmarks/README.md#active-sessions) also covers startup, memory, prompt size, cache reuse and a 5.86 GB session. A future evaluation will compare how well agents solve the same difficult tasks with and without Bitter Pi.
 
-[Changelog](CHANGELOG.md) · [MIT license](LICENSE) · [Upstream MIT notice](licenses/pi-subagents.txt)
+[Raw measurements](benchmarks/results/active.jsonl) · [Changelog](CHANGELOG.md) · [MIT license](LICENSE) · [Upstream MIT notice](licenses/pi-subagents.txt)

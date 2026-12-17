@@ -2,9 +2,82 @@
 
 These tests measure local overhead with scripted replies. See [Evals](../evals/README.md) for tool selection and conversation recovery.
 
+## Active sessions
+
+The [active workloads](results/active.jsonl) ran on [452b690](https://github.com/zenworr/bitter-pi/tree/452b6904c44d2cb6b895c5590213c37d4923705f) on December 17, 2026. We used Pi 1.10.0 and Node 24.22.3 on a Linux host with an Intel Core i7-9700T (8 vCPUs) and 12 GiB of RAM. For the timing comparisons we ran two passes, reversing the order on the second pass. Run these commands one at a time after `npm ci --ignore-scripts`:
+
+```sh
+node benchmarks/work.mjs
+node benchmarks/render.mjs
+node benchmarks/parallel.mjs
+node benchmarks/prefix.mjs
+```
+
+The first three accept `--smoke` for a short functional check. Use a POSIX host with Bash. The largest workload needs several minutes, a temporary directory with at least 1 GB free and at least 2 GiB of available RAM.
+
+### Editing and verifying a change
+
+[work.mjs](work.mjs) opens a saved conversation, changes a concurrency limit and checks the result. Each prompt takes four scripted model responses. Pi reads a configuration file and its validator together, edits the configuration, then runs the validator in Bash and checks the edited value from Code Mode. The runner verifies the actual tool results, all 192 queue checks and the final file contents.
+
+The older exchanges are generated rather than executed. Each has a user message, an assistant response with thinking and a tool call, a tool result and a final answer. The history cycles through reads, edits, commands and Code Mode. A summary every 100 exchanges leaves 40 exchanges in context at startup. The largest file holds 401,000 entries, including 1,000 compactions.
+
+Each process warms up once, then handles 11 timed prompts. Between prompts five and six we ask Pi to compact with a scripted summary and continue on the same branch. The results below cover 22 prompts per configuration. They include tool execution and writing to disk, but exclude startup, the manual compaction itself and rendering. The p95 is the second slowest of the 22 prompts.
+
+| Saved exchanges | Stock median / p95 | All seven median / p95 | Median CPU time, stock / all seven |
+| ---: | ---: | ---: | ---: |
+| 1,000 | 82 / 97 ms | 96 / 101 ms | 106 / 127 ms |
+| 10,000 | 187 / 200 ms | 231 / 250 ms | 216 / 274 ms |
+| 100,000 | 2.20 / 2.61 s | 2.24 / 2.55 s | 2.22 / 2.29 s |
+
+CPU time includes Pi’s worker threads but excludes the validator subprocess. Peak resident memory covers the whole Pi process lifetime, including file generation, loading and warm-up. To measure stalls, we sampled a 5 ms timer and recorded the worst delay beyond 5 ms during each prompt, including any final gap before the prompt returned.
+
+| Saved exchanges | Median worst delay, stock / all seven | Peak memory, stock / all seven |
+| ---: | ---: | ---: |
+| 1,000 | 5 / 10 ms | 239 / 312 MiB |
+| 10,000 | 39 / 52 ms | 394 / 389 MiB |
+| 100,000 | 775 / 771 ms | 1,433 / 1,473 MiB |
+
+Across the 11 timed prompts in each pass, stock Pi and Bitter Pi made the same number of calls to the main session manager: 98 each to `getEntries`, `getBranch` and `buildSessionProjection`. These counts overlap because Pi makes some calls from inside others. The runner checks them prompt by prompt. It also measures how much the session file grows. Each pass added about 293 kB on stock Pi and 305 kB with Bitter Pi. Pi saves the system message and tool declarations again at compaction. That single record accounted for 12,167 extra bytes.
+
+### Drawing and scrolling the conversation
+
+[render.mjs](render.mjs) replays the part Pi displays after compaction: one summary, 320 messages and 80 tool cards. Pi draws into a virtual terminal. The test times component updates and rendering, excluding the frame scheduler, terminal I/O, editor and widgets. It verifies the scroll position, visible text, line widths and matching input for both configurations.
+
+The control uses only Pi’s read and Bash cards and checks that both configurations draw identical output. The mixed conversation replaces half the cards with saved job and subagent results. With Bitter Pi disabled, Pi displays those results using its fallback renderer. Here are the median frame times for the mixed conversation, with both passes shown separately.
+
+| Action | Stock Pi, ms | Bitter Pi, ms |
+| --- | ---: | ---: |
+| Scroll three lines | 0.13 / 0.14 | 0.14 / 0.13 |
+| Add a line to a streaming reply | 1.17 / 1.13 | 1.13 / 1.13 |
+| Resize from 112 to 72 columns | 16.65 / 16.82 | 11.75 / 12.09 |
+| Expand the transcript | 29.92 / 29.92 | 26.80 / 26.31 |
+
+Each pass measured 40 scrolls, 40 streaming updates, 20 resizes in each direction and 20 expand/collapse cycles after warm-up. The [individual results](results/active.jsonl) also include p95 times and the first frame.
+
+### Working while subagents and jobs run
+
+[parallel.mjs](parallel.mjs) compares the same parent workload with and without background activity. Both runs load all seven extensions. Each parent prompt reads two files and verifies their contents. In the loaded run, 32 subagents each read another file while eight Bash jobs write timestamped output. The next round starts only when all children are ready. The parent timer excludes that wait.
+
+Both passes verified that all 32 child reads completed and all eight jobs wrote output during each of the 40 timed parent prompts. The test checks the saved child conversations, parent usage charges and output logs. The timer probe covers the whole run of measured prompts, including time between them.
+
+| Parent workload | Median, ms | p95, ms | p95 delay of a 1 ms timer, ms |
+| --- | ---: | ---: | ---: |
+| No background work | 8.23 / 8.19 | 9.33 / 10.08 | 5.12 / 5.25 |
+| 32 agents and 8 jobs | 52.08 / 50.32 | 56.18 / 55.90 | 29.65 / 29.96 |
+
+### Request size and cache reuse
+
+[prefix.mjs](prefix.mjs) captures the actual Codex requests Pi serializes for two reads and a final answer. The transport returns synthetic responses. The first three requests use identical user and tool traffic in both configurations. The Bitter Pi run continues through two native compactions. A new checkpoint changes the conversation by design. Within each stretch of conversation the test checks that subsequent calls and the compaction request preserve every earlier input item in order, as well as the cache key and request settings.
+
+All seven extensions added 12,605 bytes to each of the three comparable inputs. Encoding the input JSON with `o200k_base` gave a difference of 2,753 tokens. This includes the serialized tool definitions. It is an estimate of input size, not a provider token count or a charge per turn.
+
+The second compaction exposed a missing History reminder. Before the [fix](https://github.com/zenworr/bitter-pi/commit/3567f27), only the first 4 of 11 input items matched the preceding request. Now all 11 match. A matching prefix makes cache reuse possible. Only a provider can report an actual hit.
+
+To include the token estimate, run `node benchmarks/prefix.mjs --tiktoken /path/to/python` with a local Python environment that already has `tiktoken` and cached `o200k_base` data under `/tmp/data-gym-cache`. The default command reports bytes without requiring Python. Neither mode downloads anything.
+
 ## Scale tests
 
-We ran all nine workloads sequentially on [63cef9a](https://github.com/zenworr/bitter-pi/tree/63cef9a36759b0ebe5b490bbbf95f0a4d59b9f7a) on December 17, 2026. The [measurements](results/0.8.0.jsonl) are from a Linux host with an Intel Core i7-9700T (8 vCPUs), 12 GiB RAM, Node 24.22.3 and Pi 1.10.0.
+We ran the following nine workloads sequentially on [63cef9a](https://github.com/zenworr/bitter-pi/tree/63cef9a36759b0ebe5b490bbbf95f0a4d59b9f7a) on December 17, 2026. The [measurements](results/0.8.0.jsonl) are from a Linux host with an Intel Core i7-9700T (8 vCPUs), 12 GiB RAM, Node 24.22.3 and Pi 1.10.0.
 
 ### Long conversations
 
