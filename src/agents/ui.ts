@@ -1,11 +1,12 @@
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
-import { isKeyRelease, matchesKey, stripTerminalSequences, truncateToWidth, visibleWidth } from '@earendil-works/pi-tui';
+import { isKeyRelease, matchesKey } from '@earendil-works/pi-tui';
 import { active } from './records.ts';
-import { activity, cell, elapsed, maxRows, short } from '../shared/activity.ts';
+import { activity, agentView, elapsed, maxRows } from '../shared/activity.ts';
 import type { Context, Job, Profile, Settings } from './types.ts';
 
 export type API = {
   settings: Settings;
+  ticking?(): boolean;
   profiles(): Profile[];
   list(): Job[];
   stop(id: string): boolean;
@@ -14,90 +15,42 @@ export type API = {
   detach(): boolean;
 };
 
-export const label = (job: Job) => job.owner ? job.type : `@${job.alias ?? job.handle ?? job.type}`;
-export const line = (text: string) => stripTerminalSequences(text).replace(/[\s\p{Cc}]+/gu, ' ');
+const { entry, roster, registerNotices, label, line } = agentView();
+type Entry = ReturnType<typeof entry>;
+export { label, line, registerNotices };
 export const slug = (name: string) => name.toLowerCase().replace(/[^\w-]+/g, '-').slice(0, 64).replace(/^-+|-+$/g, '') || 'agent';
 
+const symbol = { running: '●', queued: '○', stopped: '○', completed: '✓', steered: '✓', aborted: '◷', error: '✗' };
+function profileTargets(app: API) {
+  const names = new Map<string, string>();
+  for (const p of app.profiles()) if (p.enabled !== false)
+    names.set(slug(p.name), 'Start · ' + p.description.slice(0, 256));
+  return names;
+}
+
 // IDs and secondary handles resolve, but show each conversation only once in the picker.
-export function targets(app: API) {
-  const names = new Map<string, string | undefined>();
-  for (const p of app.profiles()) if (p.enabled !== false) names.set(slug(p.name), `Start · ${p.description}`);
+export function targets(app: API, profiles = profileTargets(app)) {
+  const names = new Map<string, string | undefined>(profiles);
   const jobs = app.list();
   for (const job of jobs) {
     if (job.owner) continue;
     names.set(job.id, undefined);
     if (job.handle) names.set(job.handle, undefined);
     const name = job.alias ?? job.handle;
-    if (name) names.set(name, `${job.status} · ${job.type} · ${job.description}`);
+    if (name) names.set(name, `${symbol[job.status] ?? '?'} ${job.status} · ${job.type.slice(0, 64)} · ${job.description.slice(0, 256)}`);
   }
   for (const job of jobs) if (job.owner) names.delete(job.id.toLowerCase());
   names.delete('main');
   return names;
 }
 
-type Theme = Context['ui']['theme'];
-
-// Snapshot labels on fleet changes. Read only scalar statistics on the shared clock.
-function entry(job: Job, mode: Settings['widgetMode']) {
-  const detail = mode === 'all' || (mode === 'background' && !!job.background);
-  return { job, detail, name: line(label(job)), title: detail ? line(job.description.slice(0, 512)) : '',
-    start: job.startedAt, queued: job.status === 'queued' };
-}
-type Entry = ReturnType<typeof entry>;
-
-function stats(row: Entry, width: number, now: number, theme: Theme) {
-  const { job, start, queued } = row;
-  if (queued) return theme.fg('dim', width >= 19 ? 'queued' : '');
-  if (width < 11) return '';
-  const time = theme.fg('dim', elapsed(now - start).padStart(width >= 38 ? 6 : 4));
-  if (width < 22) return time;
-  const wide = width >= 74;
-  const pct = job.contextPercent;
-  const context = pct === undefined ? '—' : Math.round(pct) + '%';
-  const color = pct === undefined ? 'dim' : pct >= 90 ? 'error' : pct >= 75 ? 'warning' : 'accent';
-  const filled = pct === undefined ? 0 : Math.max(0, Math.min(8, Math.round(pct * 0.08)));
-  const bar = width >= 112 ? theme.fg(color, '▰'.repeat(filled)) + theme.fg('dim', '·'.repeat(8 - filled)) + ' ' : '';
-  const fields = [bar + theme.fg(color, context.padStart(4)) + (wide ? theme.fg('dim', ' ctx') : ''), time];
-  if (width >= 29) fields.unshift(theme.fg('muted', short(job.runTokens ?? 0).padStart(5)) + (wide ? theme.fg('dim', ' tok') : ''));
-  if (width >= 38) {
-    const count = (n: number, unit: string, icon: string) => theme.fg('muted', short(n).padStart(3))
-      + theme.fg('dim', wide ? ' ' + unit + (n === 1 ? ' ' : 's') : icon);
-    fields.unshift(count(job.turns, 'turn', '↻'), count(job.runTools ?? 0, 'tool', '⚙'));
-  }
-  return fields.join(wide ? '  ' : ' ');
-}
-
-function roster(rows: Entry[], width: number, limit: number, now: number, settings: Settings, theme: Theme) {
-  const shown = rows.slice(0, limit);
-  const right = shown.map(row => row.detail ? stats(row, width, now, theme) : '');
-  const gap = width >= 52 ? 2 : 1;
-  const space = Math.max(1, width - 2 - gap - Math.max(0, ...right.map(visibleWidth)));
-  const titles = width >= 52 && space >= 18;
-  const names = Math.min(titles ? space - 10 : space, 22, Math.max(8, ...shown.map(r => visibleWidth(r.name))));
-  const lines = shown.map(({ job, detail, name, title, queued }, i) => {
-    const dot = queued ? theme.fg('dim', '○ ') : theme.fg('success', '● ');
-    const prefix = job.owner && width >= 55 ? theme.fg('dim', '↳ ') : '';
-    if (!detail) return truncateToWidth(dot + theme.bold(theme.fg('accent', name)), width);
-    const size = width - 2 - visibleWidth(right[i]);
-    const nameSize = titles ? names : Math.max(1, size - gap);
-    let left = prefix + theme.bold(theme.fg('accent', cell(name, nameSize - (prefix ? 2 : 0))));
-    if (titles) {
-      const cost = settings.showCost && (job.ownUsage ?? job.usage)?.cost?.total;
-      const price = cost ? (cost < 0.01 ? '<$0.01' : '~$' + cost.toFixed(2)) : '';
-      const model = settings.showModel && job.model ? line(job.model.id) : '';
-      const description = [price, model, title].filter(Boolean).join(' ');
-      left += '  ' + theme.fg('text', cell(description, size - names - gap - 2));
-    }
-    return truncateToWidth(dot + left + ' '.repeat(gap) + right[i], width);
-  });
-  return lines;
-}
-
 export function ui(pi: ExtensionAPI, app: API) {
   let screen: Context['ui'] | undefined;
   let unsubscribe: (() => void) | undefined;
   let view: ReturnType<typeof activity> | undefined;
-  let terminal = false;
+  let terminal = false, opening = false;
+  let updateMenu: ((jobs: Job[]) => void) | undefined;
+  let completion: { row: number; start: number; prefix: string; profiles: Map<string, string> } | undefined;
   let lastStatus = '', lastText = '';
   let rows: Entry[] = [], total = 0;
   let options = '';
@@ -159,10 +112,21 @@ export function ui(pi: ExtensionAPI, app: API) {
       async getSuggestions(lines, row, col, options) {
         const files = await current.getSuggestions(lines, row, col, options).catch(() => null);
         const prefix = lines[row].slice(0, col).match(/(?:^|[\s。、？！])(@[\w-]*)$/)?.[1];
-        if (!prefix || app.settings.agentMentions === 'off' || options.signal.aborted) return files;
+        if (options.signal.aborted) return files;
+        if (!prefix || app.settings.agentMentions === 'off') { completion = undefined; return files; }
+        // Profile discovery reads Markdown and package manifests. Reuse just the
+        // labels while extending a mention, never for actual dispatch.
+        const start = col - prefix.length;
+        if (!completion || row !== completion.row || start !== completion.start
+            || !(prefix.startsWith(completion.prefix) || completion.prefix.startsWith(prefix)))
+          completion = { row, start, prefix, profiles: profileTargets(app) };
+        completion.prefix = prefix;
         const query = prefix.slice(1).toLowerCase();
-        const items = [...targets(app)].flatMap(([name, description]) => description && name.startsWith(query)
-          ? [{ value: `@${name}`, label: `@${name}`, description: line(description) }] : []);
+        const items = [];
+        for (const [name, description] of targets(app, completion.profiles)) {
+          if (!description || !name.startsWith(query) || !/^[\w-]+$/.test(name)) continue;
+          items.push({ value: '@' + name, label: '@' + name, description: line(description) });
+        }
         return items.length ? { prefix, items: [...items, ...(files?.items ?? [])] } : files;
       },
     }));
@@ -170,6 +134,7 @@ export function ui(pi: ExtensionAPI, app: API) {
 
   pi.on('input', async (event, ctx) => {
     if (ctx.mode !== 'tui' || event.source !== 'interactive' || app.settings.agentMentions === 'off') return;
+    completion = undefined;
     if (!event.text.startsWith('@')) return;
     const match = /^@([\w-]+)\s+(\S.*)$/s.exec(event.text.trimEnd());
     if (!match) return;
@@ -182,21 +147,33 @@ export function ui(pi: ExtensionAPI, app: API) {
     try {
       await app.mention(ctx, handle, message);
       ctx.ui.notify(`Sent to @${handle}`, 'info');
-    } catch (error) { ctx.ui.notify(String(error), 'error'); }
+    } catch (error) { ctx.ui.notify(line(String(error)), 'error'); }
     return { action: 'handled' };
   });
 
-  const refresh = () => { if (screen) render(app.list().filter(active)); };
+  function refresh() {
+    if (!screen) return;
+    const jobs = app.list();
+    render(jobs.filter(active));
+    updateMenu?.(jobs);
+  }
   async function open(ctx: Context) {
-    if (!ctx.hasUI) return;
-    try { await (await import('./menu.ts')).menu(ctx, app); }
-    catch (error) { ctx.ui.notify(String(error), 'error'); }
+    if (!ctx.hasUI || opening) return;
+    opening = true;
+    try {
+      const { menu } = await import('./menu.ts');
+      await menu(ctx, { ...app, ticking: () => !!view?.ticking() }, listener => { updateMenu = listener; });
+    }
+    catch (error) { ctx.ui.notify(line(String(error)), 'error'); }
+    finally { opening = false; updateMenu = undefined; completion = undefined; }
     refresh();
   }
   pi.registerCommand('agents', { description: 'Manage agents, profiles and settings', handler: (_, ctx) => open(ctx) });
   function dispose() {
     unsubscribe?.();
     unsubscribe = undefined;
+    updateMenu = undefined;
+    completion = undefined;
     render([]);
     screen = undefined;
     view?.release();

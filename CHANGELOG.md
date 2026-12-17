@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Redesign `/agents` and `/jobs`, add a read-only conversation viewer and show bounded, expandable summaries for direct tool calls. Waits, jobs and watches distinguish their deadlines without new timers. No change to tool declarations or model-facing results.
+
 - Shorten tool names without aliases. Update tool lists, exclusions and Code Mode scripts to use `agent`, `agent_*`, `parent_history`, `job_*`, `history` and `archive`. The Jobs command is now `/jobs`, with `/jobs status` and `/jobs retry`.
 - Add the independent Session extension. Read a bounded snapshot with `session` or request Pi compaction and a single continuation with `compact`. Existing explicit extension filters must opt in.
 - Agents now defaults to `reportUsage: true`. Record own usage once per invocation and provider/model at completion rather than after every response. Parent session totals may increase; model context does not. Set `reportUsage: false` to opt out. Saved agents retain both direct and descendant-inclusive totals.

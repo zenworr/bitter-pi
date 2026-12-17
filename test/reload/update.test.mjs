@@ -19,12 +19,13 @@ function revisions() {
   const initial = new Map(files.map(file => [file, readFileSync(join(root, file), 'utf8')]));
   const changes = new Map();
   function patch(name, before, after) {
-    const file = `src/jobs/${name}.cjs`;
+    const file = join('src/jobs', name + '.cjs');
     assert.ok(initial.get(file)?.includes(before), `missing fixture anchor in ${name}`);
     changes.set(file, initial.get(file).replace(before, after));
   }
   patch('status', 'request:v1', 'request:v2');
   patch('inspect', empty, 'updated inspector');
+  patch('../shared/display', "'escape', 'Esc'", "'escape', 'Escape'");
   return { initial, changes };
 }
 
@@ -99,7 +100,7 @@ test('pi update --extensions refreshes Jobs helpers on same-process CLI and SDK 
     sdk.send('reload');
     return { cli: await command(pi, '/probe-status'), sdk: await sdk.read() };
   }
-  assert.deepEqual(await snapshot(), { cli: ['v1:idle'], sdk: { reply: 'v1:idle', inspector: empty } });
+  assert.deepEqual(await snapshot(), { cli: ['v1:idle'], sdk: { reply: 'v1:idle', inspector: [empty, 'Esc close'] } });
 
   const second = revision(changes, first);
   run(process.execPath, [cli, 'update', '--extensions', '--no-approve']);
@@ -107,5 +108,5 @@ test('pi update --extensions refreshes Jobs helpers on same-process CLI and SDK 
   for (const [file, text] of changes) assert.equal(readFileSync(join(pkg, file), 'utf8'), text);
   assert.deepEqual(await command(pi, '/probe-status'), ['v1:idle']);
   await command(pi, '/probe-reload');
-  assert.deepEqual(await snapshot(), { cli: ['v2:idle'], sdk: { reply: 'v2:idle', inspector: 'updated inspector' } });
+  assert.deepEqual(await snapshot(), { cli: ['v2:idle'], sdk: { reply: 'v2:idle', inspector: ['updated inspector', 'Escape close'] } });
 });

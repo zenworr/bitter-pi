@@ -18,6 +18,10 @@ Run `node benchmarks/delegate.mjs` or pass a different trusted Agents entry file
 
 Timings are milliseconds per operation (per entire batch for concurrent). The first round is reported separately from the warm medians. `loadMs` times SDK resource loading; `loadPlusFirstMs` adds the first launch so moving startup work to first use is visible. `sync` ends after dispatch returns promises; `firstFaux` and `toFaux` measure first and last arrival at the provider. `tail` includes receipt of replies and finalization. Compare alternating runs on the same host; the numbers measure local overhead, not remote model latency.
 
+## Terminal views
+
+Run `node --expose-gc benchmarks/visual.mjs` with Node 24. This uses synthetic data, Pi’s actual tool execution component, and in-memory UI callbacks, not terminal I/O. It measures 2,400 historical cards, 500-entry menus, repeated navigation and resizing, a mixed activity panel with 200 live entries, and output following. Follow samples use the real output ring and decoder. A busy second with 100 changing frames is limited to four reads, and unchanged frames must not read output. These timings compare CPU work per sample, not refresh latency: the old inspector polled every 250 ms, while the new inspector follows existing frames (typically once a second during idle activity). Menu open timings include the former selector versus the new inspector and omit the first dynamic import. Heap deltas after closing menus are noisy even with forced GC. Compare alternating runs on the same host; use the cold-start and Jobs latency benchmarks alongside it. Jobs CPU measurements include the benchmark’s own 5 ms event-loop probe.
+
 ## Idle turns
 
 From the checkout with dev dependencies installed (Node 24+, Pi 1.10.0):

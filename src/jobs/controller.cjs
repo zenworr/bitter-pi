@@ -523,11 +523,12 @@ function controller(pi, showIdle) {
     }
     return p.waitSeconds === undefined ? read(p) : waitAndRead(p, p.waitSeconds, signal);
   }
+  const warning = () => uncertain ? { warning: "Process group cleanup could not be confirmed; inspect the host before a manual reload." } : {};
   /** @param {Params<"list">} p */
   function list({ kind, includeFinished, after }) {
     const rows = all();
     return {
-      ...(uncertain ? { warning: "Process group cleanup could not be confirmed; inspect the host before a manual reload." } : {}),
+      ...warning(),
       items: (after ? rows.slice(rows.indexOf(get(after)) + 1) : rows)
         .filter(x => (!kind || x.kind === kind) && (includeFinished || live(x)))
         .map(x => ({ ...metadata(x), label: x.label })),
@@ -606,8 +607,19 @@ function controller(pi, showIdle) {
     return reset(true);
   });
   /** @param {string} id */
-  const label = id => records.get(id)?.label;
-  return { start, retry: notices.retry, watch, read: readResult, cancel, snapshot, list, label };
+  function card(id) {
+    const x = records.get(id);
+    if (!x) return;
+    // Only copy presentation metadata; never retain a process or poll arguments in a card.
+    const w = x.kind === "watch" ? x : linked(x);
+    return { label: x.label, state: x.state, deadlineAt: x.deadlineAt, interval: w?.interval,
+      wake: w?.state, watchDeadline: w?.deadlineAt, watchTimeout: w?.outcome === "timeout" ? !!w.unanswered : undefined };
+  }
+  // Local to the inspector. Never publish private records on the status bus.
+  /** @param {string} id */
+  const inspectItem = id => records.get(id);
+  const inspectAll = () => ({ ...warning(), items: all() });
+  return { start, retry: notices.retry, watch, read: readResult, cancel, snapshot, list, card, inspectItem, inspectAll };
 }
 
 exports.controller = controller;

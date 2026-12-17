@@ -16,6 +16,7 @@ import { Type } from 'typebox';
 import { ancestors, walk } from '../shared/branch.ts';
 import { transcript, transcriptDescription } from '../shared/transcript.ts';
 import { addHistoryNote } from '../shared/history-note.ts';
+import { transcriptCard } from '../shared/activity.ts';
 
 type Manager = ExtensionContext['sessionManager'];
 
@@ -214,6 +215,7 @@ export default function history(pi: ExtensionAPI) {
     if (e.toolName === 'codemode') return files.close(e.toolCallId, !e.isError);
   });
   pi.registerTool({
+    ...transcriptCard('History'),
     name: 'history',
     label: 'History',
     promptGuidelines: ['The path returned by history expires at the end of the run (in Code Mode, at script end).'],

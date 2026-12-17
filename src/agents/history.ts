@@ -2,6 +2,7 @@ import { createReadStream } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { transcriptCard } from "../shared/activity.ts";
 import { transcript, transcriptDescription } from "../shared/transcript.ts";
 import { defineTool, type ExtensionContext, type FileEntry, type SessionEntry, SessionManager, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
@@ -121,6 +122,7 @@ export function historyFiles() {
   return {
     parentTool(anchor: HistoryAnchor): ToolDefinition {
       return defineTool({
+        ...transcriptCard("Parent history"),
         name: "parent_history", label: "Parent history",
         description: `Snapshot of the parent conversation at the time of delegation. ${format}`,
         parameters: Type.Object({}), outputSchema,
@@ -130,6 +132,7 @@ export function historyFiles() {
     subagentTool(resolve: ResolveAgent, nested = false): ToolDefinition {
       const ref = nested ? "ID" : "ID or handle";
       return defineTool({
+        ...transcriptCard("Agent history"),
         name: "agent_history", label: "Subagent history",
         description: `Snapshot of a subagent’s conversation by ${ref}. ${format}`,
         parameters: Type.Object({ agent_id: Type.String({ description: `Subagent ${ref}.` }) }), outputSchema,

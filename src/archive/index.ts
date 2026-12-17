@@ -6,6 +6,7 @@ import { once } from 'node:events';
 import { registerSessionResourceCleanup } from '@earendil-works/pi-ai';
 import { parseArgs, type ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { Type } from 'typebox';
+import { transcriptCard } from '../shared/activity.ts';
 
 type View = { path: string; count: number };
 const remove = (path: string) => rm(path, { recursive: true, force: true });
@@ -40,6 +41,7 @@ export default function archive(pi: ExtensionAPI) {
   pi.on('session_tree', reset);
   pi.on('agent_end', reset);
   pi.registerTool({
+    ...transcriptCard('Archive'),
     name: 'archive',
     label: 'Global history',
     promptGuidelines: ['The path returned by archive expires when this run ends.'],

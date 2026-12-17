@@ -20,7 +20,8 @@ def jobs_cli(home):
     shutil.copyfile(ROOT / entry, pkg / entry)
     shutil.copytree(ROOT / "src/jobs", pkg / "src/jobs")
     (pkg / "src/shared").mkdir()
-    shutil.copyfile(ROOT / "src/shared/activity.ts", pkg / "src/shared/activity.ts")
+    for file in ("activity.ts", "panel.cjs", "display.cjs"):
+        shutil.copyfile(ROOT / "src/shared" / file, pkg / "src/shared" / file)
 
     cli = os.getenv("PI_CLI")
     if cli:

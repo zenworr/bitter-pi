@@ -37,7 +37,7 @@ for (const workload of ["idle", "output", "watches"]) {
       }
     }
     const armed = performance.now(), initialEvents = events;
-    const gaps = [];
+    const cpu = process.cpuUsage(), gaps = [];
     while (performance.now() - armed < 2500) {
       const t = performance.now();
       await delay(5);
@@ -53,9 +53,10 @@ for (const workload of ["idle", "output", "watches"]) {
       assert.equal(counts.waitingWatches, 32);
       assert.ok(polls >= 32);
     }
+    const { user, system } = process.cpuUsage(cpu);
     gaps.sort((a, b) => a - b);
     console.log(JSON.stringify({
-      workload, armMs: armed - start, polls, statusEvents: events - initialEvents,
+      workload, cpuMs: (user + system) / 1000, armMs: armed - start, polls, statusEvents: events - initialEvents,
       p95DelayMs: gaps[Math.floor(gaps.length * 0.95)], maxDelayMs: gaps.at(-1),
       rssDeltaMiB: (process.memoryUsage().rss - before) / 2 ** 20,
     }));

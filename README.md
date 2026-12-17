@@ -68,9 +68,9 @@ return await tools.job_read({ id, view: "status", waitSeconds: 5 })
 
 Reattaching to a job reuses its exit watch and deadline. Without a filter, the **entire** result is compared to the first sample, including changing timings. A jq filter wakes on its first non-null output (including `false` or `0`); tool errors wake directly.
 
-In the terminal, `/jobs` opens the menu. `job_list` or `/jobs status` shows activity. `job_cancel` takes a watch ID to cancel just the wake, or a job ID to stop the process group. Navigation, reload and shutdown clear work and files.
+In the terminal, `/jobs` and `/jobs status` open the inspector. Enter opens output or evidence. Use ↑↓ to scroll, ←→ to pan, `f` to follow or pause, `i` for files and IDs, `w` to switch between a job and its exit watch, and `x` to stop or cancel with confirmation. Esc goes back. `job_cancel` takes a watch ID to cancel just the wake, or a job ID to stop the process group. Navigation, reload and shutdown clear work and files.
 
-Above the editor, ▶ marks a running job, ◉ a standalone watch and ! a delivery problem. A linked exit watch appears on the job row. Labels, intervals, deadlines and elapsed times fit the available columns. Expand compact tool cards for arguments and evidence. The activity area uses 2, 4, 6 or 8 rows at terminal heights under 15, 15–24, 25–39 or 40+ respectively, including any overflow line.
+Above the editor, ▶ marks a running job, ◉ a standalone watch and ! a delivery problem. A linked exit watch appears on the job row. Labels, intervals, deadlines and elapsed times fit the available columns. Expand direct tool cards for arguments and bounded output previews. A countdown is time until a limit, not a completion estimate. Pending waits use existing redraws; completed cards are snapshots. Pi renders calls inside Code Mode. The activity area uses 2, 4, 6 or 8 rows at terminal heights under 15, 15–24, 25–39 or 40+ respectively, including any overflow line.
 
 Jobs run Bash with Pi’s process environment, not the interactive Bash tool’s shell configuration or command prefix. Output previews are bounded; full logs use temporary storage until cleanup. Jobs require POSIX process groups (Linux or macOS, not native Windows). Normal process exit stops live groups, but forced termination can leave processes or files behind. Only explicit watch filters require `jq`.
 
@@ -90,7 +90,7 @@ In Code Mode (`pi --tools +codemode`), `await tools.store_keys({})` lists commit
 Use `.ts` for Pi entry points and extension code by default. There are two exceptions, both checked by the same strict TypeScript configuration (`checkJs`):
 
 - `.mjs` runs directly in Node outside the Pi loader: Archive's worker and export code, and the Jobs `jq` worker.
-- `.cjs` is confined to the synchronous Jobs implementation. Its [entry point](extensions/jobs.ts) refreshes just those cached modules on reload. This keeps cold startup fast without leaving old helpers active after a Git update.
+- `.cjs` runs the synchronous Jobs implementation and presentation helpers without a TypeScript transform at startup. [Jobs](extensions/jobs.ts) and the [view adapter](src/shared/activity.ts) refresh their own modules on reload and use Pi's TUI, including on bare Git installs.
 
 For loader changes, test a [helper-only update and reload](test/reload/update.test.mjs) and compare cold startup **plus first use**, not just import time.
 

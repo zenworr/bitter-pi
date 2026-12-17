@@ -1,0 +1,188 @@
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai';
+import { copyToClipboard, SessionManager, Theme } from '@earendil-works/pi-coding-agent';
+import { type Component, getKeybindings, stripTerminalSequences, visibleWidth } from '@earendil-works/pi-tui';
+import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
+import { conversation } from '../../src/agents/conversation.ts';
+import type { Context, Job } from '../../src/agents/types.ts';
+
+vi.mock(import('@earendil-works/pi-coding-agent'), async original => ({
+  ...await original(), copyToClipboard: vi.fn(async () => {}),
+}));
+afterEach(() => { vi.clearAllMocks(); });
+
+const theme = new Theme({ accent: 12, text: 15, muted: 7, dim: 8, thinkingXhigh: 13, success: 10, warning: 11, error: 9 } as ConstructorParameters<typeof Theme>[0],
+  { selectedBg: 0 } as ConstructorParameters<typeof Theme>[1], '256color');
+const user = (sm: SessionManager, content: string) => sm.appendMessage({ role: 'user', content, timestamp: 1 });
+const live = (sm: SessionManager) => ({ sessionManager: sm }) as Job['session'];
+
+async function open(fields: Partial<Job>, mode: Context['mode'] = 'tui') {
+  const job = { type: 'worker', ...fields } as Job;
+  const tui = { terminal: { rows: 40 }, requestRender: vi.fn() };
+  let component: Component & { dispose?(): void };
+  const done = vi.fn(), editor = vi.fn();
+  const custom = vi.fn(factory => { component = factory(tui, theme, getKeybindings(), done); });
+  const ctx = { mode, hasUI: true, sessionManager: SessionManager.inMemory(), ui: { custom, editor } } as unknown as Context;
+  await conversation(ctx, job);
+  const frame = (width = 90) => component.render(width);
+  const text = (width?: number) => frame(width).map(stripTerminalSequences).join('\n');
+  const key = (data: string) => component.handleInput!(data);
+  return { job, tui, component: component!, done, editor, custom, frame, text, key };
+}
+
+it('pins the saved leaf, resolves the last branch-local edit and keeps pre-compaction turns without hidden fields', async () => {
+  const sm = SessionManager.inMemory();
+  sm.appendMessage({ role: 'system', content: 'SECRET system', timestamp: 1 });
+  user(sm, 'early question');
+  const id = user(sm, 'SECRET original');
+  sm.appendContextEdit(id, { content: 'SECRET superseded' });
+  sm.appendContextEdit(id, { content: 'updated question' });
+  sm.appendContextEdit(user(sm, 'SECRET removed'), null);
+  sm.appendCompaction('public summary', id, 100, { internal: 'SECRET' });
+  sm.appendCustomMessageEntry('note', 'SECRET invisible', false);
+  sm.appendCustomMessageEntry('note', 'visible note', true, { private: 'SECRET' });
+  for (const excludeFromContext of [true, false]) {
+    sm.appendMessage({ role: 'bashExecution', command: 'pwd', output: excludeFromContext ? 'SECRET excluded' : 'visible shell',
+      excludeFromContext, timestamp: 1, exitCode: 0, cancelled: false, truncated: false });
+  }
+  sm.appendMessage(fauxAssistantMessage([
+    { type: 'thinking', thinking: 'SECRET private' }, { type: 'text', text: 'answer', textSignature: 'SECRET' },
+    { type: 'toolCall', id: 'SECRET', name: 'read', arguments: { path: 'example' } },
+  ], { responseId: 'SECRET' }));
+  const sessionLeaf = sm.appendMessage({ role: 'toolResult', timestamp: 1, toolName: 'read', toolCallId: 'SECRET', isError: false,
+    content: [{ type: 'image', data: 'SECRET', mimeType: 'image/png' }, { type: 'text', text: 'public output' }], details: 'SECRET' });
+  sm.appendContextEdit(id, { content: 'SECRET later edit' });
+  sm.branch(id);
+  user(sm, 'SECRET other branch');
+  const dir = await mkdtemp(join(tmpdir(), 'conversation-'));
+  onTestFinished(() => rm(dir, { recursive: true, force: true }));
+  const sessionFile = join(dir, 'child.jsonl');
+  await writeFile(sessionFile, [sm.getHeader(), ...sm.getEntries()].map(e => JSON.stringify(e)).join('\n'));
+  const view = await open({ sessionFile, sessionLeaf, result: 'SECRET stale result' });
+  const body = view.text();
+  expect(body).toMatch(/early question[\s\S]*updated question[\s\S]*public summary[\s\S]*visible note[\s\S]*visible shell/);
+  expect(body).toMatch(/Assistant[\s\S]*answer[\s\S]*read\(path="example"\)[\s\S]*Tool result[\s\S]*public output/);
+  expect(body).not.toContain('SECRET');
+  expect(view.editor).not.toHaveBeenCalled();
+  expect(view.job.consumed).toBeFalsy();
+  for (const leaf of [undefined, 'missing']) {
+    const stale = await open({ sessionFile, sessionLeaf: leaf, result: 'cached answer' });
+    expect(stale.text()).toContain('cached answer');
+    expect(stale.text()).not.toContain('SECRET');
+  }
+});
+
+it('opens at the live tip lazily, reuses unchanged frames and jumps without serializing skipped calls', async () => {
+  const sm = SessionManager.inMemory();
+  user(sm, 'first');
+  const serialize = vi.fn(() => 'expensive');
+  sm.appendMessage(fauxAssistantMessage(fauxToolCall('read', { get path() { return serialize(); } })));
+  for (let i = 0; i < 5000; i++) user(sm, `turn ${i}`);
+  const whole = vi.spyOn(sm, 'getBranch'), lookup = vi.spyOn(sm, 'getEntry');
+  const view = await open({ session: live(sm) });
+  user(sm, 'late append');
+  const frame = view.frame();
+  expect(view.text()).toContain('turn 4999');
+  expect(view.text()).not.toContain('late append');
+  expect(view.frame()).toBe(frame);
+  expect(lookup.mock.calls.length).toBeLessThan(25);
+  expect(view.tui.requestRender).not.toHaveBeenCalled();
+  view.key('\x1b[5~');
+  expect(view.text()).not.toContain('turn 4998');
+  view.key('\x1b[6~');
+  expect(view.text()).toContain('turn 4999');
+  view.key('\x1b[H');
+  expect(view.text()).toContain('first');
+  expect(serialize).not.toHaveBeenCalled();
+  view.key('\x1b[C');
+  expect(view.text()).toContain('read(path="expensive")');
+  view.component.invalidate();
+  expect(view.text()).toContain('Tool call');
+  expect(serialize).toHaveBeenCalledOnce();
+  view.key('\x1b[F');
+  expect(view.text()).toContain('turn 4999');
+  expect(whole).not.toHaveBeenCalled();
+  view.key('\x1b');
+  expect(view.done).toHaveBeenCalledOnce();
+});
+
+it('scrolls a bounded cell-safe viewport and copies only sanitized, unwrapped, truncated content', async () => {
+  const sm = SessionManager.inMemory();
+  user(sm, 'older');
+  const text = '開始👨‍👩‍👧‍👦 e\u0301\x1b]52;c;SECRET\x07\x1b[31mred\x1b[0m\r\n\x00\x9b\u202e' + 'x'.repeat(2100) + 'SECRET tail';
+  sm.appendMessage({ role: 'toolResult', timestamp: 1, toolName: 'read', toolCallId: '1', isError: true,
+    content: [{ type: 'text', text }], details: 'SECRET' });
+  const view = await open({ session: live(sm), alias: '名前\n\x1b]0;SECRET\x07' });
+  view.tui.terminal.rows = 10;
+  const initial = view.text(32);
+  expect(initial).toContain('開始👨‍👩‍👧‍👦 e\u0301red');
+  expect(initial).toContain('Tool error');
+  expect(initial).not.toMatch(/SECRET|[\x00\x1b\x9b\u202e]/);
+  view.key('\x1b[6~');
+  expect(view.text(32)).not.toContain('開始');
+  view.key('\x1b[5~');
+  expect(view.text(32)).toBe(initial);
+  view.key('\x1b[B');
+  expect(view.text(32)).not.toContain('開始');
+  view.key('\x1b[A');
+  expect(view.text(32)).toBe(initial);
+  view.key('c');
+  await Promise.resolve();
+  expect(view.text(32)).toContain('Copied (truncated)');
+  const copied = vi.mocked(copyToClipboard).mock.calls[0][0];
+  expect(copied).toContain('開始👨‍👩‍👧‍👦 e\u0301red\n');
+  expect(copied).toContain('x'.repeat(1800));
+  expect(copied).toContain('characters truncated]');
+  expect(copied).not.toMatch(/SECRET|older|[\x00\x1b\x9b\u202e]/);
+  for (const width of [1, 3, 10, 21, 43, 74]) {
+    expect(view.frame(width).length).toBeLessThanOrEqual(10);
+    expect(view.frame(width).every(row => visibleWidth(row) <= width)).toBe(true);
+  }
+  for (const height of [1, 2, 4, 8, 24]) {
+    view.tui.terminal.rows = height;
+    expect(view.frame(74).length).toBeLessThanOrEqual(height);
+  }
+  view.key('\x1b[D');
+  expect(view.text()).toContain('older');
+  view.key('c');
+  expect(copyToClipboard).toHaveBeenLastCalledWith('older');
+});
+
+it('bounds giant previews and suppresses late clipboard callbacks after disposal', async () => {
+  const view = await open({ result: 'a'.repeat(1_000_000) + 'SECRET tail' });
+  expect(view.text()).not.toContain('SECRET');
+  view.key('\x1b[F');
+  expect(view.text()).toContain('preview truncated');
+  vi.mocked(copyToClipboard).mockRejectedValueOnce(Error('SECRET'));
+  view.key('c');
+  view.component.dispose!();
+  await Promise.resolve();
+  expect(copyToClipboard).toHaveBeenCalledOnce();
+  expect(vi.mocked(copyToClipboard).mock.calls[0][0].length).toBeLessThan(17000);
+  expect(view.tui.requestRender).toHaveBeenCalledOnce(); // End only
+});
+
+it('does not reintroduce deleted content through a stale job result', async () => {
+  const sm = SessionManager.inMemory();
+  sm.appendContextEdit(user(sm, 'deleted'), null);
+  const view = await open({ session: live(sm), result: 'deleted' });
+  expect(view.text()).toContain('No visible messages');
+  expect(view.text()).not.toContain('deleted');
+  view.key('c');
+  expect(copyToClipboard).not.toHaveBeenCalled();
+});
+
+it('keeps errors and standalone results readable and bounds the non-TUI fallback', async () => {
+  const view = await open({ error: 'failed\x1b[0m', result: 'partial' });
+  expect(view.text()).toMatch(/partial[\s\S]*failed/);
+  const sm = SessionManager.inMemory();
+  for (let i = 0; i < 500; i++) user(sm, `question ${i}`);
+  const fallback = await open({ session: live(sm), error: 'failed\x00' }, 'rpc');
+  expect(fallback.custom).not.toHaveBeenCalled();
+  const [title, body] = fallback.editor.mock.calls[0];
+  expect(title).toContain('long tool results truncated');
+  expect(body).toMatch(/Earlier messages omitted[\s\S]*question 498[\s\S]*question 499[\s\S]*failed/);
+  expect(body).not.toMatch(/question 0|\x00/);
+});
