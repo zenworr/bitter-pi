@@ -20,7 +20,7 @@ it.each([false, true])('delegates through an opted-in child (nested background: 
         if (!spawned) {
           return agentCall({
             subagent_type: 'worker', prompt: 'leaf', description: 'leaf work',
-            ...(background ? { run_in_background: true } : {}),
+            run_in_background: background,
           });
         }
         if (!background) return 'orchestrator saw: ' + spawned;

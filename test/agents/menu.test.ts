@@ -40,7 +40,7 @@ function setup(jobs: Job[], profiles: Profile[] = [], ticking = true) {
   };
   const ctx = { cwd, mode: 'tui', hasUI: true, isProjectTrusted: () => false, ui } as unknown as Context;
   const app = { ticking: () => ticking, settings: settings(cwd, false), profiles: vi.fn(() => profiles), list: vi.fn(() => jobs),
-    steer: vi.fn(() => true), mention: vi.fn(async () => {}), detach: vi.fn(() => false), stop: vi.fn(() => true) };
+    steer: vi.fn(() => true), launch: vi.fn(), detach: vi.fn(() => false), stop: vi.fn(() => true) };
   let update: ((jobs: Job[]) => void) | undefined;
   const done = menu(ctx, app, f => { update = f; });
   const view = () => views.at(-1)!;
@@ -74,9 +74,12 @@ describe('/agents', () => {
     expect(text()).toContain('1:00');
     expect(tui.requestRender).not.toHaveBeenCalled();
     key(down, enter);
-    Object.assign(first, { status: 'aborted', completedAt: 60000, limit: 'time', sessionFile: 'unread' });
+    Object.assign(first, { status: 'aborted', completedAt: 60000, limit: 'time', sessionFile: 'unread', settled: false });
     refresh();
     expect(text()).toContain('◷ aborted');
+    expect(text()).not.toContain('Resume');
+    first.settled = true;
+    refresh();
     expect(text()).toContain('Resume');
     expect(text()).not.toContain('Steer');
     key(esc);
@@ -93,7 +96,7 @@ describe('/agents', () => {
   it('bounds viewport work, supports paging, resizes and sanitizes every view without walking a session', async () => {
     const jobs = Array.from({ length: 300 }, (_, i) => job('worker-' + i));
     const poison = '\x1b]8;;https://invalid\x07\x1b[31m測試🦊\n\u202eBAD\x1b[0m\x01';
-    Object.assign(jobs[0], { alias: poison, description: poison.repeat(2000), lastTool: poison,
+    Object.assign(jobs[0], { handle: poison, description: poison.repeat(2000), lastTool: poison,
       result: 'preview' + 'x'.repeat(100000) + 'HIDDEN', usage: { totalTokens: 6543 },
       session: { get messages() { throw Error('unexpected transcript read'); } } });
     const { app, view, render, text, key, tui, ui, done } = setup(jobs, [{ name: poison, description: poison, prompt: 'PRIVATE' }]);
@@ -137,18 +140,13 @@ describe('/agents', () => {
     expect(ui.editor).not.toHaveBeenCalled();
   });
 
-  it('retains the worktree recovery suffix after a long result and does not offer a dead resume', async () => {
-    const note = 'Changes saved to branch `pi-agent-safe` in `/repo`.';
-    const j = job('old', { status: 'completed', settled: true, sessionFile: 'old', worktreeLost: true,
-      result: 'long'.repeat(10000) + '\n\n' + note });
+  it('does not offer to resume a finished run without a session', async () => {
+    const j = job('old', { status: 'completed', settled: true });
     const { key, text, view, done } = setup([j]);
     expect(view().capturesViewportInput).toBe(true);
     key(enter);
     expect(text()).not.toContain('Resume');
-    expect(text()).toContain(note);
-    key('v', '\x1b[F');
-    expect(text()).toContain('pi-agent-safe');
-    key(esc, esc, esc);
+    key(esc, esc);
     await done;
   });
 
@@ -181,9 +179,9 @@ describe('/agents', () => {
     await done;
   });
 
-  it('returns from a conversation overlay to the same child, without control actions or aliases', async () => {
+  it('returns from a conversation overlay to the same child, without control actions or private handles', async () => {
     const root = job('primary');
-    const child = job('inner', { alias: 'private', owner: root, result: 'child result', detached: vi.fn() });
+    const child = job('inner', { handle: 'private', owner: root, result: 'child result', detached: vi.fn() });
     const { key, text, view, done, ui } = setup([root, child]);
     key(down, enter);
     const detail = view();
@@ -243,63 +241,83 @@ describe('/agents', () => {
     await detach.done;
     expect(live.detached).toHaveBeenCalledOnce();
     expect(detach.app.detach).not.toHaveBeenCalled();
-    const resume = setup([job('saved', { sessionFile: 'unread', status: 'completed' })]);
+    const saved = job('saved', { sessionFile: 'unread', status: 'completed' });
+    const resume = setup([saved]);
     resume.ui.editor.mockResolvedValue('continue');
     resume.key(enter, right, enter);
     await resume.done;
-    expect(resume.app.mention).toHaveBeenCalledWith(resume.ctx, 'saved', 'continue');
+    expect(resume.app.launch).toHaveBeenCalledWith(resume.ctx, saved, 'continue');
   });
 
-  it('shows effective settings without an editor and writes only the selected override to the chosen scope', async () => {
+  it('shows effective settings and only trusted paths, ignoring Enter without editing', async () => {
     const { ctx, text, ui, key, app, done } = setup([]);
     const file = join(ctx.cwd, 'subagents.json');
     writeFileSync(file, '{"existing":42}');
-    key(left);
+    key(left, enter);
     expect(text()).toContain('Effective settings');
     expect(text()).toMatch(/maxConcurrent +10/);
-    expect(text()).not.toContain('{');
+    expect(text()).not.toMatch(/\{|edit/i);
     key('\x1b[F');
     expect(text()).toMatch(/showCost +off/);
-    expect(ui.select).not.toHaveBeenCalled();
-    ui.select.mockResolvedValueOnce(ctx.cwd);
-    ui.editor.mockResolvedValueOnce('{"existing":42,"showCost":true}');
-    key(enter);
+    expect(text(160)).toContain(file);
+    expect(text(160)).not.toContain('.pi/subagents.json');
+    key(esc);
     await done;
-    expect(ui.select.mock.calls[0][1]).toEqual([ctx.cwd]);
-    expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({ existing: 42, showCost: true });
-    expect(app.settings.showCost).toBe(true);
-    expect(ui.editor).toHaveBeenCalledWith(file, '{"existing":42}');
+    expect(ui.select).not.toHaveBeenCalled();
+    expect(ui.editor).not.toHaveBeenCalled();
+    expect(readFileSync(file, 'utf8')).toBe('{"existing":42}');
+    expect(app.settings.showCost).toBe(false);
     expect(app.profiles).not.toHaveBeenCalled();
   });
 
-  it('edits the chosen file in the native editor and does not overwrite a concurrent settings edit', async () => {
-    const { ctx, ui, key, done } = setup([]);
-    const file = join(ctx.cwd, 'subagents.json');
-    writeFileSync(file, '{}');
-    ui.select.mockResolvedValueOnce(ctx.cwd);
-    ui.editor.mockImplementationOnce(async () => {
-      writeFileSync(file, '{"showModel":true}');
-      return '{"widgetMode":"off"}';
-    });
-    key(left, enter);
-    await expect(done).rejects.toThrow('Changed');
-    expect(readFileSync(file, 'utf8')).toBe('{"showModel":true}');
-  });
-
-  it('keeps disabled profiles inspectable without offering Message or deletion of installed profiles', async () => {
-    const prof = { name: 'custom', enabled: false, description: 'Look around', prompt: 'secret' };
-    const { text, ctx, ui, key, app, done } = setup([], [prof]);
+  it('keeps disabled profiles inspectable without any action', async () => {
+    const prof = { name: 'custom', enabled: false, description: 'Look around', prompt: 'secret', path: '/profiles/custom.md' };
+    const { text, ui, key, app, done } = setup([], [prof]);
     expect(text()).toContain('No runs');
     key(enter, tab);
     expect(text()).toContain('disabled');
-    expect(text()).toContain('Create agent');
-    key(enter);
-    expect(text()).toContain('› Enable');
-    expect(text()).not.toMatch(/Message|Delete|secret/);
-    ui.select.mockResolvedValueOnce(ctx.cwd);
+    expect(text()).not.toContain('Create');
+    key(enter, right, enter);
+    expect(text()).toContain(prof.path);
+    expect(text()).not.toMatch(/Message|Delete|Enable|Edit|secret/);
+    key(esc, esc);
+    await done;
+    expect(ui.editor).not.toHaveBeenCalled();
+    expect(app.launch).not.toHaveBeenCalled();
+  });
+
+  it('messages the selected profile from the keyboard, without exposing its prompt', async () => {
+    const prof = { name: 'custom', description: 'Look around', prompt: 'secret', path: '/profiles/custom.md' };
+    const { text, ctx, ui, key, app, done } = setup([job('custom')], [prof]);
+    key(tab, down, enter);
+    expect(text()).toContain(prof.path);
+    expect(text()).toContain('› Message');
+    expect(text()).not.toMatch(/Edit|Delete|Disable|secret/);
+    ui.editor.mockResolvedValueOnce('  first\nsecond  ');
     key(enter);
     await done;
-    expect(readFileSync(join(ctx.cwd, 'agents/custom.md'), 'utf8')).toContain('enabled: true');
-    expect(app.mention).not.toHaveBeenCalled();
+    expect(app.launch).toHaveBeenCalledExactlyOnceWith(ctx, prof, 'first\nsecond');
+    expect(app.steer).not.toHaveBeenCalled();
+  });
+
+  it('keeps empty profiles navigable and handles cancellation and launch errors', async () => {
+    const empty = setup([]);
+    empty.key(tab, down, enter);
+    expect(empty.text()).toContain('No profiles');
+    empty.key(esc);
+    await empty.done;
+    expect(empty.ui.editor).not.toHaveBeenCalled();
+    const prof = { name: 'worker', description: 'Inspect', prompt: 'secret' };
+    const cancel = setup([], [prof]);
+    cancel.ui.editor.mockResolvedValueOnce('  ');
+    cancel.key(tab, enter, enter);
+    await cancel.done;
+    expect(cancel.app.launch).not.toHaveBeenCalled();
+    const failed = setup([], [prof]);
+    failed.ui.editor.mockResolvedValueOnce('go');
+    failed.app.launch.mockImplementationOnce(() => { throw Error('\x1b[31mUnavailable\nnow'); });
+    failed.key(tab, enter, enter);
+    await failed.done;
+    expect(failed.ui.notify).toHaveBeenCalledWith('Error: Unavailable now', 'error');
   });
 });

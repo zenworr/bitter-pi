@@ -39,7 +39,7 @@ Use plain `extensions/<name>.ts` paths. **A `+path` alone still loads everything
 
 ## Agents (`agents`)
 
-Open `/agents` to inspect runs and manage [profiles](docs/agents.md). In `~/.pi/agent/agents/` or `.pi/agents/`, Markdown frontmatter can pin `model: provider/id` or allow `model: [provider/id, provider/other]` (first is default).
+Open `/agents` to manage runs and view [profiles and settings](docs/agents.md). With no profile files, Agents provides `general-purpose`. Otherwise use one of your profile names. In `~/.pi/agent/agents/` or `.pi/agents/`, Markdown frontmatter can pin `model: provider/id` or allow `model: [provider/id, provider/other]` (first is default).
 
 ```js
 // Code Mode (pi --tools +codemode). Set run_in_background: false for an inline result.

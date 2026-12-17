@@ -15,7 +15,6 @@ const cwd = process.cwd(), agentDir = getAgentDir();
 assert(process.env.PI_OFFLINE && process.env.HOME === cwd && agentDir === join(cwd, 'agent'));
 globalThis.fetch = () => { throw Error('Offline probe'); };
 mkdirSync(join(agentDir, 'agents'), { recursive: true });
-writeFileSync(join(agentDir, 'subagents.json'), JSON.stringify({ disableDefaultAgents: true }));
 for (const [name, description, models] of [
   ['worker', 'Complete assigned tasks.', ['example/astra', 'example/terra']],
   ['explorer', 'Locate code and report findings.', ['example/terra', 'example/astra']],

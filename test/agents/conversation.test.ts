@@ -114,7 +114,7 @@ it('scrolls a bounded cell-safe viewport and copies only sanitized, unwrapped, t
   const text = '開始👨‍👩‍👧‍👦 e\u0301\x1b]52;c;SECRET\x07\x1b[31mred\x1b[0m\r\n\x00\x9b\u202e' + 'x'.repeat(2100) + 'SECRET tail';
   sm.appendMessage({ role: 'toolResult', timestamp: 1, toolName: 'read', toolCallId: '1', isError: true,
     content: [{ type: 'text', text }], details: 'SECRET' });
-  const view = await open({ session: live(sm), alias: '名前\n\x1b]0;SECRET\x07' });
+  const view = await open({ session: live(sm), handle: '名前\n\x1b]0;SECRET\x07' });
   view.tui.terminal.rows = 10;
   const initial = view.text(32);
   expect(initial).toContain('開始👨‍👩‍👧‍👦 e\u0301red');

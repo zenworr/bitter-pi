@@ -3,7 +3,7 @@ import { contentText, fauxToolCall, type Context } from '@earendil-works/pi-ai';
 import { SessionManager } from '@earendil-works/pi-coding-agent';
 import { expect, it, vi } from 'vitest';
 import {
-  agentCall, firstUserText, poll, project, receiptId, runPrintMode, toolResults, tools,
+  agentCall, execute, firstUserText, poll, project, receiptId, runPrintMode, toolResults, tools,
 } from './helpers/print-mode-runner.ts';
 
 const nested = ['agent', 'agent_result', 'agent_steer', 'agent_stop', 'agent_history'];
@@ -36,28 +36,41 @@ it('does not inject nested orchestration tools into a custom agent by default', 
   expect(offered?.filter(name => nested.includes(name))).toEqual([]);
 });
 
-it('gives general-purpose the nested tools but an authored inspector none', async () => {
+it('gives general-purpose nested tools when no custom profiles exist', async () => {
+  let offered: string[] = [];
+  const run = await runPrintMode({
+    respond(ctx) {
+      if (firstUserText(ctx) !== 'gp-child') return toolResults(ctx)[0] ?? spawn('general-purpose', 'gp-child');
+      offered = tools(ctx);
+      return 'gp-child done';
+    },
+  });
+  expect(run.responseText).toContain('gp-child done');
+  expect(offered).toEqual(expect.arrayContaining(nested));
+});
+
+it('replaces general-purpose with an authored inspector without granting nested tools', async () => {
   const workspace = project();
   workspace.profile('inspector', 'tools: read, grep, find, ls', 'Inspect files without making changes.');
-  const observed = new Map<string, string[]>();
+  let offered: string[] = [];
   const run = await runPrintMode({
     workspace,
     respond(ctx) {
       const task = firstUserText(ctx);
-      if (task === 'gp-child' || task === 'inspect-child') {
-        observed.set(task, tools(ctx));
-        return task + ' done';
+      if (task === 'gp-child') return 'UNEXPECTED_GP';
+      if (task === 'inspect-child') {
+        offered = tools(ctx);
+        return 'inspect-child done';
       }
       const results = toolResults(ctx);
       if (!results.length) return spawn('general-purpose', 'gp-child');
-      if (results.length === 1) return spawn('inspector', 'inspect-child');
-      return 'both done';
+      return results[1] ?? spawn('inspector', 'inspect-child');
     },
   });
-  expect(run.responseText).toContain('both done');
-  expect(observed.get('gp-child')).toEqual(expect.arrayContaining(nested));
-  expect(observed.get('inspect-child')).toContain('read');
-  expect(observed.get('inspect-child')?.filter(name => nested.includes(name))).toEqual([]);
+  expect(run.results[0]).toMatch(/unknown.*general-purpose/i);
+  expect(run.responseText).toContain('inspect-child done');
+  expect(offered).toContain('read');
+  expect(offered.filter(name => nested.includes(name))).toEqual([]);
 });
 
 it('strips all nested tools at the default depth cap, even with an allowlist', async () => {
@@ -177,7 +190,7 @@ it('delivers only the unread nested result, in one drain turn', async () => {
 
 it('delivers an oversized nested completion once and leaves its full result unread for wait:any', async () => {
   const workspace = project();
-  workspace.profile('collector', `allowed_subagents: worker\npersist_session: true\nsession_dir: ${workspace.sessionDir}`);
+  workspace.profile('collector', 'allowed_subagents: worker');
   workspace.profile('worker');
   const answer = 'BEGIN_' + 'x'.repeat(4096) + '_END';
   let id: string | undefined;
@@ -199,8 +212,10 @@ it('delivers an oversized nested completion once and leaves its full result unre
   });
   expect(run.responseText).toContain('FULL_REPORT_RECEIVED');
   // Check provenance before the SDK converts custom messages for the model.
-  const [session] = await SessionManager.list(workspace.cwd, workspace.sessionDir);
-  const branch = SessionManager.open(session.path).getBranch();
+  const record = run.parentSession.sessionManager.getBranch().findLast(e =>
+    e.type === 'custom' && e.customType === 'subagents:record');
+  if (record?.type !== 'custom') throw Error('Missing collector checkpoint');
+  const branch = SessionManager.open((record.data as { sessionFile: string }).sessionFile).getBranch();
   expect(branch.filter(e => e.type === 'message' && e.message.role === 'user')).toHaveLength(1);
   const notices = branch.flatMap(e => e.type === 'custom_message' && e.customType === 'subagent-notification'
     ? [JSON.parse(String(e.content))] : []);
@@ -252,8 +267,9 @@ it('denies get and steer to a sibling while the nested agent and its owner are s
       },
     });
     expect(childRunning).toBe(true);
-    expect(run.manager.hasRunning()).toBe(false);
-    await expect(run.manager.waitForAll()).resolves.toBeUndefined();
+    expect(await execute(run.parentSession, 'agent_result')).toMatchObject([
+      { type: 'probe', status: 'completed' }, { type: 'owner', status: 'completed' },
+    ]);
     expect(run.responseText).toContain('OWNERSHIP_PROBE_DONE');
     expect(get).toMatch(/^Nested agent not found or not owned by this parent:/i);
     expect(steer).toMatch(/^Running nested agent not found or not owned by this parent:/i);

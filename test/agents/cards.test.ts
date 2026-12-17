@@ -9,13 +9,13 @@ type ToolRenderContext = Parameters<NonNullable<ToolDefinition['renderCall']>>[2
 const theme = new Theme({ success: 2, error: 1, warning: 3, muted: 7, accent: 12, text: 15, toolTitle: 15, toolOutput: 14, dim: 8,
   thinkingXhigh: 13 } as ConstructorParameters<typeof Theme>[0], { selectedBg: 0 } as ConstructorParameters<typeof Theme>[1], '256color');
 const plain = (c: Component, width = 100) => c.render(width).map(s => stripTerminalSequences(s).trimEnd()).join('\n');
-const job = (props: Partial<Job> = {}) => ({ id: '01234567-1234-567', handle: 'worker', alias: 'audit', type: 'worker', description: 'Inspect',
+const job = (props: Partial<Job> = {}) => ({ id: '01234567-1234-567', handle: 'audit', type: 'worker', description: 'Inspect',
   status: 'completed', startedAt: 1, result: 'Found it.', settled: true, done: Promise.resolve(), ...props } as Job);
 
 function tools(rows: Job[] = [], nested = false) {
   const files = { subagentTool: () => ({ name: 'agent_history' }) };
   const app = { registry: new Map(), jobs: new Map(), settings: {}, files, records: { read: new WeakSet(), save() {} },
-    find: (id: string) => rows.find(r => id === r.id || id === r.alias), list: () => [...rows], spawn: () => rows[0],
+    find: (id: string) => rows.find(r => id === r.id || id === r.handle), list: () => [...rows], spawn: () => rows[0],
     consume: (r: Job) => r.settled, steer: () => true, stop: () => true } as unknown as Agents;
   return controls(app, nested ? { files, profile: {} } as unknown as Job : undefined);
 }
@@ -38,14 +38,14 @@ it('renders actual background dispatch and foreground resume without echoing the
   const pending = agent.renderCall!(args, theme, ctx);
   expect(plain(pending)).toBe('… Agent  @audit  Check the cache');
   const bg = await run(agent, args);
-  expect(bg.content).toEqual([{ type: 'text', text: `Agent ID: ${j.id} (worker, audit) · background · running` }]);
+  expect(bg.content).toEqual([{ type: 'text', text: `Agent ID: ${j.id} (audit) · background · running` }]);
   expect(plain(draw(agent, args, bg))).toBe('▶ Agent  @audit  background · running  Check the cache');
   expect(plain(draw(agent, args, bg, true))).not.toContain('PRIVATE_TASK');
   Object.assign(j, { status: 'completed', background: false });
   const resume = { ...args, resume: j.id };
   const fg = await run(agent, resume);
   expect(fg.content).toEqual([{ type: 'text', text: `Agent: ${j.id} (Inspect)\nType: worker | Status: completed\nFound it.` }]);
-  expect(fg.structuredContent).toEqual({ id: j.id, alias: 'audit', handle: 'worker', type: 'worker', description: 'Inspect',
+  expect(fg.structuredContent).toEqual({ id: j.id, handle: 'audit', type: 'worker', description: 'Inspect',
     status: 'completed', startedAt: 1, result: 'Found it.' });
   expect(JSON.parse(JSON.stringify(fg.details))).toEqual({ status: 'completed', name: 'audit', preview: 9 });
   expect(plain(draw(agent, resume, fg, false, 121000))).toMatch(/^✓ Resume  @audit  completed  Found it\. +2:01$/);
@@ -196,7 +196,7 @@ it('keeps failure evidence and partial output distinct from a huge, misleading r
 
 it('bounds and sanitizes hostile labels, answers and old reports across Unicode cell widths', async () => {
   const bad = '\x1b]8;;https://invalid\x07\x1b[31m\u009b\u202e';
-  const j = job({ alias: `审计👩‍💻${bad}\t`, description: 'spoofed\nType: worker | Status: stopped',
+  const j = job({ handle: `审计👩‍💻${bad}\t`, description: 'spoofed\nType: worker | Status: stopped',
     result: `${bad}First\r\n表面 é 👨‍👩‍👧‍👦\n${'x'.repeat(100000)}TAIL` });
   const [, get] = tools([j]);
   const args = { agent_id: j.id };

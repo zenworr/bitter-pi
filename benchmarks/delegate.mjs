@@ -34,7 +34,7 @@ if (!process.permission) {
   let blocked = 0;
   globalThis.fetch = Socket.prototype.connect = Server.prototype.listen = () => { blocked++; throw Error('offline'); };
   const { contentText, fauxProvider, fauxAssistantMessage, fauxToolCall, InMemoryCredentialStore } = await import('@earendil-works/pi-ai');
-  const { createAgentSession, createEventBus, DefaultResourceLoader, initTheme, ModelRuntime,
+  const { createAgentSession, DefaultResourceLoader, initTheme, ModelRuntime,
     SessionManager, SettingsManager, VERSION } = await import('@earendil-works/pi-coding-agent');
   assert.equal(VERSION, '1.10.0');
   initTheme('dark');
@@ -43,10 +43,8 @@ if (!process.permission) {
   const faux = fauxProvider({ tokenSize: { min: 8, max: 8 } });
   modelRuntime.registerNativeProvider(faux.provider);
   const settingsManager = SettingsManager.inMemory({ cacheWarming: 'off', retry: { enabled: false } });
-  const eventBus = createEventBus(), events = [], errors = [];
-  for (const name of ['created', 'started', 'usage', 'completed', 'failed'])
-    eventBus.on('subagents:' + name, data => events.push({ name, data, at: now() }));
-  const resourceLoader = new DefaultResourceLoader({ cwd, agentDir, settingsManager, eventBus,
+  const errors = [];
+  const resourceLoader = new DefaultResourceLoader({ cwd, agentDir, settingsManager,
     noExtensions: true, noContextFiles: true, noSkills: true, noThemes: true, noPromptTemplates: true,
     additionalExtensionPaths: [entry] });
   const loadStart = now();
@@ -61,7 +59,22 @@ if (!process.permission) {
   const samples = { serial: [], resume: [], concurrent: [] }, mismatches = [];
   let calls = 0;
 
-  // Simultaneous foreground calls must all reach the provider before any can finish.
+  const isCharge = e => e.type === 'usage' && e.kind === 'subagent';
+  function transcript(entries, data) {
+    const record = entries.findLast(e => e.customType === 'subagents:record' && e.data.id === data.id)?.data;
+    assert.equal(record?.result, data.result);
+    const file = record.sessionFile;
+    assert(file.startsWith(home + sep));
+    const messages = readFileSync(file, 'utf8').trim().split('\n').map(JSON.parse)
+      .filter(e => e.message?.role === 'assistant').map(e => e.message);
+    assert(messages.every(m => m.provider === 'faux'));
+    assert.equal(contentText(messages.at(-1).content), data.result);
+    const tokens = messages.reduce((sum, m) => sum + m.usage.totalTokens, 0);
+    return { file, messages, tokens };
+  }
+
+  // Hold all slots until the batch fits or the default capacity is reached.
+  const maxConcurrent = 10;
   async function batch(kind, width, previous) {
     const prompts = Array.from({ length: width }, () => 'task-' + String(++calls).padStart(3, '0'));
     const arrivals = new Map(), gate = Promise.withResolvers();
@@ -74,12 +87,16 @@ if (!process.permission) {
       assert(prompts.includes(prompt) && !arrivals.has(prompt));
       assert.deepEqual(history, previous ? [previous.prompt, previous.result, prompt] : [prompt]);
       arrivals.set(prompt, at);
-      if (arrivals.size === width) gate.resolve();
+      if (arrivals.size === Math.min(width, maxConcurrent)) gate.resolve();
+      if (arrivals.size > maxConcurrent) {
+        assert(sessionManager.getEntries().slice(before).some(isCharge),
+          'Queued call reached faux before a slot finished');
+      }
       await gate.promise;
       return fauxAssistantMessage('ok:' + prompt);
     }));
     const agent = session.getToolDefinition('agent');
-    const before = sessionManager.getEntryCount(), cursor = events.length, start = now();
+    const before = sessionManager.getEntryCount(), start = now();
     const pending = prompts.map(prompt => agent.execute(prompt, { prompt, description: prompt,
       subagent_type: 'general-purpose', run_in_background: false, resume: previous?.id },
       undefined, undefined, runner.createToolContext(prompt, undefined)));
@@ -87,48 +104,31 @@ if (!process.permission) {
     const results = await Promise.all(pending);
     const end = now(), ready = Math.max(...arrivals.values());
     clearTimeout(timeout);
-    const seen = events.slice(cursor), started = seen.findLast(e => e.name === 'started');
-    const records = sessionManager.getEntries().slice(before).filter(e => e.customType === 'subagents:record');
+    const entries = sessionManager.getEntries().slice(before);
+    const records = entries.filter(e => e.customType === 'subagents:record').length;
     const row = { ms: end - start, sync: sync - start, firstFaux: Math.min(...arrivals.values()) - start,
-      toFaux: ready - start, tail: end - ready, records: records.length, tokens: 0, resultTokens: 0 };
-    row.lastStarted = started ? started.at - start : null;
-    samples[kind].push(row);
+      toFaux: ready - start, tail: end - ready, records, tokens: 0, resultTokens: 0 };
+    if (kind) samples[kind].push(row);
     const verified = results.map(({ structuredContent: d, isError }, i) => {
       const prompt = prompts[i];
       assert(!isError && d.status === 'completed', d.error);
       assert.equal(d.result, 'ok:' + prompt);
       assert(d.id && (previous ? previous.id === d.id : !ids.has(d.id)));
       ids.add(d.id);
-      assert.equal(records.findLast(e => e.data.id === d.id)?.data.result, d.result);
-      const trace = seen.filter(e => e.data.id === d.id);
-      const sequence = trace.map(e => e.name).join(' ');
-      row.events ??= sequence;
-      assert.equal(sequence, samples[kind][0].events);
-      assert(sequence === 'created started usage completed' || sequence === (previous ? 'usage' : 'started usage completed'), sequence);
-      const { usage } = trace.find(e => e.name === 'usage').data;
-      const completed = trace.find(e => e.name === 'completed')?.data;
-      const file = previous?.file ?? completed.sessionFile;
-      assert(file.startsWith(home + sep) && (previous || !files.has(file)));
+      const { file, messages, tokens: expected } = transcript(entries, d);
+      assert(previous ? previous.file === file : !files.has(file));
       files.add(file);
-      const messages = readFileSync(file, 'utf8').trim().split('\n').map(JSON.parse).filter(e => e.message?.role === 'assistant');
       assert.equal(messages.length, previous ? 2 : 1);
-      const last = messages.at(-1).message;
-      assert.equal(last.provider, 'faux');
-      assert.equal(contentText(last.content), d.result);
-      assert.deepEqual(usage, last.usage);
+      const { usage } = messages.at(-1);
       assert(usage.totalTokens > usage.output && usage.output === 3 && usage.cost.total === 0);
       row.tokens += usage.totalTokens;
       row.resultTokens += d.usage.totalTokens;
-      if (completed) {
-        assert.equal(completed.result, d.result);
-        assert.deepEqual(completed.usage, d.usage);
-      }
       // Keep measuring even on an accounting regression; fail after printing the comparison.
-      const expected = messages.reduce((sum, e) => sum + e.message.usage.totalTokens, 0);
       if (d.usage.totalTokens !== expected) mismatches.push({ prompt, expected, actual: d.usage.totalTokens });
-      return { prompt, file, id: d.id, result: d.result };
+      return { prompt, file, id: d.id, result: d.result, usage };
     });
-    assert(seen.every(e => verified.some(v => v.id === e.data.id)));
+    const totals = rows => rows.map(e => e.usage.totalTokens).sort((a, b) => a - b);
+    assert.deepEqual(totals(entries.filter(isCharge)), totals(verified));
     assert.equal(faux.state.callCount, calls);
     return verified[0];
   }
@@ -136,7 +136,6 @@ if (!process.permission) {
   const metering = [];
   async function multiTurn(turns) {
     const before = sessionManager.getEntryCount();
-    const start = events.length;
     const answer = fauxAssistantMessage('done');
     faux.setResponses(Array.from({ length: turns }, (_, i) => i === turns - 1 ? answer
       : fauxAssistantMessage(fauxToolCall('read', { path: 'fixture.txt' }), { stopReason: 'toolUse' })));
@@ -144,12 +143,13 @@ if (!process.permission) {
       prompt: 'Read fixture', description: 'Read fixture', subagent_type: 'general-purpose', run_in_background: false,
     }, undefined, undefined, runner.createToolContext('meter', undefined));
     const entries = sessionManager.getEntries().slice(before);
-    const charges = entries.filter(e => e.type === 'usage' && e.kind === 'subagent');
-    const live = events.slice(start).filter(e => e.name === 'usage');
+    const charges = entries.filter(isCharge);
     assert(!result.isError && result.structuredContent.result === 'done');
-    assert.equal(live.length, turns);
+    const { messages, tokens } = transcript(entries, result.structuredContent);
+    assert.equal(messages.length, turns);
     assert.equal(charges.length, 1);
-    assert.equal(charges[0].usage.totalTokens, live.reduce((n, e) => n + e.data.usage.totalTokens, 0));
+    assert.equal(charges[0].usage.totalTokens, tokens);
+    assert.equal(result.structuredContent.usage.totalTokens, tokens);
     metering.push({ turns, charges: charges.length, entries: entries.length,
       parentBytes: entries.reduce((n, e) => n + Buffer.byteLength(JSON.stringify(e)) + 1, 0) });
   }
@@ -159,22 +159,21 @@ if (!process.permission) {
       await batch('resume', 1, await batch('serial', 1));
       await batch('concurrent', 4);
     }
-    if (entry === join(root, 'extensions/agents.ts')) {
-      writeFileSync(join(cwd, 'fixture.txt'), 'Synthetic evidence');
-      for (const turns of [1, 10, 100]) await multiTurn(turns);
-    }
+    await batch(null, maxConcurrent + 1);
+    writeFileSync(join(cwd, 'fixture.txt'), 'Synthetic evidence');
+    for (const turns of [1, 10, 100]) await multiTurn(turns);
   } finally {
     await runner.emit({ type: 'session_shutdown', reason: 'quit' });
     session.dispose();
     assert.deepEqual(errors, []);
     assert.equal(blocked, 0);
   }
-  const report = { entry, metering, sdk: VERSION, node: process.version, calls, children: ids.size, blocked,
+  const report = { entry, metering, sdk: VERSION, node: process.version, calls, children: ids.size, maxConcurrent, blocked,
     loadMs, loadPlusFirstMs: loadMs + samples.serial[0].ms, lifetimeMismatches: mismatches.length };
   for (const [kind, [first, ...warm]] of Object.entries(samples)) {
     const median = key => warm.map(r => r[key]).sort((a, b) => a - b)[Math.floor(warm.length / 2)];
-    report[kind] = { n: warm.length, firstMs: first.ms, events: first.events, records: median('records'),
-      ms: median('ms'), sync: median('sync'), lastStarted: median('lastStarted'), firstFaux: median('firstFaux'),
+    report[kind] = { n: warm.length, firstMs: first.ms, records: median('records'),
+      ms: median('ms'), sync: median('sync'), firstFaux: median('firstFaux'),
       toFaux: median('toFaux'), tail: median('tail'), tokens: median('tokens'), resultTokens: median('resultTokens') };
   }
   console.log(JSON.stringify(report, (_, v) => typeof v === 'number' ? +v.toFixed(3) : v));

@@ -3,7 +3,7 @@ import {
   fauxAssistantMessage as reply, fauxProvider, fauxText, fauxThinking, fauxToolCall, getCurrentSystemPrompt, type FauxResponseFactory, type FauxResponseStep,
 } from '@earendil-works/pi-ai';
 import {
-  createAgentSession, createCodemodeExtension, createEventBus, DefaultResourceLoader, ModelRuntime,
+  createAgentSession, createCodemodeExtension, DefaultResourceLoader, ModelRuntime,
   SessionManager, SettingsManager,
 } from '@earendil-works/pi-coding-agent';
 import { expect, it, onTestFinished, vi } from 'vitest';
@@ -28,10 +28,9 @@ async function setup(settings = {}) {
   modelRuntime.registerNativeProvider(faux.provider);
   await modelRuntime.setRuntimeApiKey('faux', 'test');
   await modelRuntime.refresh({ allowNetwork: false });
-  const eventBus = createEventBus();
   const settingsManager = SettingsManager.inMemory({ defaultTools: ['+codemode'], retry: { enabled: false } }, { projectTrusted: true });
   const resourceLoader = new DefaultResourceLoader({
-    cwd, agentDir, settingsManager, eventBus, extensionFactories: [agents, createCodemodeExtension()],
+    cwd, agentDir, settingsManager, extensionFactories: [agents, createCodemodeExtension()],
     noContextFiles: true, noSkills: true, noPromptTemplates: true, noThemes: true,
   });
   await resourceLoader.reload();
@@ -61,7 +60,7 @@ async function setup(settings = {}) {
     expect(session.messages.some(m => m.role === 'custom' && m.customType === 'subagent-notification')).toBe(false);
     return JSON.parse(output.split('Output:\n')[1]);
   }
-  return { direct, script, faux, eventBus, sessionManager };
+  return { direct, script, faux, sessionManager };
 }
 
 it.each([true, false])('keeps generated tool guidance aligned with the actual grant (isolated: %s)', async isolated => {
@@ -80,19 +79,19 @@ it.each([true, false])('keeps generated tool guidance aligned with the actual gr
   expect(content).not.toContain('Use edit for targeted changes');
 });
 
-it('joins parallel Code Mode launches in one ordered batch, deduplicating aliases and retaining missing IDs', async () => {
+it('reads parallel Code Mode launches in order, deduplicating handles and retaining missing IDs', async () => {
   const { script } = await setup();
   const answer: FauxResponseFactory = ctx => reply(`checked ${firstUserText(ctx)}`);
   const { jobs, rows } = await script(`
     const jobs = await Promise.all(['left', 'right'].map(prompt => tools.agent({ ...task, prompt })));
     const rows = await tools.agent_result({
-      agent_id: [jobs[1].id, '@LEAD-2', 'missing', jobs[0].handle], wait: 'all', timeout_ms: 5000
+      agent_id: [jobs[1].id, 'LEAD-2', 'missing', jobs[0].handle], wait: 'all', timeout_ms: 5000
     });
     return { jobs, rows };
   `, answer, answer);
   expect(jobs).toMatchObject([
-    { handle: 'audit', alias: 'lead', status: 'running' },
-    { handle: 'audit-2', alias: 'lead-2', status: 'running' },
+    { handle: 'lead', status: 'running' },
+    { handle: 'lead-2', status: 'running' },
   ]);
   expect(jobs[0].id).not.toBe(jobs[1].id);
   for (const job of jobs) expect(job).not.toHaveProperty('result');
@@ -102,7 +101,7 @@ it('joins parallel Code Mode launches in one ordered batch, deduplicating aliase
     { id: jobs[0].id, status: 'completed', result: 'checked left' },
   ]);
   for (const row of [...jobs, ...rows]) {
-    for (const key of ['timedOut', 'alreadyRead', 'sessionFile', 'partial']) expect(row).not.toHaveProperty(key);
+    for (const key of ['alias', 'timedOut', 'alreadyRead', 'sessionFile', 'partial']) expect(row).not.toHaveProperty(key);
     if (row.status !== 'error') expect(row).not.toHaveProperty('error');
   }
 });
@@ -124,8 +123,8 @@ it('wait:any returns only fresh results, times out only the pending job and leav
     const agent_id = jobs.map(job => job.id);
     const first = await tools.agent_result({ agent_id, wait: 'any', timeout_ms: 5000 });
     const next = await tools.agent_result({ agent_id, wait: 'any', timeout_ms: 0 });
-    const steer = await tools.agent_steer({ agent_id: 'audit', message: 'revise' });
-    const stopped = await tools.agent_stop({ agent_id: '@lead' });
+    const steer = await tools.agent_steer({ agent_id: 'lead', message: 'revise' });
+    const stopped = await tools.agent_stop({ agent_id: 'lead' });
     const read = await tools.agent_result({ agent_id: 'lead-2' });
     return { first, next, steer, stopped, read };
   `, worker, worker);
@@ -141,40 +140,38 @@ it('wait:any returns only fresh results, times out only the pending job and leav
 });
 
 it('direct SDK controls steer live work, cancel queued work before inference and list without consuming', async () => {
-  const { direct, faux, eventBus, sessionManager } = await setup({ maxConcurrent: 1 });
-  const started = Promise.withResolvers<void>(), release = Promise.withResolvers<void>(), done = Promise.withResolvers<void>();
-  eventBus.on('subagents:completed', () => done.resolve());
+  const { direct, faux, sessionManager } = await setup({ maxConcurrent: 1 });
+  const started = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
   faux.setResponses([
     async () => { started.resolve(); await release.promise; return reply('initial'); },
     ctx => reply(JSON.stringify(ctx.messages.at(-1)).includes('revise') ? 'revised' : 'missed'),
   ]);
   const [a, b] = await Promise.all([direct('agent', task), direct('agent', task)]);
-  expect(a.structuredContent).toMatchObject({ status: 'running', alias: 'lead' });
-  expect(b.structuredContent).toMatchObject({ status: 'queued', alias: 'lead-2' });
+  expect(a.structuredContent).toMatchObject({ status: 'running', handle: 'lead' });
+  expect(b.structuredContent).toMatchObject({ status: 'queued', handle: 'lead-2' });
   await started.promise;
   try {
     const pending = await direct('agent_result', { agent_id: ['lead', 'lead-2'], wait: true, timeout_ms: 0 });
     expect(pending.structuredContent).toMatchObject([{ status: 'running', timedOut: true }, { status: 'queued', timedOut: true }]);
-    const steer = await direct('agent_steer', { agent_id: '@LEAD', message: 'revise' });
+    const steer = await direct('agent_steer', { agent_id: 'LEAD', message: 'revise' });
     expect(steer.structuredContent).toStrictEqual({ id: expect.any(String), status: 'sent' });
-    const stop = await direct('agent_stop', { agent_id: 'audit-2' });
+    const stop = await direct('agent_stop', { agent_id: 'lead-2' });
     expect(stop.structuredContent).toMatchObject({ status: 'stopped', partial: true });
     expect(sessionManager.getEntries().filter(e => e.type === 'usage')).toEqual([]);
   } finally { release.resolve(); }
-  await done.promise;
-  const list = await direct('agent_result');
-  expect(list.structuredContent).toMatchObject([{ status: 'stopped' }, { status: 'completed' }]);
-  expect(JSON.stringify(list)).not.toContain('revised');
+  await vi.waitFor(async () => {
+    const list = await direct('agent_result');
+    expect(list.structuredContent).toMatchObject([{ status: 'stopped' }, { status: 'completed' }]);
+    expect(JSON.stringify(list)).not.toContain('revised');
+  });
   const one = await direct('agent_result', { agent_id: ['lead'], wait: 'any' });
   expect(one.structuredContent).toMatchObject([{ status: 'completed', result: 'revised' }]);
   expect(one.structuredContent).not.toHaveProperty('0.alreadyRead');
   expect(faux.state.callCount).toBe(2);
 });
 
-it('retains live events and structured usage in Code Mode when parent accounting is disabled', async () => {
-  const { script, sessionManager, eventBus } = await setup({ reportUsage: false });
-  const events: unknown[] = [];
-  eventBus.on('subagents:usage', event => events.push(event));
+it('retains structured usage in Code Mode when parent accounting is disabled', async () => {
+  const { script, sessionManager } = await setup({ reportUsage: false });
   const { job, fetched, list } = await script(`
     const job = await tools.agent({ ...task, run_in_background: false });
     const fetched = await tools.agent_result({ agent_id: job.id });
@@ -182,7 +179,6 @@ it('retains live events and structured usage in Code Mode when parent accounting
     return { job, fetched, list };
   `, reply('done'));
   expect(job.usage.totalTokens).toBeGreaterThan(0);
-  expect(events).toMatchObject([{ id: job.id, usage: job.usage }]);
   for (const row of [job, fetched, ...list]) {
     expect(row).toMatchObject({ id: job.id, usage: job.usage, ownUsage: job.usage });
   }
@@ -217,7 +213,7 @@ it('does not send an old completion pointing at a resumed ID after the tool batc
   expect(answer).toEqual({ reused: true, result: 'new answer' });
 });
 
-it('gates parent history, resumes by alias and exports only visible child history inside QuickJS', async () => {
+it('gates parent history, resumes by handle and exports only visible child history inside QuickJS', async () => {
   const { script, sessionManager } = await setup();
   sessionManager.appendCustomMessageEntry('private', 'HIDDEN_PARENT', false);
   const grants: boolean[] = [], contexts: string[] = [];
@@ -229,7 +225,7 @@ it('gates parent history, resumes by alias and exports only visible child histor
   let parentHistory = '';
   const { first, resumed, file, rows } = await script(`
     const first = await tools.agent({ ...task, run_in_background: false, thinking: 'high' });
-    const resumed = await tools.agent({ ...task, resume: '@LEAD', prompt: 'again', run_in_background: false,
+    const resumed = await tools.agent({ ...task, resume: 'LEAD', prompt: 'again', run_in_background: false,
       inherit_context: true, subagent_type: 'Plan', model: 'faux/parent', thinking: 'off' });
     const file = await tools.agent_history({ agent_id: 'lead' });
     const rows = (await tools.read({ path: file.path })).trim().split('\\n').map(JSON.parse);

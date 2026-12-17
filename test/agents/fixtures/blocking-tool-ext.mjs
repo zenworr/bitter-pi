@@ -3,9 +3,6 @@ import { Type } from "typebox";
 const CONTROL_KEY = Symbol.for("pi-subagents:test:blocking-tool");
 
 export default function (pi) {
-  pi.events.on("subagents:completed", (data) => {
-    globalThis[CONTROL_KEY]?.agentCompleted(data);
-  });
   pi.registerTool({
     name: "blocking_tool",
     label: "Blocking tool",

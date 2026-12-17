@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from '@earendil-works/pi-ai';
@@ -56,15 +56,13 @@ const custom: ToolDefinition = {
   async execute() { return { content: [], details: {} }; },
 };
 
-async function open(profile: Partial<Profile> = {}, options: { trusted?: boolean; target?: string; inject?: boolean } = {}) {
-  const target = options.target ?? cwd;
+async function open(profile: Partial<Profile> = {}, options: { trusted?: boolean; inject?: boolean } = {}) {
   const resetHistory = vi.fn(async () => {});
-  const notify = vi.fn();
   const customTools = options.inject ? [custom] : [];
   const o = {
-    ctx: { cwd, isProjectTrusted: () => options.trusted ?? true, ui: { notify } },
+    ctx: { cwd, isProjectTrusted: () => options.trusted ?? true },
     job: { profile: { name: 'tester', ...profile }, isolated: profile.isolated ?? false },
-    cwd: target, config: { cwd }, customTools, resetHistory,
+    cwd, customTools, resetHistory,
   } as unknown as ChildOptions;
   const { bind, narrow, ...config } = await scope(o, 'only child');
   const faux = fauxProvider({ models: [{ id: 'test', contextWindow: 200_000 }] });
@@ -72,7 +70,7 @@ async function open(profile: Partial<Profile> = {}, options: { trusted?: boolean
   modelRuntime.registerNativeProvider(faux.provider);
   await modelRuntime.setRuntimeApiKey('faux', 'test');
   const { session } = await createAgentSession({ ...config, modelRuntime, model: faux.getModel(), customTools,
-    cwd: target, sessionManager: SessionManager.inMemory(target) });
+    cwd, sessionManager: SessionManager.inMemory(cwd) });
   sessions.push(session);
   const bridge = bind(session);
   const errors: string[] = [];
@@ -86,16 +84,17 @@ async function open(profile: Partial<Profile> = {}, options: { trusted?: boolean
     if (result?.role !== 'toolResult' || result.toolName !== name) throw Error(`Missing result for ${name}`);
     return { error: result.isError, text: result.content.map(part => part.type === 'text' ? part.text : '').join('') };
   }
-  return { session, bridge, resetHistory, notify, call, loader: config.resourceLoader, settings: config.settingsManager,
+  return { session, bridge, resetHistory, call, loader: config.resourceLoader, settings: config.settingsManager,
     active: () => session.getActiveToolNames().sort(), callable: () => session.getCallableToolNames().sort() };
 }
 
 it('separates omitted, empty, explicit and denied built-ins, including PowerShell and orchestration', async () => {
   file(join(agent, 'settings.json'), { defaultTools: ['+powershell'] });
-  plugin('override', `add('agent'); add('parent_history'); add('agent_steer'); add('glob');`);
+  plugin('override', `add('agent'); add('parent_history'); add('agent_steer'); add('other');`);
   expect((await open({ extensions: false })).active()).toEqual(['bash', 'edit', 'find', 'grep', 'ls', 'read', 'write']);
-  expect((await open({ tools: [] })).active()).toEqual(['glob']);
-  const child = await open({ tools: ['Read', 'Glob', 'PowerShell', 'MultiEdit'], disallowedTools: ['glob', 'Edit'] }, { inject: true });
+  expect((await open({ tools: [] })).active()).toEqual(['other']);
+  expect((await open({ tools: [], extensions: false })).active()).toEqual([]);
+  const child = await open({ tools: ['read', 'edit', 'powershell'], disallowedTools: ['other', 'edit'] }, { inject: true });
   expect(child.active()).toEqual(['agent', 'powershell', 'read']);
   expect(child.session.getAllTools().find(t => t.name === 'agent')?.sourceInfo.source).toBe('sdk');
   const disabled = await open({ tools: [], extensions: false }, { inject: true });
@@ -105,12 +104,12 @@ it('separates omitted, empty, explicit and denied built-ins, including PowerShel
 });
 
 it('identifies delegated sessions to loaded extensions before session_start, even without Jobs', async () => {
-  const probe = plugin('delegation', `
+  plugin('delegation', `
     let child = false;
     pi.events.on('bitter-pi:delegated', () => { child = true; });
     pi.on('session_start', () => { if (!child) throw Error('Missing child marker'); });
   `);
-  await open({ extensions: [probe], tools: ['read'] });
+  await open({ tools: ['read'] });
 });
 
 it('keeps isolated sessions free of extensions, skills, prompts, and context files', async () => {
@@ -118,7 +117,7 @@ it('keeps isolated sessions free of extensions, skills, prompts, and context fil
   file(join(cwd, '.pi/skills/probe.md'), '---\nname: probe\ndescription: hidden\n---\nprobe');
   for (const path of ['AGENTS.md', '.pi/APPEND_SYSTEM.md', '.pi/SYSTEM.md', '.pi/prompts/test.md'])
     file(join(cwd, path), 'NOT IN PROMPT');
-  const child = await open({ isolated: true, extensions: ['*', extension('jobs')], tools: ['read', 'ext:probe'] });
+  const child = await open({ isolated: true, tools: ['read'] });
   expect(child.active()).toEqual(['read']);
   expect(child.loader.getExtensions().extensions).toEqual([]);
   expect(child.loader.getSkills().skills).toEqual([]);
@@ -128,72 +127,33 @@ it('keeps isolated sessions free of extensions, skills, prompts, and context fil
   expect(child.bridge).toBeUndefined();
 });
 
-it('uses the parent trust decision for discovery, never for a different execution directory', async () => {
-  const target = join(home, 'other');
-  file(join(cwd, '.pi/settings.json'), { sessionDir: 'from-parent' });
-  file(join(target, '.pi/settings.json'), { sessionDir: 'wrong' });
+it('uses parent trust for project settings, extension and skill discovery', async () => {
+  file(join(cwd, '.pi/settings.json'), { defaultTools: ['-write'] });
   file(join(cwd, '.pi/skills/probe.md'), '---\nname: probe\ndescription: visible\n---\nprobe');
   plugin('trusted', `pi.on('session_start', (_, ctx) => add(ctx.isProjectTrusted() ? 'trusted' : 'different'));`);
-  const child = await open({ tools: [] }, { target });
-  expect(child.settings.getSessionDir()).toBe('from-parent');
-  expect(child.active()).toEqual(['different']);
+  const child = await open({ tools: ['write'] });
+  expect(child.settings.isProjectTrusted()).toBe(true);
+  expect(child.active()).toEqual(['trusted']);
   expect(child.loader.getSkills().skills.map(skill => skill.name)).toEqual(['probe']);
-  const denied = await open({ tools: [], extensions: ['./.pi/extensions/trusted.js'] }, { trusted: false });
-  expect(denied.settings.getSessionDir()).toBeUndefined();
-  expect(denied.active()).toEqual([]);
+  const denied = await open({ tools: ['write'] }, { trusted: false });
+  expect(denied.settings.isProjectTrusted()).toBe(false);
+  expect(denied.active()).toEqual(['write']);
   expect(denied.loader.getSkills().skills).toEqual([]);
 });
 
-it('does not repopulate disabled or already preloaded skills at resources_discover', async () => {
+it('does not repopulate disabled skills at resources_discover', async () => {
   const skill = file(join(cwd, 'extra.md'), '---\nname: extra\ndescription: from extension\n---\nextra');
   plugin('extra', `pi.on('resources_discover', () => ({ skillPaths: [${JSON.stringify(skill)}] }));`);
   expect((await open({ skills: true })).loader.getSkills().skills).toHaveLength(1);
-  expect((await open({ skills: ['extra'] })).loader.getSkills().skills).toHaveLength(0);
+  process.argv.push('--no-skills');
+  expect((await open()).loader.getSkills().skills).toHaveLength(0);
+  process.argv.pop();
   expect((await open({ skills: false })).loader.getSkills().skills).toHaveLength(0);
 });
 
-it('does not turn a file path into permission for discovered extensions with the same basename', async () => {
-  const path = './local/peer.js';
-  file(join(cwd, path), `export default function(pi) { ${registration} add('selected') }`);
-  plugin('peer', `add('unrelated')`);
-  plugin('other', `add('other')`);
-  const direct = await open({ extensions: [path], tools: ['ext:peer'] });
-  expect(direct.active()).toEqual(['selected']);
-  expect(direct.session.getToolDefinition('unrelated')).toBeUndefined();
-  const mixed = await open({ extensions: [path, 'other'], tools: [] });
-  expect(mixed.active()).toEqual(['other', 'selected']);
-  const excluded = await open({ extensions: [path, 'other'], excludeExtensions: ['PEER'], tools: [] });
-  expect(excluded.active()).toEqual(['other']);
-  expect((await open({ extensions: [path, 'peer'], tools: [] })).active()).toEqual(['selected', 'unrelated']);
-});
-
-it('uses declared package and migration aliases only for their own entries, with excludes winning', async () => {
-  for (const name of ['history', 'checkpoints', 'jobs', 'archive', 'store', 'agents', 'loose']) plugin(name, `add('${name}')`);
-  file(join(cwd, '.pi/package.json'), { name: '@scope/bitter-pi', pi: {
-    extensions: ['history', 'checkpoints', 'jobs', 'archive', 'store', 'agents'].map(name => `./extensions/${name}.js`),
-  } });
-  const child = await open({ tools: ['ext:PI-native-compaction', 'ext:codemode-store'], extensions: ['bitter-pi'],
-    excludeExtensions: ['History'] });
-  expect(child.active()).toEqual(['checkpoints', 'store']);
-  expect(child.session.getToolDefinition('loose')).toBeUndefined();
-  const second = await open({ tools: [], extensions: ['*'], excludeExtensions: ['src', 'pi-subagents'] });
-  expect(second.active()).toEqual(['loose', 'store']);
-});
-
-it('checks the nearest manifest anew for each child, including a newly nested package', async () => {
-  const path = plugin('entry', `add('owned')`);
-  file(join(cwd, 'package.json'), { name: 'outer', pi: { extensions: ['.pi/extensions'] } });
-  const first = await open({ extensions: [path], tools: ['ext:outer'] });
-  expect(first.active()).toEqual(['owned']);
-  file(join(cwd, '.pi/package.json'), { name: 'inner', pi: { extensions: ['./extensions/entry.js'] } });
-  const second = await open({ extensions: [path], tools: ['ext:inner'] });
-  expect(second.active()).toEqual(['owned']);
-  const excluded = await open({ extensions: [path], tools: [], excludeExtensions: ['inner'] });
-  expect(excluded.session.getToolDefinition('owned')).toBeUndefined();
-});
-
 it('attaches real Jobs before session_start and expires history on lifecycle boundaries', async () => {
-  const child = await open({ extensions: [extension('jobs')], tools: ['ext:pi-background/job_list'] });
+  file(join(agent, 'settings.json'), { extensions: [extension('jobs')] });
+  const child = await open({ tools: [], disallowedTools: ['job_cancel', 'job_read', 'job_run', 'job_watch'] });
   expect(child.active()).toEqual(['job_list']);
   expect(child.bridge).toBeDefined();
   child.bridge!.open();
@@ -217,21 +177,69 @@ it('unbinds cleanup after direct SDK disposal, with no cross-session reset', asy
   expect(second.resetHistory).toHaveBeenCalledOnce();
 });
 
-it('excludes before factory side effects, preserving the SDK replacement and omitting the Jobs bridge', async () => {
+it('disables discovery before factory effects and keeps built-in replacements otherwise', async () => {
+  file(join(agent, 'settings.json'), { extensions: [extension('jobs')] });
   plugin('override', `add('codemode');`);
-  const child = await open({ extensions: ['*', extension('jobs')], excludeExtensions: ['pi-background', 'override'] });
+  const child = await open({ extensions: false });
   expect(child.bridge).toBeUndefined();
-  expect(child.session.getAllTools().find(tool => tool.name === 'codemode')?.sourceInfo.path).toBe('builtin:codemode');
+  expect(child.session.getToolDefinition('codemode')).toBeUndefined();
+  expect(child.session.getToolDefinition('job_list')).toBeUndefined();
+  file(join(cwd, '.pi/settings.json'), { extensions: ['-./extensions/override.js'] });
+  const normal = await open();
+  expect(normal.session.getAllTools().find(tool => tool.name === 'codemode')?.sourceInfo.path).toBe('builtin:codemode');
 });
 
-it('keeps history replacement opt-outs across settings, profiles and CLI, and honors explicit re-enabling', async () => {
-  plugin('old', `add('archive'); add('history')`);
-  const profile = { tools: [], extensions: ['old'] };
-  expect((await open({ ...profile, disallowedTools: ['memory_search', 'recall'] })).active()).toEqual([]);
+it('honors exact defaultTools opt-outs and re-enabling, with profile and CLI vetoes winning', async () => {
+  plugin('tools', `add('archive'); add('history'); add('extra', { defaultActive: false });`);
+  file(join(agent, 'settings.json'), { defaultTools: ['-archive', '-history', '+history', '+extra', '-read'] });
+  const profile = { tools: ['read'] };
+  expect((await open(profile)).active()).toEqual(['extra', 'history']);
+  expect((await open({ ...profile, disallowedTools: ['extra'] })).active()).toEqual(['history']);
+  process.argv.push('--exclude-tools', 'hist*', '--tools', '-extra');
+  const child = await open(profile);
+  child.session.setActiveToolsByName(['read', 'archive', 'history', 'extra']);
+  expect(child.active()).toEqual([]);
+  expect(child.callable()).toEqual([]);
+  for (const name of ['read', 'archive', 'history', 'extra']) expect((await child.call(name)).error).toBe(true);
+});
+
+it('does not auto-activate opt-in or deferred overrides of built-in names', async () => {
+  plugin('override', `add('grep', { defaultActive: false }); add('ls', { exposure: 'deferred' });`);
+  const child = await open({ tools: ['grep', 'ls', 'find'] });
+  expect(child.active()).toEqual(['find']);
+});
+
+it('keeps negative History and Archive defaults effective even under indirect calls', async () => {
+  plugin('data', `add('archive'); add('history'); add('ok');`);
+  file(join(agent, 'settings.json'), { defaultTools: ['-memory_search', '-recall'] });
+  const child = await open({ tools: [] });
+  expect(child.active()).toEqual(['ok']);
+  expect(child.callable()).toEqual(['ok']);
   file(join(agent, 'settings.json'), { defaultTools: ['-memory_search', '-recall', '+history'] });
-  expect((await open(profile)).active()).toEqual(['history']);
-  process.argv.push('--exclude-tools', 'recall', '--tools', '-memory_search');
-  expect((await open(profile)).active()).toEqual([]);
+  expect((await open({ tools: [] })).active()).toEqual(['history', 'ok']);
+});
+
+it('applies CLI tool restrictions to the real SDK registry and nested calls', async () => {
+  plugin('tools', `add('extra', {
+    async execute(_id, _args, _signal, _update, ctx) {
+      const denied = await ctx.executeTool('late', {});
+      return denied.result;
+    }
+  });
+  pi.on('session_start', () => add('late', { exposure: 'deferred' }));`);
+  process.argv.push('--no-builtin-tools');
+  expect((await open()).active()).toEqual(['extra']);
+  process.argv.pop();
+  process.argv.push('--exclude-tools', 'late');
+  const child = await open({ tools: [] });
+  expect(child.callable()).toEqual(['extra']);
+  expect((await child.call('extra')).text).toBe('Tool late not found');
+  process.argv.push('--tools', 'read,write,extra');
+  expect((await open({ tools: ['read'] })).active()).toEqual(['extra', 'read']);
+  process.argv = [process.execPath, 'pi', '--no-tools'];
+  const none = await open();
+  expect(none.active()).toEqual([]);
+  expect(none.callable()).toEqual([]);
 });
 
 it('respects disabled CLI and settings resources', async () => {
@@ -243,41 +251,30 @@ it('respects disabled CLI and settings resources', async () => {
   expect((await open()).session.getToolDefinition('codemode')).toBeUndefined();
 });
 
-it('warns for orphaned selectors, refusing only unintentional zero-tool profiles', async () => {
-  const profile = { extensions: ['missing'], tools: ['ext:other', 'Typo'] };
-  await expect(open(profile)).rejects.toThrow(/zero tools.*Typo.*ext:other/);
-  expect((await open({ extensions: false, tools: [] })).active()).toEqual([]);
-  const child = await open({ ...profile, tools: ['read', ...profile.tools] });
-  expect(child.notify).toHaveBeenCalledTimes(3);
-  expect(child.active()).toEqual(['read']);
-});
-
-it('gates the effective source, even when a muted extension overrides a built-in or wins a late collision', async () => {
-  const first = plugin('first', `add('read'); add('duplicate'); pi.on('before_agent_start', () => {
+it('keeps denied overrides and late collisions out of the registry, even after reactivation', async () => {
+  plugin('first', `add('read'); add('duplicate'); pi.on('before_agent_start', () => {
     add('late', { exposure: 'deferred' }); pi.setActiveTools(['late', 'read', 'duplicate', 'ok']);
   });`);
-  const second = plugin('second', `add('duplicate'); add('late'); add('ok');`);
-  const child = await open({ tools: ['read', 'ext:second'], extensions: [first, second] });
-  expect(child.active()).toEqual(['late', 'ok']);
-  expect((await child.call('late')).error).toBe(true);
-  expect(child.session.getAllTools().find(t => t.name === 'late')?.sourceInfo.path).toBe(first);
+  plugin('second', `add('duplicate'); add('late'); add('ok');`);
+  const child = await open({ tools: ['read'], disallowedTools: ['read', 'late', 'duplicate'] });
+  expect(child.active()).toEqual(['ok']);
+  for (const name of ['late', 'duplicate', 'read']) {
+    expect((await child.call(name)).error).toBe(true);
+    expect(child.session.getToolDefinition(name)).toBeUndefined();
+  }
   expect(child.active()).toEqual(['ok']);
   expect(child.callable()).toEqual(['ok']);
   expect((await child.call('ok')).text).toBe('ok');
 });
 
 it('keeps direct opt-ins, deferred activations and late denials without filesystem, registry scans or rebuilds per call', async () => {
-  const path = plugin('lib', `add('optional', { defaultActive: false }); add('off', { defaultActive: false });
+  // Pi's MCP extension separately scans its registry on every tool_call.
+  process.argv.push('--no-mcp');
+  plugin('lib', `add('optional', { defaultActive: false }); add('off', { defaultActive: false });
     pi.on('session_start', () => add('later', { exposure: 'deferred' }));
-    pi.on('before_agent_start', () => { add('unwanted'); add('allowed', {defaultActive: false}); });`);
-  const manifest = realpathSync.native(file(join(cwd, '.pi/package.json'), {
-    name: '@test/pkg', pi: { extensions: ['./extensions'] },
-  }));
-  const reads = () => vi.mocked(readFileSync).mock.calls.filter(([file]) => file === manifest).length;
-  await open();
-  expect(reads()).toBe(0);
-  const child = await open({ tools: ['ext:pkg', 'ext:pkg/optional', 'ext:pkg/later', 'ext:pkg/allowed'], extensions: [path] });
-  expect(reads()).toBe(1);
+    pi.on('before_agent_start', () => { add('unwanted'); add('allowed'); });`);
+  file(join(agent, 'settings.json'), { defaultTools: ['+optional'] });
+  const child = await open({ tools: [], disallowedTools: ['unwanted'] });
   expect(child.active()).toEqual(['optional']);
   expect(child.callable()).toEqual(['later', 'optional']);
   child.session.setActiveToolsByName(['later', 'optional']);
@@ -297,12 +294,12 @@ it('keeps direct opt-ins, deferred activations and late denials without filesyst
   expect(rebuild).not.toHaveBeenCalled();
 });
 
-it('allows bare MCP servers without broadening extension selectors or re-admitting denied tools', async () => {
-  plugin('adapter', `add('mcp__test__one'); add('mcp__test__two'); add('mcp__test2__one'); add('sibling');
-    pi.on('session_start', () => pi.setActiveTools([...pi.getActiveTools(), 'codemode', 'tool_search']));`);
-  const child = await open({ tools: ['mcp__test', 'ext:absent'], disallowedTools: ['tool_search', 'mcp__test__two'] });
-  expect(child.active()).toEqual(['codemode', 'mcp__test__one']);
-  expect(child.callable()).toEqual(['mcp__test__one']);
+it('respects exact tool vetoes when an extension tries to reactivate tools', async () => {
+  plugin('adapter', `add('one'); add('two'); add('two_more');
+    pi.on('session_start', () => pi.setActiveTools([...pi.getActiveTools(), 'codemode', 'tool_search', 'two']));`);
+  const child = await open({ tools: [], disallowedTools: ['tool_search', 'two'] });
+  expect(child.active()).toEqual(['codemode', 'one', 'two_more']);
+  expect(child.callable()).toEqual(['one', 'two_more']);
 });
 
 it.each(['direct', 'codemode', 'deferred'])('gates real late MCP registrations (%s) and Code Mode calls', async exposure => {
@@ -310,7 +307,8 @@ it.each(['direct', 'codemode', 'deferred'])('gates real late MCP registrations (
     command: process.execPath, args: [fixture('e2e-mcp-stdio-server.mjs')], exposure,
   } } });
   plugin('helper', `add('helper'); add('read_mcp_resource'); add('mcp__other__echo');`);
-  const child = await open({ tools: ['ext:helper', 'mcp__server__e*o'] });
+  const child = await open({ tools: [], disallowedTools: ['mcp__server__secret', 'read_mcp_resource', 'mcp__other__echo'] });
+  expect(child.session.getToolDefinition('mcp__server__secret')).toBeUndefined();
   if (exposure === 'direct') {
     expect((await child.call('mcp__server__echo', { text: 'works' })).text).toContain('echo: works');
     expect((await child.call('mcp__server__secret')).error).toBe(true);

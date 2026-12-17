@@ -1,16 +1,9 @@
-import { existsSync } from 'node:fs';
-import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
-import {
-  CONFIG_DIR_NAME, getAgentDir, parseFrontmatter, withFileMutationQueue,
-} from '@earendil-works/pi-coding-agent';
 import { stripTerminalSequences } from '@earendil-works/pi-tui';
-import { settings as readSettings } from './profiles.ts';
 import { elapsed, short } from '../shared/activity.ts';
-import { active } from './records.ts';
+import { active, resumable } from './records.ts';
 import { conversation } from './conversation.ts';
-import { pick, snapshot, type Choice, type Watch } from './menu-view.ts';
-import { label, line, slug, targets, type API } from './ui.ts';
+import { pick, settingsPaths, snapshot, type Choice, type Watch } from './menu-view.ts';
+import { label, line, type API } from './ui.ts';
 import type { Context, Job, Profile, Settings } from './types.ts';
 
 function summary(job: Job, settings: Settings) {
@@ -24,22 +17,18 @@ function summary(job: Job, settings: Settings) {
   ].filter(Boolean).join(' '));
 }
 
-function localFile(path: string | undefined, roots: string[]) {
-  return path && roots.some(root => dirname(path) === join(root, 'agents'));
-}
-
-function actions(item: Job | Profile, roots: string[]) {
-  if (!('status' in item)) {
-    const options = item.enabled === false ? ['Enable', 'Edit'] : ['Message', 'Disable', 'Edit'];
-    if (localFile(item.path, roots)) options.push('Delete');
-    return options;
-  }
+function actions(item: Job | Profile) {
+  if (!('status' in item)) return item.enabled === false ? [] : ['Message'];
   const job = item;
-  const actions = ['Conversation'];
-  if (!job.owner && active(job)) actions.push('Steer', 'Stop');
-  if (!job.owner && active(job) && !job.background && job.detached) actions.push('Detach');
-  if (!job.owner && !active(job) && !job.worktreeLost && !job.abandoned && job.settled !== false && (job.session || job.sessionFile)) actions.push('Resume');
-  return actions;
+  const choices = ['Conversation'];
+  if (job.owner) return choices;
+  if (active(job)) {
+    choices.push('Steer', 'Stop');
+    if (!job.background && job.detached) choices.push('Detach');
+  } else if (!job.abandoned && job.settled !== false && resumable(job)) {
+    choices.push('Resume');
+  }
+  return choices;
 }
 
 async function inspect(ctx: Context, app: API, job: Job, action: string) {
@@ -60,95 +49,44 @@ async function inspect(ctx: Context, app: API, job: Job, action: string) {
   } else {
     const message = (await ctx.ui.editor(`${action} ${name}`))?.trim();
     if (!message) return;
-    if (!current()) return ctx.ui.notify('Agent changed. Reopen /agents.');
-    if (action === 'Resume') await app.mention(ctx, job.id, message);
+    if (!current() || !actions(job).includes(action)) return ctx.ui.notify('Agent changed. Reopen /agents.');
+    if (action === 'Resume') launch(ctx, app, job, message);
     else ctx.ui.notify(app.steer(job.id, message) ? 'Message sent' : 'Agent no longer running');
   }
 }
 
-function markdown({ prompt, path, ...profile }: Profile) {
-  const fields = Object.entries(profile).filter(([, value]) => value !== undefined);
-  const snake = (key: string) => key.replace(/[A-Z]/g, c => '_' + c.toLowerCase());
-  const header = fields.map(([key, value]) => `${snake(key)}: ${JSON.stringify(value)}`);
-  return `---\n${header.join('\n')}\n---\n\n${prompt}\n`;
+function launch(ctx: Context, app: API, item: Profile | Job, message: string) {
+  try { app.launch(ctx, item, message); }
+  catch (error) { ctx.ui.notify(line(String(error)), 'error'); }
 }
 
-function toggle(text: string, enabled: boolean) {
-  const opening = /^\uFEFF?---[ \t]*(\r?\n)/;
-  const setting = `enabled: ${enabled}`;
-  if (!opening.test(text)) return `---\n${setting}\n---\n${text}`;
-  const [header] = text.split(/(?<=\n)(?=---)/, 1);
-  const key = /^enabled:[ \t]*(?:true|false)\b/im;
-  const next = key.test(header) ? header.replace(key, setting) : header.replace(opening, `$&${setting}$1`);
-  return next + text.slice(header.length);
-}
-
-async function dialogs(ctx: Context, app: API, roots: string[]): Promise<Choice | undefined> {
+async function dialogs(ctx: Context, app: API): Promise<Choice | undefined> {
   const jobs = app.list().toSorted((a, b) => Number(active(b)) - Number(active(a)));
   const fleet = jobs.map((job, i) => `${i + 1}. ${summary(job, app.settings)}`);
   const profiles = app.profiles();
   const rows = profiles.map(p => line(`${p.name}${p.enabled === false ? ' (disabled)' : ''} · ${p.description}`));
-  const options = [...fleet, 'Create agent', 'Settings', 'Effective settings', ...rows];
-  const page = await ctx.ui.select('Fleet & agent profiles · Esc for @main', options);
+  const options = [...fleet, 'Settings', ...rows];
+  const page = await ctx.ui.select('Agent runs & profiles', options);
   if (!page || !options.includes(page)) return;
-  if (page === 'Effective settings') {
-    await ctx.ui.editor('Settings (snapshot)', JSON.stringify(app.settings, null, 2));
+  if (page === 'Settings') {
+    await ctx.ui.select('Effective settings · read-only', [
+      ...Object.entries(app.settings).map(([key, value]) => line(`${key}: ${value}`)), ...settingsPaths(ctx).map(line),
+    ]);
     return;
   }
   const item = fleet.includes(page) ? jobs[fleet.indexOf(page)] : profiles[rows.indexOf(page)];
-  if (!item) return { action: 'Edit', settings: page === 'Settings' };
-  const choices = actions(item, roots);
+  const choices = actions(item);
   if ('status' in item) choices.splice(1, 0, 'Details & usage');
   const title = 'status' in item ? summary(item, app.settings) : line(item.path ?? `${item.name} · built-in`);
-  const action = await ctx.ui.select(title, choices);
+  const action = await ctx.ui.select(title, choices.length ? choices : ['Close']);
   if (action && choices.includes(action)) return { action, item };
 }
 
 export async function menu(ctx: Context, app: API, watch?: Watch) {
-  const roots = [getAgentDir()];
-  if (ctx.isProjectTrusted()) roots.push(join(ctx.cwd, CONFIG_DIR_NAME), join(ctx.cwd, '.agents'));
-  const choice = ctx.mode === 'tui' ? await pick(ctx, app, item => actions(item, roots), conversation, watch)
-    : await dialogs(ctx, app, roots);
+  const choice = ctx.mode === 'tui' ? await pick(ctx, app, actions, conversation, watch) : await dialogs(ctx, app);
   if (!choice) return;
-  const { action, item, settings } = choice;
-  if (item && 'status' in item) return inspect(ctx, app, item, action);
-  const profile = item;
-  const source = profile?.path;
-  const local = source && localFile(source, roots);
-  if (action === 'Message' && profile && profile.enabled !== false) {
-    const handle = slug(profile.name);
-    const message = (await ctx.ui.editor(`Message @${handle}`))?.trim();
-    if (message && targets(app).has(handle)) await app.mention(ctx, handle, message);
-    return;
-  }
-  const root = local ? dirname(source) : await ctx.ui.select('Save in', roots.slice(0, 2));
-  if (!root || (!local && !roots.slice(0, 2).includes(root))) return;
-  const name = profile?.name ?? (settings ? 'subagents' : await ctx.ui.input('Agent name'));
-  if (!name) return;
-  if (!/^[\w-]+$/.test(name) && !local) throw new Error('Use letters, numbers, - or _');
-  const file = local ? source : join(root, settings ? 'subagents.json' : `agents/${name}.md`);
-  const original = existsSync(file) ? await readFile(file, 'utf8') : undefined;
-  if (!settings && !local && original !== undefined) throw new Error(`Already exists: ${file}`);
-  const text = original ?? (settings ? '{}' : source ? await readFile(source, 'utf8') : markdown(profile ?? {
-    name, description: 'Describe when to delegate here', prompt: 'Write instructions here.',
-  }));
-  let next: string | undefined;
-  if (action === 'Delete') {
-    if (!await ctx.ui.confirm('Delete agent?', line(file))) return;
-  } else {
-    next = action === 'Edit' ? await ctx.ui.editor(line(file), text) : toggle(text, action === 'Enable');
-    if (next === undefined || next === original) return;
-    if (settings) {
-      const config = JSON.parse(next);
-      if (!config || typeof config !== 'object' || Array.isArray(config)) throw new Error('Expected a JSON object');
-    } else parseFrontmatter(next);
-  }
-  await withFileMutationQueue(file, async () => {
-    if (original !== undefined && await readFile(file, 'utf8') !== original) throw new Error(`Changed: ${file}`);
-    if (next === undefined) return unlink(file);
-    await mkdir(dirname(file), { recursive: true });
-    await writeFile(file, next, { flag: original === undefined ? 'wx' : 'w' });
-  });
-  if (settings) Object.assign(app.settings, readSettings(ctx.cwd, ctx.isProjectTrusted()));
-  ctx.ui.notify(`Updated ${line(file)}. Use /reload to refresh tools.`);
+  const { action, item } = choice;
+  if ('status' in item) return inspect(ctx, app, item, action);
+  const message = (await ctx.ui.editor(`Message ${line(item.name)}`))?.trim();
+  if (message) launch(ctx, app, item, message);
 }

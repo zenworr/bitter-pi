@@ -16,7 +16,7 @@ const user = (sm: SessionManager, content: string) => sm.appendMessage({ role: '
 
 // Only the child talks to the scripted provider. Drive the real parent extension's registered tools.
 async function setup(settings = {}) {
-  const { cwd, agentDir, sessionDir, profile } = project(settings);
+  const { cwd, agentDir, sessionDir, profile, extensions } = project(settings);
   const previous = process.cwd();
   let parent: AgentSession;
   async function close() {
@@ -28,9 +28,11 @@ async function setup(settings = {}) {
     finally { process.chdir(previous); vi.unstubAllEnvs(); }
   });
   process.chdir(cwd);
-  vi.stubEnv('HOME', agentDir).stubEnv('PI_CODING_AGENT_DIR', agentDir).stubEnv('PI_CODING_AGENT_SESSION_DIR', sessionDir);
-  const configure = (model = 'reviewer', extensions = 'false') =>
-    profile('audit', `model: [faux/${model}]\ntools: read\nextensions: ${extensions}\nskills: false`);
+  vi.stubEnv('HOME', agentDir).stubEnv('PI_CODING_AGENT_DIR', agentDir).stubEnv('PI_CODING_AGENT_SESSION_DIR', sessionDir).stubEnv('PI_OFFLINE', '1');
+  const configure = (model = 'reviewer', extension?: string) => {
+    if (extension) extensions(extension);
+    profile('audit', `model: [faux/${model}]\ntools: read\nextensions: ${!!extension}\nskills: false`);
+  };
   configure();
   const faux = fauxProvider({ models: [{ id: 'parent' }, { id: 'reviewer', reasoning: true }] });
   const modelRuntime = await ModelRuntime.create({ refreshOnCreate: false, modelsPath: null });
@@ -40,7 +42,7 @@ async function setup(settings = {}) {
   async function open(sessionManager: SessionManager) {
     const settingsManager = SettingsManager.inMemory({}, { projectTrusted: true });
     const resourceLoader = new DefaultResourceLoader({
-      cwd, agentDir, settingsManager, extensionFactories: [agents], noContextFiles: true, noSkills: true,
+      cwd, agentDir, settingsManager, noExtensions: true, extensionFactories: [agents], noContextFiles: true, noSkills: true,
     });
     await resourceLoader.reload();
     ({ session: parent } = await createAgentSession({
@@ -85,7 +87,7 @@ function trackJobs() {
 }
 
 it.each([false, true])('refreshes once after queue promotion, before preflight finishes (final save throws: %s)', async fail => {
-  const t = await setup({ maxConcurrentForeground: 1 });
+  const t = await setup({ maxConcurrent: 1 });
   const spawn = vi.spyOn(Agents.prototype, 'spawn');
   onTestFinished(() => spawn.mockRestore());
   const launch = (prompt: string) => t.call('agent', { prompt, description: prompt, subagent_type: 'audit', run_in_background: false });
@@ -232,44 +234,34 @@ it('forgets pre-compaction context without clearing invocation usage', async () 
   expect(current().runTokens).toBeGreaterThan(0);
 });
 
-it.each([false, true])('revalidates model scope on unpinned resume (cold: %s)', async cold => {
-  const t = await setup({ scopeModels: true });
-  t.profile('audit', 'tools: read\nextensions: false\nskills: false');
-  const { id } = await t.agent();
-  writeFileSync(join(t.cwd, '.pi/settings.json'), JSON.stringify({ enabledModels: ['faux/reviewer'] }));
-  if (cold) await t.restart();
-  expect(await t.agent('refuse', id)).toMatchObject({ status: 'error', error: expect.stringContaining('not in scope') });
-  expect(t.faux.state.callCount).toBe(1);
-  expect(await t.result(id)).toMatchObject({ result: 'answer one' });
-});
-
-it('scopes live and cold ID, handle and alias lookups to the dispatch branch', async () => {
+it('scopes live and cold ID and handle lookups to the dispatch branch', async () => {
   const t = await setup();
   const root = t.parent.sessionManager.getLeafId()!;
   user(t.parent.sessionManager, 'dispatch');
   const first = await t.agent();
-  expect(first).toMatchObject({ status: 'completed', handle: 'audit', alias: 'review', result: 'answer one' });
+  expect(first).toMatchObject({ status: 'completed', handle: 'review', result: 'answer one' });
   const leaf = t.parent.sessionManager.getLeafId()!;
   for (const saved of [false, true]) {
     if (saved) await t.restart();
     const paths = [];
-    for (const ref of [first.id, 'Audit', 'REVIEW']) {
+    for (const ref of [first.id, 'REVIEW']) {
       const output = await t.result(ref);
       expect(output).toMatchObject({ id: first.id, result: 'answer one', ...(saved && { saved: true }) });
       const file = await t.history(ref);
       expect(texts(file)).toEqual(['first task', 'answer one']);
       paths.push(file);
     }
+    expect(await t.result('audit')).toMatchObject({ status: 'error' });
     await t.parent.navigateTree(root);
     for (const file of paths) expect(existsSync(file)).toBe(false);
-    for (const ref of [first.id, 'audit', 'review']) {
+    for (const ref of [first.id, 'review']) {
       await expect(t.history(ref)).rejects.toThrow('unavailable');
       expect(await t.result(ref)).toMatchObject({ status: 'error' });
     }
     await t.parent.navigateTree(leaf);
     expect(await t.result(first.id)).toMatchObject({ result: 'answer one' });
   }
-  expect(await t.agent('another')).toMatchObject({ handle: 'audit-2', alias: 'review-2' });
+  expect(await t.agent('another')).toMatchObject({ handle: 'review-2' });
 });
 
 it('returns the earlier branch result by ID as well as handle, never the later live continuation', async () => {
@@ -279,7 +271,7 @@ it('returns the earlier branch result by ID as well as handle, never the later l
   user(t.parent.sessionManager, 'dispatch follow-up');
   expect(await t.agent('follow-up', id)).toMatchObject({ result: 'answer two' });
   await t.parent.navigateTree(checkpoint);
-  for (const ref of ['audit', id]) {
+  for (const ref of ['review', id]) {
     await expect(t.history(ref)).rejects.toThrow('unavailable');
     expect(await t.result(ref), ref).toMatchObject({ id, result: 'answer one', saved: true });
   }
@@ -296,7 +288,7 @@ it('reopens the saved selection even if the new list default is unavailable', as
 it('does not silently reuse a live tool surface after a profile tightens', async () => {
   const t = await setup();
   const { id } = await t.agent();
-  t.profile('audit', 'model: [faux/reviewer]\ntools: none\nextensions: false\nskills: false');
+  t.profile('audit', 'model: [faux/reviewer]\ntools: []\nextensions: false\nskills: false');
   expect(await t.agent('decline', id)).toMatchObject({ status: 'error' });
   expect(t.faux.state.callCount).toBe(1);
   t.configure();
@@ -304,7 +296,7 @@ it('does not silently reuse a live tool surface after a profile tightens', async
 });
 
 it('does not strand the fleet, hold a slot or issue a request when its first checkpoint fails', async () => {
-  const t = await setup();
+  const t = await setup({ maxConcurrent: 1 });
   const write = vi.spyOn(t.parent.sessionManager, 'appendCustomEntry').mockImplementationOnce(() => { throw Error('disk full'); });
   try {
     const launch = await t.call('agent', { prompt: 'first', description: 'failed write', subagent_type: 'audit' });
@@ -343,7 +335,7 @@ it('forks the child once for a cloned parent, retaining its leaf, model, thinkin
   expect(copy.getEntries().slice(0, old.getEntries().length)).toEqual(old.getEntries());
   expect(t.saved().sessionLeaf).toBe(copy.getLeafId());
   await t.restart();
-  expect(await t.agent('more', 'Audit')).toMatchObject({ id, result: 'last answer' });
+  expect(await t.agent('more', 'Review')).toMatchObject({ id, result: 'last answer' });
   expect(t.saved().sessionFile).toBe(file);
   expect(read(source)).toBe(original);
 });
@@ -404,13 +396,50 @@ it('keeps the original parent grant on live resume, but cannot regrant it on col
   }));
   const { id } = await t.agent('start', undefined, { inherit_context: true });
   user(t.parent.sessionManager, 'later parent');
-  expect(await t.agent('live', 'audit')).toMatchObject({ id, result: 'read' });
+  expect(await t.agent('live', 'review')).toMatchObject({ id, result: 'read' });
   expect(snapshots).toEqual([['original parent'], ['original parent']]);
   for (const path of paths) expect(existsSync(path)).toBe(false);
   await t.restart();
   expect(await t.agent('reopen', id, { inherit_context: true })).toMatchObject({ id, result: 'cold' });
   expect(grants).toEqual([true, true, false]);
 });
+
+it('restores a queued cold resume rejected after navigation on its own branch', async () => {
+  const t = await setup({ maxConcurrent: 1 });
+  const { id } = await t.agent();
+  await t.restart();
+  const tree = t.parent.sessionManager, root = tree.getBranch()[0].id;
+  const release = Promise.withResolvers<void>(), entered = Promise.withResolvers<void>();
+  t.faux.setResponses([async () => { entered.resolve(); await release.promise; return fauxAssistantMessage('ok'); }]);
+  const first = t.agent('occupy slot');
+  try {
+    await entered.promise;
+    t.configure('missing');
+    const resume = t.agent('reopen', id);
+    expect(t.saved()).toMatchObject({ id, status: 'queued' });
+    const dispatch = tree.getLeafId()!;
+    await t.parent.navigateTree(root);
+    release.resolve();
+    await first;
+    expect(await resume).toMatchObject({ status: 'error' });
+    expect(t.records().some(r => r.id === id)).toBe(false);
+    await t.parent.navigateTree(dispatch);
+    expect(await t.result(id)).toMatchObject({ id, status: 'completed', result: 'answer one' });
+    await t.restart();
+    expect(await t.result(id)).toMatchObject({ id, status: 'completed', result: 'answer one' });
+  } finally { release.resolve(); }
+});
+
+it.each([{ worktreeLost: true }, { cwd: '/old/checkout' }, { disallowedTools: ['bash'] }])(
+  'will not resume a saved run with retired environment requirements %j in the parent directory', async legacy => {
+    const t = await setup();
+    const { id } = await t.agent();
+    t.parent.sessionManager.appendCustomEntry('subagents:record', { ...t.saved(), ...legacy });
+    await t.restart();
+    expect(await t.agent('unsafe', id)).toMatchObject({ status: 'error', error: 'No resumable agent session.' });
+    expect(await t.result(id)).toMatchObject({ id, result: 'answer one', saved: true });
+    expect(t.faux.state.callCount).toBe(1);
+  });
 
 it.each(['running', 'completed'])('never exports a legacy %s record lacking a leaf', async status => {
   const t = await setup();
@@ -443,7 +472,7 @@ it.each(['deleted', 'empty', 'truncated', 'malformed tail', 'malformed message',
     expect(refused).toMatchObject({ status: 'error' });
     expect(await t.result(id)).toMatchObject({ saved: true, result: 'answer one' });
     if (damage === 'deleted') {
-      expect(await t.agent('replacement')).toMatchObject({ handle: 'audit', alias: 'review' });
+      expect(await t.agent('replacement')).toMatchObject({ handle: 'review' });
     } else {
       writeFileSync(file, original);
       expect(await t.agent('retry', 'review')).toMatchObject({ id, result: 'answer two' });

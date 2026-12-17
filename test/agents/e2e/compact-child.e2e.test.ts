@@ -3,16 +3,17 @@ import { join } from 'node:path';
 import { setImmediate } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { fauxToolCall } from '@earendil-works/pi-ai';
+import { SessionManager } from '@earendil-works/pi-coding-agent';
 import { expect, it } from 'vitest';
 import { agentCall, firstUserText, isSubagentContext, project, runPrintMode, toolResults, tools } from '../helpers/print-mode-runner.ts';
 
 it('foreground agent returns the delayed final answer after compact', async () => {
-  const workspace = project({ rememberAgents: false });
+  const workspace = project();
   const extension = fileURLToPath(new URL('../../../extensions/session.ts', import.meta.url));
-  workspace.profile('worker', `extensions: ${extension}\ntools: read`);
+  workspace.profile('worker', 'tools: read');
   // Cut inside the child's first turn so even a fresh child gets a real Pi summary.
   writeFileSync(join(workspace.agentDir, 'settings.json'), JSON.stringify({
-    compaction: { enabled: false, keepRecentTokens: 1 },
+    extensions: [extension], compaction: { enabled: false, keepRecentTokens: 1 },
   }));
   const call = agentCall({ subagent_type: 'worker', prompt: 'Investigate Z71.', description: 'review', run_in_background: false });
   const final = 'Delayed child answer X203';
@@ -44,12 +45,14 @@ it('foreground agent returns the delayed final answer after compact', async () =
   const entries = run.parentSession.sessionManager.getEntries();
   const record = entries.findLast(e => e.type === 'custom' && e.customType === 'subagents:record');
   if (record?.type !== 'custom') throw Error('Missing child record');
-  const { id } = record.data as { id: string };
-  const { session } = run.manager.getRecord(id) as { session: typeof run.parentSession };
-  const summary = session.sessionManager.getEntries().find(e => e.type === 'compaction');
+  const saved = SessionManager.open((record.data as { sessionFile: string }).sessionFile).getEntries();
+  const summary = saved.find(e => e.type === 'compaction');
   expect(summary?.usage?.totalTokens).toBeGreaterThan(0);
-  const { total: totalTokens, ...tokens } = session.getSessionStats().tokens;
-  const usage = { ...tokens, totalTokens };
+  const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 };
+  for (const e of saved) {
+    const u = e.type === 'message' && 'usage' in e.message ? e.message.usage : 'usage' in e ? e.usage : undefined;
+    if (u) for (const key of Object.keys(usage) as (keyof typeof usage)[]) usage[key] += u[key];
+  }
   expect(record.data).toMatchObject({ ownUsage: usage, usage });
   expect(entries.filter(e => e.type === 'usage')).toMatchObject([{ kind: 'subagent', provider: 'faux', model: 'faux-1', usage }]);
 });

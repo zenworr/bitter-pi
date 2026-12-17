@@ -1,5 +1,5 @@
 // Offline layout and replay cost with real Pi components, not terminal I/O.
-// node --expose-gc benchmarks/visual.mjs
+// node --experimental-transform-types --expose-gc benchmarks/visual.mjs
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -32,7 +32,7 @@ const snapshot = { model: { provider: 'offline', id: 'example-1', thinking: 'hig
 const id = 'job_00000000-0000-4000-8000-000000000000';
 const done = { id, kind: 'job', label: 'Run checks', state: 'finished', durationMs: 4560, reason: 'exit', exitCode: 0 };
 const cases = [
-  ['agent', { prompt: 'Check the release notes.', description: 'Check release notes', subagent_type: 'worker' },
+  ['agent', { prompt: 'Check the release notes.', name: 'worker-1', subagent_type: 'worker' },
     'Agent ID: abc123 (worker-1) · background · running', { status: 'running', name: 'worker-1' }],
   ['agent_result', { agent_id: 'worker-1' }, 'Agent: abc123 (Check release notes)\nType: worker | Status: completed\nVerified.', { status: 'completed', name: 'worker-1', preview: 9, tokens: 41200 }],
   ['job_read', { id }, { ...done, output: 'ok\n'.repeat(100), cursor: 300 }],
@@ -87,7 +87,9 @@ const agents = Array.from({ length: 500 }, (_, i) => ({ id: `agent-${i}`, handle
   description: `Review test fixtures for compacted sessions ${i}`, status: i < 2 ? 'running' : 'completed',
   startedAt: Date.now() - 124000, completedAt: i < 2 ? undefined : Date.now() - 19000, model: { id: 'gpt-6.3-astra' },
   thinking: 'high', turns: 9, runTokens: 41983, contextPercent: 64, runTools: 8, lastTool: 'bash', ownUsage: { totalTokens: 132047, cost: { total: 1.32456 } } }));
-const app = { settings: { showModel: true, showCost: true }, list: () => agents.slice(), profiles: () => [] };
+const app = { settings: { widgetMode: 'all', showModel: true, showCost: true },
+  list: () => agents.slice(), profiles: () => [],
+  launch(_ctx, _jobOrProfile, _message) { assert.fail('Unexpected agent launch'); } };
 const jobs = Array.from({ length: 500 }, (_, i) => ({ ...done, id: `job_${i}`, startedAt: Date.now() - 10000,
   state: i < 2 ? 'running' : 'finished', endedAt: i < 2 ? undefined : Date.now(), bytes: 53691, label: `Check test fixtures · ${i}` }));
 const items = new Map(jobs.map(x => [x.id, x]));
@@ -146,7 +148,7 @@ let panel;
 const screen = { theme, setStatus: noop, addAutocompleteProvider: noop,
   setWidget(_, build) { panel = build?.(tui, theme); } };
 const live = agents.slice(0, 100).map(row => ({ ...row, background: true, status: 'running' }));
-const fleet = ui({ ...pi, on: (k, fn) => { handlers[k] = fn; } }, { ...app, list: () => live, settings: { ...app.settings, widgetMode: 'all' } });
+const fleet = ui({ ...pi, on: (k, fn) => { handlers[k] = fn; } }, { ...app, list: () => live });
 await handlers.session_start({}, { mode: 'tui', hasUI: true, ui: screen });
 fleet.refresh();
 const active = jobs.slice(0, 100).map((j, i) => ({ ...j, kind: i % 2 ? 'watch' : 'job', state: i % 2 ? 'waiting' : 'running',

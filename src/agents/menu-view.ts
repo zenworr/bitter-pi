@@ -1,3 +1,5 @@
+import { join } from 'node:path';
+import { CONFIG_DIR_NAME, getAgentDir } from '@earendil-works/pi-coding-agent';
 import { getSelectPageIndex, isKeyRelease, matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi } from '@earendil-works/pi-tui';
 import { cell, elapsed, hints, money, short } from '../shared/activity.ts';
 import { active, summary } from './records.ts';
@@ -6,7 +8,7 @@ import type { Context, Job, Profile, Settings } from './types.ts';
 
 type Item = Job | Profile;
 type Theme = Context['ui']['theme'];
-export type Choice = { item?: Item; settings?: boolean; action: string };
+export type Choice = { item: Item; action: string };
 export type Watch = (listener?: (jobs: Job[]) => void) => void;
 const tabs = ['Runs', 'Profiles', 'Settings'];
 const groups = ['Running', 'Queued', 'Recent'];
@@ -16,11 +18,11 @@ const time = (j: Job) => j.completedAt ?? j.startedAt;
 // invalidate the frame then. Only in-flight jobs have changing counters.
 function observe(j: Job) {
   const { status, startedAt, completedAt, background, turns, runTokens, runTools, lastTool, contextPercent, detached, model } = j;
-  const cost = j.ownUsage?.cost?.total, total = j.usage?.totalTokens;
+  const cost = j.ownUsage?.cost?.total, total = j.usage?.totalTokens, settled = j.settled;
   return () => j.status !== status || j.startedAt !== startedAt || j.completedAt !== completedAt
     || j.background !== background || j.turns !== turns
     || j.runTokens !== runTokens || j.runTools !== runTools || j.lastTool !== lastTool || j.contextPercent !== contextPercent
-    || j.detached !== detached || j.model !== model || j.ownUsage?.cost?.total !== cost || j.usage?.totalTokens !== total;
+    || j.settled !== settled || j.detached !== detached || j.model !== model || j.ownUsage?.cost?.total !== cost || j.usage?.totalTokens !== total;
 }
 const clean = (s: string) => line(s.slice(0, 512).toWellFormed()) + (s.length > 512 ? '…' : '');
 const clamp = (n: number, max: number) => Math.max(0, Math.min(n, max));
@@ -47,20 +49,15 @@ const mark = {
 // Deliberately exclude the live session, provider data and transcript. Only
 // serialize a snapshot on request, never while rendering the fleet.
 export function snapshot(job: Job) {
-  const { turns, runTokens, runTools, sessionFile, outputFile, result, error } = job;
-  return JSON.stringify({ ...summary(job, false), turns, runTokens, runTools, sessionFile, outputFile, error, result,
-    worktree: recovery(job) },
+  const { turns, runTokens, runTools, sessionFile, result, error } = job;
+  return JSON.stringify({ ...summary(job, false), turns, runTokens, runTools, sessionFile, error, result },
     (_, v) => typeof v === 'string' && v.length > 4096 ? v.slice(0, 4096) + '…' : v, 2);
 }
 
-// Worktree cleanup appends its recovery note *after* the conversation and
-// possibly a very long answer. Don't lose the path or branch in a head preview.
-function recovery(job: Job) {
-  if (!job.worktreeLost || !job.result) return;
-  const tail = job.result.slice(-16384);
-  const kept = tail.lastIndexOf('\n\nWorktree kept at '), saved = tail.lastIndexOf('\n\nChanges saved to branch ');
-  const start = saved >= 0 ? saved : kept;
-  return start < 0 ? undefined : tail.slice(start + 2, start + 4098);
+export function settingsPaths(ctx: Context) {
+  const paths = [join(getAgentDir(), 'subagents.json')];
+  if (ctx.isProjectTrusted()) paths.push(join(ctx.cwd, CONFIG_DIR_NAME, 'subagents.json'));
+  return paths;
 }
 
 function format(value: unknown): string {
@@ -68,7 +65,7 @@ function format(value: unknown): string {
   return typeof value === 'boolean' ? value ? 'on' : 'off' : clean(String(value));
 }
 
-function details(item: Item | undefined, settings: Settings, width: number, theme: Theme, now: number) {
+function details(ctx: Context, item: Item | undefined, settings: Settings, width: number, theme: Theme, now: number) {
   const rows: string[] = [];
   const size = Math.min(item ? 13 : 25, Math.floor(width * 0.48));
   function field(key: string, value: unknown) {
@@ -79,8 +76,10 @@ function details(item: Item | undefined, settings: Settings, width: number, them
     else rows.push(theme.fg('muted', cell(key, size)) + '  ' + text);
   }
   if (!item) {
-    rows.push(theme.bold('Effective settings'));
-    for (const [k, v] of Object.entries(settings)) field(k, v ?? 'default');
+    rows.push(theme.bold('Effective settings') + theme.fg('dim', ' · read-only'));
+    for (const [k, v] of Object.entries(settings)) field(k, v);
+    rows.push(theme.bold('Settings files'));
+    for (const path of settingsPaths(ctx)) rows.push(theme.fg('muted', clean(path)));
   } else if (!('status' in item)) {
     const { name, description, prompt, path, enabled, ...fields } = item;
     rows.push(theme.fg('text', clean(description)));
@@ -117,9 +116,6 @@ function details(item: Item | undefined, settings: Settings, width: number, them
     field('Profile', j.type);
     field('ID', j.id);
     field('Session', j.sessionFile);
-    field('Output file', j.outputFile);
-    const note = recovery(j);
-    if (note) rows.push(theme.fg('accent', 'Worktree'), theme.fg('text', line(note)));
     field('Result', j.result);
   }
   return rows.flatMap(row => visibleWidth(row) <= width ? row : wrapTextWithAnsi(row, Math.max(2, width)));
@@ -187,15 +183,14 @@ export function pick(ctx: Context, app: API, actions: (item: Item) => string[],
 
     function list(width: number, now: number) {
       const rows: string[] = [];
-      const pos = cursor[tab], count = tab ? profiles!.length + 1 : runs.length;
-      if (!count) return [theme.fg('muted', 'No runs yet. Start an agent from Profiles.')];
+      const pos = cursor[tab], count = tab ? profiles!.length : runs.length;
+      if (!count) return [theme.fg('muted', tab ? 'No profiles available.' : 'No runs yet. Start an agent from Profiles.')];
       const start = clamp(pos - Math.floor(page / 2), count - page);
       let prev = -1;
       for (let i = start; i < Math.min(count, start + page); i++) {
         const prefix = i === pos ? accent('› ') : '  ';
         if (tab === 1) {
           const p = profiles![i];
-          if (!p) { rows.push(prefix + theme.fg('accent', '+ Create agent')); continue; }
           const disabled = p.enabled === false;
           const title = cell(clean(p.name), Math.min(24, Math.max(8, Math.floor(width * 0.36))));
           rows.push(prefix + (i === pos ? accent(title) : theme.fg(disabled ? 'dim' : 'text', title))
@@ -248,30 +243,33 @@ export function pick(ctx: Context, app: API, actions: (item: Item) => string[],
         help = 'Esc back';
       } else if (item || tab === 2) {
         page = clamp(h - 8, 18) || 1;
-        body ??= raw ? wrapTextWithAnsi(raw, Math.max(2, width)) : details(item, app.settings, width, theme, now);
+        body ??= raw ? wrapTextWithAnsi(raw, Math.max(2, width)) : details(ctx, item, app.settings, width, theme, now);
         maxScroll = Math.max(0, body.length - page);
         scroll = clamp(scroll, maxScroll);
         rows.push(...body.slice(scroll, scroll + page));
         if (raw) help = '↑↓ scroll  Esc back';
-        else if (!item) help = narrow ? 'Tab  ↑↓  ↵ edit  Esc' : 'Tab/←→ tabs  ↑↓ scroll  Enter edit  Esc close';
+        else if (!item) help = narrow ? 'Tab  ↑↓  Esc' : 'Tab/←→ tabs  ↑↓ scroll  Esc close';
+        else if (!action) help = '↑↓ scroll  Esc back';
         else {
           const options = actions(item);
           const button = (a: string) => {
-            const color = a === 'Delete' || a === 'Stop' ? 'error' : a === action ? 'accent' : 'muted';
+            const color = a === 'Stop' ? 'error' : a === action ? 'accent' : 'muted';
             return a === action ? theme.bold(theme.fg(color, '› ' + a)) : theme.fg(color, a);
           };
           const bar = options.map(button).join('   ');
           rows.push(visibleWidth(bar) <= width ? bar : button(action) + dim(`  ${options.indexOf(action) + 1}/${options.length}`));
           const extra = 'status' in item ? (width >= 73 ? '  c conversation  v raw' : '  v raw') : '';
-          help = width < 36 ? '←→  ↵  ↑↓  Esc' : (narrow ? '←→ action  ↵  ↑↓' : '←→ action  Enter  ↑↓ scroll') + extra + '  Esc back';
+          const cycle = options.length > 1 ? '←→ action  ' : '';
+          help = width < 36 ? (cycle ? '←→  ' : '') + '↵  ↑↓  Esc'
+            : cycle + (narrow ? '↵  ↑↓' : 'Enter  ↑↓ scroll') + extra + '  Esc back';
         }
         if (maxScroll && !narrow) rows[0] += dim(`  ${scroll + 1}–${scroll + page}/${body.length}`);
       } else {
         page = clamp(h - (tab ? 7 : 10), 14) || 1;
         rows.push(...list(width, now));
-        const total = tab ? profiles!.length + 1 : runs.length;
+        const total = tab ? profiles!.length : runs.length;
         if (total > page) rows[0] += dim(`   ${cursor[tab] + 1}/${total}`);
-        help = narrow ? 'Tab  ↑↓  ↵ open  Esc' : 'Tab/←→ tabs  ↑↓ select  Enter open  Esc close';
+        help = !total ? 'Tab/←→ tabs  Esc close' : narrow ? 'Tab  ↑↓  ↵ open  Esc' : 'Tab/←→ tabs  ↑↓ select  Enter open  Esc close';
         if (width >= 68 && total > page) help += '  PgUp/Dn page';
       }
       rows.push(dim(hint(help)));
@@ -293,6 +291,7 @@ export function pick(ctx: Context, app: API, actions: (item: Item) => string[],
         const delta = left ? -1 : 1;
         if (item) {
           const options = actions(item);
+          if (options.length < 2) return;
           action = options[(options.indexOf(action) + delta + options.length) % options.length];
         } else {
           tab = (tab + delta + tabs.length) % tabs.length;
@@ -313,17 +312,16 @@ export function pick(ctx: Context, app: API, actions: (item: Item) => string[],
         if (item) {
           if (action === 'Conversation' && 'status' in item) return void view(item);
           if (actions(item).includes(action)) return done({ item, action });
-        } else if (tab === 2) return done({ action: 'Edit', settings: true });
-        else {
+        } else if (tab !== 2) {
           item = tab ? profiles![cursor[1]] : runs[cursor[0]];
-          if (!item) return tab ? done({ action: 'Edit' }) : undefined;
-          action = actions(item)[0];
+          if (!item) return;
+          action = actions(item)[0] ?? '';
           scroll = 0; body = undefined;
         }
       } else {
         const reading = item || tab === 2;
         const pos = reading ? scroll : cursor[tab];
-        const max = reading ? maxScroll : tab ? profiles!.length : runs.length - 1;
+        const max = reading ? maxScroll : (tab ? profiles!.length : runs.length) - 1;
         const next = keys.matches(data, 'tui.select.up') ? pos - 1 : keys.matches(data, 'tui.select.down') ? pos + 1
           : keys.matches(data, 'tui.editor.cursorLineStart') ? 0 : keys.matches(data, 'tui.editor.cursorLineEnd') ? max : getSelectPageIndex(keys, data, pos, max + 1, page);
         if (next == null || clamp(next, max) === pos) return;

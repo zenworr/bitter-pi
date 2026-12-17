@@ -7,7 +7,7 @@ module.exports = function agentView(tui, display) {
   const { Text, stripTerminalSequences, truncateToWidth, visibleWidth } = tui;
   const { cell, elapsed, short } = display;
   /** @param {Job} job */
-  const label = (job) => job.owner ? job.type : `@${job.alias ?? job.handle ?? job.type}`;
+  const label = (job) => job.owner ? job.type : `@${job.handle ?? job.type}`;
   /** @param {string} text */
   const line = (text) => stripTerminalSequences(text).replace(/[\s\p{Cc}\p{Bidi_Control}]+/gu, ' ');
 
@@ -55,7 +55,7 @@ module.exports = function agentView(tui, display) {
     const lines = shown.map(({ job, detail, name, title, queued }, i) => {
       const dot = queued ? theme.fg('dim', '○ ') : theme.fg('success', '● ');
       const prefix = job.owner && width >= 55 ? theme.fg('dim', '↳ ') : '';
-      if (!detail) return truncateToWidth(dot + theme.bold(theme.fg('accent', name)), width);
+      if (!detail) return truncateToWidth(dot + prefix + theme.bold(theme.fg('accent', name)), width);
       const size = width - 2 - visibleWidth(right[i]);
       const nameSize = titles ? names : Math.max(1, size - gap);
       let left = prefix + theme.bold(theme.fg('accent', cell(name, nameSize - (prefix ? 2 : 0))));
@@ -116,7 +116,7 @@ module.exports = function agentView(tui, display) {
       const all = [first, ...(first.others ?? [])];
       /** @param {Receipt} r */
       const label = (r) => line(r.name ? `@${r.name}` : r.description ?? '');
-      // A steered wrap-up succeeded; aborted means a time or turn limit cut it short.
+      // A steered wrap-up succeeded; aborted means the time limit cut it short.
       /** @param {Receipt} receipt */
       const mark = ({ status }) => status === 'completed' || status === 'steered' ? '✓'
         : status === 'aborted' ? '◷' : status === 'stopped' ? '○' : '✗';

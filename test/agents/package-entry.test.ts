@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DefaultResourceLoader, SettingsManager, type MessageRenderOptions, type Theme } from '@earendil-works/pi-coding-agent';
+import { validateToolArguments } from '@earendil-works/pi-ai';
 import { visibleWidth } from '@earendil-works/pi-tui';
 import { expect, it } from 'vitest';
 
@@ -35,10 +36,15 @@ it('loads, reloads and filters the package without a dispatcher', async () => {
         expect(extensions.flatMap(ext => [...ext.tools.keys()]).sort()).toEqual(names.flatMap(name => inventory[name]).sort());
         expect(extensions.some(ext => ext.handlers.has('cache_warming_decision'))).toBe(false);
         if (names === entries) {
+          const agent = tools.get('agent')!.definition;
+          for (const [key, value] of [['isolation', 'worktree'], ['max_turns', 3]] as const) {
+            expect(() => validateToolArguments(agent, { type: 'toolCall', id: 'legacy', name: 'agent',
+              arguments: { prompt: 'task', description: 'task', subagent_type: 'general-purpose', [key]: value } })).toThrow(/validation failed/i);
+          }
           const render = extensions.find(ext => ext.tools.has('agent'))!.messageRenderers.get('subagent-notification')!;
           const details = { name: 'review', id: 'opaque-id', description: 'Inspect the report', status: 'completed', resultPreview: 'Verified.' };
           const theme = { fg: (_: string, value: string) => value } as Theme;
-          const receipt = (expanded: boolean, others: typeof details[] = []) => render({ customType: 'subagent-notification',
+          const receipt = (expanded: boolean, others: typeof details[] = []) => render({ role: 'custom', timestamp: 0, customType: 'subagent-notification',
             content: 'raw marker', display: true, details: { ...details, others } }, { expanded } as MessageRenderOptions, theme)!;
           expect(receipt(false).render(40).map(s => s.trim())).toEqual(['✓ @review  Inspect the report']);
           expect(receipt(true).render(60).join('')).toMatch(/opaque-id.*Inspect the report.*Verified/);
