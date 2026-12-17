@@ -1,6 +1,8 @@
 import { isDeepStrictEqual } from 'node:util';
 import { type AgentBeforeSettleEvent, type ExtensionAPI } from '@earendil-works/pi-coding-agent';
-import { Agents, child } from './agents.ts';
+import { isChild, type Lineage, type ProgramAgents } from '../shared/children.ts';
+import { registerWorkers } from '../shared/workers.ts';
+import { Agents } from './agents.ts';
 import { controls } from './controls.ts';
 import { completion, noticeType } from './records.ts';
 import { settings } from './profiles.ts';
@@ -8,9 +10,10 @@ import type { Job } from './types.ts';
 import { registerNotices, ui } from './ui.ts';
 
 export default function agents(pi: ExtensionAPI) {
-  if (child.getStore()) return;
+  if (isChild()) return;
   const app = new Agents(pi);
   const { pending } = app;
+  let offProgram: (() => void) | undefined;
   let offStatus: (() => void) | undefined, offTurn: (() => void) | undefined, offDrain: (() => void) | undefined;
   let wake: NodeJS.Timeout | undefined, cleanup: NodeJS.Timeout | undefined;
   let busy = false, closing = false;
@@ -53,8 +56,8 @@ export default function agents(pi: ExtensionAPI) {
     }, 200);
   };
   // Avoid Pi boundary projections altogether until an agent is actually dispatched.
-  app.watch = () => {
-    offTurn ??= pi.on('turn_end', event => {
+  app.watch = job => {
+    if (!job.owner) offTurn ??= pi.on('turn_end', event => {
       if (event.message.role !== 'assistant' || !['aborted', 'error'].includes(event.message.stopReason)) flush();
     });
     cleanup ??= setInterval(() => {
@@ -67,13 +70,14 @@ export default function agents(pi: ExtensionAPI) {
   async function drain(event: AgentBeforeSettleEvent) {
     if (event.outcome !== 'completed' || closing) return;
     const minutes = app.settings.headlessWaitMinutes;
-    if (app.running().length) {
+    // A job's delegates must not extend the lifetime of a headless root.
+    if (app.running('headless').length) {
       process.stderr.write('[bitter-pi] Waiting for background agents to finish. Press Ctrl+C to exit now.\n');
       const timeout = minutes ? setTimeout(() => {
         process.stderr.write(`[bitter-pi] Stopping background agents after ${minutes} min.\n`);
-        for (const j of app.running()) app.stop(j);
+        for (const j of app.running('headless')) app.stop(j, 'session_end');
       }, minutes * 60_000) : undefined;
-      try { await app.waitForAll(); } finally { clearTimeout(timeout); }
+      try { await app.waitForAll('headless'); } finally { clearTimeout(timeout); }
     }
     const message = take();
     if (message && !closing) return { entries: [...event.entries, { type: 'custom_message' as const, ...message }], continue: true };
@@ -95,10 +99,15 @@ export default function agents(pi: ExtensionAPI) {
         tools[0] = agent;
       }
     }
+    offProgram ??= pi.events.on('bitter-pi:agents:program', data => {
+      const { root, line, attach } = data as { root: unknown; line: Lineage; attach: (controls: ProgramAgents) => void };
+      if (root === ctx.sessionManager) attach(app.program(line));
+    });
     offStatus ??= pi.events.on('bitter-pi:agents:status', reply => {
       if (typeof reply === 'function') reply({ busy: closing || !!pending.size || app.busy() });
     });
   });
+  registerWorkers(pi, app.settings);
   pi.on('session_tree', async (_, ctx) => { app.restore(ctx); app.notify(); await app.files.reset(); });
   pi.on('before_agent_start', () => app.records.lostMessage());
   pi.on('agent_start', (_, ctx) => {
@@ -109,12 +118,12 @@ export default function agents(pi: ExtensionAPI) {
   pi.on('agent_settled', () => {
     busy = false;
     app.notify();
-    if (!app.running().length && !pending.size) { offTurn?.(); offTurn = undefined; }
+    if (offTurn && !pending.size && !app.running('headless').length) { offTurn(); offTurn = undefined; }
   });
   pi.on('session_shutdown', async () => {
     closing = true;
     clearTimeout(wake); clearInterval(cleanup);
-    offTurn?.(); offDrain?.(); panel.dispose();
+    offProgram?.(); offTurn?.(); offDrain?.(); panel.dispose();
     await app.close();
     offStatus?.();
   });

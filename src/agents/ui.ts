@@ -2,7 +2,7 @@ import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { isKeyRelease, matchesKey } from '@earendil-works/pi-tui';
 import { active } from './records.ts';
 import { activity, agentView, elapsed, maxRows } from '../shared/activity.ts';
-import type { Context, Job, Profile, Settings } from './types.ts';
+import type { Context, Job, Owner, Profile, Settings } from './types.ts';
 
 export type API = {
   settings: Settings;
@@ -15,9 +15,10 @@ export type API = {
   detach(): boolean;
 };
 
-const { entry, roster, registerNotices, label, line } = agentView();
+const { entry, roster, registerNotices, label: viewLabel, line } = agentView();
 type Entry = ReturnType<typeof entry>;
-export { label, line, registerNotices };
+export { line, registerNotices };
+export const label = (owner: Owner) => owner.program ? 'JavaScript job' : viewLabel(owner);
 
 export function ui(pi: ExtensionAPI, app: API) {
   let screen: Context['ui'] | undefined;

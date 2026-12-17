@@ -1,3 +1,11 @@
+import type { ExtensionAPI, ModelRegistry } from '@earendil-works/pi-coding-agent';
+import type { Lineage } from '../shared/children.ts';
+
+export interface Caller {
+  pi?: ExtensionAPI; line?: Lineage; generation: number;
+  program?: { tools: string[]; pending: string[]; modelRegistry: ModelRegistry };
+}
+
 export interface Status {
   sessionId: string;
   busy: boolean;
@@ -19,7 +27,7 @@ export interface JobOutput {
 }
 
 type StopReason = "cancelled" | "timeout";
-export type JobReason = StopReason | "exit" | "signal" | "start_error" | "cleanup_error";
+export type JobReason = StopReason | "script_error" | "completed" | "exit" | "signal" | "start_error" | "cleanup_error";
 
 export interface JobProcess extends JobOutput {
   state: "starting" | "running" | "stopping" | "draining" | "finished";
@@ -39,6 +47,7 @@ export interface OutputStream {
 }
 
 export interface Job extends JobProcess {
+  line: Lineage;
   deadlineAt?: number;
   startedAt: number;
   label?: string;

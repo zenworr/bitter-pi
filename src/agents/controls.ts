@@ -2,7 +2,7 @@ import { defineTool, type ToolDefinition } from '@earendil-works/pi-coding-agent
 import { Type, type Static } from 'typebox';
 import type { Agents } from './agents.ts';
 import { agentCards } from '../shared/activity.ts';
-import type { Args, Job, RecordData } from './types.ts';
+import type { Args, Job, Owner, RecordData } from './types.ts';
 import { roster } from './profiles.ts';
 import { errorText, isLive, summary } from './records.ts';
 
@@ -42,16 +42,23 @@ async function wait(records: RecordData[], any: boolean, timeout?: number, signa
   } finally { clearTimeout(timer); signal?.removeEventListener('abort', abort); }
 }
 
-function description(app: Agents, owner?: Job) {
-  const allowed = owner?.profile.allowedSubagents;
+function description(app: Agents, owner?: Owner) {
+  const allowed = owner?.lineage?.allowedSubagents;
   const profiles = [...app.registry.values()].filter(p => !allowed || allowed === 'all' || allowed.some(n => n.toLowerCase() === p.name.toLowerCase()));
   const types = roster(profiles);
-  return `Delegates a task to a new subagent or resumes a finished one. Background calls return an ID and notify you on completion. Notifications may omit long answers. Foreground calls wait and return the result directly. Pinned profile settings override launch arguments.\n${types}`;
+  const background = owner?.program
+    ? 'Background calls return an ID. Collect answers with agent_result before the program exits; outstanding agents will stop.'
+    : 'Background calls return an ID and notify you on completion. Notifications may omit long answers.';
+  return `Delegates a task to a new subagent or resumes a finished one. ${background} Foreground calls wait and return the result directly. Pinned profile settings override launch arguments.\n${types}`;
 }
 
-export function controls(app: Agents, initial?: Job): ToolDefinition[] {
+export function controls(app: Agents, initial?: Owner): ToolDefinition[] {
   // A bound child keeps these functions across live resumes. Resolve its current run by ID.
-  const owner = () => initial ? app.jobs.get(initial.id) ?? initial : undefined;
+  const program = initial?.program;
+  const owner = () => {
+    if (program && initial.settled) throw Error('Agent owner is no longer active.');
+    return initial && !initial.program ? app.jobs.get(initial.id) ?? initial : initial;
+  };
   const find = (id: string) => app.find(id, owner());
   const ref = initial ? 'ID' : 'ID or handle';
   const missing = (id: string, running = false) => initial
@@ -82,7 +89,7 @@ export function controls(app: Agents, initial?: Job): ToolDefinition[] {
       run_in_background: bool(`Default: ${!initial && app.settings.backgroundByDefault}.`),
       resume: Type.Optional(field(`${ref} of a finished subagent. Continues its conversation with the same profile, model and thinking level. The new result replaces the previous one under the same ID. Resume ignores isolated and inherit_context. Reopening from disk does not restore parent_history access.`)),
       isolated: bool('Built-in tools only, without extensions, skills or delegation. This does not isolate the filesystem.'),
-      inherit_context: bool('Default false. Grants the subagent access to a snapshot of your conversation at launch via parent_history. Isolated subagents receive the active conversation text instead.'),
+      inherit_context: bool(program ? 'Ignored. A program has no conversation to inherit.' : 'Default false. Grants the subagent access to a snapshot of your conversation at launch via parent_history. Isolated subagents receive the active conversation text instead.'),
     }, { additionalProperties: false }),
     async execute(_, args, signal, update, ctx) {
       signal?.throwIfAborted();
@@ -97,7 +104,13 @@ export function controls(app: Agents, initial?: Job): ToolDefinition[] {
       }
       const foreground = !j.background;
       if (foreground) {
-        const abort = () => { if (!j.background) app.stop(j); };
+        const abort = () => {
+          if (j.background) return;
+          // Unwinding a program or an implicitly stopped parent is not an explicit tree kill.
+          const parent = j.owner;
+          const cleanup = parent?.program || parent?.controller.signal.aborted;
+          app.stop(j, cleanup ? 'owner_end' : 'caller');
+        };
         const detached = Promise.withResolvers<void>();
         if (!initial) j.detached = () => { j.background = true; app.records.save(j); detached.resolve(); };
         signal?.addEventListener('abort', abort);

@@ -5,6 +5,7 @@ import { fauxAssistantMessage, fauxProvider, fauxToolCall } from '@earendil-work
 import { createAgentSession, ModelRuntime, SessionManager, type AgentSession, type ToolDefinition } from '@earendil-works/pi-coding-agent';
 import { Type } from 'typebox';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { inChild, type JobBridge } from '../../src/shared/children.ts';
 import { scope } from '../../src/agents/scope.ts';
 import type { ChildOptions, Profile } from '../../src/agents/types.ts';
 
@@ -56,15 +57,15 @@ const custom: ToolDefinition = {
   async execute() { return { content: [], details: {} }; },
 };
 
-async function open(profile: Partial<Profile> = {}, options: { trusted?: boolean; inject?: boolean } = {}) {
+async function open(profile: Partial<Profile> = {}, options: { trusted?: boolean; inject?: boolean; bridge?: JobBridge } = {}) {
   const resetHistory = vi.fn(async () => {});
   const customTools = options.inject ? [custom] : [];
   const o = {
     ctx: { cwd, isProjectTrusted: () => options.trusted ?? true },
-    job: { profile: { name: 'tester', ...profile }, isolated: profile.isolated ?? false },
+    job: { profile: { name: 'tester', ...profile }, isolated: profile.isolated ?? false, bridge: options.bridge },
     cwd, customTools, resetHistory,
   } as unknown as ChildOptions;
-  const { bind, narrow, ...config } = await scope(o, 'only child');
+  const { bind, narrow, ...config } = await inChild(() => scope(o, 'only child'));
   const faux = fauxProvider({ models: [{ id: 'test', contextWindow: 200_000 }] });
   const modelRuntime = await ModelRuntime.create({ refreshOnCreate: false, modelsPath: null });
   modelRuntime.registerNativeProvider(faux.provider);
@@ -142,19 +143,37 @@ it('does not repopulate disabled skills at resources_discover', async () => {
   expect((await open({ skills: false })).loader.getSkills().skills).toHaveLength(0);
 });
 
-it('attaches real Jobs before session_start and expires history on lifecycle boundaries', async () => {
+it('installs only the root bridge before session_start and expires history on lifecycle boundaries', async () => {
   file(join(agent, 'settings.json'), { extensions: [extension('jobs')] });
-  const child = await open({ tools: [], disallowedTools: ['job_cancel', 'job_read', 'job_run', 'job_watch'] });
+  expect((await open({ tools: [] })).active()).toEqual([]);
+  const events: string[] = [];
+  const bridge: JobBridge = {
+    install(pi) {
+      events.push('install');
+      pi.registerTool({ ...custom, name: 'job_list' });
+      pi.registerTool({ ...custom, name: 'job_run' });
+      pi.on('session_start', () => { events.push('start'); });
+    },
+    open() {}, close() {},
+  };
+  const child = await open({ tools: [], disallowedTools: ['job_run'] }, { bridge });
   expect(child.active()).toEqual(['job_list']);
-  expect(child.bridge).toBeDefined();
-  child.bridge!.open();
-  expect(child.bridge!.poll()).toBeUndefined();
+  expect(child.bridge).toBe(bridge);
+  expect(events).toEqual(['install', 'start']);
   expect((await child.call('job_list')).error).toBe(false);
-  child.bridge!.close();
   await child.session.extensionRunner.emit({ type: 'session_tree', newLeafId: null, oldLeafId: null });
   await child.session.extensionRunner.emit({ type: 'session_shutdown', reason: 'quit' });
   sessions.pop()!.dispose();
   expect(child.resetHistory).toHaveBeenCalledTimes(3);
+});
+
+it('never installs or opens a supplied bridge without extension access', async () => {
+  const bridge = { install: vi.fn(), open: vi.fn(), close: vi.fn() };
+  expect((await open({ isolated: true }, { bridge })).bridge).toBeUndefined();
+  expect((await open({ extensions: false }, { bridge })).bridge).toBeUndefined();
+  process.argv.push('--no-extensions');
+  expect((await open({}, { bridge })).bridge).toBeUndefined();
+  expect(bridge.install).not.toHaveBeenCalled();
 });
 
 it('unbinds cleanup after direct SDK disposal, with no cross-session reset', async () => {

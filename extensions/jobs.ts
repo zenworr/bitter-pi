@@ -1,3 +1,5 @@
+import { isChild } from '../src/shared/children.ts';
+import { bashEnv, claimWorker, registerWorkers } from '../src/shared/workers.ts';
 import { createRequire } from 'node:module';
 import { readdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -8,7 +10,9 @@ import { DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, truncateHead, truncateTail } from
 
 // Pi supplies the SDK even on a bare Git install. Node loads the synchronous Jobs
 // graph natively. Refresh only our own files; existing sessions retain their graph.
-export const host = { loadActivity: () => import('../src/shared/activity.ts'), visibleWidth, wrapTextWithAnsi, Type, registerSessionResourceCleanup, Text, TruncatedText, sliceByColumn, stripTerminalSequences, truncateToWidth,
+let runtime: Promise<typeof import('../src/jobs/program.ts')> | undefined;
+export const host = { bashEnv, claimWorker, loadProgram: () => runtime ??= import('../src/jobs/program.ts'),
+  loadActivity: () => import('../src/shared/activity.ts'), visibleWidth, wrapTextWithAnsi, Type, registerSessionResourceCleanup, Text, TruncatedText, sliceByColumn, stripTerminalSequences, truncateToWidth,
   DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, truncateHead, truncateTail };
 const load = createRequire(import.meta.url);
 const dir = dirname(load.resolve('../src/jobs/index.cjs'));
@@ -18,4 +22,8 @@ for (const file of readdirSync(dir)) {
 }
 Object.assign(load('../src/jobs/host.cjs'), host);
 const jobs: typeof import('../src/jobs/index.cjs') = load('../src/jobs/index.cjs');
-export default jobs;
+export default function background(pi: Parameters<typeof jobs>[0]) {
+  if (isChild()) return;
+  registerWorkers(pi);
+  jobs(pi);
+}

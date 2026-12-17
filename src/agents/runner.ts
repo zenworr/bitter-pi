@@ -1,4 +1,3 @@
-import type { AsyncLocalStorage } from 'node:async_hooks';
 import { closeSync, mkdirSync, openSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { setImmediate } from 'node:timers/promises';
@@ -9,9 +8,9 @@ import { matchesSavedLeaf, readSaved } from './history.ts';
 import { inherited } from './prompt.ts';
 import { completion } from './records.ts';
 import { scope } from './scope.ts';
-import type { Bridge, ChildOptions, Job } from './types.ts';
+import { inChild } from '../shared/children.ts';
+import type { ChildOptions, Job } from './types.ts';
 
-const bridges = new WeakMap<AgentSession, Bridge>();
 const closed = new WeakSet<AgentSession>();
 
 export async function shutdown(session?: AgentSession) {
@@ -95,8 +94,7 @@ async function open(o: ChildOptions) {
     throw Error(modelFallbackMessage || 'Agent stopped before startup.');
   }
   try {
-    const bridge = bind(session);
-    if (bridge) bridges.set(session, bridge);
+    job.bridge = bind(session);
     if (!resumeFile) session.setSessionName(`subagent-${job.type}#${job.id.slice(0, 8)}`);
     await session.bindExtensions({ onError: e => ctx.ui.notify(e.error, 'warning') });
     signal.throwIfAborted();
@@ -135,7 +133,6 @@ function additions(manager: SessionManager) {
 }
 
 interface Hooks {
-  child: AsyncLocalStorage<boolean>;
   ready(): void;
   children(): Job[];
   usage(value: Usage, provider: string, model: string): void;
@@ -179,13 +176,13 @@ async function drive(o: ChildOptions, task: string, hooks: Hooks) {
   signal.throwIfAborted();
   const fresh = !job.session;
   const { session, appended } = job.session ? { session: job.session, appended: additions(job.session.sessionManager) }
-    : await hooks.child.run(true, () => open(o));
+    : await inChild(() => open(o));
   if (signal.aborted) { if (fresh) await shutdown(session); return; }
   job.session = session;
   job.sessionFile = session.sessionFile;
   job.model = session.model;
   job.thinking = session.thinkingLevel;
-  const bridge = bridges.get(session);
+  const { bridge } = job;
   let grace: NodeJS.Timeout | undefined, clock: NodeJS.Timeout | undefined;
   let delta = '', progress = '';
   let answer: string | undefined;
@@ -272,7 +269,7 @@ async function drive(o: ChildOptions, task: string, hooks: Hooks) {
   const onAbort = () => { partial(); bridge?.close(); };
   signal.addEventListener('abort', onAbort, { once: true });
   try {
-    bridge?.open();
+    bridge?.open(job.lineage);
     hooks.ready();
     signal.throwIfAborted();
     const prefix = fresh && job.isolated && job.parentHistory ? inherited(job) : '';
@@ -281,10 +278,8 @@ async function drive(o: ChildOptions, task: string, hooks: Hooks) {
       void session.steer(message).catch(e => o.ctx.ui.notify(String(e), 'warning'));
     }
     await start;
-    // Pi settles the child prompt before detached grandchildren or Jobs may be ready.
+    // Pi settles the child prompt before background grandchildren may be ready.
     while (!signal.aborted && !job.error) {
-      const wake = bridge?.poll();
-      if (wake && 'message' in wake) { await session.sendCustomMessage(wake.message, { triggerTurn: true }); continue; }
       const kids = hooks.children();
       // A notice is not a read. Live resumes share the owner's ID, not its Job.
       const ready = kids.filter(k => k.owner === job && k.background && k.settled && !k.consumed && !delivered.has(k));
@@ -298,15 +293,13 @@ async function drive(o: ChildOptions, task: string, hooks: Hooks) {
         continue;
       }
       const waits = kids.filter(k => !k.settled).map(k => k.done);
-      if (wake) waits.push(wake.changed);
       if (!waits.length) break;
       const changed = Promise.withResolvers<void>();
       const onQueue = session.subscribe(e => { if (e.type === 'queue_update' && e.steering.length) changed.resolve(); });
-      const keepAlive = wake && setInterval(() => {}, 2 ** 31 - 1);
       const stop = () => changed.resolve();
       signal.addEventListener('abort', stop);
       try { await Promise.race([...waits, changed.promise]); }
-      finally { onQueue(); clearInterval(keepAlive); signal.removeEventListener('abort', stop); }
+      finally { onQueue(); signal.removeEventListener('abort', stop); }
     }
     if (!signal.aborted && !job.error) {
       if (answer) job.result = answer;

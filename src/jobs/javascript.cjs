@@ -1,0 +1,99 @@
+'use strict';
+const { claimWorker, loadProgram } = require('./host.cjs');
+const { later, cancel } = require('./timer.cjs');
+const { appendTail } = require('./output.cjs');
+const { clean } = require('./notices.cjs');
+/** @import { ExtensionAPI, ExtensionToolContext, ToolDefinition } from '@earendil-works/pi-coding-agent' */
+/** @import { ProgramAgents } from '../shared/children.ts' */
+/** @import { Job, Caller, OutputStream } from './types.ts' */
+/** @typedef {Parameters<typeof import('./program.ts').program>[0]} Options */
+
+// Snapshot the loadout, not the live tool context or its session. A job can
+// still be starting when its creator returns, resumes or is evicted.
+/** @param {ExtensionToolContext} ctx @param {ExtensionAPI} api @param {Caller['program']} [parent] */
+function capture(ctx, api, parent) {
+  const driver = api.getAllTools().find(t => t.name === 'codemode');
+  const tools = ctx.tools.map(t => t.name);
+  const pending = api.getPendingNamespaces().map(p => p.namespace.name).filter(name => /^mcp__\w+$/.test(name));
+  // A nested job can start while its creator is reconnecting. Reuse the
+  // original names for those connections rather than granting a whole server.
+  if (parent && pending.length) for (const name of parent.tools) {
+    if (pending.some(ns => name.startsWith(`${ns}__`))) tools.push(name);
+  }
+  return {
+    ctx: { cwd: ctx.cwd, trusted: ctx.isProjectTrusted(), model: ctx.model, modelRegistry: parent?.modelRegistry ?? ctx.modelRegistry, tools },
+    pending: parent ? pending.filter(ns => parent.pending.includes(ns)) : pending,
+    models: !!driver?.description.includes('`models`'),
+  };
+}
+
+/** @param {Job} j @param {string} code @param {ReturnType<typeof capture>} launch
+ * @param {ExtensionAPI} root @param {ExtensionToolContext['sessionManager']} manager @param {Caller} scope @param {ToolDefinition[]} customTools
+ * @param {Options['usage']} usage @param {() => void} changed @param {() => void} done @param {OutputStream} out */
+function runProgram(j, code, launch, root, manager, scope, customTools, usage, changed, done, out) {
+  const release = claimWorker();
+  const controller = new AbortController();
+  const { signal } = controller;
+  /** @type {ProgramAgents | undefined} */ let agents;
+  const deadline = j.deadlineAt ? later(() => j.stop?.('timeout'), j.deadlineAt - Date.now()) : undefined;
+  scope.program = { tools: launch.ctx.tools, pending: launch.pending, modelRegistry: launch.ctx.modelRegistry };
+  function finish() {
+    scope.line = undefined;
+    // Close admission before child hooks or in-flight calls drain. Await the same cleanup below.
+    void agents?.close().catch(() => {});
+  }
+  j.stop = why => {
+    if (signal.aborted) return false;
+    finish();
+    j.state = 'stopping';
+    j.reason = why;
+    controller.abort();
+    changed();
+    return true;
+  };
+  /** @param {unknown} e */
+  function fail(e) {
+    const message = e instanceof Error ? e.message : String(e);
+    // Keep diagnostics bounded even when the exception includes the input.
+    j.error = clean(message).trim().slice(-400) || 'JavaScript job failed';
+  }
+  async function execute() {
+    try {
+      const { program } = await loadProgram();
+      signal.throwIfAborted();
+      if (launch.ctx.tools.includes('agent')) root.events.emit('bitter-pi:agents:program', {
+        root: manager, line: j.line, attach(/** @type {ProgramAgents} */ owner) { agents = owner; customTools.push(...owner.tools); },
+      });
+      j.state = 'running';
+      changed();
+      await program({ ...launch, code, signal, customTools, usage, finish, excludeTools: j.line.excludeTools,
+        bind(api) { scope.pi = api; },
+        output(text, incomplete) {
+          const bytes = Buffer.from(text);
+          appendTail(j, bytes);
+          out.write(bytes);
+          if (incomplete) j.incomplete = true;
+        },
+      });
+    } catch (e) {
+      if (e instanceof Error && e.name === 'CleanupError') { j.reason = 'cleanup_error'; fail(e); }
+      else if (!signal.aborted) { j.reason = 'script_error'; fail(e); }
+    } finally {
+      scope.line = undefined;
+      try { await agents?.close(); }
+      catch (e) { j.reason = 'cleanup_error'; fail(e); }
+      await out.close();
+      cancel(deadline);
+      release();
+      j.stop = undefined;
+      j.reason ??= 'completed';
+      j.exitCode = null;
+      j.signal = null;
+      j.state = 'finished';
+      j.endedAt = Date.now();
+      done();
+    }
+  }
+  void execute();
+}
+module.exports = { capture, runProgram };

@@ -28,7 +28,7 @@ export default (pi) => {
   });
   provider.setResponses([
     reply(call('job_run', {label: 'Format check', timeoutSeconds: 30,
-      command: 'printf done; while ! test -f gate-more; do sleep .05; done; printf :live; while ! test -f gate; do sleep .05; done; exit 7'}), {stopReason: 'toolUse'}),
+      command: 'printf done; while ! test -f gate-more && ((SECONDS < 30)); do sleep .05; done; printf :live; while ! test -f gate && ((SECONDS < 30)); do sleep .05; done; exit 7'}), {stopReason: 'toolUse'}),
     () => reply(call('job_watch', {id, enabled: true}), {stopReason: 'toolUse'}),
     () => reply(call('job_read', {id, view: 'status', waitSeconds: 1}), {stopReason: 'toolUse'}),
     () => reply(call('job_read', {id, cursor}), {stopReason: 'toolUse'}),
@@ -151,7 +151,7 @@ export default (pi) => {
             until(".log", m)
             send(ESC, 0.3)
             send("x")
-            until("Stop process group", m)
+            until("Stop job, descendants", m)
             send("n")
             m = len(seen)
             send("w")

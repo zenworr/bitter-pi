@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.10.0]
+
+- [Jobs](docs/jobs.md) runs Bash commands and JavaScript programs in the background. With Code Mode active, `job_run({ code })` can call Pi tools and MCP servers, wait with `tools.sleep` and request one exit notification. The program needs no model to drive it.
+- Jobs belong to the main session branch. A job can outlive its creator. Notifications go to the nearest surviving agent. Explicit cancellation stops the running job or agent and its descendants.
+- JavaScript jobs can delegate to [Agents](docs/agents.md) within the creator’s profile and depth limits. Agents still running when the program ends are stopped.
+- The [Code Mode worker limit](docs/jobs.md#code-mode-workers) covers the parent, the configured agent capacity and each running JavaScript job. An explicit `PI_CODEMODE_MAX_WORKERS` takes precedence.
+
 ## [0.9.0]
 
 - [System](README.md#system) replaces Pi’s default instructions with a description of the agent’s capabilities. It keeps Pi’s documentation index, project instructions, skills and tool constraints. Unlike Pi’s default prompt, it doesn’t prescribe which tool to use for file operations or how concise replies should be. An explicit system prompt still takes precedence.

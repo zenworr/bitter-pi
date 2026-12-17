@@ -4,7 +4,7 @@
 
 System changes the instructions Pi sends with each new request from the user. It also applies when an extension starts a run, for example after a background job finishes. See the [side-by-side comparison](../README.md#system).
 
-Pi still supplies the model with the same tool definitions. System describes the capabilities available at the start of the run. If another extension changes the active tools during a run, Pi updates the tool definitions immediately. System refreshes its description at the start of the next run. If you install System alone, you get the new introduction and Pi documentation index without references to missing Bitter Pi tools.
+Pi still supplies the model with the same tool definitions. System describes the capabilities available at the start of the run. If another extension changes the active tools during a run, Pi updates the tool definitions immediately. System refreshes its description at the start of the next run. If you install System alone, you get the introduction and Pi documentation index without references to missing Bitter Pi tools.
 
 System keeps project instructions, skills, the model name, the working directory and instructions from other extensions. It also keeps constraints such as exact edit matches and the lifetime of a History export. In Code Mode’s `only` mode, Pi lists tools available through scripts in its own Code Mode section.
 
@@ -56,7 +56,7 @@ Context usage can be unknown immediately after compaction. When automatic compac
 | `sinceInput` | Work on this branch since the last user-role message, including one sent by an extension. |
 | `session` | The entire session file, including branches you’ve left. |
 
-Pi reports direct usage separately from recorded subagent charges. It records a subagent’s charge when the run finishes, even if it started before your latest message. Missing values appear as `null`. A recorded cost of zero doesn’t tell you whether your provider billed you.
+Direct usage includes recorded tool and model calls from [JavaScript jobs](jobs.md#javascript-and-mcp). Pi reports subagent charges separately, including agents launched by jobs. It records a subagent’s charge when the run finishes, even if it started before your latest message. Missing values appear as `null`. A recorded cost of zero doesn’t tell you whether your provider billed you.
 
 ### Requesting compaction
 

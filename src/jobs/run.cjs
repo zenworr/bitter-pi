@@ -3,6 +3,7 @@ const { spawn } = require('node:child_process');
 const { mkdtempSync, writeFileSync, rmSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
+const host = require('./host.cjs');
 const { appendTail } = require('./output.cjs');
 const { later, cancel } = require('./timer.cjs');
 /** @import { JobProcess, JobReason, OutputStream } from './types.ts' */
@@ -52,7 +53,7 @@ function run(j, command, cwd, timeout, onChange, onDone, out) {
       writeFileSync(script, 'unset __pi_background_script\n' + command, { mode: 0o600 });
       args = ['-c', '__pi_background_script=$1; set --; . "$__pi_background_script"', 'bash', script];
     }
-    return spawn('bash', args, { cwd, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    return spawn('bash', args, { cwd, env: host.bashEnv?.(), detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
   }
   /** @type {ReturnType<typeof start>} */ let child;
   try {

@@ -62,7 +62,10 @@ function capabilities(pi: ExtensionAPI, options: Options, child: boolean) {
   const parts: string[] = [];
   const code = active.includes('codemode') && tools.get('codemode')?.description.startsWith('Run JavaScript in a sandbox');
   if (code) parts.push('Code Mode runs JavaScript in a sandbox. You can batch tool calls in one script, run independent calls concurrently and pass results from one call to the next. You can filter results before they enter your context and store values for later scripts on this branch.');
-  if (has('job_run', 'jobs')) parts.push('You can run Bash commands in the background and receive a notification when a command finishes.');
+  if (has('job_run', 'jobs') || (child && active.includes('job_run') && tools.get('job_run')?.sourceInfo.path === '<inline:child-scope>')) {
+    parts.push(code ? 'You can run Bash commands or Code Mode scripts in the background and receive a notification when a job finishes.'
+      : 'You can run Bash commands in the background and receive a notification when a command finishes.');
+  }
   // Agents injects the delegation tool through the SDK in children allowed to delegate.
   const nested = child && active.includes('agent') && tools.get('agent')?.sourceInfo.source === 'sdk';
   if (nested || has('agent', 'agents')) parts.push('You can delegate work to subagents. Each has its own context and can work independently while you continue.');

@@ -75,7 +75,7 @@ test('the full package tracks tool selection across runs without patching unchan
   const prompt = await fixture(t, { suite: true, mode: 'on' });
   const first = await prompt();
   assert.match(first.text, intro);
-  for (const s of ['Code Mode runs', 'batch tool calls', 'concurrently', 'later scripts', 'run Bash commands in the background', 'delegate work',
+  for (const s of ['Code Mode runs', 'batch tool calls', 'concurrently', 'later scripts', 'run Bash commands or Code Mode scripts in the background', 'delegate work',
     'automatic compaction', 'compact tool', 'before compaction', 'archive tool', 'history expires', 'archive expires', 'store_keys']) assert(first.text.includes(s), s);
   assert.doesNotMatch(first.text, /Use codemode to batch/);
   assert.deepEqual(await prompt(), first);

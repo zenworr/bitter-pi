@@ -1,3 +1,4 @@
+import { add } from '../shared/usage.ts';
 import { existsSync } from 'node:fs';
 import type { Usage } from '@earendil-works/pi-ai';
 import { DEFAULT_MAX_BYTES, type ExtensionAPI } from '@earendil-works/pi-coding-agent';
@@ -9,21 +10,6 @@ export const noticeType = 'subagent-notification';
 export const active = (r: RecordData) => r.status === 'queued' || r.status === 'running';
 export const isLive = (r: RecordData): r is Job => 'done' in r;
 export const errorText = (e: unknown) => e instanceof Error ? e.message : String(e);
-
-export function add(total: Usage | undefined, delta: Usage) {
-  if (!total) return { ...delta, cost: { ...delta.cost } };
-  for (const k of ['input', 'output', 'cacheRead', 'cacheWrite'] as const) {
-    total[k] += delta[k];
-    total.cost[k] += delta.cost[k];
-  }
-  for (const k of ['reasoning', 'imageOutput', 'cacheWrite1h'] as const) {
-    if (delta[k] != null) total[k] = (total[k] ?? 0) + delta[k];
-  }
-  if (total.cost.totalFromProvider && !delta.cost.totalFromProvider) total.cost.totalFromProvider = false;
-  total.totalTokens += delta.totalTokens;
-  total.cost.total += delta.cost.total;
-  return total;
-}
 
 // Model-visible data never includes the session file, extension details or provider internals.
 export function summary(r: RecordData, result = true) {
@@ -135,7 +121,9 @@ export class Records {
   }
 
   anchor(ctx: Context) {
-    const id = ctx.sessionManager.getLeafId();
+    return this.track(ctx.sessionManager.getLeafId());
+  }
+  track(id: string | null) {
     if (id) this.anchors.add(id);
     return id;
   }

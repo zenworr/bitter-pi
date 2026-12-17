@@ -139,6 +139,41 @@ def scenario(fn):
 
 
 @scenario
+def javascript_roundtrip():
+    """The bare package can run JavaScript, call its own Jobs tools and wake the root."""
+    pi = Pi("javascript", main=[code("""
+const invalid = [];
+for (const args of [{}, {code:'   '}, {command:' ',code:'return 1'}, {command:'true',code:'return 1'}]) {
+  try { await tools.job_run(args); invalid.push('accepted'); } catch (e) { invalid.push(e.message); }
+}
+const concurrent = await Promise.all([1,2,3].map(n => tools.job_run({code:'return ' + n})));
+const results = await Promise.all(concurrent.map(j => tools.job_read({...j,waitSeconds:10})));
+const j = await tools.job_run({code:`
+  const job = await tools.job_run({command:'printf rpc-evidence'});
+  await tools.sleep({seconds:0.01});
+  return (await tools.job_read({...job,waitSeconds:5})).output;
+`,wakeOnExit:true});
+const read = await tools.job_read({...j,waitSeconds:10});
+return {invalid,read,results,count:(await tools.job_list({includeFinished:true})).items.length};
+"""), {"text":"done"}])
+    try:
+        pi.prompt()
+        res = pi.last_value()
+        assert 'accepted' not in res['invalid'] and res['count'] == 5, res
+        for i, result in enumerate(res['results'], 1):
+            assert result['reason'] == 'completed' and result['output'].endswith(str(i)), result
+        read = res['read']
+        assert read['reason'] == 'completed' and read['output'].endswith('rpc-evidence'), res
+        assert read['exitCode'] is None and read['signal'] is None, res
+        assert Path(read['outputFile']).read_text() == read['output'], res
+        assert len(pi.main_requests()) == 2, 'extra inference'
+        notice, = pi.latest_batch()
+        assert notice['id'] == read['id'] and notice['output'] == read['output'], notice
+    finally:
+        pi.close()
+
+
+@scenario
 def tools_roundtrip():
     """Every tool through Code Mode: run, read with cursor, list, cancel, watch validation errors."""
     pi = Pi("tools_roundtrip", main=[

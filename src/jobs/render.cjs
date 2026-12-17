@@ -24,7 +24,8 @@ function outcome(v) {
   switch (v.reason) {
     case "timeout": return "timed out";
     case "cancelled": return "cancelled";
-    case "signal": case "start_error": case "cleanup_error": return "failed";
+    case "completed": return "success";
+    case "script_error": case "signal": case "start_error": case "cleanup_error": return "failed";
     case "exit":
       if (v.signal) return "failed";
       if (!Number.isInteger(v.exitCode)) return "unknown";
@@ -108,6 +109,8 @@ function reason(v) {
       if (Number.isInteger(v.exitCode)) return "exit " + v.exitCode;
       return v.reason === "signal" ? "signal" : "exited";
     case "cancelled": return "cancelled";
+    case "completed": return "completed";
+    case "script_error": return "script failed";
     case "start_error": return "start failed";
     case "cleanup_error": return "cleanup failed";
     default: return "";

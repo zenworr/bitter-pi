@@ -29,6 +29,9 @@ test('the bundled Pi CLI loads the packed suite without a build or node_modules'
     'history', 'archive', 'store_keys', 'session', 'compact'];
   for (const [extensions, expected] of [
     [undefined, tools],
+    [['extensions/agents.ts'], tools.slice(0, 5)],
+    [['extensions/jobs.ts'], tools.slice(5, 10)],
+    [['extensions/jobs.ts', 'extensions/agents.ts'], tools.slice(0, 10)],
     [['extensions/history.ts'], ['history']],
     [['extensions/session.ts'], ['session', 'compact']],
   ]) {
@@ -75,5 +78,44 @@ test('the bundled Pi CLI loads the packed suite without a build or node_modules'
         if (quote !== '—') assert(prompts[i].includes(quote), quote);
       }
     });
+  }
+
+  // Cross the model -> Code Mode -> Jobs -> Code Mode boundary with a real
+  // late stdio MCP registration. No development dependencies in the package.
+  const log = join(cwd, 'reads.jsonl');
+  writeFileSync(join(cwd, 'mcp.json'), JSON.stringify({ mcpServers: { fixture: { command: process.execPath,
+    args: [join(root, 'benchmarks/jobs/thread.mjs'), log], exposure: 'codemode' } } }));
+  const body = `
+    const read = async () => JSON.parse((await tools.mcp__fixture__replies({ key: 'ticket', change: 4 })).content[0].text);
+    const seen = new Set((await read()).messages.map(m => m.id));
+    for (let i=0; i<5; i++) {
+      await tools.sleep({ seconds: .01 });
+      const replies = (await read()).messages.filter(m => !seen.has(m.id));
+      if (replies.length) return replies;
+    }`;
+  const code = `const job = await tools.job_run({ code: ${JSON.stringify(body)}, timeoutSeconds: 10 });
+    return await tools.job_read({ ...job, waitSeconds: 12 });`;
+  writeFileSync(probe, `import { fauxProvider, fauxAssistantMessage as reply, fauxToolCall as call, contentText } from '@earendil-works/pi-ai';
+    export default pi => {
+      const faux = fauxProvider();
+      faux.setResponses([() => reply(call('codemode', {code: ${JSON.stringify(code)}}), {stopReason:'toolUse'}),
+        ({messages}) => reply(contentText(messages.findLast(m => m.role === 'toolResult').content))]);
+      pi.registerProvider(faux.provider);
+    };`);
+  for (const [mode, extensions] of [['on', ['extensions/jobs.ts']], ['only', undefined]]) {
+    rmSync(log, { force: true });
+    writeFileSync(join(cwd, 'settings.json'), JSON.stringify({ packages: [{ source, extensions }],
+      defaultTools: ['+codemode'], codemode: { mode } }));
+    const answer = execFileSync(process.execPath, [cli, '--offline', '--no-session', '-nc', '-e', probe,
+      '--provider', 'faux', '--model', 'faux-1', '--api-key', 'offline-test-only', '-p', 'probe'], {
+      cwd, input: '', encoding: 'utf8', timeout: 20000,
+      env: { HOME: cwd, PATH: process.env.PATH, PI_CODING_AGENT_DIR: cwd, PI_OFFLINE: '1' },
+    });
+    assert.match(answer, /"reason":"completed"/);
+    assert.match(answer, /new:ticket!/);
+    assert.doesNotMatch(answer, /earlier/);
+    const reads = readFileSync(log, 'utf8').trim().split('\n').map(line => JSON.parse(line)).filter(x => x.key);
+    assert.deepEqual(reads.map(e => e.seq), [1, 2, 3, 4]);
+    assert.equal(new Set(reads.map(e => e.pid)).size, 1);
   }
 });

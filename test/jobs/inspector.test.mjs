@@ -68,7 +68,7 @@ test("one row per job, active first; toggle wake in place and confirm process st
   assert.match(f.draw(), /building…\n.*w wake off/);
   assert.match(f.draw(20), /↑↓ f x w i Esc/);
   f.press("x");
-  assert.match(f.draw(), /Stop process group.*y \/ n/);
+  assert.match(f.draw(), /Stop job, descendants.*y \/ n/);
   f.press("esc", "w");
   assert.match(f.draw(), /▶ Compile .*running[\s\S]*building…\n.*w wake on/);
   assert.doesNotMatch(f.draw(), /on exit|◉/);

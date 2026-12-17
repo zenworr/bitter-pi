@@ -1,6 +1,6 @@
 # Agents
 
-Each subagent works in a separate Pi session. By default, it runs in the background and notifies the parent when it finishes.
+Each subagent works in a separate Pi session. By default, a subagent launched by the main agent runs in the background and notifies it when the run finishes.
 
 Without custom [profiles](#profiles), Pi offers a `general-purpose` subagent that inherits the parent’s instructions. Profiles let you choose a model, define a role and limit the tools available to each agent.
 
@@ -67,6 +67,10 @@ An isolated subagent has only built-in tools, with no extensions, skills or dele
 - `disallowed_tools` blocks exact names, including extension tools. Set `skills: false` to disable skill discovery.
 - Custom profiles can’t delegate by default. Use `allowed_subagents: [reviewer]` to allow a particular profile or `allowed_subagents: all` to allow any profile within the depth limit. Each caller controls only its own children.
 
+A [JavaScript job](jobs.md#ownership-and-cancellation) keeps its creator’s delegation rights and depth. Only starting an agent consumes an agent slot or increases depth. For example, with `maxSubagentDepth: 2`, a job started by a depth-one subagent can launch an allowed depth-two agent. A job started by that depth-two agent can’t delegate further.
+
+Agents started by a program have no parent conversation to inherit. The program can wait for a foreground result or collect background results with `agent_result`. Its agents stop when it exits. Jobs started by a subagent can outlive that invocation. Stopping a running agent explicitly also stops its descendant jobs.
+
 **Isolation is not a filesystem sandbox.** A subagent with Bash can still access local files.
 
 ## Results and evidence
@@ -118,9 +122,9 @@ Use `~/.pi/agent/subagents.json` for global settings or `.pi/subagents.json` in 
 }
 ```
 
-Foreground, background and nested agents share the same limit. When all slots are full, top-level requests queue. Nested requests normally run in the foreground and fail immediately at capacity.
+Foreground, background and nested agents share the same limit. `maxConcurrent` also determines the base number of [Code Mode workers](jobs.md#code-mode-workers), even with Jobs alone. When all slots are full, top-level requests queue. Nested requests normally run in the foreground and fail immediately at capacity.
 
-`rememberAgents` saves top-level sessions by default. Saved children of a persistent session live in a separate directory so they don’t show up in the parent’s resume picker. In print and JSON modes, `headlessWaitMinutes` limits how long Pi waits for outstanding work before exiting. Zero means wait indefinitely.
+`rememberAgents` saves top-level sessions by default. Saved children of a persistent session live in a separate directory so they don’t show up in the parent’s resume picker. In print and JSON modes, `headlessWaitMinutes` limits how long Pi waits for outstanding agents before exiting. It doesn’t keep a session open for jobs or their agents. Zero means wait indefinitely.
 
 ### Usage and cost
 

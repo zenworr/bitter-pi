@@ -37,7 +37,7 @@ function status(x, theme) {
   if (reason === "timeout") return [theme.fg("warning", "◷"), "timeout"];
   if (reason?.endsWith("_error") || reason === "signal") return [theme.fg("error", "✗"), x.signal || reason.replace("_", " ")];
   if (live(x)) return [theme.fg("accent", "▶"), x.state];
-  if (x.exitCode === 0) return [theme.fg("success", "✓"), "done"];
+  if (reason === "completed" || x.exitCode === 0) return [theme.fg("success", "✓"), "done"];
   return [theme.fg("error", "✗"), x.exitCode == null ? "failed" : `exit ${x.exitCode}`];
 }
 
@@ -223,7 +223,7 @@ async function inspect(ctx, c, events) {
             : w >= controls.length + 7 ? "↑↓" + controls + "  Esc" : short;
         }
         if (confirm && item) {
-          const prompt = w < 24 ? "Stop? y/n" : w < 42 ? "Stop job + wake? y/n" : "Stop process group and cancel wake? y / n";
+          const prompt = w < 24 ? "Stop? y/n" : w < 42 ? "Stop job + wake? y/n" : "Stop job, descendants and wake? y / n";
           rows.push(clip(theme.fg("warning", prompt)));
         } else rows.push(clip(theme.fg("dim", hint(help))));
         return lines = rows;

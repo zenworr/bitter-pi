@@ -32,7 +32,7 @@ function ordered(jobs: Job[]) {
   const sorted = jobs.toSorted((a, b) => group(a) - group(b) || time(b) - time(a));
   if (!sorted.some(j => j.owner)) return sorted;
   const visible = new Set(sorted), roots = new Set(sorted), children = new Map<Job, Job[]>(), out: Job[] = [];
-  for (const j of sorted) if (j.owner && visible.has(j.owner) && group(j.owner) === group(j)) {
+  for (const j of sorted) if (j.owner && !j.owner.program && visible.has(j.owner) && group(j.owner) === group(j)) {
     const siblings = children.get(j.owner);
     if (siblings) siblings.push(j); else children.set(j.owner, [j]);
     roots.delete(j);

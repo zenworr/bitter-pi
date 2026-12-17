@@ -8,7 +8,7 @@ import {
   type AssistantMessage, type Context, type FauxContentBlock, type SimpleStreamOptions,
 } from '@earendil-works/pi-ai';
 import {
-  createAgentSession, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager,
+  createAgentSession, createCodemodeExtension, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager,
   type AgentSession, type EventBus,
 } from '@earendil-works/pi-coding-agent';
 import { onTestFinished, vi } from 'vitest';
@@ -94,6 +94,7 @@ interface RunOptions {
   respond?: Responder;
   sessionManager?: SessionManager;
   eventBus?: EventBus;
+  codemode?: boolean;
   extensionPaths?: string[];
   duringTurn?: (parent: AgentSession, shutdown: () => Promise<void>) => Promise<void>;
   timeoutMs?: number;
@@ -129,7 +130,9 @@ export async function runPrintMode(options: RunOptions) {
     process.chdir(cwd);
     vi.stubEnv('HOME', agentDir).stubEnv('PI_CODING_AGENT_DIR', agentDir)
       .stubEnv('PI_CODING_AGENT_SESSION_DIR', sessionDir).stubEnv('PI_OFFLINE', '1');
-    const faux = fauxProvider({ models: [{ id: 'faux-1', contextWindow: 200_000 }] });
+    const models = [{ id: 'faux-1', contextWindow: 200_000 }];
+    if (options.codemode) models.push({ id: 'creator', contextWindow: 200_000 });
+    const faux = fauxProvider({ models });
     // All sessions share a provider. Route each request by its own transcript, not FIFO order.
     faux.setResponses(Array.from({ length: 32 }, () => async (ctx, request) => {
       const reply = await respond(ctx, request);
@@ -141,8 +144,10 @@ export async function runPrintMode(options: RunOptions) {
     const modelRuntime = await ModelRuntime.create({ refreshOnCreate: false, modelsPath: null });
     modelRuntime.registerNativeProvider(faux.provider);
     await modelRuntime.setRuntimeApiKey('faux', 'test');
+    if (options.codemode) await modelRuntime.refresh({ allowNetwork: false });
     const resourceLoader = new DefaultResourceLoader({
       cwd, agentDir, eventBus: options.eventBus, noExtensions: true,
+      extensionFactories: options.codemode ? [createCodemodeExtension()] : [],
       additionalExtensionPaths: [extension, ...(options.extensionPaths ?? [])],
       systemPromptOverride: () => 'Delegate work with the agent tool and report the results.',
       noPromptTemplates: true, noThemes: true, noContextFiles: true,
@@ -151,7 +156,8 @@ export async function runPrintMode(options: RunOptions) {
     const { session } = await createAgentSession({
       cwd, agentDir, resourceLoader, modelRuntime, model: faux.getModel(),
       sessionManager: options.sessionManager ?? SessionManager.inMemory(cwd),
-      settingsManager: SettingsManager.inMemory({ compaction: { enabled: false }, retry: { enabled: false } }),
+      settingsManager: SettingsManager.inMemory({ ...(options.codemode && { defaultTools: ['+codemode'] }),
+        compaction: { enabled: false }, retry: { enabled: false } }),
     });
     parent = session;
     await session.bindExtensions({});

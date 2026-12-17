@@ -1,9 +1,9 @@
 import { registerSessionResourceCleanup } from '@earendil-works/pi-ai';
 import {
   type AgentSession, type ExtensionAPI, DefaultResourceLoader, SettingsManager,
-  createCodemodeExtension, createEventBus, createMcpExtension, createToolSearchExtension, getAgentDir, parseArgs,
+  createCodemodeExtension, createMcpExtension, createToolSearchExtension, getAgentDir, parseArgs,
 } from '@earendil-works/pi-coding-agent';
-import type { Bridge, ChildOptions } from './types.ts';
+import type { ChildOptions } from './types.ts';
 import { prompt, scopedRules } from './prompt.ts';
 import { builtins } from './profiles.ts';
 import { describe, editConstraint, introduction } from '../system/index.ts';
@@ -46,10 +46,11 @@ export async function scope(o: ChildOptions, systemPrompt = prompt(o)) {
     systemPrompt += '\n\n' + editConstraint;
   }
 
-  const events = createEventBus();
+  const bridge = disabled ? undefined : o.job.bridge;
   let session: AgentSession;
   let unsubscribe: (() => void) | undefined;
   function gate(pi: ExtensionAPI) {
+    bridge?.install(pi);
     if (o.parentTools) pi.on('before_agent_start', ({ systemPromptOptions: opts }) => {
       // System keeps capabilities after the cwd boundary. Rebuild them for the child’s own tools.
       if (opts.customPrompt?.startsWith(introduction + '\n\n')) describe(pi, opts, true);
@@ -65,7 +66,7 @@ export async function scope(o: ChildOptions, systemPrompt = prompt(o)) {
     });
   }
   const resourceLoader = new DefaultResourceLoader({
-    cwd: ctx.cwd, agentDir, settingsManager, eventBus: events,
+    cwd: ctx.cwd, agentDir, settingsManager,
     systemPrompt: '', systemPromptOverride: () => systemPrompt, appendSystemPrompt: [],
     noContextFiles: true, noPromptTemplates: true, noThemes: true, noSkills,
     skillsOverride: noSkills ? () => ({ skills: [], diagnostics: [] }) : undefined,
@@ -85,15 +86,13 @@ export async function scope(o: ChildOptions, systemPrompt = prompt(o)) {
   return {
     resourceLoader, settingsManager, excludeTools: [...deny],
     tools: cli.noTools ? [] : cli.tools ?? (disabled ? local : undefined),
-    bind(child: AgentSession): Bridge | undefined {
+    bind(child: AgentSession) {
       session = child;
       unsubscribe = registerSessionResourceCleanup(id => {
         if (id !== undefined && id !== child.sessionId) return;
         unsubscribe?.();
         void resetHistory().catch(() => {});
       });
-      let bridge: Bridge | undefined;
-      events.emit('bitter-pi:jobs:child', { attach: (value: Bridge) => { bridge = value; } });
       return bridge;
     },
     narrow(child: AgentSession) {

@@ -42,10 +42,10 @@ function fixture(t) {
     for (const h of [...(handlers.get(k) ?? [])]) r = (await h(x, ctx)) ?? r;
     return r;
   };
-  emit("session_start", {});
+  const ready = emit("session_start", {});
   t.after(() => emit("session_shutdown", {}));
   return {
-    emit,
+    emit, ready,
     pi,
     sent,
     ctx,
@@ -109,6 +109,7 @@ test("status only publishes session-local activity counts and includes undeliver
   assert.equal(REQUEST, "bitter-pi:jobs:status");
   assert.equal(CHANGED, "bitter-pi:jobs:changed");
   const f = fixture(t);
+  await f.ready;
   const snaps = [];
   f.events.on(CHANGED, s => snaps.push(s));
   f.events.emit(REQUEST, { sessionId: "other", respond: assert.fail });

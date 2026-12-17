@@ -1,0 +1,314 @@
+import { setTimeout as delay } from 'node:timers/promises';
+import { contentText, createAssistantMessageEventStream, fauxAssistantMessage, fauxToolCall, InMemoryCredentialStore,
+  type ToolResultMessage, type Usage } from '@earendil-works/pi-ai';
+import {
+  type AgentSession, type CodemodeToolDetails, type ExtensionAPI, type ExtensionToolContext,
+  ModelRuntime, type ModelRegistry, type ToolDefinition,
+  createAgentSession, createCodemodeExtension, createMcpExtension, createToolSearchExtension,
+  DefaultResourceLoader, getAgentDir, parseArgs, SessionManager, SettingsManager,
+} from '@earendil-works/pi-coding-agent';
+import { Type } from 'typebox';
+import { add } from '../shared/usage.ts';
+import { inChild } from '../shared/children.ts';
+
+interface Options {
+  ctx: Pick<ExtensionToolContext, 'cwd' | 'model' | 'modelRegistry'> & { trusted: boolean; tools: readonly string[] };
+  code: string;
+  signal: AbortSignal;
+  customTools: ToolDefinition[];
+  models: boolean;
+  pending?: readonly string[];
+  excludeTools?: readonly string[];
+  bind(pi: ExtensionAPI): void;
+  finish?(): void;
+  usage(value: Usage, provider?: string, model?: string): void;
+  output(text: string, incomplete?: boolean): void;
+}
+
+function sleep(stop: AbortSignal): ToolDefinition {
+  return {
+    name: 'sleep', label: 'Sleep', exposure: 'codemode',
+    description: 'Wait for a positive number of seconds inside this JavaScript job.',
+    parameters: Type.Object({ seconds: Type.Number({ exclusiveMinimum: 0, maximum: 2147483.647 }) }),
+    async execute(_id, { seconds }, signal) {
+      const ms = Math.ceil(seconds * 1000);
+      if (!Number.isSafeInteger(ms) || ms < 1 || ms > 2 ** 31 - 1)
+        throw Error('sleep requires a positive duration of at most 2147483.647 seconds.');
+      await delay(ms, undefined, { signal: signal ? AbortSignal.any([stop, signal]) : stop });
+      return { content: [], details: {} };
+    },
+  };
+}
+
+const resources = ['list_mcp_resources', 'list_mcp_resource_templates', 'read_mcp_resource'];
+
+// Snapshot the callable set before the first await. The creator may be gone by
+// the time the child connects; never execute a tool through the old context.
+function launch({ ctx, models, customTools, bind, signal, pending = [], excludeTools = [], finish }: Options,
+  registry: ModelRegistry) {
+  const { cwd, model } = ctx;
+  const agentDir = getAgentDir();
+  const settingsManager = SettingsManager.create(cwd, agentDir, { projectTrusted: ctx.trusted });
+  const settings = settingsManager.getSettings();
+  const cli = parseArgs(process.argv.slice(2));
+  const disabledBuiltinExtensions = (cli.extensions ?? []).flatMap(path =>
+    path.startsWith('-builtin:') ? [path.slice('-builtin:'.length)] : []);
+  const callable = new Set(ctx.tools);
+  let tools = [...callable].filter(name => !name.includes('*') && !/^[+-]/.test(name) && name !== 'sleep');
+  // Use Pi's resolved selection, not the defaultTools modifiers it supersedes.
+  const deny = [...(cli.excludeTools ?? []), ...excludeTools];
+  const serverTool = (name: string) => name.startsWith('mcp__');
+  if (pending.length) {
+    // Pi resolves ordered +/- entries under --no-tools. An allowlist without
+    // mcp__ names keeps indirect MCP tools but not direct ones.
+    if (cli.tools && (cli.noTools || !cli.tools.some(name => /^[+-]/.test(name)))) {
+      const selected = SettingsManager.inMemory({ defaultTools: cli.tools }).getDefaultTools()!;
+      tools = tools.filter(name => !serverTool(name));
+      tools.push(...selected.filter(serverTool));
+    } else tools.push(...pending.map(name => `${name}__*`));
+  }
+  const servers = pending.length || tools.some(serverTool);
+  if (!servers) deny.push('mcp__*');
+  if (!tools.some(serverTool)) deny.push(...resources.filter(name => !callable.has(name)));
+  if (cli.noMcp || (!servers && !resources.some(name => callable.has(name)))) disabledBuiltinExtensions.push('mcp');
+
+  // Give only the scripted Code Mode call access to the metered models. Other
+  // tools and lifecycle hooks get the child registry, not the parent's providers.
+  function codemode(pi: ExtensionAPI) {
+    return createCodemodeExtension({ models })({ ...pi, registerTool(tool) {
+      pi.registerTool({ ...tool, async execute(id, args, abort, update, context) {
+        const script = Object.create(context, { modelRegistry: { value: registry } });
+        try { return await tool.execute(id, args, abort, update, script); }
+        finally { finish?.(); }
+      } });
+    } });
+  }
+  function gate(pi: ExtensionAPI) {
+    signal.throwIfAborted();
+    bind(pi);
+    pi.on('tool_call', () => { signal.throwIfAborted(); });
+  }
+  const resourceLoader = new DefaultResourceLoader({
+    cwd, agentDir, settingsManager, systemPrompt: '', appendSystemPrompt: [],
+    noContextFiles: true, noPromptTemplates: true, noThemes: true, noSkills: true,
+    noExtensions: cli.noExtensions, disabledBuiltinExtensions,
+    additionalExtensionPaths: cli.extensions?.filter(path => path.startsWith('builtin:')),
+    extensionFactories: [
+      { name: 'codemode', builtin: true, factory: codemode },
+      { name: 'tool-search', builtin: true, replaceable: true, factory: createToolSearchExtension() },
+      { name: 'mcp', builtin: true, replaceable: true, factory: createMcpExtension() },
+      { name: 'job-scope', hidden: true, factory: gate },
+    ],
+  });
+  // The loader needs the original global and trusted-project resource paths.
+  // The session gets a private copy, so child changes cannot persist.
+  const local = SettingsManager.inMemory({ ...settings, cacheWarming: 'off',
+    compaction: { ...settings.compaction, enabled: false }, retry: { ...settings.retry, enabled: false },
+  }, { projectTrusted: ctx.trusted });
+  return {
+    cwd, agentDir, model, settingsManager: local, resourceLoader,
+    sessionManager: SessionManager.inMemory(cwd), tools: [...tools, 'codemode', 'sleep'], excludeTools: deny,
+    customTools: [...customTools.filter(t => callable.has(t.name) && t.name !== 'codemode'), sleep(signal)],
+  };
+}
+
+function report(result: ToolResultMessage, output: Options['output']) {
+  const text = contentText(result.content);
+  const details = result.details as CodemodeToolDetails | undefined;
+  // Pi writes spills and images to private temp files independent of the
+  // session. Preserve its references. A failed spill has no fullOutputPath.
+  const incomplete = !!details?.fullOutputPath || result.content.some((block, i) => block.type === 'text' && (
+    (block.text.startsWith('Warning: truncated output') && block.text.includes('[Could not save the full output:')) ||
+    (result.content[i + 1]?.type === 'image' && /\[Image \([^\n]+\) could not be saved:/.test(block.text))));
+  output(text, incomplete);
+  if (result.isError) throw Error(text.slice(-2048) || 'Code Mode failed without an error message.');
+}
+
+async function drive(session: AgentSession, { signal, code }: Options) {
+  const { agent, extensionRunner } = session;
+  const call = fauxToolCall('codemode', { code });
+  const id = call.id;
+  let issued = false, called = false;
+  let result: ToolResultMessage | undefined;
+  let failure: string | undefined;
+  function unexpected(): never {
+    failure = 'Unexpected JavaScript job driver step.';
+    throw Error(failure);
+  }
+  // Set these before binding. Even a session_start hook could otherwise run
+  // slash commands/auth preflight, trigger a new turn or request a summary.
+  session.prompt = async () => unexpected();
+  session.compact = async () => unexpected();
+  const send = session.sendCustomMessage.bind(session);
+  session.sendCustomMessage = async (message, options) => {
+    if (options?.triggerTurn) unexpected();
+    await send(message, options);
+  };
+  agent.prepareRequest = undefined; // skip virtual model routing
+  agent.streamFunction = () => {
+    signal.throwIfAborted();
+    if (issued || failure) unexpected();
+    issued = true;
+    const stream = createAssistantMessageEventStream();
+    const message = fauxAssistantMessage(call, { stopReason: 'toolUse' });
+    stream.push({ type: 'done', reason: 'toolUse', message });
+    stream.end();
+    return stream;
+  };
+  const before = agent.beforeToolCall;
+  agent.beforeToolCall = async (event, abort) => {
+    const { assistantMessage, toolCall, args } = event;
+    if (!issued || called || failure || assistantMessage.stopReason !== 'toolUse' || assistantMessage.content.length !== 1 ||
+        toolCall.name !== 'codemode' || toolCall.id !== id || toolCall.arguments.code !== code) unexpected();
+    called = true;
+    const decision = await before?.(event, abort);
+    signal.throwIfAborted();
+    if (failure || (args as { code: string }).code !== code) unexpected();
+    return decision;
+  };
+  // End the loop at this boundary, without even a synthetic second request.
+  agent.finishTurn = ({ toolResults }) => {
+    const [message] = toolResults;
+    if (!called || result || toolResults.length !== 1) unexpected();
+    result = message;
+    return { action: 'end' };
+  };
+
+  const deny = async (): Promise<never> => { throw Error('Interactive approval is unavailable in a background job.'); };
+  const abort = () => { failure ??= 'A child extension stopped the JavaScript job.'; agent.abort(); };
+  await session.bindExtensions({
+    uiContext: { ...extensionRunner.getUIContext(), confirm: deny, select: deny, input: deny, editor: deny, custom: deny },
+    abortHandler: abort, shutdownHandler: abort,
+    onError: e => { failure ??= `${e.event}: ${e.error}`; },
+  });
+  signal.throwIfAborted();
+  // In particular, Pi's MCP extension waits for direct servers here. Indirect
+  // servers use Code Mode's pending namespaces instead. Never prompt with code.
+  const prompt = 'Execute the assigned JavaScript job.';
+  const selectedTools = session.getActiveToolNames();
+  const { systemPromptOptions } = await extensionRunner.emitBeforeAgentStart(
+    { messageType: 'user', prompt }, { cwd: session.sessionManager.getCwd(), selectedTools });
+  signal.throwIfAborted();
+  if (failure) throw Error(failure);
+  const selected = new Set(systemPromptOptions.selectedTools);
+  const removed = new Set(selectedTools.filter(name => !selected.has(name)));
+  if (removed.size) session.setActiveToolsByName(session.getActiveToolNames().filter(name => !removed.has(name)));
+  const driver = session.getAllTools().find(t => t.name === 'codemode');
+  if (driver?.sourceInfo.path !== 'builtin:codemode' || !session.getActiveToolNames().includes('codemode'))
+    throw Error('Code Mode is unavailable in this job.');
+  await agent.prompt(prompt);
+  if (failure) throw Error(failure);
+  if (!result) throw Error(agent.state.errorMessage || 'Missing Code Mode result.');
+  if (result.toolCallId !== id || result.toolName !== 'codemode') unexpected();
+  return result;
+}
+
+class CleanupError extends Error {
+  name = 'CleanupError';
+}
+
+async function close(child: AgentSession, drained?: Promise<void>) {
+  let timer: NodeJS.Timeout | undefined;
+  let error: CleanupError | undefined;
+  child.extensionRunner.onError(e => {
+    if (e.event === 'session_shutdown') error ??= new CleanupError(`Job shutdown: ${e.error}`);
+  });
+  try {
+    const shutdown = child.extensionRunner.emit({ type: 'session_shutdown', reason: 'quit' });
+    await Promise.race([Promise.all([shutdown, drained]), new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new CleanupError('JavaScript job cleanup incomplete.')), 2000);
+    })]);
+    if (error) throw error;
+  } finally { clearTimeout(timer); child.dispose(); }
+}
+
+export async function program(opts: Options): Promise<void> {
+  const { signal, usage, ctx: { modelRegistry: source } } = opts;
+  signal.throwIfAborted();
+  let child: AgentSession | undefined;
+  let timer: NodeJS.Timeout | undefined;
+  const deadline = Promise.withResolvers<never>();
+  function stop() {
+    child?.agent.abort();
+    timer = setTimeout(() => deadline.reject(new CleanupError('JavaScript job did not stop after cancellation.')), 1000);
+  }
+  // Pi aborts outstanding nested calls when the worker exits, but does not
+  // await their cleanup. Track them independently of its bounded call record.
+  let outstanding = 0;
+  let drained: PromiseWithResolvers<void> | undefined;
+  function ended() { if (--outstanding === 0) drained?.resolve(); }
+  // Record one total per attribution, not an ever-growing series of parent
+  // entries and branch walks while a program polls a metered tool.
+  const charges = new Map<string, Parameters<Options['usage']>>();
+  function charge(delta: Usage, provider?: string, model?: string) {
+    const key = provider === undefined ? '' : JSON.stringify([provider, model]);
+    const previous = charges.get(key);
+    if (previous) add(previous[0], delta);
+    else charges.set(key, [add(undefined, delta), provider, model]);
+  }
+  // Code Mode's aggregate omits model calls still in flight at worker exit.
+  // Drain them like nested tools, even on cancellation or an unawaited call.
+  function track<T extends { usage?: Usage }>(call: Promise<T>) {
+    outstanding++;
+    return call.then(result => {
+      if (result.usage) charge(result.usage);
+      return result;
+    }).finally(ended);
+  }
+  const registry: ModelRegistry = Object.create(source);
+  registry.classify = (model, context, options) => {
+    signal.throwIfAborted();
+    options?.signal?.throwIfAborted();
+    return track(source.classify(model, context, options));
+  };
+  registry.generateImages = (model, context, options) => {
+    signal.throwIfAborted();
+    options?.signal?.throwIfAborted();
+    return track(source.generateImages(model, context, options));
+  };
+  const config = launch(opts, registry);
+  async function run() {
+    await inChild(() => config.resourceLoader.reload());
+    signal.throwIfAborted();
+    const [error] = config.resourceLoader.getExtensions().errors;
+    if (error) throw Error(`Loading job extension ${error.path}: ${error.error}`);
+    const modelRuntime = await ModelRuntime.create({ credentials: new InMemoryCredentialStore(),
+      modelsPath: null, refreshOnCreate: false, signal });
+    signal.throwIfAborted();
+    const { session } = await inChild(() => createAgentSession({ ...config, modelRuntime }));
+    if (signal.aborted) { session.dispose(); signal.throwIfAborted(); }
+    child = session;
+    // Pi resolves provider-authenticated MCP requests at call time.
+    session.extensionRunner.getModelRegistry().getApiKeyForProvider = source.getApiKeyForProvider.bind(source);
+    session.subscribe(event => {
+      // Execution events precede Pi rolling nested usage into the outer
+      // message. Count each call here, never the combined message as well.
+      if (event.type === 'tool_execution_start' && event.parentToolCallId) outstanding++;
+      if (event.type === 'tool_execution_end') {
+        if (event.result.usage && (event.parentToolCallId || !opts.models)) charge(event.result.usage);
+        if (event.parentToolCallId) ended();
+      }
+      if (event.type === 'entry_appended' && event.entry.type === 'usage') {
+        const { usage: value, provider, model } = event.entry;
+        charge(value, provider, model);
+      }
+    });
+    return drive(session, opts);
+  }
+  signal.addEventListener('abort', stop, { once: true });
+  try {
+    const result = await Promise.race([run(), deadline.promise]);
+    report(result, opts.output);
+  } finally {
+    signal.removeEventListener('abort', stop);
+    clearTimeout(timer);
+    if (outstanding) drained = Promise.withResolvers<void>();
+    try {
+      if (child) await close(child, drained?.promise);
+    } finally {
+      for (const record of charges.values()) usage(...record);
+      charges.clear();
+    }
+  }
+  signal.throwIfAborted();
+}

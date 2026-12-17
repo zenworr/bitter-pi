@@ -2,6 +2,10 @@
 
 For current behavior and timings, see [Session](context.md#session), [Agents](agents.md#usage-and-cost) and the [performance tests](../benchmarks/README.md#session-snapshots).
 
+## JavaScript jobs
+
+At job completion the main session records reported tool and explicit model usage as `kind: 'job'` on the originating branch, grouped by provider and model. Session includes it in `direct`. Standalone usage entries retain their provider and model. Tool results, including combined Code Mode usage, carry no reliable model identity, so those fields stay empty. The scripted driver has no charge. Agents launched from jobs report their own usage through the same path as other agents.
+
 ## Why record usage at completion?
 
 To estimate the cost of a Pi session, we needed to include work the model had delegated. Recording a charge after every subagent response made the parent session grow with every turn. Adding up each agent’s lifetime total instead would count earlier work again on resume and double-count nested agents.
@@ -54,16 +58,6 @@ Lifecycle tests used the SDK, print mode and RPC, with and without Checkpoints. 
 
 On Pi 1.10.0 and Node 24.22.3, invocations of 1, 10 and 100 responses produced one charge each and 1,709, 1,727 and 1,736 bytes of parent records respectively.
 
-### Original snapshot measurements
+### Snapshot costs
 
-The table compares the first implementation with a single reverse scan using fixed counters. Times are medians in milliseconds. Both versions include Pi’s context query. The fourth column times that query on its own.
-
-| Entries | Before | After | Pi context alone (after) | Output bytes |
-| ---: | ---: | ---: | ---: | ---: |
-| 10 | 0.19 | 0.16 | 0.02 | 747 |
-| 1,000 | 1.18 | 0.59 | 0.33 | 922 |
-| 32,000 | 39.00 | 21.14 | 16.83 | 946 |
-| 100,000 | 108.39 | 52.15 | 45.12 | 934 |
-| 1,000,000 | 1,714.42 | 1,054.40 | 939.85 | 940 |
-
-At one million entries, Pi’s context query alone took about 940 ms of the 1,054 ms total. Caching the remaining accounting work would have added invalidation rules while leaving most of the cost in place.
+Session uses a single reverse scan and fixed counters. In the [one-million-entry test](../benchmarks/README.md#session-snapshots), Pi’s context query alone took about 909 ms, compared with 986 ms for the full snapshot. Caching the counters would leave most of the cost in place.

@@ -6,7 +6,7 @@ The name comes from Rich Sutton’s essay [The Bitter Lesson](http://www.incompl
 
 ## What the extensions do
 
-With [Jobs](docs/jobs.md), Pi can run Bash commands in the background and pick up where it left off when a command finishes. You can follow the output in `/jobs`.
+[Jobs](docs/jobs.md) runs Bash commands and Code Mode scripts in the background. A [JavaScript job](docs/jobs.md#javascript-and-mcp) can check a Slack thread through MCP and notify Pi when someone replies, without asking a model to check each time. Open `/jobs` to see the output.
 
 [Agents](docs/agents.md) lets Pi delegate work to subagents, each with its own session. Open `/agents` to follow a conversation, send instructions or stop a run.
 
@@ -29,7 +29,7 @@ We captured both prompts in Pi 1.10.0 with Code Mode and the other seven extensi
 | You are a coding assistant running inside pi, a coding agent harness. Help users inspect files, run commands, and modify code. | You are a coding agent running inside Pi. Complete the user's task accurately and efficiently. You decide how to organize the work and manage your time and context. |
 | Use edit for targeted changes. Batch changes to one file in a single call.<br><br>Each `edits[].oldText` must exactly and uniquely match the original file. Keep matches short and non-overlapping; merge nearby changes without including large unchanged regions. | Each `edits[].oldText` must match exactly once in the original file. Matches must not overlap. |
 | Use `codemode` to batch independent tool calls (`Promise.allSettled`), chain them, or filter large output, instead of many separate calls. | Code Mode runs JavaScript in a sandbox. You can batch tool calls in one script, run independent calls concurrently and pass results from one call to the next. You can filter results before they enter your context and store values for later scripts on this branch. |
-| — | You can run Bash commands in the background and receive a notification when a command finishes. |
+| — | You can run Bash commands or Code Mode scripts in the background and receive a notification when a job finishes. |
 | — | You can delegate work to subagents. Each has its own context and can work independently while you continue. |
 | — | The session tool shows how much context you have used and how much remains. It also reports the automatic compaction threshold, elapsed time, token usage and estimated costs. |
 | — | You can request compaction to reduce the size of your working context and continue where you left off. The compact tool must be called on its own. |
@@ -41,7 +41,7 @@ Both prompts include the paths to Pi’s manual, documentation and examples. Sys
 
 ## Install
 
-Bitter Pi requires Pi 1.10+ and Node.js 24+. For Jobs, you’ll also need Bash on Linux, macOS, WSL or another Unix-like environment.
+Bitter Pi requires Pi 1.10+ and Node.js 24+. Bash jobs require Bash on Linux, macOS, WSL or another Unix-like environment. JavaScript jobs require Code Mode.
 
 ```sh
 pi install git:github.com/zenworr/bitter-pi
@@ -72,16 +72,18 @@ We timed the same configuration change in stock Pi and with all eight extensions
 
 | Previous exchanges | Stock Pi | With Bitter Pi |
 | --- | ---: | ---: |
-| 1,000 | 81 ms | 92 ms |
-| 10,000 | 186 ms | 235 ms |
-| 100,000 | 2.19 s | 2.37 s |
+| 1,000 | 82 ms | 94 ms |
+| 10,000 | 192 ms | 232 ms |
+| 100,000 | 2.22 s | 2.25 s |
 
 These are medians over 22 prompts per configuration. The largest session contained 1,000 compaction records. At that size, both versions could pause noticeably while processing a prompt. The longest pause per prompt was typically about 0.8 seconds in both.
 
 We measured how long Pi took to draw a conversation with 80 tool calls. With Bitter Pi installed, scrolling three lines took about 0.14 ms and adding a line to a streaming reply took about 1.1 ms. These times exclude terminal I/O.
 
-We ran **32 subagents and eight background jobs** while the main session checked two files. That check took about 50 ms, up from 8 ms without background work. In a separate [scale test](benchmarks/README.md#scale-tests), we raised the default limit of 10 subagents to 256 and ran all 256 concurrently.
+We ran **32 subagents and eight background jobs** while the main session checked two files. That check took about 57 ms, up from 8 ms without background work. In a separate [scale test](benchmarks/README.md#scale-tests), we raised the default limit of 10 subagents to 256 and ran all 256 concurrently.
 
-The [performance report](benchmarks/README.md#active-sessions) also covers startup, memory, prompt size, cache reuse and a 5.86 GB session. A future evaluation will compare how well agents solve the same difficult tasks with and without Bitter Pi.
+Two [JavaScript jobs](benchmarks/README.md#sustained-polling) each checked a local MCP thread 1,025 times without a model request. Each held a worker and a separate MCP connection until it returned the new reply.
 
-[Raw measurements](benchmarks/results/0.9.0.jsonl) · [Changelog](CHANGELOG.md) · [MIT license](LICENSE) · [Upstream MIT notice](licenses/pi-subagents.txt)
+The [performance report](benchmarks/README.md#active-sessions) also covers startup, memory, prompt size, cache reuse and a 5.86 GB session. These tests measure local overhead, not the quality of the model’s answers.
+
+[Raw measurements](benchmarks/results/0.10.0.jsonl) · [Changelog](CHANGELOG.md) · [MIT license](LICENSE) · [Upstream MIT notice](licenses/pi-subagents.txt)

@@ -1,5 +1,6 @@
 import type { AgentSession, ExtensionContext, ToolDefinition } from '@earendil-works/pi-coding-agent';
 import type { Model, Usage } from '@earendil-works/pi-ai';
+import type { JobBridge, Lineage } from '../shared/children.ts';
 import type { HistoryAnchor } from './history.ts';
 
 export type Context = ExtensionContext;
@@ -31,9 +32,13 @@ export interface RecordData {
   usage?: Usage; ownUsage?: Usage;
   isolated?: boolean; interrupted?: boolean;
 }
+export interface ProgramOwner {
+  program: true; lineage: Lineage; files: Job['files']; settled: boolean; completedAt?: number;
+}
+export type Owner = Job | ProgramOwner;
 export interface Job extends RecordData {
-  owner?: Job; depth: number; anchor: string | null; profile: Profile;
-  session?: AgentSession; model?: AgentModel; thinking?: ThinkingLevel; parentHistory?: HistoryAnchor;
+  program?: false; owner?: Owner; lineage: Lineage; readonly anchor: string | null; profile: Profile;
+  bridge?: JobBridge; session?: AgentSession; model?: AgentModel; thinking?: ThinkingLevel; parentHistory?: HistoryAnchor;
   isolated: boolean; inheritContext: boolean; maxMinutes?: number;
   toolUses: number; turns: number; lastTool?: string;
   runTools?: number; runTokens?: number; contextPercent?: number;
@@ -41,10 +46,6 @@ export interface Job extends RecordData {
   abandoned?: Promise<unknown>; steering: string[]; files: ReturnType<typeof import('./history.ts').historyFiles>;
   started: Promise<void>;
 }
-export type Bridge = {
-  open(): void; close(): void;
-  poll(): { message: Parameters<AgentSession['sendCustomMessage']>[0] } | { changed: Promise<void> } | undefined;
-};
 export type ChildOptions = {
   ctx: Context; job: Job; settings: Settings; cwd: string;
   resumeFile?: string; customTools: ToolDefinition[]; resetHistory: () => Promise<void>;
