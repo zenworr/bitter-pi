@@ -52,9 +52,7 @@ jobs:
       - run: npm ci --ignore-scripts
       - name: Jobs RPC and TUI with the bundled Pi CLI
         if: runner.os != 'Windows'
-        run: |
-          jq --version
-          PI_CLI="$PWD/node_modules/.bin/pi" npm run e2e:jobs
+        run: PI_CLI="$PWD/node_modules/.bin/pi" npm run e2e:jobs
       - if: runner.os == 'Windows'
         run: npm run test:agents
 

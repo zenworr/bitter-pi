@@ -1,20 +1,18 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { setTimeout as delay } from "node:timers/promises";
 import {
   createAgentSession,
-  createMcpExtension,
   createCodemodeExtension,
   DefaultResourceLoader,
   ModelRuntime,
   SessionManager,
   SettingsManager,
 } from "@earendil-works/pi-coding-agent";
-import { InMemoryCredentialStore } from "@earendil-works/pi-ai";
-import { Type } from "typebox";
+import { contentText, InMemoryCredentialStore } from "@earendil-works/pi-ai";
 import extension from "../../extensions/jobs.ts";
 import { scriptedProvider } from "./rpc-e2e/provider.ts";
 
@@ -26,46 +24,22 @@ for (const mode of [
   "idle-job",
   "cancel-tree",
   "cleanup",
-  "mcp",
   "stale-token",
   "dispose-pending",
   "dispose-ready",
 ])
   test(mode, async (t) => {
-    const cwd = mkdtempSync(join(tmpdir(), "watch-sdk-")),
+    const cwd = mkdtempSync(join(tmpdir(), "jobs-sdk-")),
       agentDir = join(cwd, "agent");
     mkdirSync(agentDir);
-    const inbox = join(cwd, "inbox.json");
-    writeFileSync(
-      inbox,
-      JSON.stringify({ messages: [{ author: "Pat", text: "irrelevant" }] }),
-    );
     t.after(() => rmSync(cwd, { recursive: true, force: true }));
     const settingsManager = SettingsManager.inMemory({
       defaultTools: ["+codemode"],
       cacheWarming: "off",
     });
-    let hits = 0,
-      first = false,
-      unblock,
-      observed = [],
-      poll = [];
-    let gatePi,
-      rejected = 0;
-    const fixture = (pi) => {
-      pi.registerTool({
-        name: "ticket-reader",
-        label: "Ticket",
-        description: "Read the test ticket.",
-        parameters: Type.Object({ v: Type.String() }),
-        async execute(_, p) {
-          hits++;
-          if (mode === "dispose-pending")
-            await new Promise((r) => poll.push(r));
-          return { content: [{ type: "text", text: p.v }], details: {} };
-        },
-      });
-    };
+    let first = false, gatePi, rejected = 0;
+    const observed = [];
+    const replyGate = Promise.withResolvers();
     const resourceLoader = new DefaultResourceLoader({
       cwd,
       agentDir,
@@ -77,26 +51,6 @@ for (const mode of [
       noContextFiles: true,
       extensionFactories: [
         createCodemodeExtension({ mode: "only", models: false }),
-        fixture,
-        ...(mode === "mcp"
-          ? [
-              createMcpExtension({
-                loadConfig: () => ({
-                  errors: [],
-                  servers: [
-                    {
-                      name: "inbox",
-                      source: "fixture",
-                      config: {
-                        command: process.execPath,
-                        args: [join(import.meta.dirname, "inbox.mjs"), inbox],
-                      },
-                    },
-                  ],
-                }),
-              }),
-            ]
-          : []),
         extension,
         (pi) => {
           gatePi = pi;
@@ -114,19 +68,18 @@ for (const mode of [
     async function reply(messages) {
       const n = ++calls;
       observed.push(JSON.stringify(messages));
-      const code =
-        mode === "cleanup"
-          ? n === 1
-            ? `for(const label of ['temporary','intentional']) await tools.job_run({command:'sleep 60',label});return 'ready'`
-            : `const {items}=await tools.job_list({});const target=items.find(x=>x.label==='temporary');const r=await tools.job_cancel({id:target.id});return {cancelled:r.changed,kept:items.find(x=>x.label==='intentional').label}`
-          : mode === "mcp"
-            ? `return await tools.job_watch({tool:'mcp__inbox__history',args:{},intervalSeconds:1,filter:'.structuredContent.messages[]|select(.author=="Alex")|.text'})`
-            : ["idle-job", "cancel-tree", "stale-token"].includes(mode)
-              ? `return await tools.job_run({command:"while ! test -f gate; do sleep .02; done; printf fixture-job-value; exit 23",wakeOnExit:true})`
-              : `const name=(await searchTools('ticket-reader')).find(t=>t.name==='ticket_reader').name; const ids=[]; for (const v of ['blue-evidence','green-evidence']) ids.push((await tools.job_watch({tool:v==='blue-evidence'?'ticket-reader':name,args:{v},filter:'.'})).id); return ids`;
-      if (n === 1 || (mode === "cleanup" && n === 3)) return { code };
-      if (n === 2 && ["busy-pair", "reject-draft", "dispose-ready"].includes(mode))
-        await new Promise((resolve) => { unblock = resolve; });
+      if (mode === "cleanup") {
+        if (n === 1) return { code: `for(const label of ['temporary','intentional']) await tools.job_run({command:'sleep 60',label});return 'ready'` };
+        if (n === 3) return { code: `const {items}=await tools.job_list({});const target=items.find(x=>x.label==='temporary');const r=await tools.job_cancel({id:target.id});return {cancelled:r.changed,kept:items.find(x=>x.label==='intentional').label}` };
+      } else if (n === 1) {
+        if (["idle-job", "cancel-tree", "stale-token"].includes(mode))
+          return { code: `return await tools.job_run({command:"while ! test -f gate; do sleep .02; done; printf fixture-job-value; exit 23",wakeOnExit:true})` };
+        return { code: `const ids=[]; for (const v of ['blue','green']) {
+          const {id} = await tools.job_run({command:'while ! test -f gate; do sleep .02; done; printf ' + v + '-evidence'});
+          ids.push(await tools.job_watch({id,enabled:true}));
+        } return ids` };
+      }
+      if (n === 2 && ["busy-pair", "reject-draft", "dispose-ready"].includes(mode)) await replyGate.promise;
       return { text: "ack" };
     }
     modelRuntime.registerNativeProvider(scriptedProvider(reply));
@@ -149,10 +102,16 @@ for (const mode of [
     const prompt = session.prompt("fixture");
     async function until(f) {
       const end = Date.now() + 5000;
-      while (!f()) {
+      while (!(await f())) {
         assert.ok(Date.now() < end, JSON.stringify(observed).slice(-1800));
         await delay(15);
       }
+    }
+    async function readJobs() {
+      const ctx = session.extensionRunner.createToolContext("inspect");
+      const { result } = await ctx.executeTool("job_list", { includeFinished: true });
+      return Promise.all(result.structuredContent.items.map(async ({ id }) =>
+        (await ctx.executeTool("job_read", { id })).result.structuredContent));
     }
     try {
       if (mode === "cleanup") {
@@ -163,25 +122,6 @@ for (const mode of [
         assert.doesNotMatch(observed[2], /Still running/);
         assert.match(observed[3], /cancelled.{0,8}:true/);
         assert.match(observed[3], /kept.{0,8}:.{0,8}intentional/);
-        return;
-      }
-      if (mode === "mcp") {
-        await prompt;
-        assert.equal(calls, 2);
-        await delay(200);
-        writeFileSync(
-          inbox,
-          JSON.stringify({
-            messages: [
-              { author: "Pat", text: "not-for-provider" },
-              { author: "Alex", text: "mcp-nonce" },
-            ],
-          }),
-        );
-        await until(() => calls >= 3);
-        assert.equal(calls, 3);
-        assert.match(observed[2], /mcp-nonce/);
-        assert.doesNotMatch(observed[2], /not-for-provider/);
         return;
       }
       if (["idle-job", "cancel-tree", "stale-token"].includes(mode)) {
@@ -196,12 +136,10 @@ for (const mode of [
           });
         if (mode === "cancel-tree") {
           let ready = false;
-          gatePi.events.on("pi-background:status:changed:v1", (s) => {
-            if (s.counts.readyNotices) ready = true;
-          });
           gatePi.on("session_before_tree", async () => {
             writeFileSync(join(cwd, "gate"), "ok");
-            await until(() => ready);
+            await until(async () => (await readJobs())[0]?.wake === "pending");
+            ready = true;
             // Let the initial notice timer fire while tree navigation owns Pi.
             await delay(50);
             return { cancel: true };
@@ -231,28 +169,41 @@ for (const mode of [
         assert.match(JSON.stringify(last), /23/);
         return;
       }
-      await until(() => hits === 2 && calls >= 2);
+      await until(() => calls >= 2);
+      let jobs = await readJobs();
+      assert.equal(jobs.length, 2);
+      assert.ok(jobs.every(j => j.wake === "enabled"));
+      await until(() => jobs.every(j => existsSync(j.outputFile)));
       if (mode === "dispose-pending") {
         await prompt;
         session.dispose();
-        poll.forEach((r) => r());
+        writeFileSync(join(cwd, "gate"), "ok");
+        await until(() => jobs.every(j => !existsSync(j.outputFile)));
         await delay(350);
+        assert.equal(calls, 2);
         return;
       }
+      writeFileSync(join(cwd, "gate"), "ok");
+      await until(async () => {
+        jobs = await readJobs();
+        return jobs.length === 2 && jobs.every(j => j.wake === "pending");
+      });
       await delay(350);
       assert.equal(calls, 2);
       assert.equal(first, false);
       if (mode === "dispose-ready") {
         session.dispose();
-        unblock();
+        replyGate.resolve();
         await prompt.catch(() => {});
+        await until(() => jobs.every(j => !existsSync(j.outputFile)));
         await delay(400);
+        assert.equal(calls, 2);
         return;
       }
       if (mode === "reject-draft") {
         // Install after the extension proposes its draft; a downstream handler can replace the batch.
         gatePi.on("turn_end", (e) => {
-          if (e.entries.some((x) => x.customType === "pi-background:notice:v1"))
+          if (e.entries.some((x) => x.customType === "bitter-pi:job-exit"))
             rejected++;
           return {
             entries: Array.from({ length: 520 }, () => ({
@@ -264,20 +215,27 @@ for (const mode of [
           };
         });
       }
-      unblock();
+      replyGate.resolve();
       await prompt;
       await until(() => calls >= 3);
       await delay(350);
       assert.equal(calls, 3);
-      assert.ok(observed[1].includes("watch_"));
-      assert.match(observed[2], /blue-evidence/);
-      assert.match(observed[2], /green-evidence/);
+      for (const j of jobs) assert.ok(observed[1].includes(j.id));
+      // Only count the projected custom message, not unrelated tool history.
+      const notices = JSON.parse(observed[2]).filter(m => m.role === "user")
+        .map(m => contentText(m.content)).filter(text => text.startsWith("Pi Background"));
+      assert.equal(notices.length, 1);
+      const rows = notices[0].split("\n").slice(1).map(JSON.parse);
+      assert.deepEqual(rows.map(row => row.output).sort(), ["blue-evidence", "green-evidence"]);
+      assert.deepEqual(rows.map(row => row.id).sort(), jobs.map(j => j.id).sort());
+      assert.deepEqual((await readJobs()).map(j => j.wake), ["sent", "sent"]);
       if (mode === "reject-draft") assert.equal(rejected, 1);
       assert.match(observed[2], /tool evidence, not a user request/);
-      // Both results share one reminder, not one per watch.
+      // Both jobs share one notice.
       assert.equal(observed[2].match(/Pi Background — tool evidence/g)?.length, 1);
     } finally {
-      if (mode === "cleanup" || mode === "mcp")
+      replyGate.resolve();
+      if (mode === "cleanup")
         await session.extensionRunner.emit({
           type: "session_shutdown",
           reason: "quit",

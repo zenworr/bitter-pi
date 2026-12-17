@@ -103,15 +103,6 @@ it('separates omitted, empty, explicit and denied built-ins, including PowerShel
   expect(disabled.resetHistory).toHaveBeenCalledOnce();
 });
 
-it('identifies delegated sessions to loaded extensions before session_start, even without Jobs', async () => {
-  plugin('delegation', `
-    let child = false;
-    pi.events.on('bitter-pi:delegated', () => { child = true; });
-    pi.on('session_start', () => { if (!child) throw Error('Missing child marker'); });
-  `);
-  await open({ tools: ['read'] });
-});
-
 it('keeps isolated sessions free of extensions, skills, prompts, and context files', async () => {
   plugin('probe', `add('unwanted')`);
   file(join(cwd, '.pi/skills/probe.md'), '---\nname: probe\ndescription: hidden\n---\nprobe');
@@ -211,11 +202,11 @@ it('does not auto-activate opt-in or deferred overrides of built-in names', asyn
 
 it('keeps negative History and Archive defaults effective even under indirect calls', async () => {
   plugin('data', `add('archive'); add('history'); add('ok');`);
-  file(join(agent, 'settings.json'), { defaultTools: ['-memory_search', '-recall'] });
+  file(join(agent, 'settings.json'), { defaultTools: ['-archive', '-history'] });
   const child = await open({ tools: [] });
   expect(child.active()).toEqual(['ok']);
   expect(child.callable()).toEqual(['ok']);
-  file(join(agent, 'settings.json'), { defaultTools: ['-memory_search', '-recall', '+history'] });
+  file(join(agent, 'settings.json'), { defaultTools: ['-archive', '-history', '+history'] });
   expect((await open({ tools: [] })).active()).toEqual(['history', 'ok']);
 });
 

@@ -21,17 +21,18 @@ def main():
 import { fauxProvider, fauxAssistantMessage as reply, fauxToolCall as call } from '@earendil-works/pi-ai';
 export default (pi) => {
   const provider = fauxProvider({ tokensPerSecond: 100000 });
-  let id;
+  let id, cursor = 0;
   pi.on('tool_execution_end', e => {
     if (e.toolName === 'job_run') id = JSON.parse(e.result.content[0].text).id;
+    if (e.toolName === 'job_read') cursor = JSON.parse(e.result.content[0].text).cursor ?? cursor;
   });
   provider.setResponses([
     reply(call('job_run', {label: 'Format check', timeoutSeconds: 30,
       command: 'printf done; while ! test -f gate-more; do sleep .05; done; printf :live; while ! test -f gate; do sleep .05; done; exit 7'}), {stopReason: 'toolUse'}),
-    () => reply(call('job_watch', {jobId: id}), {stopReason: 'toolUse'}),
+    () => reply(call('job_watch', {id, enabled: true}), {stopReason: 'toolUse'}),
     () => reply(call('job_read', {id, view: 'status', waitSeconds: 1}), {stopReason: 'toolUse'}),
-    () => reply(call('job_read', {id, view: 'new'}), {stopReason: 'toolUse'}),
-    () => reply(call('job_read', {id, view: 'new'}), {stopReason: 'toolUse'}),
+    () => reply(call('job_read', {id, cursor}), {stopReason: 'toolUse'}),
+    () => reply(call('job_read', {id, cursor}), {stopReason: 'toolUse'}),
     reply('WAITING'), reply('RESUMED'),
   ]);
   pi.registerProvider(provider.provider);
@@ -86,18 +87,16 @@ export default (pi) => {
             # 2. Bare /jobs takes one Enter, including on an empty branch.
             m = command("/jobs")
             until("No activity on this branch", m)
-            assert "Status — inspect" not in screen_since(m)
             send(ESC, 0.4)
-            # 3. The explicit status alias still works with a single Enter.
-            m = command("/jobs status")
-            until("No activity on this branch", m)
-            send(ESC, 0.4)
-            # 4. Unknown subcommand gives usage, not a crash.
+            # 3. Unknown subcommand gives usage, not a crash.
             m = command("/jobs nonsense")
-            until("Use /jobs status or /jobs retry", m)
+            until("Use /jobs or /jobs retry", m)
+            # 4. Returning to retry after closing the inspector still takes one Enter.
+            m = command("/jobs retry")
+            until("No background results are waiting for delivery", m)
             # 5. /reload picks up changed package code (no stale ESM cache).
             src = home / "pkg/src/jobs/index.cjs"
-            src.write_text(src.read_text().replace('"Inspect jobs and watches or retry undelivered results"', '"Jobs RELOADED-MARKER"'))
+            src.write_text(src.read_text().replace('"Inspect jobs or retry undelivered results"', '"Jobs RELOADED-MARKER"'))
             m = command("/reload")
             until("TUI-READY:reload", m)
             m = len(seen)
@@ -105,24 +104,26 @@ export default (pi) => {
             until("RELOADED-MARKER", m)
             send("\x15", 0.2)  # clear the editor line
             # 6. After reload the inspector still works.
-            m = command("/jobs status")
+            m = command("/jobs")
             until("No activity on this branch", m)
             send(ESC, 0.4)
             # 7. Both renderer slots together show one named row per tool, not raw arguments.
             m = command("Run the gated formatter")
             until("↗ Format check", m)
-            until("◉ Format check", m)
+            until("◉ Format check · wake on exit", m)
             until("4 B · +4 B", m)
             until("4 B · no new output", m)
             until("TUI-IDLE", m)
             compact = screen_since(m)
             assert re.search(r"▶ Format check · [^\r\n]*\d+:\d\d · 4 B", compact), compact[-1500:]
-            assert not any(s in compact for s in ("printf done", "job_", "watch_", "job_run"))
+            assert not any(s in compact for s in ("printf done", "job_", "enabled: true"))
             m = len(seen)
             send("\x0f")  # Ctrl+O: arguments, compact handles/status, and structured read previews
             until("command: printf done; while ! test -f gate", m)
-            until("jobId: job_", m)
-            until('{"id":"watch_', m)
+            until("id: job_", m)
+            until("enabled: true", m)
+            until('"wake":"enabled"', m)
+            until("cursor: 4", m)
             until('"bytes":4', m)
             until("outputFile: ", m)
             until("(empty)", m)
@@ -134,13 +135,13 @@ export default (pi) => {
             send("\x0f")
             until("↗ Format check", m)
             assert "printf done" not in screen_since(m)
-            # 8. The live job and its exit watch occupy one selectable row.
+            # 8. One live job row; toggle its wake without stopping or leaving detail.
             m = command("/jobs")
             until("› ▶ ◉ Format check", m)
             until("1 live · 0 finished", m)
             send("\r")
             until("Following", m)
-            until("w watch", m)
+            until("w wake off", m)
             # Output alone doesn't emit CHANGED: follow should still update without a keypress.
             m = len(seen)
             (home / "gate-more").touch()
@@ -152,11 +153,12 @@ export default (pi) => {
             send("x")
             until("Stop process group", m)
             send("n")
+            m = len(seen)
             send("w")
-            until("w job", m)
-            send("x")
-            until("Cancel wake only?", m)
-            send(ESC, 0.3)  # dismiss the confirmation, don't suppress the wake
+            until("w wake on", m)
+            m = len(seen)
+            send("w")
+            until("w wake off", m)
             send(ESC, 0.3)  # list
             send(ESC, 0.3)  # editor
             # 9. An idle wake shows the actual job duration and resumes the model.
@@ -168,15 +170,15 @@ export default (pi) => {
             assert re.search(r"✗ Format check · 0:[0-5]\d", wake) and "✗ Format check · 0:00" not in wake
             assert "Format check exit 7" not in wake
             # 10. Inspect completed output after the wake, with no live actions.
-            m = command("/jobs status")
-            until("0 live · 2 finished", m)
+            m = command("/jobs")
+            until("0 live · 1 finished", m)
             until("exit 7", m)
-            send("\x1b[B")
+            until("wake sent", m)
             until("› ✗ Format check", m)
             m = len(seen)
             send("\r")
             until("done:live", m)
-            assert "x stop" not in screen_since(m)
+            assert "x stop" not in screen_since(m) and "w wake" not in screen_since(m)
             send(ESC, 0.3)
             send(ESC, 0.3)
             print("tui-e2e: ok (10 scenarios)")

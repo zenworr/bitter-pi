@@ -99,7 +99,7 @@ module.exports = function agentView(tui, display) {
 
   /** @typedef {{
     id: string; name?: string; description: string; status: string; resultPreview?: string;
-    runTools?: number; runTokens?: number; toolUses?: number; totalTokens?: number; durationMs?: number;
+    runTools?: number; runTokens?: number; durationMs?: number;
   }} Receipt */
   /** @param {import('@earendil-works/pi-coding-agent').ExtensionAPI} pi @param {string} noticeType */
   function registerNotices(pi, noticeType) {
@@ -132,13 +132,10 @@ module.exports = function agentView(tui, display) {
       const names = items.map(r => icon(mark(r)) + ' ' + theme.fg('accent', label(r))).join('  ');
       if (items.length > 1) return compact(names);
 
-      // Older receipts carry cumulative counts across resumes, but duration is always per run.
-      const lifetime = first.runTools == null && first.runTokens == null;
-      const tools = lifetime ? first.toolUses : first.runTools;
-      const tokens = lifetime ? first.totalTokens : first.runTokens;
+      const { runTools: tools, runTokens: tokens } = first;
       const counts = [tools != null && short(tools) + (tools === 1 ? ' tool' : ' tools'),
         tokens != null && short(tokens) + ' tok'].filter(Boolean).join('  ');
-      const stats = counts && theme.fg('muted', counts + (lifetime ? ' (lifetime)' : ''));
+      const stats = counts && theme.fg('muted', counts);
       const time = first.durationMs != null && Number.isFinite(first.durationMs) ? theme.fg('dim', elapsed(first.durationMs)) : '';
       const title = first.name && first.description ? theme.fg('text', line(first.description).trim()) : '';
       return compact(names, title, stats, time);

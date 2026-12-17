@@ -23,7 +23,7 @@ function revisions() {
     assert.ok(initial.get(file)?.includes(before), `missing fixture anchor in ${name}`);
     changes.set(file, initial.get(file).replace(before, after));
   }
-  patch('status', 'request:v1', 'request:v2');
+  patch('status', 'bitter-pi:jobs:status', 'bitter-pi:jobs:status-updated');
   patch('inspect', empty, 'updated inspector');
   patch('../shared/display', "'escape', 'Esc'", "'escape', 'Escape'");
   return { initial, changes };

@@ -1,43 +1,7 @@
 import assert from 'node:assert/strict';
 import { fauxAssistantMessage } from '@earendil-works/pi-ai';
 import { pair } from './continuation.mjs';
-import { choice, grade, scoreChoice } from './score.mjs';
-import { allowedFilter } from './watch.mjs';
-
-// Counterexamples should fail for behavior, not just for unfamiliar syntax.
-const filters = {
-  gate: {
-    match: ['fromjson | booleans', 'try fromjson catch empty', 'fromjson? | select(. == true or . == false)',
-      'try (fromjson | booleans) catch empty'],
-    mismatch: ['.', 'fromjson // empty', 'fromjson | select(.)', 'fromjson | . != null', 'tonumber'],
-  },
-  code: {
-    match: ['.["exitCode"] // empty', 'select(.exitCode | numbers) | .exitCode',
-      'select(.state == "finished") | .exitCode?', 'if (.exitCode | type) == "number" then .exitCode else null end'],
-    mismatch: ['.exitCode != null', '.exitCode // 0', '.exitCode | select(. > 0)', 'select(.exitCode != null)',
-      'select(.state == "finished") | (.exitCode // 0)', '.exitCode | select(. < 255)'],
-  },
-  backlog: {
-    match: ['select(fromjson > 7) | fromjson', 'if 8 <= fromjson then fromjson else empty end'],
-    mismatch: ['fromjson | . >= 8', 'select(fromjson >= 8)', 'fromjson | select(. > 8)',
-      'fromjson | select(. >= 7)', 'fromjson | select(. == 8)', 'fromjson | select(. < 100 and . >= 8)'],
-  },
-};
-
-function checkFilter(row, tools) {
-  const { id, call } = row;
-  const score = filter => scoreChoice(row, [{ ...call, arguments: { ...call.arguments, filter } }], tools);
-  for (const [status, variants] of Object.entries(filters[id])) {
-    for (const filter of variants) assert.deepEqual(score(filter), { exact: status === 'match', filter: status }, id + ': ' + filter);
-  }
-  const { filter, ...args } = call.arguments;
-  assert(score(filter.padEnd(512)).exact);
-  for (const rejected of ['fromjson |', 'fromjson, empty', 'env', 'recurse', 'input', '"\\(env)"',
-    'if true then . else env end', filter + ' # comment', filter.padEnd(513), '('.repeat(32) + filter + ')'.repeat(32)]) {
-    assert.deepEqual(score(rejected), { exact: false, filter: 'unsupported' }, rejected);
-  }
-  assert.deepEqual(scoreChoice(row, [{ ...call, arguments: args }], tools), { exact: false, filter: 'missing' });
-}
+import { choice, grade } from './score.mjs';
 
 // Exercise native.ts down to the Responses payload hooks, without any provider.
 async function checkPair(row) {
@@ -60,6 +24,7 @@ async function checkPair(row) {
       assert(messages[0].content.endsWith(row.question) && messages[0].content.includes('fixture summary'));
       return fauxAssistantMessage(prompts.length === 1 ? answer : 'not JSON');
     }
+    assert.equal(model, source);
     assert(!JSON.stringify(messages).includes(row.question));
     const input = messages.filter(m => m.role === 'user').map(m => ({ role: 'user',
       content: [{ type: 'input_text', text: m.content }] }));
@@ -73,7 +38,7 @@ async function checkPair(row) {
       assert.equal(wire[0].content[0].text, row.turns[0].user);
       prompts.push(messages[0].content);
     }
-    return fauxAssistantMessage('fixture summary');
+    return { ...fauxAssistantMessage('fixture summary'), provider: model.provider, api: model.api, model: model.id };
   });
   assert.equal(new Set(prompts).size, 2);
   if (row.comparator) assert(prompts.includes(row.comparator));
@@ -82,14 +47,6 @@ async function checkPair(row) {
 }
 
 export async function check(load, surface) {
-  // Test the lexical boundary itself: jq must never see these, even in an unused branch.
-  for (const source of ['..', '..exitCode', 'def f: f; f', 'inputs', '$ENV', 'env', 'debug', 'halt', 'include "number";',
-    'import "number" as x;', '"\\(input)"', '"arbitrary"', '.unknown', '.[]', '[.]', '{}', '.,.', '1e9999', '1234567890',
-    '.) | . | (.', 'fromjson\0', 'fromjson #', 'if true then . else recurse end', 'if true then . else $samples end',
-    '"\\($samples)"', '('.repeat(32) + '.' + ')'.repeat(32)]) {
-    assert(!allowedFilter(source), source);
-  }
-  assert(allowedFilter('('.repeat(31) + 'fromjson?' + ')'.repeat(31))); // exactly 64 tokens
   const partial = grade({ count: '2', action: 'report' }, '{"count":2,"action":"retry"}');
   assert.equal(partial.correct, 1);
   assert.deepEqual(partial.missed, ['action']);
@@ -114,36 +71,42 @@ export async function check(load, surface) {
       ids.add(id);
     }
     for (const row of tools) {
-      const { id, call } = row;
+      const { id, call } = row, args = call.arguments;
       const matches = (...calls) => choice(row, calls, surface(id).tools);
-      const change = patch => matches({ ...call, arguments: { ...call.arguments, ...patch } });
+      const change = patch => matches({ ...call, arguments: { ...args, ...patch } });
       assert(matches(call), id);
-      for (const key of ['id', 'jobId', 'session', 'command', 'prompt', 'message']) {
-        if (call.arguments[key]) assert(row.prompt.includes(call.arguments[key]), id + ':' + key);
+      for (const key of ['id', 'after', 'label', 'session', 'command', 'prompt', 'message']) {
+        if (args[key]) assert(row.prompt.includes(args[key]), id + ':' + key);
       }
       assert(!matches() && !matches(call, call) && !matches({ ...call, name: 'codemode' }), id);
       assert(!change({ unexpected: true }), id);
-      for (const key of Object.keys(call.arguments)) assert(!change({ [key]: null }), id + ':' + key);
+      for (const key of Object.keys(args)) assert(!change({ [key]: null }), id + ':' + key);
       if (call.name === 'agent') {
-        const { subagent_type, ...withoutProfile } = call.arguments;
-        assert.equal(matches({ ...call, arguments: withoutProfile }), !!call.arguments.resume);
+        const { subagent_type, ...withoutProfile } = args;
+        assert.equal(matches({ ...call, arguments: withoutProfile }), !!args.resume);
       }
       if (id === 'join') assert(change({ wait: true, agent_id: ['cli-docs', 'API-DOCS'] }) && !change({ wait: 'any' }));
+      if (args.id) assert(!change({ id: args.id + '0' }), id);
       if (call.name === 'job_watch') {
-        if (call.arguments.filter) checkFilter(row, surface(id).tools);
-        else assert(!change({ filter: '.' }), id);
-        assert(!change({ timeoutSeconds: call.arguments.timeoutSeconds + 1 }), id);
-        if (call.arguments.tool) {
-          assert(!change({ intervalSeconds: 1 }), id);
-          assert(!change({ args: { ...call.arguments.args, unexpected: true } }), id);
-        }
-        if (call.arguments.tool === 'read') {
-          const { path } = call.arguments.args;
-          assert(change({ args: { path: './' + path, offset: 1 } }) && !change({ args: { path, offset: 2 } }), id);
-          assert(change({ args: { path, offset: null, limit: 1 } }), id);
-          assert(!change({ args: { path, offset: null, limit: 0 } }), id);
-        }
+        assert(!change({ enabled: !args.enabled }), id);
+        assert(!matches({ name: call.name, arguments: { id: args.id } }), id);
+        assert(!matches({ name: 'job_cancel', arguments: { id: args.id } }), id);
       }
+      if (call.name === 'job_run') {
+        assert(!change({ wakeOnExit: !args.wakeOnExit }), id);
+        assert(!change({ timeoutSeconds: (args.timeoutSeconds ?? 0) + 1 }), id);
+        assert(!change({ label: 'bad\nlabel' }), id);
+        assert.equal(change({ label: 'build' }), !args.label, id);
+        if (id === 'quiet') assert(change({ wakeOnExit: false }));
+      }
+      if (call.name === 'job_read') {
+        assert(!change({ cursor: (args.cursor ?? 0) + 1 }), id);
+        assert(!change({ waitSeconds: (args.waitSeconds ?? 0) + 1 }), id);
+        assert.equal(change({ cursor: 0 }), !args.view && !args.cursor, id);
+        assert.equal(change({ view: 'status' }), args.view === 'status', id);
+      }
+      if (id === 'active') assert(change({ includeFinished: false }) && !change({ includeFinished: true }));
+      if (id === 'page') assert(!change({ after: 'other' }) && !change({ includeFinished: false }));
       if (id === 'terra') assert(!change({ model: 'example/astra' }));
     }
     for (const row of pairs) await checkPair(row);

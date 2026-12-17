@@ -4,12 +4,10 @@ import { readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { Writable } from "node:stream";
 import assert from "node:assert/strict";
-import { setTimeout as sleep } from "node:timers/promises";
 import '../../extensions/jobs.ts';
 import { controller } from "../../src/jobs/controller.cjs";
 import { outputFiles } from "../../src/jobs/files.cjs";
 import { delivery } from "../../src/jobs/notices.cjs";
-import { headOf } from "../../src/jobs/output.cjs";
 import { run } from "../../src/jobs/run.cjs";
 
 function hooks() {
@@ -27,7 +25,7 @@ function hooks() {
     },
   };
 }
-function fixture(t) {
+function fixture(t, showIdle) {
   const pi = hooks(),
     items = [],
     sent = [];
@@ -46,18 +44,18 @@ function fixture(t) {
   const d = delivery(
     pi,
     () => ctx,
-    () => items.filter((x) => !x.sent),
-    (x) => (x.sent = true),
+    () => items.filter((x) => x.wake === "pending"),
+    (x) => (x.wake = "sent"),
     () => {},
+    showIdle,
   );
   const add = () => {
     d.watch();
+    const tail = Buffer.from("result " + items.length);
     items.push({
-      id: `w_${items.length}`,
-      state: "ready",
-      source: "mock",
-      outcome: "match",
-      evidence: "evidence",
+      id: `job_${items.length}`,
+      state: "finished", wake: "pending", reason: "exit", exitCode: 0, signal: null,
+      tail, bytes: tail.length, startedAt: 123, endedAt: 456,
     });
     d.notify();
   };
@@ -84,15 +82,66 @@ test("idle results wake once in a batch and reset invalidates a queued activatio
     return result;
   };
   assert.equal(consume(f.sent[0]).message.content.split("\n").length, 14);
-  assert(f.items.every((x) => x.sent));
+  assert(f.items.every((x) => x.wake === "sent"));
   f.add();
   t.mock.timers.tick(1);
   assert.equal(f.sent.length, 2);
   f.d.reset();
   assert.equal(consume(f.sent[1]), undefined);
-  assert(!f.items.at(-1).sent);
+  assert.equal(f.items.at(-1).wake, "pending");
 });
-test("failed activation holds evidence until retry without a wake loop", (t) => {
+test("an idle TUI mirrors the confirmed exit once with the process duration, not delivery latency", t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const shown = [];
+  const f = fixture(t, (content, ctx, duration) => shown.push({ content, ctx, duration }));
+  f.add();
+  t.mock.timers.tick(1000);
+  const { message } = f.pi.emit("message_end", { message: { ...f.sent[0], role: "custom" } });
+  const ctx = { mode: "tui", hasUI: true };
+  assert.deepEqual(shown, []);
+  f.pi.emit("context_with_system", { messages: [message] }, { ...ctx, signal: AbortSignal.abort() });
+  assert.deepEqual(shown, []);
+  assert.equal(f.items[0].wake, "pending");
+  f.pi.emit("context_with_system", { messages: [message] }, ctx);
+  f.pi.emit("context_with_system", { messages: [message] }, ctx);
+  assert.deepEqual(shown, [{ content: message.content, ctx, duration: 333 }]);
+  assert.equal(f.items[0].wake, "sent");
+});
+
+test("activation grace counts down only while idle; a stale token cannot consume a retry", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 100 });
+  t.mock.method(performance, "now", () => Date.now());
+  const f = fixture(t);
+  f.add();
+  const tick = ms => t.mock.timers.tick(ms);
+  tick(1);
+  assert.equal(f.sent.length, 1);
+  tick(29000);
+  assert.equal(f.items[0].deliveryError, undefined);
+  f.setIdle(false);
+  tick(1000);
+  f.setIdle(true);
+  tick(1000);
+  tick(29000);
+  assert.equal(f.items[0].deliveryError, undefined);
+  tick(1000);
+  assert.match(f.items[0].deliveryError, /Activation not confirmed/);
+  assert.equal(f.items[0].wake, "pending");
+  assert.equal(f.d.pending(), false);
+  tick(60000);
+  assert.equal(f.sent.length, 1);
+  assert.equal(f.d.retry(), 1);
+  tick(1);
+  assert.equal(f.sent.length, 2);
+  const commit = token => f.pi.emit("message_end", { message: { ...token, role: "custom" } });
+  assert.equal(commit(f.sent[0]), undefined);
+  const { message } = commit(f.sent[1]);
+  f.pi.emit("context_with_system", { messages: [message] });
+  assert.equal(f.items[0].wake, "sent");
+  assert.equal(f.items[0].deliveryError, undefined);
+});
+
+test("failed activation holds output until retry without a wake loop", (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const f = fixture(t);
   const send = f.pi.sendMessage;
@@ -122,7 +171,7 @@ test("idle rechecks respect drafts, cancellation and reset", (t) => {
   f.setIdle(true);
   tick();
   assert.equal(f.sent.length, 0);
-  f.items.length = 0; // Cancelled during the idle wait.
+  f.items[0].wake = "off"; // Disabled during the idle wait.
   f.setDraft("");
   tick();
   assert.equal(f.sent.length, 0);
@@ -159,7 +208,7 @@ test("input preflight and draft take priority; busy result uses a single continu
   assert.equal(r.entries.length, 1);
   assert.equal(f.sent.length, 0);
 });
-test("ready evidence steers the next turn once, in order, and disarms after delivery", (t) => {
+test("pending exits steer the next turn once, in order, and disarm after delivery", (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const f = fixture(t);
   f.setIdle(false);
@@ -175,30 +224,19 @@ test("ready evidence steers the next turn once, in order, and disarms after deli
   assert.equal(proposed.entries.length, 2);
   assert.equal(proposed.entries[0], prior);
   const entry = proposed.entries[1];
-  assert.deepEqual(entry.content.split("\n").slice(1).map(l => JSON.parse(l).id), ["w_0", "w_1"]);
+  assert.deepEqual(entry.content.split("\n").slice(1).map(l => JSON.parse(l).id), ["job_0", "job_1"]);
   assert.equal(f.pi.emit("agent_before_settle", {outcome:"completed", entries:[]}), undefined);
-  assert.equal(f.items[0].sent, undefined);
+  assert.equal(f.items[0].wake, "pending");
   f.pi.emit("turn_start", {});
-  assert.equal(f.items[0].sent, undefined);
+  assert.equal(f.items[0].wake, "pending");
   f.pi.emit("context_with_system", { messages: [{ ...entry, role: "custom" }] });
-  assert.ok(f.items.every(w => w.sent));
+  assert.ok(f.items.every(j => j.wake === "sent"));
   assert.equal(end(), undefined);
   f.pi.emit("agent_settled", {});
   f.setIdle(true);
   t.mock.timers.tick(1000);
   assert.deepEqual(f.sent, []);
 });
-test("line-truncated evidence gets a file even below the byte limit", async (t) => {
-  // 3,000 short lines: under 50 KB but over 2,000 lines, so it must spill to a file too.
-  const text = Array.from({ length: 3000 }, (_, i) => `line ${i}`).join("\n");
-  assert.equal(headOf(text).truncated, true);
-  const f = outputFiles();
-  t.after(() => f.clear());
-  const x = { id: "watch_test" };
-  await f.save(x, text);
-  assert.equal(await readFile(x.file, "utf8"), text);
-});
-
 test("a job keeps running and finishing when its output file fails", async (t) => {
   // A real Writable that accepts the first chunk slowly (so the pipe is paused for backpressure), then fails
   // with ENOSPC like a full disk. Works on every platform, unlike /dev/full.
@@ -238,7 +276,7 @@ test("a job keeps running and finishing when its output file fails", async (t) =
   );
 });
 
-test("pruning never removes an output file a remaining watch still names", async (t) => {
+test("retention keeps 128 completed jobs in addition to live and pending jobs and prunes their logs", async (t) => {
   const pi = hooks();
   const c = controller(pi);
   const ctx = {
@@ -246,28 +284,47 @@ test("pruning never removes an output file a remaining watch still names", async
     sessionManager: { getSessionId: () => "s", getLeafId: () => "x" },
     isIdle: () => false,
     hasPendingMessages: () => false,
-    tools: [],
   };
   pi.emit("session_start", {}, ctx);
   t.after(() => pi.emit("session_shutdown", {}, ctx));
-  const tick = () => sleep(2);
-  const job = await c.start({ command: "sleep 0.2; echo the-output" }, ctx);
-  const w1 = await c.watch({ jobId: job.id }, ctx);
-  c.cancel({ id: w1.id });
-  const w2 = await c.watch({ jobId: job.id }, ctx);
-  while (c.read({ id: job.id }).state !== "finished") await tick();
-  const file = c.read({ id: job.id }).outputFile;
-  for (let i = 0; i < 130; i++) {
-    const j = await c.start({ command: "true" }, ctx);
-    while (c.read({ id: j.id }).state !== "finished") await tick();
+  async function finish(command = "true", wakeOnExit = false) {
+    const { id } = await c.start({ command, wakeOnExit }, ctx);
+    await c.inspectItem(id).done;
+    return c.read({ id });
   }
-  // Push the cancelled watch out: many cancelled watches on throwaway jobs.
-  for (let i = 0; i < 1030; i++) {
-    const j = await c.start({ command: "true" }, ctx);
-    c.cancel({ id: (await c.watch({ jobId: j.id }, ctx)).id });
+  const live = await c.start({ command: "exec sleep 60" }, ctx);
+  const a = await finish("printf first", true);
+  const b = await finish("printf '%06000d' 1; printf second", true);
+  const old = await finish("printf expiring");
+  const kept = [];
+  for (let i = 0; i < 128; i++) kept.push(await finish());
+  assert.throws(() => c.read({ id: old.id }), /unknown or expired/);
+  assert.equal(existsSync(old.outputFile), false);
+  assert.equal(c.read(live).state, "running");
+  assert.deepEqual(c.list({}).items.map(x => x.id), [live.id, a.id, b.id]);
+  assert.deepEqual(c.list({ includeFinished: true }).items.map(x => x.id),
+    [live, a, b, ...kept].map(x => x.id));
+  for (const j of [a, b]) {
+    assert.equal(c.read({ id: j.id }).wake, "pending");
+    assert.equal(await readFile(j.outputFile, "utf8"), j.output);
   }
-  assert.throws(() => c.read({ id: job.id }), /unknown or expired/);
-  assert.throws(() => c.read({ id: w1.id }), /unknown or expired/);
-  assert.equal(c.read({ id: w2.id }).noticeState, "ready");
-  assert.ok(existsSync(file));
+  assert.deepEqual(c.watch({ id: a.id, enabled: false }, ctx), { id: a.id, changed: true, wake: "off" });
+  assert.equal(existsSync(a.outputFile), true); // Disabling the wake doesn't consume the result.
+  const { entries: [entry] } = pi.emit("turn_end", { outcome: "completed", entries: [] }, ctx);
+  const line = JSON.parse(entry.content.split("\n")[1]);
+  assert.equal(line.id, b.id);
+  assert.equal(line.truncated, true);
+  assert.ok(line.output.endsWith("second"));
+  assert.equal(line.outputFile, b.outputFile);
+  assert.equal(existsSync(b.outputFile), true);
+  pi.emit("context_with_system", { messages: [{ ...entry, role: "custom" }] }, ctx);
+  // A fresh notice must not point at an already-expired log, even after 128 other exits.
+  assert.equal(await readFile(line.outputFile, 'utf8'), b.output);
+  assert.equal(c.read({ id: b.id }).endedAt, b.endedAt);
+  assert.deepEqual(c.inspectAll().items.map(x => x.id), [live, a, b, ...kept.slice(2)].map(x => x.id));
+  assert.ok(kept.slice(0, 2).every(j => !existsSync(j.outputFile)));
+  assert.ok(kept.slice(2).every(j => existsSync(j.outputFile)));
+  await pi.emit("session_tree", {}, ctx);
+  assert.ok(kept.every(j => !existsSync(j.outputFile)));
+  assert.deepEqual(c.inspectAll().items, []);
 });

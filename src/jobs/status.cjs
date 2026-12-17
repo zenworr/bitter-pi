@@ -1,2 +1,2 @@
-exports.REQUEST = 'pi-background:status:request:v1';
-exports.CHANGED = 'pi-background:status:changed:v1';
+exports.REQUEST = 'bitter-pi:jobs:status';
+exports.CHANGED = 'bitter-pi:jobs:changed';

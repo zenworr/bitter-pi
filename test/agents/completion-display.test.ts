@@ -16,7 +16,7 @@ const render = registerMessageRenderer.mock.calls.find(([name]) => name === noti
 function notice(...statuses: Job['status'][]) {
   const message = completion(statuses.map((status, i) => ({
     id: `id-${i}`, handle: `worker-${i}`, status, description: 'Review', result: 'Preview', startedAt: 1, completedAt: 134001,
-    toolUses: 24, usage: { totalTokens: 68000 },
+    runTools: 24, runTokens: 68000,
   } as Job)));
   const receipt = { ...message, role: 'custom' as const, timestamp: 2 };
   return (expanded: boolean, width = 100) => render(receipt, { expanded } as MessageRenderOptions, theme)!.render(width);
@@ -32,7 +32,7 @@ it.each([
   const draw = notice(status);
   const [line] = draw(false);
   expect(line.startsWith(theme.fg(color, symbol))).toBe(true);
-  expect(stripTerminalSequences(line)).toMatch(new RegExp(`^${symbol} @worker-0  Review +24 tools  68k tok \\(lifetime\\)  2:14$`));
+  expect(stripTerminalSequences(line)).toMatch(new RegExp(`^${symbol} @worker-0  Review +24 tools  68k tok  2:14$`));
   const expanded = draw(true);
   expect(expanded[0].startsWith(theme.fg(color, symbol))).toBe(true);
   expect(expanded.map(s => stripTerminalSequences(s).trimEnd())).toEqual([

@@ -37,60 +37,62 @@ test('a shared bus never hands UI or panel objects to other screens or callbacks
   first.release(); second.release();
 });
 
-test('linked wake and process deadlines remain independent even when sharing one narrow row', t => {
+test('one process countdown, cached updates and frozen elapsed time while delivery is pending', t => {
   t.mock.timers.enable({ apis: ['Date'], now: 10000 });
   const { pi, screen, draw, state } = fixture();
-  const job = { kind: 'job', id: 'opaque-job', state: 'running', label: '\x1b[31m測試\x1b[0m\u202e\n👩‍💻',
-    startedAt: 5000, deadlineAt: 100000, link: 'watch' };
-  const watch = { kind: 'watch', id: 'watch', state: 'waiting', source: 'job', jobId: job.id,
-    startedAt: 9000, deadlineAt: 25500, params: { args: { token: 'PRIVATE' } } };
-  const records = new Map([[job.id, job], [watch.id, watch]]);
-  const jobs = roster(pi, screen, records, layout);
+  const job = { id: 'opaque-job', state: 'running', label: '\x1b[31m測試\x1b[0m\u202e\n👩‍💻',
+    startedAt: 5000, deadlineAt: 100000, wake: 'enabled', file: '/tmp/PRIVATE', bytes: 42 };
+  const jobs = roster(pi, screen, layout);
   t.after(() => { jobs.update([]); jobs.release(); });
-  const update = () => jobs.update([job, watch]);
+  const update = () => jobs.update([job]);
   update();
   assert.equal(draw(80).length, 1);
-  assert.match(draw(80)[0], /^▶ 測試 👩‍💻 +on exit +job 1:30 left +watch 0:16 left +0:05$/);
-  assert.match(draw(32)[0], /J1:30 W0:16 +0:05$/);
+  assert.match(draw(80)[0], /^▶ 測試 👩‍💻 +on exit +1:30 left +0:05$/);
+  assert.match(draw(32)[0], /1:30 left +0:05$/);
   for (let w = 0; w <= 100; w++) {
     const [line] = draw(w);
     assert.ok(visibleWidth(line) <= w);
     assert.doesNotMatch(line, /PRIVATE|opaque|\u202e|\n/);
   }
   t.mock.timers.tick(5000);
-  assert.match(draw(80)[0], /job 1:25 left +watch 0:11 left/);
-  watch.deadlineAt = 26000;
+  assert.match(draw(80)[0], /1:25 left +0:10$/);
+  job.bytes++;
+  update();
+  assert.equal(state.renders, 0);
+  job.wake = 'off';
   update();
   assert.equal(state.renders, 1);
-  delete job.deadlineAt;
+  assert.match(draw(80)[0], /1:25 left +0:10$/);
+  assert.doesNotMatch(draw(80)[0], /on exit/);
+  Object.assign(job, { state: 'finished', endedAt: 15000, wake: 'pending', reason: 'timeout' });
   update();
-  assert.match(draw(80)[0], /on exit +watch 0:11 left/);
-  watch.state = 'ready'; watch.outcome = 'timeout'; watch.unanswered = true;
+  assert.match(draw(80)[0], /^◷ .*wake pending +0:10$/);
+  const frozen = state.widget.render(80);
+  t.mock.timers.tick(60000);
+  assert.equal(state.widget.render(80), frozen);
+  assert.doesNotMatch(draw(80)[0], /left/);
+  job.deliveryError = 'PRIVATE';
   update();
-  assert.match(draw(80)[0], /^! .*watch timed out/);
-  assert.doesNotMatch(draw(80)[0], /left/);
-  job.state = 'finished'; watch.unanswered = false;
-  jobs.update([watch]);
-  assert.match(draw(80)[0], /^! .*job timed out/);
-  assert.doesNotMatch(draw(80)[0], /left/);
+  assert.match(draw(80)[0], /^! .*retry +0:10$/);
+  assert.doesNotMatch(draw(80)[0], /PRIVATE/);
+  jobs.update([]);
+  assert.equal(state.widget, undefined);
 });
 
-for (const jobsFirst of [true, false]) test(`one responsive roster, Jobs first: ${jobsFirst}`, t => {
+for (const jobsFirst of [true, false]) test('one responsive roster, Jobs first: ' + jobsFirst, t => {
   const { pi, screen, state, terminal, draw } = fixture();
   const now = Date.now();
-  const job = { kind: 'job', id: 'opaque-job', state: 'running', label: 'Lint', startedAt: now, link: 'exit' };
-  const exit = { kind: 'watch', id: 'exit', source: 'job', state: 'waiting', startedAt: now, jobId: job.id };
-  const records = new Map([job, exit, { kind: 'watch', id: 'ci', source: 'read', label: 'CI\ncheck',
-    state: 'waiting', interval: 30, startedAt: now, deadlineAt: now + 90000, params: { filter: 'PRIVATE' } }].map(x => [x.id, x]));
+  const job = { id: 'opaque-job', state: 'running', label: 'Lint', startedAt: now, wake: 'enabled' };
+  const ci = { id: 'ci', label: 'CI\ncheck', state: 'finished', startedAt: now - 5000, endedAt: now, wake: 'pending' };
   const agents = jobsFirst ? undefined : activity(pi, screen);
-  const jobs = roster(pi, screen, records, layout);
+  const jobs = roster(pi, screen, layout);
   const panel = agents ?? activity(pi, screen);
   t.after(() => { jobs.update([]); panel.update('agents', []); jobs.release(); panel.release(); });
-  const update = () => jobs.update([...records.values()]);
+  const update = () => jobs.update([job, ci]);
   update();
   assert.equal(draw(80).length, 2);
   assert.match(draw(80)[0], /^▶ Lint +on exit +\d+:\d\d$/);
-  assert.match(draw(80)[1], /^◉ CI check +every 30s +\d+:\d\d left/);
+  assert.match(draw(80)[1], /^◉ CI check +wake pending +0:05$/);
   const cached = state.widget.render(80);
   update();
   assert.equal(state.renders, 0);
@@ -98,7 +100,7 @@ for (const jobsFirst of [true, false]) test(`one responsive roster, Jobs first: 
   panel.update('agents', [{ name: 'agent', count: 6, timed: true, render: (w, n) => Array(n).fill('A'.slice(0, w)) }]);
   assert.equal(state.mounts, 1);
   assert.equal(draw(40).length, 4);
-  assert.match(draw(40).join('|'), /^A\|▶ Lint.*\|◉ CI check.*\|  \+5 agents$/);
+  assert.match(draw(40).join('|'), /^A\|A\|▶ Lint.*\|  \+4 agents · \+1 job$/);
   for (const [height, cap] of [[10, 2], [16, 4], [28, 6], [45, 8]]) {
     terminal.rows = height;
     for (let w = 0; w <= 124; w++) {
@@ -109,26 +111,32 @@ for (const jobsFirst of [true, false]) test(`one responsive roster, Jobs first: 
     }
   }
   panel.update('agents', []);
-  exit.state = 'ready';
-  exit.outcome = 'timeout';
-  update();
-  assert.match(draw(80)[0], /^! Lint +watch timed out/);
-  exit.deliveryError = 'private';
-  update();
-  assert.match(draw(80)[0], /^! Lint +retry/);
-  // Cancellation keeps the old watch record (and its diagnostics) readable.
   delete job.label;
-  exit.label = 'Former label';
-  exit.state = 'cancelled';
-  jobs.update([job, records.get('ci')]);
-  assert.match(draw(80)[0], /^▶ Background job +\d+:\d\d$/);
-  assert.doesNotMatch(draw(80)[0], /retry|Former label|on exit/);
-  records.delete('exit');
-  records.delete(job.id);
-  records.get('ci').state = 'ready';
-  records.get('ci').deliveryError = 'private diagnostic';
+  job.wake = 'off';
+  ci.deliveryError = 'PRIVATE';
   update();
-  assert.match(draw(80)[0], /^! CI check +retry/);
+  assert.match(draw(80)[0], /^▶ Background job +\d+:\d\d$/);
+  assert.doesNotMatch(draw(80)[0], /retry|on exit/);
+  assert.match(draw(80)[1], /^! CI check +retry/);
   jobs.update([]);
   assert.equal(state.widget, undefined);
+});
+
+test('only displayed rows are formatted; overflow counts include pending jobs', t => {
+  const { pi, screen, state, draw } = fixture();
+  const jobs = roster(pi, screen, layout);
+  t.after(() => { jobs.update([]); jobs.release(); });
+  const rows = Array.from({ length: 250 }, (_, i) => ({
+    id: 'job_fa19bc98-0000-4000-8000-000000000000', state: 'finished', startedAt: 1000, endedAt: 5500, wake: 'pending',
+    get label() { assert(i < layout.maxRows); return ''; },
+    get tail() { throw Error('output must not be accessed'); },
+  }));
+  jobs.update(rows);
+  assert.equal(draw(80).length, 4);
+  assert.match(draw(80)[0], /^◉ Job #fa19bc +wake pending +0:04$/);
+  assert.equal(draw(80).at(-1), '  +247 jobs');
+  rows.pop();
+  jobs.update(rows);
+  assert.equal(state.renders, 1);
+  assert.equal(draw(80).at(-1), '  +246 jobs');
 });

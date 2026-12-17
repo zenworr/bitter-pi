@@ -65,25 +65,27 @@ export function nativeModel({ model, modelRegistry }: ExtensionContext) {
   if (model.provider === 'anthropic' && model.api === 'anthropic-messages') return model;
 }
 
-// Raw transcript readers need an honest fallback until a model needs the handoff.
+// Pi’s summary is a marker; the encrypted checkpoint lives in entry.details.
 export const deferred = 'Earlier history is in a native checkpoint.';
-
-// The original marker is part of saved checkpoints. Never rewrite its wire text.
-export function isDeferred(summary: string | undefined) {
-  return (
-    summary === deferred ||
-    summary === 'Earlier history is in a native checkpoint. Use recall to recover specific messages.'
-  );
-}
 
 // Derive Pi's exact wire text once per checkpoint, not once per request.
 export function checkpoint(entry: CompactionEntry) {
   const saved = entry.details as Details | undefined;
-  if (!saved?.native) return null;
+  if (typeof saved?.native !== 'string' || !saved.window || typeof saved.window !== 'object') return null;
+  let disabled = false;
+  if ('item' in saved.window) {
+    const { item, users } = saved.window;
+    if ('block' in saved.window || entry.summary !== deferred) return null;
+    disabled = item?.type !== 'compaction' || !Array.isArray(users) ||
+      typeof item.encrypted_content !== 'string' || !item.encrypted_content.trim();
+  } else {
+    const { block } = saved.window;
+    if (block?.type !== 'compaction' || !readable(entry.summary) || block.content !== entry.summary) return null;
+    disabled = typeof block.signature !== 'string' || !block.signature.trim();
+  }
   const summary = convertToLlm(sessionEntryToContextMessages(entry)).at(-1);
   if (summary?.role !== 'user') return null;
-  if ('block' in saved.window && saved.window.block.content !== entry.summary) return null;
-  return { ...saved, id: entry.id, text: contentText(summary.content), summary: entry.summary, disabled: false };
+  return { ...saved, id: entry.id, text: contentText(summary.content), summary: entry.summary, disabled };
 }
 
 function addCompactionBeta(body: Request) {
@@ -105,7 +107,7 @@ function compatible(pi: ExtensionAPI, block: Block) {
 }
 
 export function readable(text: unknown): text is string {
-  return typeof text === 'string' && !!text.trim() && !isDeferred(text.trim());
+  return typeof text === 'string' && !!text.trim() && text.trim() !== deferred;
 }
 
 // Only attribute a provider validation error to a checkpoint actually sent.
@@ -179,6 +181,7 @@ async function request(
   options: SimpleStreamOptions,
 ) {
   options.signal?.throwIfAborted();
+  const expected = route(model);
   let finalUsage: Partial<Iteration> | undefined;
   let iterations: Iteration[] | undefined;
   const stream = ctx.modelRegistry.streamSimple(
@@ -190,8 +193,9 @@ async function request(
       disableContinuation: true,
       ...options,
       onPayload(payload, target) {
+        options.signal?.throwIfAborted();
         const wireModel = (payload as Request).model;
-        if (route(target) !== route(model) || (wireModel !== undefined && wireModel !== model.id))
+        if (route(target) !== expected || (wireModel !== undefined && wireModel !== model.id))
           throw new Error('Checkpoint route changed');
         return options.onPayload?.(payload, target);
       },
@@ -207,7 +211,8 @@ async function request(
   );
   const result = await stream.result();
   options.signal?.throwIfAborted();
-  const { usage, provider, model: id } = result;
+  const { usage, provider } = result;
+  const id = result.responseModel ?? result.model;
   // Pi 1.10 stops processing the compaction message_delta at its unknown stop
   // reason, before applying cumulative counts. Omitted fields keep their start values.
   const final = provider === 'anthropic' && result.rawStopReason === 'compaction' ? finalUsage : undefined;
@@ -231,9 +236,14 @@ async function request(
       usage.cacheWrite1h = (usage.cacheWrite1h ?? 0) + (step.cache_creation?.ephemeral_1h_input_tokens ?? 0);
     }
     usage.totalTokens = usage.input + usage.output + usage.cacheRead + usage.cacheWrite;
-    calculateCost(model, usage);
+    // Match Pi’s billing model when Anthropic routed the call to a different responder.
+    const cost = id !== model.id && model.compat && 'allowedFallbackModels' in model.compat &&
+      model.compat.allowedFallbackModels?.find(m => m.provider === provider && m.model === id)?.cost;
+    calculateCost(cost ? { ...model, id, cost } : model, usage);
   }
   if (usage.totalTokens) pi.appendUsage({ kind: 'native-compaction', provider, model: id, usage });
+  if (provider !== model.provider || result.api !== model.api || result.model !== model.id || id !== model.id || route(model) !== expected)
+    throw new Error('Checkpoint route changed');
   return result;
 }
 
@@ -344,10 +354,10 @@ export async function compact(
   if (result.rawStopReason === 'compaction') {
     const diagnostic = result.diagnostics?.find((d) => d.type === 'claude-code.compaction');
     block ??= diagnostic?.details?.block as Block | undefined;
-    if (block?.type !== 'compaction' || !block.signature || !block.content?.trim()) return;
+    if (block?.type !== 'compaction' || !block.signature || !readable(block.content)) return;
     return { summary: block.content, details: { native, window: { block } } };
   }
-  if (result.stopReason !== 'stop' || item?.type !== 'compaction' || !item.encrypted_content) return;
+  if (result.stopReason !== 'stop' || item?.type !== 'compaction' || !item.encrypted_content?.trim()) return;
 
   return { summary: deferred, details: { native, window: { users, item } } };
 }

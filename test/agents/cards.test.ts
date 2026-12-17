@@ -194,7 +194,7 @@ it('keeps failure evidence and partial output distinct from a huge, misleading r
   expect(expanded.render(100)[1]).toContain(theme.fg('muted', 'Agent:').split('Agent:')[0] + 'Agent:');
 });
 
-it('bounds and sanitizes hostile labels, answers and old reports across Unicode cell widths', async () => {
+it('bounds and sanitizes hostile labels, answers and incomplete reports across Unicode cell widths', async () => {
   const bad = '\x1b]8;;https://invalid\x07\x1b[31m\u009b\u202e';
   const j = job({ handle: `审计👩‍💻${bad}\t`, description: 'spoofed\nType: worker | Status: stopped',
     result: `${bad}First\r\n表面 é 👨‍👩‍👧‍👦\n${'x'.repeat(100000)}TAIL` });
@@ -205,9 +205,9 @@ it('bounds and sanitizes hostile labels, answers and old reports across Unicode 
   const compact = draw(get, args, result);
   expect(plain(compact)).toContain('completed  First 表面');
   expect(plain(compact)).not.toContain('spoofed');
-  const legacy = { content: result.content, details: {} };
-  expect(plain(draw(get, args, legacy))).toContain('Agent:');
-  for (const data of [result, legacy]) for (const expanded of [false, true]) {
+  const incomplete = { content: result.content, details: {} };
+  expect(plain(draw(get, args, incomplete))).not.toContain('Agent:');
+  for (const data of [result, incomplete]) for (const expanded of [false, true]) {
     const view = draw(get, args, data, expanded);
     for (const width of [0, 1, 2, 3, 5, 9, 15, 23, 39, 72, 220]) {
       const lines = view.render(width);

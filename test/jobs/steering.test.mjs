@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -12,42 +12,21 @@ import {
   SessionManager,
   SettingsManager,
 } from "@earendil-works/pi-coding-agent";
-import { Type } from "typebox";
 import jobs from "../../extensions/jobs.ts";
-import { CHANGED } from "../../src/jobs/status.cjs";
 import { scriptedProvider } from "./rpc-e2e/provider.ts";
 
 process.env.PI_OFFLINE = "1";
 const timing = { timeout: 5000, interval: 15 };
 const quietMs = 750; // Include a deferred idle recheck, not just settlement microtasks.
-const initial = "Watch the ticket";
-const evidence = "ticket-resolved-391";
-const notice = "pi-background:notice:v1";
+const initial = "Run the ticket check";
+const output = "ticket-resolved-391";
+const notice = "bitter-pi:job-exit";
 
-// Independently release the watched tool and the response following registration.
-async function watch(t, beforeJobs = () => {}) {
-  const sample = Promise.withResolvers();
+// Independently release the job and the response following registration.
+async function start(t, beforeJobs = () => {}) {
   const reply = Promise.withResolvers();
-  const ready = Promise.withResolvers();
   const requests = [];
   let downstream;
-  function ticket(pi) {
-    downstream = pi;
-    pi.events.on(CHANGED, ({ items }) => {
-      const item = items.find((item) => item.state === "ready");
-      if (item) ready.resolve(item.id);
-    });
-    pi.registerTool({
-      name: "ticket",
-      label: "Ticket",
-      description: "Read ticket status",
-      parameters: Type.Object({}),
-      async execute() {
-        await sample.promise;
-        return { content: [{ type: "text", text: evidence }], details: {} };
-      },
-    });
-  }
   const cwd = mkdtempSync(join(tmpdir(), "pi-steering-"));
   const settingsManager = SettingsManager.inMemory({ cacheWarming: "off" });
   const options = { cwd, agentDir: cwd, settingsManager };
@@ -58,7 +37,7 @@ async function watch(t, beforeJobs = () => {}) {
     noThemes: true,
     noPromptTemplates: true,
     noContextFiles: true,
-    extensionFactories: [beforeJobs, jobs, ticket],
+    extensionFactories: [beforeJobs, jobs, pi => { downstream = pi; }],
   });
   await resourceLoader.reload();
   assert.deepEqual(resourceLoader.getExtensions().errors, []);
@@ -74,8 +53,8 @@ async function watch(t, beforeJobs = () => {}) {
         messages.filter((m) => m.role === "user").map((m) => contentText(m.content)),
       );
       if (requests.length === 1) {
-        const args = { tool: "ticket", args: {}, filter: "." };
-        return { tool: { name: "job_watch", arguments: args } };
+        const args = { command: "while ! test -f gate; do sleep .02; done; printf " + output, wakeOnExit: true };
+        return { tool: { name: "job_run", arguments: args } };
       }
       if (requests.length === 2) await reply.promise;
       return { text: "ack" };
@@ -89,7 +68,6 @@ async function watch(t, beforeJobs = () => {}) {
     model: modelRuntime.getModel("script", "main"),
   });
   t.after(() => {
-    sample.resolve();
     reply.resolve();
     session.dispose();
     rmSync(cwd, { recursive: true, force: true });
@@ -97,25 +75,30 @@ async function watch(t, beforeJobs = () => {}) {
   await session.bindExtensions({ mode: "rpc" });
   const prompt = session.prompt(initial);
   await t.waitFor(() => assert.equal(requests.length, 2), timing);
-  async function readyDuringCall() {
-    sample.resolve();
-    // Resume in the readiness microtask, before an idle wake timer can fire.
-    await ready.promise;
-    assert.equal(session.isStreaming, true);
+  const ctx = session.extensionRunner.createToolContext("inspect");
+  const list = await ctx.executeTool("job_list", {});
+  const [{ id, wake }] = list.result.structuredContent.items;
+  assert.equal(wake, "enabled");
+  function release() {
+    writeFileSync(join(cwd, "gate"), "ready");
   }
   async function read() {
-    const ctx = session.extensionRunner.createToolContext("inspect");
-    const { result } = await ctx.executeTool("job_read", { id: await ready.promise });
+    const { result } = await ctx.executeTool("job_read", { id, waitSeconds: 4 });
     return result.structuredContent;
   }
-  return { session, requests, prompt, sample, reply, ready: ready.promise, readyDuringCall, read, downstream };
+  async function readyDuringCall() {
+    release();
+    assert.equal((await read()).wake, "pending");
+    assert.equal(session.isStreaming, true);
+  }
+  return { session, requests, prompt, release, reply, readyDuringCall, read, downstream };
 }
 
 for (const slow of [false, true]) {
   const race = slow ? " during a slow earlier agent_settled hook" : "";
-  test(`abort leaves a ready watch readable without restarting the model${race}`, async (t) => {
+  test(`abort leaves a pending job readable without restarting the model${race}`, async (t) => {
     let idleDuringAbort = false;
-    const f = await watch(t, (pi) => {
+    const f = await start(t, (pi) => {
       if (!slow) return;
       pi.on("agent_settled", async (event, ctx) => {
         if (!event.aborted) return;
@@ -130,7 +113,9 @@ for (const slow of [false, true]) {
     await Promise.all([stopped, f.prompt]);
     if (slow) assert.ok(idleDuringAbort);
     await delay(quietMs);
-    assert.equal(JSON.parse((await f.read()).evidence), evidence);
+    const held = await f.read();
+    assert.equal(held.output, output);
+    assert.equal(held.wake, "pending");
     assert.equal(f.requests.length, 2, "abort must not start another provider call");
     assert.equal(f.session.messages.at(-1).stopReason, "aborted");
   });
@@ -138,16 +123,20 @@ for (const slow of [false, true]) {
 
 test("a delayed earlier session_tree handler cannot bring an old wake onto the new branch", async (t) => {
   let readyOnNewBranch = false;
-  const f = await watch(t, pi => {
+  let pending;
+  const f = await start(t, pi => {
     pi.on("session_tree", async (_, ctx) => {
-      f.sample.resolve();
-      await f.ready;
+      f.release();
+      const job = await pending;
+      assert.equal(job.wake, "pending");
       readyOnNewBranch = ctx.isIdle();
       await delay(80);
     });
   });
   f.reply.resolve();
   await f.prompt;
+  // Start the wait on the owning branch; its tool context is invalid after navigation.
+  pending = f.read();
   const first = f.session.sessionManager.getBranch()[0].id;
   assert.equal((await f.session.navigateTree(first)).cancelled, false);
   await f.session.waitForIdle();
@@ -157,23 +146,26 @@ test("a delayed earlier session_tree handler cannot bring an old wake onto the n
 });
 
 test("cancelled navigation followed by metadata on the same branch still wakes", async t => {
-  const f = await watch(t);
+  const f = await start(t);
   f.reply.resolve();
   await f.prompt;
   f.downstream.on("session_before_tree", () => ({ cancel: true }));
   const manager = f.session.sessionManager;
   assert.equal((await f.session.navigateTree(manager.getBranch()[0].id)).cancelled, true);
   manager.appendCustomEntry("another-extension", {});
-  f.sample.resolve();
+  f.release();
   await t.waitFor(() => assert.equal(f.requests.length, 3), timing);
   checkEvidence(f.requests[2], [initial]);
 });
 
 function onlyNotice(messages) {
-  const notices = messages.filter((m) => m.includes(evidence));
+  const notices = messages.filter((m) => m.includes(output));
   assert.equal(notices.length, 1);
   assert.match(notices[0], /tool evidence, not a user request/);
-  assert.equal(notices[0].indexOf(evidence), notices[0].lastIndexOf(evidence));
+  assert.equal(notices[0].indexOf(output), notices[0].lastIndexOf(output));
+  const [, line, ...more] = notices[0].split("\n");
+  assert.deepEqual(more, []);
+  assert.equal(JSON.parse(line).output, output);
   return notices[0];
 }
 
@@ -184,7 +176,7 @@ function checkEvidence(messages, userInputs) {
 }
 
 test("a filtered notice waits for /jobs retry with its evidence intact", async (t) => {
-  const f = await watch(t);
+  const f = await start(t);
   f.reply.resolve();
   await f.prompt;
   let attempts = 0;
@@ -194,7 +186,7 @@ test("a filtered notice waits for /jobs retry with its evidence intact", async (
     // Let a second attempt through so a regression cannot spin the SDK forever.
     if (++attempts === 1) return { messages: kept };
   });
-  f.sample.resolve();
+  f.release();
   await t.waitFor(() => assert.ok(attempts), timing);
   await f.session.waitForIdle();
   await delay(quietMs);
@@ -202,8 +194,10 @@ test("a filtered notice waits for /jobs retry with its evidence intact", async (
   assert.equal(f.requests.length, 3);
   assert.deepEqual(f.requests[2], [initial]);
   const held = await f.read();
-  assert.equal(held.state, "ready");
-  assert.equal(JSON.parse(held.evidence), evidence);
+  assert.equal(held.state, "finished");
+  assert.equal(held.wake, "pending");
+  assert.match(held.deliveryError, /Activation not confirmed/);
+  assert.equal(held.output, output);
 
   unfilter();
   await f.session.prompt("/jobs retry");
@@ -211,11 +205,13 @@ test("a filtered notice waits for /jobs retry with its evidence intact", async (
   await f.session.waitForIdle();
   assert.equal(f.requests.length, 4);
   assert.ok(onlyNotice(f.requests[3]).includes(held.id));
-  assert.equal((await f.read()).state, "submitted");
+  const sent = await f.read();
+  assert.equal(sent.wake, "sent");
+  assert.equal(sent.deliveryError, undefined);
 });
 
 test("abort at agent_before_settle: next prompt sees committed evidence once in one turn", async (t) => {
-  const f = await watch(t);
+  const f = await start(t);
   let aborted = false;
   f.downstream.on("agent_settled", (event) => { aborted = event.aborted; });
   // Finish after turn_end, so the first chance to include the evidence is settlement.
@@ -232,7 +228,7 @@ test("abort at agent_before_settle: next prompt sees committed evidence once in 
   assert.ok(aborted);
   assert.equal(f.requests.length, 2);
   const committed = f.session.messages.find((m) => m.customType === notice);
-  assert.ok(committed && contentText(committed.content).includes(evidence));
+  assert.ok(committed && contentText(committed.content).includes(output));
 
   const followUp = "What happened to the ticket?";
   await f.session.prompt(followUp);
@@ -247,12 +243,12 @@ for (const [scenario, steer] of [
   ["veto with a queued user steer", "Also check the assignee"],
 ]) {
   test(`${scenario}: one evidence message and no activation on wake or next turn`, async (t) => {
-    const f = await watch(t);
+    const f = await start(t);
     if (scenario === "idle") {
       f.reply.resolve();
       await f.prompt;
       assert.equal(f.session.isIdle, true);
-      f.sample.resolve();
+      f.release();
     } else {
       await f.readyDuringCall();
       // A later extension vetoes continuation but leaves any context entries intact.

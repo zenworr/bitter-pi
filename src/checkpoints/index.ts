@@ -1,10 +1,8 @@
 import { getCurrentTools, registerSessionResourceCleanup, toToolDeclaration, type Api, type Model, type SystemMessage } from '@earendil-works/pi-ai';
 import {
   buildSessionProjection,
-  calculateContextTokens,
   convertToLlm,
   estimateTokens,
-  SettingsManager,
   type CompactionEntry,
   type ContextWithSystemEvent,
   type ExtensionAPI,
@@ -17,7 +15,6 @@ import {
   compact,
   deferred,
   handoff,
-  isDeferred,
   nativeModel,
   readable,
   rejected,
@@ -28,7 +25,8 @@ import { ancestors } from '../shared/branch.ts';
 import { addHistoryNote } from '../shared/history-note.ts';
 
 type Checkpoint = NonNullable<ReturnType<typeof checkpoint>>;
-type Replay = { leaf: string | null; saved: Checkpoint | null };
+// null: ordinary Pi context; false: an unsafe native cut must stop the request.
+type Replay = { leaf: string | null; saved: Checkpoint | null | false };
 const handoffType = 'native-compaction:handoff';
 const rejectedType = 'native-compaction:rejected';
 
@@ -39,37 +37,40 @@ function lookup(path: Iterable<SessionEntry>, cache?: Replay) {
   let cut: CompactionEntry | undefined;
   let cached: { id: string; summary: string } | undefined;
   let disabled: string | undefined;
-  let editsAfterCache: Set<string> | undefined;
   for (const e of path) {
     if (!cut) {
       if (e.id === cache?.leaf && !cached && !disabled && !edited.size) return cache.saved;
       if (e.type === 'context_edit') edited.add(e.targetId);
       if (e.type === 'custom' && e.customType === rejectedType) disabled ??= (e.data as { id: string })?.id;
-      if (!cached && e.type === 'custom' && e.customType === handoffType) {
-        cached = e.data as typeof cached;
-        if (edited.size) editsAfterCache = new Set(edited);
-      }
+      if (!cached && e.type === 'custom' && e.customType === handoffType) cached = e.data as typeof cached;
       if (e.type === 'compaction') {
         if (!(e.details as { native?: string } | undefined)?.native) return null;
         cut = e;
       }
     }
     if (edited.size) edited.delete(e.id);
-    editsAfterCache?.delete(e.id);
-    // Once we enter the retained range, require its boundary to exist on this branch.
     if (cut && e.id === cut.firstKeptEntryId) {
-      const saved = checkpoint(cut);
-      if (!saved) return null;
       // An edit to the archived prefix invalidates derived text as well as native data.
-      saved.disabled = !!edited.size || disabled === cut.id;
-      if (edited.size) saved.summary = deferred;
-      if (!editsAfterCache?.size && cached?.id === cut.id && readable(cached.summary)) saved.summary = cached.summary;
+      if (edited.size) return false;
+      const saved = checkpoint(cut);
+      if (!saved) return false;
+      saved.disabled ||= disabled === cut.id;
+      if ('item' in saved.window) {
+        if (cached?.id === cut.id && readable(cached.summary)) saved.summary = cached.summary;
+        if (saved.disabled && !readable(saved.summary)) return false;
+      }
       return saved;
     }
   }
   // A dangling boundary cannot prove the summary still reflects the branch.
-  const broken = cut && checkpoint(cut);
-  return broken ? { ...broken, disabled: true, summary: deferred } : null;
+  return cut ? false : null;
+}
+
+// Validate both hook inputs before replacing the encrypted placeholder. A
+// cached handoff lives in a separate entry, never in the projected summary.
+function matches(saved: Checkpoint | null, summary?: string) {
+  if (!saved) return summary !== deferred;
+  return summary === ('item' in saved.window ? deferred : saved.summary);
 }
 
 // Only inspect new entries. Ordinary turns can follow the snapshot, but edits,
@@ -116,27 +117,21 @@ function projectTools(pi: ExtensionAPI, messages: Messages, all?: Messages, hidd
   }
 }
 
-function start(pi: ExtensionAPI, ctx: ExtensionContext, model: Model<Api>, keep: number, hidden?: string[]) {
-  const sm = ctx.sessionManager;
-  // Let Pi project edits and message types, but don't index months of archived entries.
-  const path = [];
-  let boundary: string | undefined;
-  for (const e of ancestors(sm)) {
-    path.push(e);
-    if (e.type === 'compaction') boundary ??= e.firstKeptEntryId;
-    if (e.id === boundary) break;
-  }
-  const previous = lookup(path);
-  const { entries, messages: all } = buildSessionProjection(path.reverse());
-  // Direct compaction requests bypass Pi's context hook. Never compact a placeholder.
+function nativePrefix(
+  pi: ExtensionAPI,
+  path: SessionEntry[],
+  model: Model<Api>,
+  keep: number,
+  previousSummary?: string,
+  hidden?: string[],
+) {
+  // Project only the active range, not months of archived messages.
+  const last = path.findLast(e => e.type === 'compaction');
+  const boundary = last ? path.findLastIndex(e => e.id === last.firstKeptEntryId) : 0;
+  const { entries, messages: all } = buildSessionProjection(boundary > 0 ? path.slice(boundary) : path);
+  // Direct requests bypass Pi's context hook. Use the same handoff as its text summarizer.
   const summary = entries[0]?.messages.find((m) => m.role === 'compactionSummary');
-  if (summary && (isDeferred(summary.summary) || previous?.disabled)) {
-    if (!previous) return;
-    if (previous.disabled || previous.native !== route(model)) {
-      if (!readable(previous.summary)) return;
-      summary.summary = previous.summary;
-    }
-  }
+  if (summary && previousSummary) summary.summary = previousSummary;
   // Retain a whole assistant reply with its reasoning and tool results. If a
   // large result crosses the budget, keep the reply *after* it.
   let remaining = keep,
@@ -151,19 +146,12 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, model: Model<Api>, keep:
   const prefix = entries.slice(0, cut).flatMap((e) => e.messages);
   if (!prefix.some((m) => m.role === 'user' || m.role === 'toolResult')) return;
 
-  const anchor = path.at(-1)!.id;
-  const sessionId = sm.getSessionId();
-  const controller = new AbortController();
-  const release = registerSessionResourceCleanup((id) => {
-    if (!id || id === sessionId) controller.abort();
-  });
   projectTools(pi, prefix, all, hidden);
   if (summary && (model.provider === 'anthropic' || model.provider === 'claude-code')) addHistoryNote(pi, prefix);
-  const result = compact(pi, ctx, model, convertToLlm(prefix), previous, keep, controller.signal)
-    .catch(() => undefined)
-    .finally(release);
-  return { controller, result, firstKeptEntryId: entries[cut].sourceEntry.id, route: route(model), anchor };
+  return { messages: convertToLlm(prefix), firstKeptEntryId: entries[cut].sourceEntry.id };
 }
+
+const unavailable = 'Native checkpoint unavailable. Restore the original model and access, or resume before this compaction.';
 
 export default function checkpoints(pi: ExtensionAPI) {
   // Pi applies loadout visibility (e.g. Code Mode only) after context hooks,
@@ -173,16 +161,19 @@ export default function checkpoints(pi: ExtensionAPI) {
     hidden = systemPromptOptions.hiddenTools;
   });
   let active: Replay | undefined;
-  let job: ReturnType<typeof start>;
+  let lifetime = new AbortController();
   let inserted: Checkpoint | undefined;
-  let offRecovery: (() => void) | undefined;
+  let offRetry: (() => void) | undefined;
 
   function cancel() {
-    job?.controller.abort();
-    job = undefined;
+    lifetime.abort();
+    lifetime = new AbortController();
+    clearRetry();
+  }
+  function clearRetry() {
     inserted = undefined;
-    offRecovery?.();
-    offRecovery = undefined;
+    offRetry?.();
+    offRetry = undefined;
   }
   function reset() {
     cancel();
@@ -204,53 +195,61 @@ export default function checkpoints(pi: ExtensionAPI) {
     return active.saved;
   }
 
+  // A disposed SDK session need not emit session_shutdown. Never let a late
+  // response publish a handoff or commit a cut after disposal or navigation.
+  function operation(ctx: ExtensionContext, signal?: AbortSignal) {
+    const controller = lifetime;
+    const sessionId = ctx.sessionManager.getSessionId();
+    const release = registerSessionResourceCleanup((id) => {
+      if (!id || id === sessionId) controller.abort();
+    });
+    return { signal: signal ? AbortSignal.any([controller.signal, signal]) : controller.signal, release };
+  }
+
   // Share work only between readers of the same branch snapshot.
-  const pending = new WeakMap<Checkpoint, { signal?: AbortSignal; task: Promise<string | undefined> }>();
+  const pending = new WeakMap<Checkpoint, { signal: AbortSignal; task: Promise<string | undefined> }>();
   async function portable(ctx: ExtensionContext, saved: Checkpoint, signal?: AbortSignal) {
     if (signal?.aborted) return;
     if (readable(saved.summary)) return saved.summary;
     const existing = pending.get(saved);
-    if (existing && !existing.signal?.aborted) return existing.task;
+    if (existing && !existing.signal.aborted) return existing.task;
     // Escape can be followed by a resubmission before the cancelled transport settles.
-    const { ui } = ctx;
-    ui.setWorkingMessage('Summarizing native checkpoint…');
-    const task = generate(ctx, saved, signal).finally(() => {
+    const op = operation(ctx, signal);
+    ctx.ui.setWorkingMessage('Summarizing native checkpoint…');
+    const task = generate(ctx, saved, op.signal).finally(() => {
+      op.release();
       if (pending.get(saved)?.task !== task) return;
       pending.delete(saved);
-      ui.setWorkingMessage();
+      ctx.ui.setWorkingMessage();
     });
-    pending.set(saved, { signal, task });
+    pending.set(saved, { signal: op.signal, task });
     return task;
   }
-  async function generate(ctx: ExtensionContext, saved: Checkpoint, signal?: AbortSignal) {
+  async function generate(ctx: ExtensionContext, saved: Checkpoint, signal: AbortSignal) {
+    const target = ctx.model && route(ctx.model);
     try {
-      const target = ctx.model && route(ctx.model);
-      const valid = () => !signal?.aborted && ctx.model && route(ctx.model) === target && current(ctx) === saved;
-      let summary = saved.disabled ? undefined : await handoff(pi, ctx, saved, signal);
-      if (!valid()) return;
-      if (summary === false) {
-        pi.appendEntry(rejectedType, { id: saved.id });
-        const updated = current(ctx);
-        if (!updated?.disabled || updated.id !== saved.id) return;
-        saved = updated;
-      }
-      if (!summary) {
-        const { rebuild } = await import('./rebuild.ts');
-        if (!valid()) return;
-        ctx.ui.notify('Checkpoint unavailable. Summarizing earlier branch history with the selected model.', 'warning');
-        summary = await rebuild(pi, ctx, saved.id, signal);
-      }
-      if (!valid() || !readable(summary)) return;
+      const summary = await handoff(pi, ctx, saved, signal);
+      if (signal.aborted || !ctx.model || route(ctx.model) !== target || current(ctx) !== saved) return;
+      if (summary === false) pi.appendEntry(rejectedType, { id: saved.id });
+      if (!summary) return;
       pi.appendEntry(handoffType, { id: saved.id, summary });
       active = undefined;
       return summary;
     } catch {
-      if (!signal?.aborted)
-        ctx.ui.notify('Checkpoint recovery stopped. Check the original model or resume before this compaction.', 'error');
+      // The caller must stop both chat and direct compaction on an incomplete handoff.
+      return;
     }
   }
 
+  // Pi 1.10 exposes the live selection, not the physical target, on ordinary requests.
+  let turnRoute: string | undefined;
   let preparedLeaf: string | null = null;
+  function routeChanged(ctx: ExtensionContext) {
+    if (ctx.model && turnRoute === route(ctx.model)) return false;
+    ctx.ui.notify('Model changed during request preparation. Retry on the selected model.', 'warning');
+    ctx.abort();
+    return true;
+  }
   function branchChanged(ctx: ExtensionContext) {
     if (!preparedLeaf || unchanged(ctx.sessionManager, preparedLeaf, true)) return false;
     ctx.ui.notify('Branch changed during request preparation. Retry on the selected branch.', 'warning');
@@ -260,39 +259,36 @@ export default function checkpoints(pi: ExtensionAPI) {
   pi.on('context_with_system', async ({ messages }, ctx) => {
     if (branchChanged(ctx)) return;
     projectTools(pi, messages);
-    const cut = messages.findIndex((m) => m.role === 'compactionSummary');
-    const message = messages[cut];
-    if (message?.role !== 'compactionSummary') return;
+    const message = messages.find((m) => m.role === 'compactionSummary');
     const saved = current(ctx);
-    if (isDeferred(message.summary) || saved?.disabled) {
-      if (!saved) {
-        ctx.ui.notify('Missing checkpoint boundary. Resume before this compaction.', 'error');
+    if (saved === false || !matches(saved, message?.summary) || (saved && !ctx.model)) {
+      ctx.ui.notify(unavailable, 'error');
+      return ctx.abort();
+    }
+    if (!saved || !message || !ctx.model || (ctx.signal && routeChanged(ctx))) return;
+    if (!('item' in saved.window)) return;
+    if (saved.disabled || saved.native !== route(ctx.model)) {
+      const summary = await portable(ctx, saved, ctx.signal);
+      if (!summary) {
+        if (!ctx.signal?.aborted) ctx.ui.notify(unavailable, 'error');
         return ctx.abort();
       }
-      if (saved.disabled || (ctx.model && saved.native !== route(ctx.model))) {
-        const summary = await portable(ctx, saved, ctx.signal);
-        if (!summary) return ctx.abort();
-        message.summary = summary;
-      }
+      message.summary = summary;
     }
   });
-  // Pi 1.10 exposes the live selection, not the physical target, on ordinary requests.
-  let turnRoute: string | undefined;
   pi.on('turn_start', (_, ctx) => {
-    inserted = undefined;
-    offRecovery?.();
-    offRecovery = undefined;
+    clearRetry();
     preparedLeaf = ctx.sessionManager.getLeafId();
     turnRoute = ctx.model && route(ctx.model);
   });
   pi.on('before_provider_request', ({ payload }, ctx) => {
     if (!ctx.model || ctx.signal?.aborted || branchChanged(ctx)) return;
     const saved = current(ctx);
-    if (!saved) return;
-    if (turnRoute !== route(ctx.model)) {
-      ctx.ui.notify('Model changed during request preparation. Retry on the selected model.', 'warning');
+    if (saved === false) {
+      ctx.ui.notify(unavailable, 'error');
       return ctx.abort();
     }
+    if (!saved || routeChanged(ctx)) return;
     const sent = restore(pi, payload, ctx.model, saved);
     if (sent === false) {
       ctx.ui.notify('Checkpoint position changed. Cannot send an incomplete request.', 'error');
@@ -301,12 +297,6 @@ export default function checkpoints(pi: ExtensionAPI) {
     inserted = sent;
   });
 
-  // A speculative request can outlive a delegated run's final usage and saved leaf.
-  // Child sessions still compact on demand at the normal Pi boundary.
-  let delegated = false;
-  pi.events.on('bitter-pi:delegated', () => { delegated = true; });
-
-  // Prefetch one reserve ahead. Only Pi decides when to install the result.
   pi.on('message_end', ({ message }, ctx) => {
     if (message.role !== 'assistant') return;
     if (billingStop(message)) {
@@ -314,15 +304,21 @@ export default function checkpoints(pi: ExtensionAPI) {
       return ctx.abort(); // Do not let Pi start a recovery summary after a billing error.
     }
     if (inserted && rejected(message, inserted) && ctx.model && route(ctx.model) === turnRoute) {
-      const id = inserted.id;
-      cancel();
+      const { id } = inserted;
+      const saved = current(ctx);
+      if (!saved || saved.id !== id || branchChanged(ctx)) return;
+      if (!readable(saved.summary)) {
+        pi.appendEntry(rejectedType, { id });
+        ctx.ui.notify('Provider rejected the encrypted checkpoint. No saved handoff. Resume before this compaction.', 'error');
+        return ctx.abort();
+      }
       // A boundary preview is expensive. Subscribe only for this failed request.
-      offRecovery = pi.on('agent_before_settle', (event, ctx) => {
-        offRecovery?.();
-        offRecovery = undefined;
+      offRetry = pi.on('agent_before_settle', (event, ctx) => {
+        clearRetry();
         const last = event.context.contextEntries.findLast((e) => e.messages.length)?.sourceEntry;
+        const saved = current(ctx);
         if (event.outcome !== 'error' || last?.type !== 'message' || last.message !== message ||
-            !ctx.model || route(ctx.model) !== turnRoute || current(ctx)?.id !== id) return;
+            !ctx.model || route(ctx.model) !== turnRoute || !saved || saved.id !== id) return;
         ctx.ui.notify('Provider rejected the checkpoint. Retrying once with text.', 'warning');
         return {
           entries: [...event.entries,
@@ -332,90 +328,67 @@ export default function checkpoints(pi: ExtensionAPI) {
           continue: true,
         };
       });
-      return;
     }
-    if (delegated || job || !['stop', 'toolUse'].includes(message.stopReason)) return;
-    const model = nativeModel(ctx);
-    if (!model) return;
-    const { compaction } = pi.getSettings();
-    const settings = SettingsManager.inMemory({ compaction }).getCompactionSettings(model);
-    const threshold = model.contextWindow - 2 * settings.reserveTokens;
-    if (!settings.enabled || calculateContextTokens(message.usage) < threshold) return;
-    // Tool execution follows message_end. An instructed cut won't use a native prefetch.
-    if (message.content.some(b => b.type === 'toolCall' && b.name === 'compact' &&
-      typeof b.arguments.instructions === 'string' && b.arguments.instructions.trim())) return;
-    job = start(pi, ctx, model, settings.keepRecentTokens, hidden);
   });
 
   pi.on('session_before_compact', async (event, ctx) => {
     const { preparation, signal, customInstructions, willRetry, reason } = event;
     // Pi checks the threshold before it allows the failed turn to settle.
     if (reason === 'threshold') {
-      if (offRecovery) return { cancel: true };
-      const deferred = new Set<string>();
-      pi.events.emit('bitter-pi:pending-text-cut', deferred);
-      if (deferred.has(ctx.sessionManager.getSessionId())) return cancel();
+      if (offRetry) return { cancel: true };
+      const instructed = new Set<string>();
+      pi.events.emit('bitter-pi:pending-text-cut', instructed);
+      if (instructed.has(ctx.sessionManager.getSessionId())) return;
     }
-    if (signal.aborted) {
-      cancel();
+    if (signal.aborted) return { cancel: true };
+    function stop() {
+      if (!signal.aborted) ctx.ui.notify(unavailable, 'error');
+      // Cancelling just pre-prompt compaction lets the same prompt request a second handoff.
+      if (reason !== 'manual') ctx.abort();
       return { cancel: true };
     }
     const model = nativeModel(ctx);
-    let saved = current(ctx);
-    if (isDeferred(preparation.previousSummary) && !saved) {
-      cancel();
-      ctx.ui.notify('Missing checkpoint boundary. Resume before this compaction.', 'error');
-      return { cancel: true };
-    }
-    if (saved?.disabled) preparation.previousSummary = saved.summary;
+    const saved = current(ctx);
+    const anchor = event.branchEntries.at(-1)?.id;
+    if (!anchor || saved === false || !matches(saved, preparation.previousSummary)) return stop();
+
+    const op = operation(ctx, signal);
+    const valid = () => !op.signal.aborted && unchanged(ctx.sessionManager, anchor);
+    // Pi's text summarizer reads preparation directly, not the context hook.
     async function prepareText() {
-      if (!saved || !isDeferred(preparation.previousSummary)) return;
-      const summary = await portable(ctx, saved, signal);
-      if (!summary) {
-        // Cancelling just pre-prompt compaction lets the same prompt request a second handoff.
-        if (reason !== 'manual') ctx.abort();
-        return { cancel: true };
-      }
+      if (!saved || preparation.previousSummary !== deferred) return;
+      const summary = await portable(ctx, saved, op.signal);
+      if (!summary || !valid()) return stop();
       preparation.previousSummary = summary;
     }
-    // Pi's text summarizer reads preparation directly, not the context hook.
-    if (willRetry || customInstructions || !model) {
-      cancel();
-      return prepareText();
-    }
-    if (job && (job.route !== route(model) || !unchanged(ctx.sessionManager, job.anchor))) cancel();
-    if (saved && (saved.disabled || saved.native !== route(model))) {
-      const failure = await prepareText();
-      if (failure) return failure;
-      if (!ctx.model || route(ctx.model) !== route(model)) return { cancel: true };
-    }
-    job ??= start(pi, ctx, model, preparation.settings.keepRecentTokens, hidden);
-    if (!job) return prepareText();
-    const running = job;
-    const abort = () => running.controller.abort();
-    signal.addEventListener('abort', abort, { once: true });
     try {
-      const value = await running.result;
-      if (
-        running !== job ||
-        signal.aborted ||
-        value?.cancel ||
-        !unchanged(ctx.sessionManager, running.anchor)
-      )
-        return { cancel: true };
+      if (!valid()) return stop();
+      if (willRetry || customInstructions || !model) return await prepareText();
+      if (saved && (saved.disabled || saved.native !== route(model))) {
+        const failure = await prepareText();
+        if (failure) return failure;
+        if (!valid() || !ctx.model || route(ctx.model) !== route(model)) return { cancel: true };
+      }
+      const keep = preparation.settings.keepRecentTokens;
+      const prefix = nativePrefix(pi, event.branchEntries, model, keep, preparation.previousSummary, hidden);
+      if (!prefix) return await prepareText();
+      const value = await compact(pi, ctx, model, prefix.messages, saved, keep, op.signal);
+      if (!valid() || !ctx.model || route(ctx.model) !== route(model) || value?.cancel) return { cancel: true };
       if (!value || 'rejected' in value) {
         if (value?.rejected && saved) {
           pi.appendEntry(rejectedType, { id: saved.id });
-          saved = current(ctx);
+          if (!readable(saved.summary)) return stop();
         }
         ctx.ui.notify('Native compaction unavailable; using Pi summary.', 'warning');
-        return prepareText();
+        return await prepareText();
       }
-      const { firstKeptEntryId } = running;
-      return { compaction: { ...value, firstKeptEntryId, tokensBefore: preparation.tokensBefore } };
+      return { compaction: { ...value, firstKeptEntryId: prefix.firstKeptEntryId, tokensBefore: preparation.tokensBefore } };
+    } catch {
+      // Pi logs thrown extension errors and otherwise proceeds with its default
+      // summarizer, which must never see a placeholder or an unverified route.
+      return stop();
     } finally {
-      signal.removeEventListener('abort', abort);
-      if (running === job) job = undefined;
+      op.release();
     }
   });
 }

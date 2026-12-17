@@ -153,9 +153,8 @@ module.exports = function agentCards({ truncateToWidth, wrapTextWithAnsi }, disp
           if (background && typeof a.max_minutes === 'number' && a.max_minutes > 0)
             fields.push(theme.fg('dim', 'wrap-up after ' + elapsed(Math.min(a.max_minutes * 60000, 2 ** 31 - 1))));
           if (!options.expanded) {
-            const legacy = !d.status && !Array.isArray(a.agent_id);
             const start = text.length - size;
-            const preview = size ? line(text.slice(start, start + 320)) : legacy ? line(text) : '';
+            const preview = size ? line(text.slice(start, start + 320)) : ctx.isError ? line(text.slice(0, 320)) : '';
             if (preview) fields.push(theme.fg('toolOutput', preview + (size > 320 ? '…' : '')));
           }
         }

@@ -9,7 +9,6 @@ import { getBuiltinModel } from '@earendil-works/pi-ai/providers/all';
 import {
   createAgentSession,
   createCodemodeExtension,
-  createEventBus,
   DefaultResourceLoader,
   getLatestCompactionEntry,
   ModelRuntime,
@@ -151,7 +150,7 @@ async function fixture(t, model, options = {}) {
             m,
           );
           Object.assign(reply, {
-            content: [],
+            content: [], responseModel: options.responseModel,
             usage: { ...reply.usage, input: 0, output: 0, totalTokens: 0 },
             stopReason: 'error',
             rawStopReason: 'compaction',
@@ -174,20 +173,14 @@ async function fixture(t, model, options = {}) {
         } else
           await opts.onProviderStreamEvent({
             type: 'response.completed',
-            response: { status: options.invalid ? 'incomplete' : 'completed', output: [item] },
+            response: { status: options.invalid ? 'incomplete' : 'completed', output: [{ ...item }] },
           });
       } else if (request.input?.some((x) => x.type === 'compaction') && messages.length === 1) {
         handoffs.push({ request, model: m, signal: opts.signal });
         reply = (await options.handoff?.(m)) ?? assistant(m, 'portable handoff');
-      } else if (options.summaries && chat.length === 1 && chat[0].content[0]?.text?.startsWith('<conversation>')) {
-        // Pi's generateSummaryWithUsage serializes history into one user turn.
-        options.summaries.push({ model: m, prompt: chat[0].content[0].text });
-        reply = assistant(m, `Rebuilt from archive ${options.summaries.length}`);
       } else {
         sent.push(request);
-        reply =
-          options.answer?.(m, request, sent.length) ??
-          assistant(m, 'new response', sent.length === 1 ? 8400 : (options.nextUsage ?? 100));
+        reply = options.answer?.(m, request, sent.length) ?? assistant(m, 'new response');
       }
       stream.push({ type: 'start', partial: reply });
       stream.push(
@@ -200,9 +193,7 @@ async function fixture(t, model, options = {}) {
     return stream;
   };
   const open = async (target, manager) => {
-    const eventBus = createEventBus();
     const resourceLoader = new DefaultResourceLoader({
-      eventBus,
       cwd: dir,
       agentDir: dir,
       settingsManager,
@@ -232,7 +223,6 @@ async function fixture(t, model, options = {}) {
       noTools: options.wireKey ? undefined : 'builtin',
       resourceLoader,
     });
-    if (options.delegated) eventBus.emit('bitter-pi:delegated', true);
     await session.bindExtensions({
       mode: 'rpc',
       uiContext: options.ui,
@@ -266,8 +256,8 @@ async function fixture(t, model, options = {}) {
 for (const model of [codex, claude, anthropic]) {
   test(`${model.provider}: replay only current tool definitions after reload and during compaction`, async (t) => {
     const requests = [];
-    const oldTools = ['recall', 'history_lookup_v1', 'calendar_sync', lookup.name].map((name) => ({
-      name, description: 'Old interface', parameters: { type: 'object', properties: { legacy: { type: 'number' } } },
+    const oldTools = ['history_lookup_v1', 'calendar_sync', lookup.name].map((name) => ({
+      name, description: 'Old interface', parameters: { type: 'object', properties: { offset: { type: 'number' } } },
     }));
     const f = await fixture(t, model, {
       lookup: true,
@@ -306,28 +296,16 @@ for (const model of [codex, claude, anthropic]) {
   });
 }
 
-test('delegated sessions compact on demand without a speculative request surviving settlement', async t => {
-  const f = await fixture(t, codex, { delegated: true });
-  await f.session.prompt('Start prefetch.');
-  assert.equal(f.native.length, 0);
-  const cut = await f.session.compact();
-  assert.equal(cut.summary, deferred);
-  assert.equal(f.native.length, 1);
-  assert.equal(f.sm.getEntries().filter(e => e.type === 'usage' && e.kind === 'native-compaction').length, 1);
-});
-
 for (const model of [codex, claude, anthropic]) {
   test(
-    `${model.provider}: background overlap, intact tail, reopen, portable switch`,
+    `${model.provider}: on-demand cut, intact tail, reopen, portable switch`,
     { timeout: 15000 },
     async (t) => {
-      const gate = Promise.withResolvers();
-      const f = await fixture(t, model, { gate: gate.promise });
-      await f.session.prompt('Start prefetch.');
-      assert.equal(f.native.length, 1);
+      const f = await fixture(t, model, { answer: (m, _, n) => assistant(m, 'Reply.', n === 1 ? 8400 : 100) });
+      await f.session.prompt('Below threshold.');
       await f.session.prompt('Keep this later instruction.');
+      assert.equal(f.native.length, 0);
       assert.equal(getLatestCompactionEntry(f.sm.getBranch()), null);
-      gate.resolve();
       const result = await f.session.compact();
       assert.equal(result.summary, model === codex ? deferred : block.content);
       assert.equal(f.native.length, 1);
@@ -378,9 +356,10 @@ for (const model of [codex, claude, anthropic]) {
       assert.doesNotMatch(JSON.stringify(f.sent.at(-1)), /signed-test|encrypted-test/);
     },
   );
-  test(`${model.provider}: Pi threshold consumes one prefetched prefix`, async (t) => {
-    const f = await fixture(t, model, { nextUsage: 9100 });
-    await f.session.prompt('Start prefetch.');
+  test(`${model.provider}: Pi threshold makes a single on-demand cut`, async (t) => {
+    const f = await fixture(t, model, { answer: (m, _, n) => assistant(m, 'Reply.', n === 1 ? 8400 : 9100) });
+    await f.session.prompt('Below threshold.');
+    assert.equal(f.native.length, 0);
     await f.session.prompt('Cross limit.');
     const entry = getLatestCompactionEntry(f.sm.getBranch());
     assert.equal(entry?.summary, model === codex ? deferred : block.content);
@@ -633,19 +612,17 @@ for (const [auth, wireKey, history] of [['OAuth', 'sk-ant-oat-offline', true], [
     const f = await fixture(t, model, {
       wireKey,
       enabled: true,
-      answer: (m, _, n) => assistant(m, 'Reply. '.repeat(60), n === 3 ? 8400 : 100),
+      answer: m => assistant(m, 'Reply. '.repeat(60)),
     });
     if (!history) f.session.setActiveToolsByName(f.session.getActiveToolNames().filter(n => n !== 'history'));
     for (let i = 0; i < 2; i++) {
       await f.session.prompt('Start.');
       await f.session.prompt('More.');
       await f.session.prompt('Continue.');
-      // Prefetch starts before Pi persists the third reply, so the first
-      // cut ends at the *second* request. Manual compaction sees all replies.
-      assert.equal(f.native.length, 1);
+      assert.equal(f.native.length, i);
       await f.session.compact();
       assert.equal(f.native.length, i + 1);
-      const warm = f.sent.at(i === 0 ? -2 : -1);
+      const warm = f.sent.at(-1);
       const cut = f.native.at(-1).request;
       assert(warm.tools.some(t => t.strict && t.name.toLowerCase() === 'read'));
       assert(warm.system.some(b => b.text.includes('Synthetic test.')));
@@ -841,6 +818,28 @@ test('concurrent readers share one handoff, but an edit during the request preve
   assert(!next.sessionManager.getBranch().some((e) => e.customType === 'native-compaction:handoff'));
 });
 
+test('a model change during an in-flight handoff discards its result before publication', async t => {
+  const started = Promise.withResolvers();
+  const gate = Promise.withResolvers();
+  const f = await fixture(t, codex, {
+    handoff() {
+      started.resolve();
+      return gate.promise;
+    },
+  });
+  await f.session.compact();
+  const next = await f.reopen(claude);
+  const prompt = next.prompt('Do not send this to the source.');
+  await started.promise;
+  await next.setModel(anthropic);
+  assert(f.handoffs[0].signal.aborted);
+  gate.resolve();
+  await prompt;
+  assert.doesNotMatch(JSON.stringify(f.handoffs[0].request), /Do not send|Retained answer/);
+  assert(!next.sessionManager.getBranch().some(e => e.customType === 'native-compaction:handoff'));
+  assert.equal(f.sent.length, 0);
+});
+
 test('a different source endpoint cannot receive the checkpoint, even for text compaction', async (t) => {
   const f = await fixture(t, { ...codex, baseUrl: 'https://other.invalid' });
   await f.session.compact();
@@ -852,17 +851,7 @@ test('a different source endpoint cannot receive the checkpoint, even for text c
   assert.equal(getLatestCompactionEntry(next.sessionManager.getBranch()).summary, deferred);
 });
 
-test('older checkpoints with portable summaries never pay for a handoff', async (t) => {
-  const f = await fixture(t, codex);
-  const { details, firstKeptEntryId } = await f.session.compact();
-  f.sm.appendCompaction('existing summary', firstKeptEntryId, 100, details);
-  const next = await f.reopen(claude);
-  await next.prompt('Switch.');
-  assert.match(JSON.stringify(f.sent.at(-1)), /existing summary/);
-  assert.equal(f.handoffs.length, 0);
-});
-
-test('no speculation when disabled; custom instructions and unpatched Claude stay on Pi', async (t) => {
+test('custom instructions and unpatched Claude stay on Pi', async (t) => {
   const f = await fixture(t, codex, { enabled: false });
   await f.session.prompt('task');
   await f.session.compact('include only files');
@@ -874,8 +863,6 @@ test('no speculation when disabled; custom instructions and unpatched Claude sta
   assert(other.sent.every((req) => !req.compaction));
 });
 
-// Leave room for Pi's summary prompt and output in addition to the archive.
-const recoveryModel = { ...codex, contextWindow: 32768 };
 const rejected = '400 invalid_encrypted_content';
 const failure = (m, errorMessage) => ({ ...assistant(m, ''), content: [], stopReason: 'error', errorMessage });
 
@@ -886,61 +873,106 @@ async function cacheHandoff(f) {
   return other.sessionManager;
 }
 
-test('missing source model: rebuild once on the selected model without sending the encrypted item', async (t) => {
-  const summaries = [];
-  const f = await fixture(t, codex, { summaries, enabled: false });
-  await f.session.compact();
-  const next = await f.reopen(claude);
-  const find = t.mock.method(next.extensionRunner.getModelRegistry(), 'find', () => undefined);
-  await next.prompt('Switch without source.');
-  assert(find.mock.calls.some(({ arguments: [provider, id] }) => provider === codex.provider && id === codex.id));
-  const reopened = await f.reopen(claude);
-  await reopened.prompt('Use cached rebuild.');
-  assert.equal(f.handoffs.length, 0);
-  assert.equal(summaries.length, 1);
-  assert.equal(route(summaries[0].model), route(claude));
-  assert.match(summaries[0].prompt, /Old evidence A820/);
-  assert.doesNotMatch(summaries[0].prompt, /Retained answer|Switch without source|encrypted-test|native checkpoint/);
-  assert.equal(f.sent.length, 2);
-  for (const request of f.sent) {
-    assert.match(JSON.stringify(request), /Rebuilt from archive 1.*Retained answer/);
-    assert.doesNotMatch(JSON.stringify(request), /encrypted-test|native checkpoint/);
-  }
+test('a routed response is billed to the responder but cannot create a native checkpoint for the requested model', async t => {
+  const cost = { input: 3, output: 17, cacheRead: 1, cacheWrite: 5 };
+  const target = { provider: 'anthropic', model: 'alternative', cost };
+  const model = { ...anthropic, compat: { ...anthropic.compat, allowedFallbackModels: [target] } };
+  const f = await fixture(t, model, { responseModel: target.model });
+  await assert.rejects(f.session.compact(), /cancelled/i);
+  const charges = f.sm.getBranch().filter(e => e.kind === 'native-compaction');
+  assert.equal(charges.length, 1);
+  assert.equal(charges[0].model, target.model);
+  assert.ok(Math.abs(charges[0].usage.cost.total - (95 * 3 + 5 * 17) / 1e6) < 1e-10);
+  assert.equal(f.sm.getBranch().some(e => e.type === 'compaction'), false);
+  assert.equal(f.sent.length, 0);
 });
 
-for (const mode of ['unconfigured', 'rejected', 'authentication failed']) {
-  test(`source handoff: ${mode}`, async (t) => {
-    const summaries = [];
-    const f = await fixture(t, codex, {
-      enabled: false, summaries, handoff: (m) => failure(m, mode === 'rejected' ? rejected : '401 Unauthorized'),
-    });
-    await f.session.compact();
-    const next = await f.reopen(claude);
-    if (mode === 'unconfigured')
-      t.mock.method(next.extensionRunner.getModelRegistry(), 'hasConfiguredAuth', (m) => m.provider !== codex.provider);
-    await next.prompt('Switch.');
-    assert.equal(f.handoffs.length, mode === 'unconfigured' ? 0 : 1);
-    if (mode === 'authentication failed') {
-      assert.equal(summaries.length + f.sent.length, 0);
-      return;
-    }
-    assert.equal(summaries.length, 1);
-    assert.match(JSON.stringify(f.sent[0]), /Rebuilt from archive 1/);
-    const original = await f.reopen(codex);
-    await original.prompt('Return.');
-    const wire = JSON.stringify(f.sent[1]);
-    if (mode === 'rejected') assert.doesNotMatch(wire, /encrypted-test/);
-    else assert.match(wire, /encrypted-test/);
+for (const model of [codex, anthropic]) {
+  test(`${model.provider}: invalid replay metadata cannot block verified text`, async t => {
+    const f = await fixture(t, model, { enabled: false });
+    const { details, firstKeptEntryId, summary } = await f.session.compact();
+    if (model === codex) delete details.window.users;
+    else delete details.window.block.signature;
+    const id = f.sm.appendCompaction(summary, firstKeptEntryId, 100, details);
+    if (model === codex) f.sm.appendCustomEntry('native-compaction:handoff', { id, summary: 'portable handoff' });
+    const next = await f.reopen(model);
+    await next.prompt('Continue.');
+    assert.match(JSON.stringify(f.sent[0]), /portable handoff/);
+    assert.doesNotMatch(JSON.stringify(f.sent[0]), /native checkpoint|encrypted-test|"type":"compaction"/);
+    await next.compact('only files');
+    assert.match(JSON.stringify(f.sent.at(-1)), /portable handoff/);
+    assert.equal(f.handoffs.length, 0);
   });
 }
 
-for (const mode of ['cached handoff', 'history rebuild', 'second rejection', 'above threshold']) {
+test('a cached handoff works without access to the source model', async t => {
+  const f = await fixture(t, codex);
+  await f.session.compact();
+  await cacheHandoff(f);
+  const next = await f.reopen(anthropic);
+  t.mock.method(next.extensionRunner.getModelRegistry(), 'find', () => undefined);
+  await next.prompt('Continue on another model.');
+  assert.equal(f.handoffs.length, 1);
+  assert.match(JSON.stringify(f.sent[0]), /portable handoff.*Retained answer/);
+  assert.doesNotMatch(JSON.stringify(f.sent[0]), /encrypted-test|native checkpoint/);
+});
+
+for (const mode of ['missing', 'unconfigured', 'rejected', 'authentication failed', 'wrong response route', 'wrong responder', 'placeholder']) {
+  test(`source handoff: ${mode} stops before the destination request`, async (t) => {
+    const notices = [];
+    const f = await fixture(t, codex, {
+      enabled: false,
+      ui: { setWorkingMessage() {}, notify: (message, level) => notices.push({ message, level }) },
+      handoff(m) {
+        if (mode === 'wrong response route') return assistant({ ...m, api: 'wrong' }, 'wrong route');
+        if (mode === 'wrong responder') return { ...assistant(m, 'wrong route'), responseModel: 'unexpected' };
+        if (mode === 'placeholder') return assistant(m, deferred);
+        return failure(m, mode === 'rejected' ? rejected : '401 Unauthorized');
+      },
+    });
+    await f.session.compact();
+    const next = await f.reopen(claude);
+    const registry = next.extensionRunner.getModelRegistry();
+    if (mode === 'missing') t.mock.method(registry, 'find', () => undefined);
+    if (mode === 'unconfigured') t.mock.method(registry, 'hasConfiguredAuth', (m) => m.provider !== codex.provider);
+    await next.prompt('Switch.');
+    assert.equal(f.handoffs.length, ['missing', 'unconfigured'].includes(mode) ? 0 : 1);
+    assert.equal(f.sent.length, 0);
+    assert.equal(notices.at(-1).level, 'error');
+    assert.match(notices.at(-1).message, /checkpoint unavailable/i);
+    assert(!next.sessionManager.getBranch().some(e => e.customType === 'native-compaction:handoff'));
+    const original = await f.reopen(codex);
+    await original.prompt('Return.');
+    if (mode === 'rejected') assert.equal(f.sent.length, 0);
+    else assert.match(JSON.stringify(f.sent[0]), /encrypted-test/);
+  });
+}
+
+for (const aboveThreshold of [false, true]) {
+  test(`rejected encrypted chat without text stops and stays stopped (above threshold: ${aboveThreshold})`, async t => {
+    const notices = [];
+    const f = await fixture(t, codex, {
+      ui: { notify: message => notices.push(message) },
+      answer: m => ({ ...failure(m, rejected), usage: assistant(m, '', aboveThreshold ? 9900 : 100).usage }),
+    });
+    await f.session.compact();
+    await f.session.prompt('Resume A921');
+    assert.equal(f.sent.length, 1);
+    assert.match(JSON.stringify(f.sent[0]), /encrypted-test/);
+    assert.match(notices.at(-1), /rejected.*no saved handoff/i);
+    const next = await f.reopen(claude);
+    await next.prompt('Do not lose context.');
+    await assert.rejects(next.compact('only files'), /cancelled/i);
+    assert.equal(f.sent.length, 1);
+    assert.equal(f.handoffs.length, 0);
+    assert.equal(f.native.length, 1);
+  });
+}
+
+for (const mode of ['cached handoff', 'second rejection', 'above threshold']) {
   test(`restored checkpoint rejection: one plain continuation (${mode})`, { timeout: 15000 }, async (t) => {
-    const cached = mode === 'cached handoff';
     const twice = mode === 'second rejection';
-    const summaries = [];
-    const f = await fixture(t, recoveryModel, {
-      summaries,
+    const f = await fixture(t, codex, {
       answer(m, _, n) {
         // Succeed on any extra attempt so a retry loop fails the count rather than hanging.
         if (n === 1 && mode === 'above threshold')
@@ -949,8 +981,8 @@ for (const mode of ['cached handoff', 'history rebuild', 'second rejection', 'ab
       },
     });
     await f.session.compact();
-    if (cached) await cacheHandoff(f);
-    const session = await f.reopen(recoveryModel);
+    await cacheHandoff(f);
+    const session = await f.reopen(codex);
     const events = [];
     session.subscribe(({ type }) => {
       if (['agent_end', 'auto_retry_start', 'agent_settled'].includes(type)) events.push(type);
@@ -959,7 +991,7 @@ for (const mode of ['cached handoff', 'history rebuild', 'second rejection', 'ab
     assert.deepEqual(f.sent[0].input.find((x) => x.type === 'compaction'), item);
     assert.equal(f.sent.length, 2);
     assert.deepEqual(events, ['agent_end', 'agent_end', 'agent_settled']);
-    const expected = cached ? /portable handoff/ : /Rebuilt from archive/;
+    const expected = /portable handoff/;
     const retry = JSON.stringify(f.sent[1]);
     assert.match(retry, expected);
     assert.match(retry, /Retained answer.*Resume A921/);
@@ -967,19 +999,14 @@ for (const mode of ['cached handoff', 'history rebuild', 'second rejection', 'ab
     assert.doesNotMatch(retry, /encrypted-test|native checkpoint|invalid_encrypted_content/);
     assert.equal(session.messages.at(-1).stopReason, twice ? 'error' : 'stop');
     if (!twice) {
-      const reopened = await f.reopen(recoveryModel);
+      const reopened = await f.reopen(codex);
       await reopened.prompt('Later turn');
       assert.equal(f.sent.length, 3);
       assert.match(JSON.stringify(f.sent[2]), expected);
       assert.doesNotMatch(JSON.stringify(f.sent[2]), /encrypted-test|native checkpoint/);
     }
     assert.equal(f.native.length, 1);
-    assert.equal(f.handoffs.length, cached ? 1 : 0);
-    assert.equal(summaries.length, cached ? 0 : 1);
-    if (!cached) {
-      assert.match(summaries[0].prompt, /Old evidence A820[\s\S]*Earlier work/);
-      assert.doesNotMatch(summaries[0].prompt, /Retained answer|Resume A921|native checkpoint|encrypted-test/);
-    }
+    assert.equal(f.handoffs.length, 1);
   });
 }
 
@@ -1003,32 +1030,42 @@ for (const model of [claude, anthropic]) {
 
 for (const model of [codex, claude, anthropic]) {
   test(`${model.provider}: rejection during a second direct cut gives Pi real text`, async (t) => {
-    const summaries = [];
     const f = await fixture(t, model, {
-      enabled: false, summaries, rejectSecondCut: model === codex ? rejected : invalidSignature,
+      enabled: false, rejectSecondCut: model === codex ? rejected : invalidSignature,
     });
     await f.session.compact();
+    if (model === codex) await cacheHandoff(f);
     const session = await f.reopen(model);
     session.sessionManager.appendMessage(user('After first cut'));
     session.sessionManager.appendMessage(assistant(model, 'Another answer. '.repeat(24)));
     const result = await session.compact();
     assert.equal(f.native.length, 2);
     assert.match(JSON.stringify(f.native[1].request), model === codex ? /encrypted-test/ : /signed-test/);
-    assert.equal(f.handoffs.length, 0);
+    assert.equal(f.handoffs.length, model === codex ? 1 : 0);
     assert.equal(result.details?.native, undefined);
-    assert.doesNotMatch(JSON.stringify(summaries.map((s) => s.prompt)), /encrypted-test|signed-test|native checkpoint/);
-    if (model === codex) assert.match(summaries[0].prompt, /Old evidence A820/);
-    const previous = model === codex ? 'Rebuilt from archive 1' : block.content;
-    assert(summaries.some(({ prompt }) => prompt.includes(`<previous-summary>\n${previous}\n</previous-summary>`)));
+    assert.doesNotMatch(JSON.stringify(f.sent), /encrypted-test|signed-test|native checkpoint/);
+    assert.match(JSON.stringify(f.sent), /<previous-summary>\\nportable handoff\\n<\/previous-summary>/);
   });
 }
 
+test('rejected encrypted cut without a handoff stops before Pi can summarize', async t => {
+  const f = await fixture(t, codex, { rejectSecondCut: rejected });
+  await f.session.compact();
+  f.sm.appendMessage(user('After first cut'));
+  f.sm.appendMessage(assistant(codex, 'Another answer. '.repeat(24)));
+  await assert.rejects(f.session.compact(), /cancelled/i);
+  await assert.rejects(f.session.compact('only files'), /cancelled/i);
+  await f.session.prompt('Do not continue.');
+  assert.equal(f.native.length, 2);
+  assert.equal(f.sent.length + f.handoffs.length, 0);
+});
+
 for (const [model, errorMessage, extraInput] of [
-  [recoveryModel, rejected, [{ type: 'reasoning', id: 'rs_test', encrypted_content: 'encrypted-reasoning' }]],
-  [recoveryModel, '401 Unauthorized'],
-  [recoveryModel, '402 Payment Required: insufficient credits'],
-  [recoveryModel, '503 Service Unavailable'],
-  [recoveryModel, '400 Invalid tool arguments: missing required property "slug"'],
+  [codex, rejected, [{ type: 'reasoning', id: 'rs_test', encrypted_content: 'encrypted-reasoning' }]],
+  [codex, '401 Unauthorized'],
+  [codex, '402 Payment Required: insufficient credits'],
+  [codex, '503 Service Unavailable'],
+  [codex, '400 Invalid tool arguments: missing required property "slug"'],
   [claude, 'Claude Code billing: this request was charged to Claude usage credits instead of your plan limits.'],
 ]) {
   test(`restored checkpoint: no fallback on ${extraInput ? 'ambiguous ' : ''}${errorMessage}`, async (t) => {
@@ -1142,28 +1179,42 @@ test('switching back during request preparation cannot insert the previous route
   await f.session.compact();
   await f.session.setModel({ ...codex, provider: 'openai', api: 'openai-responses' });
   await f.session.prompt('switch during preparation');
-  assert.doesNotMatch(JSON.stringify(f.sent), /encrypted-test|A820/);
+  assert.equal(f.sent.length + f.handoffs.length, 0);
 });
+
+for (const mode of ['missing metadata', 'empty item', 'missing summary', 'different summary']) {
+  test(`an unsafe checkpoint stops before chat or text compaction: ${mode}`, async t => {
+    const f = await fixture(t, codex, {
+      context: ({ messages }) => mode === 'missing summary'
+        ? { messages: messages.filter(m => m.role !== 'compactionSummary') } : undefined,
+    });
+    const { details, firstKeptEntryId } = await f.session.compact();
+    if (mode !== 'missing summary') {
+      if (mode === 'empty item') details.window.item.encrypted_content = '';
+      const summary = mode === 'different summary' ? 'Unverified text' : deferred;
+      f.sm.appendCompaction(summary, firstKeptEntryId, 100, mode === 'missing metadata' ? undefined : details);
+    }
+    const next = await f.reopen(claude);
+    await next.prompt('Do not lose history.');
+    if (mode !== 'missing summary') await assert.rejects(next.compact('only files'), /cancelled/i);
+    assert.equal(f.sent.length + f.handoffs.length, 0);
+    assert.equal(f.native.length, 1);
+  });
+}
 
 test('an absent tail boundary cannot make an archived edit look safe', async (t) => {
   const f = await fixture(t, codex);
   const { details } = await f.session.compact();
-  f.sm.appendCompaction(
-    'Earlier history is in a native checkpoint. Use recall to recover specific messages.',
-    'missing-id',
-    100,
-    details,
-  );
+  f.sm.appendCompaction(deferred, 'missing-id', 100, details);
   f.sm.appendContextEdit(f.old, null);
   const next = await f.reopen(codex);
   await next.prompt('continue');
-  assert.doesNotMatch(JSON.stringify(f.sent), /A820|encrypted-test|Use recall/);
+  assert.equal(f.sent.length + f.handoffs.length, 0);
 });
 
 for (const model of [codex, claude]) {
   test(`${model.provider}: archived edits invalidate saved and cached text on replay and subsequent cuts`, async (t) => {
-    const summaries = [];
-    const f = await fixture(t, model, { enabled: false, summaries });
+    const f = await fixture(t, model, { enabled: false });
     const first = await f.session.compact();
     if (model === codex) assert.match(JSON.stringify(first.details.window.users), /A820/);
     else assert.equal(first.summary, block.content);
@@ -1171,27 +1222,13 @@ for (const model of [codex, claude]) {
     sm.appendContextEdit(f.old, null);
     const session = await f.reopen(model);
     await session.prompt('continue');
-    assert.equal(summaries.length, 1);
-    assert.match(summaries[0].prompt, /Earlier work/);
-    assert.match(JSON.stringify(f.sent[0]), /Rebuilt from archive 1.*Retained answer/);
-
-    // The first rebuild is cached. Another archived edit must invalidate that too.
-    session.sessionManager.appendContextEdit(f.old, { content: 'Corrected evidence B314' });
-    const edited = await f.reopen(model);
-    await edited.prompt('Continue after correction.');
-    assert.equal(summaries.length, 2);
-    assert.match(summaries[1].prompt, /Corrected evidence B314/);
-    edited.sessionManager.appendMessage(user('follow-up'));
-    edited.sessionManager.appendMessage(assistant(model, 'more'.repeat(200)));
-    await edited.compact();
-    assert.equal(f.native.length, 2);
-    for (const request of [f.sent[1], f.native[1].request]) {
-      assert.match(JSON.stringify(request), /Rebuilt from archive 2/);
-      assert.doesNotMatch(JSON.stringify(request), /Rebuilt from archive 1/);
-    }
+    session.sessionManager.appendMessage(user('follow-up'));
+    session.sessionManager.appendMessage(assistant(model, 'more'.repeat(200)));
+    await assert.rejects(session.compact(), /cancelled/i);
+    await assert.rejects(session.compact('only files'), /cancelled/i);
+    assert.equal(f.native.length, 1);
     assert.equal(f.handoffs.length, model === codex ? 1 : 0);
-    const outgoing = [summaries.map((s) => s.prompt), f.sent, f.native[1].request];
-    assert.doesNotMatch(JSON.stringify(outgoing), /A820|encrypted-test|signed-test|portable handoff|native checkpoint/);
+    assert.equal(f.sent.length, 0);
   });
 }
 
@@ -1202,23 +1239,6 @@ test('already cancelled compaction makes no model requests', async (t) => {
   });
   await assert.rejects(f.session.compact(), /cancelled/i);
   assert.equal(f.native.length + f.sent.length, 0);
-});
-
-test('billing stop during background compaction stops tool-loop continuation', async (t) => {
-  const f = await fixture(t, claude, {
-    billing: true,
-    answer(m, _, n) {
-      if (n === 1)
-        return {
-          ...assistant(m, '', 8150),
-          stopReason: 'toolUse',
-          content: [{ type: 'toolCall', id: 'call1', name: 'history', arguments: {} }],
-        };
-    },
-  });
-  await f.session.prompt('start');
-  assert.equal(f.native.length, 1);
-  assert.equal(f.sent.length, 1);
 });
 
 test('ordinary billing error does not start a recovery compaction', async (t) => {
@@ -1240,6 +1260,14 @@ test('ordinary billing error does not start a recovery compaction', async (t) =>
   await f.session.prompt('Start.'.repeat(120));
   assert.equal(f.sent.length, 1);
   assert.equal(f.native.length, 0);
+});
+
+test('billing failure at the Pi threshold stops without a second paid request', async t => {
+  const f = await fixture(t, claude, { billing: true, answer: m => assistant(m, 'Reply.', 9100) });
+  await f.session.prompt('Start.');
+  assert.equal(f.sent.length, 1);
+  assert.equal(f.native.length, 1);
+  assert.equal(getLatestCompactionEntry(f.sm.getBranch()), null);
 });
 
 test('a provider billing stop cancels instead of issuing paid fallback requests', async (t) => {
@@ -1270,25 +1298,23 @@ for (const change of ['branch', 'edit', 'append']) {
   });
 }
 
-test('SDK disposal aborts pending prefetch', async (t) => {
-  const gate = Promise.withResolvers();
-  const f = await fixture(t, codex, { gate: gate.promise });
-  await f.session.prompt('Prefetch.');
-  f.session.dispose();
-  assert(f.native[0].signal.aborted);
-  gate.resolve();
-});
-
-test('cancellation discards a pending background result', async (t) => {
-  const gate = Promise.withResolvers();
-  const f = await fixture(t, codex, { gate: gate.promise });
-  await f.session.prompt('Start prefetch.');
-  assert.equal(f.native.length, 1);
-  await f.session.extensionRunner.emit({ type: 'session_shutdown', reason: 'reload' });
-  assert(f.native[0].signal.aborted);
-  gate.resolve();
-  assert.equal(getLatestCompactionEntry(f.sm.getBranch()), null);
-});
+for (const change of ['dispose', 'shutdown', 'model']) {
+  test(`an in-flight native cut is discarded on ${change}`, async t => {
+    const gate = Promise.withResolvers();
+    const started = Promise.withResolvers();
+    const f = await fixture(t, codex, { gate: gate.promise, started });
+    const pending = f.session.compact();
+    await started.promise;
+    if (change === 'dispose') f.session.dispose();
+    if (change === 'shutdown') await f.session.extensionRunner.emit({ type: 'session_shutdown', reason: 'reload' });
+    if (change === 'model') await f.session.setModel(claude);
+    assert(f.native[0].signal.aborted);
+    gate.resolve();
+    await assert.rejects(pending, /cancelled/i);
+    assert.equal(getLatestCompactionEntry(f.sm.getBranch()), null);
+    assert.equal(f.sent.length, 0);
+  });
+}
 
 test('direct calls refresh the same file within a run and revoke it at agent end', async (t) => {
   const f = await fixture(t, codex, {
@@ -1317,26 +1343,4 @@ test('direct calls refresh the same file within a run and revoke it at agent end
   assert(reads[1].body.startsWith(reads[0].body));
   assert(reads[1].count > reads[0].count);
   assert(!existsSync(reads[1].path));
-});
-
-test('old encrypted checkpoints survive native replay and a provider switch', async (t) => {
-  const f = await fixture(t, codex);
-  const { details } = await f.session.compact();
-  f.sm.appendCompaction(
-    'Earlier history is in a native checkpoint. Use recall to recover specific messages.',
-    null,
-    100,
-    details,
-  );
-  const same = await f.reopen(codex);
-  await same.prompt('continue');
-  assert.deepEqual(
-    f.sent.at(-1).input.find((x) => x.type === 'compaction'),
-    item,
-  );
-  assert.doesNotMatch(JSON.stringify(f.sent.at(-1)), /Use recall/);
-  const switched = await f.reopen(claude);
-  await switched.prompt('different provider');
-  assert.equal(f.handoffs.length, 1);
-  assert.match(JSON.stringify(f.sent.at(-1)), /portable handoff/);
 });

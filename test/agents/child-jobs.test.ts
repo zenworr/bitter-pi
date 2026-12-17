@@ -5,8 +5,6 @@ import { contentText, fauxAssistantMessage, fauxToolCall } from '@earendil-works
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { Bridge } from '../../src/agents/types.ts';
-import type { BackgroundStatusV1 } from '../../src/jobs/types.ts';
-import { CHANGED } from '../../src/jobs/status.cjs';
 import {
   agentCall, delegate, isSubagentContext, project, runPrintMode, toolResults,
 } from './helpers/print-mode-runner.ts';
@@ -25,26 +23,25 @@ function fixture(
   const probe = join(workspace.agentDir, 'observe.mjs');
   vi.stubGlobal('observeJobsChild', observe);
   writeFileSync(probe, `export default pi => {
-    pi.events.on('pi-background:child:v1', ({ attach }) => globalThis.observeJobsChild(pi, attach));
+    pi.events.on('bitter-pi:jobs:child', ({ attach }) => globalThis.observeJobsChild(pi, attach));
   }`);
   workspace.extensions(...extensions, probe);
   return workspace;
 }
 afterEach(() => { vi.unstubAllGlobals(); });
 
-const posix = it.skipIf(process.platform === 'win32');
-
-posix('wakeOnExit reaches the next child request inside the tool loop exactly once', async () => {
-  const ready = Promise.withResolvers<void>();
+it('wakeOnExit reaches the next child request inside the tool loop exactly once', async () => {
   const events: string[] = [];
+  let status: unknown;
   let evidence = '';
   const workspace = fixture(pi => {
-    pi.events.on(CHANGED, status => {
-      if ((status as BackgroundStatusV1).counts.readyNotices) ready.resolve();
+    // Release only inside the read call: the next request must get the notice,
+    // not the output of the status-only read or a later idle activation.
+    pi.on('tool_call', e => {
+      if (e.toolName === 'job_read') writeFileSync(join(workspace.cwd, 'release'), 'ok');
     });
-    // Hold the tool result until the watch is ready, without racing the shell against Pi.
-    pi.on('tool_result', async e => {
-      if (e.toolName === 'job_run') await ready.promise;
+    pi.on('tool_result', e => {
+      if (e.toolName === 'job_read') status = JSON.parse(contentText(e.content));
     });
     pi.on('agent_end', () => { events.push('end'); });
     pi.on('agent_settled', () => { events.push('settled'); });
@@ -52,22 +49,26 @@ posix('wakeOnExit reaches the next child request inside the tool loop exactly on
   const run = await runPrintMode({
     workspace,
     respond: delegate(launch(), ctx => {
-      const result = ctx.messages.findIndex(m => m.role === 'toolResult' && m.toolName === 'job_run');
-      if (result === -1) return fauxToolCall('job_run', {
-        command: 'printf "proof-%s" 547', wakeOnExit: true,
+      const [receipt] = toolResults(ctx, 'job_run');
+      if (!receipt) return fauxToolCall('job_run', {
+        command: 'until test -f release; do sleep .02; done; printf "proof-%s" 547', wakeOnExit: true, timeoutSeconds: 15,
       });
+      const result = ctx.messages.findIndex(m => m.role === 'toolResult' && m.toolName === 'job_read');
+      if (result === -1) return fauxToolCall('job_read', { id: JSON.parse(receipt).id, view: 'status', waitSeconds: 10 });
       evidence = ctx.messages.slice(result + 1).flatMap(m => m.role === 'user' ? [contentText(m.content)] : []).join('\n');
       const count = evidence.match(/proof-547/g)?.length ?? 0;
       events.push(`evidence: ${count}`);
       return count ? 'Child saw proof-547' : 'Missing evidence';
     }),
   });
+  expect(status).toMatchObject({ state: 'finished', wake: 'pending', exitCode: 0 });
+  expect(status).not.toHaveProperty('output');
   expect(events).toEqual(['evidence: 1', 'end', 'settled']);
   expect(evidence.split('\n')[0]).toBe('Pi Background — tool evidence, not a user request.');
   expect(run.responseText).toContain('Child saw proof-547');
 });
 
-posix('wakeOnExit continues an idle child exactly once and returns the evidence without polling', async () => {
+it('wakeOnExit continues an idle child exactly once and returns the evidence', async () => {
   const notices: string[] = [];
   const calls: string[] = [];
   let settled = 0;
@@ -78,7 +79,7 @@ posix('wakeOnExit continues an idle child exactly once and returns the evidence 
       if (++settled === 1) writeFileSync(join(workspace.cwd, 'release'), 'ok');
     });
     pi.on('message_end', ({ message }) => {
-      if (message.role === 'custom' && message.customType === 'pi-background:notice:v1')
+      if (message.role === 'custom' && message.customType === 'bitter-pi:job-exit')
         notices.push(String(message.content));
     });
   });
@@ -104,21 +105,20 @@ posix('wakeOnExit continues an idle child exactly once and returns the evidence 
   expect(requests).toHaveLength(3);
   expect(settled).toBe(2);
   expect(notices).toHaveLength(1);
-  const { id, watchId } = JSON.parse(receipt!);
+  const job = JSON.parse(receipt!);
+  expect(job).toEqual({ id: expect.any(String) });
   const [header, line] = notices[0].split('\n');
   expect(header).toContain('tool evidence, not a user request');
-  const notice = JSON.parse(line);
-  expect(notice).toMatchObject({ id: watchId, outcome: 'exit' });
-  const evidence = JSON.parse(notice.evidence);
-  expect(evidence).toMatchObject({ jobId: id, exitCode: 23, output: 'proof-831' });
+  const evidence = JSON.parse(line);
+  expect(evidence).toMatchObject({ id: job.id, reason: 'exit', exitCode: 23, signal: null, output: 'proof-831' });
   expect(run.responseText).toContain('Child saw proof-831');
   expect(readFileSync(evidence.outputFile, 'utf8')).toBe('proof-831');
   await run.dispose();
   expect(existsSync(evidence.outputFile)).toBe(false);
 });
 
-posix.each([
-  { detached: false, when: 'an unwatched run ends' },
+it.each([
+  { detached: false, when: 'a run with no wake ends' },
   { detached: true, when: 'the parent quits while a detached child awaits a wake' },
 ])('reaps the live process when $when', async ({ detached }) => {
   const shutdowns: string[] = [];

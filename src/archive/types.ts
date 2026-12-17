@@ -11,7 +11,7 @@ export type Item = Block & {
   function?: { name?: string; arguments?: unknown };
 };
 export type Entry = {
-  type: string; id?: string; parentId?: string; timestamp?: string; cwd?: string;
+  type: string; id?: string; parentId?: string | null; timestamp?: string; cwd?: string;
   parentSession?: string; name?: string; targetId?: string; display?: boolean; content?: unknown;
   uuid?: string; parentUuid?: string; sessionId?: string; agentId?: string; isSidechain?: boolean;
   isMeta?: boolean; isCompactSummary?: boolean; isApiErrorMessage?: boolean;
@@ -36,8 +36,8 @@ export type Doc = { id: string; cwd?: string; title?: string | null; append?: bo
 
 export type View = { path: string; count: number };
 export type Source = 'pi' | 'claude' | 'codex' | 'opencode';
-export type Input = ({ source: Source } | { source: 'fallback' }) & {
-  path: string; version?: string; id?: string;
+export type Input = {
+  source: Source; path: string; version?: string; id?: string;
   cwd?: string; crc?: number; edited?: string[];
 };
 export type Saved = Input & { version: string; offset: number; size: number; count: number }

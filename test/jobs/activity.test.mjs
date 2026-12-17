@@ -1,11 +1,11 @@
 import test from "node:test";
-import { readFile, stat } from "node:fs/promises";
 import assert from "node:assert/strict";
 import { setTimeout as delay } from "node:timers/promises";
+import { cleanupSessionResources } from "@earendil-works/pi-ai";
 import extension from "../../extensions/jobs.ts";
-import { changed } from "../../src/jobs/sample.cjs";
 import { REQUEST, CHANGED } from "../../src/jobs/status.cjs";
-function fixture(t, executeTool) {
+
+function fixture(t) {
   const handlers = new Map(),
     ev = new Map(),
     tools = new Map(),
@@ -36,8 +36,6 @@ function fixture(t, executeTool) {
     sessionManager: { getSessionId: () => "ABC" },
     isIdle: () => idle,
     hasPendingMessages: () => false,
-    tools: [{ name: "read-fake" }],
-    executeTool,
   };
   const emit = async (k, x) => {
     let r;
@@ -48,6 +46,7 @@ function fixture(t, executeTool) {
   t.after(() => emit("session_shutdown", {}));
   return {
     emit,
+    pi,
     sent,
     ctx,
     tools,
@@ -76,234 +75,251 @@ async function until(fn) {
   }
   assert.fail("Timed out");
 }
-for (const onMount of [true, false]) test('widget failure cannot destroy handles or prevent cleanup: mount=' + onMount, async t => {
-  const f = fixture(t, async () => ({ result: { structuredContent: 'unchanged' } }));
-  let called = false;
-  Object.assign(f.ctx, { mode: 'tui', hasUI: true, ui: { setWidget(_, factory) {
-    if (!!factory === onMount) { called = true; throw Error('UI disposed'); }
+for (const onMount of [true, false]) test("widget failure cannot destroy jobs or prevent cleanup: mount=" + onMount, async t => {
+  const f = fixture(t);
+  let called = false, cleared = false;
+  Object.assign(f.ctx, { mode: "tui", hasUI: true, ui: { setWidget(_, factory) {
+    if (!factory) cleared = true;
+    if (!!factory === onMount) { called = true; throw Error("UI disposed"); }
   } } });
-  await f.emit('session_start', {});
+  await f.emit("session_start", {});
   f.busy();
-  const {id} = await f.call('watch', {tool: 'read-fake', args: {}, label: 'private label'});
-  const status = f.snapshot();
-  assert.equal(status.rosterVisible, onMount ? undefined : true);
-  assert.doesNotMatch(JSON.stringify(status), /private label/);
-  assert.equal((await f.call('read', {id, view:'status'})).state, 'waiting');
-  await f.emit('session_tree', {});
+  const { id } = await f.call("run", { command: "exec sleep 60", label: "private label" });
+  assert.deepEqual(f.snapshot(), { sessionId: "ABC", busy: true, visibleCount: onMount ? 1 : 0 });
+  assert.equal((await f.call("read", { id, view: "status" })).state, "running");
+  await f.emit("session_tree", {});
   assert.equal(called, true);
-  assert.equal(f.snapshot().rosterVisible, undefined);
-  assert.equal(f.snapshot().items.length, 0);
+  assert.equal(cleared, true);
+  assert.deepEqual(f.snapshot(), { sessionId: "ABC", busy: false, visibleCount: 0 });
+  await assert.rejects(f.call("read", { id }), /unknown or expired/);
 });
 
-test("attach to retained exit once; queued activation projects evidence only for its owner", async (t) => {
+test("SDK disposal clears a live roster without a session_shutdown event", async t => {
   const f = fixture(t);
-  const { id } = await f.call("run", {
-    command: "echo needle; exit 143",
-    label: "sensitive",
-  });
-  await until(async () => (await f.call("read", { id })).state === "finished");
+  let mounted;
+  Object.assign(f.ctx, { mode: "tui", hasUI: true, ui: { setWidget(_, factory) { mounted = !!factory; } } });
+  await f.emit("session_start", {});
+  await f.call("run", { command: "exec sleep 60" });
+  assert.equal(mounted, true);
+  cleanupSessionResources("ABC");
+  await until(() => mounted === false);
+});
+
+test("status only publishes session-local activity counts and includes undelivered jobs", async (t) => {
+  assert.equal(REQUEST, "bitter-pi:jobs:status");
+  assert.equal(CHANGED, "bitter-pi:jobs:changed");
+  const f = fixture(t);
+  const snaps = [];
+  f.events.on(CHANGED, s => snaps.push(s));
+  f.events.emit(REQUEST, { sessionId: "other", respond: assert.fail });
+  assert.deepEqual(f.snapshot(), { sessionId: "ABC", busy: false, visibleCount: 0 });
+  f.busy();
+  const live = await f.call("run", { command: "exec sleep 60" });
+  const { id } = await f.call("run", { command: "echo private", label: "sensitive", wakeOnExit: true });
+  const done = await f.call("read", { id, waitSeconds: 5 });
+  assert.equal(done.wake, "pending");
+  assert.deepEqual(f.snapshot(), { sessionId: "ABC", busy: true, visibleCount: 2 });
+  assert.deepEqual(snaps.at(-1), f.snapshot());
+  await f.call("cancel", { id });
+  assert.deepEqual(f.snapshot(), { sessionId: "ABC", busy: true, visibleCount: 1 });
+  await f.call("cancel", live);
+  await f.call("read", { ...live, waitSeconds: 5 });
+  assert.deepEqual(f.snapshot(), { sessionId: "ABC", busy: false, visibleCount: 0 });
+  assert.deepEqual(snaps.at(-1), f.snapshot());
+  for (const s of snaps) assert.deepEqual(Object.keys(s).sort(), ["busy", "sessionId", "visibleCount"]);
+});
+
+test("enable after exit once; queued activation projects output only for its owner", async (t) => {
+  const f = fixture(t);
+  const started = await f.call("run", { command: "echo needle; exit 143", label: "sensitive" });
+  const { id } = started;
+  assert.deepEqual(started, { id });
+  const done = await f.call("read", { id, waitSeconds: 5 });
+  assert.equal(done.wake, "off");
   assert.equal(f.sent.length, 0);
-  const a = await f.call("watch", { jobId: id });
-  assert.deepEqual(a, await f.call("watch", { jobId: id }));
-  assert.equal((await f.call("read", { id })).watchId, a.id);
-  assert.equal((await f.call("read", a)).linkedJobId, id);
+  const enable = () => f.call("watch", { id, enabled: true });
+  assert.deepEqual(await enable(), { id, changed: true, wake: "pending" });
+  assert.deepEqual(await enable(), { id, changed: false, wake: "pending" });
+  const row = { id, state: "finished", startedAt: done.startedAt, endedAt: done.endedAt, wake: "pending", label: "sensitive" };
+  const listed = async (args = {}) => JSON.parse(JSON.stringify((await f.call("list", args)).items));
+  assert.deepEqual(await listed(), [row]);
   await until(() => f.sent.length);
-  let token = f.sent[0];
-  assert.ok(!JSON.stringify(token).includes("needle"));
+  const token = f.sent[0];
+  assert.doesNotMatch(JSON.stringify(token), /needle|sensitive/);
   const { message } = await f.emit("message_end", { message: { ...token, role: "custom" } });
-  assert.match(message.content, /needle/);
-  assert.match(message.content, /143/);
+  assert.equal(message.customType, "bitter-pi:job-exit");
+  const [header, line, ...rest] = message.content.split("\n");
+  assert.equal(header, "Pi Background — tool evidence, not a user request.");
+  assert.deepEqual(rest, []);
+  assert.deepEqual(JSON.parse(line), {
+    id, label: "sensitive", reason: "exit", exitCode: 143, signal: null, output: "needle\n",
+    outputFile: done.outputFile, outputIncomplete: false,
+  });
+  assert.equal((await f.call("read", { id })).wake, "pending");
   await f.emit("context_with_system", { messages: [message] });
   await f.emit("agent_settled", {});
-  assert.equal(f.snapshot().quiescence, "idle");
-  assert.deepEqual(a, await f.call("watch", { jobId: id }));
+  assert.equal(f.snapshot().busy, false);
+  assert.deepEqual((await f.call("list", {})).items, []);
+  assert.deepEqual(await listed({ includeFinished: true }), [{ ...row, wake: "sent" }]);
+  for (const enabled of [true, false, true])
+    assert.deepEqual(await f.call("watch", { id, enabled }), { id, changed: false, wake: "sent" });
+  assert.deepEqual(await f.call("cancel", { id }), { id, changed: false, state: "finished" });
+  assert.equal((await f.call("read", { id })).wake, "sent");
+  assert.equal(f.sent.length, 1);
   await f.emit("session_tree", {});
-  assert.equal(
-    await f.emit("message_end", { message: { ...token, role: "custom" } }),
-    undefined,
-  );
+  assert.equal(await f.emit("message_end", { message: { ...token, role: "custom" } }), undefined);
   assert.equal(await f.emit("context_with_system", { messages: [message] }), undefined);
 });
-test("cancel exit watch leaves live job, permits rearm; stop job suppresses unsent wake", async (t) => {
+
+test("disabling an exit wake leaves the job live, rearming works, cancel suppresses it", async (t) => {
   const f = fixture(t);
   f.busy();
-  let { id, watchId } = await f.call("run", {
-    command: "sleep 10",
-    wakeOnExit: true,
-  });
-  await f.call("cancel", { id: watchId });
-  assert.notEqual((await f.call("read", { id })).state, "finished");
-  const w = await f.call("watch", { jobId: id });
-  assert.notEqual(w.id, watchId);
-  await f.call("cancel", { id });
-  await until(async () => (await f.call("read", { id })).state === "finished");
-  assert.equal((await f.call("read", w)).state, "cancelled");
+  const started = await f.call("run", { command: "exec sleep 60", wakeOnExit: true });
+  const { id } = started;
+  assert.deepEqual(started, { id });
+  const toggle = enabled => f.call("watch", { id, enabled });
+  assert.deepEqual(await toggle(true), { id, changed: false, wake: "enabled" });
+  assert.deepEqual(await toggle(false), { id, changed: true, wake: "off" });
+  assert.deepEqual(await toggle(false), { id, changed: false, wake: "off" });
+  assert.equal((await f.call("read", { id })).state, "running");
+  assert.deepEqual(await toggle(true), { id, changed: true, wake: "enabled" });
+  assert.deepEqual(await f.call("cancel", { id }), { id, changed: true, state: "stopping" });
+  const done = await f.call("read", { id, waitSeconds: 5 });
+  assert.equal(done.wake, "off");
+  assert.equal(done.reason, "cancelled");
   assert.equal(f.sent.length, 0);
 });
-test("queued checks are FIFO, skip cancellations, and never run after navigation", async t => {
-  const issued = [], releases = [];
-  const f = fixture(t, (_, { n }) => new Promise(resolve => {
-    issued.push(n);
-    releases.push(() => resolve({ result: { structuredContent: n } }));
-  }));
-  const watches = await Promise.all(Array.from({ length: 128 }, (_, n) =>
-    f.call("watch", { tool: "read-fake", args: { n } })));
-  await until(() => issued.length === 16);
-  await delay(20);
-  await f.call("cancel", watches[16]);
-  releases[0]();
-  await until(() => issued.length === 17);
-  assert.equal(issued.at(-1), 17);
-  await f.emit("session_tree", {});
-  for (const release of releases) release();
-  await until(() => f.snapshot().quiescence === "idle");
-  assert.equal(issued.length, 17);
-});
-test("ignored abort retains physical sample slots over navigation; snapshots exclude inputs", async (t) => {
-  let releases = [];
-  const f = fixture(t, () => new Promise((r) => releases.push(r)));
-  for (let i = 0; i < 16; i++)
-    await f.call("watch", {
-      tool: "read-fake",
-      args: { secret: "hidden" },
-      filter: ".",
-    });
-  await until(() => releases.length === 16);
-  await f.emit("session_tree", {});
-  assert.equal(f.snapshot().counts.inFlightSamples, 16);
-  let w = await f.call("watch", { tool: "read-fake", args: {}, filter: "." });
-  await delay(40);
-  assert.equal(releases.length, 16);
-  await f.call("cancel", w);
-  assert.equal(f.snapshot().quiescence, "busy");
-  for (const r of releases) r({ result: { content: [] } });
-  await until(() => f.snapshot().quiescence === "idle");
-  assert.doesNotMatch(JSON.stringify(f.snapshot()), /secret|hidden/);
-});
-test("tool watch accepts false as evidence; status event does not include result", async (t) => {
-  const f = fixture(t, async () => ({
-    result: { structuredContent: { secret: false } },
-  }));
-  let snaps = [];
-  f.events.on(CHANGED, (s) => snaps.push(s));
-  await f.call("watch", { tool: "read_fake", args: {}, filter: ".secret" });
-  await until(() => f.sent.length);
-  const { message } = await f.emit("message_end", { message: { ...f.sent[0], role: "custom" } });
-  await f.emit("context_with_system", { messages: [message] });
-  assert.match(message.content, /"evidence":"false"/);
-  assert.doesNotMatch(JSON.stringify(snaps), /secret|evidence/);
-});
-test("raw watch calls reject obsolete fields before creating or reusing a watch", async (t) => {
+
+test("rearming a finished job queues one notice in readiness order, not creation order", async t => {
   const f = fixture(t);
-  const spec = f.tools.get("job_watch");
-  assert.equal(f.tools.size, 5);
-  assert.equal(spec.parameters.additionalProperties, false);
-  assert.equal(Object.hasOwn(spec.parameters.properties, "intent"), false);
-  assert.deepEqual(spec.reachesTools({ jobId: "j" }), []);
-  assert.deepEqual(spec.reachesTools({ tool: "read-fake" }), ["read-fake"]);
-  const { id: jobId } = await f.call("run", { command: "sleep 30" });
-  for (const params of [{}, { jobId }, { tool: "read-fake", args: {} }])
-    await assert.rejects(f.call("watch", { ...params, intent: "check" }), /intent/);
-  assert.equal((await f.call("read", { id: jobId })).watchId, undefined);
-  assert.equal(f.snapshot().counts.waitingWatches, 0);
-  const w = await f.call("watch", { jobId });
-  await assert.rejects(f.call("watch", { jobId, intent: "check" }), /intent/);
-  assert.deepEqual(await f.call("watch", { jobId }), w);
-});
-test("invalid watch parameters are rejected; large arguments are accepted", async (t) => {
-  const f = fixture(t);
-  await assert.rejects(f.call("watch", { jobId: "x", filter: "." }), /choose/);
-  const w = await f.call("watch", {
-    tool: "read-fake",
-    args: { key: "x".repeat(1024 * 1024) },
-    filter: "empty",
-  });
-  assert.match(w.id, /^watch_/);
-});
-test("change detection ignores object key order, not array order or changed values", () => {
-  const baseline = '[{"a":0,"b":{"x":1,"y":2}},null]';
-  const reordered = { b: { y: 2, x: 1 }, a: 0 };
-  assert.equal(changed([reordered, null], baseline), "");
-  for (const value of [[null, reordered], [{ ...reordered, a: 1 }, null], null])
-    assert.equal(changed(value, baseline), JSON.stringify(value));
+  f.busy();
+  const finish = async command => {
+    const { id } = await f.call("run", { command, wakeOnExit: true });
+    const result = await f.call("read", { id, waitSeconds: 5 });
+    assert.equal(result.wake, "pending");
+    return id;
+  };
+  const id = await finish("printf first");
+  assert.deepEqual(await f.call("watch", { id, enabled: false }), { id, changed: true, wake: "off" });
+  const second = await finish("printf second");
+  assert.deepEqual(await f.call("watch", { id, enabled: true }), { id, changed: true, wake: "pending" });
+  assert.deepEqual(await f.call("watch", { id, enabled: true }), { id, changed: false, wake: "pending" });
+  const { entries: [entry] } = await f.emit("turn_end", { outcome: "completed", entries: [] });
+  const rows = entry.content.split("\n").slice(1).map(JSON.parse);
+  assert.deepEqual(rows.map(row => row.id), [second, id]);
+  await f.emit("context_with_system", { messages: [{ ...entry, role: "custom" }] });
+  for (const id of [second, rows[1].id]) assert.equal((await f.call("read", { id })).wake, "sent");
+  assert.deepEqual(f.sent, []);
 });
 
-test("no filter: first sample is private, identical samples wait, null and false wake without jq", async (t) => {
-  const old = process.env.PATH;
-  process.env.PATH = "";
-  t.after(() => { process.env.PATH = old; });
-  const calls = [0, 0];
-  const f = fixture(t, async (_, { i }) => ({
-    result: { structuredContent: ++calls[i] < 3 ? { key: "baseline" } : [null, false][i] },
-  }));
-  f.busy();
-  const watches = await Promise.all([0, 1].map((i) => f.call("watch", {
-    tool: "read-fake", args: { i }, intervalSeconds: 1, timeoutSeconds: 5,
-  })));
-  await until(() => calls.every((n) => n >= 2));
-  for (const w of watches) {
-    const r = await f.call("read", w);
-    assert.equal(r.state, "waiting");
-    assert.equal(r.deadlineAt - r.startedAt, 5000);
-    assert.equal(r.intervalSeconds, 1);
-    assert.doesNotMatch(JSON.stringify(r), /baseline/);
-  }
-  await until(() => f.snapshot().counts.readyNotices === 2);
-  const results = await Promise.all(watches.map((w) => f.call("read", w)));
-  assert.deepEqual(results.map((r) => r.evidence), ["null", "false"]);
-  assert.deepEqual(calls, [3, 3]);
-});
-test("an explicit filter without jq wakes with a check error, not a change watch", async (t) => {
-  const old = process.env.PATH;
-  process.env.PATH = "";
-  t.after(() => { process.env.PATH = old; });
-  const f = fixture(t, async () => ({ result: { structuredContent: true } }));
-  const w = await f.call("watch", { tool: "read-fake", args: {}, filter: "." });
+test("a queued activation cannot deliver a wake disabled before message_end", async (t) => {
+  const f = fixture(t);
+  const { id } = await f.call("run", { command: "printf hidden", wakeOnExit: true });
   await until(() => f.sent.length);
-  const r = await f.call("read", w);
-  assert.equal(r.outcome, "check_error");
-  assert.match(r.evidence, /jq is required for explicit filters/);
+  assert.deepEqual(await f.call("watch", { id, enabled: false }), { id, changed: true, wake: "off" });
+  const replacement = await f.emit("message_end", { message: { ...f.sent[0], role: "custom" } });
+  assert.doesNotMatch(replacement?.message.content ?? "", /hidden/);
+  assert.equal((await f.call("read", { id })).wake, "off");
+  assert.deepEqual((await f.call("list", {})).items, []);
+  await f.emit("agent_settled", {});
+  assert.equal(f.snapshot().busy, false);
 });
-test("source failures preserve the tool's message, including oversized evidence", async (t) => {
-  const reason = "fixture missing key 42\n".repeat(5000);
-  const f = fixture(t, async () => ({
-    isError: true, result: { content: [{ type: "text", text: reason }], structuredContent: {} },
-  }));
-  const w = await f.call("watch", { tool: "read-fake", args: {} });
-  await until(() => f.sent.length);
-  const r = await f.call("read", w);
-  assert.equal(r.outcome, "tool_error");
-  assert.equal(r.truncated, true);
-  assert.match(r.evidence, /missing key 42/);
-  assert.equal(await readFile(r.evidenceFile, "utf8"), reason);
-  assert.equal((await stat(r.evidenceFile)).mode & 0o777, 0o600);
+
+test("failed group cleanup keeps the session busy with a visible warning, even after navigation", async t => {
+  const f = fixture(t);
+  // Simulate EPERM only on group cleanup after a childless command exits.
+  const kill = t.mock.method(process, "kill", () => { throw Object.assign(Error("denied"), { code: "EPERM" }); });
+  const { id } = await f.call("run", { command: "true" });
+  const r = await f.call("read", { id, waitSeconds: 5, view: "status" });
+  kill.mock.restore();
+  assert.equal(r.reason, "cleanup_error");
+  assert.equal(r.error, "EPERM");
+  assert.equal(r.state, "finished");
+  const before = await f.call("list", {});
+  assert.deepEqual(before.items, []);
+  assert.match(before.warning, /cleanup could not be confirmed/);
+  assert.deepEqual(f.snapshot(), { sessionId: "ABC", busy: true, visibleCount: 0 });
   await f.emit("session_tree", {});
-  await assert.rejects(stat(r.evidenceFile), { code: "ENOENT" });
+  assert.deepEqual(await f.call("list", { includeFinished: true }), before);
+  assert.equal(f.snapshot().busy, true);
 });
-test("background controls cannot be scheduled, directly or through a reader", async (t) => {
-  const f = fixture(t, () => f.call("run", { command: "true" }));
-  for (const tool of ["job_run", "job_watch", "job_cancel"]) {
-    f.ctx.tools.push({ name: tool });
-    await assert.rejects(f.call("watch", { tool, args: {} }), /recursive/);
+
+test("a held delivery stays visible in reads and lists until disabled", async (t) => {
+  const f = fixture(t);
+  let calls = 0;
+  f.pi.sendMessage = () => { calls++; throw Error("unavailable"); };
+  const { id } = await f.call("run", { command: "printf retained", wakeOnExit: true });
+  await until(() => calls);
+  const r = await f.call("read", { id });
+  assert.equal(r.wake, "pending");
+  assert.equal(r.output, "retained");
+  assert.match(r.deliveryError, /Activation not confirmed/);
+  assert.equal((await f.call("read", { id, view: "status" })).deliveryError, r.deliveryError);
+  assert.equal((await f.call("list", {})).items[0].deliveryError, r.deliveryError);
+  assert.deepEqual(await f.call("watch", { id, enabled: true }), { id, changed: false, wake: "pending" });
+  assert.deepEqual(await f.call("watch", { id, enabled: false }), { id, changed: true, wake: "off" });
+  assert.equal((await f.call("read", { id })).deliveryError, undefined);
+  assert.equal(calls, 1);
+});
+
+test("schemas and raw calls reject removed watch arguments and shared cursor reads without mutation", async (t) => {
+  const f = fixture(t);
+  assert.deepEqual([...f.tools.keys()].sort(), ["job_cancel", "job_list", "job_read", "job_run", "job_watch"]);
+  for (const [name, keys] of Object.entries({
+    run: ["command", "label", "timeoutSeconds", "wakeOnExit"],
+    watch: ["enabled", "id"], read: ["cursor", "id", "view", "waitSeconds"],
+    list: ["after", "includeFinished"], cancel: ["id"],
+  })) {
+    const spec = f.tools.get("job_" + name);
+    assert.equal(spec.parameters.additionalProperties, false);
+    assert.deepEqual(Object.keys(spec.parameters.properties).sort(), keys);
   }
-  const w = await f.call("watch", { tool: "read-fake", args: {} });
-  await until(() => f.sent.length);
-  assert.match((await f.call("read", w)).evidence, /recursive/);
-  assert.equal(f.snapshot().counts.runningJobs, 0);
+  const spec = f.tools.get("job_watch");
+  assert.deepEqual([...spec.parameters.required].sort(), ["enabled", "id"]);
+  assert.equal(spec.reachesTools, undefined);
+  const { id } = await f.call("run", { command: "exec sleep 60" });
+  const valid = { id, enabled: true };
+  for (const params of [{}, { id }, { enabled: true }, { id, enabled: "false" }, { jobId: id }, { tool: "read", args: {} }])
+    await assert.rejects(f.call("watch", params));
+  const extras = { jobId: id, tool: "read", args: {}, filter: ".", intervalSeconds: 1, timeoutSeconds: 2, label: "other", intent: "check" };
+  for (const [key, value] of Object.entries(extras))
+    await assert.rejects(f.call("watch", { ...valid, [key]: value }), /invalid|unsupported/);
+  await assert.rejects(f.call("read", { id, view: "new" }), /invalid|view/);
+  await assert.rejects(f.call("list", { kind: "job" }), /invalid|unsupported/);
+  assert.equal((await f.call("read", { id })).wake, "off");
+  await f.call("watch", valid);
+  await assert.rejects(f.call("watch", { id, enabled: false, timeoutSeconds: 1 }), /invalid|unsupported/);
+  assert.equal((await f.call("read", { id })).wake, "enabled");
 });
-test("list continuations enumerate every handle even if a previous page stops", async (t) => {
-  const f = fixture(t, async () => ({ result: { structuredContent: 0 } }));
-  const ids = await Promise.all(Array.from({ length: 500 }, async () =>
-    (await f.call("watch", { tool: "read-fake", args: {}, label: "a".repeat(200) })).id));
+
+test("list continuations cover long escaped labels even if the previous page becomes inactive", async (t) => {
+  const f = fixture(t);
+  f.busy();
+  const ids = [];
+  for (let i = 0; i < 16; i++) {
+    const { id } = await f.call("run", { command: "true", label: i + '界"'.repeat(2500), wakeOnExit: true });
+    ids.push(id);
+    assert.equal((await f.call("read", { id, waitSeconds: 5 })).wake, "pending");
+  }
   const seen = [];
-  let after;
+  let after, pages = 0;
   do {
     const page = await f.call("list", { after });
+    pages++;
     assert.ok(Buffer.byteLength(JSON.stringify(page)) <= 51200);
-    seen.push(...page.items.map((x) => x.id));
+    assert.ok(page.items.length > 0);
+    for (const x of page.items) {
+      assert.equal(x.label, seen.length + '界"'.repeat(2500));
+      assert.equal(x.wake, "pending");
+      seen.push(x.id);
+    }
     assert.equal(page.omitted ?? 0, ids.length - seen.length);
     after = page.next;
-    if (after) await f.call("cancel", { id: after });
+    if (after) {
+      assert.equal(after, seen.at(-1));
+      assert.deepEqual(await f.call("cancel", { id: after }), { id: after, state: "finished", changed: true });
+    }
   } while (after);
+  assert.ok(pages > 1);
   assert.deepEqual(seen, ids);
 });

@@ -1,5 +1,5 @@
 "use strict";
-const { Text, stripTerminalSequences, truncateToWidth, visibleWidth } = require("./host.cjs");
+const { Text, stripTerminalSequences, truncateToWidth, visibleWidth, wrapTextWithAnsi } = require("./host.cjs");
 const { clean } = require("./notices.cjs");
 const { DEFAULT_MAX_BYTES } = require("./output.cjs");
 
@@ -15,27 +15,20 @@ const oneLine = value => typeof value === "string" ? display(value.slice(0, 512)
 // Show problems first, even when a batch is clipped to a narrow terminal.
 const marks = /** @type {const} */ ({
   failed: ["error", "✗"], "timed out": ["warning", "◷"], cancelled: ["muted", "○"],
-  unknown: ["dim", "?"], match: ["accent", "◆"], success: ["success", "✓"],
+  unknown: ["dim", "?"], success: ["success", "✓"],
 });
 
-/** @param {Fields} v @param {Fields | null} [exit] @returns {keyof typeof marks} */
-function outcome(v, exit) {
+/** @param {Fields} v @returns {keyof typeof marks} */
+function outcome(v) {
   if (v.error) return "failed";
-  switch (v.outcome ?? v.reason) {
+  switch (v.reason) {
     case "timeout": return "timed out";
     case "cancelled": return "cancelled";
-    case "match": return "match";
-    case "signal": case "start_error": case "cleanup_error": case "tool_error": case "check_error": return "failed";
-    case "exit": {
-      // Full and shortened job notices both keep exit metadata in JSON evidence.
-      let job = v;
-      if (v.source === "job" && typeof v.evidence === "string") {
-        job = exit === undefined ? parse(v.evidence) : exit;
-      }
-      if (job?.signal || job?.error) return "failed";
-      if (!Number.isInteger(job?.exitCode)) return "unknown";
-      return job.exitCode === 0 ? "success" : "failed";
-    }
+    case "signal": case "start_error": case "cleanup_error": return "failed";
+    case "exit":
+      if (v.signal) return "failed";
+      if (!Number.isInteger(v.exitCode)) return "unknown";
+      return v.exitCode === 0 ? "success" : "failed";
     default: return "unknown";
   }
 }
@@ -50,7 +43,7 @@ function noticeSummary(content, theme, durationMs) {
     let status = "unknown";
     try {
       const v = JSON.parse(row);
-      if (rows.length === 1) label = oneLine(v.label) || oneLine(v.source) || label;
+      if (rows.length === 1) label = oneLine(v.label) || shortId(v.id) || label;
       status = outcome(v);
     } catch { /* Count malformed rows as unknown. */ }
     counts.set(status, (counts.get(status) ?? 0) + 1);
@@ -85,59 +78,49 @@ function readStats(v, args, readAt) {
   const end = v.endedAt ?? readAt;
   const ms = v.durationMs ?? (valid(end) && valid(v.startedAt) ? end - v.startedAt : undefined);
   const fields = valid(ms) ? [elapsed(ms)] : [];
-  // The byte cursor is absolute even when the preview was clipped. The shared
-  // "new" cursor has no input offset: only count an intact returned slice.
+  // The byte cursor is absolute even when the preview was clipped.
   const total = v.bytes ?? v.cursor;
   if (valid(total)) fields.push(bytes(total));
-  const delta = valid(args.cursor) && valid(v.cursor) ? v.cursor - args.cursor
-    : args.view === "new" && !v.truncated && typeof v.output === "string" && v.output.length <= DEFAULT_MAX_BYTES
-      ? Buffer.byteLength(v.output) : undefined;
+  const delta = valid(args.cursor) && valid(v.cursor) ? v.cursor - args.cursor : undefined;
   if (valid(delta)) fields.push(delta ? "+" + bytes(delta) : "no new output");
   return fields;
 }
 
 const icons = /** @type {const} */ ({
   ...marks, title: ["toolTitle", ""], plain: ["muted", ""], warning: ["warning", "!"],
-  running: ["accent", "▶"], watch: ["accent", "◉"], launched: ["accent", "↗"], pending: ["dim", "…"],
+  running: ["accent", "▶"], wake: ["accent", "◉"], launched: ["accent", "↗"], pending: ["dim", "…"],
 });
 
 // Result text is capped by the tool. Bound foreign/replayed values before doing JSON work as well.
-/** @param {unknown} text @param {number} [limit] */
-function parse(text, limit = DEFAULT_MAX_BYTES) {
-  if (typeof text === "string" && text && text.length <= limit && Buffer.byteLength(text) <= limit) {
+/** @param {unknown} text */
+function parse(text) {
+  if (typeof text === "string" && text && text.length <= DEFAULT_MAX_BYTES && Buffer.byteLength(text) <= DEFAULT_MAX_BYTES) {
     try { return JSON.parse(text); } catch { /* Still display the original on expansion. */ }
   }
 }
 
 /** @param {Fields} v */
-function linkedExit(v) {
-  if (v?.source !== "job" || !(v.linkedJobId || v.outcome === "exit" || v.outcome === "signal")) return;
-  // The controller stores its full exit envelope, not the capped tool record.
-  // One output byte may occupy six JSON characters after escaping.
-  const data = parse(v.evidence, 7 * DEFAULT_MAX_BYTES);
-  return data && typeof data === "object" && !Array.isArray(data) ? data : undefined;
-}
-
-/** @param {Fields} v @param {Fields | undefined} exit @param {Fields} meta */
-function reason(v, exit, meta) {
-  switch (v.outcome ?? v.reason) {
-    case "timeout":
-      if (v.kind === "job" || exit?.reason === "timeout" || meta.watchTimeout === false ||
-          (v.linkedJobId && v.evidence && v.truncated)) return "job timed out";
-      if (meta.watchTimeout || (v.kind === "watch" && v.evidence === "")) return "watch timed out";
-      return "timed out";
-    case "exit": case "signal": {
-      const job = exit ?? v;
-      if (typeof job.signal === "string" && /^SIG[A-Z0-9]{1,14}$/.test(job.signal)) return job.signal;
-      if (Number.isInteger(job.exitCode)) return "exit " + job.exitCode;
-      return (v.outcome ?? v.reason) === "signal" ? "signal" : "exited";
-    }
+function reason(v) {
+  switch (v.reason) {
+    case "timeout": return "job timed out";
+    case "exit": case "signal":
+      if (typeof v.signal === "string" && /^SIG[A-Z0-9]{1,14}$/.test(v.signal)) return v.signal;
+      if (Number.isInteger(v.exitCode)) return "exit " + v.exitCode;
+      return v.reason === "signal" ? "signal" : "exited";
     case "cancelled": return "cancelled";
-    case "match": return "matched";
     case "start_error": return "start failed";
     case "cleanup_error": return "cleanup failed";
-    case "check_error": return "check failed";
-    case "tool_error": return "tool error";
+    default: return "";
+  }
+}
+
+/** @param {unknown} wake */
+function wakeText(wake) {
+  switch (wake) {
+    case "enabled": return "wake on exit";
+    case "pending": return "wake pending";
+    case "sent": return "wake sent";
+    case "off": return "wake off";
     default: return "";
   }
 }
@@ -183,30 +166,22 @@ function row(theme, status, name, fields = [], body, until) {
 
 /** @type {string[]} */ const noLines = [];
 const empty = { invalidate() {}, render: () => noLines };
-const titles = { run: "Job", watch: "Watch", list: "Background", read: "Read", cancel: "Cancel" };
+const titles = { run: "Job", watch: "Wake", list: "Jobs", read: "Read", cancel: "Cancel" };
 /** @typedef {keyof typeof titles} Key */
 
-// Arguments are explicitly expanded, not a result preview. Keep the complete command and
-// nested tool arguments available, and serialize the latter only once after execution.
-/** @param {Theme} theme @param {Fields} args @param {Fields} state @param {boolean} stable */
-function inputs(theme, args, state, stable) {
+// Ctrl+O keeps the complete command available without disclosing it on collapse.
+/** @param {Theme} theme @param {Fields} args */
+function inputs(theme, args) {
   const lines = [];
-  for (const k of Object.keys(args)) {
-    const v = args[k];
-    let value;
-    if (typeof v === "string") value = v;
-    else if (stable && k === "args" && state.nested === v) value = state.json;
-    else {
-      try { value = JSON.stringify(v); } catch { value = "(unavailable)"; }
-      if (stable && k === "args") { state.nested = v; state.json = value; }
-    }
-    lines.push(theme.fg("dim", oneLine(k) + ": ") + display(String(value)));
+  for (const [k, v] of Object.entries(args)) {
+    const value = typeof v === "object" && v !== null ? "(invalid)" : String(v);
+    lines.push(theme.fg("dim", oneLine(k) + ": ") + display(value));
   }
   return new Text(lines.join("\n"), 0, 0);
 }
 
 const previewRows = 16, previewBytes = 4096;
-// Bound before sanitizing or wrapping. Keep job tails and evidence heads, without splitting UTF-8.
+// Bound before sanitizing or wrapping. Keep output tails and error heads, without splitting UTF-8.
 /** @param {string} value @param {boolean} tail */
 function preview(value, tail) {
   let s = tail ? value.slice(-previewBytes) : value.slice(0, previewBytes);
@@ -225,14 +200,18 @@ function preview(value, tail) {
   }
   return tail ? s.slice(i + 1) : s.slice(0, i + 1);
 }
-/** @param {Theme} theme @param {Fields} v @param {Fields | undefined} exit @param {string} text */
-function expand(theme, v, exit, text) {
-  const lines = [];
+// The outer row already caches and clips. Avoid Text’s padding and cache for these bounded lines.
+/** @param {string[]} lines @param {number} width */
+function wrap(lines, width) {
+  return lines.flatMap(line => visibleWidth(line) <= width ? line : wrapTextWithAnsi(line, width));
+}
+/** @param {Theme} theme @param {Fields} v @param {string} text */
+function expand(theme, v, text) {
+  /** @type {string[]} */ const lines = [];
   let clipped = false;
-  const data = exit ?? v;
-  const tail = typeof data?.output === "string";
-  let payload = tail ? data.output : v?.evidence;
-  let title = tail ? "Output" : "Evidence";
+  const tail = typeof v?.output === "string";
+  let payload = v?.output;
+  let title = "Output";
   if (!v || typeof v !== "object" || (!v.id && !Array.isArray(v.items))) {
     payload = text;
     title = "Result";
@@ -240,46 +219,47 @@ function expand(theme, v, exit, text) {
     if (v.warning) lines.push(theme.fg("warning", oneLine(v.warning)));
     for (const item of v.items.slice(0, previewRows)) {
       if (!item) continue;
-      lines.push([oneLine(item.label), oneLine(item.kind), oneLine(item.state), oneLine(item.outcome),
+      lines.push([oneLine(item.label), oneLine(item.state), wakeText(item.wake),
+        item.deliveryError && theme.fg("warning", "/jobs retry"),
         theme.fg("dim", oneLine(item.id))].filter(Boolean).join(" · "));
     }
     clipped = v.items.length > previewRows || !!v.omitted;
     if (v.next) lines.unshift(theme.fg("dim", "next: ") + oneLine(v.next));
-  } else if (text && text.length <= 512 && payload == null && !v.error) {
+  } else if (text && text.length <= 512 && payload == null && !v.error && !v.deliveryError) {
     // Keep the compact, copyable wire record for handle-only and status results.
     lines.push(theme.fg("dim", display(text)));
   } else {
-    for (const record of exit ? [v, exit] : [v]) {
-      for (const k of ["error", "outputFileError", "evidenceFileError", "outputFile", "evidenceFile", "id", "watchId",
-        "linkedJobId", "jobId", "source", "state", "reason", "outcome", "exitCode", "signal", "cursor", "deadlineAt"]) {
-        const value = record[k];
-        if (value == null || typeof value === "object") continue;
-        const color = /error$/i.test(k) ? "error" : k.endsWith("File") ? "accent" : "dim";
-        const field = k === "deadlineAt" && valid(value) && value <= 8640000000000000
-          ? new Date(value).toISOString() : oneLine(String(value));
-        lines.push(theme.fg(color, k + ": ") + field);
-      }
+    for (const k of ["error", "deliveryError", "outputFileError", "outputFile", "id"]) {
+      if (!v[k]) continue;
+      const color = k === "id" ? "dim" : k === "outputFile" ? "accent" : "error";
+      lines.push(theme.fg(color, k + ": ") + oneLine(v[k]));
     }
+    const stats = [];
+    for (const k of ["state", "wake", "reason", "exitCode", "signal", "durationMs", "cursor", "bytes", "outputIncomplete"]) {
+      const value = v[k];
+      if (value == null || value === false || typeof value === "object" || (k === "bytes" && value === v.cursor)) continue;
+      stats.push(k + ": " + (typeof value === "string" ? oneLine(value) : value));
+    }
+    if (stats.length) lines.push(theme.fg("dim", stats.join("  ")));
   }
-  const meta = new Text(lines.join("\n"), 0, 0);
   let content = "";
   if (typeof payload === "string") {
     const slice = preview(payload, tail);
-    clipped ||= !!v?.truncated || !!exit?.truncated || slice.length < payload.length;
+    clipped ||= !!v?.truncated || slice.length < payload.length;
     content = display(slice).replace(/\n$/, "");
   }
   return {
-    invalidate() { meta.invalidate(); },
+    invalidate() {},
     /** @param {number} width */
     render(width) {
-      const metadata = meta.render(Math.max(8, width));
+      const metadata = wrap(lines, Math.max(8, width));
       const result = metadata.slice(0, previewRows);
       let more = clipped || result.length < metadata.length;
       if (typeof payload === "string") {
         const limit = width * previewRows;
         const sample = tail ? content.slice(-limit).replace(/^[\uDC00-\uDFFF]/u, "")
           : content.slice(0, limit).replace(/[\uD800-\uDBFF]$/u, "");
-        const rows = new Text(sample || "(empty)", 0, 0).render(width);
+        const rows = wrap((sample || "(empty)").split("\n"), width);
         more ||= sample.length < content.length || rows.length > previewRows;
         result.push(theme.fg("accent", title), ...(tail ? rows.slice(-previewRows) : rows.slice(0, previewRows)));
       }
@@ -292,16 +272,16 @@ function expand(theme, v, exit, text) {
 // Distinguish unlabeled runs without treating arbitrary arguments as display text.
 /** @param {unknown} id */
 function shortId(id) {
-  const match = typeof id === "string" && /^(job|watch)_([0-9a-f]{6})[0-9a-f]{2}-/i.exec(id);
-  return match ? (match[1] === "job" ? "Job #" : "Watch #") + match[2] : "";
+  const match = typeof id === "string" && /^job_([0-9a-f]{6})[0-9a-f]{2}-/i.exec(id);
+  return match ? "Job #" + match[1] : "";
 }
 
 /** @param {Key} key @param {(id: string) => Fields | undefined} lookup @returns {ToolRenderers} */
 function renderers(key, lookup) {
   /** @param {Fields} args @param {boolean} live */
   function callName(args, live) {
-    const id = args.id ?? args.jobId;
-    return oneLine(args.label) || oneLine(args.tool) || (live && typeof id === "string" && oneLine(lookup(id)?.label)) || shortId(id) || titles[key];
+    const id = args.id;
+    return oneLine(args.label) || (live && typeof id === "string" && oneLine(lookup(id)?.label)) || shortId(id) || titles[key];
   }
   return {
     renderShell: "self",
@@ -314,7 +294,7 @@ function renderers(key, lookup) {
       const prev = state.call;
       if (lastComponent && prev?.component === lastComponent && prev.args === args && prev.theme === theme &&
           prev.expanded === expanded && prev.until === until && (context.argsComplete || context.executionStarted)) return lastComponent;
-      const component = expanded ? row(theme, "title", "job_" + key, [], inputs(theme, args, state, !isPartial || context.executionStarted), until)
+      const component = expanded ? row(theme, "title", "job_" + key, [], inputs(theme, args), until)
         : row(theme, "pending", callName(args, context.executionStarted), [], undefined, until);
       state.call = { args, theme, expanded, until, component };
       return component;
@@ -331,13 +311,13 @@ function renderers(key, lookup) {
       if (!snapshot || snapshot.text !== text || snapshot.structured !== structured || snapshot.isError !== isError) {
         const v = isError ? undefined : structured ?? (result.content?.length === 1 ? parse(text) : undefined);
         const meta = context.executionStarted && typeof v?.id === "string" ? lookup(v.id) : undefined;
-        snapshot = state.snapshot = { text, structured, isError, v, meta: meta ?? {}, exit: linkedExit(v),
-          at: context.executionStarted && (key === "read" || key === "watch") ? Date.now() : undefined };
+        snapshot = state.snapshot = { text, structured, isError, v, meta: meta ?? {},
+          at: context.executionStarted && key === "read" ? Date.now() : undefined };
       }
       if (lastComponent && lastComponent === snapshot.component && snapshot.theme === theme &&
           snapshot.expanded === options.expanded && snapshot.args === args) return lastComponent;
-      const { v, exit, meta, at } = snapshot;
-      const details = options.expanded ? expand(theme, v, exit, text) : undefined;
+      const { v, meta, at } = snapshot;
+      const details = options.expanded ? expand(theme, v, text) : undefined;
       /** @param {keyof typeof icons} status @param {string} name @param {string[]} [fields] */
       function show(status, name, fields) {
         snapshot.theme = theme;
@@ -346,85 +326,67 @@ function renderers(key, lookup) {
         return snapshot.component = row(theme, status, name, fields, details);
       }
       if (isError) {
-        // Validation errors can echo the command, filter or nested arguments. Show only known categories.
+        // Validation errors can echo the command. Show only known categories.
         const error = text.startsWith("unknown_handle:") ? "unknown or expired" : text.startsWith("invalid:") ? "invalid input"
           : text.startsWith("unavailable:") ? "unavailable" : "failed";
         return show("failed", snapshot.name ??= callName(args, context.executionStarted), [error]);
       }
       if (key === "list" && Array.isArray(v?.items)) {
         const n = v.items.length;
-        let jobs = 0, watches = 0, finished = 0;
+        let finished = 0, pending = 0;
         for (let i = 0; i < Math.min(n, 1024); i++) {
           const item = v.items[i];
-          if (item?.kind === "job") item.state === "finished" ? finished++ : jobs++;
-          if (item?.kind === "watch") item.state === "submitted" || item.state === "cancelled" ? finished++ : watches++;
+          if (item?.state === "finished") item.wake === "pending" ? pending++ : finished++;
         }
-        const counts = jobs + watches + finished === n && n ? [jobs && jobs + (jobs === 1 ? " job" : " jobs"),
-          watches && watches + (watches === 1 ? " watch" : " watches"), finished && finished + " finished"].filter(Boolean).join(" · ")
-          : n + (n === 1 ? " activity" : " activities");
+        const running = n - finished - pending;
+        const counts = [(!n || running) && running + (running === 1 ? " job" : " jobs"),
+          pending && pending + (pending === 1 ? " wake pending" : " wakes pending"),
+          finished && finished + " finished"].filter(Boolean).join(" · ");
         const fields = v.omitted && valid(v.omitted) ? ["+" + v.omitted + " more"] : v.next ? ["more"] : [];
         return v.warning ? show("warning", "Cleanup uncertain", [counts, ...fields]) : show("plain", counts, fields);
       }
       if (!v || typeof v.id !== "string" || !v.id) return show("unknown", snapshot.name ??= callName(args, context.executionStarted));
-      const name = oneLine(v.label) || oneLine(meta.label) || oneLine(args.label) || (v.source !== 'job' && oneLine(v.source)) ||
-        oneLine(args.tool) || shortId(v.id) || (v.kind === "watch" || key === "watch" ? "Watch" : "Job");
+      const name = oneLine(v.label) || oneLine(meta.label) || oneLine(args.label) || shortId(v.id) || "Job";
       const fields = [];
       if (key === "run") {
-        if (v.watchId) fields.push("wake on exit");
+        if (args.wakeOnExit === true) fields.push("wake on exit");
         if (valid(args.timeoutSeconds)) fields.push("job limit " + elapsed(args.timeoutSeconds * 1000));
         return show("launched", name, fields);
       }
+      if (key === "watch") {
+        fields.push(wakeText(v.wake));
+        if (!v.changed) fields.push("unchanged");
+        if (v.wake === "pending" && meta.deliveryError) fields.push("/jobs retry");
+        return show(v.wake === "off" ? "cancelled" : "wake", name, fields);
+      }
       if (key === "cancel") {
         if (!v.changed) fields.push("unchanged");
-        if (v.changed && v.kind === "job" && (v.state === "finished" || v.state === "draining")) fields.push("wake cancelled");
+        else if (v.state === "finished" || v.state === "draining") fields.push("wake cancelled");
         fields.push(oneLine(v.state));
         return show("cancelled", name, fields);
       }
-      const watch = key === "watch" || v.kind === "watch";
-      const status = key === "watch" ? meta.state : v.state;
-      const deadline = remaining(v.deadlineAt ?? meta.deadlineAt, at);
-      if (key === "watch" || status === "waiting") {
-        if (status && status !== "waiting") fields.push(status === "ready" ? "wake pending" : oneLine(status));
-        else {
-          if (args.jobId || v.linkedJobId) fields.push("on exit");
-          else if (status === "waiting" && key === "read" && !v.intervalSeconds && !meta.interval) fields.push("waiting");
-          const period = v.intervalSeconds ?? meta.interval ?? (args.tool ? args.intervalSeconds ?? 60 : undefined);
-          if (valid(period)) fields.push("every " + period + "s");
-          // Linking may reuse an older watch. The requested timeout is not its deadline.
-          if (deadline) fields.push("watch " + deadline);
-          else if (args.tool && valid(args.timeoutSeconds)) fields.push("watch limit " + elapsed(args.timeoutSeconds * 1000));
-          else if (valid(v.deadlineAt) && valid(v.startedAt) && v.deadlineAt > v.startedAt)
-            fields.push("watch limit " + elapsed(v.deadlineAt - v.startedAt));
-        }
-        if (key === "read") fields.push(...readStats(v, args, at));
-        return show("watch", name, fields);
-      }
+      const status = v.state;
+      const deadline = remaining(meta.deadlineAt, at);
       const active = status === "starting" || status === "running" || status === "stopping" || status === "draining";
-      const why = reason(v, exit, meta);
-      if (status === "cancelled") fields.push("cancelled");
-      else if (why) fields.push(why);
+      const why = reason(v);
+      if (why) fields.push(why);
       else if (status && status !== "running") fields.push(oneLine(status));
       if (v.error) {
         const error = oneLine(v.error);
-        fields.push(error.startsWith("Activation not confirmed") ? "/jobs retry" :
-          /^(E[A-Z0-9_]{1,24}|delivery failed|spawn failed)$/.test(error) ? error : "error");
+        fields.push(/^(E[A-Z0-9_]{1,24}|spawn failed)$/.test(error) ? error : "error");
       }
-      if (v.outputIncomplete || exit?.outputIncomplete) fields.push("incomplete");
-      if (v.outputFileError || v.evidenceFileError || exit?.outputFileError) fields.push("file error");
+      if (v.deliveryError) fields.push("/jobs retry");
+      if (v.outputIncomplete) fields.push("incomplete");
+      if (v.outputFileError) fields.push("file error");
       fields.push(...readStats(v, args, active ? at : undefined));
       if (active && valid(args.waitSeconds)) fields.push("wait elapsed");
       if (deadline && (status === "starting" || status === "running")) fields.push("job " + deadline);
-      if (watch && why && (status === "ready" || status === "submitted")) fields.push(status === "ready" ? "wake pending" : "submitted");
-      if (!watch && meta.wake === "waiting") {
-        const left = remaining(meta.watchDeadline, at);
-        fields.push(left ? "watch " + left : "wake on exit");
-      }
-      if (v.truncated || exit?.truncated) fields.push("truncated");
-      if (status === "cancelled") return show("cancelled", name, fields);
-      if (why || v.error) return show(outcome(v, exit ?? null), name, fields);
+      if (v.wake && v.wake !== "off") fields.push(wakeText(v.wake));
+      if (v.truncated) fields.push("truncated");
+      if (why || v.error) return show(outcome(v), name, fields);
       return show(active ? "running" : "unknown", name, fields);
     },
   };
 }
 
-module.exports = { bytes, display, linkedExit, noticeSummary, renderers, shortId };
+module.exports = { bytes, display, noticeSummary, renderers, shortId };
