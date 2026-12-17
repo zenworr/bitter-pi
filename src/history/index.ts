@@ -178,7 +178,7 @@ export function historyFiles(idleMs = 120_000) {
 
 export default function history(pi: ExtensionAPI) {
   const files = historyFiles();
-  pi.on('context_with_system', ({ messages }) => addHistoryNote(pi, messages));
+  pi.on('context_with_system', ({ messages }) => { addHistoryNote(pi, messages); });
   let release: (() => void) | undefined;
   pi.on('session_start', (_, ctx) => {
     release?.();

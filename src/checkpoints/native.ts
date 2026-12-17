@@ -157,11 +157,11 @@ function withoutImages(message: Message): Message {
 }
 
 // Walk only as far as the retention budget allows, including on repeated cuts.
-function recentUsers(input: Input, budget: number) {
+function recentUsers(input: Input, budget: number, note?: User) {
   const users: User[] = [];
   for (let i = input.length - 1; i >= 0; i--) {
     const user = input[i];
-    if (!isUser(user)) continue;
+    if (!isUser(user) || user === note) continue;
     if (user.content.some((p) => p.type !== 'input_text')) break;
     budget -= Math.ceil(user.content.reduce((n, p) => n + (p.text?.length ?? 0), 0) / 4);
     if (budget < 0) break;
@@ -290,6 +290,7 @@ export async function compact(
   previous: ReturnType<typeof checkpoint>,
   keep: number,
   signal: AbortSignal,
+  historyNote?: string,
 ) {
   let item: Item | undefined;
   let block: Block | undefined;
@@ -302,9 +303,13 @@ export async function compact(
     reasoning: ctx.thinkingLevel === 'off' ? undefined : ctx.thinkingLevel,
     sessionId: ctx.sessionManager.getSessionId(),
     onPayload(payload) {
+      const body = payload as Request;
+      // The note follows the summary, before any user prompts. Identify it before
+      // restore inserts older prompts: identical text from a user must still replay.
+      const note = historyNote ? body.input?.find((x): x is User =>
+        isUser(x) && x.content.length === 1 && x.content[0].text === historyNote) : undefined;
       inserted = restore(pi, payload, model, previous);
       if (inserted === false) throw new Error('Missing checkpoint position');
-      const body = payload as Request;
       if (body.messages) addCompactionBeta(body);
       if (body.frames || body.messages) return { ...body, compaction: { type: 'summarize' } };
       if (!body.input) throw new Error('Missing Responses input');
@@ -315,7 +320,7 @@ export async function compact(
           DEFAULT_COMPACTION_SETTINGS.keepRecentTokens,
           Math.floor(model.contextWindow / 10),
         );
-        users = recentUsers(body.input, Math.max(keep, allowance));
+        users = recentUsers(body.input, Math.max(keep, allowance), note);
       }
       return { ...body, input: [...body.input, { type: 'compaction_trigger' }] };
     },

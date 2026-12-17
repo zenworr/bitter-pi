@@ -493,17 +493,39 @@ for (const provider of ['openai', 'openai-codex']) {
       request.input
         .filter((x) => x.role === 'user' || x.type === 'compaction')
         .map((x) => (x.type === 'compaction' ? x : x.content[0].text));
-    assert.deepEqual(sequence(f.native[1].request), [prompts[0], prompts[1], item, prompts[2], prompts[3]]);
+    const reminder = 'The history tool includes messages and tool results from before compaction.';
+    assert.deepEqual(sequence(f.native[1].request), [prompts[0], prompts[1], item, reminder, prompts[2], prompts[3]]);
     const next = await f.reopen(model);
     await next.prompt(prompts[2]);
     const replay = sequence(f.sent[0]);
-    assert.match(replay[prompts.length + 1], /The history tool includes messages and tool results from before compaction/);
-    assert.deepEqual(replay, [...prompts, item, replay[prompts.length + 1], prompts[2]]);
+    assert.deepEqual(replay, [...prompts, item, reminder, prompts[2]]);
     await next.prompt('Continue.');
     const first = f.sent[0].input;
     assert.deepEqual(f.sent[1].input.slice(0, first.length), first);
     assert.equal(JSON.stringify(f.sent[1]).match(/The history tool includes messages and tool results from before compaction/g)?.length, 1);
     assert.equal(f.handoffs.length, 0);
+  });
+}
+
+for (const enabled of [true, false]) {
+  test(`Codex: only the injected reminder is excluded from prompt replay (history ${enabled})`, async t => {
+    const reminder = 'The history tool includes messages and tool results from before compaction.';
+    const f = await fixture(t, codex, { enabled: false, keepRecentTokens: 140 });
+    if (!enabled) f.session.setActiveToolsByName([]);
+    f.sm.resetLeaf();
+    // Keep distinct neighbors so dropping a real prompt and saving the note cannot cancel out.
+    const prompts = [];
+    for (let i = 0; i < 3; i++) {
+      for (const text of ['begin ' + i, reminder, 'end ' + i]) {
+        f.sm.appendMessage(user(text));
+        prompts.push(text);
+      }
+      f.sm.appendMessage(assistant(codex, 'Retained answer. '.repeat(60)));
+      const { details } = await f.session.compact();
+      const users = f.native.at(-1).request.input.filter(x => x.role === 'user');
+      assert.equal(users.length, prompts.length + Number(enabled && i > 0));
+      assert.deepEqual(details.window.users.map(u => u.content[0].text), prompts);
+    }
   });
 }
 

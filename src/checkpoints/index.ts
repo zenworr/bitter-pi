@@ -1,4 +1,4 @@
-import { getCurrentTools, registerSessionResourceCleanup, toToolDeclaration, type Api, type Model, type SystemMessage } from '@earendil-works/pi-ai';
+import { getCurrentTools, registerSessionResourceCleanup, toToolDeclaration, type SystemMessage } from '@earendil-works/pi-ai';
 import {
   buildSessionProjection,
   convertToLlm,
@@ -120,7 +120,6 @@ function projectTools(pi: ExtensionAPI, messages: Messages, all?: Messages, hidd
 function nativePrefix(
   pi: ExtensionAPI,
   path: SessionEntry[],
-  model: Model<Api>,
   keep: number,
   previousSummary?: string,
   hidden?: string[],
@@ -147,8 +146,8 @@ function nativePrefix(
   if (!prefix.some((m) => m.role === 'user' || m.role === 'toolResult')) return;
 
   projectTools(pi, prefix, all, hidden);
-  if (summary && (model.provider === 'anthropic' || model.provider === 'claude-code')) addHistoryNote(pi, prefix);
-  return { messages: convertToLlm(prefix), firstKeptEntryId: entries[cut].sourceEntry.id };
+  const note = summary && addHistoryNote(pi, prefix);
+  return { messages: convertToLlm(prefix), note, firstKeptEntryId: entries[cut].sourceEntry.id };
 }
 
 const unavailable = 'Native checkpoint unavailable. Restore the original model and access, or resume before this compaction.';
@@ -370,9 +369,9 @@ export default function checkpoints(pi: ExtensionAPI) {
         if (!valid() || !ctx.model || route(ctx.model) !== route(model)) return { cancel: true };
       }
       const keep = preparation.settings.keepRecentTokens;
-      const prefix = nativePrefix(pi, event.branchEntries, model, keep, preparation.previousSummary, hidden);
+      const prefix = nativePrefix(pi, event.branchEntries, keep, preparation.previousSummary, hidden);
       if (!prefix) return await prepareText();
-      const value = await compact(pi, ctx, model, prefix.messages, saved, keep, op.signal);
+      const value = await compact(pi, ctx, model, prefix.messages, saved, keep, op.signal, prefix.note);
       if (!valid() || !ctx.model || route(ctx.model) !== route(model) || value?.cancel) return { cancel: true };
       if (!value || 'rejected' in value) {
         if (value?.rejected && saved) {
