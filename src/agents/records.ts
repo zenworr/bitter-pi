@@ -27,36 +27,43 @@ export function add(total: Usage | undefined, delta: Usage) {
 
 // Model-visible data never includes the session file, extension details or provider internals.
 export function summary(r: RecordData, result = true) {
-  const { id, type, status, description, startedAt, handle, alias, completedAt, limit, modelStopReason } = r;
+  const { id, type, status, description, startedAt, handle, completedAt, limit, modelStopReason } = r;
   return {
-    id, type, status, description, startedAt, handle, alias, completedAt, limit, modelStopReason,
+    id, type, status, description, startedAt, handle, completedAt, limit, modelStopReason,
     stopReason: r.stopReason ?? (r.stoppedByCaller ? 'caller' : modelStopReason),
     partial: r.partial || ['error', 'stopped', 'aborted'].includes(status) || undefined,
     usage: r.usage, ownUsage: r.ownUsage,
     ...(isLive(r) ? {
       model: r.model && `${r.model.provider}/${r.model.id}`, thinking: r.thinking, inheritContext: r.inheritContext,
-      maxMinutes: r.maxMinutes, maxTurns: r.maxTurns, toolUses: r.toolUses,
+      maxMinutes: r.maxMinutes, toolUses: r.toolUses,
       alreadyRead: r.consumed || undefined, settling: !!r.abandoned || (!r.settled && !active(r)) || undefined,
-    } : { saved: true, outputFile: r.outputFile }),
+    } : { saved: true }),
     ...(result && (!isLive(r) || r.settled) ? { result: r.result, error: r.error } : {}),
   };
 }
 
+// Never reopen a historical checkout or RPC-only grant in the parent's environment.
+// Such records remain available for read-only results and history.
+export function resumable(r: RecordData) {
+  const old = r as RecordData & { worktreeLost?: boolean; cwd?: string; disallowedTools?: string[] };
+  return !old.worktreeLost && !old.cwd && !old.disallowedTools?.length && !!(r.sessionFile || (isLive(r) && r.session));
+}
+
 export function snapshot(j: Job): RecordData {
-  const { id, type, status, description, handle, alias, startedAt, completedAt, limit, error, result, partial,
-    stoppedByCaller, stopReason, modelStopReason, sessionFile, worktreeLost, background } = j;
-  return { id, type, status, description, handle, alias, startedAt, completedAt, limit, error, result, partial,
-    stoppedByCaller, stopReason, modelStopReason, sessionFile, worktreeLost, background, isolated: j.isolated,
+  const { id, type, status, description, handle, startedAt, completedAt, limit, error, result, partial,
+    stoppedByCaller, stopReason, modelStopReason, sessionFile, background } = j;
+  return { id, type, status, description, handle, startedAt, completedAt, limit, error, result, partial,
+    stoppedByCaller, stopReason, modelStopReason, sessionFile, background, isolated: j.isolated,
     usage: j.usage && add(undefined, j.usage), ownUsage: j.ownUsage && add(undefined, j.ownUsage),
-    disallowedTools: j.disallowedTools, cwd: j.cwd, sessionLeaf: sessionFile ? j.session?.sessionManager.getLeafId() ?? j.sessionLeaf : undefined };
+    sessionLeaf: sessionFile ? j.session?.sessionManager.getLeafId() ?? j.sessionLeaf : undefined };
 }
 
 // A completion is evidence, not a new task. Inline complete small answers only.
 // IDs remain readable even when a batch exceeds the inline budget.
 export function completion(jobs: Job[]) {
   const budget = Math.min(1024, Math.floor(DEFAULT_MAX_BYTES / jobs.length));
-  let content = jobs.map(({ id, type, handle, alias, status, partial, result, error }) => {
-    const base = { agent: alias ?? handle ?? type, id, status, partial: partial || undefined };
+  let content = jobs.map(({ id, type, handle, status, partial, result, error }) => {
+    const base = { agent: handle ?? type, id, status, partial: partial || undefined };
     if ((result?.length ?? 0) + (error?.length ?? 0) <= budget) {
       const row = JSON.stringify({ ...base, result, error });
       if (Buffer.byteLength(row) < budget) return row;
@@ -73,7 +80,7 @@ export function completion(jobs: Job[]) {
       content = JSON.stringify({ finished: jobs.length, truncated: true, list: 'agent_result' });
   }
   const [first, ...others] = jobs.map(j => ({
-    id: j.id, type: j.type, name: j.alias ?? j.handle, description: j.description, status: j.status,
+    id: j.id, type: j.type, name: j.handle, description: j.description, status: j.status,
     resultPreview: (j.error || j.result)?.slice(0, 500), toolUses: j.toolUses, turnCount: j.turns,
     durationMs: j.completedAt! - j.startedAt, totalTokens: j.usage?.totalTokens ?? 0,
     runTools: j.runTools, runTokens: j.runTokens,
@@ -95,11 +102,10 @@ export class Records {
 
   named(handle: string) { return this.saved.get(this.handles.get(handle) ?? ''); }
   private index(r: RecordData) {
-    const old = this.saved.get(r.id);
-    for (const key of [old?.alias, old?.handle]) if (key && this.handles.get(key.toLowerCase()) === r.id)
-      this.handles.delete(key.toLowerCase());
+    const old = this.saved.get(r.id)?.handle?.toLowerCase();
+    if (old && this.handles.get(old) === r.id) this.handles.delete(old);
     this.saved.set(r.id, r);
-    for (const key of [r.handle, r.alias]) if (key) this.handles.set(key.toLowerCase(), r.id);
+    if (r.handle) this.handles.set(r.handle.toLowerCase(), r.id);
   }
   restore(ctx: Context, live: Map<string, Job>, pending: Set<Job>) {
     this.saved.clear(); this.handles.clear(); this.anchors.clear(); this.lost.clear();
@@ -136,7 +142,7 @@ export class Records {
   here(j: Job) { return !j.anchor || this.anchors.has(j.anchor); }
   // Pi moves the leaf before awaiting session_tree handlers. An earlier handler
   // can yield before restore() updates the display cache. Check the live path on write.
-  private onBranch(anchor: string | null) {
+  onBranch(anchor: string | null) {
     if (!anchor) return true;
     const manager = this.manager;
     if (!manager) return this.anchors.has(anchor);
@@ -165,9 +171,8 @@ export class Records {
     if (!this.lost.size) return;
     const records = [...this.lost].map(id => this.saved.get(id)!);
     const content = records.map(r => JSON.stringify({
-      agent: r.alias ?? r.handle ?? r.type, id: r.id, status: r.status, stopReason: 'session_end',
-      resumable: !!r.sessionFile && !r.worktreeLost && existsSync(r.sessionFile),
-      outputFile: r.outputFile && existsSync(r.outputFile) ? r.outputFile : undefined,
+      agent: r.handle ?? r.type, id: r.id, status: r.status, stopReason: 'session_end',
+      resumable: !!r.sessionFile && resumable(r) && existsSync(r.sessionFile),
     })).join('\n');
     const [first, ...others] = records.map(({ id, type, description, status }) => ({ id, type, description, status, lostWork: true }));
     this.lost.clear();

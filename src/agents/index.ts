@@ -4,7 +4,6 @@ import { Agents, child } from './agents.ts';
 import { controls } from './controls.ts';
 import { completion, noticeType } from './records.ts';
 import { settings } from './profiles.ts';
-import { rpc } from './rpc.ts';
 import type { Job } from './types.ts';
 import { registerNotices, ui } from './ui.ts';
 
@@ -12,24 +11,9 @@ export default function agents(pi: ExtensionAPI) {
   if (child.getStore()) return;
   const app = new Agents(pi);
   const { pending } = app;
-  let offRpc: (() => void) | undefined, offTurn: (() => void) | undefined, offDrain: (() => void) | undefined;
+  let offStatus: (() => void) | undefined, offTurn: (() => void) | undefined, offDrain: (() => void) | undefined;
   let wake: NodeJS.Timeout | undefined, cleanup: NodeJS.Timeout | undefined;
   let busy = false, closing = false;
-  let group = new Set<Job>();
-  const groups = new Set<Set<Job>>();
-  const timers = new Map<Set<Job>, NodeJS.Timeout>();
-  function release(batch: Set<Job>) {
-    groups.delete(batch);
-    clearTimeout(timers.get(batch)); timers.delete(batch);
-  }
-  function seal() {
-    if (group.size > 1) {
-      const batch = group;
-      groups.add(batch);
-      timers.set(batch, setTimeout(() => { release(batch); app.notify(); }, 30_000).unref());
-    }
-    group = new Set();
-  }
   // Include children, but not another branch's runs with the same handle.
   const jobs = () => {
     const here: Job[] = [];
@@ -39,7 +23,10 @@ export default function agents(pi: ExtensionAPI) {
   const panel = ui(pi, {
     settings: app.settings, list: jobs, profiles: () => app.reload(), detach: () => app.detach(),
     stop: id => app.stop(app.jobs.get(id)), steer: (id, message) => app.steer(app.jobs.get(id), message),
-    mention: (ctx, handle, message) => app.mention(ctx, handle, message),
+    launch(ctx, item, prompt) {
+      app.spawn(ctx, { description: prompt.slice(0, 80), prompt,
+        ...('status' in item ? { resume: item.id } : { subagent_type: item.name }) }, undefined, true);
+    },
   });
   app.refresh = panel.refresh;
   const tools = controls(app);
@@ -48,12 +35,7 @@ export default function agents(pi: ExtensionAPI) {
 
   function take() {
     clearTimeout(wake); wake = undefined;
-    const held = new Set<Job>();
-    for (const batch of groups) {
-      if ([...batch].every(k => k.settled || k.consumed)) release(batch);
-      else for (const k of batch) held.add(k);
-    }
-    const ready = [...pending].filter(j => !j.consumed && app.records.here(j) && !held.has(j));
+    const ready = [...pending].filter(j => !j.consumed && app.records.here(j) && app.records.onBranch(j.anchor));
     if (!ready.length) return;
     for (const j of ready) pending.delete(j);
     return completion(ready);
@@ -71,10 +53,8 @@ export default function agents(pi: ExtensionAPI) {
     }, 200);
   };
   // Avoid Pi boundary projections altogether until an agent is actually dispatched.
-  app.watch = j => {
-    if (app.settings.defaultJoinMode === 'group' && j.background && busy) group.add(j);
+  app.watch = () => {
     offTurn ??= pi.on('turn_end', event => {
-      seal();
       if (event.message.role !== 'assistant' || !['aborted', 'error'].includes(event.message.stopReason)) flush();
     });
     cleanup ??= setInterval(() => {
@@ -115,7 +95,9 @@ export default function agents(pi: ExtensionAPI) {
         tools[0] = agent;
       }
     }
-    offRpc ??= rpc(app);
+    offStatus ??= pi.events.on('bitter-pi:agents:status', reply => {
+      if (typeof reply === 'function') reply({ busy: closing || !!pending.size || app.busy() });
+    });
   });
   pi.on('session_tree', async (_, ctx) => { app.restore(ctx); app.notify(); await app.files.reset(); });
   pi.on('before_agent_start', () => app.records.lostMessage());
@@ -126,16 +108,14 @@ export default function agents(pi: ExtensionAPI) {
   pi.on('agent_end', () => app.files.reset());
   pi.on('agent_settled', () => {
     busy = false;
-    if (group.size) seal();
     app.notify();
     if (!app.running().length && !pending.size) { offTurn?.(); offTurn = undefined; }
   });
   pi.on('session_shutdown', async () => {
     closing = true;
     clearTimeout(wake); clearInterval(cleanup);
-    for (const batch of groups) release(batch);
     offTurn?.(); offDrain?.(); panel.dispose();
     await app.close();
-    offRpc?.();
+    offStatus?.();
   });
 }

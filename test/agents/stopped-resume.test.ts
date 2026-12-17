@@ -7,10 +7,11 @@ import {
 import { expect, it, onTestFinished, vi } from 'vitest';
 import agents from '../../src/agents/index.ts';
 import type { RecordData } from '../../src/agents/types.ts';
-import { project, toolResults } from './helpers/print-mode-runner.ts';
+import { execute, project, toolResults } from './helpers/print-mode-runner.ts';
 
-async function setup(extension = 'false') {
-  const { cwd, agentDir, sessionDir, profile } = project();
+async function setup(extension?: string) {
+  const { cwd, agentDir, sessionDir, profile, extensions } = project();
+  if (extension) extensions(extension);
   const previous = process.cwd();
   let parent: AgentSession;
   async function close() {
@@ -24,7 +25,7 @@ async function setup(extension = 'false') {
   process.chdir(cwd);
   vi.stubEnv('HOME', agentDir).stubEnv('PI_CODING_AGENT_DIR', agentDir)
     .stubEnv('PI_CODING_AGENT_SESSION_DIR', sessionDir).stubEnv('PI_OFFLINE', '1');
-  profile('audit', `model: [faux/reviewer]\ntools: read\nextensions: ${extension}\nskills: false`);
+  profile('audit', `model: [faux/reviewer]\ntools: read\nextensions: ${!!extension}\nskills: false`);
   const faux = fauxProvider({ models: [{ id: 'reviewer' }] });
   const modelRuntime = await ModelRuntime.create({ refreshOnCreate: false, modelsPath: null });
   modelRuntime.registerNativeProvider(faux.provider);
@@ -33,7 +34,7 @@ async function setup(extension = 'false') {
   async function open(sessionManager: SessionManager) {
     const settingsManager = SettingsManager.inMemory({ retry: { enabled: false } }, { projectTrusted: true });
     const resourceLoader = new DefaultResourceLoader({
-      cwd, agentDir, settingsManager, extensionFactories: [agents], noContextFiles: true, noSkills: true,
+      cwd, agentDir, settingsManager, noExtensions: true, extensionFactories: [agents], noContextFiles: true, noSkills: true,
     });
     await resourceLoader.reload();
     ({ session: parent } = await createAgentSession({
@@ -51,11 +52,7 @@ async function setup(extension = 'false') {
     return parent.sessionManager.getBranch().flatMap(e =>
       e.type === 'custom' && e.customType === 'subagents:record' ? [e.data as RecordData] : []).at(-1)!;
   }
-  async function call(name: string, args: object) {
-    const result = await parent.getToolDefinition(name)!.execute('test', args, undefined, undefined,
-      parent.extensionRunner.createToolContext('test', undefined));
-    return result.structuredContent;
-  }
+  const call = (name: string, args: object) => execute(parent, name, args);
   async function start() {
     const job = await call('agent', { subagent_type: 'audit', prompt: 'inspect', description: 'inspect', run_in_background: true });
     expect(job).toMatchObject({ status: 'running', id: expect.any(String) });
@@ -71,7 +68,7 @@ it('reopens a stopped child at the leaf written when its uncancellable tool fina
   const { faux, start, call, restart, resume, charges } = await setup(fileURLToPath(new URL('./fixtures/blocking-tool-ext.mjs', import.meta.url)));
   const entered = Promise.withResolvers<AbortSignal>(), release = Promise.withResolvers<void>();
   vi.stubGlobal(Symbol.for('pi-subagents:test:blocking-tool'), {
-    entered: entered.resolve, release: release.promise, completed() {}, agentCompleted() {},
+    entered: entered.resolve, release: release.promise, completed() {},
   });
   onTestFinished(() => { release.resolve(); vi.unstubAllGlobals(); });
   faux.setResponses([

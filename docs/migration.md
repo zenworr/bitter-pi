@@ -38,38 +38,15 @@ For a subset, merge the [filtered package entry](../README.md#install) into the 
 
 Remove `extensions/receipts.ts` from filters. Code Mode returns Pi’s original output, with no added annotations. The local [session profiler](../benchmarks/README.md) still measures nested calls.
 
-The only built-in agent is `general-purpose`. Define [profiles](agents.md) named `Explore` or `Plan` before dispatching or resuming those types. Unknown or disabled profiles now fail unless you explicitly set `fallbackSubagent`. Use full provider/model IDs or a unique exact model ID where the profile permits. Compact descriptions now display as authored; the legacy `smart` join mode is called `async`. Profile `memory` no longer injects the first 200 lines of a file. No memory files are deleted. The implicit five-turn extension of legacy turn caps is gone; set `graceTurns: 5` explicitly if desired. Put required instructions in the profile itself.
-
 Background agent messages keep the `subagent-notification` type. New content is JSONL, not XML. A row marked `truncated` omits the answer; use `agent_result` with its ID for the complete record. Previously saved messages are not rewritten.
 
-## Agent profiles and selectors
+## Agent profiles
 
-Keep existing [Markdown profiles and `subagents.json` settings](agents.md) in place. For a matching profile name, `.pi/agents/` overrides `.agents/agents/`, then `~/.pi/agent/agents/`, then package profiles. Project `.pi/subagents.json` overrides `~/.pi/agent/subagents.json`.
-
-Use **selectors** in profiles and **entry paths** in Pi's package filter. The legacy names still match in `extensions`, `exclude_extensions` and `ext:` tool selectors. Absolute paths to old files must be replaced.
-
-| Entry | Stable selector | Legacy aliases |
-| --- | --- | --- |
-| `extensions/agents.ts` | `agents` | `pi-subagents`, `dist` |
-| `extensions/jobs.ts` | `jobs` | `pi-background`, `src` |
-| `extensions/checkpoints.ts` | `checkpoints` | `pi-native-compaction`, `src` |
-| `extensions/history.ts` | `history` | `pi-native-compaction`, `src` |
-| `extensions/archive.ts` | `archive` | `pi-global-memory`, `src` |
-| `extensions/store.ts` | `store` | `codemode-store` |
-| `extensions/session.ts` | `session` | — |
-
-`bitter-pi` matches the whole discovered package. Prefer specific selectors: `src` matches four entries, and `pi-native-compaction` matches two. For example, to give a profile branch history but not Archive or Checkpoints:
-
-```yaml
-extensions: [history]
-tools: read, grep, ext:history/history
-```
-
-An `ext:` selector narrows tools; it doesn't load a missing extension. Exclusions win. These settings are not an OS sandbox.
-
-### What changed
-
-There is no workflow engine, scheduler, recipe bridge, schema-retry wrapper, or model-mediated mention routing. Remove workflow and scheduler flags. Use Pi’s Code Mode for sequencing and joins. Direct mentions address profiles and handles without an extra model call; old model-mediated mentions become direct. The native `/agents` menu replaces the old settings wizard and custom conversation viewer. Its tool previews are abbreviated; use history exports for exact text. Duplicate `.output` transcript writing is gone, including for previously opted-in profiles. Existing files are not deleted. A profile’s `max_turns` is still honored, but the model-facing argument was removed. Use `max_minutes` for a per-call time budget.
+- Put [Markdown profiles](agents.md) in `~/.pi/agent/agents/` or a trusted project's `.agents/agents/` or `.pi/agents/`. Later locations override earlier ones by name. Copy any profiles you used from packages. With **no profile files**, Agents supplies `general-purpose`. Otherwise only your own enabled profiles are available. If you also want `general-purpose`, create that file explicitly.
+- Use full `provider/model` IDs. Move any intended model restrictions into the profile's model pin or allowlist. Pi's model picker is not a permission rule. Remove bare IDs, aliases, `ext:`/MCP selectors, exclusion patterns, preload lists, and legacy frontmatter. Use built-in names for `tools`, exact names for `disallowed_tools`, and booleans for `skills` and `extensions`. If you can't express a previous restriction, turn off extensions or keep the profile disabled. Invalid profiles are disabled, not silently granted defaults.
+- Remove `isolation`, `max_turns`, cache overrides and custom session directories. Agents no longer creates, commits or removes Git worktrees. Existing checkouts are untouched. `isolated` restricts the child tool environment, **not** its filesystem. `max_minutes` is an optional time budget. Top-level sessions use per-parent storage when the parent is persisted.
+- Replace obsolete settings with the [nine supported keys](agents.md#settings-and-integrations). One `maxConcurrent` covers all calls. Nested launches fail at capacity rather than queue behind their parent. Results are delivered when ready; `agent_result` has explicit waits. `name` sets the handle; the result no longer has a separate alias. Use IDs for historical records. Runs with old working-directory overrides, worktrees or per-call RPC tool restrictions are read-only; they cannot be resumed in a different environment.
+- Edit files directly, then reload. Use `/agents` for human interaction instead of `@` mentions. The global manager and control RPC are gone. Migrate reload guards to the synchronous `bitter-pi:agents:status` event before restarting. No work is dispatched through it.
 
 ## Saved state and tool names
 

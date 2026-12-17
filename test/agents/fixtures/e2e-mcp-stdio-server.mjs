@@ -1,6 +1,4 @@
-// A minimal MCP server over stdio (newline-delimited JSON-RPC), for the e2e test of
-// bare `mcp__` entries in an agent's `tools:` against pi's real MCP extension.
-// Serves two tools so the test can prove the agent reaches one and not the other.
+// Two real stdio tools let the tests veto one without disabling the server.
 import { createInterface } from "node:readline";
 
 const TOOLS = [

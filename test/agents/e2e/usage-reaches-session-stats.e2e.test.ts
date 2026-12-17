@@ -5,12 +5,11 @@ import {
   type ToolCall, type Usage,
 } from '@earendil-works/pi-ai';
 import {
-  createAgentSession, createEventBus, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager,
-  type AgentSession,
+  type AgentSession, createAgentSession, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager,
 } from '@earendil-works/pi-coding-agent';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import agents from '../../../extensions/agents.ts';
-import { agentCall, project, runPrintMode, toolResults, type Responder } from '../helpers/print-mode-runner.ts';
+import { agentCall, execute, project, runPrintMode, toolResults, type Responder } from '../helpers/print-mode-runner.ts';
 
 // Distinct components and exactly representable costs make even small duplicate charges visible.
 function usage(n: number): Usage {
@@ -43,12 +42,14 @@ interface Turn {
   provider?: string;
   model?: string;
   responseModel?: string;
+  measure?: boolean;
   wait?: (signal: AbortSignal) => Promise<void>;
 }
 
 // Only the provider boundary is scripted. Pi owns the child loop, tools, events, persistence and stats.
 async function metered(turns: Turn[], options: {
   settings?: Record<string, unknown>; globalReport?: boolean; respond?: Responder; warming?: 'idle' | 'streaming' | 'off';
+  onChild?: (child: SessionManager) => void;
 } = {}) {
   const workspace = project({ rememberAgents: false, ...options.settings });
   const requests: { retention?: string; maxTokens?: number }[] = [];
@@ -56,16 +57,20 @@ async function metered(turns: Turn[], options: {
   if (options.globalReport !== undefined) {
     writeFileSync(join(workspace.agentDir, 'subagents.json'), JSON.stringify({ reportUsage: options.globalReport }));
   }
-  workspace.profile('meter', 'model: metered/reader\ntools: read\nextensions: false');
+  if (options.onChild) {
+    const probe = join(workspace.agentDir, 'observe.mjs');
+    vi.stubGlobal('observeMeter', options.onChild);
+    onTestFinished(() => { vi.unstubAllGlobals(); });
+    writeFileSync(probe, `export default pi => pi.on('session_start', (_, ctx) => globalThis.observeMeter(ctx.sessionManager));`);
+    workspace.extensions(probe);
+  }
+  workspace.profile('meter', `model: metered/reader\ntools: read\nextensions: ${!!options.onChild}`);
   workspace.profile('lead', 'model: metered/reader\nallowed_subagents: meter\nextensions: false');
   const sessionManager = SessionManager.create(workspace.cwd, workspace.sessionDir);
-  const eventBus = createEventBus();
-  const live: unknown[] = [], completed: unknown[] = [];
-  eventBus.on('subagents:usage', e => live.push(structuredClone(e)));
-  eventBus.on('subagents:completed', e => completed.push(structuredClone(e)));
+  const live: Promise<unknown>[] = [];
   const snapshots: Stats[] = [];
   const run = await runPrintMode({
-    workspace, sessionManager, eventBus, respond: options.respond ?? (() => 'Ready.'),
+    workspace, sessionManager, respond: options.respond ?? (() => 'Ready.'),
     async duringTurn(parent) {
       const model = fauxProvider({ provider: 'metered', models: [{ id: 'reader' }] }).getModel();
       if (options.warming) {
@@ -79,6 +84,7 @@ async function metered(turns: Turn[], options: {
           const turn = turns[snapshots.length];
           snapshots.push(parent.getSessionStats());
           if (!turn) throw Error('Unexpected extra child inference');
+          if (turn.measure) live.push(execute(parent, 'agent_result').then(rows => structuredClone(rows)));
           const reason = turn.reason ?? (turn.tool ? 'toolUse' : 'stop');
           const billed = usage(turn.units);
           if (turn.cost) billed.cost = turn.cost;
@@ -106,14 +112,10 @@ async function metered(turns: Turn[], options: {
     },
   });
   const parent = run.parentSession;
-  async function call(name: string, args: object, signal?: AbortSignal) {
-    const result = await parent.getToolDefinition(name)!.execute('test', args, signal, undefined,
-      parent.extensionRunner.createToolContext('test', signal));
-    return result.structuredContent;
-  }
+  const call = (name: string, args: object, signal?: AbortSignal) => execute(parent, name, args, signal);
   const launch = (args = {}, signal?: AbortSignal) => call('agent', { ...task, ...args }, signal);
   const entries = () => sessionManager.getEntries().filter(e => e.type === 'usage');
-  return { parent, sessionManager, snapshots, live, completed, call, launch, entries, requests, manager: run.manager };
+  return { parent, sessionManager, snapshots, live, call, launch, entries, requests };
 }
 
 it.each([
@@ -122,14 +124,15 @@ it.each([
   { name: 'project opt-out', settings: { reportUsage: false }, globalReport: true, expected: 0 },
   { name: 'project opt-in', settings: { reportUsage: true }, globalReport: false, expected: 3 },
 ])('reports once at completion, outside the parent transcript and context ($name)', async ({ settings, globalReport, expected }) => {
-  const { parent, snapshots, live, entries } = await metered([{ units: 1, tool: read() }, { units: 2 }], {
+  const { parent, snapshots, live, entries, call } = await metered([{ units: 1, tool: read() }, { units: 2, measure: true }], {
     settings, globalReport, respond: ctx => toolResults(ctx)[0] ?? agentCall(task),
   });
   expect(snapshots).toHaveLength(2);
   const [before, between] = snapshots;
   expect(before.contextUsage?.percent).toBeGreaterThan(0);
   expect(between).toEqual(before);
-  expect(live).toMatchObject([{ usage: usage(1) }, { usage: usage(2) }]);
+  expect(await Promise.all(live)).toMatchObject([[{ status: 'running', ownUsage: usage(1), usage: usage(1) }]]);
+  expect(await call('agent_result', { agent_id: 'meter' })).toMatchObject({ ownUsage: usage(3), usage: usage(3) });
   expect(entries()).toMatchObject(expected ? [charge(expected)] : []);
   const tool = parent.messages.find(m => m.role === 'toolResult');
   expect(tool).toMatchObject({ toolName: 'agent', isError: false });
@@ -145,17 +148,16 @@ it.each([
 });
 
 it.each([true, false])('tracks nested live totals but bills only each invocation’s own work (reportUsage: %s)', async reportUsage => {
-  const { parent, launch, entries, live, completed, snapshots } = await metered([
-    { units: 1, tool: agentCall(task) }, { units: 2 }, { units: 4 },
+  const { parent, launch, entries, live, snapshots } = await metered([
+    { units: 1, tool: agentCall(task) }, { units: 2, measure: true }, { units: 4, measure: true },
   ], { settings: { reportUsage } });
   const before = parent.getSessionStats();
-  await expect(launch({ subagent_type: 'lead' })).resolves.toMatchObject({ status: 'completed' });
-  expect(live).toMatchObject([
-    { type: 'lead', depth: 1, usage: usage(1) }, { type: 'meter', depth: 2, usage: usage(2) },
-    { type: 'lead', depth: 1, usage: usage(4) },
-  ]);
-  expect(completed).toMatchObject([
-    { type: 'meter', ownUsage: usage(2), usage: usage(2) }, { type: 'lead', ownUsage: usage(5), usage: usage(7) },
+  await expect(launch({ subagent_type: 'lead' })).resolves.toMatchObject({
+    type: 'lead', status: 'completed', ownUsage: usage(5), usage: usage(7),
+  });
+  expect(await Promise.all(live)).toMatchObject([
+    [{ type: 'lead', status: 'running', ownUsage: usage(1), usage: usage(1) }],
+    [{ type: 'lead', status: 'running', ownUsage: usage(1), usage: usage(3) }],
   ]);
   // The grandchild has finished before the lead's last request, but the lead has not.
   expectDelta(before, snapshots[2], reportUsage ? 2 : 0);
@@ -246,15 +248,6 @@ it('does not invent a charge for an unmetered failure', async () => {
   expect(entries()).toEqual([]);
 });
 
-it.each([0, 1])('accounts at a turn limit with %i grace turns', async graceTurns => {
-  const { launch, entries, snapshots } = await metered([{ units: 1, tool: read() }, { units: 2 }], {
-    settings: { defaultMaxTurns: 1, graceTurns },
-  });
-  await expect(launch()).resolves.toMatchObject({ status: graceTurns ? 'steered' : 'aborted', limit: 'turns' });
-  expect(snapshots).toHaveLength(1 + graceTurns);
-  expect(entries()).toMatchObject([charge(graceTurns ? 3 : 1)]);
-});
-
 // Keep a real stream in flight until cancellation or an explicit test release. No sleep races.
 function pause() {
   const gate = Promise.withResolvers<void>();
@@ -275,12 +268,13 @@ function pause() {
 
 it('counts distinct tool, standalone and branch summary usage even off the final child branch', async () => {
   const stream = pause();
-  const { launch, entries, manager, live } = await metered([{ units: 1, wait: stream.wait }]);
+  let child!: SessionManager;
+  const { launch, entries, call } = await metered([{ units: 1, wait: stream.wait }], {
+    onChild(session) { child = session; },
+  });
   try {
     const { id } = await launch({ run_in_background: true }) as { id: string };
     await stream.entered();
-    const job = manager.getRecord(id) as { session: AgentSession; ownUsage?: Usage };
-    const child = job.session.sessionManager;
     // These are separate SDK records, even when two have identical token counts.
     const fork = child.getLeafId();
     child.appendMessage({ role: 'toolResult', toolCallId: 'call', toolName: 'lookup', timestamp: Date.now(),
@@ -288,9 +282,9 @@ it('counts distinct tool, standalone and branch summary usage even off the final
     child.appendUsage('native-compaction', 'external', 'writer', usage(2));
     child.branchWithSummary(fork, 'Summary', undefined, true, usage(4));
     stream.release();
-    await manager.waitForAll();
-    expect(job.ownUsage).toEqual(usage(9));
-    expect(live).toContainEqual(expect.objectContaining({ provider: 'external', model: 'writer', usage: usage(2) }));
+    expect(await call('agent_result', { agent_id: id, wait: true })).toMatchObject({
+      status: 'completed', ownUsage: usage(9), usage: usage(9),
+    });
     expect(entries()).toMatchObject([charge(7), charge(2, 'meter', 'external', 'writer')]);
   } finally { stream.release(); }
 });
@@ -301,18 +295,20 @@ it.each([
   const stream = pause();
   const { launch, requests, entries, parent } = await metered([
     { units: 50, tool: read() }, { units: 51, wait: stream.wait }, { units: 2, responseModel: 'refresher' },
-  ], { warming, settings: { cacheRetention: 'long' } });
+  ], { warming });
   const active = warming !== 'off';
   vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
   try {
     const result = launch({ isolated });
     await stream.entered();
     await vi.advanceTimersByTimeAsync(1000);
-    expect(requests.map(r => r.retention)).toEqual(active ? ['long', 'long', 'long'] : ['long', 'long']);
+    expect(requests).toHaveLength(active ? 3 : 2);
+    for (const request of requests) expect(request.retention).toBeUndefined();
     if (active) expect(requests[2].maxTokens).toBe(1);
     stream.release();
     const total = usage(active ? 103 : 101);
     await expect(result).resolves.toMatchObject({ status: 'completed', ownUsage: total, usage: total });
+    // Even when Pi is configured for idle warming, a settled child must never keep spending.
     await vi.advanceTimersByTimeAsync(2000);
     expect(requests).toHaveLength(active ? 3 : 2);
     expect(entries()).toMatchObject(active ? [charge(101), charge(2, 'meter', 'metered', 'refresher')] : [charge(101)]);
@@ -322,7 +318,7 @@ it.each([
 });
 
 it('cold resumes past a historical cache warm without billing it or accepting other suffixes', async () => {
-  const { launch, manager, entries, sessionManager } = await metered([{ units: 1 }, { units: 2 }], {
+  const { launch, call, entries, sessionManager } = await metered([{ units: 1 }, { units: 2 }], {
     settings: { rememberAgents: true },
   });
   vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
@@ -332,7 +328,7 @@ it('cold resumes past a historical cache warm without billing it or accepting ot
     if (saved?.type !== 'custom') throw Error('Missing child checkpoint');
     const file = (saved.data as { sessionFile: string }).sessionFile;
     await vi.advanceTimersByTimeAsync(660_000);
-    expect(manager.getRecord(id)).toBeUndefined();
+    expect(await call('agent_result', { agent_id: id })).toMatchObject({ id, saved: true, ownUsage: usage(1) });
     SessionManager.open(file).appendUsage('cache_warm', 'metered', 'reader', usage(8));
     await expect(launch({ resume: id })).resolves.toMatchObject({ status: 'completed', ownUsage: usage(3) });
     await vi.advanceTimersByTimeAsync(660_000);
@@ -414,7 +410,7 @@ it('attributes the complete invocation to the input in effect when the child fin
   } finally { stream.release(); }
 });
 
-it('parks a completion while an earlier session_tree handler holds the new leaf before Agents refreshes', async () => {
+it.each([false, true])('parks a completion while an earlier session_tree handler holds the new leaf (background: %s)', async background => {
   // The print-mode helper loads Agents first. Use ordered SDK factories to expose the navigation race.
   const { cwd, agentDir, profile } = project({ rememberAgents: false });
   profile('meter', 'extensions: false');
@@ -430,7 +426,7 @@ it('parks a completion while an earlier session_tree handler holds the new leaf 
   faux.setResponses([async (_, options) => {
     await stream.wait(options!.signal!);
     return fauxAssistantMessage('metered answer');
-  }]);
+  }, fauxAssistantMessage('ack')]);
   const modelRuntime = await ModelRuntime.create({ refreshOnCreate: false, modelsPath: null });
   modelRuntime.registerNativeProvider(faux.provider);
   await modelRuntime.setRuntimeApiKey('faux', 'test');
@@ -444,6 +440,7 @@ it('parks a completion while an earlier session_tree handler holds the new leaf 
         pausedAt = tree.getLeafId();
         stream.release();
         await result; // Agents has not received session_tree yet, but Pi already changed branches.
+        if (background) await new Promise(resolve => setTimeout(resolve, 400)); // Let the idle wake run here.
       });
     }, agents],
   });
@@ -457,15 +454,21 @@ it('parks a completion while an earlier session_tree handler holds the new leaf 
     finally { session.dispose(); }
   });
   await session.bindExtensions({});
-  const result = session.getToolDefinition('agent')!.execute('test', task, undefined, undefined,
+  const result = session.getToolDefinition('agent')!.execute('test', { ...task, run_in_background: background }, undefined, undefined,
     session.extensionRunner.createToolContext('test', undefined));
   await stream.entered();
   const dispatch = tree.getLeafId()!;
   await session.navigateTree(sibling);
   expect(pausedAt).toBe(sibling);
-  await expect(result).resolves.toMatchObject({ structuredContent: { status: 'completed' } });
+  await expect(result).resolves.toMatchObject({ structuredContent: { status: background ? 'running' : 'completed' } });
+  const notices = () => tree.getBranch().filter(e => e.type === 'custom_message' && e.customType === 'subagent-notification');
+  expect(notices()).toEqual([]);
   expect.soft(tree.getBranch().filter(e => e.type === 'usage')).toEqual([]);
   await session.navigateTree(dispatch);
+  if (background) {
+    await vi.waitFor(() => expect(notices()).toHaveLength(1), { timeout: 3000 });
+    await session.waitForIdle();
+  }
   const charges = tree.getBranch().filter(e => e.type === 'usage');
   expect(charges).toMatchObject([{ kind: 'subagent', provider: 'faux', model: 'reader' }]);
   expect(charges[0].usage.totalTokens).toBeGreaterThan(0);

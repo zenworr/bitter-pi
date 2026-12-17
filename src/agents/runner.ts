@@ -1,7 +1,6 @@
 import type { AsyncLocalStorage } from 'node:async_hooks';
 import { closeSync, mkdirSync, openSync, statSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
-import { homedir } from 'node:os';
+import { dirname, join } from 'node:path';
 import { setImmediate } from 'node:timers/promises';
 import { contentText, type Usage } from '@earendil-works/pi-ai';
 import { calculateContextTokens, createAgentSession, SessionManager, type AgentSession, type ModelRuntime } from '@earendil-works/pi-coding-agent';
@@ -28,10 +27,7 @@ export async function shutdown(session?: AgentSession) {
 
 async function sessions({ ctx, job, settings, resumeFile, cwd }: ChildOptions, defaultDir?: string) {
   const parentSession = ctx.sessionManager.getSessionFile();
-  const dir = job.profile.sessionDir;
-  const location = dir ? (dir.startsWith('~/') ? join(homedir(), dir.slice(2)) : resolve(cwd, dir))
-    : parentSession && settings.sessionLayout === 'per-parent'
-      ? join(dirname(parentSession), ctx.sessionManager.getSessionId()) : defaultDir;
+  const location = parentSession ? join(dirname(parentSession), ctx.sessionManager.getSessionId()) : defaultDir;
   const create = () => SessionManager.create(cwd, location, { parentSession });
   if (!resumeFile) return (job.profile.persistSession ?? (!job.owner && settings.rememberAgents))
     ? create() : SessionManager.inMemory(cwd);
@@ -62,22 +58,22 @@ async function sessions({ ctx, job, settings, resumeFile, cwd }: ChildOptions, d
 }
 
 async function open(o: ChildOptions) {
-  const { ctx, job, settings, cwd, resumeFile, customTools } = o;
+  const { ctx, job, cwd, resumeFile, customTools } = o;
   const { signal } = job.controller;
   const { bind, narrow, ...loader } = await scope(o);
   signal.throwIfAborted();
   const manager = await sessions(o, process.env.PI_CODING_AGENT_SESSION_DIR ?? loader.settingsManager.getSessionDir());
   signal.throwIfAborted();
-  if (resumeFile && (job.profile.model || settings.scopeModels)) {
-    const pin = typeof job.profile.model === 'string' && choose(ctx, job.profile, undefined, settings, undefined, o.config);
+  if (resumeFile && job.profile.model) {
+    const pin = typeof job.profile.model === 'string' && choose(ctx, job.profile, undefined);
     let entry = manager.getLeafEntry();
     while (entry) {
       if (entry.type === 'model_change') {
-        job.model = choose(ctx, job.profile, undefined, settings, { provider: entry.provider, id: entry.modelId }, o.config);
+        job.model = choose(ctx, job.profile, undefined, { provider: entry.provider, id: entry.modelId });
         break;
       }
       if ((!pin || pin.api !== 'pi-virtual') && entry.type === 'message' && entry.message.role === 'assistant') {
-        job.model = choose(ctx, job.profile, undefined, settings, { provider: entry.message.provider, id: entry.message.model }, o.config);
+        job.model = choose(ctx, job.profile, undefined, { provider: entry.message.provider, id: entry.message.model });
         break;
       }
       entry = entry.parentId ? manager.getEntry(entry.parentId) : undefined;
@@ -101,15 +97,10 @@ async function open(o: ChildOptions) {
   try {
     const bridge = bind(session);
     if (bridge) bridges.set(session, bridge);
-    const cacheRetention = job.profile.cacheRetention ?? settings.cacheRetention;
-    if (cacheRetention !== 'inherit') {
-      const stream = session.agent.streamFunction;
-      session.agent.streamFunction = (m, c, opts) => stream(m, c, { cacheRetention, ...opts });
-    }
     if (!resumeFile) session.setSessionName(`subagent-${job.type}#${job.id.slice(0, 8)}`);
     await session.bindExtensions({ onError: e => ctx.ui.notify(e.error, 'warning') });
     signal.throwIfAborted();
-    if ((job.profile.model || settings.scopeModels) && (!session.model || session.model.provider !== job.model?.provider ||
+    if (job.profile.model && (!session.model || session.model.provider !== job.model?.provider ||
       session.model.id !== job.model.id || (Array.isArray(job.profile.model) && session.model.api === 'pi-virtual')))
       throw Error('Agent session did not select the authorized model.');
     narrow(session);
@@ -148,14 +139,13 @@ interface Hooks {
   ready(): void;
   children(): Job[];
   usage(value: Usage, provider: string, model: string): void;
-  compact(reason: string, tokensBefore: number): void;
 }
 
 // Abort during a slow preflight must not start a provider request after the hook returns.
-function guardRequests(session: AgentSession, job: Job, scoped: boolean) {
+function guardRequests(session: AgentSession, job: Job) {
   const { signal: stop } = job.controller;
   const agent = session.agent, original = agent.transformContext, prepare = agent.prepareRequest;
-  const expected = job.profile.model || scoped ? job.model : undefined;
+  const expected = job.profile.model ? job.model : undefined;
   const matches = (m: Job['model']) => !expected || (m?.provider === expected.provider && m.id === expected.id && m.api === expected.api);
   // Check the selection before virtual routing and the effective physical model after it.
   const checked: NonNullable<typeof prepare> = async (request, signal) => {
@@ -185,7 +175,7 @@ function guardRequests(session: AgentSession, job: Job, scoped: boolean) {
 }
 
 async function drive(o: ChildOptions, task: string, hooks: Hooks) {
-  const { job, settings } = o, { signal } = job.controller;
+  const { job } = o, { signal } = job.controller;
   signal.throwIfAborted();
   const fresh = !job.session;
   const { session, appended } = job.session ? { session: job.session, appended: additions(job.session.sessionManager) }
@@ -197,17 +187,13 @@ async function drive(o: ChildOptions, task: string, hooks: Hooks) {
   job.thinking = session.thinkingLevel;
   const bridge = bridges.get(session);
   let grace: NodeJS.Timeout | undefined, clock: NodeJS.Timeout | undefined;
-  const atCap = () => job.maxTurns && job.turns >= job.maxTurns + settings.graceTurns;
   let delta = '', progress = '';
   let answer: string | undefined;
   const delivered = new Set<Job>();
-  function limit(kind: 'time' | 'turns') {
-    if (job.limit || signal.aborted) return;
-    job.limit = kind;
-    void session.steer(`${kind === 'time' ? 'Time' : 'Turn'} limit reached. Finish now.`).catch(() => {});
-  }
   if (job.maxMinutes) clock = setTimeout(() => {
-    limit('time');
+    if (signal.aborted) return;
+    job.limit = 'time';
+    void session.steer('Time limit reached. Finish now.').catch(() => {});
     grace = setTimeout(() => job.controller.abort(), 60_000).unref();
   }, Math.min(job.maxMinutes * 60_000, 2 ** 31 - 1)).unref();
   let selected = session.model, physical = selected;
@@ -244,12 +230,6 @@ async function drive(o: ChildOptions, task: string, hooks: Hooks) {
       job.toolUses++; job.runTools = (job.runTools ?? 0) + 1; job.lastTool = e.toolName;
     }
     if (e.type === 'turn_start') {
-      // A completed answer on the last allowed turn needs no wrap-up request.
-      if (atCap()) {
-        job.limit ??= 'turns';
-        job.controller.abort();
-        return;
-      }
       answer = undefined;
       job.lastTool = undefined;
     }
@@ -258,14 +238,8 @@ async function drive(o: ChildOptions, task: string, hooks: Hooks) {
       if (!physical || physical.provider !== e.message.provider || physical.id !== e.message.model) job.contextPercent = undefined;
     }
     if (e.type === 'message_update' && e.assistantMessageEvent.type === 'text_delta') delta += e.assistantMessageEvent.delta;
-    if (e.type === 'turn_end') {
-      job.turns++;
-      if (settings.graceTurns && job.turns === job.maxTurns && job.modelStopReason === 'toolUse') limit('turns');
-    }
-    if (e.type === 'compaction_end' && !e.aborted && e.result) {
-      job.contextPercent = undefined;
-      hooks.compact(e.reason, e.result.tokensBefore);
-    }
+    if (e.type === 'turn_end') job.turns++;
+    if (e.type === 'compaction_end' && !e.aborted && e.result) job.contextPercent = undefined;
     if (e.type === 'agent_settled' && e.aborted) job.error ??= 'Agent run was aborted';
     if (e.type !== 'message_end') return;
     const m = e.message;
@@ -289,7 +263,7 @@ async function drive(o: ChildOptions, task: string, hooks: Hooks) {
       : m.stopReason === 'toolUse' && !calls ? 'run ended before the tool returned a result' : undefined;
     delta = '';
   });
-  const restore = guardRequests(session, job, settings.scopeModels);
+  const restore = guardRequests(session, job);
   function partial() {
     const text = delta.trim() || progress;
     if (text) { job.result = text; job.partial = true; }
@@ -308,7 +282,7 @@ async function drive(o: ChildOptions, task: string, hooks: Hooks) {
     }
     await start;
     // Pi settles the child prompt before detached grandchildren or Jobs may be ready.
-    while (!signal.aborted && !job.error && !atCap()) {
+    while (!signal.aborted && !job.error) {
       const wake = bridge?.poll();
       if (wake && 'message' in wake) { await session.sendCustomMessage(wake.message, { triggerTurn: true }); continue; }
       const kids = hooks.children();

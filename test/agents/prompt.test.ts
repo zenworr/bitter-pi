@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { SessionManager } from '@earendil-works/pi-coding-agent';
@@ -27,7 +27,7 @@ function put(file: string, body: string) {
 function options(profile: Partial<Profile> = {}, parent = 'Parent policy.') {
   const ctx = { cwd: project, getSystemPrompt: () => parent, isProjectTrusted: () => true };
   const job = { profile: { name: 'review', prompt: 'Role text.', ...profile }, isolated: false };
-  return { ctx, job, cwd: project, config: ctx } as ChildOptions;
+  return { ctx, job, cwd: project } as ChildOptions;
 }
 
 it('retains the parent policy prefix and examples, dropping only Pi inventory and generated suffix', () => {
@@ -49,54 +49,22 @@ it('retains the parent policy prefix and examples, dropping only Pi inventory an
   }
 });
 
-it.each(['append', 'replace'] as const)('uses the child worktree and role in %s mode', promptMode => {
+it.each(['append', 'replace'] as const)('uses the child cwd and role in %s mode', promptMode => {
   const o = options({ promptMode });
-  o.cwd = join(home, 'copy');
-  o.worktreeBase = project;
   const text = prompt(o);
   expect(text.startsWith('Parent policy.')).toBe(promptMode === 'append');
   expect(text).toContain(`<active_agent name="review"/>`);
   expect(text).toContain(`Working directory: ${o.cwd}\nPlatform: ${process.platform}`);
-  expect(text).toContain(`never in ${project}`);
-  expect(text).toContain('Role text.');
+  expect(text.endsWith(promptMode === 'append' ? '<agent_instructions>\nRole text.\n</agent_instructions>' : 'Role text.')).toBe(true);
 });
 
-it('preloads only named skills in order from config roots, respecting precedence, depth and isolation', () => {
-  put(join(project, '.pi/skills/topic.md'), 'project flat');
-  put(join(project, '.agents/skills/topic/SKILL.md'), 'ignored');
-  put(join(project, '.agents/skills/group/beta/SKILL.md'), 'project nested');
-  put(join(project, '.agents/skills/group/deep/beta/SKILL.md'), 'ignored');
-  put(join(agent, 'skills/beta.md'), 'ignored');
-  put(join(agent, 'skills/global/SKILL.md'), 'user skill');
-  const o = options({ skills: ['beta', 'topic', 'global'] });
-  o.cwd = join(home, 'different');
-  expect(prompt(o)).toMatch(/beta\nproject nested.*topic\nproject flat.*global\nuser skill/s);
-  o.job.isolated = true;
-  expect(prompt(o)).not.toContain('Preloaded Skill');
-});
-
-it('does not inject untrusted project data in place of a user skill', () => {
-  put(join(project, '.pi/skills/topic.md'), 'untrusted skill');
+it('leaves discovery to Pi without embedding project or user skill bodies', () => {
+  put(join(project, '.pi/skills/topic.md'), 'project skill');
   put(join(agent, 'skills/topic.md'), 'user skill');
-  const o = options({ skills: ['topic'] });
-  o.ctx.isProjectTrusted = () => false;
-  const text = prompt(o);
-  expect(text).toContain('user skill');
-  expect(text).not.toContain('untrusted');
-});
-
-it('rejects escapes, symlinked roots, files and directories, hidden and nested skills', () => {
-  const root = join(project, '.pi/skills');
-  put(join(project, '.pi/outside.md'), 'private');
-  for (const dir of ['node_modules', '.hidden', 'outer']) put(join(root, dir, 'inner/SKILL.md'), 'private');
-  put(join(root, 'outer/SKILL.md'), 'private');
-  symlinkSync(join(root, 'outer'), join(root, 'linked'));
-  symlinkSync(join(project, '.pi/outside.md'), join(root, 'alias.md'));
-  put(join(home, 'elsewhere/skills/leak.md'), 'private');
-  symlinkSync(join(home, 'elsewhere'), join(project, '.agents'));
-  const text = prompt(options({ skills: ['../outside', 'linked', 'alias', 'inner', 'leak'] }));
-  expect(text).not.toContain('private');
-  expect(text).toContain('not found');
+  const child = options({ skills: true });
+  expect(prompt(child)).not.toContain('skill');
+  child.ctx.isProjectTrusted = () => false;
+  expect(prompt(child)).not.toContain('skill');
 });
 
 it('ignores legacy profile memory even in a trusted project', () => {

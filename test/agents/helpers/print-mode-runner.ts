@@ -16,16 +16,12 @@ import { onTestFinished, vi } from 'vitest';
 vi.setConfig({ testTimeout: 45_000 });
 
 const extension = fileURLToPath(new URL('../../../extensions/agents.ts', import.meta.url));
-export const managerKey = Symbol.for('pi-subagents:manager');
 
-interface Manager {
-  hasRunning(): boolean;
-  waitForAll(): Promise<void>;
-  getRecord(id: string): {
-    model?: { provider: string; id: string; name: string };
-    thinking?: string;
-    invocation?: { modelId: string; modelName: string; thinking: string };
-  } | undefined;
+// Use the registered SDK tool, including its real context, without adding a parent model turn.
+export async function execute(parent: AgentSession, name: string, args: object = {}, signal?: AbortSignal) {
+  const result = await parent.getToolDefinition(name)!.execute('test', args, signal, undefined,
+    parent.extensionRunner.createToolContext('test', signal));
+  return result.structuredContent;
 }
 
 // A restart reuses the project and Pi home but not the session, loader or model runtime.
@@ -42,11 +38,15 @@ export function project(settings: Record<string, unknown> = {}) {
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, `${name}.md`), `---\ndescription: ${name}\n${fields}\n---\n${body}\n`);
   }
-  return { cwd, agentDir, sessionDir, profile };
+  // Pi discovers these only in the child's isolated home. The parent loads explicit paths below.
+  function extensions(...paths: string[]) {
+    writeFileSync(join(agentDir, 'settings.json'), JSON.stringify({ extensions: paths }));
+  }
+  return { cwd, agentDir, sessionDir, profile, extensions };
 }
 
-export function agentCall(args: { prompt: string; description: string; [key: string]: unknown }) {
-  return fauxToolCall('agent', { subagent_type: 'general-purpose', ...args });
+export function agentCall(args: Parameters<typeof fauxToolCall>[1] & { prompt: string; description: string }) {
+  return fauxToolCall('agent', args.resume ? args : { subagent_type: 'general-purpose', ...args });
 }
 
 export function isSubagentContext(ctx: Context) {
@@ -96,14 +96,13 @@ interface RunOptions {
   eventBus?: EventBus;
   extensionPaths?: string[];
   duringTurn?: (parent: AgentSession, shutdown: () => Promise<void>) => Promise<void>;
-  hold?: boolean;
   timeoutMs?: number;
 }
 
 export async function runPrintMode(options: RunOptions) {
   const { respond, prompt = 'Delegate the work.', timeoutMs = 30_000 } = options;
   if (!respond) throw new Error('Provide a scripted responder');
-  const { cwd, agentDir } = options.workspace ?? project();
+  const { cwd, agentDir, sessionDir } = options.workspace ?? project();
   const previous = process.cwd();
   let parent: AgentSession | undefined;
   let closed = false;
@@ -128,7 +127,8 @@ export async function runPrintMode(options: RunOptions) {
   let timer: NodeJS.Timeout | undefined;
   try {
     process.chdir(cwd);
-    vi.stubEnv('HOME', agentDir).stubEnv('PI_CODING_AGENT_DIR', agentDir);
+    vi.stubEnv('HOME', agentDir).stubEnv('PI_CODING_AGENT_DIR', agentDir)
+      .stubEnv('PI_CODING_AGENT_SESSION_DIR', sessionDir).stubEnv('PI_OFFLINE', '1');
     const faux = fauxProvider({ models: [{ id: 'faux-1', contextWindow: 200_000 }] });
     // All sessions share a provider. Route each request by its own transcript, not FIFO order.
     faux.setResponses(Array.from({ length: 32 }, () => async (ctx, request) => {
@@ -142,7 +142,7 @@ export async function runPrintMode(options: RunOptions) {
     modelRuntime.registerNativeProvider(faux.provider);
     await modelRuntime.setRuntimeApiKey('faux', 'test');
     const resourceLoader = new DefaultResourceLoader({
-      cwd, agentDir, eventBus: options.eventBus,
+      cwd, agentDir, eventBus: options.eventBus, noExtensions: true,
       additionalExtensionPaths: [extension, ...(options.extensionPaths ?? [])],
       systemPromptOverride: () => 'Delegate work with the agent tool and report the results.',
       noPromptTemplates: true, noThemes: true, noContextFiles: true,
@@ -155,20 +155,14 @@ export async function runPrintMode(options: RunOptions) {
     });
     parent = session;
     await session.bindExtensions({});
-    const manager = (globalThis as Record<symbol, Manager | undefined>)[managerKey];
-    if (!manager) throw new Error(`No print-mode manager: ${JSON.stringify(resourceLoader.getExtensions().errors)}`);
+    if (!session.getToolDefinition('agent')) throw new Error(`Agents not loaded: ${JSON.stringify(resourceLoader.getExtensions().errors)}`);
 
     const timeout = new Promise<never>((_, reject) => {
       timer = setTimeout(() => reject(new Error(`print-mode runner timed out after ${timeoutMs}ms`)), timeoutMs);
     });
     await Promise.race([Promise.all([session.prompt(prompt), options.duringTurn?.(session, shutdown)]), timeout]);
-    // Optional SDK host fallback. With hold off the extension alone must drain background work.
-    if (options.hold && manager.hasRunning()) {
-      await Promise.race([manager.waitForAll(), timeout]);
-      await Promise.race([session.prompt('Process the background results.'), timeout]);
-    }
     return {
-      parentSession: session, manager, dispose, modelCalls: faux.state.callCount,
+      parentSession: session, dispose, modelCalls: faux.state.callCount,
       responseText: session.getLastAssistantText()?.trim() ?? '',
       results: toolResults(session),
     };

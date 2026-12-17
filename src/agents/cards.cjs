@@ -1,7 +1,7 @@
 "use strict";
 /** @import { Theme, ToolRenderers } from '@earendil-works/pi-coding-agent' */
 /** @typedef {{
-  status: string, alias?: string, handle?: string, error?: string, result?: string,
+  status: string, handle?: string, error?: string, result?: string,
   usage?: { totalTokens: number }, limit?: string,
   timedOut?: boolean, partial?: boolean, settling?: boolean, alreadyRead?: boolean,
 }} Row */
@@ -37,9 +37,9 @@ module.exports = function agentCards({ truncateToWidth, wrapTextWithAnsi }, disp
       }
       return { counts, timedOut, partial };
     }
-    const { status, alias, handle, partial, alreadyRead, settling, timedOut, error, result } = data;
+    const { status, handle, partial, alreadyRead, settling, timedOut, error, result } = data;
     const preview = (error?.length || 0) + (error && result ? 1 : 0) + (result?.length || 0);
-    name ??= alias ?? handle;
+    name ??= handle;
     return { status: statusOf(status), name: typeof name === 'string' ? name.slice(0, 80) : undefined,
       partial, alreadyRead, settling, timedOut, preview: preview || undefined,
       tokens: data.usage?.totalTokens, limit: data.limit };
@@ -144,7 +144,7 @@ module.exports = function agentCards({ truncateToWidth, wrapTextWithAnsi }, disp
           if (who) fields.push(theme.fg('accent', options.expanded ? who : truncateToWidth(who, 22, '…')));
           const outcome = status === 'steered' ? 'wrapped up' : status === 'aborted' ? 'limit reached' : status;
           const labels = [background && (d.detached ? 'detached' : 'background'), status !== 'unknown' && outcome,
-            (d.limit === 'time' || d.limit === 'turns') && d.limit, d.settling && 'settling',
+            d.limit === 'time' && d.limit, d.settling && 'settling',
             d.partial && 'partial', d.alreadyRead && 'already read'].filter(Boolean);
           if (labels.length) fields.push(theme.fg(color, labels.join(' · ')));
           const description = kind === 'agent' && (background || !size) && line(a.description);

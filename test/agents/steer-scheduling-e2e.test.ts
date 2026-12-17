@@ -2,7 +2,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { fauxToolCall } from '@earendil-works/pi-ai';
 import { expect, it, vi } from 'vitest';
-import { agentCall, isSubagentContext, runPrintMode } from './helpers/print-mode-runner.ts';
+import { agentCall, execute, isSubagentContext, runPrintMode } from './helpers/print-mode-runner.ts';
 
 const blockingTool = fileURLToPath(new URL('./fixtures/blocking-tool-ext.mjs', import.meta.url));
 const control = Symbol.for('pi-subagents:test:blocking-tool');
@@ -10,7 +10,7 @@ const marker = 'BACKGROUND_COMPLETION_VISIBLE';
 
 it.each([1, 2])('delivers %i completion(s) together after the blocking tool batch, before the next request', async count => {
   const descriptions = count === 1 ? ['background child'] : ['first child', 'second child'];
-  const events: unknown[] = [];
+  let jobs: { id: string; description: string }[] = [];
   const calls: string[][] = [];
   let children = 0;
   let atEntry: AbortSignal | undefined;
@@ -21,7 +21,6 @@ it.each([1, 2])('delivers %i completion(s) together after the blocking tool batc
     release,
     entered(signal: AbortSignal) { atEntry = signal; },
     completed(signal: AbortSignal) { atExit = signal; },
-    agentCompleted(event: unknown) { events.push(event); },
   });
   try {
     await runPrintMode({
@@ -44,11 +43,15 @@ it.each([1, 2])('delivers %i completion(s) together after the blocking tool batc
         ];
       },
       async duringTurn(parent) {
-        await vi.waitFor(() => {
+        // Listing must not consume the completions queued for delivery.
+        await vi.waitFor(async () => {
           expect(atEntry).toBeDefined();
-          expect(events).toHaveLength(count);
+          jobs = await execute(parent, 'agent_result') as typeof jobs;
+          expect(jobs).toHaveLength(count);
+          for (const description of descriptions) {
+            expect(jobs).toContainEqual(expect.objectContaining({ description, status: 'completed' }));
+          }
         }, { timeout: 10_000 });
-        for (const description of descriptions) expect(events).toContainEqual(expect.objectContaining({ description }));
         // Allow a premature, timer-driven delivery to become visible while the batch is blocked.
         if (count === 1) await sleep(350);
         expect(children).toBe(count);
@@ -67,8 +70,8 @@ it.each([1, 2])('delivers %i completion(s) together after the blocking tool batc
     const rows = calls[1][0].split('\n').map(line => JSON.parse(line));
     expect(rows).toHaveLength(count);
     expect(new Set(rows.map(r => r.id)).size).toBe(count);
-    for (const event of events) expect(rows).toContainEqual(expect.objectContaining({
-      id: (event as { id: string }).id, result: marker, status: 'completed',
+    for (const { id } of jobs) expect(rows).toContainEqual(expect.objectContaining({
+      id, result: marker, status: 'completed',
     }));
   } finally {
     unblock();

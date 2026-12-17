@@ -1,8 +1,5 @@
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
-import { defineTool, getAgentDir, type ToolDefinition } from '@earendil-works/pi-coding-agent';
+import { defineTool, type ToolDefinition } from '@earendil-works/pi-coding-agent';
 import { Type, type Static } from 'typebox';
-import { StringEnum } from '@earendil-works/pi-ai';
 import type { Agents } from './agents.ts';
 import { agentCards } from '../shared/activity.ts';
 import type { Args, Job, RecordData } from './types.ts';
@@ -15,10 +12,10 @@ const str = Type.Optional(Type.String()), num = Type.Optional(Type.Number()), fl
 const tokens = { input: Type.Number(), output: Type.Number(), cacheRead: Type.Number(), cacheWrite: Type.Number() };
 const metering = Type.Optional(Type.Object({ ...tokens, totalTokens: Type.Number(), cost: Type.Object({ ...tokens, total: Type.Number() }) }));
 const output = Type.Object({
-  status: Type.String(), id: str, type: str, handle: str, alias: str, description: str,
-  model: str, thinking: str, inheritContext: flag, maxMinutes: num, maxTurns: num, result: str, error: str,
-  partial: flag, stopReason: str, modelStopReason: str, limit: str, settling: flag, saved: flag, parked: flag,
-  alreadyRead: flag, outputFile: str, startedAt: num, completedAt: num, toolUses: num,
+  status: Type.String(), id: str, type: str, handle: str, description: str,
+  model: str, thinking: str, inheritContext: flag, maxMinutes: num, result: str, error: str,
+  partial: flag, stopReason: str, modelStopReason: str, limit: str, settling: flag, saved: flag,
+  alreadyRead: flag, startedAt: num, completedAt: num, toolUses: num,
   timedOut: Type.Optional(Type.Boolean({ description: 'Wait expired; the agent is still pending.' })),
   ownUsage: metering, usage: metering,
 });
@@ -49,16 +46,6 @@ function description(app: Agents, owner?: Job) {
   const allowed = owner?.profile.allowedSubagents;
   const profiles = [...app.registry.values()].filter(p => !allowed || allowed === 'all' || allowed.some(n => n.toLowerCase() === p.name.toLowerCase()));
   const types = roster(profiles);
-  if (!owner && app.settings.toolDescriptionMode === 'custom') {
-    const dirs = [getAgentDir()];
-    if (app.ctx?.isProjectTrusted()) dirs.unshift(join(app.cwd, '.pi'));
-    for (const dir of dirs) {
-      try {
-        const template = readFileSync(join(dir, 'agent-tool-description.md'), 'utf8').trim();
-        if (template) return template.replaceAll('{{typeList}}', () => types);
-      } catch { /* use built-in text */ }
-    }
-  }
   return `Delegates a task to a new subagent or resumes a finished one. Background calls return an ID and notify you on completion. Notifications may omit long answers. Foreground calls wait and return the result directly. Pinned profile settings override launch arguments.\n${types}`;
 }
 
@@ -87,18 +74,16 @@ export function controls(app: Agents, initial?: Job): ToolDefinition[] {
     name: 'agent', label: 'Agent', description: description(app, initial), outputSchema: output,
     parameters: Type.Object({
       prompt: field('Task for a new subagent or follow-up message on resume.'), description: field('Short label shown in the UI.'),
-      ...(!initial && { name: Type.Optional(field('Optional alias, normalized to lowercase letters, digits, underscores and hyphens. Conflicts get a numeric suffix.')) }),
+      ...(!initial && { name: Type.Optional(field('Optional handle, normalized to lowercase letters, digits, underscores and hyphens. Conflicts get a numeric suffix.')) }),
       subagent_type: Type.Optional(field('Profile name. Required for a new subagent. A resumed subagent keeps its original profile.')),
-      model: Type.Optional(field('With a model list, only listed provider/model IDs are valid and the first is the default. Without a list or pin, the subagent inherits your model unless you specify a provider/model ID or a unique bare model ID.')),
+      model: Type.Optional(field('With a model list, only listed provider/model IDs are valid and the first is the default. Without a list or pin, the subagent inherits your model unless you specify a provider/model ID.')),
       thinking: Type.Optional(field('off, minimal, low, medium, high, xhigh, max.')),
       max_minutes: Type.Optional(Type.Number({ exclusiveMinimum: 0, description: 'Minutes before Pi asks the subagent to finish this invocation. Pi stops it one minute later if still running. No time limit by default.' })),
       run_in_background: bool(`Default: ${!initial && app.settings.backgroundByDefault}.`),
-      resume: Type.Optional(field(`${ref} of a finished subagent. Continues its conversation with the same profile, model and thinking level. The new result replaces the previous one under the same ID. Resume ignores isolated${app.settings.worktreeIsolation ? ', isolation' : ''} and inherit_context. Reopening from disk does not restore parent_history access.`)),
+      resume: Type.Optional(field(`${ref} of a finished subagent. Continues its conversation with the same profile, model and thinking level. The new result replaces the previous one under the same ID. Resume ignores isolated and inherit_context. Reopening from disk does not restore parent_history access.`)),
       isolated: bool('Built-in tools only, without extensions, skills or delegation. This does not isolate the filesystem.'),
       inherit_context: bool('Default false. Grants the subagent access to a snapshot of your conversation at launch via parent_history. Isolated subagents receive the active conversation text instead.'),
-      ...(app.settings.worktreeIsolation && { isolation: Type.Optional(StringEnum(['off', 'worktree'],
-        { description: 'Worktree runs start in a separate Git checkout of HEAD (no uncommitted changes or untracked files). Changes are committed to a separate branch. Cleanup discards ignored files and prevents resume.' })) }),
-    }),
+    }, { additionalProperties: false }),
     async execute(_, args, signal, update, ctx) {
       signal?.throwIfAborted();
       let j: Job;
@@ -122,9 +107,8 @@ export function controls(app: Agents, initial?: Job): ToolDefinition[] {
         } finally { j.detached = undefined; signal?.removeEventListener('abort', abort); }
       }
       if (j.background) {
-        const names = [j.handle, j.alias].filter(Boolean).join(', ');
         if (initial) return result(`Agent ${j.id}: ${j.status}.`, summary(j, false));
-        const launched = result(`Agent ID: ${j.id}${names ? ` (${names})` : ''} · background · ${j.status}`, summary(j, false));
+        const launched = result(`Agent ID: ${j.id}${j.handle ? ` (${j.handle})` : ''} · background · ${j.status}`, summary(j, false));
         if (foreground) Object.assign(launched.details, { detached: true });
         return launched;
       }
@@ -147,7 +131,7 @@ export function controls(app: Agents, initial?: Job): ToolDefinition[] {
     async execute(_, { agent_id, wait: mode, timeout_ms }, signal) {
       if (agent_id === undefined) {
         const data = app.list(owner()).reverse().map(j => summary(j, false));
-        const rows = data.map(d => `- ${d.id} ${d.alias ?? d.handle ?? d.type} · ${d.status} · ${d.description}`);
+        const rows = data.map(d => `- ${d.id} ${d.handle ?? d.type} · ${d.status} · ${d.description}`);
         return result(rows.join('\n') || 'No live or recent agents.', data);
       }
       const items = new Map<string, RecordData | undefined>();
@@ -181,7 +165,7 @@ export function controls(app: Agents, initial?: Job): ToolDefinition[] {
       const j = find(agent_id);
       if (!j || !isLive(j) || !app.steer(j, message)) return fail(missing(agent_id, true));
       const status = j.session && j.status !== 'queued' ? 'sent' : 'queued';
-      return result(`Message ${status} for ${j.id}.`, { id: j.id, status }, false, j.alias ?? j.handle);
+      return result(`Message ${status} for ${j.id}.`, { id: j.id, status }, false, j.handle);
     },
   });
   const stop = defineTool({

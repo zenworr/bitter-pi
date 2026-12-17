@@ -1,21 +1,9 @@
 import { readdirSync, utimesSync } from 'node:fs';
 import { join } from 'node:path';
 import { fauxToolCall } from '@earendil-works/pi-ai';
-import { createEventBus, SessionManager, type EventBus } from '@earendil-works/pi-coding-agent';
+import { SessionManager } from '@earendil-works/pi-coding-agent';
 import { expect, it, vi } from 'vitest';
-import { agentCall, isSubagentContext, project, receiptId, runPrintMode } from '../helpers/print-mode-runner.ts';
-
-async function getAgent(bus: EventBus, agentId: string) {
-  let reply: unknown;
-  const unsubscribe = bus.on('subagents:rpc:get:reply:e2e', data => { reply = data; });
-  try {
-    bus.emit('subagents:rpc:get', { requestId: 'e2e', agentId });
-    await vi.waitFor(() => expect(reply).toBeDefined(), { timeout: 5000 });
-    return reply;
-  } finally {
-    unsubscribe();
-  }
-}
+import { agentCall, execute, isSubagentContext, project, receiptId, runPrintMode } from '../helpers/print-mode-runner.ts';
 
 // Quit during an actual tool call. A normal headless prompt would wait for the child.
 async function interruptAudit() {
@@ -53,13 +41,12 @@ async function interruptAudit() {
   return { workspace, id, file, childDir };
 }
 
-it('notifies the reopened parent, resumes the same child history and returns its live result via RPC', async () => {
+it('notifies the reopened parent, resumes the same child history and returns its live result via agent_result', async () => {
   const { workspace, id, file } = await interruptAudit();
-  const eventBus = createEventBus();
   const parentContexts: string[] = [];
   const childContexts: string[] = [];
   const run = await runPrintMode({
-    workspace, eventBus,
+    workspace,
     sessionManager: SessionManager.open(file, workspace.sessionDir),
     prompt: 'What happened to the audit?',
     respond(ctx) {
@@ -81,9 +68,9 @@ it('notifies the reopened parent, resumes the same child history and returns its
   expect(parentContexts[0]).toContain(`"id":"${id}"`);
   expect(childContexts.some(context => context.includes('LOST-AGENT-MARKER'))).toBe(true);
   expect(run.responseText).toBe('the audit is back on track');
-  const reply = await getAgent(eventBus, id);
-  expect(reply).toMatchObject({ success: true, data: { agent: { id, status: 'completed' } } });
-  expect(reply).not.toHaveProperty('data.agent.saved');
+  const reply = await execute(run.parentSession, 'agent_result', { agent_id: id });
+  expect(reply).toMatchObject({ id, status: 'completed', result: 'RESUMED-REPORT' });
+  expect(reply).not.toHaveProperty('saved');
 });
 
 it('keeps the newer child JSONL under the parent ID, outside --continue and /resume', async () => {
@@ -97,16 +84,15 @@ it('keeps the newer child JSONL under the parent ID, outside --continue and /res
   expect((await SessionManager.list(cwd, sessionDir)).map(session => session.path)).toEqual([file]);
 });
 
-it('answers RPC get from the saved record if nobody resumed the lost agent', async () => {
+it('returns the saved record from agent_result if nobody resumed the lost agent', async () => {
   const { workspace, id, file } = await interruptAudit();
-  const eventBus = createEventBus();
-  await runPrintMode({
-    workspace, eventBus,
+  const run = await runPrintMode({
+    workspace,
     sessionManager: SessionManager.open(file, workspace.sessionDir),
     prompt: 'Hello again.',
     respond: () => 'noted',
   });
-  expect(await getAgent(eventBus, id)).toMatchObject({
-    success: true, data: { agent: { id, status: 'stopped', stopReason: 'session_end', saved: true } },
+  expect(await execute(run.parentSession, 'agent_result', { agent_id: id })).toMatchObject({
+    id, status: 'stopped', stopReason: 'session_end', saved: true,
   });
 });

@@ -11,38 +11,13 @@ export type API = {
   list(): Job[];
   stop(id: string): boolean;
   steer(id: string, message: string): boolean;
-  mention(ctx: Context, handle: string, message: string): Promise<void>;
+  launch(ctx: Context, profile: Profile | Job, message: string): void;
   detach(): boolean;
 };
 
 const { entry, roster, registerNotices, label, line } = agentView();
 type Entry = ReturnType<typeof entry>;
 export { label, line, registerNotices };
-export const slug = (name: string) => name.toLowerCase().replace(/[^\w-]+/g, '-').slice(0, 64).replace(/^-+|-+$/g, '') || 'agent';
-
-const symbol = { running: '●', queued: '○', stopped: '○', completed: '✓', steered: '✓', aborted: '◷', error: '✗' };
-function profileTargets(app: API) {
-  const names = new Map<string, string>();
-  for (const p of app.profiles()) if (p.enabled !== false)
-    names.set(slug(p.name), 'Start · ' + p.description.slice(0, 256));
-  return names;
-}
-
-// IDs and secondary handles resolve, but show each conversation only once in the picker.
-export function targets(app: API, profiles = profileTargets(app)) {
-  const names = new Map<string, string | undefined>(profiles);
-  const jobs = app.list();
-  for (const job of jobs) {
-    if (job.owner) continue;
-    names.set(job.id, undefined);
-    if (job.handle) names.set(job.handle, undefined);
-    const name = job.alias ?? job.handle;
-    if (name) names.set(name, `${symbol[job.status] ?? '?'} ${job.status} · ${job.type.slice(0, 64)} · ${job.description.slice(0, 256)}`);
-  }
-  for (const job of jobs) if (job.owner) names.delete(job.id.toLowerCase());
-  names.delete('main');
-  return names;
-}
 
 export function ui(pi: ExtensionAPI, app: API) {
   let screen: Context['ui'] | undefined;
@@ -50,15 +25,14 @@ export function ui(pi: ExtensionAPI, app: API) {
   let view: ReturnType<typeof activity> | undefined;
   let terminal = false, opening = false;
   let updateMenu: ((jobs: Job[]) => void) | undefined;
-  let completion: { row: number; start: number; prefix: string; profiles: Map<string, string> } | undefined;
   let lastStatus = '', lastText = '';
   let rows: Entry[] = [], total = 0;
   let options = '';
 
   function render(jobs: Job[]) {
     if (!screen || (!jobs.length && !lastStatus && !total && !lastText)) return;
-    const { widgetMode, fleetView, showCost, showModel } = app.settings;
-    const visible = fleetView || widgetMode === 'all' ? jobs : jobs.filter(j => widgetMode === 'background' && j.background);
+    const { widgetMode, showCost, showModel } = app.settings;
+    const visible = widgetMode === 'off' ? [] : jobs;
     const foreground = terminal && jobs.some(j => !j.owner && !j.background);
     const count = jobs.length && (!terminal || !visible.length) ? jobs.length + ' active · /agents' : '';
     const status = [count, foreground && 'ctrl+b detach'].filter(Boolean).join(' · ');
@@ -95,60 +69,16 @@ export function ui(pi: ExtensionAPI, app: API) {
     if (!terminal) return;
     view = activity(pi, screen);
     unsubscribe = screen.onTerminalInput?.(data => {
-      if ((!total && !lastStatus) || isKeyRelease(data) || !view?.focused()) return;
+      if (opening || (!total && !lastStatus) || isKeyRelease(data) || !view?.focused()) return;
       if (matchesKey(data, 'ctrl+b') && app.detach()) {
         refresh();
         return { consume: true };
       }
-      if (app.settings.fleetView && (matchesKey(data, 'down') || matchesKey(data, 'left')) && !ctx.ui.getEditorText()) {
+      if (total && (matchesKey(data, 'down') || matchesKey(data, 'left')) && !ctx.ui.getEditorText()) {
         void open(ctx);
         return { consume: true };
       }
     });
-    screen.addAutocompleteProvider(current => ({
-      triggerCharacters: ['@'],
-      applyCompletion: current.applyCompletion.bind(current),
-      shouldTriggerFileCompletion: current.shouldTriggerFileCompletion?.bind(current),
-      async getSuggestions(lines, row, col, options) {
-        const files = await current.getSuggestions(lines, row, col, options).catch(() => null);
-        const prefix = lines[row].slice(0, col).match(/(?:^|[\s。、？！])(@[\w-]*)$/)?.[1];
-        if (options.signal.aborted) return files;
-        if (!prefix || app.settings.agentMentions === 'off') { completion = undefined; return files; }
-        // Profile discovery reads Markdown and package manifests. Reuse just the
-        // labels while extending a mention, never for actual dispatch.
-        const start = col - prefix.length;
-        if (!completion || row !== completion.row || start !== completion.start
-            || !(prefix.startsWith(completion.prefix) || completion.prefix.startsWith(prefix)))
-          completion = { row, start, prefix, profiles: profileTargets(app) };
-        completion.prefix = prefix;
-        const query = prefix.slice(1).toLowerCase();
-        const items = [];
-        for (const [name, description] of targets(app, completion.profiles)) {
-          if (!description || !name.startsWith(query) || !/^[\w-]+$/.test(name)) continue;
-          items.push({ value: '@' + name, label: '@' + name, description: line(description) });
-        }
-        return items.length ? { prefix, items: [...items, ...(files?.items ?? [])] } : files;
-      },
-    }));
-  });
-
-  pi.on('input', async (event, ctx) => {
-    if (ctx.mode !== 'tui' || event.source !== 'interactive' || app.settings.agentMentions === 'off') return;
-    completion = undefined;
-    if (!event.text.startsWith('@')) return;
-    const match = /^@([\w-]+)\s+(\S.*)$/s.exec(event.text.trimEnd());
-    if (!match) return;
-    const message = match[2];
-    let handle = match[1].toLowerCase();
-    if (handle === 'main') return { action: 'transform', text: message, images: event.images };
-    const names = targets(app);
-    if (!names.has(handle)) handle = handle.replace(/^agent-/, '');
-    if (!names.has(handle)) return;
-    try {
-      await app.mention(ctx, handle, message);
-      ctx.ui.notify(`Sent to @${handle}`, 'info');
-    } catch (error) { ctx.ui.notify(line(String(error)), 'error'); }
-    return { action: 'handled' };
   });
 
   function refresh() {
@@ -165,15 +95,14 @@ export function ui(pi: ExtensionAPI, app: API) {
       await menu(ctx, { ...app, ticking: () => !!view?.ticking() }, listener => { updateMenu = listener; });
     }
     catch (error) { ctx.ui.notify(line(String(error)), 'error'); }
-    finally { opening = false; updateMenu = undefined; completion = undefined; }
+    finally { opening = false; updateMenu = undefined; }
     refresh();
   }
-  pi.registerCommand('agents', { description: 'Manage agents, profiles and settings', handler: (_, ctx) => open(ctx) });
+  pi.registerCommand('agents', { description: 'Manage agent runs and view profiles and settings', handler: (_, ctx) => open(ctx) });
   function dispose() {
     unsubscribe?.();
     unsubscribe = undefined;
     updateMenu = undefined;
-    completion = undefined;
     render([]);
     screen = undefined;
     view?.release();

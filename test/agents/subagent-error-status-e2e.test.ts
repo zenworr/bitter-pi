@@ -84,7 +84,8 @@ it('does not treat a terminating tool result as an assistant answer', async () =
   const workspace = project();
   const guard = join(workspace.agentDir, 'terminate.mjs');
   writeFileSync(guard, `export default pi => pi.on('tool_call', () => ({ block: true, terminate: true, reason: 'denied' }));`);
-  workspace.profile('guarded', 'tools: read\nextensions: ' + guard);
+  workspace.extensions(guard);
+  workspace.profile('guarded', 'tools: read\nextensions: true');
   const call = agentCall({ subagent_type: 'guarded', prompt: 'Do work.', description: 'guarded', run_in_background: false });
   const run = await runPrintMode({ workspace, respond: delegate(call, () => [fauxText('ABOUT_TO_READ'), read()]) });
   expect(saved(run)).toMatchObject({ status: 'error', modelStopReason: 'toolUse', result: 'ABOUT_TO_READ', partial: true });
@@ -94,7 +95,8 @@ it('does not treat a terminating tool result as an assistant answer', async () =
 it('reports ctx.abort() from an extension inside the child', async () => {
   const workspace = project();
   const guard = fileURLToPath(new URL('./fixtures/e2e-abort-guard-ext.mjs', import.meta.url));
-  workspace.profile('guarded', 'tools: read\nextensions: ' + guard);
+  workspace.extensions(guard);
+  workspace.profile('guarded', 'tools: read\nextensions: true');
   const call = agentCall({ subagent_type: 'guarded', prompt: 'Do work.', description: 'guarded', run_in_background: false });
   const run = await runPrintMode({ workspace, respond: delegate(call, () => 'SHOULD-NEVER-ARRIVE') });
   expect(run.results[0]).toMatch(/(?:request|operation) was aborted/i);

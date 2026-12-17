@@ -1,19 +1,22 @@
-import { writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { contentText, fauxToolCall } from '@earendil-works/pi-ai';
 import { expect, it } from 'vitest';
 import { agentCall, delegate, project, runPrintMode, tools } from '../helpers/print-mode-runner.ts';
 
-it('enforces ext: on turn one for model calls and ctx.executeTool, without bypassing other hooks', async () => {
+it('enforces disallowed_tools on turn one for model calls and ctx.executeTool, without bypassing other hooks', async () => {
   const workspace = project({ rememberAgents: false });
   const fixture = (name: string) => join(import.meta.dirname, '../fixtures', name);
-  const relay = join(workspace.agentDir, 'relay.mjs');
+  const dir = join(workspace.agentDir, 'extensions');
+  mkdirSync(dir, { recursive: true });
+  for (const name of ['alpha', 'beta']) copyFileSync(fixture('ext-' + name + '.mjs'), join(dir, name + '.js'));
+  const relay = join(dir, 'relay.js');
   writeFileSync(relay, `
     export default function (pi) {
-      let exposure;
+      let registered;
       const observed = [];
       pi.on('before_agent_start', () => {
-        exposure = pi.getAllTools().find(t => t.name === 'beta_tool')?.exposure;
+        registered = pi.getAllTools().some(t => t.name === 'beta_tool');
         pi.setActiveTools([...pi.getActiveTools(), 'beta_tool']);
       });
       pi.on('tool_call', e => {
@@ -24,13 +27,12 @@ it('enforces ext: on turn one for model calls and ctx.executeTool, without bypas
         async execute(_id, _args, _signal, _update, ctx) {
           const allowed = await ctx.executeTool('alpha_read', {});
           const denied = await ctx.executeTool('beta_tool', {});
-          return { content: [{ type: 'text', text: JSON.stringify({ exposure, observed, allowed, denied }) }] };
+          return { content: [{ type: 'text', text: JSON.stringify({ registered, observed, allowed, denied }) }] };
         },
       });
     }
   `);
-  const extensions = [fixture('ext-alpha.mjs'), fixture('ext-beta.mjs'), relay];
-  workspace.profile('veto', 'tools: [ext:ext-alpha.mjs, ext:relay.mjs]\nextensions: ' + JSON.stringify(extensions));
+  workspace.profile('veto', 'tools: []\ndisallowed_tools: [beta_tool]');
   const call = agentCall({ subagent_type: 'veto', description: 'scope', prompt: 'Try both.', run_in_background: false });
   let declarations: string[] = [];
   const run = await runPrintMode({
@@ -52,7 +54,7 @@ it('enforces ext: on turn one for model calls and ctx.executeTool, without bypas
     { name: 'relay', error: false },
   ]);
   expect(JSON.parse(results[2].text)).toMatchObject({
-    exposure: 'hidden', observed: ['direct', 'nested'],
+    registered: false, observed: ['direct', 'nested'],
     allowed: { isError: false, result: { content: [{ type: 'text', text: 'alpha_read' }] } },
     denied: { isError: true, result: { content: [{ type: 'text', text: 'Tool beta_tool not found' }] } },
   });

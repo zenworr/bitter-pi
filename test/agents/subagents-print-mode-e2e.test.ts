@@ -1,8 +1,9 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import { getCurrentSystemPrompt, type Context } from '@earendil-works/pi-ai';
+import { createEventBus } from '@earendil-works/pi-coding-agent';
 import { expect, it } from 'vitest';
 import {
-  agentCall, delegate, firstUserText, isSubagentContext, managerKey, poll,
+  agentCall, delegate, execute, firstUserText, isSubagentContext, poll,
   project, receiptId, runPrintMode, toolResults,
 } from './helpers/print-mode-runner.ts';
 
@@ -12,13 +13,12 @@ const greet = (background: boolean) => agentCall({
 
 it('records the resolved child model and thinking level', async () => {
   const run = await runPrintMode({ respond: delegate(greet(true), () => 'CHILD_GREETING_OK') });
-  await run.manager.waitForAll();
-  const record = run.manager.getRecord(receiptId(run.results[0]));
-  const model = record?.model;
-  const thinking = record?.thinking ?? record?.invocation?.thinking;
-  expect(model ? `${model.provider}/${model.id}` : record?.invocation?.modelId).toBe('faux/faux-1');
-  expect(model?.name ?? record?.invocation?.modelName).toBe('faux-1');
-  expect(thinking).toMatch(/\S/);
+  const record = await execute(run.parentSession, 'agent_result', { agent_id: receiptId(run.results[0]) }) as { model: string };
+  expect(record).toMatchObject({
+    status: 'completed', result: 'CHILD_GREETING_OK', model: 'faux/faux-1', thinking: expect.stringMatching(/\S/),
+  });
+  const [provider, id] = record.model.split('/');
+  expect(run.parentSession.modelRuntime.getPhysicalModel(provider, id)?.name).toBe('faux-1');
 });
 
 it('returns a foreground result through the tool and the parent answer', async () => {
@@ -29,9 +29,9 @@ it('returns a foreground result through the tool and the parent answer', async (
   expect(run.modelCalls).toBeGreaterThanOrEqual(3);
 });
 
-it.each([false, true])('keeps the parent open for a late background report (host hold: %s)', async hold => {
+it.each([0, 1])('keeps the parent open for a late background report (headlessWaitMinutes: %i)', async headlessWaitMinutes => {
   const run = await runPrintMode({
-    hold,
+    workspace: project({ headlessWaitMinutes }),
     async respond(ctx) {
       if (isSubagentContext(ctx)) {
         await sleep(80);
@@ -65,7 +65,7 @@ it.each(['.pi', '.agents'])('loads a profile body from %s/agents into the child 
 
 it('keeps colored badges out of the parent transcript', async () => {
   const workspace = project();
-  workspace.profile('painted', 'name: Painted Agent\ncolor: purple');
+  workspace.profile('painted', 'name: Painted Agent');
   const call = agentCall({ subagent_type: 'Painted Agent', description: 'paint', prompt: 'Report.', run_in_background: false });
   const run = await runPrintMode({ workspace, respond: delegate(call, () => 'Painted Agent reporting in.') });
   expect(run.results[0]).toContain('Painted Agent reporting in.');
@@ -79,21 +79,27 @@ it('rejects missing scripts instead of falling back to a real provider', async (
   await expect(runPrintMode({})).rejects.toThrow(/scripted responder/i);
 });
 
-it('restores the environment and releases the manager after a stalled response', async () => {
-  const before = [process.cwd(), process.env.HOME, process.env.PI_CODING_AGENT_DIR];
-  await expect(runPrintMode({ respond: () => new Promise(() => {}), timeoutMs: 300 }))
-    .rejects.toThrow(/print-mode runner timed out after 300ms/);
-  expect([process.cwd(), process.env.HOME, process.env.PI_CODING_AGENT_DIR]).toEqual(before);
-  expect(Reflect.get(globalThis, managerKey)).toBeUndefined();
+it('restores the environment and unregisters the status listener after a stalled response', async () => {
+  const env = () => [process.cwd(), process.env.HOME, process.env.PI_CODING_AGENT_DIR,
+    process.env.PI_CODING_AGENT_SESSION_DIR, process.env.PI_OFFLINE];
+  const before = env();
+  const eventBus = createEventBus();
+  const replies: unknown[] = [];
+  const query = () => eventBus.emit('bitter-pi:agents:status', (status: unknown) => replies.push(status));
+  await expect(runPrintMode({ eventBus, respond: () => new Promise(() => {}), timeoutMs: 300,
+    async duringTurn() { query(); },
+  })).rejects.toThrow(/print-mode runner timed out after 300ms/);
+  expect(env()).toEqual(before);
+  expect(replies).toStrictEqual([{ busy: false }]);
+  query();
+  expect(replies).toHaveLength(1);
 });
 
-it.each(['short', 'long'])('sends %s cache retention only to the child provider', async retention => {
-  const workspace = project(retention === 'long' ? { cacheRetention: 'long' } : {});
-  if (retention === 'short') workspace.profile('cache-spy', 'cache_retention: short');
+it('leaves cache policy to Pi for both parent and child requests', async () => {
+  const workspace = project();
   const parent: unknown[] = [];
   const child: unknown[] = [];
   const call = agentCall({
-    subagent_type: retention === 'short' ? 'cache-spy' : 'general-purpose',
     description: 'cache', prompt: 'Reply.', run_in_background: false,
   });
   const route = delegate(call, () => 'ok');
@@ -105,7 +111,7 @@ it.each(['short', 'long'])('sends %s cache retention only to the child provider'
     },
   });
   expect(child.length).toBeGreaterThan(0);
-  expect(child.every(value => value === retention)).toBe(true);
+  expect(child.every(value => value === undefined)).toBe(true);
   expect(parent.length).toBeGreaterThan(0);
   expect(parent.every(value => value === undefined)).toBe(true);
 });
@@ -113,6 +119,7 @@ it.each(['short', 'long'])('sends %s cache retention only to the child provider'
 // Exercise the combined smoke scenario without requiring a login or a live model.
 it('delegates foreground, retrieves background output by ID, then dispatches an authored profile in one session', async () => {
   const workspace = project();
+  workspace.profile('worker');
   workspace.profile('inspector', 'tools: read, grep, find, ls', 'Inspect files without making changes.');
   const run = await runPrintMode({
     workspace,
@@ -123,8 +130,8 @@ it('delegates foreground, retrieves background output by ID, then dispatches an 
         return task === 'Foreground' ? 'FG_OK' : 'BG_OK';
       }
       const receipts = toolResults(ctx);
-      if (!receipts.length) return agentCall({ prompt: 'Foreground', description: 'first', run_in_background: false });
-      if (receipts.length === 1) return agentCall({ prompt: 'Background', description: 'second', run_in_background: true });
+      if (!receipts.length) return agentCall({ subagent_type: 'worker', prompt: 'Foreground', description: 'first', run_in_background: false });
+      if (receipts.length === 1) return agentCall({ subagent_type: 'worker', prompt: 'Background', description: 'second', run_in_background: true });
       const fetched = toolResults(ctx, 'agent_result');
       if (!fetched.length) return poll(receipts[1]);
       if (receipts.length === 2) {

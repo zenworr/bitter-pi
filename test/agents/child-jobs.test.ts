@@ -19,15 +19,15 @@ const launch = (background = false) => agentCall({
 // The child discovers its own extensions. Observe its SDK lifecycle, not the manager's private state.
 function fixture(
   observe: (pi: ExtensionAPI, attach: (bridge: Bridge) => void) => void,
-  extensions = [jobs], settings = {},
+  extensions = [jobs],
 ) {
-  const workspace = project({ worktreeIsolation: false, ...settings });
+  const workspace = project();
   const probe = join(workspace.agentDir, 'observe.mjs');
   vi.stubGlobal('observeJobsChild', observe);
   writeFileSync(probe, `export default pi => {
     pi.events.on('pi-background:child:v1', ({ attach }) => globalThis.observeJobsChild(pi, attach));
   }`);
-  writeFileSync(join(workspace.agentDir, 'settings.json'), JSON.stringify({ extensions: [...extensions, probe] }));
+  workspace.extensions(...extensions, probe);
   return workspace;
 }
 afterEach(() => { vi.unstubAllGlobals(); });
@@ -219,24 +219,7 @@ it.each([false, true])('handles one direct activation, then reopens only on resu
   expect(run.responseText).toContain('resumed');
 });
 
-it.each([0, 1])('does not turn a final answer at the cap into another request (grace: %i)', async graceTurns => {
-  let polls = 0;
-  const workspace = fixture((_pi, attach) => attach({
-    open() {}, close() {}, poll() {
-      if (++polls === 1) return { message: { customType: 'test:wake', content: 'late result', display: true } };
-    },
-  }), [], { defaultMaxTurns: 1, graceTurns });
-  let requests = 0;
-  const run = await runPrintMode({ workspace, respond: delegate(launch(), () => { requests++; return 'final answer'; }) });
-  // With grace there is room for the late wake, but no additional wrap-up after it.
-  expect(requests).toBe(1 + graceTurns);
-  expect(polls).toBe(graceTurns);
-  expect(run.results[0]).toContain('final answer');
-  expect(run.results[0]).toContain('Status: completed');
-});
-
-it.each(['provider failure', 'turn limit', 'no grace'])('closes the bridge without taking a wake after %s', async reason => {
-  const failed = reason === 'provider failure';
+it('closes the bridge without taking a wake after provider failure', async () => {
   const events: string[] = [];
   const workspace = fixture((_pi, attach) => {
     attach({
@@ -244,16 +227,16 @@ it.each(['provider failure', 'turn limit', 'no grace'])('closes the bridge witho
       close() { events.push('close'); },
       poll() { events.push('poll'); return undefined; },
     });
-  }, [], failed ? {} : { defaultMaxTurns: 1, ...(reason === 'turn limit' && { graceTurns: 1 }) });
+  }, []);
   let requests = 0;
   const run = await runPrintMode({
     workspace,
     respond: delegate(launch(), () => {
       requests++;
-      return failed ? fauxAssistantMessage([], { stopReason: 'error', errorMessage: 'test rejection' }) : fauxToolCall('read', { path: '.pi/subagents.json' });
+      return fauxAssistantMessage([], { stopReason: 'error', errorMessage: 'test rejection' });
     }),
   });
-  expect(requests).toBe(reason === 'turn limit' ? 2 : 1);
-  expect(run.results[0]).toMatch(failed ? /test rejection/ : /aborted/i);
+  expect(requests).toBe(1);
+  expect(run.results[0]).toContain('test rejection');
   expect(events).toEqual(['open', 'close']);
 });

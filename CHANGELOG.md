@@ -9,7 +9,8 @@
 - Agents now defaults to `reportUsage: true`. Record own usage once per invocation and provider/model at completion rather than after every response. Parent session totals may increase; model context does not. Set `reportUsage: false` to opt out. Saved agents retain both direct and descendant-inclusive totals.
 - Preserve explicit summary instructions when a compaction request coincides with Pi's automatic threshold. Handle streamed Anthropic compaction blocks and separately reported compaction usage.
 - Avoid speculative checkpoint requests in delegated sessions, stop idle cache warming for finished subagents, accept historical cache-warming entries on resume and include recorded compaction and tool usage in delegation totals.
-- Apply Pi project trust to local agent configuration. Check worktree subdirectories before creating a checkout and clarify which files survive cleanup.
+- Simplify Agents to local Markdown profiles and one shared concurrency limit. Provide `general-purpose` only without custom files. Use one handle per top-level run and exact provider/model IDs. Respect Pi project trust.
+- Remove automatic worktrees, grouped joins, turn caps, profile fallback, package discovery, custom selectors, cache overrides, direct mentions, configuration editors and the control RPC. See [migration](docs/migration.md#agent-profiles) before updating.
 - Stop detached job groups on normal host exit, report no exit code for failed starts, and count the last peer archive row even without a trailing newline.
 
 ## [0.7.3]
