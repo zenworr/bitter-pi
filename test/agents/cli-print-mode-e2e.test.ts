@@ -42,13 +42,13 @@ function runPi(...args: string[]) {
 it('pi -p boots Agents with no prompt and exits quietly', () => {
   const { stdout, stderr } = runPi();
   expect(stdout).toBe('');
-  expect(stderr).not.toContain('[pi-subagents]');
+  expect(stderr).not.toContain('[bitter-pi]');
 }, 30_000);
 
 it('foreground: prints the answer returned by agent', () => {
   const { stdout, stderr } = runPi('foreground');
   expect(stdout.trim()).toBe('FG_TOKEN_31');
-  expect(stderr).not.toContain('Waiting for background work to finish');
+  expect(stderr).not.toContain('Waiting for background agents to finish');
 }, 30_000);
 
 it.each([
@@ -56,13 +56,13 @@ it.each([
   ['nested', 'NESTED_TOKEN_58'],
 ])('%s: waits and prints the parent’s reaction to completion', (prompt, token) => {
   const { stdout, stderr } = runPi(prompt);
-  expect(stderr).toContain('Waiting for background work to finish');
+  expect(stderr).toContain('[bitter-pi] Waiting for background agents to finish');
   expect(stdout.trim()).toBe(token);
 }, 30_000);
 
 it('JSON: streams the parent’s initial reply and its follow-up after background completion', () => {
   const { stdout, stderr } = runPi('--mode', 'json', 'json');
-  expect(stderr).toContain('Waiting for background work to finish');
+  expect(stderr).toContain('[bitter-pi] Waiting for background agents to finish');
   const events = stdout.split('\n').filter(Boolean).map(line => JSON.parse(line));
   const receipt = events.find(e => e.type === 'tool_execution_end' && e.toolName === 'agent');
   const notices = events.filter(e => e.type === 'entry_appended' && e.entry.type === 'custom_message'

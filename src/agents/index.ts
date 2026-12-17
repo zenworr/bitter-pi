@@ -68,9 +68,9 @@ export default function agents(pi: ExtensionAPI) {
     if (event.outcome !== 'completed' || closing) return;
     const minutes = app.settings.headlessWaitMinutes;
     if (app.running().length) {
-      process.stderr.write('[pi-subagents] Waiting for background work to finish. Press Ctrl+C to exit now.\n');
+      process.stderr.write('[bitter-pi] Waiting for background agents to finish. Press Ctrl+C to exit now.\n');
       const timeout = minutes ? setTimeout(() => {
-        process.stderr.write(`[pi-subagents] Background work still running after ${minutes} min; stopping it.\n`);
+        process.stderr.write(`[bitter-pi] Stopping background agents after ${minutes} min.\n`);
         for (const j of app.running()) app.stop(j);
       }, minutes * 60_000) : undefined;
       try { await app.waitForAll(); } finally { clearTimeout(timeout); }

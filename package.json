@@ -2,7 +2,7 @@
   "name": "bitter-pi",
   "version": "0.8.0",
   "private": true,
-  "description": "Independent tools for delegation, jobs, checkpoints and history in Pi",
+  "description": "Independent extensions for the Pi coding agent: background jobs, subagents, searchable conversation history, context management and usage tracking. No third-party runtime dependencies.",
   "license": "MIT",
   "type": "module",
   "repository": "github:zenworr/bitter-pi",
