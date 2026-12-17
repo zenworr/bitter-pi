@@ -1,5 +1,42 @@
 # Offline Pi benchmarks
 
+From the checkout, run `npm ci --ignore-scripts` with Node 24, then `npm run check` for types, tests and [offline evaluations](../evals/README.md). `npm run bench` compares Pi with and without all seven extensions. Live model requests are opt-in and not part of these benchmarks.
+
+## Scale tests
+
+[Recorded results](results/0.8.0.jsonl) for the [0.8.0 runtime](https://github.com/zenworr/bitter-pi/tree/v0.8.0) on Linux, Intel Core i7-9700T (8 vCPUs), 12 GiB RAM, Node 24.22.3 and Pi 1.10.0. The benchmarks use Pi’s SDK and a scripted provider. They measure local work, not model quality, network latency or provider rate limits. The JSONL contains the runners’ summaries with checkout paths made relative.
+
+```sh
+node benchmarks/delegate.mjs --scale
+node benchmarks/turns.mjs
+
+# Large test: use a disk-backed temporary directory, not a RAM disk.
+# Allow at least 14 GB of free disk and 10 GiB of available memory.
+mkdir -p ./bench-tmp
+TMPDIR="$PWD/bench-tmp" node benchmarks/turns.mjs --scale
+rmdir ./bench-tmp
+```
+
+**256 concurrent agents.** The [delegation runner](delegate.mjs) loads Agents alone and sets `maxConcurrent: 256` only in its temporary profile. Each child has its own Pi session, prompt and saved transcript. A barrier withholds every response until all 256 requests arrive. Merely queuing 256 tasks cannot pass. It checks unique IDs and files, replies, saved tokens and the parent’s usage entries. One cold batch took 783 ms; the median of five more was 672 ms. This is wall time from calling the tool through completion, excluding extension load and the subsequent verification. Each child gets one short answer. There is no terminal rendering or live inference.
+
+**Large session.** The [fixture](scale.mjs) writes a real 5.86 GB JSONL file for each profile: 180,000 four-message exchanges with mostly 31,232-byte synthetic tool payloads and a compaction entry every 200 exchanges. This exceeds 10× a 554 MB, 71,149-line reference session by both bytes and rows. No private transcript content is used. Each process reopens the file with Pi, starting with a summary and eight retained exchanges. The cuts are prewritten; this does not time 900 calls to a compaction provider.
+
+| Local work | Stock Pi | All seven |
+| --- | ---: | ---: |
+| Fresh startup, empty transform cache | 21 ms | 676 ms |
+| Reopen and bind, 720,900 entries | 16.14 s | 12.44 s |
+| Text turn on that branch | 1.71 s | 1.79 s |
+| Code Mode turn on that branch | 2.69 s | 2.81 s |
+| Peak process RSS, large run | 6.98 GiB | 6.75 GiB |
+
+Each startup is a single sample, core first. Filesystem caching and memory pressure vary; the faster reopen is **not** evidence of a speedup. Turn times are medians of seven warm samples. The suite performed no extra Pi projections or entry copies on these turns. Its tool declarations added 11,941 bytes of JSON, not tokens. The [idle checks](#idle-turns) describe the counters and warning threshold.
+
+After the turns, the suite’s `session` call took 571 ms. The first `history` call wrote 720,048 rows (5.71 GB) in 15.0 s and the runner checked the first pre-compaction message. A second call at the same leaf reused the file. Neither call measures searching the resulting file. The temporary home, session and export are removed after the run. The large fixture is opt-in, not part of CI.
+
+## Source layout
+
+Pi loads TypeScript entry points directly. Archive’s standalone export, its worker and the shared transcript projection use Node ESM (`.mjs`). Jobs and presentation helpers use synchronous CommonJS (`.cjs`) to avoid a startup transform. Both are checked by TypeScript with `checkJs`. For loader changes, test a [helper-only update and reload](../test/reload/update.test.mjs) and compare cold startup **plus first use**.
+
 ## Diagnose an actual run
 
 `node benchmarks/session.mjs /path/to/session.jsonl --since 2026-01-01T00:00:00Z` streams one explicitly selected Pi file. Omit `--since` for the whole file, including other branches. Output is local JSON: recorded top-level and nested durations, error counts, returned text size, and the five slowest timed scripts with their longest nested call. No tool arguments, outputs or error strings. Timestamps and entry IDs are local metadata; keep the report private.
@@ -14,9 +51,9 @@ Run `node --expose-gc benchmarks/session-info.mjs` for in-memory 10, 1k, 32k, 10
 
 ## Delegation
 
-Run `node benchmarks/delegate.mjs` or pass a trusted Agents entry file as its one argument. Use the same script for both revisions. It exercises the real Agent tool against a faux provider in a temporary project, in a separate process with filesystem permissions and no provider credentials or network requests. Each of 12 rounds launches one child, resumes its session, then launches four more concurrently. All four must reach the provider before any can finish. The benchmark checks identities, replies and usage against saved child messages and parent charges, without relying on extension events.
+For the default workloads, run `node benchmarks/delegate.mjs` or pass a trusted Agents entry file as its one argument. Use the same script for both revisions. It exercises the real Agent tool against a faux provider in a temporary project, in a separate process with filesystem permissions and no provider credentials or network requests. Each of 12 rounds launches one child, resumes its session, then launches four more concurrently. All four must reach the provider before any can finish. The benchmark checks identities, replies and usage against saved child messages and parent charges, without relying on extension events.
 
-Two untimed checks run for either entry. An 11-call batch holds replies until ten calls reach the provider and checks that the eleventh arrives only after a parent charge is recorded. `calls` and `children` include this batch. The separate `metering` pass runs 1-, 10- and 100-response invocations, verifies one parent charge per invocation and reports serialized parent entry sizes.
+Two untimed checks run for either entry in the default workload. An 11-call batch holds replies until ten calls reach the provider and checks that the eleventh arrives only after a parent charge is recorded. `calls` and `children` include this batch. The separate `metering` pass runs 1-, 10- and 100-response invocations, verifies one parent charge per invocation and reports serialized parent entry sizes.
 
 Timings are milliseconds per operation (per entire batch for concurrent). The first round is reported separately from the warm medians. `loadMs` times SDK resource loading; `loadPlusFirstMs` adds the first launch so moving startup work to first use is visible. `sync` ends after dispatch returns promises; `firstFaux` and `toFaux` measure first and last arrival at the provider. `tail` includes receipt of replies and finalization. Compare alternating runs on the same host; the numbers measure local overhead, not remote model latency.
 

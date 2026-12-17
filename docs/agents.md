@@ -2,6 +2,18 @@
 
 Delegate a task, not a workflow. `agent` starts a Pi session. The caller decides what to delegate, which context to share, how many agents to use, and what to do with the evidence. There is no planner, judge or summarizer in the dispatch path.
 
+In Code Mode, with no custom profiles installed:
+
+```js
+const { id } = await tools.agent({
+  subagent_type: "general-purpose", description: "Find callers",
+  prompt: "Where is parseConfig called? Report the file and line for each call."
+})
+return await tools.agent_result({ agent_id: id, wait: true, timeout_ms: 5000 })
+```
+
+Top-level agents run in the background by default. This example waits up to five seconds for a result. The task keeps running if the wait expires.
+
 ## Profiles
 
 Profiles are Markdown files in `~/.pi/agent/agents/`, then a trusted project's `.agents/agents/` and `.pi/agents/`. A later file with the same profile name takes precedence. With no files, the built-in `general-purpose` profile inherits the parent instructions and can delegate. Otherwise only enabled custom profiles are available. Invalid or disabled files do not trigger a fallback. Edit files directly and reload to refresh the advertised inventory.
@@ -28,7 +40,7 @@ A profile body replaces the parent instructions by default. `prompt_mode: append
 - `enabled: false` disables a profile. `persist_session` overrides the persistence default. Unknown fields disable the profile.
 - **Not a sandbox.** Bash can still access local files. Tool restrictions aren't OS permissions. Trust profiles, extensions, project instructions and the models receiving context accordingly.
 
-The terminal roster sits above the editor. Running (●) and queued (○) agents share a [height budget](../README.md#jobs-jobs) with jobs. Overflow counts show how many items of each kind are hidden. By default background agents show details and foreground agents show their names until detached. Use `widgetMode: "all"` for details on both, or `"off"` to hide the roster. The title shortens before the statistics disappear. On narrow screens ↻ is turns and ⚙ is tool calls. Tool names stay in `/agents`.
+The terminal roster sits above the editor. Running (●) and queued (○) agents share a [height budget](jobs.md#inspecting-jobs) with jobs. Overflow counts show how many items of each kind are hidden. By default background agents show details and foreground agents show their names until detached. Use `widgetMode: "all"` for details on both, or `"off"` to hide the roster. The title shortens before the statistics disappear. On narrow screens ↻ is turns and ⚙ is tool calls. Tool names stay in `/agents`.
 
 Turns, tool calls, own tokens and elapsed time refer to this invocation, not the agent’s lifetime or its children. The context percentage uses the latest valid model response, not accumulated tokens. It may lag pending tool results. A dash means unknown, including immediately after compaction. These display counters do not change usage reports.
 
@@ -77,4 +89,8 @@ Use `~/.pi/agent/subagents.json` or a trusted project's `.pi/subagents.json`. Th
 
 Foreground, background and nested agents share the same slots. Top-level calls queue at capacity; nested calls never queue. `rememberAgents` persists top-level sessions by default. Saved children of a persisted parent live in their own directory outside the parent's resume picker. `headlessWaitMinutes` limits the final print/JSON drain, not interactive runs. Zero waits indefinitely.
 
-For maintenance checks, `pi.events.emit('bitter-pi:agents:status', callback)` invokes the callback synchronously with `{ busy: boolean }`. Active, queued, settling and undelivered work count as busy, including parked completions on another branch. No reply is not confirmation of idleness.
+For maintenance checks, `pi.events.emit('bitter-pi:agents:status', callback)` invokes the callback synchronously with `{ busy: boolean }`. Active, queued, settling and undelivered work count as busy, including parked completions on another branch.
+
+## Attribution
+
+Agents originated in [tintinweb/pi-subagents](https://github.com/tintinweb/pi-subagents) via the [zenworr fork](https://github.com/zenworr/pi-subagents). [Upstream MIT notice](../licenses/pi-subagents.txt). No reply is not confirmation of idleness.

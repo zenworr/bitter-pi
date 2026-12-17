@@ -2,6 +2,8 @@
 
 Archive reads local conversation history across projects, not just the current directory or branch. It makes no model calls or uploads itself. Text can include pasted files, instructions and secrets. Rows can also identify sessions and working directories. Treat the cache and any copies as sensitive. If you only need the current branch, **omit `extensions/archive.ts` from the package allowlist**. For a single invocation, `--exclude-tools archive` excludes it. `defaultTools` is not an access boundary for restored sessions.
 
+`archive({})` returns a read-only JSONL path and row count for user and assistant text. For a local conversation, pass the row’s full `session` value to `archive({ session })` to include tool calls and results. The returned path expires when the run ends; the underlying local cache persists.
+
 Paths respect `XDG_CONFIG_HOME` and `XDG_CACHE_HOME` respectively:
 
 - `~/.config/pi-global-memory/exclude.json` — exclusion rules.

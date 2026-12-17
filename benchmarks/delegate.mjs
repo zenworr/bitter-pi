@@ -1,4 +1,4 @@
-// node benchmarks/delegate.mjs [path/to/extensions/agents.ts]   (Node 24)
+// node benchmarks/delegate.mjs [--scale | path/to/extensions/agents.ts]   (Node 24)
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
@@ -7,20 +7,23 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve, sep } from 'node:path';
 const now = () => performance.now();
 const root = resolve(import.meta.dirname, '..');
+const scale = process.argv[2] === '--scale';
+const maxConcurrent = scale ? 256 : 10;
 if (!process.permission) {
   assert(process.argv.length <= 3, 'expected at most one agents entry');
-  const entry = realpathSync(process.argv[2] ?? join(root, 'extensions/agents.ts'));
+  const entry = realpathSync(!scale && process.argv[2] ? process.argv[2] : join(root, 'extensions/agents.ts'));
   const deps = join(root, 'node_modules');
   const home = mkdtempSync(join(realpathSync(tmpdir()), 'pi-delegate-'));
   try {
     const cwd = join(home, 'project'), agentDir = join(home, 'agent');
     mkdirSync(join(cwd, '.git'), { recursive: true });
     mkdirSync(agentDir);
+    if (scale) writeFileSync(join(agentDir, 'subagents.json'), JSON.stringify({ maxConcurrent }));
     const dir = dirname(entry), pkg = basename(dir) === 'extensions' ? dirname(dir) : dir;
     const reads = [home, import.meta.filename, deps, realpathSync(deps), pkg];
     const run = spawnSync(process.execPath, ['--permission', `--allow-fs-write=${home}`,
-      ...reads.map(p => `--allow-fs-read=${p}`), import.meta.filename], {
-      cwd, stdio: ['ignore', 'inherit', 'inherit'], timeout: 60000, killSignal: 'SIGKILL',
+      ...reads.map(p => `--allow-fs-read=${p}`), import.meta.filename, ...process.argv.slice(2)], {
+      cwd, stdio: ['ignore', 'inherit', 'inherit'], timeout: scale ? 180000 : 60000, killSignal: 'SIGKILL',
       env: { HOME: home, TMPDIR: home, PI_CODING_AGENT_DIR: agentDir, PI_OFFLINE: '1',
         PI_CODING_AGENT_SESSION_DIR: join(home, 'sessions'), JITI_FS_CACHE: join(home, 'jiti'), ENTRY: entry },
     });
@@ -73,12 +76,11 @@ if (!process.permission) {
     return { file, messages, tokens };
   }
 
-  // Hold all slots until the batch fits or the default capacity is reached.
-  const maxConcurrent = 10;
+  // No response can complete until every occupied slot reaches the model.
   async function batch(kind, width, previous) {
     const prompts = Array.from({ length: width }, () => 'task-' + String(++calls).padStart(3, '0'));
     const arrivals = new Map(), gate = Promise.withResolvers();
-    const timeout = setTimeout(() => { throw Error(`Only ${arrivals.size}/${width} reached faux`); }, 10000);
+    const timeout = setTimeout(() => { throw Error(`Only ${arrivals.size}/${width} reached faux`); }, scale ? 60000 : 10000);
     faux.setResponses(prompts.map(() => async (ctx, _opts, _, model) => {
       const at = now();
       assert.equal(model.provider, 'faux');
@@ -155,13 +157,17 @@ if (!process.permission) {
   }
   try {
     await session.bindExtensions({ onError: e => errors.push(e) });
-    for (let i = 0; i < 12; i++) {
-      await batch('resume', 1, await batch('serial', 1));
-      await batch('concurrent', 4);
+    if (scale) {
+      for (let i = 0; i < 6; i++) await batch('concurrent', maxConcurrent);
+    } else {
+      for (let i = 0; i < 12; i++) {
+        await batch('resume', 1, await batch('serial', 1));
+        await batch('concurrent', 4);
+      }
+      await batch(null, maxConcurrent + 1);
+      writeFileSync(join(cwd, 'fixture.txt'), 'Synthetic evidence');
+      for (const turns of [1, 10, 100]) await multiTurn(turns);
     }
-    await batch(null, maxConcurrent + 1);
-    writeFileSync(join(cwd, 'fixture.txt'), 'Synthetic evidence');
-    for (const turns of [1, 10, 100]) await multiTurn(turns);
   } finally {
     await runner.emit({ type: 'session_shutdown', reason: 'quit' });
     session.dispose();
@@ -169,8 +175,10 @@ if (!process.permission) {
     assert.equal(blocked, 0);
   }
   const report = { entry, metering, sdk: VERSION, node: process.version, calls, children: ids.size, maxConcurrent, blocked,
-    loadMs, loadPlusFirstMs: loadMs + samples.serial[0].ms, lifetimeMismatches: mismatches.length };
+    peakRssMiB: process.resourceUsage().maxRSS / 1024,
+    loadMs, loadPlusFirstMs: loadMs + (samples.serial[0] ?? samples.concurrent[0]).ms, lifetimeMismatches: mismatches.length };
   for (const [kind, [first, ...warm]] of Object.entries(samples)) {
+    if (!first) continue;
     const median = key => warm.map(r => r[key]).sort((a, b) => a - b)[Math.floor(warm.length / 2)];
     report[kind] = { n: warm.length, firstMs: first.ms, records: median('records'),
       ms: median('ms'), sync: median('sync'), firstFaux: median('firstFaux'),
