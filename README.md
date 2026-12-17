@@ -35,7 +35,7 @@ These aren’t drop-in replacements. For example, Archive lets the model search 
 
 </details>
 
-## How much overhead does it add?
+## Performance
 
 In a fresh session, all seven extensions together added about **3 milliseconds per reply**. Starting Pi with an empty cache took **0.65 seconds longer**.
 
@@ -51,7 +51,7 @@ The largest test simulated **900 compactions**. The saved conversation took up 5
 
 **Parallel work:** The default limit is 10 subagents. Raising it to **256** let Pi start all 256 at once and collect their fixed replies in 0.67 seconds. Real tasks also depend on your provider’s speed and rate limits.
 
-[How the tests work](benchmarks/README.md#scale-tests) · [Raw measurements](benchmarks/results/0.8.0.jsonl)
+[How we measured performance](benchmarks/README.md#scale-tests) · [Raw measurements](benchmarks/results/0.8.0.jsonl)
 
 ## Install
 
@@ -77,4 +77,4 @@ pi install git:github.com/zenworr/bitter-pi
 
 Use plain paths. A `+` prefix keeps all seven enabled. Restart Pi after changing the selection.
 
-[Changelog](CHANGELOG.md) · [Tests and benchmarks](benchmarks/README.md) · [MIT](LICENSE) · [Upstream MIT notice](licenses/pi-subagents.txt)
+[Changelog](CHANGELOG.md) · [Performance tests](benchmarks/README.md) · [MIT](LICENSE) · [Upstream MIT notice](licenses/pi-subagents.txt)
