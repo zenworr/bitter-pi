@@ -1,70 +1,72 @@
 # Bitter Pi
 
-**Give the model capabilities, not strategies.**
+Bitter Pi adds background jobs, subagents and searchable conversation history to [Pi](https://pi.dev). [Install](#install) any of the seven extensions independently. No build step or extra runtime dependencies.
 
-Seven independent extensions for [Pi](https://pi.dev) · Zero extra runtime dependencies · [Install](#install)
+The [Bitter Lesson](http://www.incompleteideas.net/IncIdeas/BitterLesson.html) inspired a simple design choice: let the model decide when to use each tool. If a compaction summary leaves out an error, the model can look up the original output instead of asking you to paste it again.
 
-> **Model fit:** In my experience, this approach currently works well only with frontier models like Opus 5.5, Fable 5.2 and GPT-6.3 Astra.
+> **Model choice:** In my experience, this approach currently works well only with frontier models like Opus 5.5, Fable 5.2 and GPT-6.3 Astra.
 
-A test fails again, three compactions later. With Bitter Pi, the model can pull up the original stack trace, rerun the suite in the background or ask another Pi session to review the diff.
+## What the extensions do
 
-Bitter Pi takes its cue from the [Bitter Lesson](http://www.incompleteideas.net/IncIdeas/BitterLesson.html): give the model access to the evidence and let it choose the approach. No separate model plans the work, ranks memories or judges the result.
-
-## What Bitter Pi adds to stock Pi
-
-| Extension | What it adds |
+| Extension | What changes in Pi |
 | --- | --- |
-| [History](docs/context.md#history) | Recover original messages, tool calls and results from before compaction on the current branch. |
-| [Jobs](docs/jobs.md) | Run Bash in the background, inspect output in `/jobs` and optionally wake an idle session on exit. |
-| [Agents](docs/agents.md) | Delegate to other Pi sessions. Steer, stop or resume them and inspect their conversations in `/agents`. |
-| [Checkpoints](docs/context.md#checkpoints) | Use provider-native compaction on supported OpenAI, Codex and Anthropic models. Pi still controls automatic compaction. |
-| [Session](docs/context.md#session) | Let the model inspect its context budget, time and usage, or request compaction and continue. |
-| [Archive](docs/archive.md) | Search across projects using local transcripts from Pi, Codex, Claude Code and OpenCode. |
-| [Store](docs/context.md#store) | List the keys and sizes of values saved with Pi’s Code Mode `store()`. |
+| [Jobs](docs/jobs.md) | Run Bash commands in the background. Follow the output in `/jobs` or have Pi resume work when a command finishes. |
+| [Agents](docs/agents.md) | Give another Pi session a task. Open `/agents` to see what it’s doing, send instructions, stop it or resume it later. |
+| [History](docs/context.md#history) | Give the model access to messages, tool calls and results from before compaction on the current branch. |
+| [Archive](docs/archive.md) | Find past conversations across projects in your local Pi, Codex, Claude Code and OpenCode history. |
+| [Checkpoints](docs/context.md#checkpoints) | Use the provider’s own compaction instead of Pi’s usual text summary on supported OpenAI, Codex and Anthropic models. |
+| [Session](docs/context.md#session) | Let the model check remaining context, time and estimated costs, or compact the session and continue working. |
+| [Store](docs/context.md#store) | List what Pi’s Code Mode has saved with `store()` by key and size, without loading the values. |
 
 <details>
-<summary>Already using pi-subagents, pi-background, pi-native-compaction or pi-global-memory?</summary>
+<summary>What if I already use an extension for this?</summary>
 
-| If you use… | Bitter Pi covers… |
+If you’re happy with your current setup, [install only the extensions you’re missing](#install).
+
+| If you already use… | Compare it with… |
 | --- | --- |
-| [pi-subagents](https://github.com/tintinweb/pi-subagents) | Delegation, steering and resumption with **Agents** |
-| [pi-background](https://github.com/zenworr/pi-background) | Background commands and exit notifications with **Jobs** |
-| [pi-native-compaction](https://github.com/zenworr/pi-native-compaction) | Native compaction and transcript access with **Checkpoints** and **History** |
-| [pi-global-memory](https://github.com/zenworr/pi-global-memory) | Cross-project conversation history with **Archive** |
+| A subagent extension for parallel work or code review | **Agents** |
+| A background shell or task runner | **Jobs** |
+| An extension for looking up messages from before compaction | **History** |
+| A cross-project memory or search extension | **Archive** |
+| A provider-native compaction extension | **Checkpoints** |
 
-Disable overlapping extensions before switching. The APIs differ. Bitter Pi doesn't include a workflow engine or arbitrary tool polling.
+These aren’t drop-in replacements. For example, Archive lets the model search your saved conversations rather than maintaining a separate set of memories.
 
 </details>
 
-## Performance
+## How much overhead does it add?
 
-Pi 1.10.0 and Node 24, using scripted replies. These are warm medians, excluding network and model latency.
+In a fresh session, all seven extensions together added about **3 milliseconds per reply**. Starting Pi with an empty cache took **0.65 seconds longer**.
 
-| Workload | Stock Pi | All seven extensions |
+These are median times for Pi to handle a fixed reply after startup. No tools ran, and there was no waiting for a model or network.
+
+| Saved conversation | Stock Pi | With Bitter Pi |
 | --- | ---: | ---: |
-| Text turn, fresh session | 1.45 ms | 4.06 ms |
-| Text turn, 5.86 GB session | 1.71 s | 1.79 s |
-| Code Mode turn, same session | 2.69 s | 2.81 s |
+| Fresh session | 1.5 ms | 4.1 ms |
+| About 1,000 exchanges | 4.2 ms | 7.3 ms |
+| 180,000 exchanges (5.86 GB) | 1.71 s | 1.79 s |
 
-The large session had **720,900 entries and 900 compactions**. Only 33 messages were active on reopen. Exporting the full branch on demand took 15 seconds.
+The largest test simulated **900 compactions**. The saved conversation took up 5.86 GB on disk, not in the model’s context. Preparing the full transcript for search took 15 seconds on first request.
 
-**256 simultaneous subagents** took 672 ms per batch with Agents alone. All 256 reached the scripted provider before any could finish. The benchmark verified all 1,536 replies, transcripts and usage totals across six batches. The default limit is 10.
+**Parallel work:** The default limit is 10 subagents. Raising it to **256** let Pi start all 256 at once and collect their fixed replies in 0.67 seconds. Real tasks also depend on your provider’s speed and rate limits.
 
-**What it costs:** All seven added 655 ms to a cold start with an empty transform cache. Their tool declarations added 11.7 KiB of JSON to the first request.
-
-[Reproduce the benchmarks](benchmarks/README.md#scale-tests) · [Raw measurements](benchmarks/results/0.8.0.jsonl)
+[How the tests work](benchmarks/README.md#scale-tests) · [Raw measurements](benchmarks/results/0.8.0.jsonl)
 
 ## Install
 
-Requires Pi 1.10+, Node.js 24+ and Git. No build step or additional npm packages: Pi supplies the SDK and TypeBox. The Jobs extension requires Bash and POSIX process groups.
+You’ll need Pi 1.10+, Node.js 24+ and Git. Jobs also requires Bash and a Unix-like environment such as Linux, macOS or WSL.
+
+**To install all seven extensions:**
 
 ```sh
 pi install git:github.com/zenworr/bitter-pi
 ```
 
-This enables **all seven**. Archive can expose other projects’ conversations to the model. [Review exclusions](docs/archive.md) before first use. Checkpoints can use provider quota, and switching models may require access to the original provider.
+- **Archive** searches other projects too. Excerpts the model reads go to its provider. [Exclude private sessions](docs/archive.md#exclusions) or leave it out.
+- **Checkpoints** can use provider quota. If you switch models after an encrypted checkpoint, Pi may need access to the original model to create a readable summary.
 
-For **only History and Jobs**, add this entry to `packages` in `~/.pi/agent/settings.json` **instead**:
+**For just History and Jobs**, add this entry to `packages` in `~/.pi/agent/settings.json` instead:
 
 ```json
 {
@@ -73,6 +75,6 @@ For **only History and Jobs**, add this entry to `packages` in `~/.pi/agent/sett
 }
 ```
 
-Use plain paths. A `+` prefix alone still loads everything. Restart Pi after changing the package selection.
+Use plain paths. A `+` prefix keeps all seven enabled. Restart Pi after changing the selection.
 
 [Changelog](CHANGELOG.md) · [Tests and benchmarks](benchmarks/README.md) · [MIT](LICENSE) · [Upstream MIT notice](licenses/pi-subagents.txt)
