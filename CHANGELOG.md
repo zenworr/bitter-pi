@@ -1,9 +1,8 @@
 # Changelog
 
-## Unreleased
+## [0.8.0]
 
 - Redesign `/agents` and `/jobs`, add a read-only conversation viewer and show bounded, expandable summaries for direct tool calls. Show wait limits and process deadlines without extra timers.
-
 - Shorten tool names without aliases. Update tool lists, exclusions and Code Mode scripts to use `agent`, `agent_*`, `parent_history`, `job_*`, `history` and `archive`. Use `/jobs` and `/jobs retry`.
 - Add the independent Session extension. Read a bounded snapshot with `session` or request Pi compaction and a single continuation with `compact`. Existing explicit extension filters must opt in.
 - Agents now defaults to `reportUsage: true`. Record own usage once per invocation and provider/model at completion rather than after every response. Parent session totals may increase; model context does not. Set `reportUsage: false` to opt out. Saved agents retain both direct and descendant-inclusive totals.
@@ -11,7 +10,7 @@
 - Stop idle cache warming for finished subagents, accept historical cache-warming entries on resume and include recorded compaction and tool usage in delegation totals.
 - Simplify Agents to local Markdown profiles and one shared concurrency limit. Provide `general-purpose` only without custom files. Use one handle per top-level run and exact provider/model IDs. Respect Pi project trust.
 - Remove automatic worktrees, grouped joins, turn caps, profile fallback, package discovery, custom selectors, cache overrides, direct mentions, configuration editors and the control RPC.
-- Jobs now uses one ID for the process and its notification. Toggle it with `job_watch({ id, enabled })`. Remove tool polling, jq, separate watch records and shared read positions. Keep independent cursors and limit exit notifications to 4 KiB per job.
+- Jobs now uses one ID for the process and its notification. Set it with `job_watch({ id, enabled })`. Remove tool polling, jq, separate watch records and shared read positions. Keep independent cursors and limit exit notifications to 4 KiB per job.
 - Compact only on demand. Remove speculative compaction and automatic history reconstruction. A rejected encrypted checkpoint without usable text stops the request.
 - Remove old tool-name translations, obsolete checkpoint formats and fallback excerpt ingestion. Check tool exclusions before enabling cross-project Archive. Preserve [Archive exclusion and snapshot settings](docs/archive.md).
 - Stop detached job groups on normal host exit, report no exit code for failed starts, and count the last peer archive row even without a trailing newline.
