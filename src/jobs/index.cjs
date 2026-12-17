@@ -19,20 +19,20 @@ const namespace = { name: "job", description: "Session-local background jobs." }
 const inputs = {
   run: object({
     command: str, label,
-    wakeOnExit: opt(T.Boolean({ description: "Send an exit notification, which can start a turn if idle. Default false." })),
-    timeoutSeconds: opt(T.Integer({ minimum: 1, description: "Stop the process after this many seconds. No limit by default." })),
+    wakeOnExit: opt(T.Boolean({ description: "If true, you receive the exit status and a short output tail after current tools finish. If the session is idle, delivery can start a new turn. Defaults to false." })),
+    timeoutSeconds: opt(T.Integer({ minimum: 1, description: "Stops the job after this many seconds. No time limit by default." })),
   }),
   watch: object({ id: str, enabled: T.Boolean() }),
   list: object({
-    includeFinished: opt(T.Boolean()),
-    after: opt(T.String({ minLength: 1, description: "Cursor from the previous page’s `next`." })),
+    includeFinished: opt(T.Boolean({ description: "If true, also lists up to 128 retained finished jobs." })),
+    after: opt(T.String({ minLength: 1, description: "Pass the `next` value from the previous result to fetch the next page." })),
   }),
   read: object({
     id: str,
-    view: opt(T.Literal("status", { description: "Return metadata only, without output." })),
+    view: opt(T.Literal("status", { description: "Returns status and metadata without the output." })),
     cursor: opt(T.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER,
-      description: "Byte offset. The previous cursor returns new output. Incompatible with view." })),
-    waitSeconds: opt(T.Integer({ minimum: 1, description: "Wait up to this many seconds for completion. Default: no wait." })),
+      description: "Byte offset into the job’s output. Pass the cursor returned by a previous read to receive only subsequent output. Cannot be combined with view." })),
+    waitSeconds: opt(T.Integer({ minimum: 1, description: "Waits up to this many seconds for the job to finish before reading. The job keeps running if the wait expires. Defaults to no wait." })),
   }),
   cancel: object({ id: str }),
 };
@@ -87,17 +87,17 @@ function background(pi) {
     });
   }
   register("run", "Run a background job",
-    "Runs Bash in the background in this session’s working directory, without stdin or a TTY. Returns a job ID.", c.start);
+    "Runs a Bash command in the background in this session’s working directory, without stdin or a TTY. Returns a job ID without waiting for the command to finish.", c.start);
   register("watch", "Set exit notification",
-    "Toggles exit notification without stopping the job. Finished jobs can notify immediately. Delivery can start a turn if idle. Sent notifications cannot be repeated.", c.watch);
+    "Enables or disables a job’s exit notification without stopping the job. Enabling it for a finished job queues the notification immediately. Delivery waits for current tools to finish and can start a new turn if the session is idle. A sent notification cannot be repeated.", c.watch);
   register("list", "List jobs",
-    "Lists active jobs and pending notifications by default. Changing branches, reloading or closing the session clears jobs and their files.",
+    "Lists jobs on this session branch. By default, finished jobs appear only if their exit notification is pending. Changing branches, reloading or closing the session clears jobs and their output files.",
     c.list, { annotations: { readOnlyHint: true } });
   register("read", "Read job output",
-    "Returns job status and output, limited to the tail even with a cursor. Reading does not suppress notifications.",
+    "Returns the job’s status and output. Long output is limited to the tail, even with a cursor. When available, outputFile points to the full log. Reading does not suppress the exit notification.",
     c.readTool, { annotations: { readOnlyHint: true } });
   register("cancel", "Stop a job",
-    "Stops the job’s process group and cancels any unsent notification.", c.cancel);
+    "Stops the job’s process group and cancels its exit notification if it hasn’t been sent. If the job has already finished, only the notification is affected.", c.cancel);
 
   pi.registerMessageRenderer?.("bitter-pi:job-exit", (message, options, theme) => {
     const content = String(message.content);
