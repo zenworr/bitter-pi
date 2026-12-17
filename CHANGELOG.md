@@ -26,17 +26,16 @@
 ## [0.7.3]
 
 - Fixed avoidable prompt-cache misses during native Claude compaction ([#1](https://github.com/zenworr/bitter-pi/issues/1)). Requests now preserve tool order, strict schemas, Code Mode visibility and loadout descriptions. Later compactions include the same History reminder as chat when enabled.
-- Regression tests compare the serialized Anthropic request with the matching chat prefix for both automatic and manual compaction. No settings changes or session conversion are needed.
 
 ## [0.7.2]
 
 - Clarified how agents delegate, resume, share context and wait for results. Removed ambiguous extension labels from profiles.
-- Documented notification delivery, polling, pagination and output cursors alongside their parameters. Explained where to find an Archive session ID, what History includes and how Code Mode storage persists. Tool behavior stayed the same.
+- Documented notification delivery, polling, pagination and output cursors alongside their parameters. Explained where to find an Archive session ID, what History includes and how Code Mode storage persists.
 
 ## [0.7.1]
 
 - Compact Jobs cards and agent notifications reuse their last rendered width until the component changes or the terminal resizes.
-- Removed duplicate tool lists and shortened descriptions. Tool availability, arguments, results and Code Mode access stayed the same.
+- Removed duplicate tool lists and shortened descriptions.
 
 ## [0.7.0]
 
@@ -47,25 +46,24 @@
 
 - Agents, jobs and watches began sharing the area above the editor and a single clock. An exit watch appeared on the same row as its job.
 - Collapsed Jobs cards show the outcome, size and duration. Expanding one reveals the original arguments and results. Agent completions show counts for the current invocation when available.
-- `background_read` gained status-only and incremental views. Existing reads, explicit byte offsets, waits and notifications still worked as before.
+- `background_read` gained status-only and incremental views.
 
 ## [0.5.0]
 
 - The panel above the editor showed up to four agents with titles, turn and tool counts, the agent’s own tokens, context usage and elapsed time. Narrow terminals used shorter columns. The duplicate active count disappeared while the panel was visible.
 - Resuming reset the display counters without changing saved usage or results. After compaction the context reading stayed blank until the next response.
-- Agent and background notifications gained themed status symbols. The underlying results and exit details stayed the same.
+- Agent and background notifications gained themed status symbols.
 
 ## [0.4.2]
 
 - Tool names moved to `/agents` so they no longer flashed in the activity panel or triggered redraws. On narrow screens, elapsed time took priority over a long alias.
 - A single clock kept timers current while the parent was idle and stopped when no timers were visible.
-- Documented which code Pi loads and which helpers run directly under Node.
 
 ## [0.4.1]
 
 - Added an optional History comparison in which the model decides whether to look up earlier messages. Scoring checks the answer regardless of how the model found it.
-- Added six longer tests of conversation handoffs. Scoring distinguishes uncertainty from a contradictory yes/no answer. These tests didn’t change the runtime prompt, checkpoint replay, History reminder or prefetch behavior.
-- Clarified how Archive distinguishes child sessions from ordinary forks. Data visibility and installed tools stayed the same.
+- Added six longer tests of conversation handoffs. Scoring distinguishes uncertainty from a contradictory yes/no answer.
+- Clarified how Archive distinguishes child sessions from ordinary forks.
 
 ## [0.4.0]
 
@@ -78,20 +76,20 @@
 ## [0.3.0]
 
 - Receipts added nested errors, cancellations and the slowest call in a slow batch to the Code Mode header. Full installations enabled it by default. Selective installations could add `extensions/receipts.ts`.
-- Jobs switched to a fixed-size buffer instead of copying the entire output tail on every write. The log file, UTF-8 cursors and read API stayed the same.
-- Archive skipped unnecessary JSON parsing when checking fork titles, including escaped `session_info` names. The change required no cache rebuild or extra workers.
+- Jobs switched to a fixed-size buffer instead of copying the entire output tail on every write.
+- Archive skipped unnecessary JSON parsing when checking fork titles, including escaped `session_info` names.
 - Added a local session timing report and a two-turn offline test. CI began checking tool declaration growth and message sizes in the new test.
 
 ## [0.2.0]
 
 - Busy agents and their children could receive job notifications as soon as the current tools finished. Delivery preserved user steering, avoided duplicate notices and left aborted runs stopped.
-- Jobs began refreshing its private Node helpers on Pi reload. A regression test updates a Git package and reloads the same CLI and SDK processes.
+- Jobs began refreshing its private Node helpers on Pi reload.
 - Agents gained a panel that adapts to terminal width and expandable completion notices. The menu and child runtime loaded on demand.
-- Archive began checking the files it actually opened for exclusions and peer snapshots. Process-level tests covered interrupted cache writes and simultaneous readers.
+- Archive began checking the files it actually opened for exclusions and peer snapshots.
 
 ## [0.1.0]
 
-The first Git release included six extensions. Installing the whole package enabled all six, and users could select them individually.
+The first release included six independently selectable extensions:
 
 - History exposed the current branch as temporary JSONL, including messages and tool results from before compaction.
 - Checkpoints supported native provider compaction and text summaries for switching models. Background requests used provider quota.

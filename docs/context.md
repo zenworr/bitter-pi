@@ -1,7 +1,5 @@
 # Context and history
 
-When you save a session, Pi keeps the conversation on disk. The model sees only the part Pi sends with each request. When a conversation gets long, Pi compacts older messages so there’s room to keep working. You can still look up the originals.
-
 ## History
 
 History gives the model access to the full conversation on the current branch, including messages, tool arguments and results from before compaction. For other sessions or projects, see [Archive](archive.md). For a subagent’s conversation, see [Agents](agents.md#results-and-evidence).
@@ -17,11 +15,11 @@ return await tools.bash({ command: 'grep -m 3 -F BUG-482 ' + JSON.stringify(path
 
 ## Checkpoints
 
-Checkpoints changes how Pi compacts a conversation. On supported OpenAI, Codex and Anthropic models, it uses the provider’s native compaction format. Claude Code needs a [provider that supports signed compaction](https://github.com/zenworr/pi-claude-code).
+Checkpoints uses native compaction on supported OpenAI, Codex and Anthropic models. Claude Code needs a [provider that supports signed compaction](https://github.com/zenworr/pi-claude-code).
 
-Pi still decides when to compact automatically. You can run `/compact` yourself or use `/compact <instructions>` to request a text summary. Native compaction requests use provider quota and run only when Pi compacts.
+Automatic compaction and `/compact` use the native format when available and can consume provider quota. Use `/compact <instructions>` for a text summary instead.
 
-An encrypted checkpoint may be readable only by the original model. If you switch models, Pi may need to ask the original model for a text summary. Keep access to the same provider, API, base URL and model. If a provider rejects a checkpoint, Pi can retry once with saved text. Without a readable summary, Pi stops. You can return to a point before that compaction.
+When switching models after an encrypted checkpoint, keep the original provider, API, base URL and model available. Pi may need them to produce a text summary. If a provider rejects a checkpoint, Pi can retry once with saved text. Without a readable summary, Pi stops. You can resume from before the compaction.
 
 ## Session
 
@@ -43,8 +41,8 @@ Pi reports direct usage separately from recorded subagent charges. It records a 
 
 The model can call `compact({})` to end its current turn and ask Pi to compact. It must call the tool on its own, outside Code Mode. With Checkpoints installed, passing `instructions` requests a text summary.
 
-Whether compaction succeeds or fails, Pi resumes the model once. Cancelling or starting a new turn supersedes that continuation. The internal `/bitter-session-continue` command checks for intervening work and delivers the result as a custom message, so it doesn’t count as user input. The command does nothing unless a continuation is pending.
+Pi resumes once after success or failure, unless you cancel or start another turn. The continuation doesn’t count as user input.
 
 ## Store
 
-If you use Pi’s Code Mode (`pi --tools +codemode`), `await tools.store_keys({})` lists the keys saved on this branch and the character count of each value. It returns only committed keys. Use `load(key)` to read a value.
+In Code Mode, `await tools.store_keys({})` lists committed keys on this branch and the character count of each value.
