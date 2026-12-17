@@ -15,11 +15,18 @@ return await tools.bash({ command: 'grep -m 3 -F BUG-482 ' + JSON.stringify(path
 
 ## Checkpoints
 
-Checkpoints uses native compaction on supported OpenAI, Codex and Anthropic models. Claude Code needs a [provider that supports signed compaction](https://github.com/zenworr/pi-claude-code).
+For native compaction, choose a supported model and the Pi provider that matches how you sign in:
 
-Automatic compaction and `/compact` use the native format when available and can consume provider quota. Use `/compact <instructions>` for a text summary instead.
+| Provider | API key | Subscription |
+| --- | --- | --- |
+| OpenAI | Responses API (`openai`) | Sign in with ChatGPT (`openai`) or use Codex (`openai-codex`). |
+| Anthropic | Messages API (`anthropic`) | Use your Claude subscription through Claude Code (`claude-code`). |
 
-When switching models after an encrypted checkpoint, keep the original provider, API, base URL and model available. Pi may need them to produce a text summary. If a provider rejects a checkpoint, Pi can retry once with saved text. Without a readable summary, Pi stops. You can resume from before the compaction.
+For Claude Code, install a Pi provider that supports signed compaction, such as [pi-claude-code](https://github.com/zenworr/pi-claude-code). Without that support, Pi uses its usual text summary. The Anthropic API works directly in Pi.
+
+Automatic compaction and `/compact` use the native format when available. Run `/compact <instructions>` to request a text summary instead.
+
+When switching models after an encrypted OpenAI checkpoint, keep the original provider, API, base URL and model available. Pi may need them to produce a text summary. If a provider rejects a checkpoint, Pi can retry once with saved text. Without a readable summary, Pi stops. You can resume from before the compaction.
 
 ## Session
 

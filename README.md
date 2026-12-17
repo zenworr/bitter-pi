@@ -12,7 +12,9 @@ With [Jobs](docs/jobs.md), Pi can run Bash commands in the background and pick u
 
 [History](docs/context.md#history) lets the model search the current branch for earlier messages, tool calls and results, even after compaction. [Archive](docs/archive.md) extends that search to other sessions and projects on your machine, including conversations from Codex, Claude Code and OpenCode.
 
-The model can use [Session](docs/context.md#session) to check remaining context and estimated costs, or to request compaction and continue working. [Checkpoints](docs/context.md#checkpoints) lets Pi use the provider’s own compaction format instead of the usual text summary on supported OpenAI, Codex and Anthropic models.
+The model can use [Session](docs/context.md#session) to check remaining context and estimated costs, or to request compaction and continue working.
+
+[Checkpoints](docs/context.md#checkpoints) lets Pi use native compaction on supported OpenAI and Anthropic models. You can use an API key or a subscription with either provider. ChatGPT subscriptions work directly in Pi and through Codex. Claude subscriptions require a [Claude Code provider that supports signed compaction](https://github.com/zenworr/pi-claude-code).
 
 [Store](docs/context.md#store) lists the keys and sizes of values saved in Code Mode without loading their contents.
 
@@ -26,7 +28,7 @@ pi install git:github.com/zenworr/bitter-pi
 
 With Archive enabled, excerpts from other projects can reach your current model provider. You can [exclude private sessions](docs/archive.md#exclusions) or leave Archive out.
 
-If you switch models after an encrypted checkpoint, Pi may need the original model to produce a readable summary.
+If you switch models after an encrypted OpenAI checkpoint, Pi may need the original model to produce a readable summary.
 
 ### Installing individual extensions
 
