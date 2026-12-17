@@ -1,47 +1,66 @@
-# Session and Agents — implementation and review contract
+# Session and subagent accounting: design and review notes
 
-Scope approved before implementation. This is the checklist for the independent final review and benchmarks. Target Pi 1.10+, Node 24+, using public Pi interfaces and existing Pi-provided schema tooling only. No private imports, Pi changes, external services, added dependencies, terminal/process-manager assumptions or coupling between extensions. No additional inference, polling, prompts, startup history scans or accounting infrastructure simply for installing Session. No judgment, thresholds of our own, unsolicited diagnostics, timers, or automatic compaction policy. No changes to user's live settings or distribution as part of this work.
+This was the review plan for the original Session extension and the accompanying change to Agents. It records the decisions and measurements from that work. For current behavior, see [Session](context.md#session) and [Agents](agents.md#usage-and-cost). The [performance tests](../benchmarks/README.md#session-snapshots) have since been rerun on the full package.
 
-## A. Agents (separate commit)
+## Why the changes went together
 
-- Default `reportUsage` to true with existing global/project opt-out. Continue tracking live own usage and usage inclusive of descendants in memory, and emitting the existing live events. The setting affects parent Pi accounting only. Never put charges in model-facing transcript, tool result usage, or context.
-- Replace per-response `appendUsage` with one `kind: 'subagent'` entry per invocation with recorded usage, per provider/model if necessary. Include input/output/cache read/write and costs. Commit only **own** deltas, including nested agents separately, not child-inclusive or cumulative totals. Use actual response identity where available. Record on every terminal outcome including cooperative aborts, stop, timeout and failure; never double count on resume, late completion, or repeat saves. No invented zero charges. Never post to the wrong session/branch. In-flight usage may be lost on abrupt exit. Timing is completion, not the original inference; crossing an input boundary attributes the entire charge to completion. No retroactive backfill.
-- Expose `ownUsage` beside `usage` in structured Agent controls; keep human-readable results compact. Mention both in `agent_result`. Preserve lifetime totals through normal saves, reloads and resumes; accept legacy records with absent usage. No per-agent listing in Session, no per-inference bookkeeping on disk. Keep existing run counters independent.
-- Test real Pi stats and unchanged parent context/message count, opt-out, cancellation/error/limits, delayed flush, repeated use, nesting, reload, old records and structured output. Check session growth vs number of invocations, not turns.
+To estimate the cost of a Pi session, we needed to include work the model had delegated. Recording a charge after every subagent response made the parent session grow with every turn. Adding up each agent’s lifetime total instead would count earlier work again on resume and double-count nested agents.
 
-## B. Session (separate commit)
+We kept lifetime totals for inspection and recorded only the new work in the parent session. Session reads the usage records Pi already has, so it works without Agents installed.
 
-Register a seventh independent, filterable extension with two tools, documented in package README. Use clear short descriptions, no extra system-prompt guidelines.
+Both changes had to work on Pi 1.10 and Node 24 using public Pi interfaces and Pi’s schema tools. The design ruled out new dependencies, external services, private imports and assumptions about the terminal or process manager. Installing Session alone shouldn’t trigger inference, polling, timers, prompts or a scan of session history.
 
-### `session({})` — read only, direct and Code Mode
+## What Agents records
 
-Read current model and effort, time, context and recorded usage. Include cache and estimated costs for the last response, since the last input message and across the session. Unknowns null. Return equivalent compact JSON text and structured data, no inputs or large arrays:
+With `reportUsage` enabled by default, each invocation writes its own usage when it ends. The parent gets one `kind: 'subagent'` entry per provider and model with recorded usage. Use the actual response model when available. Count input, output, cache reads and writes, and costs. Nested agents report their own charges separately.
 
-- `model: {provider,id,thinking}`; `time: {utc,local,timezone,sessionStartedAt,sessionDurationSeconds,lastUserInputAt,sinceUserInputSeconds}`. ISO UTC and local including offset; durations elapsed seconds. Latest recorded user-role message on current branch is the boundary, not a claim about human provenance. Custom continuation and tool messages are not input.
-- `context: {used,window,remaining,autoCompaction,threshold,reserve}` using Pi's actual usage and effective model-specific settings. Threshold is window minus reserve, triggered strictly above, null if disabled. Don't substitute previous usage after compaction. `compactions: {count,last}` on branch, `last: {timestamp,tokensBefore}` or null. No history array.
-- `usage: {lastInference,sinceInput,session}`. Last inference = latest assistant response on branch (or null); `sinceInput` = active branch after last input (null without boundary); `session` = whole physical session including abandoned branches. Both totals contain `direct` and optional `subagents` (only when recorded). Each usage object: `{input,output,cacheRead,cacheWrite,costUsd}`. Count Pi-recorded assistant, tool-result, compaction, branch-summary and standalone usage once, separate standalone subagent charges. Unavailable values null; recorded zero is not proof of free inference. No provider billing, quotas or Agent dependency. Do not retain or serialize historical payloads. Validate old and missing fields, multiple compactions, branching, model switches and missing context.
+The same rules apply to successful runs, cancellations, stops, timeouts and errors. A late save, a second save or a resume must never charge for a response twice. Don’t write empty charges or backfill old sessions. Disabling reporting globally or for a project affects only the parent’s statistics. It leaves live counters and results available.
 
-### `compact({instructions?: string})` — direct model-only, standalone
+`agent_result` exposes two totals in structured output. `ownUsage` covers that agent, and `usage` includes its descendants. Both should survive normal saves, reloads and resumes. Older records can lack these fields. The parent’s context and message count must stay unchanged, and the Session response shouldn’t grow with the number of agents.
 
-Request Pi compaction and continue once after success **or failure**, except user cancellation. Explain that the call is standalone and ends the current turn, and that optional instructions select text summarization under Bitter Pi Checkpoints. Omit custom instructions by default. Use Pi's normal mechanisms, never summarize independently. No retries beyond Pi's own, synthetic user messages, automatic loops, timers or extra handoff prompts.
+### Timing and branch changes
 
-- Feasibility gate: verify with actual Pi lifecycle, not only mocks. Never await manual compaction inside tool execution: it aborts and waits for idle. Investigate terminating the standalone tool batch, deferring until settled and using exactly one extension-authored continuation. Reject mixed batches, nested Code Mode use and conflicting requests. Handle intervening auto-compaction, user input, cancellation, failure/short history, navigation/session replacement and shutdown without duplicate, stale or runaway continuation. No durable pending markers. Prove behavior on actual Pi with and without Checkpoints, including headless print and RPC. If public APIs can't support the required lifecycle safely, document the blocker and discuss before shipping that capability; no host workarounds.
-- Repeated requests, including after resume/branching, must not leak callbacks or charges. No reload/restart, monitoring, reasoning controls, checkpoint status or degradation notifications.
+The charge belongs to the branch that launched the agent. Pi can append only to the active branch, so Agents holds charges in memory until the user returns. Reloading or exiting first loses those charges. An abrupt exit may also lose usage for work still in progress.
 
-## C. Validation and performance
+Pi dates a charge at completion. If a new user message arrives while the agent is working, the whole charge can appear after that message even though some of the work happened earlier.
 
-Parallel test authors own tests only. Main implementer owns product, package, docs and benchmark code. Review worker tests, typecheck, run repo suites and relevant headless integration tests. Independent Oracle reviews against this file before benchmarking. Resolve findings. Separate Agents/Session commits; no publish/install/restart requested.
+## What `session({})` returns
 
-Benchmark the simplest correct implementation before optimizing. Synthetic fresh (~10), typical (1k), long (~32k entries/112 compactions/430 agents), extreme (100k) and pathological (1M) workloads; where practical compare locally to a read-only long session without printing contents or committing private data. Measure registration/startup, first and repeated snapshot cost vs `getContextUsage`, memory/retained state and JSON bytes. Check no work proportional to session age on unused paths and bounded output independent of age. Benchmark charge persistence at high turn counts. Optimize only measured bottlenecks, then rerun and report tradeoffs; no fragile invalidation, preemptive caching or duplicate indexes. Record evidence and residual limitations.
+Session registers independently as the seventh extension. The read-only tool works directly and in Code Mode. Its text and structured output contain the same JSON, with `null` for unavailable values. The response omits historical messages and per-agent or per-compaction lists.
+
+| Field | Contents |
+| --- | --- |
+| `model` | `provider`, `id` and `thinking`. |
+| `time` | `utc`, `local` with offset, `timezone`, `sessionStartedAt`, `sessionDurationSeconds`, `lastUserInputAt` and `sinceUserInputSeconds`. |
+| `context` | `used`, `window`, `remaining`, `autoCompaction`, `threshold` and `reserve` for the active model. |
+| `compactions` | Branch count and `last`, which contains `timestamp` and `tokensBefore` when available. |
+| `usage` | `lastInference`, `sinceInput` and `session`. Each usage record contains `input`, `output`, `cacheRead`, `cacheWrite` and `costUsd`. |
+
+Use Pi’s effective model settings. The automatic compaction threshold is the window minus the reserve. Pi triggers compaction strictly above this threshold. When disabled, the threshold is `null`. Immediately after compaction, don’t substitute an older context estimate if the current one is missing.
+
+`lastInference` refers to the latest assistant response on this branch. `sinceInput` starts after the latest user-role message on the branch and is `null` if there isn’t one. An extension can supply such a message. Tool results and custom continuation messages don’t count. `session` covers the whole file, including abandoned branches.
+
+The latter two totals separate `direct` usage from `subagents` when recorded. Count each assistant response, tool result, compaction, branch summary and standalone usage entry once. These numbers come from Pi’s records. They can’t establish a provider’s actual bill or quota, even if the recorded cost is zero.
+
+## Why `compact` runs on its own
+
+Pi’s manual compaction aborts the active run and waits for it to become idle. Waiting for compaction inside an executing tool would leave each side waiting for the other. The tool therefore ends its turn and defers the request until Pi settles. It rejects mixed tool batches, Code Mode calls and conflicting requests.
+
+`compact({ instructions })` uses Pi’s normal compaction process. Instructions are optional and select a text summary when Checkpoints is installed. On success or failure, a guarded Pi command delivers one custom message after queued work. The original prompt waits for that continuation to finish. Cancellation, intervening input, navigation, session replacement or shutdown must not launch stale work.
+
+The extension adds no retry loop, durable pending state, synthetic user message or compaction policy. Restart, reload, reasoning controls, checkpoint diagnostics and monitoring were outside the scope of this change.
 
 ## Review and validation record
 
-These figures document the original Session implementation. See [current measurements](../benchmarks/README.md#session-snapshots) for the full suite rerun.
+We checked real Pi session statistics and parent context across nested runs, opt-outs, delayed writes, cancellations, errors, repeat saves, reloads and older records. Snapshot tests covered branching, model switches, missing usage and multiple compactions.
 
-- Oracle re-review: all six findings closed. The lifecycle tests include superseding prompts at compaction end, replacement, cancellation, delayed delegated replies with no host idle binding, consecutive compactions in print mode and an unrelated command during a continuation. A guarded Pi command dispatches the result after queued work, without inserting a user-role message. The continuation waits for the final settled run, not an intermediate idle state.
-- Agents verifies actual ancestry at charge time, honors response-model attribution and token components, and holds off-branch charges by anchor rather than by child session. **Limitation:** Pi only appends to the active branch. Parked charges are lost on reload/exit before returning to that branch; no side database or automatic navigation was added.
-- Pi 1.10.0, Node 24.22.3: `npm run check` passed (314 Node tests, 267 Vitest tests, typecheck and offline evals). The default suite adds 13,644 declaration bytes over core on both fresh and restored sessions (down from 13,860 before shortening tool names). This triggers the 11 KiB review warning. Tool exposure is unchanged. No new idle history passes. The delegate benchmark recorded exactly one usage entry at 1, 10 and 100 responses, with 1,709 / 1,727 / 1,736 total serialized parent bytes including lifecycle records.
-- Median milliseconds for `session` on synthetic fixtures, before and after the single reverse scan and fixed counters. Includes Pi's own context query. Reproduce via [benchmarks](../benchmarks/README.md#session-snapshots); timings are descriptive, not CI gates.
+Lifecycle tests used the SDK, print mode and RPC, with and without Checkpoints. They covered automatic compaction during a request, short histories, delayed child replies, repeated compactions, new prompts at compaction end, unrelated commands and session replacement. The independent review closed all six initial findings.
+
+At the time of review, `npm run check` passed on Pi 1.10.0 and Node 24.22.3 with 314 Node tests, 267 Vitest tests, type checking and offline evals. Shorter tool names reduced the added declarations from 13,860 to 13,644 bytes, still above the 11 KiB review threshold. The change added no extra history scans on idle turns. Invocations of 1, 10 and 100 responses produced one charge each and 1,709, 1,727 and 1,736 bytes of parent records respectively.
+
+### Original snapshot measurements
+
+The table compares the first implementation with a single reverse scan using fixed counters. Times are medians in milliseconds. Both versions include Pi’s context query. The fourth column times that query on its own.
 
 | Entries | Before | After | Pi context alone (after) | Output bytes |
 | ---: | ---: | ---: | ---: | ---: |
@@ -51,4 +70,4 @@ These figures document the original Session implementation. See [current measure
 | 100,000 | 108.39 | 52.15 | 45.12 | 934 |
 | 1,000,000 | 1,714.42 | 1,054.40 | 939.85 | 940 |
 
-Pi's context projection dominates the large workloads. Avoid caching historical state: that would add invalidation and maintenance costs without removing this dominant term. The response is bounded, not the time to inspect an arbitrarily large session.
+At one million entries, Pi’s context query alone took about 940 ms of the 1,054 ms total. Caching the remaining accounting work would have added invalidation rules while leaving most of the cost in place. We kept the scan. The response stays small even as the time to inspect the session grows.

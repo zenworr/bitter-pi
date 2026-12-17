@@ -1,61 +1,57 @@
-# Offline Pi benchmarks
+# Measuring Pi’s performance
 
-From the checkout, run `npm ci --ignore-scripts` with Node 24, then `npm run check` for types, tests and [offline evaluations](../evals/README.md). `npm run bench` compares Pi with and without all seven extensions. Live model requests are opt-in and not part of these benchmarks.
+These tests measure how much time Pi spends on local work. Where a test needs a model, a scripted provider gives the same reply every time. That lets us compare Pi with and without the extensions without measuring network latency or waiting for inference. For tests of tool selection and answer quality, see [Evals](../evals/README.md).
 
 ## Scale tests
 
-**[Results](results/0.8.0.jsonl) · 2026-12-17 · [63cef9a](https://github.com/zenworr/bitter-pi/tree/63cef9a36759b0ebe5b490bbbf95f0a4d59b9f7a)** (0.8.0 runtime). Linux, Intel Core i7-9700T (8 vCPUs), 12 GiB RAM, Node 24.22.3, Pi 1.10.0. We ran the workloads one at a time. Scripted replies isolate local work from model quality, network latency and provider rate limits. The JSONL includes all nine runs, with benchmark names added, checkout paths made relative and History fixture sizes included on each row.
+We ran all nine workloads one at a time on [63cef9a](https://github.com/zenworr/bitter-pi/tree/63cef9a36759b0ebe5b490bbbf95f0a4d59b9f7a) on December 17, 2026. The machine ran Linux on an Intel Core i7-9700T with 8 vCPUs and 12 GiB of RAM, using Node 24.22.3 and Pi 1.10.0. The [results file](results/0.8.0.jsonl) contains each runner’s output with a benchmark name, relative checkout paths and the History fixture sizes on each relevant row.
+
+### Long conversations
+
+We opened the same kind of conversation twice, first in stock Pi and then with all seven extensions. The largest [test file](scale.mjs) held 180,000 exchanges and 900 compaction records. A user message, a tool call, its result and an assistant reply made up each exchange. Most of the space went to 31,232-byte synthetic tool results.
+
+That works out to 720,900 entries and 5.86 GB on disk, more than ten times the size and row count of the 554 MB, 71,149-line session we used for comparison. No text from that session went into the test. The file already contained a compaction record every 200 exchanges, so Pi opened it with a summary and eight exchanges in context. The test didn’t run 900 compactions.
+
+| Local work | Stock Pi | All seven extensions |
+| --- | ---: | ---: |
+| Start a fresh session with an empty transform cache | 21 ms | 664 ms |
+| Process a text reply in a fresh session | 1.46 ms | 3.99 ms |
+| Process a text reply after 1,024 exchanges | 3.95 ms | 7.41 ms |
+| Reopen the 5.86 GB file and bind extensions | 11.38 s | 12.38 s |
+| Process a text reply in that session | 1.65 s | 1.71 s |
+| Complete a Code Mode turn in that session | 2.65 s | 2.66 s |
+| Peak resident memory during the large run | 6.98 GiB | 6.74 GiB |
+
+Turn times are medians of seven samples after warm-up. Startup and peak memory are single measurements. Both can vary with filesystem caching and memory pressure. The extensions added 11,941 bytes of tool declarations and no extra copies or projections of the session on individual turns. See [Idle turns](#idle-turns) for how we count those operations.
+
+After the turns, we asked for a `session` snapshot, which took 557 ms. The first `history` call wrote 720,048 rows (5.71 GB) in 14.7 seconds. We checked that the first message from before compaction was still there. A second call at the same point in the conversation reused the file in under 1 ms. Neither time includes a search.
+
+### Concurrent subagents
+
+The [delegation test](delegate.mjs) loads Agents alone and raises `maxConcurrent` to 256 in a temporary configuration. Each child has its own Pi session, prompt and saved transcript. The provider holds every reply until all 256 requests have arrived, so the test can’t pass by running smaller batches in sequence.
+
+The first batch took 971 ms. The median of the next five was 713 ms. We timed the calls from launch through completion, excluding extension loading and the later checks of IDs, files, replies and usage. Each child received one short answer. There was no terminal rendering or live inference.
+
+### Reproducing the measurements
+
+Use Node 24 and run `npm ci --ignore-scripts` in the checkout. The first command below is also available as `npm run bench`. CI runs the two default workloads. The larger tests are optional.
 
 ```sh
 node benchmarks/turns.mjs
 node benchmarks/delegate.mjs
 node benchmarks/delegate.mjs --scale
 
-# Large test: use a disk-backed temporary directory, not a RAM disk.
-# Allow at least 14 GB of free disk and 10 GiB of available memory.
+# Use a disk-backed directory with at least 14 GB free and 10 GiB of available RAM.
 mkdir -p ./bench-tmp
 TMPDIR="$PWD/bench-tmp" node benchmarks/turns.mjs --scale
 rmdir ./bench-tmp
 ```
 
-**256 concurrent agents.** The [delegation runner](delegate.mjs) loads Agents alone and sets `maxConcurrent: 256` only in its temporary profile. Each child has its own Pi session, prompt and saved transcript. A barrier withholds every response until all 256 requests arrive. Merely queuing 256 tasks cannot pass. It checks unique IDs and files, replies, saved tokens and the parent’s usage entries. The first batch took 971 ms; the median of five more was 713 ms. This is wall time from calling the tool through completion, excluding extension load and the subsequent verification. Each child gets one short answer. There is no terminal rendering or live inference.
-
-**Large session.** The [fixture](scale.mjs) writes a real 5.86 GB JSONL file for each profile: 180,000 four-message exchanges with mostly 31,232-byte synthetic tool payloads and a compaction entry every 200 exchanges. This exceeds 10× a 554 MB, 71,149-line reference session by both bytes and rows. No private transcript content is used. Each process reopens the file with Pi, starting with a summary and eight retained exchanges. The cuts are prewritten; this does not time 900 calls to a compaction provider.
-
-| Local work | Stock Pi | All seven |
-| --- | ---: | ---: |
-| Fresh startup, empty transform cache | 21 ms | 664 ms |
-| Text turn, fresh session | 1.46 ms | 3.99 ms |
-| Text turn, 1,024 exchanges | 3.95 ms | 7.41 ms |
-| Reopen and bind, 720,900 entries | 11.38 s | 12.38 s |
-| Text turn on that branch | 1.65 s | 1.71 s |
-| Code Mode turn on that branch | 2.65 s | 2.66 s |
-| Peak process RSS, large run | 6.98 GiB | 6.74 GiB |
-
-Startup and peak memory are single samples, stock Pi first. Both can vary with filesystem caching and memory pressure. Turn times are medians of seven warm samples. The suite performed no extra Pi projections or entry copies on these turns. Its tool declarations added 11,941 bytes of JSON, not tokens. The [idle checks](#idle-turns) describe the counters and warning threshold.
-
-After the turns, the suite’s `session` call took 557 ms. The first `history` call wrote 720,048 rows (5.71 GB) in 14.7 s and the runner checked the first pre-compaction message. A second call at the same leaf reused the file in under 1 ms. Neither call measures searching the resulting file. The temporary home, session and export are removed after the run. The large fixture is opt-in, not part of CI.
-
-## Source layout
-
-Pi loads TypeScript entry points directly. Archive’s standalone export, its worker and the shared transcript projection use Node ESM (`.mjs`). Jobs and presentation helpers use synchronous CommonJS (`.cjs`) to avoid a startup transform. Both are checked by TypeScript with `checkJs`. For loader changes, test a [helper-only update and reload](../test/reload/update.test.mjs) and compare cold startup **plus first use**.
-
-## Diagnose an actual run
-
-`node benchmarks/session.mjs /path/to/session.jsonl --since 2026-01-01T00:00:00Z` streams one explicitly selected Pi file. Omit `--since` for the whole file, including other branches. Output is local JSON: recorded top-level and nested durations, error counts, returned text size, and the five slowest timed scripts with their longest nested call. No tool arguments, outputs or error strings. Timestamps and entry IDs are local metadata; keep the report private.
-
-A successful script can include deliberate nonzero exits. Durations overlap, so don't sum them. No provider or pre-dispatch time is inferred. Character counts measure text, not tokens or the full content read by a script.
-
-## History and search
-
-Run `node benchmarks/history.mjs` and `node benchmarks/history.mjs 24000 4096 3 mixed` with ripgrep installed. Both use 24,000 entries. The second mixes Unicode, quotes and line breaks into the tool output. These are median Code Mode call times over three runs, including one exact-match search with `rg`, not the whole turn.
-
-| Source text | Build transcript and search | Reuse transcript and search |
-| --- | ---: | ---: |
-| Plain (89 MB) | 285 ms | 84 ms |
-| Mixed (100 MB) | 512 ms | 86 ms |
+Each large run removes its temporary home, session and transcript. The remaining five commands are in the sections below. When comparing revisions, alternate runs on the same host and use the same test scripts. Timings help with comparisons; the tests fail on incorrect behavior rather than a slow machine.
 
 ## Session snapshots
+
+`node --expose-gc benchmarks/session-info.mjs` measures the `session` tool on synthetic conversations held in memory. Pi already has to work out how much context the current branch uses. To see how much of the total time that accounts for, the test also times `getContextUsage()` alone and alternates which call goes first.
 
 | Entries | Median `session` call | Pi context query alone | Output bytes |
 | ---: | ---: | ---: | ---: |
@@ -65,48 +61,94 @@ Run `node benchmarks/history.mjs` and `node benchmarks/history.mjs 24000 4096 3 
 | 100,000 | 51.28 ms | 42.63 ms | 934 |
 | 1,000,000 | 974.27 ms | 905.85 ms | 940 |
 
-Run `node --expose-gc benchmarks/session-info.mjs` for in-memory 10, 1k, 32k, 100k and 1M-entry workloads (the largest can take several seconds and substantial memory). Or pass `--file /path/to/selected.jsonl` to load a physical session into memory without writing it. This is an offline local test using a faux model and isolated settings. No model requests are made. Keep real-session results private. The benchmark reports counts, sizes and timing rather than any transcript content.
+`firstMs` times the first call after SDK setup. `medianMs` includes the context query, usage accounting and serialization. `piContextMs` is the separate control. Output must stay under 2 KiB on these fixtures. Heap changes after the first call and after garbage collection are rough estimates. Neither measures peak allocation or establishes a leak.
 
-`firstMs` times the first tool call after SDK setup. `medianMs` includes context estimates, historical accounting and serialization. Each iteration alternates order with a bare Pi `getContextUsage()` control (`piContextMs`). The tool output must stay under 2 KiB for these fixtures. Heap deltas after the first call and after forced GC are indicative, **not** peak allocation or leak measurements. No timing thresholds are enforced.
-
-## Delegation
-
-Warm medians: **2.69 ms** for one new child, **1.80 ms** to resume one and **9.66 ms** for a batch of four. The 1-, 10- and 100-response runs each produced one parent charge. Neither the default nor the 256-agent run had any usage mismatches.
-
-For the default workloads, run `node benchmarks/delegate.mjs` or pass a trusted Agents entry file as its one argument. Use the same script for both revisions. It exercises the real Agent tool against a faux provider in a temporary project, in a separate process with filesystem permissions and no provider credentials or network requests. Each of 12 rounds launches one child, resumes its session, then launches four more concurrently. All four must reach the provider before any can finish. The benchmark checks identities, replies and usage against saved child messages and parent charges, without relying on extension events.
-
-Two untimed checks run for either entry in the default workload. An 11-call batch holds replies until ten calls reach the provider and checks that the eleventh arrives only after a parent charge is recorded. `calls` and `children` include this batch. The separate `metering` pass runs 1-, 10- and 100-response invocations, verifies one parent charge per invocation and reports serialized parent entry sizes.
-
-Timings are milliseconds per operation (per entire batch for concurrent). The first round is reported separately from the warm medians. `loadMs` times SDK resource loading; `loadPlusFirstMs` adds the first launch so moving startup work to first use is visible. `sync` ends after dispatch returns promises; `firstFaux` and `toFaux` measure first and last arrival at the provider. `tail` includes receipt of replies and finalization. Compare alternating runs on the same host; the numbers measure local overhead, not remote model latency.
+For a local comparison, pass `--file /path/to/selected.jsonl`. This reads the whole file into memory with isolated settings and no model requests. It reports counts, sizes and times. Keep real-session results private.
 
 ## Terminal views
 
-With 500 entries, opening and rendering `/agents` took a median of 0.27 ms and `/jobs` took 0.11 ms. Restoring and drawing 2,400 tool cards took 39.35 ms; redrawing the cached cards took 0.76 ms.
+`node --experimental-transform-types --expose-gc benchmarks/visual.mjs` uses Pi’s tool cards and in-memory UI callbacks. With 500 entries, opening and drawing `/agents` took a median of 0.27 ms and `/jobs` took 0.11 ms. Restoring and drawing 2,400 tool cards took 39.35 ms. Redrawing the cached cards took 0.76 ms.
 
-Run `node --experimental-transform-types --expose-gc benchmarks/visual.mjs` with Node 24. This uses synthetic data, Pi’s actual tool execution component, and in-memory UI callbacks, not terminal I/O. It measures 2,400 historical cards, 500-entry menus, repeated navigation and resizing, a mixed activity panel with 200 live entries, and output following. Follow samples use the real output ring and decoder. A busy second with 100 changing frames is limited to four reads, and unchanged frames must not read output. These timings compare CPU work per sample, not refresh latency: the inspector follows existing frames (typically once a second during idle activity). Menu open timings omit the first dynamic import. Heap deltas after closing menus are noisy even with forced GC. Compare alternating runs on the same host; use the cold-start and Jobs latency benchmarks alongside it.
+The test also navigates and resizes menus, refreshes the activity panel with 200 live entries and follows changing job output. It uses the real output buffer and decoder. Over 100 changing frames in one simulated second, the inspector reads output four times. Unchanged frames require no reads.
+
+These times exclude terminal I/O and the first menu import. The inspector follows existing redraws, typically once a second during idle activity. Heap measurements after closing menus can vary even with forced garbage collection.
 
 ## Jobs latency
 
-The 95th percentile delay beyond the requested 5 ms timer was 1.28 ms idle, 1.25 ms during the output test and 1.28 ms with 32 sleeping jobs. This measures timer delay, not job completion time.
+On a POSIX host, `node benchmarks/jobs/latency.mjs` checks how promptly a 5 ms timer fires while Jobs handles different loads. Each sample lasts 2.5 seconds.
 
-Run `node benchmarks/jobs/latency.mjs` on a POSIX host. It measures idle overhead, a 64 MiB local output stream, and 32 concurrent sleeping jobs with exit wakes enabled. The benchmark reports startup time, status events, CPU, RSS change and event-loop delay over a 2.5-second sample. CPU measurements include the benchmark’s own 5 ms event-loop probe.
+| Workload | Extra delay at the 95th percentile |
+| --- | ---: |
+| Idle | 1.28 ms |
+| Capturing 64 MiB of local output | 1.25 ms |
+| 32 sleeping jobs with exit notifications enabled | 1.28 ms |
+
+The report also includes time to start the jobs, status events, changes in resident memory and CPU time. The timer itself contributes to the CPU measurement.
+
+## History and search
+
+With ripgrep installed, run:
+
+```sh
+node benchmarks/history.mjs
+node benchmarks/history.mjs 24000 4096 3 mixed
+```
+
+Both commands search 24,000 entries. The second mixes Unicode, quotes and line breaks into the tool output. The table shows median Code Mode call times over three runs, including one exact-match search with `rg`. The results file also gives the time for the whole turn.
+
+| Source text | Build transcript and search | Reuse transcript and search |
+| --- | ---: | ---: |
+| Plain (89 MB) | 285 ms | 84 ms |
+| Mixed (100 MB) | 512 ms | 86 ms |
+
+## Delegation
+
+The default `node benchmarks/delegate.mjs` workload runs 12 rounds. Each round starts a child, resumes its session and then starts four other children at once. All four must reach the provider before any can finish. After the first round, the median times were 2.69 ms to start one child, 1.80 ms to resume it and 9.66 ms for the batch of four.
+
+Two checks run outside those timings. The first starts 11 calls with the default limit of 10. The eleventh can reach the provider only after the parent records a charge for a finished run. This batch counts toward `calls` and `children`. The `metering` check runs agents for 1, 10 and 100 responses. Each produced one parent charge. Both the default and 256-agent runs matched saved usage totals.
+
+To compare implementations, pass a trusted Agents entry file as the only argument. The runner uses a separate process with restricted filesystem access and no provider credentials. Times are in milliseconds per operation or per entire batch:
+
+- `loadMs` covers SDK resource loading. `loadPlusFirstMs` includes the first launch, so you can see if work moved from startup to first use.
+- `sync` ends when dispatch returns promises. `firstFaux` and `toFaux` measure when the first and last requests reach the scripted provider.
+- `tail` covers the time from the last arrival through receipt of replies and completion.
 
 ## Idle turns
 
-From the checkout with dev dependencies installed (Node 24+, Pi 1.10.0):
+`npm run --silent bench` prints JSON Lines comparing stock Pi with all seven extensions. To test a different set, pass trusted entry files in load order:
 
 ```sh
-npm run bench
-# Replace the suite with one or more trusted extension entry files, in order:
 node benchmarks/turns.mjs ../other/src/index.ts ./extensions/store.ts
 ```
 
-CI runs the default suite alongside the tests. Use `npm run --silent bench` for JSON Lines only. Each run compares core with the suite entries or the supplied baseline. Each profile/size starts a separate process with an empty temporary home, project and transform cache. The SDK binds TUI extension hooks without rendering a terminal. No profile discovery, personal settings, credentials or live provider are needed. Node permissions limit file access and block subprocesses; the runner also blocks fetch and socket connects. This is not a sandbox for untrusted extensions. Package entries should be at the package root or one directory below it; standalone files get read access to the file itself.
+The test starts a new process for each configuration and session size, with an empty home, project and transform cache. It binds the terminal UI hooks without drawing a terminal. Both configurations enable Code Mode. The fresh session starts empty. The longer one reopens 1,024 four-message exchanges and one compaction, leaving 33 visible messages.
 
-- **fresh** starts empty. **long** reopens 1,024 synthetic four-message exchanges plus a compaction retaining eight exchanges (4,097 entries, 33 visible messages).
-- **startup** is a single cold measurement in ms: loader setup and reload, session open, SDK session creation and extension binding. It excludes process start, SDK imports, model setup and fixture construction.
-- **text** is one faux response with no tool call. **code** is a fixed `return 6 * 7` Code Mode call followed by a faux response. No generated scripts, agents or jobs run. Both profiles enable Code Mode. Each session alternates the order of the two prompts. `firstMs` records the first of each kind; other turn fields are medians of the next seven. `ms` covers `session.prompt()` through settlement; `toolMs` is the included tool execution interval.
-- **declared** lists first-request tool names. `bytes` measures their complete declarations as UTF-8 JSON, not tokens or total prompt size. Compare against the paired core run: SDK descriptions can include installation paths. `indirect` lists callable tools not declared directly.
-- **projections** counts main session manager projections; `previews` counts projections on other managers, including Pi's temporary boundary previews. `projectionMs` includes both. `branches`, `copies` and `lookups` count main manager calls to `getBranch`, `getEntries` and `getEntry`.
+### Reading the report
 
-The runner checks extension loading, fixture shape, faux request counts, replies and tool results. The default suite also checks key tool exposure and every individual sample, including warm-ups: no extra projections or entry copies over core, no preview projections, at most eight lookups, and no extra branch reads except one each at startup and on the first text prompt. Custom baselines report the same metrics without suite-specific gates. The default suite reports `extraDeclarationBytes` over core and warns on stderr above 11 KiB. This is a review signal, not a hard limit. Check for accidental duplication before considering wording changes. Preserve clear explanations of defaults, side effects and limitations. Timings are descriptive, not pass/fail thresholds.
+`startup` includes loader setup and reload, opening the session, creating the SDK session and binding extensions. It excludes process startup, SDK imports, model setup and test data generation.
+
+A `text` turn consists of a single reply. A `code` turn runs `return 6 * 7` in Code Mode and receives a final reply. The order alternates. `firstMs` gives the first time for each kind of turn. The other values are medians of the next seven. `ms` runs from `session.prompt()` until Pi settles, including any tool time reported in `toolMs`.
+
+`declared` lists the tools sent on the first request. `indirect` lists callable tools that don’t appear there. `bytes` measures the UTF-8 JSON for the declarations. It isn’t a token count or the size of the whole prompt. Compare `extraDeclarationBytes` with the paired stock run because SDK descriptions can contain installation paths. Above 11 KiB, the runner prints a warning to check for duplication. Clear descriptions of defaults, side effects and limits take precedence over saving a few bytes.
+
+### Checks on every turn
+
+The runner verifies extension loading, session shape, provider request counts, replies and tool results. With the default extensions it compares every sample, including warm-ups, with stock Pi:
+
+- `projections` and `copies` count session projections and calls to `getEntries`. Neither may increase.
+- `previews` counts projections on other session managers, including Pi’s temporary previews. None are allowed. `projectionMs` includes both kinds of projection.
+- `lookups` counts calls to `getEntry`, with a limit of eight. `branches` counts calls to `getBranch`. One extra branch read is allowed at startup and one on the first text prompt.
+
+Custom configurations report the counters without applying those limits. Node permissions restrict file access and block subprocesses. The runner also blocks fetch and socket connections. Only test trusted code. Package entries should be at the root or one directory below it. Standalone files get read access to the file itself.
+
+## Diagnose an actual run
+
+`node benchmarks/session.mjs /path/to/session.jsonl --since 2026-01-01T00:00:00Z` streams one Pi file. Omit `--since` to include the whole file. The report can include other branches.
+
+The local JSON report lists top-level and nested durations, error counts, returned text sizes and the five slowest timed scripts with their longest nested call. It omits arguments, outputs and error strings. Timestamps and entry IDs are still private metadata.
+
+A script can succeed after deliberately running a command that exits with an error. Durations overlap, so don’t add them. The file doesn’t tell you how long the provider took or how much time passed before dispatch. Character counts measure returned text, not tokens or the full contents of files read.
+
+## Source layout
+
+Pi loads TypeScript entry points directly. Archive’s standalone export, its worker and the shared transcript reader use Node ESM (`.mjs`). Jobs and presentation helpers use synchronous CommonJS (`.cjs`) to avoid a startup transform. TypeScript checks both with `checkJs`. After loader changes, test a [helper-only update and reload](../test/reload/update.test.mjs) and compare cold startup plus first use.
