@@ -53,6 +53,8 @@ The largest test simulated **900 compactions**. The saved conversation took up 5
 
 [How we measured performance](benchmarks/README.md#scale-tests) · [Raw measurements](benchmarks/results/0.8.0.jsonl)
 
+**Future work:** Does Bitter Pi help agents solve difficult tasks? We plan to compare their results on the same tasks with and without the extensions.
+
 ## Install
 
 You’ll need Pi 1.10+, Node.js 24+ and Git. Jobs also requires Bash and a Unix-like environment such as Linux, macOS or WSL.
