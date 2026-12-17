@@ -80,6 +80,7 @@ function runProgram(j, code, launch, root, manager, scope, customTools, usage, c
       else if (!signal.aborted) { j.reason = 'script_error'; fail(e); }
     } finally {
       scope.line = undefined;
+      if (scope.lists) await scope.lists.reset().catch(console.error);
       try { await agents?.close(); }
       catch (e) { j.reason = 'cleanup_error'; fail(e); }
       await out.close();

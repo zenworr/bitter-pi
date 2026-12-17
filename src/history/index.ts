@@ -68,8 +68,9 @@ async function snapshot(
         break;
       }
       if (entry.type === 'context_edit') edited.add(entry.targetId);
-      if ((entry.type === 'message' || entry.type === 'custom_message') && !edited.has(entry.id))
-        pending.push(entry);
+      if (entry.type === 'message' || entry.type === 'custom_message' || entry.type === 'compaction') {
+        if (!edited.has(entry.id)) pending.push(entry);
+      }
       if (performance.now() - start > 3) {
         await setImmediate(undefined, { signal });
         start = performance.now();

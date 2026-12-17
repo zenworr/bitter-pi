@@ -1,3 +1,4 @@
+import { listing as jobRows } from "../shared/listing.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
@@ -70,7 +71,9 @@ for (const mode of [
       observed.push(JSON.stringify(messages));
       if (mode === "cleanup") {
         if (n === 1) return { code: `for(const label of ['temporary','intentional']) await tools.job_run({command:'sleep 60',label});return 'ready'` };
-        if (n === 3) return { code: `const {items}=await tools.job_list({});const target=items.find(x=>x.label==='temporary');const r=await tools.job_cancel({id:target.id});return {cancelled:r.changed,kept:items.find(x=>x.label==='intentional').label}` };
+        if (n === 3) return { code: `const {path}=await tools.job_list({});
+          const items=(await tools.read({path})).trim().split('\\n').map(JSON.parse);
+          const target=items.find(x=>x.label==='temporary');const r=await tools.job_cancel({id:target.id});return {cancelled:r.changed,kept:items.find(x=>x.label==='intentional').label}` };
       } else if (n === 1) {
         if (["idle-job", "cancel-tree", "stale-token"].includes(mode))
           return { code: `return await tools.job_run({command:"while ! test -f gate; do sleep .02; done; printf fixture-job-value; exit 23",wakeOnExit:true})` };
@@ -109,9 +112,8 @@ for (const mode of [
     }
     async function readJobs() {
       const ctx = session.extensionRunner.createToolContext("inspect");
-      const { result } = await ctx.executeTool("job_list", { includeFinished: true });
-      return Promise.all(result.structuredContent.items.map(async ({ id }) =>
-        (await ctx.executeTool("job_read", { id })).result.structuredContent));
+      const { result } = await ctx.executeTool("job_list", {});
+      return jobRows(result.structuredContent);
     }
     try {
       if (mode === "cleanup") {

@@ -47,14 +47,16 @@ test('session shows only recorded costs and a bounded snapshot; expanded rows se
   assert.match(render()[0], /… Session/);
   const lines = finish(JSON.stringify(data));
   assert.equal(lines.length, 3);
-  assert.match(lines[0], /test-模型 · high · 2:07/);
+  assert.match(lines[0], /test-模型 · high · 2m 7s/);
   assert.match(lines[1], /76% · 152k . 200k · 1 compaction$/);
-  assert.match(lines[2], /\$0.01 since input · \$5.00 session/);
+  assert.match(lines[2], /Est\. USD +\$0.01 since input · \$5.00 session incl\. agents$/);
   assert.match(render(40).at(-1), /\$5.00 session/);
   card.setExpanded(true);
+  for (const w of [0, 1, 2]) render(w);
   for (const w of [120, 40, 80]) {
     const body = render(w).join('\n');
-    for (const word of ['Last reply', 'Since input', 'Agents', '180,000', '185,000', '283,600', '<$0.01', '$2.00', '$3.00'])
+    for (const word of ['Last reply', 'Since input', '↳ Direct', '↳ Agents', '12s ago', '180,000', '185,000',
+      '283,600', '567,200', '<$0.01', '$2.00', '$3.00', '$5.00'])
       assert(body.includes(word), word);
   }
   card.setExpanded(false);
@@ -62,6 +64,30 @@ test('session shows only recorded costs and a bounded snapshot; expanded rows se
   const unknown = finish(JSON.stringify({ ...data, context: { ...data.context, used: null },
     usage: { sinceInput: null, session: { direct: totals(null), subagents: totals(0.1) } } }));
   assert.doesNotMatch(unknown.join(' '), /0%|\$|NaN|undefined/);
+});
+
+test('session distinguishes recorded zero from unknown estimates in both scopes and layouts', () => {
+  const { card, render, finish } = view('session');
+  const usage = { lastInference: totals(0), sinceInput: { direct: totals(0), subagents: totals(0) },
+    session: { direct: totals(2), subagents: totals(null) } };
+  const lines = finish(JSON.stringify({ ...data, usage }));
+  assert.match(lines.at(-1), /\$0.00 since input · — session incl\. agents/);
+  card.setExpanded(true);
+  for (const width of [80, 40]) {
+    const rows = render(width);
+    const prices = rows.filter(s => /Last reply|Since input|↳ |^  Session/.test(s)).map(s => s.split(' ').at(-1));
+    assert.deepEqual(prices, ['$0.00', '$0.00', '$0.00', '$0.00', '—', '$2.00', '—']);
+    assert.match(rows.at(-1), /Pi estimates in USD · — unknown/);
+  }
+});
+
+test('session durations keep whole units on narrow cards and stop at minutes after a day', () => {
+  const { render, finish } = view('session');
+  for (const [seconds, age] of [[0, '0s'], [59, '59s'], [60, '1m 0s'], [4729, '1h 18m 49s'],
+    [86399, '23h 59m 59s'], [86400, '1d 0h 0m'], [123 * 86400 + 5939, '123d 1h 38m']]) {
+    finish(JSON.stringify({ ...data, time: { ...data.time, sessionDurationSeconds: seconds } }));
+    for (const width of [24, 35, 80]) assert.ok(render(width)[0].endsWith(age), age);
+  }
 });
 
 test('transcript cards show a count and scope, never an opaque path or ID until expanded', () => {
@@ -80,11 +106,11 @@ test('transcript cards show a count and scope, never an opaque path or ID until 
   }
 });
 
-test('compact reports the request, not the eventual outcome; failures and edits stay legible and safe', () => {
+test('compact shows the request without revealing legacy instructions or validation arguments', () => {
   const { card, render, finish } = view('compact', { instructions: 'Remember K505' });
   assert.deepEqual(finish('Compaction requested at the end of this run.'), ['↗ Compaction requested']);
   card.setExpanded(true);
-  assert.match(render().join(' '), /Remember K505/);
+  assert.deepEqual(render(), ['↗ Compaction requested']);
   card.setExpanded(false);
   const invalid = 'Validation failed for tool "compact":\nReceived arguments:\n{"instructions":"SECRET"}';
   assert.doesNotMatch(finish(invalid, true).join(' '), /SECRET/);

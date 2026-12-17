@@ -76,6 +76,7 @@ it("keeps chronological public blocks, arguments, errors and compacted history o
   expect(raw).not.toContain("hidden");
   expect(rows).toMatchObject([
     { role: "user", id, text: "question", timestamp: sm.getEntry(id)?.timestamp },
+    { role: "compaction", method: "text", tokensBefore: 100 },
     { role: "custom", text: "shown" },
     { role: "assistant", id: `${assistant}:2`, text: "before" },
     { role: "toolCall", id: `${assistant}:3`, tool: "custom", namespace: "tools", callId: "c", arguments: { nested: ["x"] } },

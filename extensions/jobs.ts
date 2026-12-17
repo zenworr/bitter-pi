@@ -20,6 +20,7 @@ for (const file of readdirSync(dir)) {
   const key = join(dir, file);
   if (file.endsWith('.cjs') && load.cache[key]?.loaded) delete load.cache[key];
 }
+for (const file of ['display', 'snapshots']) delete load.cache[load.resolve(`../src/shared/${file}.cjs`)];
 Object.assign(load('../src/jobs/host.cjs'), host);
 const jobs: typeof import('../src/jobs/index.cjs') = load('../src/jobs/index.cjs');
 export default function background(pi: Parameters<typeof jobs>[0]) {

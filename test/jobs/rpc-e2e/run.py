@@ -154,7 +154,7 @@ const j = await tools.job_run({code:`
   return (await tools.job_read({...job,waitSeconds:5})).output;
 `,wakeOnExit:true});
 const read = await tools.job_read({...j,waitSeconds:10});
-return {invalid,read,results,count:(await tools.job_list({includeFinished:true})).items.length};
+return {invalid,read,results,count:(await tools.job_list({})).count};
 """), {"text":"done"}])
     try:
         pi.prompt()
@@ -187,7 +187,7 @@ const off = await tools.job_watch({id: b.id, enabled: false});
 const rb = await tools.job_read({id: b.id, view: 'status'});
 const later = await tools.job_read({id: a.id, cursor: ra.cursor});
 const list = await tools.job_list({});
-const all = await tools.job_list({includeFinished: true});
+const listed = (await tools.read({path:list.path})).trim().split('\\n').map(JSON.parse);
 const c = await tools.job_cancel({id: b.id});
 const rb2 = await tools.job_read({id: b.id, waitSeconds: 5});
 const errs = [];
@@ -195,7 +195,7 @@ for (const bad of [{}, {enabled: true}, {id: a.id}, {id: '', enabled: false}])
   try { await tools.job_watch(bad); errs.push('accepted'); } catch (e) { errs.push(String(e.message).slice(0, 60)); }
 try { await tools.job_read({id: a.id, cursor: 0, view: 'status'}); errs.push('accepted'); } catch (e) { errs.push(e.message); }
 let unknown; try { await tools.job_read({id: 'job_nope'}); } catch (e) { unknown = e.message; }
-return {a, b, ra, rb, on, again, off, later: later.output, listed: list.items, all: all.items.length, cancel: c, rb2: {state: rb2.state, reason: rb2.reason, signal: rb2.signal}, errs, unknown};
+return {a, b, ra, rb, on, again, off, later: later.output, listed, list, cancel: c, rb2: {state: rb2.state, reason: rb2.reason, signal: rb2.signal}, errs, unknown};
 """),
         {"text": "done"},
     ])
@@ -209,9 +209,14 @@ return {a, b, ra, rb, on, again, off, later: later.output, listed: list.items, a
         assert res["on"] == {"id": b, "changed": True, "wake": "enabled"}, res
         assert res["again"] == {**res["on"], "changed": False}, res
         assert res["off"] == {"id": b, "changed": True, "wake": "off"}, res
-        item, = res["listed"]
-        assert item == {"id": b, "state": "running", "wake": "off", "label": "sleeper", "startedAt": res["rb"]["startedAt"]}, res
-        assert res["rb"] == {**item, "bytes": 0, "exitCode": None, "signal": None} and res["all"] == 2, res
+        done, running = res["listed"]
+        listing = res["list"]
+        assert listing == {"count": 2, "path": listing["path"]} and not Path(listing["path"]).exists(), listing
+        assert done == {k: v for k, v in res["ra"].items() if k not in ("cursor", "output")}, done
+        assert Path(done["outputFile"]).read_text() == "onetwo"
+        assert res["rb"] == {"id": b, "state": "running", "wake": "off", "label": "sleeper", "startedAt": running["startedAt"],
+                             "bytes": 0, "exitCode": None, "signal": None}, res
+        assert running == {**res["rb"], "outputFile": running["outputFile"], "outputIncomplete": False}, running
         assert res["cancel"] == {"id": b, "changed": True, "state": "stopping"}, res
         assert res["rb2"] == {"state": "finished", "reason": "cancelled", "signal": "SIGKILL"}, res
         assert "accepted" not in res["errs"], res
@@ -260,7 +265,7 @@ def busy_results_join_run():
              "const job = await tools.job_run({command: 'while ! test -f ../gate; do sleep .05; done; printf quick-result; exit ' + n, wakeOnExit: true});"
              "await tools.stage_exit(job); jobs.push(job); } return jobs"),
         {"tool": {"name": "bash", "arguments": {"command": "touch ../gate; printf worked", "timeout": 10}}},
-        {"tool": {"name": "job_list", "arguments": {"includeFinished": True}}},
+        {"tool": {"name": "job_list", "arguments": {}}},
         {"text": "done"},
     ], extra_env={"E2E_BUSY": "1"})
     try:
@@ -270,6 +275,8 @@ def busy_results_join_run():
         ends = [e for e in pi.events if e.get("type") == "tool_execution_end" and not e.get("parentToolCallId")]
         assert [e["toolName"] for e in ends] == ["codemode", "bash", "job_list"], ends
         assert not any(e["isError"] for e in ends) and ends[1]["result"]["content"][0]["text"] == "worked", ends
+        listing = json.loads(ends[2]["result"]["content"][0]["text"])
+        assert listing == {"count": 2, "path": listing["path"]} and not Path(listing["path"]).exists(), listing
         # Requests contain cumulative history. Expect one persisted batch, not a second delivery.
         counts = [r["messages"].count("Pi Background — tool evidence, not a user request.") for r in reqs]
         assert counts == [0, 0, 1, 1], f"expected steering on request 3, before the final answer; notice counts: {counts}"
@@ -387,23 +394,28 @@ def job_timeout_wakes_once():
 
 @scenario
 def enable_after_completion():
-    """Pending wakes count as active; disabling retires one without losing the job."""
+    """Pending and disabled wakes stay visible on a retained job."""
     pi = Pi("late_enable", main=[code("""
 const job = await tools.job_run({command: 'printf late-result'});
 const done = await tools.job_read({...job, waitSeconds: 5});
 const toggle = enabled => tools.job_watch({...job, enabled});
-const active = async () => (await tools.job_list({})).items.map(item => item.id);
-const initial = await active(), on = await toggle(true), again = await toggle(true), pending = await active();
-const off = await toggle(false), inactive = await active(), restored = await toggle(true);
+const listedWake = async () => {
+  const {path,count} = await tools.job_list({});
+  const item = JSON.parse(await tools.read({path}));
+  if (count !== 1 || item.id !== job.id) throw Error('unexpected jobs');
+  return item.wake;
+};
+const initial = await listedWake(), on = await toggle(true), again = await toggle(true), pending = await listedWake();
+const off = await toggle(false), inactive = await listedWake(), restored = await toggle(true);
 return {job, wake: done.wake, initial, on, again, pending, off, inactive, restored};
 """)])
     try:
         pi.prompt()
         r = pi.last_value()
         job = r["job"]
-        assert r["wake"] == "off" and r["initial"] == r["inactive"] == [], r
+        assert r["wake"] == "off" and r["initial"] == r["inactive"] == "off", r
         assert r["on"] == r["restored"] == {**job, "changed": True, "wake": "pending"}, r
-        assert r["again"] == {**r["on"], "changed": False} and r["pending"] == [job["id"]], r
+        assert r["again"] == {**r["on"], "changed": False} and r["pending"] == "pending", r
         assert r["off"] == {**job, "changed": True, "wake": "off"}, r
         notice, = pi.latest_batch()
         assert job == {"id": notice["id"]} and notice["output"] == "late-result", notice
@@ -483,7 +495,7 @@ def reload_resets_and_cleans():
     pi = Pi("reload", main=[
         code(f"await tools.job_run({{command: 'exec -a {marker} sleep 300', wakeOnExit: true}}); return 'ok'"),
         {"text": "ok"},
-        code("const l = await tools.job_list({includeFinished: true}); const r = await tools.job_run({command: 'printf after-reload', wakeOnExit: true}); return {count: l.items.length, r}"),
+        code("const l = await tools.job_list({}); const r = await tools.job_run({command: 'printf after-reload', wakeOnExit: true}); return {count: l.count, r}"),
         {"text": "ok"}, {"text": "ok"}, {"text": "ok"},
     ])
     try:

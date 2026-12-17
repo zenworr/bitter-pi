@@ -46,7 +46,7 @@ export default function archive(pi: ExtensionAPI) {
       session: Type.Optional(
         Type.String({
           minLength: 1,
-          description: 'The complete session field from a row, not just the native ID. Returns only that session, including tool calls and results, on its original host.',
+          description: 'Full session field from a row. On its original host, includes tool calls, results and Pi compaction boundaries for that session.',
         }),
       ),
     }),

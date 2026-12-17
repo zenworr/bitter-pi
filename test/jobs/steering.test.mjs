@@ -1,3 +1,4 @@
+import { listing as jobRows } from "../shared/listing.mjs";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -77,7 +78,7 @@ async function start(t, beforeJobs = () => {}) {
   await t.waitFor(() => assert.equal(requests.length, 2), timing);
   const ctx = session.extensionRunner.createToolContext("inspect");
   const list = await ctx.executeTool("job_list", {});
-  const [{ id, wake }] = list.result.structuredContent.items;
+  const [{ id, wake }] = jobRows(list.result.structuredContent);
   assert.equal(wake, "enabled");
   function release() {
     writeFileSync(join(cwd, "gate"), "ready");
@@ -122,7 +123,7 @@ for (const slow of [false, true]) {
 }
 
 test("a delayed earlier session_tree handler cannot bring an old wake onto the new branch", async (t) => {
-  let readyOnNewBranch = false;
+  let readyOnNewBranch = false, before, during;
   let pending;
   const f = await start(t, pi => {
     pi.on("session_tree", async (_, ctx) => {
@@ -130,17 +131,25 @@ test("a delayed earlier session_tree handler cannot bring an old wake onto the n
       const job = await pending;
       assert.equal(job.wake, "pending");
       readyOnNewBranch = ctx.isIdle();
+      const tc = f.session.extensionRunner.createToolContext('during');
+      during = await f.session.getToolDefinition('job_list').execute('during', {}, undefined, undefined, tc).catch(e => e.message);
       await delay(80);
     });
   });
   f.reply.resolve();
   await f.prompt;
+  f.downstream.on("session_before_tree", async () => {
+    const tc = f.session.extensionRunner.createToolContext('before');
+    before = (await f.session.getToolDefinition('job_list').execute('before', {}, undefined, undefined, tc)).structuredContent.count;
+  });
   // Start the wait on the owning branch; its tool context is invalid after navigation.
   pending = f.read();
   const first = f.session.sessionManager.getBranch()[0].id;
   assert.equal((await f.session.navigateTree(first)).cancelled, false);
   await f.session.waitForIdle();
   assert.equal(readyOnNewBranch, true);
+  assert.equal(before, 1);
+  assert.match(during, /session changed/);
   assert.equal(f.requests.length, 2);
   assert.equal(f.session.messages.some(m => m.customType === notice), false);
 });

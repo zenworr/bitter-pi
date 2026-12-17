@@ -10,7 +10,7 @@ import { expect, it, onTestFinished, vi } from 'vitest';
 import agents from '../../extensions/agents.ts';
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import system from '../../extensions/system.ts';
-import { firstUserText, project, tools, toolResults } from './helpers/print-mode-runner.ts';
+import { listing, firstUserText, project, tools, toolResults } from './helpers/print-mode-runner.ts';
 
 const task = { subagent_type: 'audit', prompt: 'inspect', description: 'review', name: 'Lead' };
 const callTool = (name: string, args = {}) => reply(fauxToolCall(name, args), { stopReason: 'toolUse' });
@@ -224,7 +224,7 @@ it('direct SDK controls steer live work, cancel queued work before inference and
   } finally { release.resolve(); }
   await vi.waitFor(async () => {
     const list = await direct('agent_result');
-    expect(list.structuredContent).toMatchObject([{ status: 'stopped' }, { status: 'completed' }]);
+    expect(listing(list.structuredContent)).toMatchObject([{ status: 'completed', result: 'revised' }, { status: 'stopped' }]);
     expect(JSON.stringify(list)).not.toContain('revised');
   });
   const one = await direct('agent_result', { agent_id: ['lead'], wait: 'any' });
@@ -235,12 +235,14 @@ it('direct SDK controls steer live work, cancel queued work before inference and
 
 it('retains structured usage in Code Mode when parent accounting is disabled', async () => {
   const { script, sessionManager } = await setup({ reportUsage: false });
-  const { job, fetched, list } = await script(`
+  const { job, fetched, list, path } = await script(`
     const job = await tools.agent({ ...task, run_in_background: false });
     const fetched = await tools.agent_result({ agent_id: job.id });
-    const list = await tools.agent_result({});
-    return { job, fetched, list };
+    const file = await tools.agent_result({});
+    const list = JSON.parse(await tools.read({ path: file.path }));
+    return { job, fetched, list: [list], path: file.path };
   `, reply('done'));
+  expect(existsSync(path)).toBe(false);
   expect(job.usage.totalTokens).toBeGreaterThan(0);
   for (const row of [job, fetched, ...list]) {
     expect(row).toMatchObject({ id: job.id, usage: job.usage, ownUsage: job.usage });
@@ -266,7 +268,8 @@ it('does not send an old completion pointing at a resumed ID after the tool batc
   const answer = await script(`
     const first = await tools.agent({ ...task, run_in_background: true });
     for (let i = 0; i < 100; i++) {
-      const [row] = await tools.agent_result({});
+      const { path } = await tools.agent_result({});
+      const row = JSON.parse(await tools.read({ path }));
       if (row?.status === 'completed') break;
       await tools.read({ path: '.pi/subagents.json' });
     }
@@ -322,6 +325,6 @@ it('rejects a registered but unauthorized model before inference and returns str
     const missing = await tools.agent_result({ agent_id: 'lead' });
     return { denied, missing, list: await tools.agent_result({}) };
   `);
-  expect(out).toStrictEqual({ denied: denied.structuredContent, list: [],
+  expect(out).toStrictEqual({ denied: denied.structuredContent, list: { path: expect.any(String), count: 0 },
     missing: { id: 'lead', status: 'error', error: expect.stringContaining('lead') } });
 });

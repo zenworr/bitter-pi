@@ -76,6 +76,9 @@ export class Agents {
   list(owner?: Owner): Job[] {
     return [...this.jobs.values()].filter(j => ownerKey(j.owner) === ownerKey(owner) && (owner || this.records.here(j)));
   }
+  discover(owner?: Owner): RecordData[] {
+    return owner ? this.list(owner) : this.records.withSaved(this.list());
+  }
   find(name: string, owner?: Owner): RecordData | undefined {
     const exact = this.jobs.get(name);
     if (exact && ownerKey(exact.owner) === ownerKey(owner) && (owner || this.records.here(exact))) return exact;
@@ -152,7 +155,7 @@ export class Agents {
       model, thinking: live?.thinking ?? p.thinking ?? (!old ? a.thinking : undefined) ?? ctx.thinkingLevel ?? this.pi.getThinkingLevel(),
       maxMinutes: a.max_minutes,
       files: live?.files ?? historyFiles(), bridge: live?.bridge, session: live?.session, sessionFile: old?.sessionFile, sessionLeaf: old?.sessionLeaf,
-      turns: 0, runTools: 0, runTokens: 0, toolUses: live?.toolUses ?? 0,
+      turns: 0, runTools: 0, runTokens: 0, toolUses: old?.toolUses ?? 0,
       usage: old?.usage && add(undefined, old.usage), ownUsage: old?.ownUsage && add(undefined, old.ownUsage),
       controller: new AbortController(), done: done.promise, started: started.promise,
       settled: false, consumed: false, steering: [],

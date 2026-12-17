@@ -88,9 +88,9 @@ replay();
 const agents = Array.from({ length: 500 }, (_, i) => ({ id: `agent-${i}`, handle: `worker-${i}`, type: 'worker',
   description: `Review test fixtures for compacted sessions ${i}`, status: i < 2 ? 'running' : 'completed',
   startedAt: Date.now() - 124000, completedAt: i < 2 ? undefined : Date.now() - 19000, model: { id: 'gpt-6.3-astra' },
-  thinking: 'high', turns: 9, runTokens: 41983, contextPercent: 64, runTools: 8, lastTool: 'bash', ownUsage: { totalTokens: 132047, cost: { total: 1.32456 } } }));
+  done: Promise.resolve(), settled: i >= 2, toolUses: 8, thinking: 'high', turns: 9, runTokens: 41983, contextPercent: 64, runTools: 8, lastTool: 'bash', ownUsage: { totalTokens: 132047, cost: { total: 1.32456 } } }));
 const app = { settings: { widgetMode: 'all', showModel: true, showCost: true },
-  list: () => agents.slice(), profiles: () => [],
+  list: () => agents.slice(), withSaved: live => live, profiles: () => [],
   launch(_ctx, _jobOrProfile, _message) { assert.fail('Unexpected agent launch'); } };
 const running = i => ({ id: `job_${i}`, startedAt: endedAt - 10000, label: `Check test fixtures · ${i}`,
   state: 'running', wake: i % 2 ? 'enabled' : 'off', bytes: 0, tail: Buffer.alloc(0), incomplete: false });

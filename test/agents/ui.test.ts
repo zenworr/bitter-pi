@@ -1,4 +1,5 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { type ExtensionAPI, Theme } from '@earendil-works/pi-coding-agent';
 import {
@@ -31,7 +32,7 @@ function job(fields: Partial<Job> = {}) {
 }
 
 function setup(jobs: Job[] = [], mode: Context['mode'] = 'tui') {
-  const cwd = mkdtempSync(join(process.cwd(), '.ui-test-'));
+  const cwd = mkdtempSync(join(tmpdir(), '.ui-test-'));
   roots.push(cwd);
   vi.stubEnv('PI_CODING_AGENT_DIR', join(cwd, 'global'));
   const hooks: Record<string, (event: unknown, ctx: Context) => unknown> = {};
@@ -67,7 +68,7 @@ function setup(jobs: Job[] = [], mode: Context['mode'] = 'tui') {
   const config = settings(cwd, ctx.isProjectTrusted());
   const app = {
     settings: config, profiles: vi.fn<() => Profile[]>(() => [...profiles(cwd, true).values()]),
-    list: vi.fn(() => jobs), launch: vi.fn(), stop: vi.fn(() => true),
+    list: vi.fn(() => jobs), withSaved: (live: Job[]) => live, launch: vi.fn(), stop: vi.fn(() => true),
     steer: vi.fn(() => true), detach: vi.fn(() => false),
   };
   const view = ui(pi, app);
@@ -103,7 +104,7 @@ describe('Pi input and UI modes', () => {
     expect(screen.onTerminalInput).not.toHaveBeenCalled();
     expect(screen.addAutocompleteProvider).not.toHaveBeenCalled();
     expect(app.launch).not.toHaveBeenCalled();
-    expect(widgets.get('subagents')).toEqual(['@explore 0:00']);
+    expect(widgets.get('subagents')).toEqual(['@explore 0s']);
     expect(screen.setWidget).toHaveBeenCalledOnce();
     expect(screen.setWidget.mock.calls.every(([, value]) => Array.isArray(value))).toBe(true);
     expect(screen.setStatus).toHaveBeenCalledWith('subagents', '1 active · /agents');
@@ -136,7 +137,7 @@ describe('fleet', () => {
     refresh();
     expect(screen.setWidget).toHaveBeenCalledExactlyOnceWith('bitter:activity', expect.any(Function), { placement: 'aboveEditor' });
     expect(roster().render(80).map(stripTerminalSequences)).toEqual([
-      '● @explore', expect.stringMatching(/^● @helper .*0:00$/),
+      '● @explore', expect.stringMatching(/^● @helper .*0s$/),
     ]);
     expect(screen.setStatus).toHaveBeenCalledWith('subagents', 'ctrl+b detach');
     expect(key('\x02')).toBeUndefined();
@@ -196,10 +197,10 @@ describe('fleet', () => {
     const draw = (width: number) => roster().render(width).map(stripTerminalSequences);
     expect(screen.setStatus).not.toHaveBeenCalled();
     expect(key('\x1b[B')).toEqual({ consume: true });
-    expect(draw(20)[0]).toMatch(/● @scout +4:01$/);
-    expect(draw(40)[0]).toMatch(/^● @scout +2↻ +24⚙ +68k +32% +4:01$/);
-    expect(draw(60)[0]).toMatch(/@scout +Very long.*2↻ +24⚙ +68k +32% +4:01$/);
-    expect(draw(80)[0]).toMatch(/@scout +Very long.*2 turns +24 tools +68k tok +32% ctx +4:01$/);
+    expect(draw(20)[0]).toMatch(/● @scout +4m 1s$/);
+    expect(draw(40)[0]).toMatch(/^● @scout +2↻ +24⚙ +68k +32% +4m 1s$/);
+    expect(draw(60)[0]).toMatch(/@scout +Very long.*2↻ +24⚙ +68k +32% +4m 1s$/);
+    expect(draw(80)[0]).toMatch(/@scout +Very long.*2 turns +24 tools +68k tok +32% ctx +4m 1s$/);
     expect(draw(80).slice(0, 3).map(l => l.indexOf('turns'))).toEqual(Array(3).fill(draw(80)[0].indexOf('turns')));
     expect(draw(160).at(-1)).toBe('  +4 agents');
     for (let width = 0; width <= 180; width++) {
@@ -231,7 +232,7 @@ describe('fleet', () => {
     expect(line).not.toContain('\x1b[31m');
     expect(stripTerminalSequences(line)).toMatch(/@探索🧭 +red line/);
     expect(stripTerminalSequences(queued)).toMatch(/^○ ↳ 子 任务 .*queued$/);
-    expect(queued).not.toMatch(/private|turns|tools|0:00/);
+    expect(queued).not.toMatch(/private|turns|tools|0s/);
     expect(stripTerminalSequences(compact)).toBe('● ↳ nested');
     for (let width = 0; width < 100; width++) {
       for (const l of roster().render(width)) expect(visibleWidth(l)).toBeLessThanOrEqual(width);
@@ -245,7 +246,7 @@ describe('fleet', () => {
     refresh();
     const component = roster();
     const first = component.render(80);
-    expect(stripTerminalSequences(first[0])).toContain('0:59');
+    expect(stripTerminalSequences(first[0])).toContain('59s');
     work.lastTool = 'grep';
     work.usage = { totalTokens: 9000 } as Job['usage'];
     refresh();
@@ -256,11 +257,11 @@ describe('fleet', () => {
     expect(component.render(10)).toBe(narrow);
     component.invalidate();
     expect(component.render(10)).not.toBe(narrow);
-    expect(stripTerminalSequences(component.render(80)[0])).toMatch(/^● @explore .*0:59$/);
+    expect(stripTerminalSequences(component.render(80)[0])).toMatch(/^● @explore .*59s$/);
     Object.assign(work, { turns: 8, runTools: 17, runTokens: 12000, contextPercent: 48.3 });
     clock.mockReturnValue(60_000);
     const minute = component.render(80);
-    expect(stripTerminalSequences(minute[0])).toMatch(/8 turns +17 tools +12k tok +48% ctx +1:00$/);
+    expect(stripTerminalSequences(minute[0])).toMatch(/8 turns +17 tools +12k tok +48% ctx +1m 0s$/);
     for (const tool of ['grep', 'read', undefined, 'job_watch', undefined]) {
       work.lastTool = tool;
       refresh();
@@ -270,7 +271,7 @@ describe('fleet', () => {
     clock.mockReturnValue(61_000);
     refresh();
     expect(tui.requestRender).not.toHaveBeenCalled();
-    expect(stripTerminalSequences(component.render(80)[0])).toMatch(/@explore .*1:01$/);
+    expect(stripTerminalSequences(component.render(80)[0])).toMatch(/@explore .*1m 1s$/);
     expect(screen.setWidget).toHaveBeenCalledOnce();
     expect(screen.setStatus).not.toHaveBeenCalled();
     dispose();
@@ -290,7 +291,7 @@ describe('fleet', () => {
     expect(vi.getTimerCount()).toBe(initial);
     app.detach.mockImplementation(() => work.background = true);
     expect(key('\x02')).toEqual({ consume: true });
-    expect(stripTerminalSequences(roster().render(80)[0])).toMatch(/Find things .*0:00$/);
+    expect(stripTerminalSequences(roster().render(80)[0])).toMatch(/Find things .*0s$/);
     expect(vi.getTimerCount()).toBe(initial + 1);
     expect(screen.setStatus).toHaveBeenLastCalledWith('subagents', undefined);
   });
@@ -308,14 +309,14 @@ describe('fleet', () => {
     expect(vi.getTimerCount()).toBe(initial + 1);
     expect(tui.requestRender).not.toHaveBeenCalled();
     expect(roster().render(80).map(stripTerminalSequences)).toEqual([
-      expect.stringMatching(/@explore .*0:01$/), expect.stringMatching(/@other .*0:01$/),
+      expect.stringMatching(/@explore .*1s$/), expect.stringMatching(/@other .*1s$/),
     ]);
     vi.advanceTimersByTime(500);
     roster().render(80); // A frame at a wall-clock boundary must not hide the next tick.
     vi.advanceTimersByTime(500);
     expect(tui.requestRender).toHaveBeenCalledOnce();
     expect(roster().render(80).map(stripTerminalSequences)).toEqual([
-      expect.stringMatching(/@explore .*0:02$/), expect.stringMatching(/@other .*0:02$/),
+      expect.stringMatching(/@explore .*2s$/), expect.stringMatching(/@other .*2s$/),
     ]);
     app.settings.widgetMode = 'off';
     refresh();
@@ -338,7 +339,7 @@ describe('fleet', () => {
     app.settings.showModel = true;
     refresh();
     const component = roster();
-    expect(stripTerminalSequences(component.render(80)[0])).toMatch(/@explore +m+… .*0:00$/);
+    expect(stripTerminalSequences(component.render(80)[0])).toMatch(/@explore +m+… .*0s$/);
     work.background = false;
     refresh();
     const names = component.render(80);
@@ -356,7 +357,7 @@ describe('fleet', () => {
     expect(widgets.get('subagents')).toEqual(['@explore', '@helper queued']);
     app.settings.widgetMode = 'all';
     refresh();
-    expect(widgets.get('subagents')).toEqual(['@explore 0:00', '@helper queued']);
+    expect(widgets.get('subagents')).toEqual(['@explore 0s', '@helper queued']);
     app.settings.widgetMode = 'off';
     refresh();
     expect(widgets.get('subagents')).toBeUndefined();
@@ -372,10 +373,10 @@ describe('fleet', () => {
     work.lastTool = 'grep';
     refresh();
     expect(screen.setWidget).toHaveBeenCalledOnce();
-    expect(screen.setWidget).toHaveBeenLastCalledWith('subagents', ['@explore 0:00']);
+    expect(screen.setWidget).toHaveBeenLastCalledWith('subagents', ['@explore 0s']);
     clock.mockReturnValue(work.startedAt + 1000);
     refresh();
-    expect(screen.setWidget).toHaveBeenLastCalledWith('subagents', ['@explore 0:01']);
+    expect(screen.setWidget).toHaveBeenLastCalledWith('subagents', ['@explore 1s']);
     dispose();
     dispose();
     expect(screen.setWidget).toHaveBeenCalledTimes(3);
@@ -391,8 +392,8 @@ describe('fleet', () => {
     Object.assign(app.settings, { widgetMode: 'all', showCost: true, showModel: true });
     refresh();
     expect(screen.setWidget).toHaveBeenCalledWith('bitter:activity', expect.any(Function), { placement: 'aboveEditor' });
-    expect(stripTerminalSequences(roster().render(100)[0])).toMatch(/@explore +<\$0.01 my-model Find things .*0:00$/);
-    expect(stripTerminalSequences(roster().render(16)[0])).toMatch(/^● @explore +0:00$/);
+    expect(stripTerminalSequences(roster().render(100)[0])).toMatch(/@explore +<\$0.01 my-model Find things .*0s$/);
+    expect(stripTerminalSequences(roster().render(16)[0])).toMatch(/^● @explore +0s$/);
     await menu();
     expect(screen.frames[0].join('\n')).toMatch(/Find things[\s\S]*grep · my-model:high.*<\$0.01/);
     app.settings.widgetMode = 'background';
@@ -401,7 +402,7 @@ describe('fleet', () => {
     live.background = true;
     app.settings.showCost = false;
     refresh();
-    expect(stripTerminalSequences(roster().render(80)[0])).toMatch(/@explore +my-model .*0:00$/);
+    expect(stripTerminalSequences(roster().render(80)[0])).toMatch(/@explore +my-model .*0s$/);
     app.settings.widgetMode = 'off';
     refresh();
     expect(widgets.get('bitter:activity')).toBeUndefined();

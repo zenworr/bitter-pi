@@ -2,9 +2,9 @@ import { setImmediate } from 'node:timers/promises';
 import type { SessionEntry } from '@earendil-works/pi-coding-agent';
 import { messageRows } from './pi-transcript.mjs';
 
-export const transcriptDescription = 'Read-only JSONL, oldest first, including entries from before compaction. Returns the file path and row count. ' +
-  'Each row has id, timestamp and role. Roles user, assistant and custom carry text; bashExecution includes command and output text. ' +
-  'Tool calls are separate toolCall rows (tool, arguments), linked by callId to toolResult rows (tool, text, error).';
+export const transcriptDescription = 'Read-only JSONL path and row count, oldest first, including pre-compaction history. ' +
+  'Rows have id, timestamp and role: user/assistant/custom (text), bashExecution (command, text), ' +
+  'toolCall (tool, arguments) linked by callId to toolResult (tool, text, error), or compaction (method: native or text, tokensBefore).';
 
 export async function* transcript(entries: Iterable<SessionEntry>, stats: { count: number }, signal: AbortSignal) {
   // FileHandle.writeFile consumes each chunk before asking for the next.

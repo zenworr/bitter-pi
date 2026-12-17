@@ -2,15 +2,23 @@
 /** @import { Theme, ToolRenderers } from '@earendil-works/pi-coding-agent' */
 /** @import { Component } from '@earendil-works/pi-tui' */
 
+/** @param {number} ms */
+function elapsed(ms) {
+  if (!Number.isFinite(ms)) return '—';
+  const seconds = Math.max(0, Math.floor(ms / 1000));
+  if (seconds < 60) return `${seconds}s`;
+  const minutes = Math.floor(seconds / 60);
+  const tail = `${minutes % 60}m ${seconds % 60}s`;
+  if (minutes < 60) return tail;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours}h ${tail}`;
+  return `${Math.floor(hours / 24)}d ${hours % 24}h ${minutes % 60}m`;
+}
+
 /** @param {typeof import('@earendil-works/pi-tui')} tui */
 module.exports = function display(tui) {
   const { Text, stripTerminalSequences, truncateToWidth, visibleWidth } = tui;
   const maxRows = 8;
-  /** @param {number} ms */
-  function elapsed(ms) {
-    const seconds = Math.max(0, Math.floor(ms / 1000));
-    return Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0');
-  }
   /** @param {number | null} [usd] */
   const money = (usd) => usd == null || !Number.isFinite(usd) || usd < 0 ? '—' : usd > 0 && usd < 0.01 ? '<$0.01' : '$' + usd.toFixed(2);
   /** @param {number} n */
@@ -115,3 +123,4 @@ module.exports = function display(tui) {
   }
   return { maxRows, elapsed, short, cell, money, clipped, single, plain, clean, digits, card, transcriptCard, hints, validation };
 };
+module.exports.elapsed = elapsed;

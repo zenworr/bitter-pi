@@ -17,13 +17,12 @@ function standalone(ctx: ExtensionContext, id: string) {
   return false;
 }
 
-type Request = { instructions?: string; outcome?: string; settlingSession?: string; deferred?: AbortSignal };
 const success = 'Context compacted.';
 const failure = (message: string) => `Compaction failed: ${message.slice(0, 1000)}`;
 
 export function registerCompact(pi: ExtensionAPI) {
   const dispatch = 'bitter-session-continue';
-  let pending: Request | undefined;
+  let pending: { outcome?: string } | undefined;
   let ready: string | undefined;
   // A host may not bind command waitForIdle, and Pi can become idle between
   // consecutive cuts. Keep the dispatch alive through the final settled run.
@@ -36,15 +35,15 @@ export function registerCompact(pi: ExtensionAPI) {
   pi.registerTool({
     ...compactCard,
     name: 'compact', label: 'Compact session', exposure: 'model-only',
-    description: 'Requests compaction of this session’s context as the final action of this turn. Pi starts one follow-up turn with the result, even if compaction fails. Cancellation, new input or navigation can prevent that follow-up. Only standalone calls are supported, not batches or Code Mode scripts.',
-    parameters: Type.Object({ instructions: Type.Optional(Type.String({ description: 'Optional summary instructions. With Bitter Pi Checkpoints, providing instructions selects a text summary instead of a native checkpoint.' })) }),
-    async execute(id, { instructions }, signal, _update, ctx) {
+    description: 'Compact context as the final action of this turn. Call alone, not in a batch or Code Mode. Pi resumes once with the result, even on failure, unless cancelled or superseded by input or navigation.',
+    parameters: Type.Object({}, { additionalProperties: false }),
+    async execute(id, _args, signal, _update, ctx) {
       signal?.throwIfAborted();
       if (pending || !standalone(ctx, id)) throw new Error('Call compact alone, not in a batch or script.');
       if (ctx.hasPendingMessages()) throw new Error('Handle pending messages before compacting.');
       if (!pi.getCommands().some(c => c.source === 'extension' && c.name === dispatch))
         throw new Error('Session continuation command unavailable or ambiguous.');
-      pending = { instructions: instructions?.trim() || undefined };
+      pending = {};
       return { content: [{ type: 'text', text: 'Compaction requested at the end of this run.' }], details: {}, terminate: true };
     },
   });
@@ -55,29 +54,9 @@ export function registerCompact(pi: ExtensionAPI) {
   pi.on('session_before_fork', clear);
   pi.on('session_before_tree', clear);
   pi.on('session_shutdown', () => { clear(); finish(); });
-  // Threshold compaction ignores customInstructions in Pi 1.10. Defer only
-  // our own instructed cut to the normal manual path at settlement.
-  // Checkpoints must skip that threshold request even if it runs first.
-  // Steering can trigger a real threshold cut *before* the next turn_start.
-  pi.on('agent_end', (_, ctx) => {
-    if (pending?.instructions) pending.settlingSession = ctx.sessionManager.getSessionId();
-  });
-  pi.events?.on('bitter-pi:pending-text-cut', query => {
-    if (pending?.settlingSession && query instanceof Set) query.add(pending.settlingSession);
-  });
-  pi.on('session_before_compact', ({ reason, signal }) => {
-    if (reason === 'threshold' && pending?.settlingSession && !signal.aborted) {
-      pending.deferred = signal;
-      return { cancel: true };
-    }
-  });
   // Pi may already compact at the threshold before reaching agent_settled.
   pi.on('session_compact', () => { if (pending) pending.outcome = success; });
   pi.on('session_compact_failed', event => {
-    if (event.aborted && event.reason === 'threshold' && pending?.deferred && !pending.deferred.aborted) {
-      pending.deferred = undefined;
-      return;
-    }
     if (event.aborted) clear();
     else if (pending) pending.outcome = event.errorMessage || 'Compaction failed.';
   });
@@ -104,8 +83,7 @@ export function registerCompact(pi: ExtensionAPI) {
       // Manual compaction waits for idle. Here Pi is idle but still defers a
       // triggered message until all settlement handlers return (also in print).
       const content = request.outcome ?? await new Promise<string>(resolve => {
-        ctx.compact({ customInstructions: request.instructions,
-          onComplete: () => resolve(success), onError: error => resolve(failure(error.message)) });
+        ctx.compact({ onComplete: () => resolve(success), onError: error => resolve(failure(error.message)) });
       });
       if (pending === request && ctx.isIdle() && !ctx.hasPendingMessages()) {
         ready = content;

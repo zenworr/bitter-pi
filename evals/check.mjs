@@ -105,8 +105,7 @@ export async function check(load, surface) {
         assert.equal(change({ cursor: 0 }), !args.view && !args.cursor, id);
         assert.equal(change({ view: 'status' }), args.view === 'status', id);
       }
-      if (id === 'active') assert(change({ includeFinished: false }) && !change({ includeFinished: true }));
-      if (id === 'page') assert(!change({ after: 'other' }) && !change({ includeFinished: false }));
+      if (id === 'saved') assert(!change({ agent_id: 'one' }));
       if (id === 'terra') assert(!change({ model: 'example/astra' }));
     }
     for (const row of pairs) await checkPair(row);

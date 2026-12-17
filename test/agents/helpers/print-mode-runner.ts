@@ -24,6 +24,8 @@ export async function execute(parent: AgentSession, name: string, args: object =
   return result.structuredContent;
 }
 
+export { listing } from '../../shared/listing.mjs';
+
 // A restart reuses the project and Pi home but not the session, loader or model runtime.
 export function project(settings: Record<string, unknown> = {}) {
   const root = mkdtempSync(join(tmpdir(), 'agents-sdk-'));

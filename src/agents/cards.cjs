@@ -103,6 +103,10 @@ module.exports = function agentCards({ truncateToWidth, wrapTextWithAnsi }, disp
     };
   }
 
+  /** @param {unknown} minutes */
+  const budget = minutes => typeof minutes === 'number' && minutes > 0
+    ? 'wrap-up after ' + elapsed(Math.min(minutes * 60000, 2 ** 31 - 1)) : '';
+
   /** @param {Kind} kind @returns {ToolRenderers} */
   function renderers(kind) {
     return {
@@ -117,9 +121,8 @@ module.exports = function agentCards({ truncateToWidth, wrapTextWithAnsi }, disp
         const who = target(a), description = kind === 'agent' && line(a.description);
         const heading = [theme.fg('dim', '…') + ' ' + theme.fg('toolTitle', title(kind, a)),
           who && theme.fg('accent', who), description && theme.fg('muted', description)].filter(Boolean).join('  ');
-        const budget = kind === 'agent' && typeof a.max_minutes === 'number' && a.max_minutes > 0
-          ? theme.fg('dim', ' · wrap-up after ' + elapsed(Math.min(a.max_minutes * 60000, 2 ** 31 - 1))) : '';
-        return card(theme, heading + budget, '', limit == null ? '' : 'limit ' + elapsed(limit), start, limit);
+        const wrap = kind === 'agent' ? budget(a.max_minutes) : '';
+        return card(theme, heading + (wrap && theme.fg('dim', ' · ' + wrap)), '', limit == null ? '' : 'limit ' + elapsed(limit), start, limit);
       },
       renderResult(result, options, theme, ctx) {
         if (options.isPartial) return empty;
@@ -137,7 +140,6 @@ module.exports = function agentCards({ truncateToWidth, wrapTextWithAnsi }, disp
         if (batch) {
           for (const k of batch) fields.push(theme.fg(marks[k][0], `${d.counts[k]} ${k}`));
           if (d.partial) fields.push(theme.fg('warning', 'partial output'));
-          if (!batch.length) fields.push(theme.fg('muted', 'No live or recent agents'));
         } else {
           const name = line(d.name), who = name ? '@' + name : target(a);
           const background = kind === 'agent' && text.startsWith('Agent ID: ');
@@ -150,8 +152,8 @@ module.exports = function agentCards({ truncateToWidth, wrapTextWithAnsi }, disp
           const description = kind === 'agent' && (background || !size) && line(a.description);
           if (description) fields.push(theme.fg('muted', description));
           if (Number.isSafeInteger(d.tokens) && d.tokens > 0) fields.push(theme.fg('dim', short(d.tokens) + ' tok lifetime'));
-          if (background && typeof a.max_minutes === 'number' && a.max_minutes > 0)
-            fields.push(theme.fg('dim', 'wrap-up after ' + elapsed(Math.min(a.max_minutes * 60000, 2 ** 31 - 1))));
+          const wrap = background && budget(a.max_minutes);
+          if (wrap) fields.push(theme.fg('dim', wrap));
           if (!options.expanded) {
             const start = text.length - size;
             const preview = size ? line(text.slice(start, start + 320)) : ctx.isError ? line(text.slice(0, 320)) : '';

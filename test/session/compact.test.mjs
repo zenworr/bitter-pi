@@ -43,14 +43,22 @@ test('ordinary prompt declares standalone compaction and continuation without tr
   assert.match(declaration.description, /alone|standalone|by itself/i);
   assert.match(declaration.description, /last|final/i);
   assert.match(declaration.description, /follow-up|continue|resume/i);
-  assert.deepEqual(Object.keys(declaration.parameters.properties), ['instructions']);
-  assert.equal(declaration.parameters.properties.instructions.type, 'string');
-  assert.deepEqual(declaration.parameters.required ?? [], []);
-  const help = `${declaration.description} ${declaration.parameters.properties.instructions.description}`;
-  assert.doesNotMatch(help, /quota|cost|charge/i);
-  assert.match(help, /checkpoints/i);
-  assert.match(help, /text/i);
+  assert.deepEqual(declaration.parameters.properties, {});
+  assert.equal(declaration.parameters.additionalProperties, false);
+  assert.doesNotMatch(declaration.description, /instructions|quota|cost|charge/i);
 });
+
+for (const args of [{ instructions: 'Retain X203' }, { extra: true }]) {
+  test(`rejects ${Object.keys(args)[0]} without ending the run`, async t => {
+    const f = await compactFixture(t, { checkpoints: true, replies: [batch(compact(args))] });
+    await f.run();
+    assertNoRequest(f);
+    assert.equal(f.results[0].isError, true);
+    assert.match(text(f.results[0]), /unknown field/);
+    assert.equal(f.events.filter(e => e.type === 'agent_start').length, 1);
+    assert.equal(f.chats.length, 2);
+  });
+}
 
 test('a user /bitter-session-continue during the active continuation cannot release the original prompt', async t => {
   let commandReturned = false;
@@ -78,7 +86,6 @@ for (const checkpoints of [false, true]) {
     const f = await compactFixture(t, { checkpoints });
     await f.run();
     assert.match(assertContinuation(f), /compact/i);
-    assert.deepEqual(f.instructions, [undefined]);
     assert.equal(f.cuts.length, 1);
     assert.equal(f.cuts[0].fromHook, checkpoints);
     assert.equal(f.continuations[0].parentId, f.cuts[0].id);
@@ -103,12 +110,11 @@ for (const checkpoints of [false, true]) {
     assertContinuation(f);
   });
 
-  test(`${mode}: custom instructions reach Pi's text summary, not a native checkpoint`, async t => {
-    const instructions = 'Retain the migration number X203';
-    const f = await compactFixture(t, { checkpoints, replies: [batch(compact({ instructions }))] });
+  test(`${mode}: manual /compact instructions reach Pi's text summary`, async t => {
+    const f = await compactFixture(t, { checkpoints, replies: [] });
     await f.run();
-    assertContinuation(f);
-    assert.deepEqual(f.instructions, [instructions]);
+    await f.session.compact('Retain the migration number X203');
+    assert.equal(f.continuations.length, 0);
     assert.equal(f.native.length, 0);
     assert.equal(f.summaries.length, 1);
     assert.match(f.summaries[0], /Archived task Z71[\s\S]*Retain the migration number X203/);
@@ -116,32 +122,16 @@ for (const checkpoints of [false, true]) {
     assert.equal(f.cuts[0].usage.totalTokens, 100);
   });
 
-  test(`${mode}: threshold defers to explicit instructions without a second summary`, async t => {
-    const instructions = 'Preserve the exact marker Z71';
-    const f = await compactFixture(t, { checkpoints, replies: [{ ...batch(compact({ instructions })), tokens: 9200 }] });
-    await f.run();
-    assert.deepEqual(starts(f), ['threshold', 'manual']);
-    assert.deepEqual(f.instructions, [undefined, instructions]);
-    assert.equal(f.native.length, 0);
-    assert.equal(f.summaries.length, 1);
-    assert(f.summaries[0].includes(instructions));
-    assert.equal(f.cuts.length, 1);
-    assert.equal(f.continuations.length, 1);
-    assert.equal(f.chats.length, 2);
-    assert.equal(text(f.chats[1].at(-1)), 'Context compacted.');
-  });
-
   test(`${mode}: failed summarization continues once without a second attempt`, async t => {
-    const f = await compactFixture(t, {
-      checkpoints, fail: true, replies: [batch(compact({ instructions: 'Retain open tasks' }))],
-    });
+    const f = await compactFixture(t, { checkpoints, fail: true });
     await f.run();
     assert.match(assertContinuation(f), /fail|error/i);
     const end = f.events.find(e => e.type === 'compaction_end');
     assert.equal(end.aborted, false);
     assert.match(end.errorMessage, /fixture summary error/);
     assert.equal(f.summaries.length, 1);
-    assert.equal(f.native.length + f.cuts.length, 0);
+    assert.equal(f.native.length, Number(checkpoints));
+    assert.equal(f.cuts.length, 0);
     assert.match(JSON.stringify(f.chats[1]), /Archived task Z71/);
   });
 
@@ -264,23 +254,6 @@ test('abort the tool run before settlement', async t => {
   assertNoRequest(f);
 });
 
-test('Session first: cancelling the deferred text cut does not resume or suppress the next native cut', async t => {
-  const f = await compactFixture(t, {
-    checkpoints: true, sessionFirst: true,
-    replies: [{ ...batch(compact({ instructions: 'Keep X203' })), tokens: 9200 }],
-    onSummary() { if (f.chats.length === 1 && !f.native.length) f.session.abortCompaction(); },
-  });
-  await f.run();
-  assert.deepEqual(starts(f), ['threshold', 'manual']);
-  assert.equal(f.summaries.length, 1);
-  assert.equal(f.native.length + f.cuts.length + f.continuations.length, 0);
-  f.replies.push({ content: 'Done' });
-  await f.run();
-  assert.equal(f.native.length, 1);
-  assert.equal(f.cuts.length, 1);
-  assert.equal(f.chats.length, 2);
-});
-
 test('failed threshold compaction resumes once without adding a manual retry', async t => {
   const f = await compactFixture(t, { fail: true, replies: [threshold()] });
   await f.run();
@@ -295,23 +268,19 @@ test('failed threshold compaction resumes once without adding a manual retry', a
   assert.match(text(f.chats[1].at(-1)), /fail|error/i);
 });
 
-for (const instructions of [undefined, 'Preserve the marker']) {
-  test('abort an intervening auto-compaction without a manual fallback' + (instructions ? ' (custom)' : ''), async t => {
-    const f = await compactFixture(t, { replies: [{ ...batch(compact({ instructions })), tokens: 9200 }] });
-    f.session.subscribe(e => { if (e.type === 'compaction_start') f.session.abortCompaction(); });
-    await f.run();
-    assert.deepEqual(starts(f), ['threshold']);
-    assert.equal(f.events.find(e => e.type === 'compaction_end').aborted, true);
-    assert.equal(f.chats.length, 1);
-    assert.equal(f.cuts.length + f.continuations.length, 0);
-  });
-}
+test('abort an intervening auto-compaction without a manual fallback', async t => {
+  const f = await compactFixture(t, { replies: [threshold()] });
+  f.session.subscribe(e => { if (e.type === 'compaction_start') f.session.abortCompaction(); });
+  await f.run();
+  assert.deepEqual(starts(f), ['threshold']);
+  assert.equal(f.events.find(e => e.type === 'compaction_end').aborted, true);
+  assert.equal(f.chats.length, 1);
+  assert.equal(f.cuts.length + f.continuations.length, 0);
+});
 
 for (const checkpoints of [false, true]) {
-  test(`steering supersedes instructions but keeps the threshold cut (Checkpoints: ${checkpoints})`, async t => {
-    const f = await compactFixture(t, {
-      checkpoints, replies: [{ ...batch(compact({ instructions: 'Superseded' })), tokens: 9200 }],
-    });
+  test(`steering supersedes continuation but keeps the threshold cut (Checkpoints: ${checkpoints})`, async t => {
+    const f = await compactFixture(t, { checkpoints, replies: [threshold()] });
     let sent;
     f.session.subscribe(e => { if (e.type === 'tool_execution_end') sent = f.session.steer('Revised task'); });
     await f.run();

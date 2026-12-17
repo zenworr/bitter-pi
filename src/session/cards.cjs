@@ -2,24 +2,24 @@
 /** @import { Snapshot } from './info.ts' */
 
 /** @param {typeof import('@earendil-works/pi-tui')} tui @param {import('../shared/activity.ts').Display} display */
-module.exports = function sessionCards({ Text }, display) {
-  const { elapsed, short, money, card, clean, clipped, digits, plain, single } = display;
+module.exports = function sessionCards({ Text, truncateToWidth, visibleWidth }, display) {
+  const { elapsed, short, money, card, clean, clipped, digits, single } = display;
   /** @param {unknown} value @returns {value is number} */
   const valid = (value) => typeof value === 'number' && Number.isFinite(value) && value >= 0;
   /** @param {number | null} s */
   const duration = (s) => valid(s) ? elapsed(s * 1000) : '—';
-  /** @param {Snapshot['usage']['sinceInput']} scope */
-  function cost(scope) {
-    const direct = scope?.direct.costUsd, child = scope?.subagents?.costUsd;
-    if (!valid(direct) || (scope?.subagents && !valid(child))) return '—';
-    return money(direct + (child ?? 0));
+  /** @typedef {Snapshot['usage']['sinceInput']} Scope */
+  /** @param {Scope} scope @param {keyof Snapshot['usage']['session']['direct']} key */
+  function total(scope, key) {
+    const direct = scope?.direct[key], agents = scope?.subagents;
+    if (!valid(direct)) return null;
+    if (!agents) return direct;
+    return valid(agents[key]) ? direct + agents[key] : null;
   }
 
-  const compactCard = card('Compaction', (text, theme, expanded, args) => {
+  const compactCard = card('Compaction', (text, theme) => {
     if (!text.startsWith('Compaction requested')) throw Error();
-    const title = theme.fg('accent', '↗ ') + theme.fg('muted', 'Compaction requested');
-    const instructions = expanded && plain(args.instructions).slice(0, 4096);
-    return instructions ? new Text(title + '\n' + instructions, 0, 0) : single(title);
+    return single(theme.fg('accent', '↗ ') + theme.fg('muted', 'Compaction requested'));
   });
 
   const sessionCard = card('Session', (text, theme, expanded) => {
@@ -28,7 +28,11 @@ module.exports = function sessionCards({ Text }, display) {
     const pct = valid(used) && valid(window) && window > 0 ? 100 * used / window : undefined;
     const percent = pct == null ? '—' : `${Math.round(pct)}%`;
     const paint = theme.fg.bind(theme);
-    const title = paint('accent', '◆ Session  ') + paint('text', clean(model.id) || '—') + paint('dim', ` · ${clean(model.thinking) || '—'} · ${duration(time.sessionDurationSeconds)}`);
+    const head = paint('accent', '◆ Session  ');
+    const id = paint('text', clean(model.id) || '—');
+    const modelName = id + paint('dim', ` · ${clean(model.thinking) || '—'}`);
+    const age = duration(time.sessionDurationSeconds);
+    const { sinceInput, session } = usage;
     /** @param {string} name */
     const label = (name) => paint('muted', '  ' + name.padEnd(9));
     if (!expanded) {
@@ -39,13 +43,22 @@ module.exports = function sessionCards({ Text }, display) {
       const tokens = (n) => valid(n) ? short(n) : '—';
       const stats = paint(color, percent) + ` · ${tokens(used)} / ${tokens(window)}`;
       const cuts = paint('dim', ` · ${digits(compactions.count)} compaction${compactions.count === 1 ? '' : 's'}`);
-      const since = cost(usage.sinceInput), total = cost(usage.session);
-      return clipped(w => [
-        title,
-        label('Context') + (w >= 58 && pct != null ? bar : '') + stats + (w >= 50 ? cuts : ''),
-        label('Cost') + (w < 46 ? total + paint('dim', ' session') : since + paint('dim', ' since input · ') + total + paint('dim', ' session')),
-      ]);
+      const since = money(total(sinceInput, 'costUsd')), all = money(total(session, 'costUsd'));
+      const cost = label('Est. USD'), sessionOnly = all + paint('dim', ' session');
+      const both = cost + since + paint('dim', ' since input · ') + sessionOnly;
+      const agents = session.subagents ? paint('dim', ' incl. agents') : '';
+      return clipped(w => {
+        const room = w - visibleWidth(head) - age.length;
+        const name = room >= 8 ? (visibleWidth(modelName) <= room - 3 ? modelName : truncateToWidth(id, room - 3, '…')) : '';
+        const estimate = visibleWidth(both) <= w ? both : cost + sessionOnly;
+        return [
+          head + (name && name + paint('dim', ' · ')) + (room >= 0 ? paint('dim', age) : ''),
+          label('Context') + (w >= 58 && pct != null ? bar : '') + stats + (w >= 50 ? cuts : ''),
+          estimate + (agents && visibleWidth(estimate + agents) <= w ? agents : ''),
+        ];
+      });
     }
+    const title = head + modelName + paint('dim', ` · ${age}`);
     const { last } = compactions;
     const rows = [title, label('Provider') + (clean(model.provider) || '—'),
       label('Local') + [clean(time.local), clean(time.timezone)].join(' '), label('UTC') + clean(time.utc),
@@ -56,7 +69,7 @@ module.exports = function sessionCards({ Text }, display) {
       label('Cuts') + digits(compactions.count) + (last ? ` · last ${clean(last.timestamp) || '—'} · ${digits(last.tokensBefore)} tokens before` : '')];
     /** @param {string} name @param {string[]} values @param {string} price */
     const columns = (name, values, price) => '  ' + name + values.map(n => n.padStart(11)).join(' ') + ' ' + price.padStart(10);
-    const table = [paint('muted', columns('Direct'.padEnd(11), ['Input', 'Output', 'Cache read', 'Cache write'], 'Cost'))];
+    const table = [paint('muted', columns('Usage'.padEnd(11), ['Input', 'Output', 'Cache read', 'Cache write'], 'Est. USD'))];
     /** @type {string[]} */ const narrow = [];
     /** @param {string} name @param {Snapshot['usage']['lastInference']} [value] */
     function add(name, value) {
@@ -65,17 +78,25 @@ module.exports = function sessionCards({ Text }, display) {
       table.push(columns(paint('accent', name.padEnd(11)), values, price));
       narrow.push('  ' + paint('accent', name) + ' · ' + price, `    In ${values[0]} · Out ${values[1]}`, `    Read ${values[2]} · Write ${values[3]}`);
     }
+    /** @param {string} name @param {Scope} scope */
+    function group(name, scope) {
+      if (!scope?.subagents) return add(name, scope?.direct);
+      add(name, { input: total(scope, 'input'), output: total(scope, 'output'), cacheRead: total(scope, 'cacheRead'),
+        cacheWrite: total(scope, 'cacheWrite'), costUsd: total(scope, 'costUsd') });
+      add('  ↳ Direct', scope.direct);
+      add('  ↳ Agents', scope.subagents);
+    }
     add('Last reply', usage.lastInference);
-    add('Since input', usage.sinceInput?.direct);
-    if (usage.sinceInput?.subagents) add('↳ Agents', usage.sinceInput.subagents);
-    add('Session', usage.session.direct);
-    if (usage.session.subagents) add('↳ Agents', usage.session.subagents);
+    group('Since input', sinceInput);
+    group('Session', session);
+    const note = paint('dim', '  Pi estimates in USD · — unknown');
     const block = new Text('', 0, 0);
     /** @type {boolean | undefined} */ let wide;
     return { invalidate: () => block.invalidate(), render(/** @type {number} */ w) {
+      if (w < 2) return [];
       if (wide !== (w >= 76)) {
         wide = w >= 76;
-        block.setText([...rows, '', ...(wide ? table : narrow)].join('\n'));
+        block.setText([...rows, '', ...(wide ? table : narrow), note].join('\n'));
       }
       return block.render(w);
     } };

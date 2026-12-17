@@ -8,7 +8,9 @@ The name comes from Rich Sutton’s essay [The Bitter Lesson](http://www.incompl
 
 [Jobs](docs/jobs.md) runs Bash commands and Code Mode scripts in the background. A [JavaScript job](docs/jobs.md#javascript-and-mcp) can check a Slack thread through MCP and notify Pi when someone replies, without asking a model to check each time. Open `/jobs` to see the output.
 
-[Agents](docs/agents.md) lets Pi delegate work to subagents, each with its own session. Open `/agents` to follow a conversation, send instructions or stop a run.
+[Agents](docs/agents.md) lets Pi delegate work to subagents, each with its own session. Open `/agents` to follow a conversation, send instructions or resume a saved run.
+
+To search a batch of results, Pi can get a read-only JSONL file of [agent answers](docs/agents.md#results-and-evidence) or [job states and log paths](docs/jobs.md#finding-jobs). It can filter the file locally and bring just the relevant rows into context. Neither tool requires History.
 
 [History](docs/context.md#history) lets the model search the current branch for earlier messages, tool calls and results, even after compaction. [Archive](docs/archive.md) extends that search to other sessions and projects on your machine, including conversations from Codex, Claude Code and OpenCode.
 
@@ -72,18 +74,18 @@ We timed the same configuration change in stock Pi and with all eight extensions
 
 | Previous exchanges | Stock Pi | With Bitter Pi |
 | --- | ---: | ---: |
-| 1,000 | 82 ms | 94 ms |
-| 10,000 | 192 ms | 232 ms |
-| 100,000 | 2.22 s | 2.25 s |
+| 1,000 | 81 ms | 91 ms |
+| 10,000 | 193 ms | 228 ms |
+| 100,000 | 2.32 s | 2.27 s |
 
 These are medians over 22 prompts per configuration. The largest session contained 1,000 compaction records. At that size, both versions could pause noticeably while processing a prompt. The longest pause per prompt was typically about 0.8 seconds in both.
 
-We measured how long Pi took to draw a conversation with 80 tool calls. With Bitter Pi installed, scrolling three lines took about 0.14 ms and adding a line to a streaming reply took about 1.1 ms. These times exclude terminal I/O.
+We measured how long Pi took to draw a conversation with 80 tool calls. With Bitter Pi installed, scrolling three lines took about 0.11 ms and adding a line to a streaming reply took about 1.1 ms. These times exclude terminal I/O.
 
-We ran **32 subagents and eight background jobs** while the main session checked two files. That check took about 57 ms, up from 8 ms without background work. In a separate [scale test](benchmarks/README.md#scale-tests), we raised the default limit of 10 subagents to 256 and ran all 256 concurrently.
+We ran **32 subagents and eight background jobs** while the main session checked two files. That check took about 56 ms, up from 8 ms without background work. In a separate [scale test](benchmarks/README.md#scale-tests), we raised the default limit of 10 subagents to 256 and ran all 256 concurrently.
 
 Two [JavaScript jobs](benchmarks/README.md#sustained-polling) each checked a local MCP thread 1,025 times without a model request. Each held a worker and a separate MCP connection until it returned the new reply.
 
 The [performance report](benchmarks/README.md#active-sessions) also covers startup, memory, prompt size, cache reuse and a 5.86 GB session. These tests measure local overhead, not the quality of the model’s answers.
 
-[Raw measurements](benchmarks/results/0.10.0.jsonl) · [Changelog](CHANGELOG.md) · [MIT license](LICENSE) · [Upstream MIT notice](licenses/pi-subagents.txt)
+[Raw measurements](benchmarks/results/0.11.0.jsonl) · [Changelog](CHANGELOG.md) · [MIT license](LICENSE) · [Upstream MIT notice](licenses/pi-subagents.txt)

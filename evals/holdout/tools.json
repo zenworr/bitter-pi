@@ -30,14 +30,14 @@
     "call": {"name":"agent_result","arguments":{"agent_id":["links","spelling"]}}
   },
   {
-    "id": "page",
-    "prompt": "Continue listing this branch’s jobs, including finished ones. The previous page returned next = `job_00000000-0000-4000-8000-000000000001`.",
-    "call": {"name":"job_list","arguments":{"includeFinished":true,"after":"job_00000000-0000-4000-8000-000000000001"}}
+    "id": "inventory",
+    "prompt": "I lost the IDs of our background builds. Give me the file listing their states and log paths, including completed builds.",
+    "call": {"name":"job_list","arguments":{}}
   },
   {
-    "id": "active",
-    "prompt": "Show me the first page of active background jobs, including any that have finished but still have a notification pending. Leave out other finished jobs.",
-    "call": {"name":"job_list","arguments":{}}
+    "id": "saved",
+    "prompt": "I need to search the final answers from all our reviewers, including those from before the restart. Give me a snapshot without their conversations.",
+    "call": {"name":"agent_result","arguments":{}}
   },
   {
     "id": "late",

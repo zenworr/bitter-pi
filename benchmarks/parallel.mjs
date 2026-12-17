@@ -203,7 +203,9 @@ async function measure({ agents, jobs, samples, cwd, agentDir, home }) {
     assert.deepEqual(charges.map(e => e.usage.totalTokens).sort(), tokens.sort());
 
     for (const { id } of handles) verifyOutput(await tool('job_read', { id, waitSeconds: 10 }), windows, home);
-    assert.deepEqual(await tool('job_list', {}), { items: [] });
+    const inventory = await tool('job_list', {});
+    assert.equal(inventory.count, jobs);
+    assert(!readFileSync(inventory.path, 'utf8').includes('"state":"running"'));
     const busy = windows.filter(w => agents && w.writers.size === jobs && w.reads === agents);
     const fullOverlap = busy.length;
     if (agents) assert(fullOverlap >= samples / 2, `Full overlap on only ${fullOverlap}/${samples} parent prompts`);

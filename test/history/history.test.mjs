@@ -90,6 +90,7 @@ test('a single factual availability note without tool recipes', async (t) => {
   assert.match(text, /oldest first/);
   assert.match(prompt, /path returned by history expires/);
   assert.match(text, /Read-only JSONL/);
+  assert.match(text, /compaction.*native.*text.*tokensBefore/);
   assert.doesNotMatch(text, /\b(?:python|jq|node|rg|bash)\b/i);
 });
 
@@ -117,21 +118,27 @@ test('whole branch in chronological order across compactions, edits and navigati
   sm.appendContextEdit(hidden, null);
   const old = sm.appendMessage(user('old'));
   const tail = sm.appendMessage(user('tail'));
-  sm.appendCompaction('summary', tail, 100);
-  const texts = async () => {
+  const first = sm.appendCompaction('private summary', tail, 100, { metadata: 'private' }, true);
+  const cut = (id, method, tokensBefore) => ({
+    id, timestamp: sm.getEntry(id).timestamp, role: 'compaction', method, tokensBefore,
+  });
+  const rows = async () => {
     const data = await read(await start());
     await files.close('script');
-    return data.map((x) => x.text);
+    return data.map((x) => x.role === 'user' ? x.text : x);
   };
-  assert.deepEqual(await texts(), ['first', 'old', 'tail']);
+  assert.deepEqual(await rows(), ['first', 'old', 'tail', cut(first, 'text', 100)]);
   sm.appendContextEdit(old, null);
-  assert.deepEqual(await texts(), ['first', 'tail']);
-  sm.appendCompaction('cut', null, 100);
-  assert.deepEqual(await texts(), ['first', 'tail']);
+  assert.deepEqual(await rows(), ['first', 'tail', cut(first, 'text', 100)]);
+  const second = sm.appendCompaction('private', null, 200, {
+    native: 'private route', window: { item: { encrypted_content: 'sealed' }, users: ['private prompt'] },
+  }, true);
+  sm.appendCustomEntry('native-compaction:handoff', { id: second, summary: 'private handoff' });
+  assert.deepEqual(await rows(), ['first', 'tail', cut(first, 'text', 100), cut(second, 'native', 200)]);
   sm.branch(sibling);
-  assert.deepEqual(await texts(), ['first', 'sibling']);
-  sm.appendCompaction('other', null, 100);
-  assert.deepEqual(await texts(), ['first', 'sibling']);
+  assert.deepEqual(await rows(), ['first', 'sibling']);
+  const other = sm.appendCompaction('other', null, 0);
+  assert.deepEqual(await rows(), ['first', 'sibling', cut(other, 'text', 0)]);
 });
 
 test('before any cut, preserve interleaved text and arbitrary arguments, without private blocks or excluded commands', async (t) => {
@@ -218,7 +225,7 @@ test('warm reads tolerate concurrent appends without walking the archive; paths 
   assert.notEqual(first.path, next.path);
   assert.equal((await stat(next.path)).ino, info.ino);
   assert(visited <= 5, `walked ${visited} entries`);
-  assert.equal(next.count, 2001);
+  assert.equal(next.count, 2002);
   assert.equal((await read(next)).at(-1).text, 'uncompacted chat');
   assert.equal((await stat(next.path)).mode & 0o777, 0o400);
   await files.close('script');
@@ -297,7 +304,7 @@ test('UTF-8, large lines and edit requests round-trip across byte batches', asyn
   for (let i = 0; i < 2000; i++) sm.appendMessage(user('t\n\t🦊' + i + 'α'.repeat(110)));
   sm.appendCompaction('cut', null, 1);
   const rows = await read(await start());
-  assert.equal(rows.length, 2003);
+  assert.equal(rows.length, 2004);
   assert.equal(rows[0].text, 'first');
   assert.equal(rows[1].text, body);
   assert.deepEqual(rows[2].arguments, { path: 'a', edits: JSON.stringify(edits) });
@@ -332,12 +339,12 @@ test('cancellation or edit during a build does not publish a stale file; later c
   await tick();
   signal.abort();
   await assert.rejects(pending, /abort/i);
-  assert.equal((await other).count, 2501);
+  assert.equal((await other).count, 2502);
   const retry = get('a');
   await tick();
   sm.appendContextEdit(target, null);
   await assert.rejects(retry, /changed/);
-  assert.equal((await get('a')).count, 2500);
+  assert.equal((await get('a')).count, 2501);
 });
 
 test('warm cancellation and shared waiter cancellation do not orphan the active file', async (t) => {

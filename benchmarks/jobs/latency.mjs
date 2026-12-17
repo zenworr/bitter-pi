@@ -43,7 +43,7 @@ for (const workload of ["idle", "output", "concurrent"]) {
       assert.equal(result.exitCode, 0);
       assert.equal(result.cursor, 67108864);
     } else if (workload === "concurrent") {
-      const { items } = jobs.list({});
+      const { items } = jobs.activity();
       assert.equal(items.length, 32);
       assert.ok(items.every(j => j.state === "running" && j.wake === "enabled"));
     }

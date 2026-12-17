@@ -1,5 +1,6 @@
 "use strict";
 const { Text, stripTerminalSequences, truncateToWidth, visibleWidth, wrapTextWithAnsi } = require("./host.cjs");
+const { elapsed } = require("../shared/display.cjs");
 const { clean } = require("./notices.cjs");
 const { DEFAULT_MAX_BYTES } = require("./output.cjs");
 
@@ -61,10 +62,6 @@ function noticeSummary(content, theme, durationMs) {
 
 /** @param {unknown} n @returns {n is number} */
 const valid = n => typeof n === "number" && Number.isSafeInteger(n) && n >= 0;
-
-// Cards also render outside the interactive roster (RPC and saved sessions).
-/** @param {number} ms */
-const elapsed = ms => Math.floor(ms / 60000) + ':' + String(Math.floor(ms / 1000) % 60).padStart(2, '0');
 
 /** @param {number} n */
 function bytes(n) {
@@ -215,19 +212,12 @@ function expand(theme, v, text) {
   const tail = typeof v?.output === "string";
   let payload = v?.output;
   let title = "Output";
-  if (!v || typeof v !== "object" || (!v.id && !Array.isArray(v.items))) {
+  if (typeof v?.path === "string" && valid(v.count)) {
+    if (v.warning) lines.push(theme.fg("warning", oneLine(v.warning)));
+    lines.push(theme.fg("dim", "JSONL: ") + display(v.path));
+  } else if (!v || typeof v !== "object" || !v.id) {
     payload = text;
     title = "Result";
-  } else if (Array.isArray(v.items)) {
-    if (v.warning) lines.push(theme.fg("warning", oneLine(v.warning)));
-    for (const item of v.items.slice(0, previewRows)) {
-      if (!item) continue;
-      lines.push([oneLine(item.label), oneLine(item.state), wakeText(item.wake),
-        item.deliveryError && theme.fg("warning", "/jobs retry"),
-        theme.fg("dim", oneLine(item.id))].filter(Boolean).join(" · "));
-    }
-    clipped = v.items.length > previewRows || !!v.omitted;
-    if (v.next) lines.unshift(theme.fg("dim", "next: ") + oneLine(v.next));
   } else if (text && text.length <= 512 && payload == null && !v.error && !v.deliveryError) {
     // Keep the compact, copyable wire record for handle-only and status results.
     lines.push(theme.fg("dim", display(text)));
@@ -334,19 +324,9 @@ function renderers(key, lookup) {
           : text.startsWith("unavailable:") ? "unavailable" : "failed";
         return show("failed", snapshot.name ??= callName(args, context.executionStarted), [error]);
       }
-      if (key === "list" && Array.isArray(v?.items)) {
-        const n = v.items.length;
-        let finished = 0, pending = 0;
-        for (let i = 0; i < Math.min(n, 1024); i++) {
-          const item = v.items[i];
-          if (item?.state === "finished") item.wake === "pending" ? pending++ : finished++;
-        }
-        const running = n - finished - pending;
-        const counts = [(!n || running) && running + (running === 1 ? " job" : " jobs"),
-          pending && pending + (pending === 1 ? " wake pending" : " wakes pending"),
-          finished && finished + " finished"].filter(Boolean).join(" · ");
-        const fields = v.omitted && valid(v.omitted) ? ["+" + v.omitted + " more"] : v.next ? ["more"] : [];
-        return v.warning ? show("warning", "Cleanup uncertain", [counts, ...fields]) : show("plain", counts, fields);
+      if (key === "list" && typeof v?.path === "string" && valid(v.count)) {
+        const count = v.count + (v.count === 1 ? " job" : " jobs");
+        return v.warning ? show("warning", "Cleanup uncertain", [count]) : show("plain", count);
       }
       if (!v || typeof v.id !== "string" || !v.id) return show("unknown", snapshot.name ??= callName(args, context.executionStarted));
       const name = oneLine(v.label) || oneLine(meta.label) || oneLine(args.label) || shortId(v.id) || "Job";

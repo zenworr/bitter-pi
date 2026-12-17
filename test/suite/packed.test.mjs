@@ -94,7 +94,11 @@ test('the bundled Pi CLI loads the packed suite without a build or node_modules'
       if (replies.length) return replies;
     }`;
   const code = `const job = await tools.job_run({ code: ${JSON.stringify(body)}, timeoutSeconds: 10 });
-    return await tools.job_read({ ...job, waitSeconds: 12 });`;
+    const result = await tools.job_read({ ...job, waitSeconds: 12 });
+    const file = await tools.job_list({});
+    const row = JSON.parse(await tools.read({ path: file.path }));
+    if (file.count !== 1 || row.id !== job.id || row.outputFile !== result.outputFile) throw Error('job snapshot');
+    return result;`;
   writeFileSync(probe, `import { fauxProvider, fauxAssistantMessage as reply, fauxToolCall as call, contentText } from '@earendil-works/pi-ai';
     export default pi => {
       const faux = fauxProvider();

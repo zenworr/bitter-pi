@@ -1,3 +1,4 @@
+import { listing as jobRows } from '../shared/listing.mjs';
 import assert from 'node:assert/strict';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -40,7 +41,7 @@ async function open(t, mode = 'on', config = {}, extra = [], models = false) {
   }
   const start = (code, options) => call('run', { code, ...options });
   const read = job => call('read', { ...job, waitSeconds: 10 });
-  const list = async () => (await call('list', { includeFinished: true })).items;
+  const list = async () => jobRows(await call('list', {}));
   return { cwd, session, call, start, read, list, modelRuntime };
 }
 
@@ -68,7 +69,7 @@ test('Bash-only, stale, and restored declarations enforce the current Code Mode 
 });
 
 for (const mode of ['on', 'only']) test(`job logs, errors and isolated storage in Code Mode ${mode}`, async t => {
-  const { session, start, read } = await open(t, mode);
+  const { session, start, read, list } = await open(t, mode);
   const before = session.sessionManager.getEntryCount();
   const job = await start(`store('v', 17); text('START'); await tools.sleep({seconds:.01}); return load('v')`);
   assert.equal(process.env.PI_CODEMODE_MAX_WORKERS, '3');
@@ -84,6 +85,10 @@ for (const mode of ['on', 'only']) test(`job logs, errors and isolated storage i
   const failure = await read(await start(`if (load('v') != null) throw Error('shared'); text('progress'); throw Error('bail')`));
   assert.equal(failure.reason, 'script_error');
   assert.match(failure.output, /progress[^]*bail/);
+  const row = (await list()).find(r => r.id === failure.id);
+  assert.equal(row.reason, 'script_error');
+  assert.equal(row.outputFile, failure.outputFile);
+  assert.doesNotMatch(JSON.stringify(row), /progress|bail/);
   assert.equal(failure.signal, null);
   assert.equal(failure.exitCode, null);
   assert.equal(session.sessionManager.getEntryCount(), before);
@@ -101,11 +106,44 @@ test('a completed parent cannot retroactively kill a live child; peers cannot in
       try { await tools[name](name === 'job_watch' ? {id,enabled:true} : {id}); throw Error('peer access'); }
       catch(e) { if (!e.message.includes('unknown_handle')) throw e; }
     }
-    return (await tools.job_list({includeFinished:true})).items.length`));
+    return (await tools.job_list({})).count`));
   assert.equal(outsider.reason, 'completed', JSON.stringify(outsider));
   assert.match(outsider.output, /\n0$/);
   assert.equal((await call('cancel', { id: child.id })).changed, true);
   assert.equal((await read({ id: child.id })).reason, 'cancelled');
+});
+
+test('a program can read its own job snapshot until completion without expiring the root list', async t => {
+  const { call, start, read } = await open(t);
+  const root = await call('list', {});
+  const result = await read(await start(`
+    const child = await tools.job_run({command:'printf child'});
+    await tools.job_read({...child,waitSeconds:5});
+    const {path,count} = await tools.job_list({});
+    const row = JSON.parse(await tools.read({path}));
+    if (count !== 1 || row.id !== child.id || row.exitCode !== 0 || 'output' in row) throw Error('wrong row');
+    return {path};`));
+  assert.equal(result.reason, 'completed', JSON.stringify(result));
+  const { path } = JSON.parse(result.output.split('Output:\n')[1]);
+  assert.ok(path && !existsSync(path));
+  assert.deepEqual(jobRows(root), []);
+});
+
+test('a program snapshot survives root settlement but not program cancellation', async t => {
+  const { call, start, read, cwd, session } = await open(t);
+  const job = await start(`
+    const list = await tools.job_list({});
+    await tools.write({path:'snapshot',content:JSON.stringify(list)});
+    await tools.sleep({seconds:60});`);
+  const get = () => JSON.parse(readFileSync(join(cwd, 'snapshot'), 'utf8'));
+  await t.waitFor(() => assert.equal(get().count, 0), { timeout: 5000 });
+  const root = await call('list', {});
+  await session.extensionRunner.emit({ type: 'agent_end', messages: [] });
+  assert.ok(!existsSync(root.path));
+  assert.deepEqual(jobRows(get()), []);
+  await call('cancel', job);
+  assert.equal((await read(job)).reason, 'cancelled');
+  assert.ok(!existsSync(get().path));
 });
 
 test('cancellation traverses completed jobs, revokes wakes and leaves siblings alone', async t => {

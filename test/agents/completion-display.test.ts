@@ -32,7 +32,7 @@ it.each([
   const draw = notice(status);
   const [line] = draw(false);
   expect(line.startsWith(theme.fg(color, symbol))).toBe(true);
-  expect(stripTerminalSequences(line)).toMatch(new RegExp(`^${symbol} @worker-0  Review +24 tools  68k tok  2:14$`));
+  expect(stripTerminalSequences(line)).toMatch(new RegExp(`^${symbol} @worker-0  Review +24 tools  68k tok  2m 14s$`));
   const expanded = draw(true);
   expect(expanded[0].startsWith(theme.fg(color, symbol))).toBe(true);
   expect(expanded.map(s => stripTerminalSequences(s).trimEnd())).toEqual([
@@ -56,9 +56,9 @@ it('prefers run counters and keeps a clean, single row through resizes', () => {
     if (width) expect(plain.startsWith('✓')).toBe(true);
     if (width >= 8) expect(plain.startsWith('✓ @scout')).toBe(true);
   }
-  expect(stripTerminalSequences(row.render(80)[0])).toMatch(/^✓ @scout  Investigate reload behavior 🔎 +1 tool  68k tok  2:14$/);
+  expect(stripTerminalSequences(row.render(80)[0])).toMatch(/^✓ @scout  Investigate reload behavior 🔎 +1 tool  68k tok  2m 14s$/);
   const narrow = row.render(24);
-  expect(stripTerminalSequences(narrow[0])).toBe('✓ @scout  Investi…  2:14');
+  expect(stripTerminalSequences(narrow[0])).toBe('✓ @scout  Inves…  2m 14s');
   row.invalidate();
   expect(row.render(24)).not.toBe(narrow);
   expect(row.render(24)).toEqual(narrow);

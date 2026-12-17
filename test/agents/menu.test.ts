@@ -1,11 +1,14 @@
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Theme } from '@earendil-works/pi-coding-agent';
+import { type ExtensionAPI, Theme } from '@earendil-works/pi-coding-agent';
 import { getKeybindings, stripTerminalSequences, visibleWidth, type Component } from '@earendil-works/pi-tui';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { menu } from '../../src/agents/menu.ts';
+import { Records } from '../../src/agents/records.ts';
+import { ui as panel } from '../../src/agents/ui.ts';
 import { settings } from '../../src/agents/profiles.ts';
-import type { Context, Job, Profile } from '../../src/agents/types.ts';
+import type { Context, Job, Profile, RecordData } from '../../src/agents/types.ts';
 
 const theme = new Theme(
   { accent: 12, text: 15, muted: 7, dim: 8, thinkingXhigh: 13, success: 10, warning: 11, error: 9 } as ConstructorParameters<typeof Theme>[0],
@@ -20,10 +23,10 @@ afterEach(() => {
 });
 function job(id: string, fields: Partial<Job> = {}) {
   return { id, type: 'worker', handle: id, startedAt: 0, turns: 2, description: 'Find things', status: 'running',
-    toolUses: 3, runTools: 2, runTokens: 1200, consumed: false, ...fields } as Job;
+    done: Promise.resolve(), toolUses: 3, runTools: 2, runTokens: 1200, consumed: false, ...fields } as Job;
 }
-function setup(jobs: Job[], profiles: Profile[] = [], ticking = true) {
-  const cwd = mkdtempSync(join(process.cwd(), '.menu-test-'));
+function setup(jobs: Job[], profiles: Profile[] = [], ticking = true, saved: RecordData[] = []) {
+  const cwd = mkdtempSync(join(tmpdir(), '.menu-test-'));
   roots.push(cwd);
   vi.stubEnv('PI_CODING_AGENT_DIR', cwd);
   const tui = { terminal: { rows: 24 }, requestRender: vi.fn() };
@@ -39,9 +42,12 @@ function setup(jobs: Job[], profiles: Profile[] = [], ticking = true) {
     input: vi.fn<Context['ui']['input']>(), confirm: vi.fn(async () => true), notify: vi.fn(),
   };
   const ctx = { cwd, mode: 'tui', hasUI: true, isProjectTrusted: () => false, ui } as unknown as Context;
+  const records = new Records({} as ExtensionAPI);
+  for (const r of saved) records.saved.set(r.id, r);
   const app = { ticking: () => ticking, settings: settings(cwd, false), profiles: vi.fn(() => profiles), list: vi.fn(() => jobs),
+    withSaved: vi.fn((live: Job[]) => records.withSaved(live)),
     steer: vi.fn(() => true), launch: vi.fn(), detach: vi.fn(() => false), stop: vi.fn(() => true) };
-  let update: ((jobs: Job[]) => void) | undefined;
+  let update: ((jobs: RecordData[]) => void) | undefined;
   const done = menu(ctx, app, f => { update = f; });
   const view = () => views.at(-1)!;
   const render = (width = 80) => view().render(width);
@@ -51,19 +57,19 @@ function setup(jobs: Job[], profiles: Profile[] = [], ticking = true) {
   }
   return { ctx, ui, app, key, view, text, render, done, tui, refresh: (next = jobs) => {
     app.list.mockReturnValue(next);
-    update?.(next);
+    update?.(app.withSaved(next));
   } };
 }
 
 describe('/agents', () => {
   it('orders by state then newest, keeps selection by object, and uses the existing repaint clock only', async () => {
     vi.useFakeTimers({ now: 59000 });
-    const first = job('old'), second = job('new', { startedAt: 5000 });
+    const first = job('old', { maxMinutes: 2 }), second = job('new', { startedAt: 5000 });
     const jobs = [job('done', { status: 'completed', completedAt: 4000 }), first,
       job('waiting', { status: 'queued' }), second, job('bad', { status: 'error', completedAt: 5000 })];
     const { app, tui, key, text, render, refresh, done, view } = setup(jobs);
     const frame = render();
-    expect(text()).toMatch(/Running  2\n› ● @new.*\n  ● @old.*0:59\nQueued  1\n  ○ @waiting.*\nRecent  2\n  ✗ @bad.*\n  ✓ @done/);
+    expect(text()).toMatch(/Running  2\n› ● @new.*\n  ● @old.*59s\nQueued  1\n  ○ @waiting.*\nFinished  2\n  ✗ @bad.*\n  ✓ @done/);
     expect(frame[2]).toContain(theme.bold(theme.fg('accent', '› ')));
     refresh();
     expect(render()).toBe(frame);
@@ -71,9 +77,10 @@ describe('/agents', () => {
     expect(render()).not.toBe(frame);
     expect(vi.getTimerCount()).toBe(0);
     vi.advanceTimersByTime(1000);
-    expect(text()).toContain('1:00');
+    expect(text()).toContain('1m 0s');
     expect(tui.requestRender).not.toHaveBeenCalled();
     key(down, enter);
+    expect(text()).toContain('2m 0s + 1m 0s wrap-up');
     Object.assign(first, { status: 'aborted', completedAt: 60000, limit: 'time', sessionFile: 'unread', settled: false });
     refresh();
     expect(text()).toContain('◷ aborted');
@@ -140,6 +147,61 @@ describe('/agents', () => {
     expect(ui.editor).not.toHaveBeenCalled();
   });
 
+  it('shows saved runs beside live parents and children, preferring live duplicates and resuming by identity', async () => {
+    const saved: RecordData = { id: 'old', type: 'worker', handle: 'old', status: 'completed', startedAt: 1, completedAt: 1001,
+      description: 'archived', sessionFile: 'unread', toolUses: 7, usage: { totalTokens: 321 } as Job['usage'] };
+    const parent = job('parent'), child = job('inner', { type: 'nested', owner: parent });
+    const { key, text, ctx, ui, app, done } = setup([parent, child], [], true, [saved, { ...saved, id: parent.id }]);
+    expect(text()).toMatch(/Running  2\n› ● @parent.*\n.*↳ nested.*\nFinished  1\n.*✓ @old/);
+    expect(text()).toContain('3 lifetime tools');
+    key(down, down);
+    expect(text()).toContain('7 lifetime tools');
+    key(enter);
+    expect(text()).toMatch(/Lifetime tools\s+7[\s\S]*Tokens +321/);
+    expect(text()).not.toMatch(/This run|undefined|Steer|Stop|Detach/);
+    ui.editor.mockResolvedValueOnce('continue');
+    key(right, enter);
+    await done;
+    expect(app.launch).toHaveBeenCalledWith(ctx, saved, 'continue');
+  });
+
+  it('shows a legacy cached answer without a live session, invented counters or resume', async () => {
+    const saved: RecordData = { id: 'legacy', type: 'worker', status: 'completed', startedAt: 1,
+      description: 'legacy task', result: 'cached answer' };
+    const { key, text, ui, done } = setup([], [], true, [saved]);
+    expect(text()).toContain('@worker');
+    expect(text()).not.toMatch(/undefined|tools|turns/);
+    key(enter);
+    expect(text()).not.toMatch(/Resume|This run|Lifetime tools|undefined/);
+    key(enter);
+    await vi.waitFor(() => expect(ui.custom).toHaveBeenCalledTimes(2));
+    expect(text()).toContain('cached answer');
+    key(esc);
+    await Promise.resolve();
+    await Promise.resolve();
+    key(esc, esc);
+    await done;
+  });
+
+  it('does not traverse saved records on panel refresh outside the menu', async () => {
+    const saved: RecordData = { id: 'old', type: 'worker', status: 'completed', startedAt: 1, description: 'archived' };
+    const { app, ctx, ui, key, done } = setup([], [], true, [saved]);
+    key(esc);
+    await done;
+    app.withSaved.mockClear();
+    const on = vi.fn(), registerCommand = vi.fn();
+    const view = panel({ on, registerCommand } as unknown as ExtensionAPI, app);
+    const rpc = { ...ctx, mode: 'rpc' };
+    on.mock.calls[0][1]({}, rpc);
+    view.refresh();
+    expect(app.withSaved).not.toHaveBeenCalled();
+    await registerCommand.mock.calls[0][1].handler('', rpc);
+    expect(ui.select.mock.calls[0][1][0]).toContain('archived');
+    view.refresh();
+    expect(app.withSaved).toHaveBeenCalledOnce();
+    view.dispose();
+  });
+
   it('does not offer to resume a finished run without a session', async () => {
     const j = job('old', { status: 'completed', settled: true });
     const { key, text, view, done } = setup([j]);
@@ -154,7 +216,7 @@ describe('/agents', () => {
     vi.useFakeTimers({ now: 59000 });
     const { render, text, key, done } = setup([job('only')], [], false);
     const first = render();
-    expect(text()).not.toContain('0:59');
+    expect(text()).not.toContain('59s');
     vi.advanceTimersByTime(60000);
     expect(render()).toBe(first);
     key(enter);

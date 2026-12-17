@@ -48,7 +48,7 @@ it('collects foreground and background answers without synthetic history, parent
     expect(names).not.toContain('parent_history');
     expect(names).not.toContain('agent');
   }
-  expect(await execute(parent, 'agent_result')).toEqual([]);
+  expect(await execute(parent, 'agent_result')).toMatchObject({ count: 0 });
   const entries = parent.sessionManager.getBranch();
   expect(entries.filter(e => e.type === 'usage')).toMatchObject([{ kind: 'subagent' }, { kind: 'subagent' }]);
   expect(entries.filter(e => e.type === 'custom' && e.customType === 'subagents:record')).toHaveLength(0);
@@ -160,7 +160,7 @@ it.each(['return', 'throw', 'agent_stop', 'job_cancel', 'nested', 'late'])('%s: 
     expect(await read(parent, id)).toMatchObject(end === 'agent_stop' ? { status: 'stopped' } : { answer: 'collected', status: 'running' });
   }
   expect(aborted).toBe(true);
-  expect(await execute(parent, 'agent_result')).toEqual([]);
+  expect(await execute(parent, 'agent_result')).toMatchObject({ count: 0 });
   if (end === 'job_cancel' || end === 'agent_stop') {
     expect(await execute(parent, 'job_read', { id: descendant, waitSeconds: 10 })).toMatchObject({ state: 'finished', reason: 'cancelled' });
   } else {

@@ -100,6 +100,25 @@ test('combine sources and peer prose, expand only the named local session', (t) 
   assert.deepEqual(view().texts.sort(), ['first', 'other', 'second']);
 });
 
+test('only a single Pi session includes compaction boundaries, without checkpoint contents', (t) => {
+  const { file, view } = fixture(t);
+  const base = { type: 'compaction', timestamp: header.timestamp, tokensBefore: 100, summary: 'private' };
+  appendFileSync(file, lines(
+    { ...base, id: 'a', parentId: 'u', systemMessage: { content: 'private prompt' } },
+    { ...base, id: 'b', parentId: 'a', details: { native: 'route', window: { block: { signature: 'private' } } } },
+    { ...base, id: 'invalid', tokensBefore: { text: 'private' } },
+  ));
+  const { rows } = view();
+  assert.deepEqual(rows.map(r => r.text), ['first']);
+  const { session, source } = rows[0];
+  const cut = { session, source, timestamp: header.timestamp, role: 'compaction', tokensBefore: 100 };
+  assert.deepEqual(view(session).rows, [
+    rows[0],
+    { ...cut, id: 'a', parentId: 'u', method: 'text' },
+    { ...cut, id: 'b', parentId: 'a', method: 'native' },
+  ]);
+});
+
 test('peer count includes an unterminated last row but not an empty file', (t) => {
   const { roots, view } = fixture(t);
   const peer = join(roots.cache, 'peer.jsonl');

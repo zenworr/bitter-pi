@@ -2,20 +2,20 @@ import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { contentText, createAssistantMessageEventStream, fauxAssistantMessage, fauxProvider, fauxToolCall } from '@earendil-works/pi-ai';
 import {
-  type AgentSession, createAgentSession, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager,
+  type AgentSession, type ExtensionAPI, createAgentSession, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager,
 } from '@earendil-works/pi-coding-agent';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { Agents } from '../../src/agents/agents.ts';
 import agents from '../../src/agents/index.ts';
 import type { Job, RecordData } from '../../src/agents/types.ts';
-import { project, tools, toolResults } from './helpers/print-mode-runner.ts';
+import { listing, project, tools, toolResults } from './helpers/print-mode-runner.ts';
 
 const read = (file: string) => readFileSync(file, 'utf8');
 const texts = (file: string) => read(file).trim().split('\n').map(line => JSON.parse(line).text);
 const user = (sm: SessionManager, content: string) => sm.appendMessage({ role: 'user', content, timestamp: 1 });
 
 // Only the child talks to the scripted provider. Drive the real parent extension's registered tools.
-async function setup(settings = {}) {
+async function setup(settings = {}, before?: (pi: ExtensionAPI) => void, after?: (pi: ExtensionAPI) => void) {
   const { cwd, agentDir, sessionDir, profile, extensions } = project(settings);
   const previous = process.cwd();
   let parent: AgentSession;
@@ -42,7 +42,7 @@ async function setup(settings = {}) {
   async function open(sessionManager: SessionManager) {
     const settingsManager = SettingsManager.inMemory({}, { projectTrusted: true });
     const resourceLoader = new DefaultResourceLoader({
-      cwd, agentDir, settingsManager, noExtensions: true, extensionFactories: [agents], noContextFiles: true, noSkills: true,
+      cwd, agentDir, settingsManager, noExtensions: true, extensionFactories: [before, agents, after].filter(x => x !== undefined), noContextFiles: true, noSkills: true,
     });
     await resourceLoader.reload();
     ({ session: parent } = await createAgentSession({
@@ -108,11 +108,13 @@ it.each([false, true])('refreshes once after queue promotion, before preflight f
   expect(frames.at(-1)).toEqual([]);
 });
 
-it('resets private roster counters on warm resume but preserves lifetime totals', async () => {
+it('resets private roster counters on warm and cold resumes but preserves lifetime totals', async () => {
   const t = await setup(), current = trackJobs();
   t.faux.setResponses([
     fauxAssistantMessage(fauxToolCall('read', { path: '.pi/subagents.json' }), { stopReason: 'toolUse' }),
     fauxAssistantMessage('first'), fauxAssistantMessage('second'),
+    fauxAssistantMessage(fauxToolCall('read', { path: '.pi/subagents.json' }), { stopReason: 'toolUse' }),
+    fauxAssistantMessage('third'),
   ]);
   const { id } = await t.agent();
   const first = current();
@@ -125,6 +127,14 @@ it('resets private roster counters on warm resume but preserves lifetime totals'
   expect(next.runTokens).toBeGreaterThan(0);
   expect(next.usage!.totalTokens).toBe(first.runTokens! + next.runTokens!);
   expect(next.contextPercent).toBe(next.runTokens! / next.model!.contextWindow * 100);
+  expect(t.saved().toolUses).toBe(1);
+  await t.restart();
+  expect(await t.result(id)).toMatchObject({ saved: true, toolUses: 1, usage: next.usage });
+  expect(await t.agent('cold', id)).toMatchObject({ result: 'third', toolUses: 2 });
+  const cold = current();
+  expect(cold).toMatchObject({ turns: 2, runTools: 1, toolUses: 2 });
+  expect(cold.usage!.totalTokens).toBe(next.usage!.totalTokens + cold.runTokens!);
+  expect(t.saved().toolUses).toBe(2);
   for (const key of ['runTools', 'runTokens', 'contextPercent']) {
     expect(result).not.toHaveProperty(key);
     expect(t.saved()).not.toHaveProperty(key);
@@ -186,20 +196,21 @@ it('keeps own and inclusive lifetime usage through warm and cold resumes, chargi
 it('resumes a legacy record without inventing totals or charging for its existing transcript', async () => {
   const t = await setup({ reportUsage: false });
   const { id } = await t.agent();
-  t.parent.sessionManager.appendCustomEntry('subagents:record', { ...t.saved(), usage: undefined, ownUsage: undefined });
+  t.parent.sessionManager.appendCustomEntry('subagents:record', { ...t.saved(), usage: undefined, ownUsage: undefined, toolUses: undefined });
   writeFileSync(join(t.cwd, '.pi/subagents.json'), '{}');
   await t.restart();
   const legacy = await t.result(id);
   expect(legacy).toMatchObject({ id, saved: true, result: 'answer one' });
   expect(legacy).not.toHaveProperty('usage');
   expect(legacy).not.toHaveProperty('ownUsage');
+  expect(legacy).not.toHaveProperty('toolUses');
   expect(t.charges()).toEqual([]);
   const resumed = await t.agent('continue', id);
   const messages = SessionManager.open(t.saved().sessionFile!).getBranch().flatMap(e =>
     e.type === 'message' && e.message.role === 'assistant' ? [e.message.usage] : []);
   expect(messages).toHaveLength(2);
   const usage = messages[1];
-  expect(resumed).toMatchObject({ id, result: 'answer two', usage, ownUsage: usage });
+  expect(resumed).toMatchObject({ id, result: 'answer two', usage, ownUsage: usage, toolUses: 0 });
   expect(t.saved()).toMatchObject({ usage, ownUsage: usage });
   expect(t.charges()).toMatchObject([{ kind: 'subagent', usage }]);
 });
@@ -234,6 +245,60 @@ it('forgets pre-compaction context without clearing invocation usage', async () 
   expect(current().runTokens).toBeGreaterThan(0);
 });
 
+it('discovers the latest visible root per ID across eviction, without widening child ownership or list()', async () => {
+  const t = await setup();
+  const spawn = vi.spyOn(Agents.prototype, 'spawn');
+  onTestFinished(() => spawn.mockRestore());
+  const first = await t.agent();
+  const app = spawn.mock.contexts[0] as Agents;
+  await t.agent('follow-up', first.id);
+  const checkpoint = t.parent.sessionManager.getLeafId()!;
+  app.evict(true);
+  expect(app.list()).toEqual([]);
+  expect(app.discover()).toMatchObject([{ id: first.id, result: 'answer two' }]);
+  user(t.parent.sessionManager, 'another branch');
+  t.profile('audit', 'extensions: false\nallowed_subagents: leaf');
+  t.profile('leaf', 'extensions: false');
+  t.faux.setResponses([
+    fauxAssistantMessage(fauxToolCall('agent', { subagent_type: 'leaf', description: 'nested', prompt: 'nested', run_in_background: false }),
+      { stopReason: 'toolUse' }), fauxAssistantMessage('child'), fauxAssistantMessage('parent'),
+  ]);
+  const second = await t.agent('delegate');
+  const parent = app.jobs.get(second.id)!;
+  expect(app.list()).toEqual([parent]);
+  expect(app.discover()).toHaveLength(2);
+  expect(app.discover().find(j => j.id === second.id)).toBe(parent);
+  expect(app.discover(parent)).toMatchObject([{ result: 'child' }]);
+  await t.parent.navigateTree(checkpoint);
+  expect(app.discover()).toMatchObject([{ id: first.id, result: 'answer two' }]);
+});
+
+it('never exports the previous branch from an earlier navigation handler', async () => {
+  let before, during;
+  const t = await setup({}, pi => pi.on('session_tree', async () => {
+    during = listing((await t.call('agent_result', {})).structuredContent);
+  }), pi => pi.on('session_before_tree', async () => {
+    before = listing((await t.call('agent_result', {})).structuredContent);
+  }));
+  const root = t.parent.sessionManager.getLeafId()!;
+  await t.agent();
+  await t.restart();
+  expect(listing((await t.call('agent_result', {})).structuredContent)).toHaveLength(1);
+  await t.parent.navigateTree(root);
+  expect(before).toHaveLength(1);
+  expect(during).toEqual([]);
+});
+
+it('deletes saved result snapshots on direct SDK disposal', async () => {
+  const t = await setup();
+  await t.agent();
+  await t.restart();
+  const { path } = (await t.call('agent_result', {})).structuredContent as { path: string };
+  expect(read(path)).toContain('answer one');
+  t.parent.dispose();
+  await vi.waitFor(() => expect(existsSync(path)).toBe(false));
+});
+
 it('scopes live and cold ID and handle lookups to the dispatch branch', async () => {
   const t = await setup();
   const root = t.parent.sessionManager.getLeafId()!;
@@ -243,7 +308,11 @@ it('scopes live and cold ID and handle lookups to the dispatch branch', async ()
   const leaf = t.parent.sessionManager.getLeafId()!;
   for (const saved of [false, true]) {
     if (saved) await t.restart();
-    const paths = [];
+    const index = await t.call('agent_result', {});
+    expect(listing(index.structuredContent)).toMatchObject([{ id: first.id, result: 'answer one' }]);
+    const { path } = JSON.parse(contentText(index.content));
+    expect(read(path)).not.toContain('sessionFile');
+    const paths = [path];
     for (const ref of [first.id, 'REVIEW']) {
       const output = await t.result(ref);
       expect(output).toMatchObject({ id: first.id, result: 'answer one', ...(saved && { saved: true }) });
@@ -254,6 +323,7 @@ it('scopes live and cold ID and handle lookups to the dispatch branch', async ()
     expect(await t.result('audit')).toMatchObject({ status: 'error' });
     await t.parent.navigateTree(root);
     for (const file of paths) expect(existsSync(file)).toBe(false);
+    expect(listing((await t.call('agent_result', {})).structuredContent)).toEqual([]);
     for (const ref of [first.id, 'review']) {
       await expect(t.history(ref)).rejects.toThrow('unavailable');
       expect(await t.result(ref)).toMatchObject({ status: 'error' });
@@ -301,7 +371,7 @@ it('does not strand the fleet, hold a slot or issue a request when its first che
   try {
     const launch = await t.call('agent', { prompt: 'first', description: 'failed write', subagent_type: 'audit' });
     expect(launch.structuredContent).toMatchObject({ status: 'error', error: 'disk full' });
-    expect((await t.call('agent_result', {})).structuredContent).toEqual([]);
+    expect((await t.call('agent_result', {})).structuredContent).toMatchObject({ count: 0 });
     expect(t.faux.state.callCount).toBe(0);
   } finally { write.mockRestore(); }
   expect(await t.agent('retry')).toMatchObject({ result: 'answer one' });

@@ -66,7 +66,7 @@ it('remains busy during cancellation until owned descendants have unwound', asyn
   try {
     await execute(parent, 'agent', task('delegate', 'owner'));
     await vi.waitFor(() => expect(signal?.aborted).toBe(false), { timeout: 5000 });
-    expect(await execute(parent, 'agent_result')).toHaveLength(1);
+    expect(await execute(parent, 'agent_result')).toMatchObject({ count: 1 });
     const stopped = execute(parent, 'agent_stop', { agent_id: 'owner' });
     await vi.waitFor(() => expect(signal?.aborted).toBe(true));
     expect(status()).toStrictEqual({ busy: true });

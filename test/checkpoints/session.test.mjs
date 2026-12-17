@@ -1350,6 +1350,8 @@ test('direct calls refresh the same file within a run and revoke it at agent end
         };
     },
   });
+  await f.session.compact();
+  const { id, timestamp, tokensBefore } = getLatestCompactionEntry(f.sm.getBranch());
   const reads = [];
   f.session.subscribe((e) => {
     if (e.type === 'tool_execution_end' && e.toolName === 'history' && !e.isError) {
@@ -1360,6 +1362,9 @@ test('direct calls refresh the same file within a run and revoke it at agent end
   await f.session.prompt('recent request');
   assert.equal(reads.length, 2);
   assert.equal(reads[0].path, reads[1].path);
+  assert.deepEqual(reads[0].body.trim().split('\n').map(JSON.parse).filter(row => row.role === 'compaction'), [
+    { id, timestamp, role: 'compaction', method: 'native', tokensBefore },
+  ]);
   assert.match(reads[0].body, /Old evidence A820/);
   assert.match(reads[0].body, /recent request/);
   assert(reads[1].body.startsWith(reads[0].body));

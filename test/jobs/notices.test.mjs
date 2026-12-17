@@ -1,3 +1,4 @@
+import { listing as jobRows } from "../shared/listing.mjs";
 import test from "node:test";
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
@@ -301,8 +302,8 @@ test("retention keeps 128 completed jobs in addition to live and pending jobs an
   assert.throws(() => c.read({ id: old.id }), /unknown or expired/);
   assert.equal(existsSync(old.outputFile), false);
   assert.equal(c.read(live).state, "running");
-  assert.deepEqual(c.list({}).items.map(x => x.id), [live.id, a.id, b.id]);
-  assert.deepEqual(c.list({ includeFinished: true }).items.map(x => x.id),
+  assert.deepEqual(c.activity().items.map(x => x.id), [live.id, a.id, b.id]);
+  assert.deepEqual(jobRows(await c.list({}, ctx)).map(x => x.id),
     [live, a, b, ...kept].map(x => x.id));
   for (const j of [a, b]) {
     assert.equal(c.read({ id: j.id }).wake, "pending");

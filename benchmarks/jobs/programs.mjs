@@ -109,9 +109,10 @@ export async function programs({ name, smoke, mcp, reads, sleepMs, open, probe, 
     assert.equal(total, reads * row.concurrent);
     assert.equal(probe.sleeps, (reads - 1) * row.concurrent);
   }
-  assert.deepEqual((await root.tool('job_list', {})).items, []);
+  const inventory = await root.tool('job_list', {});
+  assert(!readFileSync(inventory.path, 'utf8').includes('"state":"running"'));
   assert.equal(Number(process.env.PI_CODEMODE_MAX_WORKERS), 11);
-  row.retained = (await root.tool('job_list', { includeFinished: true })).items.length;
+  row.retained = inventory.count;
   assert.equal(row.retained, runs.length);
   row.settled = await snapshot();
   row.settled.liveWorkers = started - exited;

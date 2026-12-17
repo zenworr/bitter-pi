@@ -71,17 +71,19 @@ async function measure(label, fn, expected, repetitions = runs) {
 try {
   console.log({ entries: n, textMB: Math.round(bytes / 1000000), runs, mixed });
   const cache = historyFiles();
+  const rows = n + 1; // The fixture appends one compaction after the messages.
   async function getFile(cold, extra = 0) {
     if (cold) await cache.reset();
     cache.start('bench');
     const { count } = await cache.get('bench', f.sm);
     await cache.close('bench');
-    assert.equal(count, n + extra);
+    assert.equal(count, rows + extra);
     return { text: String(count) };
   }
   try {
-    await measure('cold file only', () => getFile(true), new RegExp('^' + n + '$'));
-    await measure('warm file only', () => getFile(false), new RegExp('^' + n + '$'));
+    const unchanged = new RegExp('^' + rows + '$');
+    await measure('cold file only', () => getFile(true), unchanged);
+    await measure('warm file only', () => getFile(false), unchanged);
     let appended = 0;
     await measure(
       'append 4 KiB and release',
@@ -96,7 +98,7 @@ try {
   }
   await measure('cold code mode', () => f.run('return 42'), /42/, 1);
   await measure('empty code mode', () => f.run('return 42'), /42/);
-  const request = 'return (await tools.history({})).count > ' + n;
+  const request = 'return (await tools.history({})).count > ' + rows;
   // The current script is itself in history. Build needles at runtime so we don't count our own code.
   const search = `const {path}=await tools.history({});const r=await tools.bash({command:'rg -F -c BLUE-'+'FINCH '+JSON.stringify(path)});return [r.exit_code,Number(r.output)]`;
   async function cold(code) {

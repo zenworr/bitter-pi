@@ -1,4 +1,6 @@
+import { listing as jobRows } from '../shared/listing.mjs';
 import test from 'node:test';
+import { existsSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import { createEventBus } from '@earendil-works/pi-coding-agent';
 import extension from '../../extensions/jobs.ts';
@@ -73,9 +75,9 @@ test('an unacknowledged draft falls back to the nearest surviving agent, not a r
   const job = await b.call('run', { command: 'echo evidence', wakeOnExit: true });
   const sibling = await a.call('run', { command: 'echo sibling', wakeOnExit: true });
   for (const row of [job, sibling]) await root.call('read', { ...row, waitSeconds: 5 });
-  assert.deepEqual((await b.call('list', {})).items.map(v => v.id), [job.id]);
+  assert.deepEqual(jobRows(await b.call('list', {})).map(v => v.id), [job.id]);
   for (const name of ['read', 'cancel', 'watch']) await assert.rejects(b.call(name, sibling), /unknown_handle/);
-  await assert.rejects(b.call('list', { after: sibling.id }), /unknown_handle/);
+  await assert.rejects(b.call('list', { after: sibling.id }), /unsupported/);
   const [unconfirmed] = (await b.draft()).entries;
   assert.match(unconfirmed.content, /evidence/);
   assert.doesNotMatch(unconfirmed.content, /sibling/);
@@ -92,6 +94,35 @@ test('an unacknowledged draft falls back to the nearest surviving agent, not a r
   assert.equal(await root.draft(), undefined);
 });
 
+test('root and child lists expire independently, including a parked and resumed child', async t => {
+  const { root, agent } = await setup(t);
+  const a = agent('a'), b = agent('b', a.line);
+  const job = await b.call('run', { command: 'printf child' });
+  await b.call('read', { ...job, waitSeconds: 5 });
+  const peer = await root.call('run', { command: 'exec sleep 30' });
+  const [all, parent, child] = await Promise.all([root, a, b].map(x => x.call('list', {})));
+  assert.deepEqual(jobRows(all).map(x => x.id), [job.id, peer.id]);
+  assert.deepEqual(jobRows(parent), jobRows(child));
+  assert.deepEqual(jobRows(child).map(x => x.id), [job.id]);
+  await a.emit('agent_end');
+  assert.ok(!existsSync(parent.path) && existsSync(child.path) && existsSync(all.path));
+  b.close();
+  b.open({ ...b.line });
+  const resumed = await b.call('list', {});
+  assert.deepEqual(jobRows(resumed), []);
+  await t.waitFor(() => assert.ok(!existsSync(child.path)));
+  await root.emit('agent_end');
+  assert.ok(!existsSync(all.path) && existsSync(resumed.path));
+  await b.emit('session_tree');
+  assert.ok(!existsSync(resumed.path));
+  const childEnd = await b.call('list', {});
+  const branchEnd = await a.call('list', {});
+  await b.emit('session_shutdown');
+  assert.ok(!existsSync(childEnd.path) && existsSync(branchEnd.path));
+  await root.emit('session_tree');
+  assert.ok(!existsSync(branchEnd.path));
+});
+
 test('an explicit stop closes admission and stops work through a finished creator, not its siblings', async t => {
   const { root, agent } = await setup(t);
   const a = agent('a'), b = agent('b', a.line), other = agent('c');
@@ -105,7 +136,7 @@ test('an explicit stop closes admission and stops work through a finished creato
   assert.equal(r.wake, 'off');
   assert.equal(r.reason, 'cancelled');
   assert.notEqual((await root.call('read', sibling)).state, 'finished');
-  assert.equal((await root.call('list', { includeFinished: true })).items.length, 2);
+  assert.equal((await root.call('list', {})).count, 2);
 });
 
 test('a branch change invalidates child controls and a concurrent start', async t => {
@@ -115,7 +146,7 @@ test('a branch change invalidates child controls and a concurrent start', async 
   await root.emit('session_tree');
   await assert.rejects(start, /session changed/);
   await assert.rejects(a.call('list', {}), /session changed/);
-  assert.deepEqual((await root.call('list', { includeFinished: true })).items, []);
+  assert.deepEqual(jobRows(await root.call('list', {})), []);
 });
 
 test('shared event buses keep ownership local and cancelled drafts never fall back to root', async t => {
@@ -124,7 +155,7 @@ test('shared event buses keep ownership local and cancelled drafts never fall ba
   const a = first.agent('child');
   const job = await a.call('run', { command: 'echo cancelled', wakeOnExit: true });
   await first.root.call('read', { ...job, waitSeconds: 5 });
-  assert.deepEqual((await second.root.call('list', {})).items, []);
+  assert.deepEqual(jobRows(await second.root.call('list', {})), []);
   assert.ok(await a.draft());
   bus.emit('bitter-pi:jobs:cancel', a.line);
   a.close();

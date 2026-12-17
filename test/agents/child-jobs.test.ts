@@ -213,7 +213,7 @@ it.each([false, true])('captures Jobs generation before queueing and refreshes i
   } finally { held.resolve('released'); }
   await Promise.all([first, queued]);
   expect(attempts[0]).toContain('unavailable');
-  expect(await execute(parent, 'job_list', { includeFinished: true })).toMatchObject({ items: [] });
+  expect(await execute(parent, 'job_list')).toMatchObject({ count: 0 });
   await parent.navigateTree(original);
   const resumed = await execute(parent, 'agent', again);
   expect(resumed).toMatchObject({ status: 'completed' });

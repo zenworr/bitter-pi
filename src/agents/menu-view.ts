@@ -2,19 +2,23 @@ import { join } from 'node:path';
 import { CONFIG_DIR_NAME, getAgentDir } from '@earendil-works/pi-coding-agent';
 import { getSelectPageIndex, isKeyRelease, matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi } from '@earendil-works/pi-tui';
 import { cell, elapsed, hints, money, short } from '../shared/activity.ts';
-import { active, summary } from './records.ts';
+import { active, isLive, summary } from './records.ts';
 import { label, line, type API } from './ui.ts';
-import type { Context, Job, Profile, Settings } from './types.ts';
+import type { Context, Job, Profile, RecordData, Settings } from './types.ts';
 
-type Item = Job | Profile;
+type Item = RecordData | Profile;
 type Theme = Context['ui']['theme'];
 export type Choice = { item: Item; action: string };
-export type Watch = (listener?: (jobs: Job[]) => void) => void;
+export type Watch = (listener?: (jobs: RecordData[]) => void) => void;
 const tabs = ['Runs', 'Profiles', 'Settings'];
-const groups = ['Running', 'Queued', 'Recent'];
-const group = (j: Job) => j.status === 'running' ? 0 : j.status === 'queued' ? 1 : 2;
-const time = (j: Job) => j.completedAt ?? j.startedAt;
-// A refresh can be a no-op (e.g. detach); don't re-sort recent history or
+const groups = ['Running', 'Queued', 'Finished'];
+const group = (j: RecordData) => j.status === 'running' ? 0 : j.status === 'queued' ? 1 : 2;
+const time = (j: RecordData) => j.completedAt ?? j.startedAt;
+export function duration(j: RecordData, now: number) {
+  const end = j.completedAt ?? (active(j) && now >= 0 ? now : undefined);
+  return end == null ? undefined : elapsed(end - j.startedAt);
+}
+// A refresh can be a no-op (e.g. detach); don't re-sort saved history or
 // invalidate the frame then. Only in-flight jobs have changing counters.
 function observe(j: Job) {
   const { status, startedAt, completedAt, background, turns, runTokens, runTools, lastTool, contextPercent, detached, model } = j;
@@ -28,17 +32,17 @@ const clean = (s: string) => line(s.slice(0, 512).toWellFormed()) + (s.length > 
 const clamp = (n: number, max: number) => Math.max(0, Math.min(n, max));
 // Keep an active child in the active section even if its owner already finished.
 // Within each section, emit siblings immediately below their parent.
-function ordered(jobs: Job[]) {
+function ordered(jobs: RecordData[]) {
   const sorted = jobs.toSorted((a, b) => group(a) - group(b) || time(b) - time(a));
-  if (!sorted.some(j => j.owner)) return sorted;
-  const visible = new Set(sorted), roots = new Set(sorted), children = new Map<Job, Job[]>(), out: Job[] = [];
-  for (const j of sorted) if (j.owner && !j.owner.program && visible.has(j.owner) && group(j.owner) === group(j)) {
+  if (!sorted.some(j => isLive(j) && j.owner)) return sorted;
+  const visible = new Set(sorted.filter(isLive)), nested = new Set<RecordData>(), children = new Map<Job, Job[]>(), out: RecordData[] = [];
+  for (const j of visible) if (j.owner && !j.owner.program && visible.has(j.owner) && group(j.owner) === group(j)) {
     const siblings = children.get(j.owner);
     if (siblings) siblings.push(j); else children.set(j.owner, [j]);
-    roots.delete(j);
+    nested.add(j);
   }
-  function add(j: Job) { out.push(j); children.get(j)?.forEach(add); }
-  roots.forEach(add);
+  function add(j: RecordData) { out.push(j); if (isLive(j)) children.get(j)?.forEach(add); }
+  for (const j of sorted) if (!nested.has(j)) add(j);
   return out;
 }
 const mark = {
@@ -48,9 +52,10 @@ const mark = {
 
 // Deliberately exclude the live session, provider data and transcript. Only
 // serialize a snapshot on request, never while rendering the fleet.
-export function snapshot(job: Job) {
-  const { turns, runTokens, runTools, sessionFile, result, error } = job;
-  return JSON.stringify({ ...summary(job, false), turns, runTokens, runTools, sessionFile, error, result },
+export function snapshot(job: RecordData) {
+  const { sessionFile, result, error } = job;
+  const run = isLive(job) ? { turns: job.turns, runTokens: job.runTokens, runTools: job.runTools } : undefined;
+  return JSON.stringify({ ...summary(job, false), ...run, sessionFile, error, result },
     (_, v) => typeof v === 'string' && v.length > 4096 ? v.slice(0, 4096) + '…' : v, 2);
 }
 
@@ -67,7 +72,7 @@ function format(value: unknown): string {
 
 function details(ctx: Context, item: Item | undefined, settings: Settings, width: number, theme: Theme, now: number) {
   const rows: string[] = [];
-  const size = Math.min(item ? 13 : 25, Math.floor(width * 0.48));
+  const size = Math.min(item ? 14 : 25, Math.floor(width * 0.48));
   function field(key: string, value: unknown) {
     if (value == null || value === '') return;
     const title = theme.fg('muted', key);
@@ -88,24 +93,28 @@ function details(ctx: Context, item: Item | undefined, settings: Settings, width
     for (const [k, v] of Object.entries(fields)) field(k, v);
   } else {
     const j = item;
-    const [color, icon] = mark[j.status];
-    rows.push(theme.fg(color, `${icon} ${j.status}`) + theme.fg('muted', ` · ${j.background ? 'background' : 'foreground'} · `
-      + (now < 0 && active(j) ? 'started ' + new Date(j.startedAt).toLocaleTimeString() : elapsed((j.completedAt ?? now) - j.startedAt))), clean(j.description));
-    field('Parent', j.owner && label(j.owner));
+    const [color, icon] = mark[j.status] ?? mark.stopped;
+    const clock = duration(j, now) ?? 'started ' + new Date(j.startedAt).toLocaleTimeString();
+    const mode = j.background == null ? '' : j.background ? 'background · ' : 'foreground · ';
+    rows.push(theme.fg(color, `${icon} ${j.status}`) + theme.fg('muted', ` · ${mode}${clock}`), clean(j.description));
+    if (isLive(j)) field('Parent', j.owner && label(j.owner));
     field('Error', j.error);
     field(j.status === 'steered' ? 'Wrapped up' : 'Stopped', j.stopReason ?? j.limit);
-    if (j.maxMinutes) field('Time limit', elapsed(j.maxMinutes * 60000) + ' + 1:00 wrap-up');
-    field('Last tool', j.lastTool);
-    field('This run', [j.turns + ' turns', j.runTools != null && j.runTools + ' tools',
-      j.runTokens != null && short(j.runTokens) + ' tokens'].filter(Boolean).join(' · '));
-    if (j.contextPercent != null) field('Context', Math.round(j.contextPercent) + '%');
-    field('Model', j.model && [j.model.provider, j.model.id].filter(Boolean).join('/'));
-    field('Thinking', j.thinking);
+    if (isLive(j)) {
+      if (j.maxMinutes) field('Time limit', elapsed(j.maxMinutes * 60000) + ' + ' + elapsed(60000) + ' wrap-up');
+      field('Last tool', j.lastTool);
+      field('This run', [j.turns + ' turns', j.runTools != null && j.runTools + ' tools',
+        j.runTokens != null && short(j.runTokens) + ' tokens'].filter(Boolean).join(' · '));
+      if (j.contextPercent != null) field('Context', Math.round(j.contextPercent) + '%');
+      field('Model', j.model && [j.model.provider, j.model.id].filter(Boolean).join('/'));
+      field('Thinking', j.thinking);
+    }
+    field('Lifetime tools', j.toolUses);
     const own = j.ownUsage, total = j.usage;
     if (own || total) {
       const metrics = ['totalTokens', 'input', 'output', 'cacheRead', 'cacheWrite'] as const;
       const both = own && total && (own.cost?.total !== total.cost?.total || metrics.some(k => own[k] !== total[k]));
-      const values = (u: Job['usage']) => [...metrics.map(k => String(u?.[k] ?? '—')), money(u?.cost?.total)];
+      const values = (u: RecordData['usage']) => [...metrics.map(k => String(u?.[k] ?? '—')), money(u?.cost?.total)];
       const left = values(own ?? total), right = both ? values(total) : undefined;
       const headers = ['Lifetime', own ? 'Own' : 'Inclusive', ...(right ? ['Inclusive'] : [])];
       const table = ['Tokens', 'Input', 'Output', 'Cache read', 'Cache write', 'Cost'].map((key, i) =>
@@ -121,11 +130,11 @@ function details(ctx: Context, item: Item | undefined, settings: Settings, width
   return rows.flatMap(row => visibleWidth(row) <= width ? row : wrapTextWithAnsi(row, Math.max(2, width)));
 }
 
-function runRow(j: Job, selected: boolean, width: number, theme: Theme, now: number) {
-  const [color, icon] = mark[j.status];
-  const name = (j.owner ? '↳ ' : '') + clean(label(j));
-  const tail = (width >= 58 && j.runTokens != null ? short(j.runTokens).padStart(5) + ' tok  ' : '')
-    + (width >= 22 && (j.completedAt != null || now >= 0) ? elapsed((j.completedAt ?? now) - j.startedAt).padStart(6) : '');
+function runRow(j: RecordData, selected: boolean, width: number, theme: Theme, now: number) {
+  const [color, icon] = mark[j.status] ?? mark.stopped;
+  const name = (isLive(j) && j.owner ? '↳ ' : '') + clean(label(j));
+  const tail = (width >= 58 && isLive(j) && j.runTokens != null ? short(j.runTokens).padStart(5) + ' tok  ' : '')
+    + (width >= 22 ? duration(j, now)?.padStart(6) ?? '' : '');
   const room = Math.max(0, width - visibleWidth(tail) - 4);
   const size = room >= 25 ? Math.min(24, Math.floor(room * 0.42)) : room;
   const title = cell(name, size);
@@ -134,7 +143,7 @@ function runRow(j: Job, selected: boolean, width: number, theme: Theme, now: num
 }
 
 export function pick(ctx: Context, app: API, actions: (item: Item) => string[],
-  conversation: (ctx: Context, job: Job) => Promise<void>, watch?: Watch) {
+  conversation: (ctx: Context, job: RecordData) => Promise<void>, watch?: Watch) {
   return ctx.ui.custom<Choice | undefined>((tui, theme, keys, done) => {
     const hint = hints(keys);
     const accent = (s: string) => theme.bold(theme.fg('accent', s));
@@ -143,13 +152,13 @@ export function pick(ctx: Context, app: API, actions: (item: Item) => string[],
     const cursor = [0, 0];
     let profiles: Profile[] | undefined, item: Item | undefined, action = '';
     // Cache at most two viewports. Live rows expire on the shared second tick.
-    const cache = new Map<Job, string>();
-    let runs: Job[] = [], counts = [0, 0, 0], missing = false;
-    let source: Job[] = [], changes: (() => boolean)[] = [];
+    const cache = new Map<RecordData, string>();
+    let runs: RecordData[] = [], counts = [0, 0, 0], missing = false;
+    let source: RecordData[] = [], changes: (() => boolean)[] = [];
     let raw: string | undefined, body: string[] | undefined, frame: string[] | undefined;
     let columns = -1, height = -1, second = -1, viewing = false;
     // The viewer is an overlay: leave selection, scroll and refresh subscription intact.
-    async function view(job: Job) {
+    async function view(job: RecordData) {
       viewing = true;
       try { await conversation(ctx, job); }
       catch (error) { ctx.ui.notify(clean(String(error)), 'error'); }
@@ -157,16 +166,16 @@ export function pick(ctx: Context, app: API, actions: (item: Item) => string[],
     }
     function invalidate() { frame = body = undefined; cache.clear(); }
     function paint() { frame = undefined; tui.requestRender(); }
-    function fleet(jobs: Job[]) {
+    function fleet(jobs: RecordData[]) {
       if (source.length === jobs.length && source.every((j, i) => j === jobs[i]) && !changes.some(changed => changed())) return false;
       const selected = runs[cursor[0]];
       cache.clear();
-      source = jobs.slice();
+      source = jobs;
       counts = [0, 0, 0];
       changes = [];
       for (const j of jobs) {
         counts[group(j)]++;
-        if (active(j) || j.settled === false) changes.push(observe(j));
+        if (isLive(j) && (active(j) || j.settled === false)) changes.push(observe(j));
       }
       runs = ordered(jobs);
       const index = runs.indexOf(selected);
@@ -178,7 +187,7 @@ export function pick(ctx: Context, app: API, actions: (item: Item) => string[],
       }
       return true;
     }
-    fleet(app.list());
+    fleet(app.withSaved(app.list()));
     watch?.(jobs => { if (fleet(jobs) && tab === 0 && (!raw || missing)) paint(); });
 
     function list(width: number, now: number) {
@@ -210,11 +219,13 @@ export function pick(ctx: Context, app: API, actions: (item: Item) => string[],
       }
       if (!tab && height >= 10) {
         const j = runs[pos], cost = (j.ownUsage ?? j.usage)?.cost?.total;
-        rows.push(theme.fg('muted', '  ' + [j.status, j.owner && label(j.owner), j.lastTool,
-          app.settings.showModel && j.model && `${j.model.id}:${j.thinking ?? 'off'}`,
-          j.turns + (j.turns === 1 ? ' turn' : ' turns'), (j.runTools ?? j.toolUses) + ((j.runTools ?? j.toolUses) === 1 ? ' tool' : ' tools'),
-          j.contextPercent != null && Math.round(j.contextPercent) + '% ctx',
-          app.settings.showCost && cost && money(cost), j.background ? 'background' : 'foreground',
+        const live = isLive(j) ? j : undefined;
+        const tools = j.toolUses;
+        rows.push(theme.fg('muted', '  ' + [j.status, live?.owner && label(live.owner), live?.lastTool,
+          app.settings.showModel && live?.model && `${live.model.id}:${live.thinking ?? 'off'}`,
+          live && live.turns + (live.turns === 1 ? ' turn' : ' turns'), tools != null && tools + (tools === 1 ? ' lifetime tool' : ' lifetime tools'),
+          live?.contextPercent != null && Math.round(live.contextPercent) + '% ctx',
+          app.settings.showCost && cost && money(cost), j.background != null && (j.background ? 'background' : 'foreground'),
           width < 40 && j.description].filter(Boolean).map(s => clean(String(s))).join(' · ')));
       }
       return rows;

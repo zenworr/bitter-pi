@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.11.0]
+
+- [Agents](docs/agents.md#results-and-evidence) and [Jobs](docs/jobs.md#finding-jobs) provide read-only JSONL snapshots. `agent_result({})` and `job_list({})` return `{ path, count }`. For inline answers, pass an ID, handle or array to `agent_result`. For a job’s output, call `job_read` with its ID.
+- `/agents` includes saved delegates on this branch. Lifetime tool counts and recorded usage follow each agent across resumes.
+- The model requests compaction with `compact({})`. Users can supply summary instructions with `/compact <instructions>`. [History](docs/context.md#history) marks compaction boundaries without exposing summaries or provider data.
+- The terminal shows elapsed times in days, hours, minutes and seconds. Expand a [Session](docs/context.md#session) result to inspect direct and delegated usage.
+
 ## [0.10.0]
 
 - [Jobs](docs/jobs.md) runs Bash commands and JavaScript programs in the background. With Code Mode active, `job_run({ code })` can call Pi tools and MCP servers, wait with `tools.sleep` and request one exit notification. The program needs no model to drive it.

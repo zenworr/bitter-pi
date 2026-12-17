@@ -1,6 +1,7 @@
 import { expect, it, vi } from 'vitest';
 import {
   agentCall, execute, firstUserText, isSubagentContext, poll, project, runPrintMode, toolResults,
+  listing,
 } from './helpers/print-mode-runner.ts';
 
 const launch = (prompt: string, background = false) => agentCall({ prompt, description: prompt, run_in_background: background });
@@ -29,8 +30,8 @@ it.each([1, 2])('shares maxConcurrent: %i across parallel foreground calls', asy
       try {
         await vi.waitFor(async () => {
           expect(inFlight).toBe(limit);
-          expect(await execute(parent, 'agent_result')).toMatchObject([
-            { status: limit === 1 ? 'queued' : 'running' }, { status: 'running' },
+          expect(listing(await execute(parent, 'agent_result')).sort((a, b) => a.description.localeCompare(b.description))).toMatchObject([
+            { status: 'running' }, { status: limit === 1 ? 'queued' : 'running' },
           ]);
         }, { timeout: 5000 });
       } finally { release.resolve(); }
@@ -65,8 +66,8 @@ it.each([true, false])('stopping a running job frees its slot for the other mode
   const first = start('first', background);
   await entered.promise;
   const second = start('second', !background);
-  expect(await execute(parentSession, 'agent_result')).toMatchObject([
-    { handle: 'second', status: 'queued' }, { handle: 'first', status: 'running' },
+  expect(listing(await execute(parentSession, 'agent_result')).sort((a, b) => a.handle.localeCompare(b.handle))).toMatchObject([
+    { handle: 'first', status: 'running' }, { handle: 'second', status: 'queued' },
   ]);
   expect(requests).toEqual(['first']);
   expect(await execute(parentSession, 'agent_stop', { agent_id: 'first' })).toMatchObject({ status: 'stopped' });

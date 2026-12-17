@@ -67,35 +67,13 @@ function prefix(text, n) {
 const size = value => Buffer.byteLength(JSON.stringify(value));
 
 /**
- * Cap the serialized result, including JSON escaping and pagination metadata.
- * @template {{id?: string, label?: string, output?: string, truncated?: boolean,
- *   items?: {id: string, label?: string}[], next?: string, omitted?: number}} T
+ * Cap the serialized read result, including JSON escaping.
+ * @template {{label?: string, output?: string, truncated?: boolean}} T
  * @param {T} value
  */
 function capResult(value) {
-  if (!value.items && size(value) <= DEFAULT_MAX_BYTES) return value;
+  if (size(value) <= DEFAULT_MAX_BYTES) return value;
   value = { ...value };
-  if (value.items) {
-    const items = value.items;
-    value.items = [];
-    const capacity = DEFAULT_MAX_BYTES - size(value) - 96; // next + omitted
-    let left = capacity;
-    for (let row of items) {
-      let bytes = size(row) + 1;
-      if (bytes > capacity && row.label) {
-        row = { ...row, label: prefix(row.label, 200) + '…' };
-        bytes = size(row) + 1;
-      }
-      left -= bytes;
-      if (left < 0) {
-        value.next = value.items.at(-1)?.id;
-        value.omitted = items.length - value.items.length;
-        break;
-      }
-      value.items.push(row);
-    }
-    return value;
-  }
   if (value.label && Buffer.byteLength(value.label) > 200) value.label = prefix(value.label, 200) + '…';
   while (value.output) {
     const over = size(value) - DEFAULT_MAX_BYTES;

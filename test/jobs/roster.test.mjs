@@ -47,33 +47,33 @@ test('one process countdown, cached updates and frozen elapsed time while delive
   const update = () => jobs.update([job]);
   update();
   assert.equal(draw(80).length, 1);
-  assert.match(draw(80)[0], /^▶ 測試 👩‍💻 +on exit +1:30 left +0:05$/);
-  assert.match(draw(32)[0], /1:30 left +0:05$/);
+  assert.match(draw(80)[0], /^▶ 測試 👩‍💻 +on exit +1m 30s left +5s$/);
+  assert.match(draw(32)[0], /1m 30s left +5s$/);
   for (let w = 0; w <= 100; w++) {
     const [line] = draw(w);
     assert.ok(visibleWidth(line) <= w);
     assert.doesNotMatch(line, /PRIVATE|opaque|\u202e|\n/);
   }
   t.mock.timers.tick(5000);
-  assert.match(draw(80)[0], /1:25 left +0:10$/);
+  assert.match(draw(80)[0], /1m 25s left +10s$/);
   job.bytes++;
   update();
   assert.equal(state.renders, 0);
   job.wake = 'off';
   update();
   assert.equal(state.renders, 1);
-  assert.match(draw(80)[0], /1:25 left +0:10$/);
+  assert.match(draw(80)[0], /1m 25s left +10s$/);
   assert.doesNotMatch(draw(80)[0], /on exit/);
   Object.assign(job, { state: 'finished', endedAt: 15000, wake: 'pending', reason: 'timeout' });
   update();
-  assert.match(draw(80)[0], /^◷ .*wake pending +0:10$/);
+  assert.match(draw(80)[0], /^◷ .*wake pending +10s$/);
   const frozen = state.widget.render(80);
   t.mock.timers.tick(60000);
   assert.equal(state.widget.render(80), frozen);
   assert.doesNotMatch(draw(80)[0], /left/);
   job.deliveryError = 'PRIVATE';
   update();
-  assert.match(draw(80)[0], /^! .*retry +0:10$/);
+  assert.match(draw(80)[0], /^! .*retry +10s$/);
   assert.doesNotMatch(draw(80)[0], /PRIVATE/);
   jobs.update([]);
   assert.equal(state.widget, undefined);
@@ -91,8 +91,8 @@ for (const jobsFirst of [true, false]) test('one responsive roster, Jobs first: 
   const update = () => jobs.update([job, ci]);
   update();
   assert.equal(draw(80).length, 2);
-  assert.match(draw(80)[0], /^▶ Lint +on exit +\d+:\d\d$/);
-  assert.match(draw(80)[1], /^◉ CI check +wake pending +0:05$/);
+  assert.match(draw(80)[0], /^▶ Lint +on exit +\d+s$/);
+  assert.match(draw(80)[1], /^◉ CI check +wake pending +5s$/);
   const cached = state.widget.render(80);
   update();
   assert.equal(state.renders, 0);
@@ -115,7 +115,7 @@ for (const jobsFirst of [true, false]) test('one responsive roster, Jobs first: 
   job.wake = 'off';
   ci.deliveryError = 'PRIVATE';
   update();
-  assert.match(draw(80)[0], /^▶ Background job +\d+:\d\d$/);
+  assert.match(draw(80)[0], /^▶ Background job +\d+s$/);
   assert.doesNotMatch(draw(80)[0], /retry|on exit/);
   assert.match(draw(80)[1], /^! CI check +retry/);
   jobs.update([]);
@@ -133,7 +133,7 @@ test('only displayed rows are formatted; overflow counts include pending jobs', 
   }));
   jobs.update(rows);
   assert.equal(draw(80).length, 4);
-  assert.match(draw(80)[0], /^◉ Job #fa19bc +wake pending +0:04$/);
+  assert.match(draw(80)[0], /^◉ Job #fa19bc +wake pending +4s$/);
   assert.equal(draw(80).at(-1), '  +247 jobs');
   rows.pop();
   jobs.update(rows);

@@ -4,7 +4,8 @@ const { registerSessionResourceCleanup, loadActivity } = require('./host.cjs');
 const { CHANGED, REQUEST } = require('./status.cjs');
 const { roster } = require('./roster.cjs');
 const { delivery, RETAINED } = require('./notices.cjs');
-const { readOutput } = require('./output.cjs');
+const { snapshots } = require('../shared/snapshots.cjs');
+const { readOutput, capResult } = require('./output.cjs');
 const { outputFiles } = require('./files.cjs');
 const { later, cancel: cancelTimer } = require('./timer.cjs');
 const { run } = require('./run.cjs');
@@ -20,8 +21,12 @@ const latch = () => Promise.withResolvers();
 const live = j => j.state !== 'finished' || j.wake === 'pending';
 /** @param {Job} j */
 function metadata(j) {
-  const { id, state, wake, startedAt, endedAt, label, deliveryError } = j;
-  return { id, state, wake, startedAt, endedAt, label, deliveryError };
+  const { id, state, wake, startedAt, endedAt, label, deliveryError, bytes, exitCode, signal, reason } = j;
+  return {
+    id, state, wake, startedAt, endedAt, label, deliveryError, bytes,
+    exitCode: exitCode ?? null, signal: signal ?? null, reason,
+    ...(endedAt === undefined ? {} : { durationMs: endedAt - startedAt }),
+  };
 }
 
 /** @param {Lineage | undefined} node @param {Lineage} ancestor */
@@ -87,6 +92,7 @@ function controller(pi, showIdle, programTools) {
         if (!caller.line) return;
         const line = caller.line;
         caller.line = undefined;
+        void caller.lists?.reset().catch(console.error);
         if (!routes.delete(line)) return;
         route.reset();
         for (const j of pending) if (below(j.line, line)) {
@@ -297,12 +303,7 @@ function controller(pi, showIdle, programTools) {
   /** @param {Params<'read'>} p */
   function read(p) {
     const j = get(p.id);
-    const { bytes, exitCode, signal: exitSignal, reason, error, endedAt } = j;
-    return {
-      ...metadata(j), bytes, exitCode: exitCode ?? null, signal: exitSignal ?? null, reason, error,
-      ...(endedAt === undefined ? {} : { durationMs: endedAt - j.startedAt }),
-      ...(p.view === 'status' ? {} : readOutput(j, p.cursor)),
-    };
+    return { ...metadata(j), error: j.error, ...(p.view === 'status' ? {} : readOutput(j, p.cursor)) };
   }
   /** @param {Params<'read'>} p @param {ExtensionContext} _ @param {AbortSignal} [signal] */
   async function readTool(p, _, signal) {
@@ -312,17 +313,38 @@ function controller(pi, showIdle, programTools) {
       const j = get(p.id);
       if (j.state !== 'finished') await wait(j, p.waitSeconds, signal);
     }
-    return read(p);
+    return capResult(read(p));
   }
   const warning = () => uncertain ? { warning: 'Job cleanup could not be confirmed; inspect the host before a manual reload.' } : {};
-  /** @param {Params<'list'>} p @param {Lineage} [owner] */
-  function list({ includeFinished, after }, owner) {
-    let rows = [...records.values()];
-    if (owner) rows = rows.filter(j => below(j.line.parent, owner));
-    const index = after ? rows.indexOf(get(after)) : -1;
-    if (after && index < 0) throw Error('unknown_handle: unknown or expired job');
-    return { ...warning(), items: (after ? rows.slice(index + 1) : rows)
-      .filter(j => includeFinished || live(j)).map(metadata) };
+  /** @type {Pick<Caller, 'pi' | 'lists'>} */ const root = { pi };
+  /** @type {Set<() => Promise<void>>} */ const cleanups = new Set();
+  /** @param {Pick<Caller, 'pi' | 'lists'>} owner */
+  function listings(owner) {
+    const store = snapshots('jobs');
+    const api = owner.pi ?? pi;
+    const off = [api.on('agent_end', close)];
+    if (owner !== root) off.push(api.on('session_tree', close), api.on('session_shutdown', close));
+    async function close() {
+      if (!cleanups.delete(close)) return;
+      for (const stop of off) stop?.();
+      owner.lists = undefined;
+      return store.reset();
+    }
+    cleanups.add(close);
+    return { ...store, reset: close };
+  }
+  /** @param {Params<'list'>} _ @param {ExtensionContext} c @param {AbortSignal} [signal] @param {Caller} [caller] */
+  async function list(_, c, signal, caller) {
+    if (!caller) assertOwner(c);
+    if (notices.moved()) throw Error('unavailable: session changed');
+    const owner = caller ?? root;
+    const store = (owner.lists ??= listings(owner));
+    const rows = [];
+    for (const j of records.values()) {
+      if (caller?.line && !below(j.line.parent, caller.line)) continue;
+      rows.push({ ...metadata(j), outputFile: j.file, outputFileError: j.fileError, outputIncomplete: j.incomplete });
+    }
+    return { ...warning(), ...await store.write(rows, signal) };
   }
   /** @param {Lineage} line */
   function cancelTree(line) {
@@ -358,6 +380,7 @@ function controller(pi, showIdle, programTools) {
     const work = [...processes];
     for (const j of work) { j.line.cancelled = true; j.wake = 'off'; j.stop?.('cancelled'); }
     changed();
+    if (cleanups.size) await Promise.all([...cleanups].map(close => close().catch(console.error)));
     if (work.length) {
       const { promise, resolve } = latch();
       // Navigation can leave cleanup in processes. Shutdown has to drain it here.
@@ -412,6 +435,7 @@ function controller(pi, showIdle, programTools) {
     return { label, state, deadlineAt, wake, deliveryError };
   }
   return { bind, authorize, start, retry: notices.retry, watch, read, readTool, list, cancel, snapshot, card,
+    activity: () => ({ ...warning(), items: [...records.values()].filter(live) }),
     inspectItem: records.get.bind(records), inspectAll: () => ({ ...warning(), items: [...records.values()] }) };
 }
 module.exports = { controller };

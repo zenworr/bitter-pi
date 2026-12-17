@@ -1,12 +1,15 @@
 import { defineTool, type ToolDefinition } from '@earendil-works/pi-coding-agent';
 import { Type, type Static } from 'typebox';
 import type { Agents } from './agents.ts';
-import { agentCards } from '../shared/activity.ts';
+import { outputSchema as snapshotSchema } from './history.ts';
+import { add } from '../shared/usage.ts';
+import { agentCards, transcriptCard } from '../shared/activity.ts';
 import type { Args, Job, Owner, RecordData } from './types.ts';
 import { roster } from './profiles.ts';
 import { errorText, isLive, summary } from './records.ts';
 
 const { cardDetails, cards } = agentCards();
+const listing = transcriptCard('Agents');
 
 const str = Type.Optional(Type.String()), num = Type.Optional(Type.Number()), flag = Type.Optional(Type.Boolean());
 const tokens = { input: Type.Number(), output: Type.Number(), cacheRead: Type.Number(), cacheWrite: Type.Number() };
@@ -131,21 +134,37 @@ export function controls(app: Agents, initial?: Owner): ToolDefinition[] {
     },
   });
   const get = defineTool({
-    ...(!initial && cards.result),
-    name: 'agent_result', label: 'Agent results', outputSchema: Type.Union([output, Type.Array(output)]),
+    ...(!initial && {
+      ...cards.result,
+      renderResult(value, options, theme, ctx) {
+        const view = (ctx.args as { agent_id?: unknown })?.agent_id === undefined ? listing : cards.result;
+        return view.renderResult!(value, options, theme, ctx);
+      },
+    }),
+    name: 'agent_result', label: 'Agent results', outputSchema: Type.Union([output, Type.Array(output), snapshotSchema]),
     description: 'Returns subagent status and results, including answers omitted from completion notifications. Receiving a notification does not mark a result as read. Reading a finished result suppresses its pending notification. In Code Mode, ownUsage covers the subagent alone and usage includes its descendants. Both totals span resumes.',
     parameters: Type.Object({
       agent_id: Type.Optional(Type.Union([Type.String(), Type.Array(Type.String(), { minItems: 1 })],
-        { description: `Subagent ${ref}, or an array of them. Without this argument, the call lists active and recent subagents without waiting or marking results as read.` })),
+        { description: `Subagent ${ref}, or an array of them. Omit to export all visible runs and answers as read-only JSONL, oldest start first, without waiting or marking results read. Returns {path, count}; the file expires when your run ends.` })),
       wait: Type.Optional(Type.Union([Type.Boolean(), Type.Literal('all'), Type.Literal('any')],
         { description: 'false (default) returns immediately. true or "all" waits for all requested subagents. "any" waits for an unread result. Previously read answers are omitted in this mode, but their status is still returned.' })),
       timeout_ms: Type.Optional(Type.Integer({ minimum: 0, maximum: 3_600_000, description: 'Limits only the wait, not the subagent’s runtime. Default: no timeout.' })),
     }),
     async execute(_, { agent_id, wait: mode, timeout_ms }, signal) {
       if (agent_id === undefined) {
-        const data = app.list(owner()).reverse().map(j => summary(j, false));
-        const rows = data.map(d => `- ${d.id} ${d.handle ?? d.type} · ${d.status} · ${d.description}`);
-        return result(rows.join('\n') || 'No live or recent agents.', data);
+        signal?.throwIfAborted();
+        const rows = app.discover(owner()).sort((a, b) => a.startedAt - b.startedAt).map(r => {
+          const row: Data = summary(r);
+          // Live usage counters can change while the snapshot is written.
+          if (isLive(r) && !r.settled) {
+            if (r.usage) row.usage = add(undefined, r.usage);
+            if (r.ownUsage) row.ownUsage = add(undefined, r.ownUsage);
+          }
+          if (app.records.read.has(r)) row.alreadyRead = true;
+          return row;
+        });
+        const structuredContent = await files.write(rows, signal);
+        return { content: [{ type: 'text', text: JSON.stringify(structuredContent) }], details: {}, structuredContent };
       }
       const items = new Map<string, RecordData | undefined>();
       for (const ref of [agent_id].flat()) {

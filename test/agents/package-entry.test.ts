@@ -58,7 +58,7 @@ it('loads, reloads and filters the package without a dispatcher', async () => {
         }
         expect(extensions.some(ext => ext.commands.has('agents'))).toBe(has('agents'));
         expect(extensions.filter(ext => ext.handlers.has('session_before_compact')).map(ext => ext.path).sort())
-          .toEqual(['checkpoints', 'session'].filter(has).map(name => join(source, entry(name))));
+          .toEqual(['checkpoints'].filter(has).map(name => join(source, entry(name))));
         expect(tools.get('store_keys')?.definition.exposure).toBe(has('store') ? 'codemode' : undefined);
       }
     }

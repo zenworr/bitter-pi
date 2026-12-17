@@ -1,39 +1,39 @@
 import { stripTerminalSequences } from '@earendil-works/pi-tui';
-import { elapsed, short } from '../shared/activity.ts';
-import { active, resumable } from './records.ts';
+import { short } from '../shared/activity.ts';
+import { active, isLive, resumable } from './records.ts';
 import { conversation } from './conversation.ts';
-import { pick, settingsPaths, snapshot, type Choice, type Watch } from './menu-view.ts';
+import { duration, pick, settingsPaths, snapshot, type Choice, type Watch } from './menu-view.ts';
 import { label, line, type API } from './ui.ts';
-import type { Context, Job, Profile, Settings } from './types.ts';
+import type { Context, Profile, RecordData, Settings } from './types.ts';
 
-function summary(job: Job, settings: Settings) {
+function summary(job: RecordData, settings: Settings) {
   const usage = job.ownUsage ?? job.usage;
-  const duration = elapsed((job.completedAt ?? Date.now()) - job.startedAt);
+  const live = isLive(job) ? job : undefined;
   return line([
-    job.owner && `${label(job.owner)} →`, label(job), job.status, duration, job.lastTool,
-    settings.showModel && job.model && `${job.model.id}:${job.thinking ?? 'off'}`,
+    live?.owner && `${label(live.owner)} →`, label(job), job.status, duration(job, Date.now()), live?.lastTool,
+    settings.showModel && live?.model && `${live.model.id}:${live.thinking ?? 'off'}`,
     usage && `${short(usage.totalTokens)} tokens`,
     settings.showCost && usage?.cost?.total && `~$${usage.cost.total.toFixed(4)}`, job.description.slice(0, 512),
   ].filter(Boolean).join(' '));
 }
 
-function actions(item: Job | Profile) {
+function actions(item: RecordData | Profile) {
   if (!('status' in item)) return item.enabled === false ? [] : ['Message'];
-  const job = item;
+  const live = isLive(item) ? item : undefined;
   const choices = ['Conversation'];
-  if (job.owner) return choices;
-  if (active(job)) {
+  if (live?.owner) return choices;
+  if (live && active(live)) {
     choices.push('Steer', 'Stop');
-    if (!job.background && job.detached) choices.push('Detach');
-  } else if (!job.abandoned && job.settled !== false && resumable(job)) {
+    if (!live.background && live.detached) choices.push('Detach');
+  } else if (!live?.abandoned && live?.settled !== false && resumable(item)) {
     choices.push('Resume');
   }
   return choices;
 }
 
-async function inspect(ctx: Context, app: API, job: Job, action: string) {
+async function inspect(ctx: Context, app: API, job: RecordData, action: string) {
   // A resumed job may reuse the ID while a dialog is open. Never control its replacement.
-  const current = () => !job.owner && app.list().includes(job);
+  const current = () => isLive(job) ? !job.owner && app.list().includes(job) : app.withSaved(app.list()).includes(job);
   const name = line(label(job));
   if (action === 'Conversation') {
     await conversation(ctx, job);
@@ -43,7 +43,7 @@ async function inspect(ctx: Context, app: API, job: Job, action: string) {
     if (await ctx.ui.confirm('Stop agent?', line(`${name} · ${job.description.slice(0, 512)}`)) && (!current() || !app.stop(job.id)))
       ctx.ui.notify('Agent no longer running');
   } else if (action === 'Detach') {
-    if (!current() || !job.detached || !active(job) || job.background) return ctx.ui.notify('No longer in foreground');
+    if (!isLive(job) || !current() || !job.detached || !active(job) || job.background) return ctx.ui.notify('No longer in foreground');
     job.detached();
     ctx.ui.notify(`Sent ${name} to background`);
   } else {
@@ -55,13 +55,13 @@ async function inspect(ctx: Context, app: API, job: Job, action: string) {
   }
 }
 
-function launch(ctx: Context, app: API, item: Profile | Job, message: string) {
+function launch(ctx: Context, app: API, item: Profile | RecordData, message: string) {
   try { app.launch(ctx, item, message); }
   catch (error) { ctx.ui.notify(line(String(error)), 'error'); }
 }
 
 async function dialogs(ctx: Context, app: API): Promise<Choice | undefined> {
-  const jobs = app.list().toSorted((a, b) => Number(active(b)) - Number(active(a)));
+  const jobs = app.withSaved(app.list()).toSorted((a, b) => Number(active(b)) - Number(active(a)));
   const fleet = jobs.map((job, i) => `${i + 1}. ${summary(job, app.settings)}`);
   const profiles = app.profiles();
   const rows = profiles.map(p => line(`${p.name}${p.enabled === false ? ' (disabled)' : ''} · ${p.description}`));

@@ -1,5 +1,6 @@
 "use strict";
 const { loadActivity, sliceByColumn, truncateToWidth, visibleWidth, stripTerminalSequences } = require("./host.cjs");
+const { elapsed } = require("../shared/display.cjs");
 const { bytes, shortId } = require("./render.cjs");
 const { CHANGED } = require("./status.cjs");
 
@@ -46,7 +47,7 @@ function status(x, theme) {
 /** @param {Job} x @param {number} width */
 function info(x, width) {
   const fields = [x.id];
-  if (x.deadlineAt) fields.push(`Time limit: ${(x.deadlineAt - x.startedAt) / 1000}s`);
+  if (x.deadlineAt) fields.push(`Time limit: ${elapsed(x.deadlineAt - x.startedAt)}`);
   fields.push("Exit wake: " + x.wake);
   if (x.file) fields.push("Output file", x.file);
   if (x.reason) fields.push("Reason: " + x.reason);
@@ -69,7 +70,7 @@ function info(x, width) {
 
 /** @param {ExtensionContext} ctx @param {Inspector} c @param {EventBus} events @returns {Promise<void>} */
 async function inspect(ctx, c, events) {
-  const { cell, elapsed, hints } = await loadActivity();
+  const { cell, hints } = await loadActivity();
   return ctx.ui.custom((tui, theme, keys, done) => {
     const hint = hints(keys);
     /** @type {Job[]} */ let items = [];

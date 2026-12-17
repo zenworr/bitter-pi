@@ -20,6 +20,8 @@ History gives the model access to the full conversation on the current branch, i
 
 `history({})` returns a path and row count. The file is read-only JSONL, oldest entry first. Each tool call and its result share a `callId`, so you can match them even when calls finish out of order.
 
+A row with `role: "compaction"` marks a completed compaction, whether triggered by Pi, a user or the model. It includes the entry ID, timestamp, method (`native` or `text`) and `tokensBefore`. The export omits the summary and provider checkpoint data. The same format applies to [agent transcripts](agents.md#results-and-evidence) and individual Pi sessions from [Archive](archive.md).
+
 The path expires at the end of the run. In Code Mode it expires when the script ends, so open the file in the same script. Here’s how to find the first three rows that mention a ticket:
 
 ```js
@@ -38,7 +40,7 @@ For native compaction, choose a supported model and the Pi provider that matches
 
 For Claude Code, install a Pi provider that supports signed compaction, such as [pi-claude-code](https://github.com/zenworr/pi-claude-code). Without that support, Pi uses its usual text summary. The Anthropic API works directly in Pi.
 
-Automatic compaction and `/compact` use the native format when available. Run `/compact <instructions>` to request a text summary instead.
+Automatic compaction, `/compact` and the model’s `compact({})` tool use the native format when available. Run `/compact <instructions>` to request a text summary instead.
 
 When switching models after an encrypted OpenAI checkpoint, keep the original provider, API, base URL and model available. Pi may need them to produce a text summary. If a provider rejects a checkpoint, Pi can retry once with saved text. Without a readable summary, Pi stops. You can resume from before the compaction.
 
@@ -60,7 +62,7 @@ Direct usage includes recorded tool and model calls from [JavaScript jobs](jobs.
 
 ### Requesting compaction
 
-The model can call `compact({})` to end its current turn and ask Pi to compact. It must call the tool on its own, outside Code Mode. With Checkpoints installed, passing `instructions` requests a text summary.
+The model can call `compact({})` to end its current turn and ask Pi to compact. It must call the tool on its own, outside Code Mode. Only users can supply [summary instructions](#checkpoints).
 
 Pi resumes once after success or failure, unless you cancel or start another turn. The continuation doesn’t count as user input.
 

@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
+import { registerSessionResourceCleanup } from '@earendil-works/pi-ai';
 import { type AgentBeforeSettleEvent, type ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { isChild, type Lineage, type ProgramAgents } from '../shared/children.ts';
 import { registerWorkers } from '../shared/workers.ts';
@@ -13,6 +14,7 @@ export default function agents(pi: ExtensionAPI) {
   if (isChild()) return;
   const app = new Agents(pi);
   const { pending } = app;
+  let offDispose: (() => void) | undefined;
   let offProgram: (() => void) | undefined;
   let offStatus: (() => void) | undefined, offTurn: (() => void) | undefined, offDrain: (() => void) | undefined;
   let wake: NodeJS.Timeout | undefined, cleanup: NodeJS.Timeout | undefined;
@@ -24,7 +26,8 @@ export default function agents(pi: ExtensionAPI) {
     return here;
   };
   const panel = ui(pi, {
-    settings: app.settings, list: jobs, profiles: () => app.reload(), detach: () => app.detach(),
+    settings: app.settings, list: jobs, withSaved: live => app.records.withSaved(live),
+    profiles: () => app.reload(), detach: () => app.detach(),
     stop: id => app.stop(app.jobs.get(id)), steer: (id, message) => app.steer(app.jobs.get(id), message),
     launch(ctx, item, prompt) {
       app.spawn(ctx, { description: prompt.slice(0, 80), prompt,
@@ -90,6 +93,13 @@ export default function agents(pi: ExtensionAPI) {
     app.cwd = ctx.cwd;
     if (reload) Object.assign(app.settings, settings(ctx.cwd, trusted));
     app.restore(ctx);
+    offDispose?.();
+    const id = ctx.sessionManager.getSessionId();
+    offDispose = registerSessionResourceCleanup(session => {
+      if (session !== undefined && session !== id) return;
+      offDispose?.();
+      void app.files.reset().catch(console.error);
+    });
     if (reload) {
       app.reload(ctx);
       // Re-registering an unchanged tool makes Pi rebuild the whole tool inventory.
@@ -108,6 +118,7 @@ export default function agents(pi: ExtensionAPI) {
     });
   });
   registerWorkers(pi, app.settings);
+  pi.on('session_before_tree', ({ preparation }, ctx) => { app.records.departing = { leaf: preparation.oldLeafId, ctx }; });
   pi.on('session_tree', async (_, ctx) => { app.restore(ctx); app.notify(); await app.files.reset(); });
   pi.on('before_agent_start', () => app.records.lostMessage());
   pi.on('agent_start', (_, ctx) => {
@@ -123,7 +134,7 @@ export default function agents(pi: ExtensionAPI) {
   pi.on('session_shutdown', async () => {
     closing = true;
     clearTimeout(wake); clearInterval(cleanup);
-    offProgram?.(); offTurn?.(); offDrain?.(); panel.dispose();
+    offDispose?.(); offProgram?.(); offTurn?.(); offDrain?.(); panel.dispose();
     await app.close();
     offStatus?.();
   });

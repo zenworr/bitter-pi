@@ -4,6 +4,7 @@ import { SessionManager } from '@earendil-works/pi-coding-agent';
 import { expect, it, vi } from 'vitest';
 import {
   agentCall, execute, firstUserText, poll, project, receiptId, runPrintMode, toolResults, tools,
+  listing,
 } from './helpers/print-mode-runner.ts';
 
 const nested = ['agent', 'agent_result', 'agent_steer', 'agent_stop', 'agent_history'];
@@ -267,8 +268,8 @@ it('denies get and steer to a sibling while the nested agent and its owner are s
       },
     });
     expect(childRunning).toBe(true);
-    expect(await execute(run.parentSession, 'agent_result')).toMatchObject([
-      { type: 'probe', status: 'completed' }, { type: 'owner', status: 'completed' },
+    expect(listing(await execute(run.parentSession, 'agent_result')).sort((a, b) => a.type.localeCompare(b.type))).toMatchObject([
+      { type: 'owner', status: 'completed' }, { type: 'probe', status: 'completed' },
     ]);
     expect(run.responseText).toContain('OWNERSHIP_PROBE_DONE');
     expect(get).toMatch(/^Nested agent not found or not owned by this parent:/i);

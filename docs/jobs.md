@@ -66,7 +66,20 @@ Open `/jobs` and press Enter on a job to see its output. Use ↑ and ↓ to scro
 
 A countdown shows the time left before the deadline. Outside the terminal UI, `/jobs` prints an activity summary.
 
-- `job_list({})` lists running jobs and pending notifications. `includeFinished: true` includes up to 128 retained results. Pass `next` as `after` for the next page.
+### Finding jobs
+
+`job_list({})` returns `{ path, count }` for a read-only JSONL snapshot. It lists all visible jobs on this branch, oldest first, including jobs with pending notifications and up to 128 other finished jobs. Each row contains an ID, state, timing, notification status and any exit details. `outputFile` points to the log when available. The snapshot contains no log contents and expires when the caller’s run ends. Job logs have their own [lifetime](#ownership-and-cancellation).
+
+For example, to find jobs that timed out in Code Mode with `jq` installed:
+
+```js
+const { path } = await tools.job_list({})
+const filter = 'select(.reason == "timeout")'
+return (await tools.bash({ command: `jq -c '${filter}' ${JSON.stringify(path)}` })).output
+```
+
+Each listing creates a separate file. To follow a known job, use its ID:
+
 - `job_read({ id })` returns status and the end of the output. Pass the previous byte `cursor` to read from that point. Each reader has its own position. `view: "status"` omits output.
 - `job_watch({ id, enabled: true })` requests one exit notification, even for a finished job. Set `enabled: false` to withdraw a pending request without stopping the job.
 - `job_cancel({ id })` stops active work and cancels unsent notifications. For a finished job, it affects only that job’s pending notification.

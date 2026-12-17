@@ -19,7 +19,6 @@ function normalize(name, args) {
     if (Array.isArray(args.agent_id)) args.agent_id = args.agent_id.map(s => s.toLowerCase()).sort();
   }
   if (typeof args.agent_id === 'string') args.agent_id = args.agent_id.toLowerCase();
-  if (name === 'job_list' && args.includeFinished === false) delete args.includeFinished;
   if (name === 'job_run' && args.wakeOnExit === false) delete args.wakeOnExit;
   if (name === 'job_read' && args.cursor === 0) delete args.cursor;
   return args;

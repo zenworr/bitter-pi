@@ -48,7 +48,7 @@ The latter two totals separate `direct` usage from `subagents` when recorded. Co
 
 Pi’s manual compaction aborts the active run and waits for it to become idle. Waiting for compaction inside an executing tool would leave each side waiting for the other. The tool therefore ends its turn and defers the request until Pi settles. It rejects mixed tool batches, Code Mode calls and conflicting requests.
 
-`compact({ instructions })` uses Pi’s normal compaction process. Instructions are optional and select a text summary when Checkpoints is installed. On success or failure, a guarded Pi command delivers one custom message after queued work. The original prompt waits for that continuation to finish. Cancellation, intervening input, navigation, session replacement or shutdown must not launch stale work.
+`compact({})` requests normal compaction without instructions. Checkpoints uses the native format when available. Users can request a text summary with `/compact <instructions>`. On success or failure, a guarded Pi command delivers one custom message after queued work. The original prompt waits for that continuation to finish. Cancellation, intervening input, navigation, session replacement or shutdown must not launch stale work.
 
 ## Review and validation record
 
@@ -60,4 +60,4 @@ On Pi 1.10.0 and Node 24.22.3, invocations of 1, 10 and 100 responses produced o
 
 ### Snapshot costs
 
-Session uses a single reverse scan and fixed counters. In the [one-million-entry test](../benchmarks/README.md#session-snapshots), Pi’s context query alone took about 909 ms, compared with 986 ms for the full snapshot. Caching the counters would leave most of the cost in place.
+Session uses a single reverse scan and fixed counters. In the [one-million-entry test](../benchmarks/README.md#session-snapshots), Pi’s context query alone took about 917 ms, compared with 998 ms for the full snapshot. Caching the counters would leave most of the cost in place.

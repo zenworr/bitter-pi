@@ -6,13 +6,13 @@ Without custom [profiles](#profiles), Pi offers a `general-purpose` subagent tha
 
 ## Following a run
 
-Open `/agents` to see recent runs on the current branch. Press Enter to open a run, then use ← and → to choose an action. You can send another instruction, stop the agent, move it to the background or resume a finished conversation. Esc goes back. Outside the menu, Ctrl+B moves foreground work to the background.
+Open `/agents` to see live and saved runs on the current branch. Press Enter to open a run, then use ← and → to choose an action. You can send another instruction, stop the agent, move it to the background or resume a finished conversation. Esc goes back. Outside the menu, Ctrl+B moves foreground work to the background.
 
 Press `v` for a snapshot or `c` to open the read-only conversation. In the viewer, ← and → select a message, ↑ and ↓ scroll, and `c` copies the selected preview. Previews and copies stop at 16,384 characters. Pi may shorten tool results further.
 
 Tab or ← and → switch between Runs, Profiles and Settings. The last two tabs are read-only. Choose **Message** on a profile to start a run.
 
-Finished runs can disappear from the menu after ten minutes or when you reload Pi. The model can still look up [saved results and conversations](#results-and-evidence).
+A saved result belongs to the branch that launched the agent. You can inspect the result after restarting Pi. Opening the conversation or resuming it requires the child session file.
 
 ### Reading the activity panel
 
@@ -93,10 +93,20 @@ Completion notifications include short answers. `truncated: true` means the answ
 
 | Call | What it returns |
 | --- | --- |
-| `agent_result({})` | Active and recent runs, without waiting or marking results as read. |
+| `agent_result({})` | A read-only JSONL snapshot of all visible runs and their answers. Returns `{ path, count }` without waiting or marking results as read. |
 | `agent_result({ agent_id })` | A result by ID or handle. Pass an array for several runs. |
 | `agent_result({ agent_id, wait: "any" })` | The first available unread result. Previously read answers are omitted, but their status is still available. |
 | `agent_history({ agent_id })` | A read-only JSONL transcript, including tool calls and results. The path expires when the run ends. |
+
+The snapshot has one row per agent ID, ordered by start time. Each row describes the latest invocation, including its status, description, handle if assigned, reported usage and any result or error. The main agent sees its own live and saved delegates on this branch. A subagent or JavaScript job sees only its own delegates. The file lasts until the caller’s run ends.
+
+For example, to find reviewers who mentioned a timeout, use Code Mode with `jq` installed:
+
+```js
+const { path } = await tools.agent_result({})
+const filter = 'select(.result? | strings | contains("timeout")) | {id, description}'
+return (await tools.bash({ command: `jq -c '${filter}' ${JSON.stringify(path)}` })).output
+```
 
 Receiving a notification doesn’t mark an answer as read. Reading a finished result suppresses a notification that hasn’t gone out yet. Use `agent_steer` to send a message during a run or `agent_stop` to cancel it and its descendants.
 
@@ -128,7 +138,7 @@ Foreground, background and nested agents share the same limit. `maxConcurrent` a
 
 ### Usage and cost
 
-In Code Mode, `agent_result` reports `ownUsage` for the agent alone and `usage` for the agent and its descendants. Both totals span resumes.
+In a snapshot or a Code Mode result, `ownUsage` covers the agent alone and `usage` includes its descendants. Both totals span resumes. `toolUses` counts the agent’s own tool calls across invocations that recorded the count.
 
 By default, each agent reports its own new charges to Pi when a run ends, including on cancellation, timeout or failure. Pi records one entry per provider and model in session statistics. This adds nothing to the model’s context. Charges include recorded tool use, compaction and active cache warming. Idle agents don’t warm the cache. Set `reportUsage: false` to turn off reporting to the parent while keeping live statistics.
 

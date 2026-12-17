@@ -7,8 +7,9 @@ import { hints } from '../shared/activity.ts';
 import { walk } from '../shared/branch.ts';
 import { readSaved } from './history.ts';
 import { label, line } from './ui.ts';
-import type { Context, Job } from './types.ts';
+import type { Context, Job, RecordData } from './types.ts';
 
+type Run = RecordData & Pick<Job, 'session'>;
 type Message = ReturnType<typeof sessionEntryToContextMessages>[number];
 type Item = Message | { role: 'error'; content: string } | { role: 'result'; content: string };
 
@@ -38,7 +39,7 @@ function visible(m: Message) {
   return Array.isArray(m.content) && m.content.some(b => b?.type === 'text' && b.text || b?.type === 'toolCall' && m.role === 'assistant');
 }
 
-async function snapshot(ctx: Context, job: Job) {
+async function snapshot(ctx: Context, job: Run) {
   const { session, sessionFile, sessionLeaf, result, error } = job;
   let manager: Context['sessionManager'] | undefined = session?.sessionManager;
   if (!manager && sessionFile && sessionLeaf) {
@@ -77,7 +78,7 @@ function format(m: Item) {
   } catch { return { role: 'Error', text: 'Message unavailable' }; }
 }
 
-export async function conversation(ctx: Context, job: Job): Promise<void> {
+export async function conversation(ctx: Context, job: Run): Promise<void> {
   const name = line(label(job).slice(0, 128).toWellFormed());
   if (ctx.mode === 'tui' && !job.session && job.sessionFile && job.sessionLeaf) ctx.ui.notify?.('Loading ' + name + '…', 'info');
   const source = await snapshot(ctx, job);

@@ -1,31 +1,33 @@
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { isKeyRelease, matchesKey } from '@earendil-works/pi-tui';
-import { active } from './records.ts';
+import { active, isLive } from './records.ts';
 import { activity, agentView, elapsed, maxRows } from '../shared/activity.ts';
-import type { Context, Job, Owner, Profile, Settings } from './types.ts';
+import type { Context, Job, Owner, Profile, RecordData, Settings } from './types.ts';
 
 export type API = {
   settings: Settings;
   ticking?(): boolean;
   profiles(): Profile[];
   list(): Job[];
+  withSaved(live: Job[]): RecordData[];
   stop(id: string): boolean;
   steer(id: string, message: string): boolean;
-  launch(ctx: Context, profile: Profile | Job, message: string): void;
+  launch(ctx: Context, profile: Profile | RecordData, message: string): void;
   detach(): boolean;
 };
 
 const { entry, roster, registerNotices, label: viewLabel, line } = agentView();
 type Entry = ReturnType<typeof entry>;
 export { line, registerNotices };
-export const label = (owner: Owner) => owner.program ? 'JavaScript job' : viewLabel(owner);
+export const label = (owner: Owner | RecordData) => 'program' in owner && owner.program ? 'JavaScript job'
+  : isLive(owner) ? viewLabel(owner) : `@${owner.handle ?? owner.type}`;
 
 export function ui(pi: ExtensionAPI, app: API) {
   let screen: Context['ui'] | undefined;
   let unsubscribe: (() => void) | undefined;
   let view: ReturnType<typeof activity> | undefined;
   let terminal = false, opening = false;
-  let updateMenu: ((jobs: Job[]) => void) | undefined;
+  let updateMenu: ((jobs: RecordData[]) => void) | undefined;
   let lastStatus = '', lastText = '';
   let rows: Entry[] = [], total = 0;
   let options = '';
@@ -86,7 +88,7 @@ export function ui(pi: ExtensionAPI, app: API) {
     if (!screen) return;
     const jobs = app.list();
     render(jobs.filter(active));
-    updateMenu?.(jobs);
+    updateMenu?.(app.withSaved(jobs));
   }
   async function open(ctx: Context) {
     if (!ctx.hasUI || opening) return;

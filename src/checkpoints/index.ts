@@ -333,12 +333,7 @@ export default function checkpoints(pi: ExtensionAPI) {
   pi.on('session_before_compact', async (event, ctx) => {
     const { preparation, signal, customInstructions, willRetry, reason } = event;
     // Pi checks the threshold before it allows the failed turn to settle.
-    if (reason === 'threshold') {
-      if (offRetry) return { cancel: true };
-      const instructed = new Set<string>();
-      pi.events.emit('bitter-pi:pending-text-cut', instructed);
-      if (instructed.has(ctx.sessionManager.getSessionId())) return;
-    }
+    if (reason === 'threshold' && offRetry) return { cancel: true };
     if (signal.aborted) return { cancel: true };
     function stop() {
       if (!signal.aborted) ctx.ui.notify(unavailable, 'error');

@@ -3,7 +3,6 @@ const { setImmediate } = require("node:timers/promises");
 const { Type: T, Text, TruncatedText, truncateToWidth } = require("./host.cjs");
 const { controller } = require("./controller.cjs");
 const { clean } = require("./notices.cjs");
-const { capResult } = require("./output.cjs");
 const { display, noticeSummary, renderers } = require("./render.cjs");
 
 /** @import { ExtensionAPI, ExtensionContext, ExtensionToolContext, ToolDefinition } from "@earendil-works/pi-coding-agent" */
@@ -27,10 +26,7 @@ const bash = object({ command: str, ...options });
 const inputs = {
   run: object({ command: opt(str), code: opt(str), ...options }),
   watch: object({ id: str, enabled: T.Boolean() }),
-  list: object({
-    includeFinished: opt(T.Boolean({ description: "If true, also lists up to 128 retained finished jobs." })),
-    after: opt(T.String({ minLength: 1, description: "Pass the `next` value from the previous result to fetch the next page." })),
-  }),
+  list: object({}),
   read: object({
     id: str,
     view: opt(T.Literal("status", { description: "Returns status and metadata without the output." })),
@@ -48,7 +44,7 @@ const outputs = {
   run: object({ id: str }),
   watch: object({ id: str, changed: T.Boolean(), wake }),
   cancel: object({ id: str, changed: T.Boolean(), state: str }),
-  list: object({ items: T.Array(object(meta)), warning: opt(str), omitted: opt(T.Integer()), next: opt(str) }),
+  list: object({ path: str, count: T.Integer({ minimum: 0 }), warning: opt(str) }),
   read: object({
     ...meta, bytes: T.Number(), output: opt(T.String()), cursor: opt(T.Integer()), truncated: opt(T.Boolean()),
     outputFile: opt(str), outputFileError: opt(str), outputIncomplete: opt(T.Boolean()),
@@ -83,9 +79,9 @@ function definitions(c, caller, program = false) {
           throw Error("invalid: plain text label required");
         const owner = caller?.line;
         // Yield so tight Code Mode polling loops can't starve process exits, output or timers.
-        if (key === "read" || key === "list") await setImmediate();
+        if (key === "read") await setImmediate();
         if (caller) c.authorize(caller, owner, 'id' in p ? p.id : undefined);
-        const value = capResult(await fn(p, ctx, signal, caller));
+        const value = await fn(p, ctx, signal, caller);
         return { content: [{ type: "text", text: JSON.stringify(value) }], details: {}, structuredContent: value };
       },
     };
@@ -99,8 +95,8 @@ function definitions(c, caller, program = false) {
   register("watch", "Set exit notification",
     "Enables or disables a job’s exit notification without stopping the job. Enabling it for a finished job queues the notification immediately. Delivery waits for current tools to finish and can start a new turn if the session is idle. A sent notification cannot be repeated.", c.watch);
   register("list", "List jobs",
-    "Lists jobs on this session branch. By default, finished jobs appear only if their exit notification is pending. Changing branches, reloading or closing the session clears jobs and their output files.",
-    (p, _ctx, _signal, scope) => c.list(p, scope?.line), { annotations: { readOnlyHint: true } });
+    "Returns {path, count} for a private read-only JSONL snapshot of all visible running and retained jobs on this branch, oldest first. Rows include status, exit details and outputFile when available, not logs. The file expires when your run ends.",
+    c.list, { annotations: { readOnlyHint: true } });
   register("read", "Read job output",
     "Returns status and output. Long output is limited to the tail, even with a cursor. outputFile points to the captured log when available. Reading does not suppress the exit notification.",
     c.readTool, { annotations: { readOnlyHint: true } });
@@ -165,7 +161,7 @@ function background(pi) {
     else ctx.ui.notify(text, "info");
   }
   function summary() {
-    const { items, warning } = c.list({ includeFinished: false });
+    const { items, warning } = c.activity();
     const rows = items.map((x) => `${x.state} ${x.label ? clean(x.label) + " " : ""}${x.id}`);
     return [warning, rows.length ? rows.join("\n") : "No activity on this branch"].filter(Boolean).join("\n");
   }

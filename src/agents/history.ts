@@ -1,7 +1,6 @@
 import { createReadStream } from "node:fs";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { writeFile } from "node:fs/promises";
+import { snapshots } from "../shared/snapshots.cjs";
 import { transcriptCard } from "../shared/activity.ts";
 import { transcript, transcriptDescription } from "../shared/transcript.ts";
 import { defineTool, type ExtensionContext, type FileEntry, type SessionEntry, SessionManager, type ToolDefinition } from "@earendil-works/pi-coding-agent";
@@ -62,30 +61,24 @@ export async function readSaved({ file, leafId, parent }: Omit<Saved, 'leafId'> 
   throw new Error("Subagent history unavailable.");
 }
 
-const outputSchema = Type.Object({ path: Type.String(), count: Type.Integer() });
+export const outputSchema = Type.Object({ path: Type.String(), count: Type.Integer() });
 const format = `${transcriptDescription} The path expires when your run ends.`;
-const discard = (dir: string) => rm(dir, { recursive: true, force: true });
 
-// One lifetime per consuming run, including nested Code Mode calls.
 export function historyFiles() {
-  let controller = new AbortController();
-  const files = new Set<ReturnType<typeof snapshot>>();
+  const files = snapshots('agents');
 
-  async function snapshot(source: HistoryAnchor | Saved, signal: AbortSignal, live: boolean) {
-    const { manager, leaf, session } = "file" in source ? await readSaved(source, signal) : source;
-    const valid = () => manager.getSessionId() === session && (!leaf || manager.getEntry(leaf.id) === leaf);
-    if (!valid()) throw new Error("History unavailable.");
-    const branch = leaf ? manager.getBranch(leaf.id) : [];
-    const edited = new Set<string>();
-    for (const entry of branch) if (entry.type === "context_edit") edited.add(entry.targetId);
-    const stats = { count: 0 };
-    function* visible() {
-      for (const entry of branch) if (!edited.has(entry.id)) yield entry;
-    }
-
-    const dir = await mkdtemp(join(tmpdir(), "pi-subagent-history-"));
-    const path = join(dir, "history.jsonl");
-    try {
+  async function result(source: HistoryAnchor | Saved, signal?: AbortSignal, live = false) {
+    const structuredContent = await files.create(async (path, signal) => {
+      const { manager, leaf, session } = "file" in source ? await readSaved(source, signal) : source;
+      const valid = () => manager.getSessionId() === session && (!leaf || manager.getEntry(leaf.id) === leaf);
+      if (!valid()) throw new Error("History unavailable.");
+      const branch = leaf ? manager.getBranch(leaf.id) : [];
+      const edited = new Set<string>();
+      for (const entry of branch) if (entry.type === "context_edit") edited.add(entry.targetId);
+      const stats = { count: 0 };
+      function* visible() {
+        for (const entry of branch) if (!edited.has(entry.id)) yield entry;
+      }
       await writeFile(path, transcript(visible(), stats, signal), { flag: "wx", mode: 0o400, signal });
       signal.throwIfAborted();
       if (!valid()) throw new Error("History unavailable.");
@@ -97,29 +90,13 @@ export function historyFiles() {
           current = current.parentId ? manager.getEntry(current.parentId) : undefined;
         }
       }
-      return { dir, path, count: stats.count };
-    } catch (error) {
-      await discard(dir);
-      throw error;
-    }
-  }
-
-  async function result(anchor: HistoryAnchor | Saved, signal?: AbortSignal, live = false) {
-    const active = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
-    active.throwIfAborted();
-    const file = snapshot(anchor, active, live);
-    files.add(file);
-    try {
-      const { path, count } = await file;
-      const structuredContent = { path, count };
-      return { content: [{ type: "text" as const, text: JSON.stringify(structuredContent) }], details: {}, structuredContent };
-    } catch (error) {
-      files.delete(file);
-      throw error;
-    }
+      return stats.count;
+    }, signal);
+    return { content: [{ type: "text" as const, text: JSON.stringify(structuredContent) }], details: {}, structuredContent };
   }
 
   return {
+    write: files.write, reset: files.reset,
     parentTool(anchor: HistoryAnchor): ToolDefinition {
       return defineTool({
         ...transcriptCard("Parent history"),
@@ -143,13 +120,6 @@ export function historyFiles() {
           return result("getSessionId" in manager ? captureHistory(manager) : manager, signal, true);
         },
       });
-    },
-    async reset() {
-      controller.abort();
-      controller = new AbortController();
-      const pending = Array.from(files, (file) => file.then(({ dir }) => discard(dir), () => {}));
-      files.clear();
-      await Promise.all(pending);
     },
   };
 }

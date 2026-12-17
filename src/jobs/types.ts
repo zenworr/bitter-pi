@@ -3,6 +3,7 @@ import type { Lineage } from '../shared/children.ts';
 
 export interface Caller {
   pi?: ExtensionAPI; line?: Lineage; generation: number;
+  lists?: ReturnType<typeof import('../shared/snapshots.cjs').snapshots>;
   program?: { tools: string[]; pending: string[]; modelRegistry: ModelRegistry };
 }
 

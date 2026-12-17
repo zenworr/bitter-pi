@@ -9,7 +9,7 @@ import {
 } from '@earendil-works/pi-coding-agent';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import agents from '../../../extensions/agents.ts';
-import { agentCall, execute, project, runPrintMode, toolResults, type Responder } from '../helpers/print-mode-runner.ts';
+import { listing, agentCall, execute, project, runPrintMode, toolResults, type Responder } from '../helpers/print-mode-runner.ts';
 
 // Distinct components and exactly representable costs make even small duplicate charges visible.
 function usage(n: number): Usage {
@@ -84,7 +84,7 @@ async function metered(turns: Turn[], options: {
           const turn = turns[snapshots.length];
           snapshots.push(parent.getSessionStats());
           if (!turn) throw Error('Unexpected extra child inference');
-          if (turn.measure) live.push(execute(parent, 'agent_result').then(rows => structuredClone(rows)));
+          if (turn.measure) live.push(execute(parent, 'agent_result').then(listing));
           const reason = turn.reason ?? (turn.tool ? 'toolUse' : 'stop');
           const billed = usage(turn.units);
           if (turn.cost) billed.cost = turn.cost;
@@ -105,6 +105,7 @@ async function metered(turns: Turn[], options: {
             stream.end();
           }
           if (turn.wait) void turn.wait(request!.signal!).then(finish);
+          else if (turn.measure) void live.at(-1)!.then(finish);
           else finish();
           return stream;
         },

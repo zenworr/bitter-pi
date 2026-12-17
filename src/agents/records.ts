@@ -18,10 +18,10 @@ export function summary(r: RecordData, result = true) {
     id, type, status, description, startedAt, handle, completedAt, limit, modelStopReason,
     stopReason: r.stopReason ?? (r.stoppedByCaller ? 'caller' : modelStopReason),
     partial: r.partial || ['error', 'stopped', 'aborted'].includes(status) || undefined,
-    usage: r.usage, ownUsage: r.ownUsage,
+    usage: r.usage, ownUsage: r.ownUsage, toolUses: r.toolUses,
     ...(isLive(r) ? {
       model: r.model && `${r.model.provider}/${r.model.id}`, thinking: r.thinking, inheritContext: r.inheritContext,
-      maxMinutes: r.maxMinutes, toolUses: r.toolUses,
+      maxMinutes: r.maxMinutes,
       alreadyRead: r.consumed || undefined, settling: !!r.abandoned || (!r.settled && !active(r)) || undefined,
     } : { saved: true }),
     ...(result && (!isLive(r) || r.settled) ? { result: r.result, error: r.error } : {}),
@@ -39,7 +39,7 @@ export function snapshot(j: Job): RecordData {
   const { id, type, status, description, handle, startedAt, completedAt, limit, error, result, partial,
     stoppedByCaller, stopReason, modelStopReason, sessionFile, background } = j;
   return { id, type, status, description, handle, startedAt, completedAt, limit, error, result, partial,
-    stoppedByCaller, stopReason, modelStopReason, sessionFile, background, isolated: j.isolated,
+    stoppedByCaller, stopReason, modelStopReason, sessionFile, background, isolated: j.isolated, toolUses: j.toolUses,
     usage: j.usage && add(undefined, j.usage), ownUsage: j.ownUsage && add(undefined, j.ownUsage),
     sessionLeaf: sessionFile ? j.session?.sessionManager.getLeafId() ?? j.sessionLeaf : undefined };
 }
@@ -80,12 +80,28 @@ export class Records {
   private anchors = new Set<string>();
   private handles = new Map<string, string>();
   private deferred = new Map<Job, RecordData>();
+  departing?: { leaf: string | null; ctx: Context };
   private manager?: Context['sessionManager'];
   private charges = new Map<string, Charge[]>();
   private lost = new Set<string>();
   read = new WeakSet<RecordData>();
   constructor(private pi: ExtensionAPI) {}
 
+  withSaved(live: Job[]): RecordData[] {
+    // An earlier session_tree handler can prompt before restore. A veto
+    // leaves the old leaf on the branch and emits no session_tree.
+    if (this.departing) {
+      const { leaf, ctx } = this.departing;
+      if (!this.onBranch(leaf)) return [];
+      // While Pi prepares a move it is neither idle nor streaming.
+      if (ctx.isIdle() || ctx.signal) this.departing = undefined;
+    }
+    if (!this.saved.size) return live;
+    const ids = new Set(live.map(j => j.id));
+    const runs: RecordData[] = live.slice();
+    for (const r of this.saved.values()) if (!ids.has(r.id)) runs.push(r);
+    return runs;
+  }
   named(handle: string) { return this.saved.get(this.handles.get(handle) ?? ''); }
   private index(r: RecordData) {
     const old = this.saved.get(r.id)?.handle?.toLowerCase();
@@ -95,6 +111,7 @@ export class Records {
   }
   restore(ctx: Context, live: Map<string, Job>, pending: Set<Job>) {
     this.saved.clear(); this.handles.clear(); this.anchors.clear(); this.lost.clear();
+    this.departing = undefined;
     this.manager = ctx.sessionManager;
     const needed = new Set([...live.values(), ...pending, ...this.deferred.keys()].map(j => j.anchor));
     for (const id of this.charges.keys()) needed.add(id);
@@ -147,8 +164,9 @@ export class Records {
     }
     for (const charge of charges) this.pi.appendUsage({ kind: 'subagent', ...charge });
   }
-  save(j: Job, data = snapshot(j)) {
+  save(j: Job, data?: RecordData) {
     if (j.owner) return;
+    data ??= snapshot(j);
     if (!this.onBranch(j.anchor)) { this.deferred.set(j, data); return; }
     this.deferred.delete(j);
     this.lost.delete(j.id);

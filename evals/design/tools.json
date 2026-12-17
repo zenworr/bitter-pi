@@ -21,7 +21,7 @@
   },
   {
     "id": "roster",
-    "prompt": "List this session's active and recent subagents now without marking any results as read.",
+    "prompt": "Get the file of this branch’s subagent runs and answers, including saved runs. Don’t wait or mark any results as read.",
     "call": {"name":"agent_result","arguments":{}}
   },
   {

@@ -13,9 +13,10 @@ const job = (props: Partial<Job> = {}) => ({ id: '01234567-1234-567', handle: 'a
   status: 'completed', startedAt: 1, result: 'Found it.', settled: true, done: Promise.resolve(), ...props } as Job);
 
 function tools(rows: Job[] = [], nested = false) {
-  const files = { subagentTool: () => ({ name: 'agent_history' }) };
+  const files = { subagentTool: () => ({ name: 'agent_history' }),
+    write: (all: Job[]) => ({ path: '/tmp/results.jsonl', count: all.length }) };
   const app = { registry: new Map(), jobs: new Map(), settings: {}, files, records: { read: new WeakSet(), save() {} },
-    find: (id: string) => rows.find(r => id === r.id || id === r.handle), list: () => [...rows], spawn: () => rows[0],
+    find: (id: string) => rows.find(r => id === r.id || id === r.handle), discover: () => [...rows], spawn: () => rows[0],
     consume: (r: Job) => r.settled, steer: () => true, stop: () => true } as unknown as Agents;
   return controls(app, nested ? { files, profile: {} } as unknown as Job : undefined);
 }
@@ -48,7 +49,10 @@ it('renders actual background dispatch and foreground resume without echoing the
   expect(fg.structuredContent).toEqual({ id: j.id, handle: 'audit', type: 'worker', description: 'Inspect',
     status: 'completed', startedAt: 1, result: 'Found it.' });
   expect(JSON.parse(JSON.stringify(fg.details))).toEqual({ status: 'completed', name: 'audit', preview: 9 });
-  expect(plain(draw(agent, resume, fg, false, 121000))).toMatch(/^✓ Resume  @audit  completed  Found it\. +2:01$/);
+  expect(plain(draw(agent, resume, fg, false, 121000))).toMatch(/^✓ Resume  @audit  completed  Found it\. +2m 1s$/);
+  const long = draw(agent, resume, fg, false, 4_729_000);
+  expect(plain(long, 32)).toMatch(/1h 18m 49s$/);
+  expect(plain(long, 24)).not.toContain('1h');
   const expanded = plain(draw(agent, resume, fg, true));
   expect(expanded).toContain(j.id);
   expect(expanded.match(/Found it/g)).toHaveLength(1);
@@ -73,7 +77,7 @@ it('distinguishes detach, successful wrap-up and hard limits without changing th
   const pending = run(agent, args);
   j.detached!();
   const launched = await pending;
-  expect(plain(draw(agent, args, launched))).toMatch(/detached · running.*wrap-up after 5:00/);
+  expect(plain(draw(agent, args, launched))).toMatch(/detached · running.*wrap-up after 5m 0s/);
   expect(launched.structuredContent).not.toHaveProperty('detached');
   Object.assign(j, { limit: 'time', settled: true, usage: { totalTokens: 12345 } });
   const input = { agent_id: 'audit' };
@@ -101,7 +105,7 @@ it('times an executing wait on demand, never an argument stream, partial update,
     const partial = { content: [{ type: 'text' as const, text: 'raw update' }], details: {} };
     expect(get.renderResult!(partial, ctx, theme, ctx).render(80)).toEqual([]);
     const draft = get.renderCall!(args, theme, ctx);
-    expect(plain(draft)).toMatch(/^… Wait any  2 agents +limit 1:05$/);
+    expect(plain(draft)).toMatch(/^… Wait any  2 agents +limit 1m 5s$/);
     expect(now).not.toHaveBeenCalled();
     ctx.executionStarted = true;
     const wait = get.renderCall!(args, theme, ctx);
@@ -109,17 +113,17 @@ it('times an executing wait on demand, never an argument stream, partial update,
     vi.advanceTimersByTime(900);
     expect(wait.render(70)).toBe(first);
     vi.advanceTimersByTime(1200);
-    expect(plain(wait)).toMatch(/1:03 left$/);
-    expect(plain(get.renderCall!(args, theme, ctx), 24)).toMatch(/1:03 left$/);
-    expect(plain(get.renderCall!({ ...args, timeout_ms: undefined }, theme, ctx))).toMatch(/0:02$/);
+    expect(plain(wait)).toMatch(/1m 3s left$/);
+    expect(plain(get.renderCall!(args, theme, ctx), 24)).toMatch(/1m 3s left$/);
+    expect(plain(get.renderCall!({ ...args, timeout_ms: undefined }, theme, ctx))).toMatch(/2s$/);
     vi.advanceTimersByTime(70000);
-    expect(plain(wait)).toMatch(/0:00 left$/);
+    expect(plain(wait)).toMatch(/0s left$/);
     expect(ctx.invalidate).not.toHaveBeenCalled();
     expect(vi.getTimerCount()).toBe(0);
     const result = await run(get, args);
     now.mockClear();
     const final = draw(get, args, result, false, 2284);
-    expect(plain(final)).toMatch(/0:02$/);
+    expect(plain(final)).toMatch(/2s$/);
     expect(final.render(100)).toBe(final.render(100));
     expect(now).not.toHaveBeenCalled();
   } finally { now.mockRestore(); vi.useRealTimers(); }
@@ -155,9 +159,11 @@ it('summarizes large lists and batches in bounded space and surfaces failures be
   expect(plain(draw(get, args, batch))).toBe('✗ Wait all  1 error  300 completed  partial output');
   const one = { agent_id: ['0', '0'], wait: 'any' };
   expect(plain(draw(get, one, await run(get, one)))).toBe('✓ Wait any  @audit  completed  not in collapsed batch');
-  expect(plain(draw(get, {}, await run(get, {})))).toBe('✗ Agents  1 error  300 completed');
+  const snapshot = await run(get, {});
+  expect(plain(draw(get, {}, snapshot))).toBe('✓ Agents · 301 rows');
+  expect(plain(draw(get, {}, snapshot, true))).toContain('/tmp/results.jsonl');
   const [, empty] = tools();
-  expect(plain(draw(empty, {}, await run(empty, {})))).toContain('No live or recent agents');
+  expect(plain(draw(empty, {}, await run(empty, {})))).toContain('0 rows');
 });
 
 it('renders queued/sent steering, stop partials and missing targets without displaying the steering message', async () => {

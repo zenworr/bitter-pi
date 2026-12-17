@@ -20,12 +20,12 @@ module.exports = function agentView(tui, display) {
   }
   /** @typedef {ReturnType<typeof entry>} Entry */
 
-  /** @param {Entry} row @param {number} width @param {number} now @param {Theme} theme */
-  function stats(row, width, now, theme) {
-    const { job, start, queued } = row;
+  /** @param {Entry} row @param {number} width @param {string} clock @param {Theme} theme */
+  function stats(row, width, clock, theme) {
+    const { job, queued } = row;
     if (queued) return theme.fg('dim', width >= 19 ? 'queued' : '');
     if (width < 11) return '';
-    const time = theme.fg('dim', elapsed(now - start).padStart(width >= 38 ? 6 : 4));
+    const time = theme.fg('dim', clock);
     if (width < 22) return time;
     const wide = width >= 74;
     const pct = job.contextPercent;
@@ -47,7 +47,11 @@ module.exports = function agentView(tui, display) {
   /** @param {Entry[]} rows @param {number} width @param {number} limit @param {number} now @param {Settings} settings @param {Theme} theme */
   function roster(rows, width, limit, now, settings, theme) {
     const shown = rows.slice(0, limit);
-    const right = shown.map(row => row.detail ? stats(row, width, now, theme) : '');
+    const clocks = shown.map(row => row.detail && !row.queued ? elapsed(now - row.start) : '');
+    const base = width >= 38 ? 6 : 4;
+    const clockWidth = Math.max(base, ...clocks.map(s => s.length));
+    const available = width - (clockWidth - base);
+    const right = shown.map((row, i) => row.detail ? stats(row, available, clocks[i].padStart(clockWidth), theme) : '');
     const gap = width >= 52 ? 2 : 1;
     const space = Math.max(1, width - 2 - gap - Math.max(0, ...right.map(visibleWidth)));
     const titles = width >= 52 && space >= 18;
@@ -75,7 +79,7 @@ module.exports = function agentView(tui, display) {
   /** @param {string} names */
   function compact(names, title = '', stats = '', time = '') {
     const tails = [[stats, time].filter(Boolean).join('  '), time].filter(Boolean).map(s => '  ' + s);
-    const reserve = title ? Math.min(visibleWidth(title), 8) + 2 : 0;
+    const reserve = title ? Math.min(visibleWidth(title), 6) + 2 : 0;
     const nameWidth = visibleWidth(names);
     let columns = -1;
     /** @type {string[] | undefined} */ let lines;

@@ -1,4 +1,7 @@
+import { listing as jobRows } from "../shared/listing.mjs";
 import test from "node:test";
+import { existsSync, statSync } from "node:fs";
+import { dirname } from "node:path";
 import assert from "node:assert/strict";
 import { setTimeout as delay } from "node:timers/promises";
 import { cleanupSessionResources } from "@earendil-works/pi-ai";
@@ -45,7 +48,7 @@ function fixture(t) {
   const ready = emit("session_start", {});
   t.after(() => emit("session_shutdown", {}));
   return {
-    emit, ready,
+    emit, ready, handlers,
     pi,
     sent,
     ctx,
@@ -101,8 +104,9 @@ test("SDK disposal clears a live roster without a session_shutdown event", async
   await f.emit("session_start", {});
   await f.call("run", { command: "exec sleep 60" });
   assert.equal(mounted, true);
+  const { path } = await f.call("list", {});
   cleanupSessionResources("ABC");
-  await until(() => mounted === false);
+  await until(() => mounted === false && !existsSync(path));
 });
 
 test("status only publishes session-local activity counts and includes undelivered jobs", async (t) => {
@@ -141,9 +145,10 @@ test("enable after exit once; queued activation projects output only for its own
   const enable = () => f.call("watch", { id, enabled: true });
   assert.deepEqual(await enable(), { id, changed: true, wake: "pending" });
   assert.deepEqual(await enable(), { id, changed: false, wake: "pending" });
-  const row = { id, state: "finished", startedAt: done.startedAt, endedAt: done.endedAt, wake: "pending", label: "sensitive" };
-  const listed = async (args = {}) => JSON.parse(JSON.stringify((await f.call("list", args)).items));
-  assert.deepEqual(await listed(), [row]);
+  const row = { id, state: "finished", startedAt: done.startedAt, endedAt: done.endedAt, wake: "pending", label: "sensitive",
+    exitCode: 143, signal: null, reason: "exit", bytes: 7, durationMs: done.durationMs, outputFile: done.outputFile, outputIncomplete: false };
+  const pending = await f.call("list", {});
+  assert.deepEqual(jobRows(pending), [row]);
   await until(() => f.sent.length);
   const token = f.sent[0];
   assert.doesNotMatch(JSON.stringify(token), /needle|sensitive/);
@@ -160,8 +165,8 @@ test("enable after exit once; queued activation projects output only for its own
   await f.emit("context_with_system", { messages: [message] });
   await f.emit("agent_settled", {});
   assert.equal(f.snapshot().busy, false);
-  assert.deepEqual((await f.call("list", {})).items, []);
-  assert.deepEqual(await listed({ includeFinished: true }), [{ ...row, wake: "sent" }]);
+  assert.deepEqual(jobRows(await f.call("list", {})), [{ ...row, wake: "sent" }]);
+  assert.deepEqual(jobRows(pending), [row]);
   for (const enabled of [true, false, true])
     assert.deepEqual(await f.call("watch", { id, enabled }), { id, changed: false, wake: "sent" });
   assert.deepEqual(await f.call("cancel", { id }), { id, changed: false, state: "finished" });
@@ -221,7 +226,7 @@ test("a queued activation cannot deliver a wake disabled before message_end", as
   const replacement = await f.emit("message_end", { message: { ...f.sent[0], role: "custom" } });
   assert.doesNotMatch(replacement?.message.content ?? "", /hidden/);
   assert.equal((await f.call("read", { id })).wake, "off");
-  assert.deepEqual((await f.call("list", {})).items, []);
+  assert.equal(jobRows(await f.call("list", {}))[0].wake, "off");
   await f.emit("agent_settled", {});
   assert.equal(f.snapshot().busy, false);
 });
@@ -237,11 +242,14 @@ test("failed group cleanup keeps the session busy with a visible warning, even a
   assert.equal(r.error, "EPERM");
   assert.equal(r.state, "finished");
   const before = await f.call("list", {});
-  assert.deepEqual(before.items, []);
+  assert.equal(jobRows(before)[0].reason, "cleanup_error");
   assert.match(before.warning, /cleanup could not be confirmed/);
   assert.deepEqual(f.snapshot(), { sessionId: "ABC", busy: true, visibleCount: 0 });
   await f.emit("session_tree", {});
-  assert.deepEqual(await f.call("list", { includeFinished: true }), before);
+  assert.equal(existsSync(before.path), false);
+  const after = await f.call("list", {});
+  assert.equal(after.warning, before.warning);
+  assert.deepEqual(jobRows(after), []);
   assert.equal(f.snapshot().busy, true);
 });
 
@@ -256,7 +264,7 @@ test("a held delivery stays visible in reads and lists until disabled", async (t
   assert.equal(r.output, "retained");
   assert.match(r.deliveryError, /Activation not confirmed/);
   assert.equal((await f.call("read", { id, view: "status" })).deliveryError, r.deliveryError);
-  assert.equal((await f.call("list", {})).items[0].deliveryError, r.deliveryError);
+  assert.equal(jobRows(await f.call("list", {}))[0].deliveryError, r.deliveryError);
   assert.deepEqual(await f.call("watch", { id, enabled: true }), { id, changed: false, wake: "pending" });
   assert.deepEqual(await f.call("watch", { id, enabled: false }), { id, changed: true, wake: "off" });
   assert.equal((await f.call("read", { id })).deliveryError, undefined);
@@ -269,12 +277,16 @@ test("schemas and raw calls reject removed watch arguments and shared cursor rea
   for (const [name, keys] of Object.entries({
     run: ["command", "label", "timeoutSeconds", "wakeOnExit"],
     watch: ["enabled", "id"], read: ["cursor", "id", "view", "waitSeconds"],
-    list: ["after", "includeFinished"], cancel: ["id"],
+    list: [], cancel: ["id"],
   })) {
     const spec = f.tools.get("job_" + name);
     assert.equal(spec.parameters.additionalProperties, false);
     assert.deepEqual(Object.keys(spec.parameters.properties).sort(), keys);
   }
+  const list = f.tools.get("job_list");
+  assert.equal(list.annotations.readOnlyHint, true);
+  assert.deepEqual(Object.keys(list.outputSchema.properties).sort(), ["count", "path", "warning"]);
+  assert.deepEqual([...list.outputSchema.required].sort(), ["count", "path"]);
   const spec = f.tools.get("job_watch");
   assert.deepEqual([...spec.parameters.required].sort(), ["enabled", "id"]);
   assert.equal(spec.reachesTools, undefined);
@@ -286,41 +298,73 @@ test("schemas and raw calls reject removed watch arguments and shared cursor rea
   for (const [key, value] of Object.entries(extras))
     await assert.rejects(f.call("watch", { ...valid, [key]: value }), /invalid|unsupported/);
   await assert.rejects(f.call("read", { id, view: "new" }), /invalid|view/);
-  await assert.rejects(f.call("list", { kind: "job" }), /invalid|unsupported/);
+  for (const extra of [{ kind: "job" }, { includeFinished: false }, { after: id }])
+    await assert.rejects(f.call("list", extra), /invalid|unsupported/);
   assert.equal((await f.call("read", { id })).wake, "off");
   await f.call("watch", valid);
   await assert.rejects(f.call("watch", { id, enabled: false, timeoutSeconds: 1 }), /invalid|unsupported/);
   assert.equal((await f.call("read", { id })).wake, "enabled");
 });
 
-test("list continuations cover long escaped labels even if the previous page becomes inactive", async (t) => {
+test("private JSONL snapshots include long escaped labels and all statuses without inline logs", async t => {
   const f = fixture(t);
   f.busy();
   const ids = [];
   for (let i = 0; i < 16; i++) {
-    const { id } = await f.call("run", { command: "true", label: i + '界"'.repeat(2500), wakeOnExit: true });
+    const { id } = await f.call("run", { command: "echo private", label: i + '界"'.repeat(2500), wakeOnExit: i % 2 === 0 });
     ids.push(id);
-    assert.equal((await f.call("read", { id, waitSeconds: 5 })).wake, "pending");
+    await f.call("read", { id, waitSeconds: 5 });
   }
-  const seen = [];
-  let after, pages = 0;
-  do {
-    const page = await f.call("list", { after });
-    pages++;
-    assert.ok(Buffer.byteLength(JSON.stringify(page)) <= 51200);
-    assert.ok(page.items.length > 0);
-    for (const x of page.items) {
-      assert.equal(x.label, seen.length + '界"'.repeat(2500));
-      assert.equal(x.wake, "pending");
-      seen.push(x.id);
-    }
-    assert.equal(page.omitted ?? 0, ids.length - seen.length);
-    after = page.next;
-    if (after) {
-      assert.equal(after, seen.at(-1));
-      assert.deepEqual(await f.call("cancel", { id: after }), { id: after, state: "finished", changed: true });
-    }
-  } while (after);
-  assert.ok(pages > 1);
-  assert.deepEqual(seen, ids);
+  const result = await f.tools.get("job_list").execute("list", {}, undefined, undefined, f.ctx);
+  const { path, count } = result.structuredContent;
+  assert.deepEqual(result.structuredContent, { path, count: ids.length });
+  assert.deepEqual(result.content, [{ type: "text", text: JSON.stringify({ path, count }) }]);
+  assert.match(path, /\.jsonl$/);
+  assert.equal(statSync(path).mode & 0o777, 0o400);
+  assert.equal(statSync(dirname(path)).mode & 0o777, 0o700);
+  assert.ok(statSync(path).size > 51200);
+  const jobs = jobRows({ path, count });
+  assert.deepEqual(jobs.map(x => x.id), ids);
+  for (const [i, x] of jobs.entries()) {
+    assert.equal(x.label, i + '界"'.repeat(2500));
+    assert.equal(x.wake, i % 2 === 0 ? "pending" : "off");
+    assert.equal(x.bytes, 8);
+    assert.equal(x.exitCode, 0);
+    assert.ok(existsSync(x.outputFile));
+    assert.ok(!("output" in x || "cursor" in x || "tail" in x));
+  }
+});
+
+test("lists expire together at agent end without affecting logs or the next run", async t => {
+  const f = fixture(t);
+  const hooks = () => f.handlers.get("agent_end")?.size ?? 0;
+  const job = await f.call("run", { command: "printf retained" });
+  const { outputFile } = await f.call("read", { ...job, waitSeconds: 5 });
+  assert.equal(hooks(), 0);
+  const [a, b] = await Promise.all([f.call("list", {}), f.call("list", {})]);
+  assert.equal(hooks(), 1);
+  assert.notEqual(a.path, b.path);
+  assert.deepEqual(jobRows(a), jobRows(b));
+  await f.emit("agent_end");
+  assert.equal(hooks(), 0);
+  assert.ok(!existsSync(a.path) && !existsSync(b.path));
+  assert.ok(existsSync(outputFile));
+  const next = await f.call("list", {});
+  assert.equal(jobRows(next)[0].outputFile, outputFile);
+  await f.emit("session_shutdown");
+  assert.ok(!existsSync(next.path));
+  assert.equal(hooks(), 0);
+});
+
+test("an abort or navigation during a list cancels the pending snapshot", async t => {
+  const f = fixture(t);
+  await f.ready;
+  const abort = new AbortController();
+  const call = f.tools.get("job_list").execute("list", {}, abort.signal, undefined, f.ctx);
+  abort.abort();
+  await assert.rejects(call, { name: "AbortError" });
+  const pending = assert.rejects(f.call("list", {}), { name: "AbortError" });
+  await f.emit("session_tree");
+  await pending;
+  assert.deepEqual(jobRows(await f.call("list", {})), []);
 });

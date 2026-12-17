@@ -50,7 +50,7 @@ test("a shortened notice retains exit metadata and elapsed time; expansion keeps
   assert.equal(line.truncated, true);
   assert.ok(line.output.endsWith("END"));
   assert.equal(line.exitCode, 7);
-  assert.equal(view(message), "✗ Verify · 1:05");
+  assert.equal(view(message), "✗ Verify · 1m 5s");
   assert.doesNotMatch(message.content, /durationMs/);
   const original = notice(job);
   assert.equal(view(original), "✓ Verify");
@@ -92,7 +92,7 @@ test("one compact row replaces the pending call; expansion keeps raw arguments a
   assert.equal(card("watch", watch, { ...enabled, changed: false, wake: "sent" }), "◉ Job · wake sent · unchanged");
   assert.equal(card("watch", { ...watch, enabled: false }, { ...enabled, wake: "off" }), "○ Job · wake off");
   assert.match(card("watch", watch, enabled, { expanded: true }), /id: job_opaque\nenabled: true/);
-  assert.equal(card("list", {}, { items: [live] }), "1 job");
+  assert.equal(card("list", {}, { path: "/tmp/jobs.jsonl", count: 1 }), "1 job");
   assert.equal(card("cancel", { id: job.id }, { id: job.id, changed: true, state: "stopping" }), "○ Job · stopping");
 });
 
@@ -117,12 +117,14 @@ test("read snapshots use job time and byte metadata, not tool latency or preview
   const status = { ...live, startedAt: 1000, bytes: 1536 };
   assert.equal(read(status, { view: "status" }, { durationMs: 90000 }), "▶ Verify · 1.5 KiB");
   assert.equal(read({ ...status, endedAt: 63000, state: "finished", reason: "exit", exitCode: 0 }, { view: "status" }),
-    "✓ Verify · exit 0 · 1:02 · 1.5 KiB");
+    "✓ Verify · exit 0 · 1m 2s · 1.5 KiB");
   const done = { ...live, state: "finished", reason: "exit", exitCode: 1, durationMs: 3500, cursor: 500, output: "界" };
-  assert.equal(read(done, { cursor: 497 }), "✗ Verify · exit 1 · 0:03 · 500 B · +3 B");
-  assert.equal(read({ ...done, truncated: true }), "✗ Verify · exit 1 · 0:03 · 500 B · truncated");
-  assert.equal(read({ ...done, truncated: true }, { cursor: 125 }), "✗ Verify · exit 1 · 0:03 · 500 B · +375 B · truncated");
-  assert.equal(read({ ...done, output: "" }, { cursor: 500 }), "✗ Verify · exit 1 · 0:03 · 500 B · no new output");
+  assert.equal(read(done, { cursor: 497 }), "✗ Verify · exit 1 · 3s · 500 B · +3 B");
+  assert.equal(read({ ...done, truncated: true }), "✗ Verify · exit 1 · 3s · 500 B · truncated");
+  assert.equal(read({ ...done, truncated: true }, { cursor: 125 }), "✗ Verify · exit 1 · 3s · 500 B · +375 B · truncated");
+  assert.equal(read({ ...done, output: "" }, { cursor: 500 }), "✗ Verify · exit 1 · 3s · 500 B · no new output");
+  assert.equal(read({ ...done, durationMs: 3723000 }), "✗ Verify · exit 1 · 1h 2m 3s · 500 B");
+  assert.equal(read({ ...done, durationMs: 90123000 }), "✗ Verify · exit 1 · 1d 1h 2m · 500 B");
   const narrow = read({ ...live, label: "a".repeat(5000), cursor: 0 }, {}, { width: 20 });
   assert.equal(stripTerminalSequences(narrow), "▶ aaaaaaaaaaa… · 0 B");
 });
@@ -132,7 +134,7 @@ test("live elapsed time freezes at the first result and is never invented on rep
   const ctx = { executionStarted: true, state: {} }, v = { ...live, startedAt: 5000 };
   read(v, {}, { ...ctx, expanded: true });
   t.mock.timers.tick(10000);
-  assert.equal(read(v, {}, ctx), "▶ Verify · 1:02");
+  assert.equal(read(v, {}, ctx), "▶ Verify · 1m 2s");
   assert.equal(read(v), "▶ Verify");
 });
 
@@ -167,17 +169,17 @@ test("waits start at execution, tick on redraw only, and never turn a wait into 
   t.mock.timers.tick(25000);
   ctx.executionStarted = true;
   const pending = render(), lines = pending.render(80);
-  assert.deepEqual(lines, ["… Read · wait 0:30 left"]);
+  assert.deepEqual(lines, ["… Read · wait 30s left"]);
   assert.equal(render(), pending);
   t.mock.timers.tick(950);
   assert.equal(pending.render(80), lines);
   t.mock.timers.tick(1100);
-  assert.deepEqual(pending.render(80), ["… Read · wait 0:28 left"]);
+  assert.deepEqual(pending.render(80), ["… Read · wait 28s left"]);
   ctx.expanded = true;
-  assert.match(render().render(80)[0], /wait 0:28 left/);
+  assert.match(render().render(80)[0], /wait 28s left/);
   t.mock.timers.tick(30000);
   ctx.expanded = false;
-  assert.deepEqual(render().render(80), ["… Read · wait 0:00 left"]);
+  assert.deepEqual(render().render(80), ["… Read · wait 0s left"]);
   ctx.isPartial = false;
   assert.deepEqual(render().render(80), []);
   const done = tools.job_read.renderResult(sdkResult(JSON.stringify(live)), {}, plain, ctx);
@@ -201,7 +203,7 @@ test("live status freezes the job deadline and reports wake state independently"
   t.mock.timers.tick(3000);
   meta.label = "Changed";
   const frozen = draw(false);
-  assert.deepEqual(frozen.render(100), ["▶ Verify · 0:05 · job 1:00 left · wake on exit"]);
+  assert.deepEqual(frozen.render(100), ["▶ Verify · 5s · job 1m 0s left · wake on exit"]);
   assert.equal(lookups, 1);
   assert.equal(draw(false), frozen);
   const watch = renderers("watch", () => ({ ...meta, label: "Original" }));
@@ -211,10 +213,10 @@ test("live status freezes the job deadline and reports wake state independently"
     ["◉ Original · wake on exit"]);
   assert.equal(card("watch", args, enabled), "◉ Job · wake on exit");
   assert.equal(read({ ...live, deadlineAt: 70000 }), "▶ Verify");
-  assert.equal(card("run", { command: "SECRET", timeoutSeconds: 120 }, { id: live.id }), "↗ Job · job limit 2:00");
+  assert.equal(card("run", { command: "SECRET", timeoutSeconds: 120 }, { id: live.id }), "↗ Job · job limit 2m 0s");
 });
 
-test("timeouts, signals, unsent wakes and paged lists stay distinct", () => {
+test("timeouts, signals and unsent wakes stay distinct", () => {
   const pending = { ...live, reason: "timeout", state: "finished", wake: "pending" };
   assert.equal(read(pending), "◷ Verify · job timed out · wake pending");
   assert.equal(read({ ...live, state: "finished", signal: "SIGTERM", reason: "signal" }), "✗ Verify · SIGTERM");
@@ -222,16 +224,22 @@ test("timeouts, signals, unsent wakes and paged lists stay distinct", () => {
   const finished = { ...live, state: "finished" };
   assert.equal(card("cancel", {}, { ...finished, changed: false }), "○ Verify · unchanged · finished");
   assert.equal(card("cancel", {}, { ...finished, changed: true }), "○ Verify · wake cancelled · finished");
-  const items = [live, pending, pending];
-  assert.equal(card("list", {}, { items: [...items, finished, { ...finished, wake: "sent" }] }),
-    "1 job · 2 wakes pending · 2 finished");
   const id = "job_fa19bc98-0000-4000-8000-000000000000";
   assert.equal(card("run", { command: "SECRET" }, { id }), "↗ Job #fa19bc");
   assert.equal(read({ ...live, id, label: undefined }), "▶ Job #fa19bc");
-  assert.equal(card("list", {}, { items, omitted: 7, next: "PRIVATE" }), "1 job · 2 wakes pending · +7 more");
-  assert.equal(card("list", {}, { items, warning: "PRIVATE" }), "! Cleanup uncertain · 1 job · 2 wakes pending");
   assert.equal(card("watch", { id: "PRIVATE", enabled: true }, {},
     { isError: true, result: sdkResult("invalid: PRIVATE") }), "✗ Wake · invalid input");
+});
+
+test("list cards show the saved count and expose only a sanitized snapshot path on expansion", () => {
+  const value = { path: "/tmp/\x1b[31mPRIVATE\x1b[0m/jobs.jsonl", count: 3 };
+  assert.equal(card("list", {}, value), "3 jobs");
+  assert.equal(card("list", {}, { ...value, count: 0 }), "0 jobs");
+  const warning = { ...value, warning: "Cleanup problem" };
+  assert.equal(card("list", {}, warning), "! Cleanup uncertain · 3 jobs");
+  const expanded = card("list", {}, warning, { expanded: true });
+  assert.match(expanded, /Cleanup problem\nJSONL: \/tmp\/PRIVATE\/jobs\.jsonl/);
+  assert.doesNotMatch(expanded, /\x1b/);
 });
 
 test("expansion decodes output once, preserving sanitized paths and diagnostics", t => {

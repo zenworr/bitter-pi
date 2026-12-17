@@ -1,4 +1,4 @@
-// Node 24, POSIX, Bash, local git tag v0.9.0 + tar for the Bash baseline. Run sequentially on an idle host, from the checkout:
+// Node 24, POSIX, Bash, local git tag v0.10.0 + tar for the Bash baseline. Run sequentially on an idle host, from the checkout:
 // node benchmarks/jobs/bench.mjs [--smoke] [bash|workers|mixed|js|poll ...] > jobs.jsonl
 // No selectors = all. Two independent passes, reversed order, fresh Pi/process per row.
 // Jobs alone for bash/js/poll, Agents alone for workers, both for mixed. Times
@@ -19,7 +19,7 @@ const git = (...args) => execFileSync('git', ['--no-optional-locks', '-C', root,
 const host = { node: process.version, cpu: cpus()[0].model, cores: availableParallelism(), ramMiB: totalmem() / 2 ** 20 };
 const width = smoke ? 4 : 256;
 const plan = {
-  bash: [{ baseline: 'v0.9.0' }, {}],
+  bash: [{ baseline: 'v0.10.0' }, {}],
   workers: [{ mode: 'direct', width }, ...(smoke ? [2] : [2, 4, 8, 16, 32, 64, 128, 256])
     .map(limit => ({ mode: 'code', width, limit }))],
   mixed: [4, null].map(limit => ({ mode: 'held', width: smoke ? 3 : 8, limit })),

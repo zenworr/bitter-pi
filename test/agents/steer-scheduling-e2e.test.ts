@@ -2,7 +2,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { fauxToolCall } from '@earendil-works/pi-ai';
 import { expect, it, vi } from 'vitest';
-import { agentCall, execute, isSubagentContext, runPrintMode } from './helpers/print-mode-runner.ts';
+import { listing, agentCall, execute, isSubagentContext, runPrintMode } from './helpers/print-mode-runner.ts';
 
 const blockingTool = fileURLToPath(new URL('./fixtures/blocking-tool-ext.mjs', import.meta.url));
 const control = Symbol.for('pi-subagents:test:blocking-tool');
@@ -46,7 +46,7 @@ it.each([1, 2])('delivers %i completion(s) together after the blocking tool batc
         // Listing must not consume the completions queued for delivery.
         await vi.waitFor(async () => {
           expect(atEntry).toBeDefined();
-          jobs = await execute(parent, 'agent_result') as typeof jobs;
+          jobs = listing(await execute(parent, 'agent_result')) as typeof jobs;
           expect(jobs).toHaveLength(count);
           for (const description of descriptions) {
             expect(jobs).toContainEqual(expect.objectContaining({ description, status: 'completed' }));

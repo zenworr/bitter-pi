@@ -59,7 +59,7 @@ export async function inspectLog(session) {
   const { data: snapshot, ms: sessionMs } = await measure('session');
   assert.equal(snapshot.compactions.count, cuts);
   const { data, ms: exportMs } = await measure('history');
-  assert(data.count >= 4 * exchanges);
+  assert(data.count >= 4 * exchanges + cuts);
   const bytes = statSync(data.path).size;
   assert(bytes > 5_550_000_000);
   const fd = openSync(data.path, 'r');

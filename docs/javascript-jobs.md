@@ -22,7 +22,7 @@ Only Jobs accepts `code`. A JavaScript job is not a subagent, even if it uses an
 
 - Require exactly one nonblank `command` or `code`. Reject ambiguous input before allocating a job. Never interpret one language as the other.
 - Keep `label`, `timeoutSeconds`, `wakeOnExit` and the immediate `{ id }` return. A job runs in the background. `job_read` can wait without changing its lifetime. There is no foreground mode.
-- Keep `job_list`, `job_read`, `job_watch`, `job_cancel`, `/jobs` and `/jobs retry`. `job_watch` still toggles **one exit notification**, not a recurring watch.
+- Keep `job_list`, `job_read`, `job_watch`, `job_cancel`, `/jobs` and `/jobs retry`. `job_list({})` returns a temporary JSONL snapshot of visible jobs and log paths. `job_watch` toggles **one exit notification**, not a recurring watch.
 - Advertise `code` only when the caller can use Pi’s Code Mode. Check again at execution, including calls made through stale tool declarations. With Code Mode disabled, retain the Bash-only schema and behavior. Never enable Code Mode to satisfy a job request.
 - Keep the existing eight independently selectable extensions. Require no extra package, service, credential, global executable or Pi patch.
 
@@ -113,7 +113,7 @@ Main agent                         depth 0
 
 With `maxSubagentDepth: 2`, the last job may still launch jobs but may not delegate further. Only creating an agent consumes an agent slot or increments agent depth. Preserve the existing rejection of nested delegation at capacity. Separate the right to delegate from the lifetime of the agent that originally granted it. In particular, a surviving job must not be reclassified as a top-level caller when that agent settles.
 
-A JavaScript job can launch agents in the foreground or background. It can start several background agents in parallel and collect their results with `agent_result` while the program runs. Agent completion does not wake the program. If the program needs an answer, it must collect it before returning.
+A JavaScript job can launch agents in the foreground or background. It can start several background agents in parallel and collect their results with `agent_result({ agent_id })` while the program runs. `agent_result({})` exports its delegates and their answers to a temporary JSONL file. Agent completion does not wake the program. If the program needs an answer, it must collect it before returning.
 
 The job owns the agents it starts, even if its own creator has finished. When the program returns or fails, stop any agents it still has queued or running. Jobs started by those agents remain independent unless the tree is explicitly cancelled.
 

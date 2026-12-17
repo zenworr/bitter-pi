@@ -29,7 +29,7 @@ export interface RecordData {
   startedAt: number; completedAt?: number; result?: string; error?: string; partial?: boolean;
   stopReason?: string; modelStopReason?: string; limit?: 'time'; stoppedByCaller?: boolean;
   sessionFile?: string; sessionLeaf?: string; background?: boolean;
-  usage?: Usage; ownUsage?: Usage;
+  usage?: Usage; ownUsage?: Usage; toolUses?: number;
   isolated?: boolean; interrupted?: boolean;
 }
 export interface ProgramOwner {

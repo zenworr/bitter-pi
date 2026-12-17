@@ -1,3 +1,4 @@
+import { listing as jobRows } from "../shared/listing.mjs";
 import assert from "node:assert/strict";
 import { getEventListeners } from "node:events";
 import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
@@ -365,9 +366,11 @@ test("every tool result stays within Pi's 50 KB, even with escaping and long lab
   assert.ok(Buffer.byteLength(JSON.stringify(status)) <= 50 * 1024);
   assert.equal(status.bytes, 51200);
   assert.equal(status.output, undefined);
-  const list = await p.call("job_list", { includeFinished: true });
+  const list = await p.call("job_list", {});
   assert.ok(Buffer.byteLength(JSON.stringify(list)) <= 50 * 1024);
-  assert.deepEqual(list.items.map(x => x.id), [id]);
+  const [row] = jobRows(list);
+  assert.equal(row.id, id);
+  assert.equal(row.label, "L".repeat(200000));
 });
 
 test("incremental reads never split a UTF-8 character", async (t) => {

@@ -33,6 +33,7 @@ export default (pi) => {
     () => reply(call('job_read', {id, view: 'status', waitSeconds: 1}), {stopReason: 'toolUse'}),
     () => reply(call('job_read', {id, cursor}), {stopReason: 'toolUse'}),
     () => reply(call('job_read', {id, cursor}), {stopReason: 'toolUse'}),
+    reply(call('job_list', {}), {stopReason: 'toolUse'}),
     reply('WAITING'), reply('RESUMED'),
   ]);
   pi.registerProvider(provider.provider);
@@ -113,10 +114,11 @@ export default (pi) => {
             until("◉ Format check · wake on exit", m)
             until("4 B · +4 B", m)
             until("4 B · no new output", m)
+            until("1 job", m)
             until("TUI-IDLE", m)
             compact = screen_since(m)
-            assert re.search(r"▶ Format check · [^\r\n]*\d+:\d\d · 4 B", compact), compact[-1500:]
-            assert not any(s in compact for s in ("printf done", "job_", "enabled: true"))
+            assert re.search(r"▶ Format check · [^\r\n]*\d+s · 4 B", compact), compact[-1500:]
+            assert not any(s in compact for s in ("printf done", "job_", "enabled: true", "jobs.jsonl"))
             m = len(seen)
             send("\x0f")  # Ctrl+O: arguments, compact handles/status, and structured read previews
             until("command: printf done; while ! test -f gate", m)
@@ -126,6 +128,8 @@ export default (pi) => {
             until("cursor: 4", m)
             until('"bytes":4', m)
             until("outputFile: ", m)
+            until("JSONL: ", m)
+            until("jobs.jsonl", m)
             until("(empty)", m)
             expanded = screen_since(m)
             assert re.search(r"Output\s*done", expanded), expanded[-2500:]
@@ -167,7 +171,7 @@ export default (pi) => {
             until("✗ Format check · ", m)
             until("RESUMED", m)
             wake = screen_since(m)
-            assert re.search(r"✗ Format check · 0:[0-5]\d", wake) and "✗ Format check · 0:00" not in wake
+            assert re.search(r"✗ Format check · [1-9]\d*s", wake)
             assert "Format check exit 7" not in wake
             # 10. Inspect completed output after the wake, with no live actions.
             m = command("/jobs")

@@ -9,7 +9,7 @@ Archive builds a local cache without calling a model or uploading your data. Whe
 To disable the tool for one invocation, use `--exclude-tools archive`. Don’t rely on `defaultTools` to restrict access in a restored session.
 
 - `archive({})` returns a read-only JSONL file of user and assistant messages across projects. Each row identifies the session, source, timestamp and role.
-- `archive({ session })` returns one conversation with its tool calls and results. Pass the entire `session` field from a row (`host:source:id`). Tool details are available only on the machine that recorded the session.
+- `archive({ session })` returns one conversation with its tool calls and results. Pi transcripts include [compaction boundaries](context.md#history) without summaries or native checkpoint data. Pass the entire `session` field from a row (`host:source:id`). Tool details are available only on the machine that recorded the session.
 
 Both calls return a path and row count. The path expires when the run ends. The cache remains on disk in `~/.cache/pi-global-memory/`, or under `XDG_CACHE_HOME` if set.
 

@@ -83,14 +83,15 @@ function delivery(pi, getCtx, ready, take, changed, showIdle) {
   });
   function moved() {
     if (!departing) return false;
-    const sm = getCtx()?.sessionManager;
+    const ctx = getCtx(), sm = ctx?.sessionManager;
     let entry = sm?.getLeafEntry();
     while (entry && entry.id !== departing.old) {
       if (entry.id === departing.target || entry.id === departing.parent) return true;
       entry = entry.parentId ? sm?.getEntry(entry.parentId) : undefined;
     }
     if (!entry && departing.old !== null) return true;
-    departing = undefined;
+    // A pre-switch read is not a veto. Pi is neither idle nor streaming then.
+    if (!ctx || ctx.isIdle() || ctx.signal) departing = undefined;
     return false;
   }
   function later(ms = 0) {
@@ -249,6 +250,7 @@ function delivery(pi, getCtx, ready, take, changed, showIdle) {
       offSteer ??= pi.on("turn_end", propose);
       later();
     },
+    moved,
     pending: () => !!claim || !!proposal,
     retry() {
       paused = false;

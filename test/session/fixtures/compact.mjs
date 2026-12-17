@@ -34,7 +34,7 @@ function assistant(content, tokens = 100) {
 // Responses checkpoint exchange. Never let a model request fall through to a provider.
 export async function compactFixture(t, options = {}) {
   const cwd = await mkdtemp(join(tmpdir(), 'bitter-session-compact-'));
-  const errors = [], events = [], chats = [], summaries = [], native = [], instructions = [], tools = [];
+  const errors = [], events = [], chats = [], summaries = [], native = [], tools = [];
   const replies = [...(options.replies ?? [batch(compact())])];
   let runtime;
   t.after(async () => {
@@ -113,11 +113,9 @@ export async function compactFixture(t, options = {}) {
         systemPromptOverride: () => 'Synthetic test.',
         extensionFactories: [
           ...(options.code ? [createCodemodeExtension({ mode: options.code, models: false })] : []),
-          pi => {
-            pi.on('session_before_compact', event => { instructions.push(event.customInstructions); });
-            pi.on('session_shutdown', event => { events.push(event); });
-          },
-          ...(!options.checkpoints ? [session] : options.sessionFirst ? [session, checkpoints] : [checkpoints, session]),
+          pi => { pi.on('session_shutdown', event => { events.push(event); }); },
+          ...(options.checkpoints ? [checkpoints] : []),
+          session,
         ],
       },
     });
@@ -136,7 +134,7 @@ export async function compactFixture(t, options = {}) {
   }, { cwd, agentDir: cwd, sessionManager: manager });
 
   return {
-    runtime, events, chats, summaries, native, instructions, replies, tools,
+    runtime, events, chats, summaries, native, replies, tools,
     get session() { return runtime.session; },
     get entries() { return runtime.session.sessionManager.getEntries(); },
     get messages() { return this.entries.filter(e => e.type === 'message').map(e => e.message); },
