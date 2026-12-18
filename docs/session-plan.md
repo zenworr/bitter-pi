@@ -1,34 +1,34 @@
-# Session and subagent accounting: design and review notes
+# How Session counts usage
 
-For current behavior and timings, see [Session](context.md#session), [Agents](agents.md#usage-and-cost) and the [performance tests](../benchmarks/README.md#session-snapshots).
-
-## JavaScript jobs
-
-At job completion the main session records reported tool and explicit model usage as `kind: 'job'` on the originating branch, grouped by provider and model. Session includes it in `direct`. Standalone usage entries retain their provider and model. Tool results, including combined Code Mode usage, carry no reliable model identity, so those fields stay empty. The scripted driver has no charge. Agents launched from jobs report their own usage through the same path as other agents.
+Expand a [Session result](context.md#reading-the-usage-totals) to see how much work Pi recorded for the main conversation and its subagents. The totals answer two different questions: how much work went into the latest request on this branch, and how much the entire session has used across all branches.
 
 ## Why record usage at completion?
 
-To estimate the cost of a Pi session, we needed to include work the model had delegated. Recording a charge after every subagent response made the parent session grow with every turn. Adding up each agent’s lifetime total instead would count earlier work again on resume and double-count nested agents.
+Suppose a reviewer uses 1,000 tokens, then you resume it and it uses another 200. Its lifetime total is 1,200. The main session already counted the first 1,000, so it only needs a record of the additional 200. If the reviewer also delegates work, that agent reports its own usage separately.
 
-We kept lifetime totals for inspection and recorded only the new work in the parent session. Session reads the usage records Pi already has, so it works without Agents installed.
+[Agents](agents.md#usage-and-cost) keeps lifetime totals for inspection but reports only the work each agent did during the run that just ended. The number of usage records per run depends on the number of models used, not the number of replies. Usage records don’t take up model context.
 
 ## What Agents records
 
-With `reportUsage` enabled by default, each invocation writes its own usage when it ends. The parent gets one `kind: 'subagent'` entry per provider and model with recorded usage. Use the actual response model when available. Count input, output, cache reads and writes, and costs. Nested agents report their own charges separately.
+With `reportUsage` enabled (the default), each run writes one `kind: 'subagent'` entry per provider and model with recorded usage. Agents uses the model that actually responded when available. It counts input, output, cache reads and writes, and estimated costs, including work done before a cancellation, timeout or error.
 
-The same rules apply to successful runs, cancellations, stops, timeouts and errors. A late save, a second save or a resume must never charge for a response twice. Don’t write empty charges or backfill old sessions. Disabling reporting globally or for a project affects only the parent’s statistics. It leaves live counters and results available.
-
-`agent_result` exposes two totals in structured output. `ownUsage` covers that agent, and `usage` includes its descendants. Both should survive normal saves, reloads and resumes. Older records can lack these fields. The parent’s context and message count must stay unchanged, and the Session response shouldn’t grow with the number of agents.
+`agent_result` exposes both lifetime totals. `ownUsage` covers the agent alone. `usage` also includes its descendants. Older records may lack these fields. Setting `reportUsage: false` globally or for a project leaves the agent’s counters available but excludes new charges from the parent’s statistics.
 
 ### Timing and branch changes
 
-The charge belongs to the branch that launched the agent. Pi can append only to the active branch, so Agents holds charges in memory until the user returns. Reloading or exiting first loses those charges. An abrupt exit may also lose usage for work still in progress.
+Pi dates a charge at completion. If you send another message while a subagent is working, the whole charge can appear under **Since input** even though some of the work happened earlier.
 
-Pi dates a charge at completion. If a new user message arrives while the agent is working, the whole charge can appear after that message even though some of the work happened earlier.
+A charge belongs to the branch that launched the agent. Pi can append only to the active branch, so Agents holds charges in memory until you return. Reloading or exiting first loses those charges. An abrupt exit can also lose usage for work still in progress.
+
+## JavaScript jobs
+
+The [job runner](javascript-jobs.md#execution-sequence) supplies the Code Mode call locally. A script can still use a model explicitly, call a tool that reports usage or delegate work to an agent.
+
+When a job finishes, the main session records reported tool and model usage as `kind: 'job'` on the originating branch. Session counts it under `direct`. Standalone usage entries retain the provider and model. Combined tool results don’t reliably identify the model, so those fields stay empty. Agents launched from jobs report their own usage under `subagents`.
 
 ## What `session({})` returns
 
-The snapshot stays small by reporting totals and the most recent compaction. Unavailable values are `null`.
+The tool reads Pi’s session records, so it can report earlier usage even when Agents isn’t installed. Unavailable values are `null`. A recorded cost of zero is distinct from an unknown cost. Neither tells you what your provider billed.
 
 | Field | Contents |
 | --- | --- |
@@ -38,26 +38,26 @@ The snapshot stays small by reporting totals and the most recent compaction. Una
 | `compactions` | Branch count and `last`, which contains `timestamp` and `tokensBefore` when available. |
 | `usage` | `lastInference`, `sinceInput` and `session`. Each usage record contains `input`, `output`, `cacheRead`, `cacheWrite` and `costUsd`. |
 
-The automatic compaction threshold is the model’s context window minus the reserve. Pi triggers compaction strictly above this threshold. When disabled, the threshold is `null`. Immediately after compaction, don’t substitute an older context estimate if the current one is missing.
+Pi triggers automatic compaction when usage exceeds the context window minus the reserve. If automatic compaction is off, `threshold` is `null`. Just after compaction, Pi may have no estimate for `used` or `remaining`.
 
-`lastInference` refers to the latest assistant response on this branch. `sinceInput` starts after the latest user-role message on the branch and is `null` if there isn’t one. An extension can supply such a message. Tool results and custom continuation messages don’t count. `session` covers the whole file, including abandoned branches.
+The three usage fields have different scopes:
 
-The latter two totals separate `direct` usage from `subagents` when recorded. Count each assistant response, tool result, compaction, branch summary and standalone usage entry once.
+- `lastInference` covers the latest assistant response on this branch.
+- `sinceInput` starts after the latest user-role message on the branch and is `null` if there isn’t one. An extension can supply such a message. Tool results and compaction continuations don’t count as input.
+- `session` covers the whole file, including branches you’ve left.
 
-## Why `compact` runs on its own
-
-Pi’s manual compaction aborts the active run and waits for it to become idle. Waiting for compaction inside an executing tool would leave each side waiting for the other. The tool therefore ends its turn and defers the request until Pi settles. It rejects mixed tool batches, Code Mode calls and conflicting requests.
-
-`compact({})` requests normal compaction without instructions. Checkpoints uses the native format when available. Users can request a text summary with `/compact <instructions>`. On success or failure, a guarded Pi command delivers one custom message after queued work. The original prompt waits for that continuation to finish. Cancellation, intervening input, navigation, session replacement or shutdown must not launch stale work.
-
-## Review and validation record
-
-We checked real Pi session statistics and parent context across nested runs, opt-outs, delayed writes, cancellations, errors, repeat saves, reloads and older records. Snapshot tests covered branching, model switches, missing usage and multiple compactions.
-
-Lifecycle tests used the SDK, print mode and RPC, with and without Checkpoints. They covered automatic compaction during a request, short histories, delayed child replies, repeated compactions, new prompts at compaction end, unrelated commands and session replacement.
-
-On Pi 1.10.0 and Node 24.22.3, invocations of 1, 10 and 100 responses produced one charge each and 1,709, 1,727 and 1,736 bytes of parent records respectively.
+The last two totals separate `direct` from `subagents` when recorded. They include usage from assistant responses, tool results, compactions, branch summaries and standalone usage entries.
 
 ### Snapshot costs
 
-Session uses a single reverse scan and fixed counters. In the [one-million-entry test](../benchmarks/README.md#session-snapshots), Pi’s context query alone took about 917 ms, compared with 998 ms for the full snapshot. Caching the counters would leave most of the cost in place.
+Session scans the file’s entries in reverse, following the active branch while summing usage across all branches. It keeps a fixed set of counters. In the [one-million-entry test](../benchmarks/README.md#session-snapshots), Pi’s context query alone took about 917 ms, compared with 998 ms for the full snapshot. Caching the counters would leave most of the cost in place.
+
+In the [delegation test](../benchmarks/README.md#delegation), runs of 1, 10 and 100 responses produced one charge each. The corresponding parent records took 1,735, 1,753 and 1,763 bytes on Pi 1.10.0 and Node 24.22.3.
+
+## Why `compact` runs on its own
+
+Pi waits for the active run to end before it compacts. If the `compact` tool waited for that operation to finish, each side would be waiting for the other. The tool ends the turn instead. That’s why the model has to call `compact({})` on its own, outside Code Mode.
+
+Once Pi is idle, Session uses the outcome of any automatic compaction that just ran or asks Pi to compact. [Checkpoints](context.md#checkpoints) uses the native format when available. Only the user can give summary instructions, with `/compact <instructions>`.
+
+After success or failure, Session queues a command behind any pending input. If the request is still current, the command delivers the outcome and lets the model continue once. The original prompt waits for that continuation to finish. Cancellation, new input, navigation, a session switch or shutdown can supersede the request.

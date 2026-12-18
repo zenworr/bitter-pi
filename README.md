@@ -1,30 +1,66 @@
 # Bitter Pi
 
-Bitter Pi adds background jobs, subagents, searchable conversation history and more control over compaction to [Pi](https://pi.dev). Its eight extensions have no third-party runtime dependencies. You can [install](#install) them together or individually.
+Bitter Pi adds background jobs, subagents, searchable conversation history and more control over compaction to [Pi](https://pi.dev). You can [install](#install) all eight extensions together or choose the ones you want.
 
-The name comes from Rich Sutton’s essay [The Bitter Lesson](http://www.incompleteideas.net/IncIdeas/BitterLesson.html). The model decides how to divide up the work and what information to bring into context. In my experience, this works well only with frontier models such as Opus 5.5, Fable 5.2 and GPT-6.3 Astra.
+Bitter Pi takes its name from Rich Sutton’s essay [The Bitter Lesson](http://www.incompleteideas.net/IncIdeas/BitterLesson.html). The extensions give the model tools to manage its work and context, then leave it to decide how to use them. In my experience, this works well only with frontier models such as Opus 5.5, Fable 5.2 and GPT-6.3 Astra.
 
 ## What the extensions do
 
-[Jobs](docs/jobs.md) runs Bash commands and Code Mode scripts in the background. A [JavaScript job](docs/jobs.md#javascript-and-mcp) can check a Slack thread through MCP and notify Pi when someone replies, without asking a model to check each time. Open `/jobs` to see the output.
+### Working in parallel
 
-[Agents](docs/agents.md) lets Pi delegate work to subagents, each with its own session. Open `/agents` to follow a conversation, send instructions or resume a saved run.
+[Jobs](docs/jobs.md) runs Bash commands in the background. Pi can start a long test run and keep working while you follow the output in `/jobs`. With Code Mode enabled, jobs can also run JavaScript programs that call Pi tools. A script can [check a Slack thread](docs/jobs.md#javascript-and-mcp) through MCP and notify Pi when someone replies, without a model request for each check.
 
-To search a batch of results, Pi can get a read-only JSONL file of [agent answers](docs/agents.md#results-and-evidence) or [job states and log paths](docs/jobs.md#finding-jobs). It can filter the file locally and bring just the relevant rows into context. Neither tool requires History.
+With [Agents](docs/agents.md), Pi can delegate a task to a subagent in its own session. You can follow the conversation in `/agents`, send a message or resume a saved run. Pi can [search a batch of answers](docs/agents.md#searching-a-batch-of-answers) locally and bring just the relevant parts into context.
 
-[History](docs/context.md#history) lets the model search the current branch for earlier messages, tool calls and results, even after compaction. [Archive](docs/archive.md) extends that search to other sessions and projects on your machine, including conversations from Codex, Claude Code and OpenCode.
+### Finding earlier work
 
-The model can use [Session](docs/context.md#session) to check remaining context and estimated costs, or to request compaction and continue working.
+[History](docs/context.md#history) lets Pi search the current branch for messages, tool calls and results, including those that fell out of context during compaction. [Archive](docs/archive.md) searches across sessions and projects on your machine, including conversations from Codex, Claude Code and OpenCode.
 
-[Checkpoints](docs/context.md#checkpoints) lets Pi use native compaction on supported OpenAI and Anthropic models. You can use an API key or a subscription with either provider. ChatGPT subscriptions work directly in Pi and through Codex. Claude subscriptions require a [Claude Code provider that supports signed compaction](https://github.com/zenworr/pi-claude-code).
+[Store](docs/context.md#store) lists the names and sizes of values saved in Code Mode so the model can decide which ones to load.
 
-[Store](docs/context.md#store) lists the keys and sizes of values saved in Code Mode without loading their contents.
+### Context and instructions
+
+[Session](docs/context.md#session) lets the model check how much context it has left and request compaction when it needs more room. Expand a Session result to see token counts and estimated costs for the main conversation and its subagents.
+
+[Checkpoints](docs/context.md#checkpoints) lets Pi use native compaction on supported OpenAI and Anthropic models. Both providers support API keys and subscriptions.
+
+- **OpenAI:** ChatGPT subscriptions work directly in Pi and through Codex. If you [switch models](docs/context.md#switching-models) after an encrypted checkpoint, Pi may need the original model to produce a readable summary.
+- **Anthropic:** Claude subscriptions require a [Claude Code provider that supports signed compaction](https://github.com/zenworr/pi-claude-code). The Anthropic API works directly in Pi.
+
+[System](#system) replaces Pi’s default instructions. It describes what the model can do without prescribing a workflow.
+
+## Install
+
+You’ll need Pi 1.10 or later and Node.js 24 or later. Bash jobs run on Linux, macOS, WSL and other Unix-like systems with Bash. JavaScript jobs require Code Mode.
+
+To install all eight extensions:
+
+```sh
+pi install git:github.com/zenworr/bitter-pi
+```
+
+With Archive enabled, text from other projects can reach your current model provider. [Exclude private sessions](docs/archive.md#exclusions) before the first search or leave Archive out.
+
+To keep Pi’s default instructions, disable `extensions/system.ts` under Bitter Pi in `pi config` and run `/reload`. If you already supply your own system prompt, Pi uses it instead.
+
+### Installing individual extensions
+
+If you already use a subagent or compaction extension, you can leave its equivalent out. For example, to install just History and Jobs, put this entry in the `packages` array in `~/.pi/agent/settings.json`, replacing any existing Bitter Pi entry:
+
+```json
+{
+  "source": "git:github.com/zenworr/bitter-pi",
+  "extensions": ["extensions/history.ts", "extensions/jobs.ts"]
+}
+```
+
+Use the paths as shown. A `+` prefix would leave all eight extensions enabled.
 
 ## System
 
-[System](docs/context.md#system) replaces Pi’s default instructions. It describes what the agent can do without telling it when to delegate, run commands in the background or compact its context.
+Pi’s default prompt recommends batching tool calls in Code Mode. [System](docs/context.md#system) explains how batching works and lets the model decide when to use it. It keeps tool requirements such as the exact match needed for an edit, along with your project instructions, skills and the paths to Pi’s documentation and examples.
 
-We captured both prompts in Pi 1.10.0 with Code Mode and the other seven extensions enabled. These are excerpts. A dash means Pi’s original prompt has no corresponding passage. Both configurations send identical tool definitions.
+Here are excerpts from Pi 1.10.0 with Code Mode and the other seven extensions enabled. Both prompts go to the model with the same tool definitions. A dash means there’s no corresponding passage in Pi’s default prompt.
 
 | Pi’s original system prompt | Bitter Pi’s system prompt |
 | --- | --- |
@@ -39,38 +75,9 @@ We captured both prompts in Pi 1.10.0 with Code Mode and the other seven extensi
 | — | The archive tool lets you search other sessions across projects on this machine. |
 | Before implementing harness changes, read the relevant docs and examples in full, following related cross-references. | You can extend Pi with your own tools, extensions, skills and themes, or embed Pi in an application through its SDK. |
 
-Both prompts include the paths to Pi’s manual, documentation and examples. System keeps your project instructions and skills. If you already use `SYSTEM.md` or `--system-prompt`, your prompt takes precedence.
-
-## Install
-
-Bitter Pi requires Pi 1.10+ and Node.js 24+. Bash jobs require Bash on Linux, macOS, WSL or another Unix-like environment. JavaScript jobs require Code Mode.
-
-```sh
-pi install git:github.com/zenworr/bitter-pi
-```
-
-The full package includes System. To keep Pi’s original prompt, run `pi config`, disable `extensions/system.ts` under Bitter Pi and run `/reload`.
-
-With Archive enabled, excerpts from other projects can reach your current model provider. You can [exclude private sessions](docs/archive.md#exclusions) or leave Archive out.
-
-If you switch models after an encrypted OpenAI checkpoint, Pi may need the original model to produce a readable summary.
-
-### Installing individual extensions
-
-If you already use a subagent extension, background task runner or compaction extension, you can skip the equivalent here. To install only History and Jobs, put this entry under `packages` in `~/.pi/agent/settings.json` instead:
-
-```json
-{
-  "source": "git:github.com/zenworr/bitter-pi",
-  "extensions": ["extensions/history.ts", "extensions/jobs.ts"]
-}
-```
-
-Replace any existing Bitter Pi entry. A `+` prefix on the paths leaves all eight extensions enabled.
-
 ## Performance
 
-We timed the same configuration change in stock Pi and with all eight extensions enabled. Pi read two files, edited one, ran a validator in Bash and checked the result in Code Mode. The tools ran against real files. We scripted the model’s replies to keep network and inference time out of the comparison.
+To measure how much time the extensions add to an edit, we had Pi read two files, change a setting and verify the result with Bash and Code Mode. We used real files and scripted replies to exclude network and model latency.
 
 | Previous exchanges | Stock Pi | With Bitter Pi |
 | --- | ---: | ---: |
@@ -78,14 +85,10 @@ We timed the same configuration change in stock Pi and with all eight extensions
 | 10,000 | 193 ms | 228 ms |
 | 100,000 | 2.32 s | 2.27 s |
 
-These are medians over 22 prompts per configuration. The largest session contained 1,000 compaction records. At that size, both versions could pause noticeably while processing a prompt. The longest pause per prompt was typically about 0.8 seconds in both.
+Each time is the median of 22 prompts. Long conversations could cause noticeable pauses even after compaction. In the largest session, which included 1,000 compactions, the longest pause per prompt was typically about 0.8 seconds with or without Bitter Pi.
 
-We measured how long Pi took to draw a conversation with 80 tool calls. With Bitter Pi installed, scrolling three lines took about 0.11 ms and adding a line to a streaming reply took about 1.1 ms. These times exclude terminal I/O.
+We also measured how long Pi took to check two files while **32 subagents and eight Bash jobs** ran in the background. With all eight extensions installed, the check took about 56 ms under load and 8 ms with nothing else running.
 
-We ran **32 subagents and eight background jobs** while the main session checked two files. That check took about 56 ms, up from 8 ms without background work. In a separate [scale test](benchmarks/README.md#scale-tests), we raised the default limit of 10 subagents to 256 and ran all 256 concurrently.
-
-Two [JavaScript jobs](benchmarks/README.md#sustained-polling) each checked a local MCP thread 1,025 times without a model request. Each held a worker and a separate MCP connection until it returned the new reply.
-
-The [performance report](benchmarks/README.md#active-sessions) also covers startup, memory, prompt size, cache reuse and a 5.86 GB session. These tests measure local overhead, not the quality of the model’s answers.
+The [performance report](benchmarks/README.md#active-sessions) also covers startup, scrolling, memory use, JavaScript jobs and [sessions up to 5.86 GB](benchmarks/README.md#scale-tests). For tests of how well models use the tools and recover information after compaction, see [Evals](evals/README.md).
 
 [Raw measurements](benchmarks/results/0.11.0.jsonl) · [Changelog](CHANGELOG.md) · [MIT license](LICENSE) · [Upstream MIT notice](licenses/pi-subagents.txt)

@@ -2,24 +2,24 @@
 
 ## [0.11.0]
 
-- [Agents](docs/agents.md#results-and-evidence) and [Jobs](docs/jobs.md#finding-jobs) provide read-only JSONL snapshots. `agent_result({})` and `job_list({})` return `{ path, count }`. For inline answers, pass an ID, handle or array to `agent_result`. For a job’s output, call `job_read` with its ID.
-- `/agents` includes saved delegates on this branch. Lifetime tool counts and recorded usage follow each agent across resumes.
-- The model requests compaction with `compact({})`. Users can supply summary instructions with `/compact <instructions>`. [History](docs/context.md#history) marks compaction boundaries without exposing summaries or provider data.
+- To search [agent answers](docs/agents.md#searching-a-batch-of-answers) or [job listings](docs/jobs.md#finding-jobs), call `agent_result({})` or `job_list({})`. Both return `{ path, count }` for a read-only file with one JSON object per line. `job_list` takes no arguments. For inline answers, pass an ID, handle or array to `agent_result`. For a job’s output, call `job_read` with its ID.
+- `/agents` lists live and saved runs on the current branch. Tool counts and usage totals include work from earlier runs of the same agent.
+- The model requests compaction with `compact({})`. Only you can supply summary instructions, with `/compact <instructions>`. [History](docs/context.md#history) marks where Pi compacted the conversation without including summaries or provider data.
 - The terminal shows elapsed times in days, hours, minutes and seconds. Expand a [Session](docs/context.md#session) result to inspect direct and delegated usage.
 
 ## [0.10.0]
 
-- [Jobs](docs/jobs.md) runs Bash commands and JavaScript programs in the background. With Code Mode active, `job_run({ code })` can call Pi tools and MCP servers, wait with `tools.sleep` and request one exit notification. The program needs no model to drive it.
-- Jobs belong to the main session branch. A job can outlive its creator. Notifications go to the nearest surviving agent. Explicit cancellation stops the running job or agent and its descendants.
-- JavaScript jobs can delegate to [Agents](docs/agents.md) within the creator’s profile and depth limits. Agents still running when the program ends are stopped.
+- [Jobs](docs/jobs.md) runs Bash commands and JavaScript programs in the background. With Code Mode active, `job_run({ code })` can call Pi tools and MCP servers, wait with `tools.sleep` and request one exit notification. The script runs without a model request for each step.
+- Jobs belong to the current branch and can outlive their creator. Notifications go to the nearest agent still running. Explicitly stopping a job or agent also stops its descendants.
+- JavaScript jobs can launch [subagents](docs/agents.md) within the creator’s profile and depth limits. When the program ends, its queued and running subagents stop.
 - The [Code Mode worker limit](docs/jobs.md#code-mode-workers) covers the parent, the configured agent capacity and each running JavaScript job. An explicit `PI_CODEMODE_MAX_WORKERS` takes precedence.
 
 ## [0.9.0]
 
 - [System](README.md#system) replaces Pi’s default instructions with a description of the agent’s capabilities. It keeps Pi’s documentation index, project instructions, skills and tool constraints. Unlike Pi’s default prompt, it doesn’t prescribe which tool to use for file operations or how concise replies should be. An explicit system prompt still takes precedence.
 - The full package enables System on upgrade. To keep Pi’s original prompt, disable `extensions/system.ts` in `pi config` and run `/reload`. If you select extensions individually, add that path to enable System.
-- Repeated native OpenAI and Codex compactions now include the same History reminder as the preceding request. A user message with identical text is still preserved.
-- The [performance report](benchmarks/README.md) now measures active sessions, rendering, concurrent agents and jobs, and the requests Pi sends before and after compaction.
+- Native OpenAI and Codex compactions keep the same History reminder as the preceding request, even after repeated compactions. A user message with identical text stays intact.
+- The [performance report](benchmarks/README.md) covers editing, rendering, concurrent agents and jobs, and the requests Pi sends before and after compaction.
 
 ## [0.8.0]
 

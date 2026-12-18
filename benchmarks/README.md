@@ -1,29 +1,18 @@
 # Measuring Pi’s performance
 
-These tests measure local overhead with scripted replies. See [Evals](../evals/README.md) for tool selection and conversation recovery.
+We measured the time Pi spends on your machine, from editing files and drawing the conversation to running [background jobs](#javascript-jobs) and [subagents](#delegation). Scripted replies let us time the work without waiting for a network or a model. For tests of the model’s choices, see [Evals](../evals/README.md).
 
 ## Active sessions
 
-The [0.11.0 results](results/0.11.0.jsonl) cover all eight extensions on Pi 1.10.0 and Node 24.22.3. We ran the workloads one at a time on December 17, 2026 on Linux with an Intel Core i7-9700T (8 vCPUs) and 12 GiB of RAM. The editing, rendering, parallel and [JavaScript jobs](#javascript-jobs) tests use two passes in opposite order. Timings exclude network and model latency.
+A configuration edit in a session with 1,000 previous exchanges took a median of 81 ms in stock Pi and 91 ms with Bitter Pi. With 100,000 exchanges, both took about 2.3 seconds. Most of the conversation had already been compacted in both cases. The size of the saved session still mattered.
 
-Run these commands one at a time after `npm ci --ignore-scripts`:
-
-```sh
-node benchmarks/work.mjs
-node benchmarks/render.mjs
-node benchmarks/parallel.mjs
-node benchmarks/prefix.mjs
-```
-
-The first three accept `--smoke` for a short functional check. Use a POSIX host with Bash. The largest workload needs several minutes, a temporary directory with at least 1 GB free and at least 2 GiB of available RAM.
+For the [0.11.0 measurements](results/0.11.0.jsonl) we ran one workload at a time on December 17, 2026, using Pi 1.10.0 and Node 24.22.3 on Linux (Intel Core i7-9700T, 8 vCPUs, 12 GiB RAM). Unless a test names individual extensions, Bitter Pi means all eight. For editing, rendering, parallel work and JavaScript jobs, we reversed the order of the configurations on the second pass.
 
 ### Editing and verifying a change
 
-[work.mjs](work.mjs) opens a saved conversation, changes a concurrency limit and checks the result. Each prompt takes four scripted model responses. Pi reads a configuration file and its validator together, edits the configuration, then runs the validator in Bash and checks the edited value from Code Mode. The runner verifies the actual tool results, all 192 queue checks and the final file contents.
+For each prompt, Pi reads a configuration file and its validator together, edits a concurrency limit, runs the validator in Bash and checks the edited value from Code Mode. The [test](work.mjs) scripts four model responses and verifies the tool results, all 192 queue checks and the final file contents.
 
-The older exchanges are generated rather than executed. Each has a user message, an assistant response with thinking and a tool call, a tool result and a final answer. The history cycles through reads, edits, commands and Code Mode. A summary every 100 exchanges leaves 40 exchanges in context at startup. The largest file holds 401,000 entries, including 1,000 compactions.
-
-Each process warms up once, then handles 11 timed prompts. Between prompts five and six we ask Pi to compact with a scripted summary and continue on the same branch. The results below cover 22 prompts per configuration. They include tool execution and writing to disk, but exclude startup, the manual compaction itself and rendering. The p95 is the second slowest of the 22 prompts.
+We timed 22 prompts per configuration, including tool calls and writes to disk. Startup, manual compaction and rendering are separate. The 95th percentile (p95) here is the time for the second slowest prompt.
 
 | Saved exchanges | Stock median / p95 | All eight median / p95 | Median CPU time, stock / all eight |
 | ---: | ---: | ---: | ---: |
@@ -31,7 +20,7 @@ Each process warms up once, then handles 11 timed prompts. Between prompts five 
 | 10,000 | 193 / 201 ms | 228 / 248 ms | 216 / 264 ms |
 | 100,000 | 2.32 / 2.67 s | 2.27 / 2.72 s | 2.35 / 2.31 s |
 
-CPU time includes Pi’s worker threads but excludes the validator subprocess. Peak resident memory covers the whole Pi process lifetime, including file generation, loading and warm-up. To measure stalls, we sampled a 5 ms timer and recorded the worst delay beyond 5 ms during each prompt, including any final gap before the prompt returned.
+The following table shows how long Pi could pause during one of those edits. We sampled a timer every 5 ms, took the longest delay beyond 5 ms in each prompt and reported the median of those delays. We included the final gap before the prompt returned. Peak memory covers the whole Pi process, including file generation, loading and warm-up. CPU time above includes worker threads but excludes the validator subprocess.
 
 | Saved exchanges | Median worst delay, stock / all eight | Peak memory, stock / all eight |
 | ---: | ---: | ---: |
@@ -39,13 +28,17 @@ CPU time includes Pi’s worker threads but excludes the validator subprocess. P
 | 10,000 | 39 / 50 ms | 392 / 383 MiB |
 | 100,000 | 805 / 785 ms | 1,425 / 1,474 MiB |
 
-Across the 11 timed prompts in each pass, stock Pi and Bitter Pi made the same number of calls to the main session manager: 98 each to `getEntries`, `getBranch` and `buildSessionProjection`. These counts overlap because Pi makes some calls from inside others. The runner checks them prompt by prompt. It also measures how much the session file grows. Each pass added about 293 kB on stock Pi and 304 kB with Bitter Pi. Pi saves the system message and tool declarations again at compaction. That single record accounted for 11,632 extra bytes.
+**How we built the sessions.** Each simulated exchange has a user message, an assistant response with thinking and a tool call, a tool result and a final answer. The calls cycle through reads, edits, commands and Code Mode. A summary every 100 exchanges leaves 40 exchanges in context at startup. The largest file holds 401,000 entries, including 1,000 compactions.
+
+**What Pi reads and writes.** Each process warms up once, then handles 11 timed prompts. Between prompts five and six, Pi compacts with a scripted summary and continues on the same branch. In each pass, stock Pi and Bitter Pi made 98 calls each to `getEntries`, `getBranch` and `buildSessionProjection` on the main session. These counts overlap because Pi makes some calls from inside others. The test compares them prompt by prompt.
+
+Each pass added about 293 kB to the session file on stock Pi and 304 kB with Bitter Pi. At compaction Pi saves the system message and tool declarations again. That record accounted for 11,632 extra bytes.
 
 ### Drawing and scrolling the conversation
 
-[render.mjs](render.mjs) replays the part Pi displays after compaction: one summary, 320 messages and 80 tool cards. Pi draws into a virtual terminal. The test times component updates and rendering, excluding the frame scheduler, terminal I/O, editor and widgets. It verifies the scroll position, visible text, line widths and matching input for both configurations.
+The [rendering test](render.mjs) draws the part of a conversation Pi displays after compaction: one summary, 320 messages and 80 tool cards. Half the cards show saved job and subagent results. Stock Pi uses its fallback renderer for these cards.
 
-The control uses only Pi’s read and Bash cards and checks that both configurations draw identical output. The mixed conversation replaces half the cards with saved job and subagent results. With Bitter Pi disabled, Pi displays those results using its fallback renderer. Here are the median frame times for the mixed conversation, with both passes shown separately.
+The table gives the median time per frame in each pass, shown as **first pass / second pass**. Pi drew into a virtual terminal. The timings include component updates and rendering but exclude the frame scheduler, terminal I/O, editor and widgets.
 
 | Action | Stock Pi, ms | Bitter Pi, ms |
 | --- | ---: | ---: |
@@ -54,13 +47,13 @@ The control uses only Pi’s read and Bash cards and checks that both configurat
 | Resize from 112 to 72 columns | 16.68 / 17.16 | 11.87 / 9.78 |
 | Expand the transcript | 30.83 / 31.31 | 26.13 / 22.48 |
 
-Each pass measured 40 scrolls, 40 streaming updates, 20 resizes in each direction and 20 expand/collapse cycles after warm-up. The [individual results](results/0.11.0.jsonl) also include p95 times and the first frame.
+After warm-up, each pass measured 40 scrolls, 40 streaming updates, 20 resizes in each direction and 20 expand/collapse cycles. The test checks scroll position, visible text, line widths and matching inputs. A control conversation uses only Pi’s read and Bash cards and must render identically in both configurations. The [raw results](results/0.11.0.jsonl) include p95 times and the first frame.
 
 ### Working while subagents and jobs run
 
-[parallel.mjs](parallel.mjs) compares the same parent workload with and without background activity. Both runs load all eight extensions. Each parent prompt reads two files and verifies their contents. In the loaded run, 32 subagents each read another file while eight Bash jobs write timestamped output. The next round starts only when all children are ready. The parent timer excludes that wait.
+How long does it take the main agent to read and check two files while other work is running? The [parallel test](parallel.mjs) keeps all eight extensions enabled in both cases. With background work active, 32 subagents each read another file while eight Bash jobs write timestamped output.
 
-Both passes verified that all 32 child reads completed and all eight jobs wrote output during each of the 40 timed parent prompts. The test checks the saved child conversations, parent usage charges and output logs. The timer probe covers the whole run of measured prompts, including time between them.
+Both passes verified that all 32 reads finished and all eight jobs wrote output during each of the 40 timed prompts. The main agent’s time excludes the wait for the next round to be ready. A separate 1 ms timer measures delays across the whole run, including gaps between prompts. The test also checks the saved conversations, usage records and job logs.
 
 | Parent workload | Median, ms | p95, ms | p95 delay of a 1 ms timer, ms |
 | --- | ---: | ---: | ---: |
@@ -69,7 +62,9 @@ Both passes verified that all 32 child reads completed and all eight jobs wrote 
 
 ### Request size and cache reuse
 
-[prefix.mjs](prefix.mjs) captures the Codex requests Pi serializes for two reads and a final answer. The transport returns synthetic responses. All three configurations enable Code Mode. The two Bitter Pi runs differ only in whether [System](../README.md#system) replaces the default prompt. In the raw results, `all7` uses Pi’s original prompt and `all8` uses System. The benchmark checks that the tool declarations and conversation are identical between those runs.
+A request includes the system prompt, the tool definitions and the conversation. To see which parts of the input change, [prefix.mjs](prefix.mjs) captures the Codex requests Pi prepares for two file reads and a final answer. A local test provider supplies the replies.
+
+All three configurations use Code Mode. The two Bitter Pi runs have identical tools and messages. Only [System](../README.md#system) differs: `all7` in the raw results uses Pi’s default prompt and `all8` uses System.
 
 | First request | Declared tools | Prompt text, tokens | Full input JSON, tokens |
 | --- | ---: | ---: | ---: |
@@ -79,15 +74,15 @@ Both passes verified that all 32 child reads completed and all eight jobs wrote 
 
 With the same tools available, System shortened the prompt by 26 tokens. The full input includes the serialized tool definitions, message formatting and user request. All eight extensions together added 12,079 bytes to each of the first three inputs compared with stock Pi. Token counts are estimates using `o200k_base`, not provider usage or billing data. Paths in the prompt can change the counts slightly.
 
-Both Bitter Pi runs continue through two native compactions. A new checkpoint changes the conversation by design. Between checkpoints the benchmark verifies that subsequent calls and the compaction request preserve every earlier input item in order, as well as the cache key and request settings.
+A provider may be able to reuse earlier input if the beginning of each request stays the same. We checked both Bitter Pi configurations through two native compactions. A checkpoint replaces earlier conversation items. Between checkpoints, every request, including the next compaction, kept all previous input items in order, along with the cache key and request settings.
 
-All 11 input items matched at the second compaction, including the History reminder. A matching prefix makes cache reuse possible. Only a provider can report an actual hit.
+At the second compaction all 11 items matched, including the reminder that History can retrieve earlier messages. Only the provider can report an actual cache hit.
 
 To include the token estimate, run `node benchmarks/prefix.mjs --tiktoken /path/to/python` with a local Python environment that already has `tiktoken` and cached `o200k_base` data under `/tmp/data-gym-cache`. The default command reports bytes without requiring Python. Neither mode downloads anything.
 
-### Cost when no JavaScript jobs run
+### Comparing versions
 
-These runs load the extensions without starting a JavaScript job. The [0.10.0 measurements](results/0.10.0.jsonl) used the same host, SDK and workloads. We didn’t interleave the releases. Small differences, particularly in single cold starts and path-dependent token estimates, need not reflect a repeatable effect.
+These runs load all eight extensions without starting a JavaScript job. The [0.10.0 measurements](results/0.10.0.jsonl) used the same host, SDK and workloads. We tested the two releases separately, so small timing differences may not be repeatable. A cold start includes the first time Pi loads and transforms the extension code.
 
 | Workload | 0.10.0 | 0.11.0 |
 | --- | ---: | ---: |
@@ -99,15 +94,26 @@ These runs load the extensions without starting a JavaScript job. The [0.10.0 me
 | First prompt / full input, estimated tokens | 626 / 4,556 | 626 / 4,488 |
 | Parent under load, median in each pass | 56.60 / 56.71 ms | 55.81 / 55.43 ms |
 
-Both runs declared 19 tools. The declaration size exceeds the runner’s 11 KiB review threshold in both configurations. JavaScript uses `job_run`; `sleep` is local to the job and doesn’t appear in the parent’s declarations.
+Both versions declared 19 tools and exceeded the test’s 11 KiB threshold for reviewing declaration size.
+
+### Running the active session tests
+
+From the checkout, run `npm ci --ignore-scripts` with Node 24. Use a POSIX host with Bash. The largest of these four tests needs several minutes, at least 1 GB of temporary space and 2 GiB of available RAM. Run one command at a time. The first three accept `--smoke` for a short functional check.
+
+```sh
+node benchmarks/work.mjs
+node benchmarks/render.mjs
+node benchmarks/parallel.mjs
+node benchmarks/prefix.mjs
+```
 
 ## Scale tests
 
 ### Long conversations
 
-We ran each test first with stock Pi, then with all eight extensions enabled. The largest [synthetic session](scale.mjs) contained 180,000 exchanges, each with a user message, a tool call, its result and an assistant reply. Most tool results were 31,232 bytes. A compaction record every 200 exchanges left a summary and eight exchanges in context when Pi reopened the file. The timings exclude compaction itself.
+Reopening a 5.86 GB conversation took about 12 seconds in both configurations. The [synthetic session](scale.mjs) contained 720,900 entries across 180,000 exchanges. Each exchange contained a user message, a tool call, its result and an assistant reply. Most tool results were 31,232 bytes. Pi had only a summary and eight exchanges in context at startup because the file included a compaction every 200 exchanges.
 
-At 720,900 entries and 5.86 GB, this file was more than ten times the size and row count of our reference session (554 MB and 71,149 lines).
+The table compares that session with a fresh one and a shorter saved conversation. The timings exclude compaction itself.
 
 | Local work | Stock Pi | All eight extensions |
 | --- | ---: | ---: |
@@ -121,13 +127,13 @@ At 720,900 entries and 5.86 GB, this file was more than ten times the size and r
 
 Turn times are medians of seven samples after warm-up. Startup and peak memory are single measurements. Both can vary with filesystem caching and memory pressure. Stock Pi ran first, so the startup times don’t isolate the cost of the extensions. The extensions added 11,479 bytes of tool declarations and no extra copies or projections of the session on individual turns. See [Idle turns](#idle-turns) for how we count those operations.
 
-After the turns, we asked for a `session` snapshot, which took 577 ms. The first `history` call wrote 720,948 rows, including 900 compaction markers (5.71 GB in total), in 13.7 seconds. A second call with no intervening messages reused the file in under 1 ms. Both timings exclude searching the file.
+After the timed turns, `session` took 577 ms to report context and usage. The first `history` call spent 13.7 seconds writing a 5.71 GB transcript with 720,948 rows, including 900 compaction markers. With no intervening messages, a second call reused the file in under 1 ms. Neither time includes searching the file.
 
 ### Concurrent subagents
 
-The [delegation test](delegate.mjs) loads Agents alone and raises `maxConcurrent` to 256 in a temporary configuration. Each child has its own Pi session, prompt and saved transcript. The provider holds every reply until all 256 requests have arrived, so the test can’t pass by running smaller batches in sequence.
+With 256 subagents starting together, the first batch took 772 ms and the median of the next five was 705 ms. Each agent received one short scripted answer. The times cover launch through completion, excluding extension loading and the later checks of IDs, files, replies and usage.
 
-The first batch took 772 ms. The median of the next five was 705 ms. We timed the calls from launch through completion, excluding extension loading and the later checks of IDs, files, replies and usage. Each child received one short answer.
+The [delegation test](delegate.mjs) loads Agents alone and raises `maxConcurrent` to 256 in a temporary configuration. Each agent has its own Pi session, prompt and saved transcript. The provider holds every reply until all 256 requests have arrived, so the test can’t pass by running smaller batches in sequence.
 
 ### Reproducing the measurements
 
@@ -148,7 +154,9 @@ For comparisons, alternate revisions on the same host using identical test scrip
 
 ## Session snapshots
 
-`node --expose-gc benchmarks/session-info.mjs` measures `session` on synthetic conversations in memory. Each call includes Pi’s context query. The test times `getContextUsage()` separately for comparison and alternates which call runs first.
+A [Session](../docs/context.md#session) result stayed under 1 KiB even for a million entries, but computing it took about a second. Most of that time went to Pi’s own estimate of how much context the model was using.
+
+Run `node --expose-gc benchmarks/session-info.mjs` to compare a full `session` call with Pi’s context query alone. The test uses synthetic conversations in memory and alternates which call runs first.
 
 | Entries | Median `session` call | Pi context query alone | Output bytes |
 | ---: | ---: | ---: | ---: |
@@ -164,11 +172,9 @@ For a local comparison, pass `--file /path/to/selected.jsonl`. This loads the en
 
 ## Terminal views
 
-`node --experimental-transform-types --expose-gc benchmarks/visual.mjs` uses Pi’s tool cards and in-memory UI callbacks. With 500 entries, opening and drawing `/agents` took a median of 0.29 ms and `/jobs` took 0.10 ms. Restoring and drawing 2,400 tool cards took 40.29 ms. Redrawing the cached cards took 0.59 ms.
+With 500 entries, opening and drawing `/agents` took a median of 0.29 ms and `/jobs` took 0.10 ms. Restoring and drawing 2,400 tool cards took 40.29 ms. Redrawing the cached cards took 0.59 ms. These timings exclude terminal I/O and the first menu import.
 
-The test also navigates and resizes menus, refreshes the activity panel with 200 live entries and follows changing job output. Over 100 changing frames in one simulated second, the inspector reads output four times. Unchanged frames require no reads.
-
-These times exclude terminal I/O and the first menu import.
+`node --experimental-transform-types --expose-gc benchmarks/visual.mjs` also navigates and resizes menus, refreshes the activity panel with 200 live entries and follows changing job output. Over 100 changing frames in one simulated second, the inspector reads output four times. Unchanged frames require no reads.
 
 ## Jobs latency
 
@@ -191,24 +197,26 @@ The `bash` workload in [jobs/bench.mjs](jobs/bench.mjs) times `printf` from laun
 
 ## JavaScript jobs
 
-Run `node benchmarks/jobs/bench.mjs` on a POSIX host with Bash, `tar` and a local `v0.10.0` Git tag. Use `--smoke` for a short functional check or select workloads by name: `bash`, `js`, `poll`, `workers`, `mixed`. The [runner](jobs/bench.mjs) uses a fresh process, temporary home and transform cache for each row. It checks results, worker limits and shutdown. Timings start after the root sessions load. Slash-separated numbers below are **pass 1 / pass 2**.
+A JavaScript job returns its ID before it starts calling tools. The first launch in a fresh process took about 70–75 ms to return the ID. Subsequent launches typically took under 2 ms. The caller could keep working while the program set up its own Pi session.
 
 ### Launch, cancellation and memory
 
-With Jobs alone, the [program](jobs/programs.mjs) calls a local verification tool and optionally reads one thread from a [stdio MCP server](jobs/thread.mjs). No model requests drive the program. Cold times measure one first launch per process, including loading the JavaScript driver. Warm times cover 11 more launches, one at a time. Completion includes reading the output. The runner checks each result. Cancellation is a separate measurement: three groups of four jobs, all sleeping before the stop requests.
+The [test program](jobs/programs.mjs) calls a local verification tool. In the second configuration it also reads a thread from a [local MCP server](jobs/thread.mjs) that communicates over standard input and output. Both configurations load Jobs alone.
+
+The table shows **first pass / second pass**. The first launch includes loading the JavaScript runner. Warm timings cover 11 more launches, one at a time. Completion includes reading the output. We timed cancellation separately using three groups of four jobs, all sleeping before the stop requests.
 
 | Time, ms | Local tool | Local tool and MCP |
 | --- | ---: | ---: |
 | First job ID | 70.8 / 75.3 | 71.1 / 70.2 |
 | First completion | 234 / 239 | 248 / 247 |
 | Warm job ID, median | 1.38 / 1.33 | 1.46 / 1.37 |
-| Warm first tool entry, median | 67.4 / 66.0 | 71.1 / 69.9 |
+| Time to first tool call after warm-up, median | 67.4 / 66.0 | 71.1 / 69.9 |
 | Warm completion, median | 68.9 / 67.3 | 78.1 / 76.7 |
 | Warm completion, p95 | 73.8 / 72.8 | 87.8 / 80.8 |
-| Stop to finished, median | 2.6 / 1.8 | 6.8 / 6.5 |
-| Stop to finished, p95 | 3.5 / 3.7 | 8.7 / 8.3 |
+| Time to stop, median | 2.6 / 1.8 | 6.8 / 6.5 |
+| Time to stop, p95 | 3.5 / 3.7 | 8.7 / 8.3 |
 
-Four sleeping jobs used about 46–48 MiB more resident memory in Pi than the warm idle process, excluding MCP subprocesses. With MCP, there was one connection for the root and a separate process per job, about 48 MiB each at the sampled median. The server received exactly 24 reads over the 24 jobs in each pass.
+Four sleeping jobs used about 46–48 MiB more resident memory in Pi than the warm idle process, excluding MCP subprocesses. With MCP, the main session kept its own connection and each job started a separate server process. The median server process used about 48 MiB. The server received exactly 24 reads over the 24 jobs in each pass.
 
 With all 24 results retained, there were no live workers or extra MCP connections. The harness also checked that the logs and all fixture processes disappeared on shutdown. Resident memory didn’t return to the initial level: after shutdown and garbage collection, Pi still held about 57–71 MiB more than before the first launch. The main JavaScript heap was only 3–4 MiB above its initial size. RSS includes allocator and runtime caches; it isn’t a count of live objects.
 
@@ -216,11 +224,15 @@ With all 24 results retained, there were no live workers or extra MCP connection
 
 Two programs each read a thread 1,025 times, sleeping 10 ms between reads. Each program kept one worker and one connection, ignored changing metadata and returned only the new reply. With a separate cold check, the server received 2,051 reads per pass. The measured pair took 12.43 / 12.33 s and consumed 3.54 / 3.50 CPU seconds in Pi.
 
-Server-to-server intervals include sleep, tool dispatch and IPC. The median for the first 128 intervals per job was 11.63 / 11.83 ms, versus 12.53 / 12.41 ms for the last 128. Pi’s RSS went from 246 / 243 MiB at 256 combined reads to 302 / 302 MiB at 2,050. We didn’t force garbage collection during polling. Pi keeps progress rows beyond the saved transcript’s call limit. These measurements don’t establish a bound for an indefinite loop.
+We timed the gaps between reads at the server, including sleep, tool calls and communication between processes. The median for the first 128 intervals per job was 11.63 / 11.83 ms, versus 12.53 / 12.41 ms for the last 128. Pi’s resident memory (RSS) went from 246 / 243 MiB at 256 combined reads to 302 / 302 MiB at 2,050. We didn’t force garbage collection during polling. Pi keeps progress rows beyond the saved transcript’s call limit. These measurements don’t establish a bound for an indefinite loop.
 
 ### Worker contention
 
-The [worker test](jobs/workers.mjs) synchronizes 256 subagents at the provider, then has each call the same 100 ms asynchronous tool directly or through Code Mode. Agents runs alone. A second root starts a foreground Code Mode turn when the first child enters the tool. Each pass warms up with four children, then runs three full batches. The batch clock starts at barrier release, excluding agent creation.
+A Code Mode [worker](../docs/jobs.md#code-mode-workers) runs one script at a time. When many scripts compete for a few workers, even an unrelated foreground request can spend seconds in the queue. With two workers shared by 256 subagents, that request took about 21 seconds. With 32 workers it took less than three seconds in both passes.
+
+The [worker test](jobs/workers.mjs) loads Agents alone. A scripted provider releases all 256 subagents together. Each calls the same 100 ms asynchronous tool, either directly or through Code Mode. As soon as the first subagent enters the tool, a second Pi session in the same process starts a foreground Code Mode turn.
+
+Each pass warms up with four agents and runs three full batches. The timer starts when the provider releases the replies, excluding agent creation. Peak overlap counts simultaneous tool calls. The ceiling limits workers, so actual overlap can be lower.
 
 | Child call / ceiling | Peak overlap | Calls/s | Est. queue, ms | Foreground, ms | Peak RSS, MiB |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -234,29 +246,37 @@ The [worker test](jobs/workers.mjs) synchronizes 256 subagents at the provider, 
 
 No child or foreground call timed out in the measured batches.
 
-Overlap, throughput and foreground time are medians across the three batches in each pass. Queue time is the median across 768 child calls per pass. Pi doesn’t expose an admission timestamp, so the estimate pairs Code Mode dispatch hooks with worker creation events in arrival order. It includes setup before admission but excludes VM startup. The raw rows also report p95, CPU, delay against a 5 ms timer, time to tool entry, timeout rates and lifetime peak RSS including workers but excluding subprocesses.
+Overlap, throughput and foreground time are medians across the three batches in each pass. Queue time is the median across 768 child calls per pass. Pi doesn’t expose an admission timestamp, so the estimate pairs Code Mode dispatch hooks with worker creation events in arrival order. It includes setup before Pi assigns a worker but excludes the time to start the JavaScript sandbox. The raw rows also report p95, CPU, delay against a 5 ms timer, time to tool entry, timeout rates and lifetime peak RSS including workers but excluding subprocesses.
 
-The 128- and 256-worker configurations exceeded the memory budget in both passes. The runner skips a configuration if its estimate (512 MiB plus 3 MiB per agent and 64 MiB per worker) exceeds 60% of available memory. This guard applies only to the benchmark. A worker ceiling is not a prediction of tool overlap.
+The 128- and 256-worker configurations exceeded the memory budget in both passes. The runner skips a configuration if its estimate (512 MiB plus 3 MiB per agent and 64 MiB per worker) exceeds 60% of available memory. This guard applies only to the benchmark.
 
 ### A waiting parent and two sleeping jobs
 
-With Agents and Jobs together, two roots each ran one sleeping JavaScript job. A parent script waited for eight subagents. A fixed ceiling of four left one worker for child scripts: peak tool overlap was one and the other root’s foreground turn took 1,325 / 1,319 ms. With the managed ceiling of 11, all eight overlapped and the foreground turn took 171 / 169 ms. A temporary third root raised the managed ceiling to 1,027 without allocating that many workers. Closing it restored 11. Bash jobs inherited the explicit override but not the managed value.
+Two Pi sessions each ran a sleeping JavaScript job. A parent script waited for eight subagents. Together, the two jobs and the parent held three workers. With a fixed limit of four, the children had to take turns using the one worker left. The other session’s foreground turn took 1,325 / 1,319 ms.
+
+With eight agent slots, Bitter Pi allowed 11 workers: eight for agents, one for the parent and two for the jobs. All eight child calls overlapped, and the foreground turn took 171 / 169 ms.
+
+The test also opened a third session configured for 1,024 agents. The shared limit rose to 1,027 without allocating that many workers. Closing the session restored 11. Bash jobs inherited the explicit override but not the calculated limit.
+
+### Running the job tests
+
+Run `node benchmarks/jobs/bench.mjs` on a POSIX host with Bash, `tar` and a local `v0.10.0` Git tag. Use `--smoke` for a short functional check or select workloads by name: `bash`, `js`, `poll`, `workers`, `mixed`. The [runner](jobs/bench.mjs) uses a fresh process, temporary home and empty transform cache for each configuration. It checks results, limits and shutdown. Timings start after the main sessions load.
 
 ## History and search
 
-With ripgrep installed, run:
-
-```sh
-node benchmarks/history.mjs
-node benchmarks/history.mjs 24000 4096 3 mixed
-```
-
-Both commands start with 24,000 messages and one compaction. The initial transcript has 24,001 rows. The second mixes Unicode, quotes and line breaks into the tool output. The table shows median Code Mode call times over three runs, including one exact-match search with `rg`.
+The first call to History writes a transcript that later searches can reuse. We timed a Code Mode script that requests the file and searches for one exact match with `rg`. Both conversations start with 24,000 messages and one compaction. The mixed conversation includes Unicode, quotes and line breaks in the tool output. The table shows medians over three runs.
 
 | Source text | Build transcript and search | Reuse transcript and search |
 | --- | ---: | ---: |
 | Plain (89 MB) | 282 ms | 76 ms |
 | Mixed (100 MB) | 502 ms | 79 ms |
+
+To run both tests, install ripgrep and run:
+
+```sh
+node benchmarks/history.mjs
+node benchmarks/history.mjs 24000 4096 3 mixed
+```
 
 ## Delegation
 
@@ -264,7 +284,7 @@ The default `node benchmarks/delegate.mjs` workload runs 12 rounds. Each round s
 
 For comparison, a run on 0.10.0 on the same host measured 2.97, 2.10 and 11.24 ms respectively.
 
-Two checks run outside those timings. The first starts 11 calls with the default limit of 10. The eleventh can reach the provider only after the parent records a charge for a finished run. This batch counts toward `calls` and `children`. The `metering` check runs agents for 1, 10 and 100 responses. Each produced one parent charge. Both the default and 256-agent runs matched saved usage totals.
+Two checks run outside those timings. The first starts 11 calls with the default limit of 10. The eleventh can reach the provider only after the parent records a charge for a finished run. This batch counts toward `calls` and `children`. The `metering` check runs agents for 1, 10 and 100 responses. Each produced one [usage record](../docs/session-plan.md#why-record-usage-at-completion) in the parent session. Both the default and 256-agent runs matched saved usage totals.
 
 To compare implementations, pass a trusted Agents entry file as the only argument. Times are in milliseconds per operation or per batch:
 
@@ -274,7 +294,7 @@ To compare implementations, pass a trusted Agents entry file as the only argumen
 
 ## Idle turns
 
-`npm run --silent bench` prints JSON Lines comparing stock Pi with the extensions in the package manifest. The [0.11.0 results](results/0.11.0.jsonl) include the fresh and 1,024-exchange runs with all eight extensions. To test a different set, pass trusted entry files in load order:
+To measure the cost of loading extensions the model doesn’t use, `npm run --silent bench` times a short reply and a simple Code Mode calculation in stock Pi and with the extensions in the package manifest. It prints one JSON record per line. The [0.11.0 results](results/0.11.0.jsonl) include the fresh and 1,024-exchange runs with all eight extensions. To test a different set, pass trusted entry files in load order:
 
 ```sh
 node benchmarks/turns.mjs ../other/src/index.ts ./extensions/store.ts
@@ -302,7 +322,7 @@ Custom configurations report the counters without applying those limits. Node pe
 
 ## Inspecting a saved session
 
-`node benchmarks/session.mjs /path/to/session.jsonl --since 2026-01-01T00:00:00Z` streams one Pi file. Omit `--since` to include the whole file. The report can include other branches.
+To find slow scripts in a real conversation, run `node benchmarks/session.mjs /path/to/session.jsonl --since 2026-01-01T00:00:00Z`. This reads one Pi session file, including other branches. Omit `--since` to include the whole file.
 
 The local JSON report lists top-level and nested durations, error counts, returned text sizes and the five slowest timed scripts with their longest nested call. It omits arguments, outputs and error strings. Timestamps and entry IDs are still private metadata.
 
