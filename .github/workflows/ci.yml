@@ -5,6 +5,8 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+  schedule:
+    - cron: '43 5 * * *'
 
 permissions:
   contents: read
@@ -28,15 +30,72 @@ jobs:
         run: npm run check
       - run: python3 -W error test/browser/host.py
       - run: npm run bench
+      - run: node benchmarks/work.mjs --smoke
       - run: node benchmarks/browser.mjs --smoke
       - run: node benchmarks/prefix.mjs
       - run: node benchmarks/delegate.mjs
+
+  latest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24
+      - run: npm ci --ignore-scripts
       - name: Check latest Pi
         run: |
           npm install --ignore-scripts --no-save @earendil-works/pi-{agent-core,ai,coding-agent,tui}@latest
+          node --input-type=module -e "import { VERSION } from '@earendil-works/pi-coding-agent'; console.log('Testing Pi', VERSION)"
           npm run check
+          npm run e2e:jobs
+
+  performance:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ebd0322969aa7d496a77ec9c782bbaa86f97f7ce # v1.1.2, fixed to catch cumulative drift
+          path: .cache/reference
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24
+      - run: npm ci --ignore-scripts
+      - name: Compare terminal latency, CPU and memory on the same runner
+        run: |
+          command -v rg || { sudo apt-get update && sudo apt-get install -y ripgrep; }
+          ulimit -Sn 16384
+          TMPDIR="$RUNNER_TEMP" npm run bench:terminal -- stress --reference .cache/reference --check
+
+  # Only this job may write an issue. It executes no checkout or dependency code.
+  alert:
+    needs: [check, latest, performance]
+    if: github.event_name == 'schedule' && failure()
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - name: Report a broken daily check once
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          title='Daily Pi compatibility or performance check failed'
+          open=$(gh issue list --state open --search "in:title \"$title\"" --json number --jq length)
+          if [ "$open" = 0 ]; then
+            gh issue create --title "$title" --body "Review the failed checks at $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID. Close this issue after the daily checks pass again."
+          fi
 
   platform:
+    if: github.event_name != 'schedule'
     strategy:
       fail-fast: false
       matrix:
@@ -79,10 +138,14 @@ jobs:
       - if: runner.os == 'Windows'
         run: npm run test:agents
 
-  # Give the updater one stable result for all required platforms.
+  # Give the updater one stable result for all required checks.
   integration:
-    needs: platform
-    if: ${{ !cancelled() }}
+    needs: [check, latest, platform, performance]
+    if: ${{ !cancelled() && github.event_name != 'schedule' }}
     runs-on: ubuntu-latest
     steps:
-      - run: test "${{ needs.platform.result }}" = success
+      - run: |
+          test "${{ needs.check.result }}" = success
+          test "${{ needs.latest.result }}" = success
+          test "${{ needs.platform.result }}" = success
+          test "${{ needs.performance.result }}" = success

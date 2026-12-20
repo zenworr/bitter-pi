@@ -8,26 +8,30 @@ import { readdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { Type } from 'typebox';
 import { registerSessionResourceCleanup } from '@earendil-works/pi-ai';
-import { Text, TruncatedText, sliceByColumn, stripTerminalSequences, truncateToWidth, visibleWidth, wrapTextWithAnsi } from '@earendil-works/pi-tui';
-import { DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, truncateHead, truncateTail } from '@earendil-works/pi-coding-agent';
+import { sliceByColumn, stripTerminalSequences, truncateToWidth, visibleWidth } from '@earendil-works/pi-tui';
+import { DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, truncateTail } from '@earendil-works/pi-coding-agent';
 
 // Pi supplies the SDK even on a bare Git install. Node loads the synchronous Jobs
 // graph natively. Refresh only our own files; existing sessions retain their graph.
 let runtime: Promise<typeof import('../src/jobs/program.ts')> | undefined;
 export const host = { launchTurns, processCard, processes, mail, bashEnv, claimWorker, loadProgram: () => runtime ??= import('../src/jobs/program.ts'),
-  loadActivity: () => import('../src/shared/activity.ts'), visibleWidth, wrapTextWithAnsi, Type, registerSessionResourceCleanup, Text, TruncatedText, sliceByColumn, stripTerminalSequences, truncateToWidth,
-  DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, truncateHead, truncateTail };
-const load = createRequire(import.meta.url);
-const dir = dirname(load.resolve('../src/jobs/index.cjs'));
-for (const file of readdirSync(dir)) {
-  const key = join(dir, file);
-  if (file.endsWith('.cjs') && load.cache[key]?.loaded) delete load.cache[key];
+  loadActivity: () => import('../src/shared/activity.ts'), visibleWidth, Type, registerSessionResourceCleanup, sliceByColumn, stripTerminalSequences, truncateToWidth,
+  DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, truncateTail };
+function bootstrap(): typeof import('../src/jobs/index.cjs') {
+  const load = createRequire(import.meta.url);
+  const dir = dirname(load.resolve('../src/jobs/index.cjs'));
+  for (const file of readdirSync(dir)) {
+    const key = join(dir, file);
+    if (file.endsWith('.cjs') && load.cache[key]?.loaded) delete load.cache[key];
+  }
+  for (const file of ['display', 'snapshots']) delete load.cache[load.resolve(`../src/shared/${file}.cjs`)];
+  Object.assign(load('../src/jobs/host.cjs'), host);
+  return load('../src/jobs/index.cjs');
 }
-for (const file of ['display', 'snapshots']) delete load.cache[load.resolve(`../src/shared/${file}.cjs`)];
-Object.assign(load('../src/jobs/host.cjs'), host);
-const jobs: typeof import('../src/jobs/index.cjs') = load('../src/jobs/index.cjs');
-export default function background(pi: Parameters<typeof jobs>[0]) {
+// Loading a child extension must not evict the live root's module graph.
+let jobs = isChild() ? undefined : bootstrap();
+export default function background(pi: Parameters<ReturnType<typeof bootstrap>>[0]) {
   if (isChild()) return;
   registerWorkers(pi);
-  jobs(pi);
+  (jobs ??= bootstrap())(pi);
 }

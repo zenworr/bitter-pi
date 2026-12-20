@@ -34,13 +34,22 @@ function draw({ text, note, start, end, deadline, timedOut }, width, now, theme,
 function roster(pi, screen, layout) {
   const view = layout.activity(pi, screen);
   let previous = '';
-  /** @param {readonly Job[]} jobs */
-  function update(jobs) {
-    const count = jobs.length;
+  /** @param {readonly Job[] | Set<Job>} jobs @param {Set<Job>} [pending] */
+  function update(jobs, pending) {
+    const count = (jobs instanceof Set ? jobs.size : jobs.length) + (pending?.size ?? 0);
     if (!count && !previous) return;
-    const rows = jobs.slice(0, layout.maxRows).map(row);
-    // Pending deliveries stay visible but don't need a running clock.
-    const timed = jobs.some(x => x.state !== 'finished');
+    /** @type {ReturnType<typeof row>[]} */ const rows = [];
+    let timed = false;
+    for (const job of jobs) {
+      if (rows.length < layout.maxRows) rows.push(row(job));
+      if (job.state !== 'finished') timed = true;
+      if (timed && rows.length === layout.maxRows) break;
+    }
+    // Pending deliveries fill spare rows but never need a clock.
+    if (pending) for (const job of pending) {
+      if (rows.length === layout.maxRows) break;
+      rows.push(row(job));
+    }
     const key = count ? JSON.stringify([count, timed, rows]) : '';
     if (key === previous) return;
     previous = key;

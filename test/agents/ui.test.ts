@@ -185,6 +185,48 @@ describe('fleet', () => {
     expect(app.profiles).not.toHaveBeenCalled();
   });
 
+  it('merges a synchronous TUI completion burst before painting and cancels pending work on disposal', async () => {
+    const jobs = Array.from({ length: 1000 }, (_, i) => job({ id: String(i) }));
+    const { app, screen, menu, tui, schedule, dispose } = setup(jobs);
+    app.settings.widgetMode = 'off';
+    schedule();
+    screen.custom.mockImplementationOnce(async factory => {
+      const component = factory(tui, theme, getKeybindings(), vi.fn());
+      const render = () => component.render(80).map(stripTerminalSequences).join('\n');
+      expect(render()).toContain('Running  1000');
+      app.list.mockClear();
+      for (const j of jobs) { j.status = 'completed'; j.settled = true; schedule(); }
+      await Promise.resolve();
+      expect(render()).toContain('Finished  1000');
+      expect(app.list).toHaveBeenCalledTimes(2); // roster + open menu
+      component.dispose();
+    });
+    await menu();
+    expect(screen.notify).not.toHaveBeenCalled();
+    expect(tui.requestRender).toHaveBeenCalledOnce();
+    jobs[0].status = 'running';
+    schedule();
+    schedule();
+    dispose();
+    app.list.mockClear();
+    await Promise.resolve();
+    expect(app.list).not.toHaveBeenCalled();
+  });
+
+  it('cancels a pending paint without touching an already invalidated SDK screen', async () => {
+    const jobs = [job()];
+    const { schedule, cancel, screen, app } = setup(jobs);
+    schedule();
+    jobs.length = 0;
+    schedule();
+    screen.setWidget.mockClear();
+    app.list.mockClear();
+    cancel();
+    await Promise.resolve();
+    expect(app.list).not.toHaveBeenCalled();
+    expect(screen.setWidget).not.toHaveBeenCalled();
+  });
+
   it('keeps aligned rows and an exact overflow count across phone, laptop and desktop widths', () => {
     vi.spyOn(Date, 'now').mockReturnValue(241_000);
     const names = ['scout', 'oracle', 'worker', 'archive-proof', 'trace', 'verify', 'release'];

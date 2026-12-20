@@ -2,16 +2,16 @@ import { createReadStream } from "node:fs";
 import { link, writeFile } from "node:fs/promises";
 import { snapshots } from "../shared/snapshots.cjs";
 import { transcript } from "../shared/transcript.ts";
-import { type ExtensionContext, type FileEntry, type SessionEntry, SessionManager } from "@earendil-works/pi-coding-agent";
+import { CURRENT_SESSION_VERSION, type ExtensionContext, type FileEntry, type SessionEntry, SessionManager } from "@earendil-works/pi-coding-agent";
 import { setImmediate } from "node:timers/promises";
 import { walk } from "../shared/branch.ts";
 
 type Manager = ExtensionContext["sessionManager"];
 type Saved = { file: string; leafId: string; parent: Manager };
-export type HistoryAnchor = { manager: Manager; leaf: SessionEntry | undefined; session: string };
+export type HistoryAnchor<M extends Manager = Manager> = { manager: M; leaf: SessionEntry | undefined; session: string };
 
 // Capture before queueing. A later /tree or another turn cannot expand this grant.
-export function captureHistory(manager: Manager): HistoryAnchor {
+export function captureHistory<M extends Manager>(manager: M): HistoryAnchor<M> {
   return { manager, leaf: manager.getLeafEntry(), session: manager.getSessionId() };
 }
 
@@ -26,7 +26,7 @@ export function matchesSavedLeaf({ manager, leaf }: HistoryAnchor, leafId: strin
 
 // SessionManager.open can rewrite empty or legacy files. Load read-only, without
 // blocking on the entire file or accepting a later run's branch as this one's.
-export async function readSaved({ file, leafId, parent }: Omit<Saved, 'leafId'> & { leafId?: string }, signal: AbortSignal): Promise<HistoryAnchor> {
+export async function readSaved({ file, leafId, parent }: Omit<Saved, 'leafId'> & { leafId?: string }, signal: AbortSignal): Promise<HistoryAnchor<SessionManager>> {
   try {
     const entries: FileEntry[] = [];
     // Decode per line so one wide character doesn't widen the whole chunk.
@@ -45,10 +45,15 @@ export async function readSaved({ file, leafId, parent }: Omit<Saved, 'leafId'> 
     }
     if (tail.length) entries.push(JSON.parse(Buffer.concat(tail).toString()));
     const header = entries[0];
-    if (header?.type === "session" && (!header.parentSession || header.parentSession === parent.getSessionFile()
+    // A missing session ID turns SDK disposal into global cleanup. V1 has no
+    // stable branch IDs; Pi migrates v2 message roles losslessly in memory.
+    if (header?.type === "session" && typeof header.id === "string" && header.id.trim() &&
+      (header.version === 2 || header.version === CURRENT_SESSION_VERSION) &&
+      (!header.parentSession || header.parentSession === parent.getSessionFile()
       || header.parentSession === parent.getHeader()?.parentSession)) {
       const ids = new Set<string>();
-      for (const entry of entries.slice(1)) {
+      for (let i = 1; i < entries.length; i++) {
+        const entry = entries[i];
         if (entry.type === 'session' || !entry.id || ids.has(entry.id) || (entry.parentId && !ids.has(entry.parentId)))
           throw Error('Broken child session chain.');
         ids.add(entry.id);
@@ -62,8 +67,11 @@ export async function readSaved({ file, leafId, parent }: Omit<Saved, 'leafId'> 
 
 // Trailing acceptance records, labels and charges don't add transcript rows.
 // Cache the preceding evidence position so fan-out doesn't walk the same suffix.
-const previous = new WeakMap<SessionEntry, SessionEntry | undefined>();
-function evidence({ manager, leaf }: HistoryAnchor) {
+// An in-memory manager can reuse entries from another session, but not its grants.
+const positions = new WeakMap<Manager, WeakMap<SessionEntry, SessionEntry | undefined>>();
+export function evidence({ manager, leaf }: HistoryAnchor) {
+  let previous = positions.get(manager);
+  if (!previous) positions.set(manager, previous = new WeakMap());
   const skipped: SessionEntry[] = [];
   while (leaf && !['message', 'context_edit', 'compaction', 'custom_message', 'branch_summary'].includes(leaf.type)) {
     if (previous.has(leaf)) { leaf = previous.get(leaf); break; }
@@ -113,7 +121,7 @@ export function historyFiles() {
         if (!key) return write(path, source, active);
         let cache = builds.get(manager);
         if (!cache) builds.set(manager, cache = new WeakMap());
-        const shared = cache.get(key) ?? share(source);
+        const shared = cache.get(key) ?? share({ ...source, leaf: key });
         cache.set(key, shared);
         shared.readers++;
         async function drop() {

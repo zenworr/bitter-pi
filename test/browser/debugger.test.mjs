@@ -240,3 +240,15 @@ test('failed explicit detach preserves the subscription and can be retried throu
   assert.equal(events.at(-1).method, 'debugger.onDetach');
   assert.equal(attached.length, 1);
 });
+
+test('commands preserve subscriptions without subscribing other users', async (t) => {
+  const { send, events, client, api } = await fixture(t);
+  const other = client();
+  await send(subscribe);
+  const command = { ...page, method: 'Runtime.enable' };
+  await send(command);
+  await other.send(command);
+  api.event(tab, 'Fixture.tick', {});
+  assert.deepEqual(events, [{ ...tab, method: 'Fixture.tick', params: {} }]);
+  assert.deepEqual(other.events, []);
+});

@@ -5,7 +5,7 @@ import { dirname, join } from 'node:path';
 import { setImmediate as tick } from 'node:timers/promises';
 import { SessionManager } from '@earendil-works/pi-coding-agent';
 import { fixture, user, assistant, result } from './history-fixture.mjs';
-import { historyFiles } from '../../src/history/index.ts';
+import history, { historyFiles } from '../../src/history/index.ts';
 
 const missing = (path) => assert.rejects(access(path), { code: 'ENOENT' });
 async function read({ path, count }) {
@@ -28,6 +28,35 @@ function setup(t, ms) {
   };
   return { sm, files, get, start };
 }
+
+test('legacy Agents registrars pass raw call IDs and retain separate path lifetimes', async (t) => {
+  const ctx = { sessionManager: SessionManager.inMemory() };
+  ctx.sessionManager.appendMessage(user('message'));
+  let current;
+  const handlers = {};
+  history({
+    on(name, fn) { (handlers[name] ??= []).push(fn); },
+    events: { emit(name, request) {
+      assert.equal(name, 'bitter-pi:history');
+      current = request.source.current;
+      request.joined = true;
+    } },
+  });
+  const emit = async (name, event = {}) => {
+    for (const fn of handlers[name]) await fn(event, ctx);
+  };
+  t.after(() => emit('session_shutdown'));
+  await emit('session_start');
+  const code = { toolName: 'codemode', toolCallId: 'outer/code' };
+  await emit('tool_execution_start', code);
+  const direct = await current('direct', ctx, undefined);
+  const nested = await current('outer/code/1', ctx, undefined);
+  await emit('tool_execution_end', code);
+  await missing(nested.path);
+  await access(direct.path);
+  await emit('agent_end');
+  await missing(direct.path);
+});
 
 test('real Code Mode uses one snapshot with read and bash, no history in the next request', async (t) => {
   const f = await fixture(async (sm, cwd) => {
@@ -233,6 +262,57 @@ test('warm reads tolerate concurrent appends without walking the archive; paths 
   assert.equal((await read(await start())).at(-1).text, 'during export');
 });
 
+test('only edits reaching cached rows require a full walk', async (t) => {
+  const { sm, files, start } = setup(t);
+  for (let i = 0; i < 100; i++) sm.appendCompaction('cut', null, 100);
+  const original = sm.appendMessage(user('original'));
+  await start();
+  await files.close('script');
+  const hidden = sm.appendMessage(user('hidden'));
+  sm.appendCompaction('cut', null, 100);
+  const custom = sm.appendCustomMessageEntry('note', 'private', true);
+  sm.appendContextEdit(hidden, null);
+  sm.appendContextEdit(custom, { content: 'replacement' });
+  const tail = sm.appendMessage(user('tail'));
+  const lookup = sm.getEntry.bind(sm);
+  let visits = 0;
+  sm.getEntry = (id) => { visits++; return lookup(id); };
+  const warm = await start();
+  assert(visits <= 6, `walked ${visits} entries`);
+  const rows = await read(warm);
+  assert.deepEqual(rows.slice(100).map((r) => r.text), ['original', undefined, 'tail']);
+  const cold = await start('cold');
+  assert.deepEqual(await readFile(warm.path), await readFile(cold.path));
+  await files.close('cold', false);
+  await files.close('script');
+  const recent = sm.appendMessage(user('recent'));
+  for (const id of [original, tail, recent]) sm.appendContextEdit(id, null);
+  assert.deepEqual(await read(await start()), rows.filter((r) => r.role === 'compaction'));
+});
+
+test('script waiters validate concurrent appends once without advancing the export', async (t) => {
+  const { sm, files, start, get } = setup(t);
+  const root = sm.appendMessage(user('root'));
+  const pending = Promise.all([start(), get(), get()]);
+  for (let i = 0; i < 100; i++) sm.appendMessage(user('during export'));
+  const lookup = sm.getEntry.bind(sm);
+  let visits = 0;
+  sm.getEntry = (id) => { visits++; return lookup(id); };
+  const [a, b, c] = await pending;
+  assert.deepEqual([b, c], [a, a]);
+  assert.equal(a.count, 1);
+  sm.appendMessage(user('later'));
+  assert.deepEqual(await get(), a);
+  assert(visits <= 101, `walked ${visits} entries`);
+  sm.branch(root);
+  sm.appendMessage(user('fork'));
+  assert.deepEqual(await get(), a);
+  await files.close('script');
+  assert.deepEqual((await read(await start())).map((r) => r.text), ['root', 'fork']);
+  sm.appendContextEdit(root, null);
+  await assert.rejects(get(), /changed/);
+});
+
 test('direct refresh stops at its invocation leaf even when queued', async (t) => {
   const { sm, get } = setup(t);
   sm.appendMessage(user('first'));
@@ -244,6 +324,18 @@ test('direct refresh stops at its invocation leaf even when queued', async (t) =
   assert.equal(next.path, first.path);
   assert.deepEqual((await read(next)).map((r) => r.text), ['first', 'second']);
   assert.equal((await get('')).count, 3);
+});
+
+test('an invalidated direct read does not discard its queued successor’s prefix', async (t) => {
+  const { sm, get } = setup(t);
+  sm.appendMessage(user('base'));
+  const first = get('');
+  const hidden = sm.appendMessage(user('hidden'));
+  sm.appendContextEdit(hidden, null);
+  sm.appendMessage(user('tail'));
+  const next = get('');
+  const [, file] = await Promise.all([assert.rejects(first, /changed/), next]);
+  assert.deepEqual((await read(file)).map((r) => r.text), ['base', 'tail']);
 });
 
 test('a sibling branch or reset during export invalidates the snapshot', async (t) => {
@@ -281,13 +373,40 @@ test('concurrent scripts never share a writable inode; changed and deleted snaps
   await missing(b.path);
 });
 
+test('published files are checked on reuse without advancing a script snapshot', async (t) => {
+  const { sm, files, get, start } = setup(t);
+  const empty = await start('empty');
+  sm.appendMessage(user('original'));
+  assert.deepEqual(await get('empty'), empty);
+  await files.close('empty');
+  const a = await start();
+  const original = await readFile(a.path, 'utf8');
+  await chmod(a.path, 0o600);
+  await writeFile(a.path, original.replace('original', 'tampered'));
+  await chmod(a.path, 0o400);
+  sm.appendMessage(user('later'));
+  const [b, c] = await Promise.all([get(), get()]);
+  assert.deepEqual(b, c);
+  assert.equal(await readFile(b.path, 'utf8'), original);
+  await files.close('script');
+  const direct = await get('');
+  await rm(direct.path);
+  assert.deepEqual((await read(await get(''))).map((r) => r.text), ['original', 'later']);
+});
+
 test('a JSON row exactly as large as the buffer still gets its newline', async (t) => {
   const { sm, start } = setup(t);
   const { id, timestamp, message } = sm.getEntry(sm.appendMessage(user('')));
   const overhead = Buffer.byteLength(JSON.stringify({ id, timestamp, role: 'user', text: '' }));
-  message.content = 'x'.repeat(512 * 1024 - overhead);
+  message.content = 'x'.repeat(8192 - overhead);
   sm.appendMessage(user('next'));
   assert.deepEqual((await read(await start())).map((r) => r.text), [message.content, 'next']);
+  const large = sm.getEntry(sm.appendMessage(user('')));
+  large.message.content = 'x'.repeat(512 * 1024 - overhead);
+  for (let i = 0; i < 16; i++) sm.appendMessage(user('next'));
+  const rows = await read(await start('large'));
+  assert.equal(rows[2].text, large.message.content);
+  assert.equal(rows[3].text, 'next');
 });
 
 test('UTF-8, large lines and edit requests round-trip across byte batches', async (t) => {
@@ -345,6 +464,28 @@ test('cancellation or edit during a build does not publish a stale file; later c
   sm.appendContextEdit(target, null);
   await assert.rejects(retry, /changed/);
   assert.equal((await get('a')).count, 2501);
+});
+
+test('cancelling the first waiter spares siblings and queued direct refreshes', async (t) => {
+  const { sm, get, start } = setup(t);
+  sm.appendMessage(user('one'));
+  const cold = new AbortController();
+  const a = start('script', cold.signal);
+  const b = get();
+  cold.abort();
+  await assert.rejects(a, /abort/i);
+  assert.equal((await b).count, 1);
+  const first = await get('');
+  const active = new AbortController();
+  sm.appendMessage(user('two'));
+  const refresh = get('', active.signal);
+  sm.appendMessage(user('three'));
+  const queued = get('');
+  active.abort();
+  await assert.rejects(refresh, /abort/i);
+  const last = await queued;
+  assert.equal(last.path, first.path);
+  assert.deepEqual((await read(last)).map((r) => r.text), ['one', 'two', 'three']);
 });
 
 test('warm cancellation and shared waiter cancellation do not orphan the active file', async (t) => {

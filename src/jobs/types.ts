@@ -53,7 +53,6 @@ export interface Job extends JobProcess {
   line: Lineage;
   deadlineAt?: number;
   label?: string;
-  done: Promise<void>;
   kind: 'bash' | 'javascript';
   cwd: string; createdAt: number;
   wake: 'off' | 'enabled' | 'pending' | 'sent';

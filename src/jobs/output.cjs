@@ -31,11 +31,53 @@ function decode(buf) {
   return buf.toString('utf8', i);
 }
 
+// When the last full page of lines fits, Pi returns those lines joined by LF.
+// Avoid splitting up to 200k lines. Leave byte cuts and partial lines to Pi.
+/** @param {Buffer} buf */
+function truncate(buf) {
+  const end = buf.length - (buf.at(-1) === 10 ? 1 : 0);
+  const floor = Math.max(0, end - DEFAULT_MAX_BYTES - 1);
+  if (end > DEFAULT_MAX_LINES && buf.includes(10, floor)) {
+    let left = DEFAULT_MAX_LINES;
+    for (let k = end - 1; k >= floor; k--) {
+      if (buf[k] !== 10 || --left) continue;
+      const content = buf.toString('utf8', k + 1, end);
+      if (Buffer.byteLength(content) <= DEFAULT_MAX_BYTES) return { content, truncated: true };
+      break; // Invalid UTF-8 expanded during decoding.
+    }
+  }
+  return truncateTail(decode(buf));
+}
+
+/** @param {JobOutput} j @param {number} length @param {number} [fd] */
+function suffix(j, length, fd) {
+  /** @param {number} n */
+  function read(n) {
+    const offset = j.bytes - n;
+    if (fd === undefined) {
+      const start = offset % TAIL_BYTES, stop = start + n;
+      return stop <= TAIL_BYTES ? j.tail.subarray(start, stop)
+        : Buffer.concat([j.tail.subarray(start), j.tail.subarray(0, stop - TAIL_BYTES)]);
+    }
+    const data = Buffer.allocUnsafe(n);
+    if (readSync(fd, data, 0, n, offset) !== n) throw Error('Short job log');
+    return data;
+  }
+  // Start at an unambiguous nonblank character outside Pi's byte window.
+  // Leave room for an incomplete code point and terminal LF. Without such a
+  // boundary an earlier nonblank can affect Pi's partial-line decision.
+  const n = DEFAULT_MAX_BYTES + 64;
+  if (length > n) {
+    const data = read(n);
+    for (let i = 0; i < 60; i++) if (data[i] > 32 && data[i] < 128) return data.subarray(i);
+  }
+  return read(length);
+}
+
 /** @param {JobOutput} j @param {number} [from] */
 function readOutput(j, from = 0) {
   const tailStart = Math.max(0, j.bytes - TAIL_BYTES);
-  const first = Math.max(from, tailStart);
-  const start = first % TAIL_BYTES, stop = start + (j.bytes - first);
+  const length = j.bytes - Math.max(from, tailStart);
   // Finished jobs release their ring. Read the bounded suffix only on explicit
   // collection or inspection, never to populate the process table.
   let slice;
@@ -43,22 +85,19 @@ function readOutput(j, from = 0) {
     let fd;
     try {
       fd = openSync(j.file, 'r');
-      const data = Buffer.allocUnsafe(j.bytes - first);
-      if (readSync(fd, data, 0, data.length, first) !== data.length) throw Error('Short job log');
-      slice = data;
+      slice = suffix(j, length, fd);
     } catch (e) {
       j.fileError = String(e); j.incomplete = true; j.file = undefined;
       slice = Buffer.alloc(0);
     } finally { if (fd !== undefined) closeSync(fd); }
-  } else slice = stop <= TAIL_BYTES ? j.tail.subarray(start, stop)
-    : Buffer.concat([j.tail.subarray(start), j.tail.subarray(0, stop - TAIL_BYTES)]);
+  } else slice = suffix(j, length);
   // Show only complete trailing characters while a write is in progress.
   let i = slice.length - 1;
   while (i >= 0 && i >= slice.length - 4 && (slice[i] & 0xc0) === 0x80) i--;
   const lead = slice[i];
   const need = lead >= 0xf0 ? 4 : lead >= 0xe0 ? 3 : lead >= 0xc0 ? 2 : 1;
   const end = i >= 0 && i + need > slice.length ? i : slice.length;
-  const t = truncateTail(decode(slice.subarray(0, end)));
+  const t = truncate(slice.subarray(0, end));
   return {
     output: t.content,
     ...(t.truncated || from < tailStart ? { truncated: true } : {}),

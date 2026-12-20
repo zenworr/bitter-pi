@@ -3,7 +3,7 @@ import { contentText, createAssistantMessageEventStream, fauxAssistantMessage, f
   type ToolResultMessage, type Usage } from '@earendil-works/pi-ai';
 import {
   type AgentSession, type CodemodeToolDetails, type ExtensionAPI, type ExtensionToolContext,
-  ModelRuntime, type ModelRegistry, type ToolDefinition,
+  ModelRuntime, ModelRegistry, type ToolDefinition,
   createAgentSession, createCodemodeExtension, createMcpExtension, createToolSearchExtension,
   DefaultResourceLoader, getAgentDir, parseArgs, SessionManager, SettingsManager,
 } from '@earendil-works/pi-coding-agent';
@@ -45,7 +45,7 @@ const resources = ['list_mcp_resources', 'list_mcp_resource_templates', 'read_mc
 // Snapshot the callable set before the first await. The creator may be gone by
 // the time the child connects; never execute a tool through the old context.
 function launch({ ctx, models, customTools, bind, signal, pending = [], excludeTools = [], finish }: Options,
-  registry: ModelRegistry) {
+  registry: () => ModelRegistry) {
   const { cwd, model } = ctx;
   const agentDir = getAgentDir();
   const settingsManager = SettingsManager.create(cwd, agentDir, { projectTrusted: ctx.trusted });
@@ -77,7 +77,7 @@ function launch({ ctx, models, customTools, bind, signal, pending = [], excludeT
   function codemode(pi: ExtensionAPI) {
     return createCodemodeExtension({ models })({ ...pi, registerTool(tool) {
       pi.registerTool({ ...tool, async execute(id, args, abort, update, context) {
-        const script = Object.create(context, { modelRegistry: { value: registry } });
+        const script = models ? Object.create(context, { modelRegistry: { value: registry() } }) : context;
         try { return await tool.execute(id, args, abort, undefined, script); }
         finally { finish?.(); }
       } });
@@ -260,24 +260,32 @@ export async function program(opts: Options): Promise<void> {
       return result;
     }).finally(ended);
   }
-  const registry: ModelRegistry = Object.create(source);
-  registry.classify = (model, context, options) => {
-    signal.throwIfAborted();
-    options?.signal?.throwIfAborted();
-    return track(source.classify(model, context, options));
-  };
-  registry.generateImages = (model, context, options) => {
-    signal.throwIfAborted();
-    options?.signal?.throwIfAborted();
-    return track(source.generateImages(model, context, options));
-  };
-  const config = launch(opts, registry);
+  let modelRuntime: ModelRuntime;
+  const config = launch(opts, () => {
+    // Use real receivers on both sides: the child owns the facade, while
+    // catalog reads and metered requests use the creator's live registry.
+    const registry = new ModelRegistry(modelRuntime);
+    registry.getModelsOfType = source.getModelsOfType.bind(source);
+    registry.getAvailableOfType = source.getAvailableOfType.bind(source);
+    registry.getModelOfType = source.getModelOfType.bind(source);
+    registry.classify = (model, context, options) => {
+      signal.throwIfAborted();
+      options?.signal?.throwIfAborted();
+      return track(source.classify(model, context, options));
+    };
+    registry.generateImages = (model, context, options) => {
+      signal.throwIfAborted();
+      options?.signal?.throwIfAborted();
+      return track(source.generateImages(model, context, options));
+    };
+    return registry;
+  });
   async function run() {
     await inChild(() => config.resourceLoader.reload());
     signal.throwIfAborted();
     const [error] = config.resourceLoader.getExtensions().errors;
     if (error) throw Error(`Loading job extension ${error.path}: ${error.error}`);
-    const modelRuntime = await ModelRuntime.create({ credentials: new InMemoryCredentialStore(),
+    modelRuntime = await ModelRuntime.create({ credentials: new InMemoryCredentialStore(),
       modelsPath: null, refreshOnCreate: false, signal });
     signal.throwIfAborted();
     const { session } = await inChild(() => createAgentSession({ ...config, modelRuntime }));

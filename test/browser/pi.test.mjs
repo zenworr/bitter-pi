@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
@@ -10,7 +10,7 @@ import { test } from 'node:test';
 import { promisify } from 'node:util';
 
 const root = resolve(import.meta.dirname, '../..');
-const cli = resolve(root, 'node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js');
+const cli = resolve(root, 'node_modules/.bin/pi');
 
 for (const [mode, flags, change] of [
   ['direct', []],
@@ -177,12 +177,10 @@ for (const [mode, flags, change] of [
   });
 }
 
-test('aborting the run closes the event stream before unrelated tools settle', async (t) => {
+async function transport(t, method = 'debugger.events') {
   const cwd = mkdtempSync(resolve(tmpdir(), 'bb-'));
   const path = `${cwd}/socket`;
-  const server = createServer(socket => socket.once('data', () => {
-    socket.write('{"id":1,"result":{"tabId":7}}\n');
-  }));
+  const server = createServer();
   const hooks = {};
   let tool;
   t.after(() => {
@@ -193,19 +191,91 @@ test('aborting the run closes the event stream before unrelated tools settle', a
   server.listen(path);
   await once(server, 'listening');
   const connected = once(server, 'connection');
-  const old = process.env.BITTER_BROWSER_SOCKET;
-  process.env.BITTER_BROWSER_SOCKET = path;
-  const { default: browser } = await import('../../src/browser/index.ts');
-  if (old === undefined) delete process.env.BITTER_BROWSER_SOCKET;
-  else process.env.BITTER_BROWSER_SOCKET = old;
+  for (const [key, value] of Object.entries({ BITTER_BROWSER_SOCKET: path, XDG_CACHE_HOME: cwd })) {
+    const old = process.env[key];
+    process.env[key] = value;
+    t.after(() => {
+      if (old === undefined) delete process.env[key];
+      else process.env[key] = old;
+    });
+  }
+  const { default: browser } = await import(`../../src/browser/index.ts?${encodeURIComponent(path)}`);
   browser({ on(name, fn) { hooks[name] = fn; }, registerTool(def) { tool = def; } });
   const run = new AbortController();
+  // Earlier listeners on the shared signal must not prevent run cleanup.
+  run.signal.addEventListener('abort', e => e.stopImmediatePropagation());
   hooks.agent_start?.({}, run);
-  const { path: log } = (await tool.execute('a', { method: 'debugger.events', tabId: 7 }, run.signal, undefined, run)).structuredContent;
+  const call = (method, opts = {}, id = 'a', signal = run.signal) => tool.execute(id, { method, tabId: 7, ...opts }, signal, undefined, run);
+  const first = call(method);
   const [socket] = await connected;
+  await once(socket, 'data');
+  socket.write('{"id":1,"result":{"tabId":7}}\n');
+  return { cwd, run, call, socket, log: (await first).structuredContent.path };
+}
+
+test('aborting the run closes the event stream before unrelated tools settle', async (t) => {
+  const { run, socket, log } = await transport(t);
   const closed = once(socket, 'close', { signal: AbortSignal.timeout(3000) });
   assert(existsSync(log));
   run.abort();
   assert(!existsSync(log));
   await closed;
+});
+
+test('fragmented UTF-8 replies preserve file bytes, byte thresholds and live event order', async (t) => {
+  const { run, socket, log, call } = await transport(t);
+  const { DEFAULT_MAX_BYTES } = await import('@earendil-works/pi-coding-agent');
+  const exact = `"🌐${'x'.repeat(DEFAULT_MAX_BYTES - 6)}"`;
+  const over = exact.replace('x', 'é');
+  const first = '{"tabId":7,"method":"Fixture.event","params":{"text":"雪"}}\n'.repeat(3000);
+  const last = '{"method":"Fixture.end","sessionId":"child"}\n';
+  const inline = call('Fixture.inline');
+  const large = call('Fixture.file');
+  const nested = call('Fixture.nested', {}, 'code/1');
+  const shot = call('Page.captureScreenshot', { file: true });
+  socket.write(first + '{"i');
+  await new Promise(setImmediate);
+  const bytes = Buffer.from(`d":3,"result":${over}}\n`);
+  const split = bytes.indexOf('🌐') + 2;
+  socket.write(bytes.subarray(0, split));
+  await new Promise(setImmediate);
+  socket.write(bytes.subarray(split, -1));
+  await new Promise(setImmediate);
+  socket.write(`\n${last}{"id":2,"result":${exact}}\n{"result":${over}, "id":4}\n{"id":5,"result":{"data":"aA=="}}\n`);
+  assert.equal((await inline).content[0].text, exact);
+  assert.equal(readFileSync(log, 'utf8'), first + last);
+  const { path } = (await large).structuredContent;
+  assert.equal(statSync(path).mode & 0o777, 0o400);
+  assert.equal(readFileSync(path, 'utf8'), over);
+  assert.equal((await nested).structuredContent, JSON.parse(over));
+  const image = (await shot).structuredContent.path;
+  assert.equal(readFileSync(image, 'utf8'), '{"data":"aA=="}');
+  run.abort();
+  for (const file of [log, image, path]) assert(!existsSync(file));
+});
+
+test('late and incomplete file replies never create storage', async (t) => {
+  const { cwd, socket, call } = await transport(t, 'Runtime.enable');
+  const waiting = call('Debugger.resume', { timeoutMs: 0 });
+  await assert.rejects(call('Runtime.evaluate', { timeoutMs: 5, file: true }), {
+    name: 'TimeoutError', message: 'The operation was aborted due to timeout',
+  });
+  const incomplete = call('Page.captureScreenshot', { file: true });
+  socket.write('{"tabId":7,"method":"Fixture.unsolicited"}\n');
+  socket.end('{"id":3,"result":false}\n{"id":2,"result":true}\n{"id":4,"result":{"data":"partial');
+  assert.equal((await waiting).structuredContent, true);
+  await assert.rejects(incomplete, /Browser disconnected/);
+  assert(!existsSync(resolve(cwd, 'bitter-pi')));
+});
+
+test('another listener cannot suppress tool cancellation', async (t) => {
+  const { socket, call } = await transport(t);
+  const ctrl = new AbortController();
+  ctrl.signal.addEventListener('abort', e => e.stopImmediatePropagation());
+  const pending = call('Runtime.evaluate', {}, 'a', ctrl.signal);
+  ctrl.abort();
+  const next = call('ping');
+  socket.write('{"id":2,"result":true}\n{"id":3,"result":"connected"}\n');
+  await assert.rejects(pending, { name: 'AbortError' });
+  assert.equal((await next).structuredContent, 'connected');
 });

@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.1.3]
+
+- Large groups of subagents start in batches so the terminal can process input between launches. Isolated agents skip discarded context after compaction. Resuming a saved subagent no longer parses the entire file twice.
+- Agents and Jobs skip unrelated waits when delivering messages. Their menus do less work when many tasks change state together. The Jobs extension reads less of a long log to show recent output.
+- History can reuse an export after edits to newer messages. Archive uses less memory for large exports and detects changes to exclusions even when the file size and timestamp stay the same. Store no longer copies the entire branch to list keys.
+- Browser batches event writes and can save large replies without decoding and re-encoding them. Cancelling a run stops recording even when another listener intercepts the abort event.
+- The Checkpoints extension avoids repeated history scans and cancels a request if it can’t restore a required encrypted checkpoint.
+- [CI](.github/workflows/ci.yml) checks the locked and latest Pi versions, verifies SDK usage and compares [terminal performance](benchmarks/README.md#what-ci-checks) with 1.1.2. Daily failures open a single tracking issue.
+
 ## [1.1.2]
 
 [System](docs/system.md#comparing-the-prompts) now tells the model it can inspect and control the user’s browser when access is enabled. It omits the sentence if Browser is unavailable or Code Mode already includes the full description.
@@ -77,9 +86,9 @@ Use IDs for follow-ups. Names are display labels and can repeat. The model can m
 
 ### Performance
 
-With all eight extensions enabled, Pi sent 15 tool definitions instead of 19. The [first request](benchmarks/README.md#comparing-versions) used an estimated 3,642 tokens, down from 4,488 (18.9% fewer). Starting a fresh SDK session with no cached TypeScript transforms took 830 ms, compared with 743 ms on 0.11.0.
+With all eight extensions enabled, Pi sent 15 tool definitions instead of 19. The [first request](https://github.com/zenworr/bitter-pi/blob/v1.1.2/benchmarks/README.md#comparing-versions) used an estimated 3,642 tokens, down from 4,488 (18.9% fewer). Starting a fresh SDK session with no cached TypeScript transforms took 830 ms, compared with 743 ms on 0.11.0.
 
-With 100,000 messages and [one subagent waiting for a scripted reply](benchmarks/README.md#one-subagent-waiting-for-a-reply), the main agent’s median turn latency fell from 262 and 256 ms in two runs on 0.11.0 to 61 and 65 ms on 1.0.0. Timings exclude model and network latency.
+With 100,000 messages and [one subagent waiting for a scripted reply](https://github.com/zenworr/bitter-pi/blob/v1.1.2/benchmarks/README.md#one-subagent-waiting-for-a-reply), the main agent’s median turn latency fell from 262 and 256 ms in two runs on 0.11.0 to 61 and 65 ms on 1.0.0. Timings exclude model and network latency.
 
 ## Earlier releases
 

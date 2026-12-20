@@ -436,3 +436,165 @@ test('normalized whole labels exclude cached prose and direct expansion', (t) =>
   assert.deepEqual(view().rows, []);
   assert.throws(() => view('local:pi:one'), /not found/i);
 });
+
+test('large Pi projections respect a final escaped edit, line IDs and mixed UTF-8 batches', (t) => {
+  const { file, view } = fixture(t);
+  const text = '字🪶'.repeat(2400);
+  const messages = Array.from({ length: 60 }, (_, i) => message(String(i), i + text));
+  const privateRow = {
+    type: 'message', id: 'secret', message: { role: 'assistant', content: [
+      { type: 'text', text: 'hidden' }, { type: 'toolCall', id: 'call', arguments: { secret: true } },
+    ] },
+  };
+  const edit = String.raw`{"type":"custom","type":"context_edi\u0074","targetId":"secret"}`;
+  writeFileSync(file, lines(header, privateRow, ...messages, message(undefined, 'last')) + edit);
+  const expected = [...messages.map((m) => m.message.content), 'last'];
+  for (const session of [undefined, 'local:pi:one']) {
+    const result = view(session);
+    assert.deepEqual(result.texts, expected);
+    assert.equal(result.rows.at(-1).id, 'line:63');
+  }
+  appendFileSync(file, '\n{"type":"message","message":{"role":"toolResult","content":bad}}\n');
+  assert.throws(() => view(), /session/i);
+  assert.throws(() => view('local:pi:one'), SyntaxError);
+});
+
+test('large appended ranges retain prior edits and restart on a late edit or missing ID', (t) => {
+  const { file, view } = fixture(t);
+  appendFileSync(file, lines({ type: 'context_edit', id: 'e', targetId: 'old' }));
+  assert.deepEqual(view().texts, ['first']);
+  const tool = { type: 'message', id: 't', message: { role: 'toolResult', content: 'x'.repeat(600000) } };
+  appendFileSync(file, lines(tool, message('old', 'hidden'.repeat(100000)), message('v', 'second')));
+  assert.deepEqual(view().texts, ['first', 'second']);
+  appendFileSync(file, lines(tool, { type: 'context_edit', id: 'cut', targetId: 'u' }));
+  assert.deepEqual(view().texts, ['second']);
+  appendFileSync(file, lines(tool, message(undefined, 'third')));
+  assert.deepEqual(view().rows.map((r) => r.id), ['v', 'line:10']);
+});
+
+test('large Claude transcripts use the last normalized label in prose and detail', (t) => {
+  const { roots, view } = fixture(t);
+  writeFileSync(roots.exclude, JSON.stringify({ labels: ['private'] }));
+  const file = join(roots.claude, 'chat.jsonl');
+  const session = 'local:claude:chat';
+  writeFileSync(file, lines(
+    { sessionId: 'chat', type: 'user', message: { role: 'user', content: 'main' } },
+    { type: 'user', message: { role: 'user', content: [{ type: 'tool_result', content: 'x'.repeat(600000) }] } },
+  ));
+  assert.deepEqual(view().texts, ['first', 'main']);
+  assert.equal(view(session).texts[1].length, 600000);
+  const large = 'y'.repeat(600000);
+  appendFileSync(file, lines({ type: 'user', message: { role: 'user', content: large } }));
+  appendFileSync(file, String.raw`{"type":"session_\u0069nfo","name":" Ｐrivate "}`);
+  assert.deepEqual(view().texts, ['first']);
+  assert.throws(() => view(session), /not found/i);
+  appendFileSync(file, '\n' + lines({ type: 'session_info', name: 'open' }));
+  assert.deepEqual(view().texts, ['first', 'main', large]);
+  assert.equal(view(session).texts[0], 'main');
+});
+
+test('copying adjacent cached ranges skips deletions and preserves subsequent offsets', (t) => {
+  const { roots, view } = fixture(t);
+  const file = (i) => join(roots.claude, i + '.jsonl');
+  const save = (i, content) => writeFileSync(file(i), lines({ type: 'user', message: { role: 'user', content } }));
+  for (let i = 0; i < 9; i++) save(i, String(i));
+  const before = view();
+  rmSync(file(2));
+  save(5, 'five 字');
+  const changed = view();
+  assert.deepEqual(changed.texts, ['first', '0', '1', '3', '4', 'five 字', '6', '7', '8']);
+  save(1, 'one');
+  const again = view();
+  rmSync(join(roots.cache, 'local.jsonl.meta'));
+  assert.deepEqual(view().rows, again.rows);
+  assert.notDeepEqual(before.stamp, changed.stamp);
+});
+
+test('a large tool log with sparse prose needs one pass, including late edits and renames', (t) => {
+  const { roots, file, view } = fixture(t);
+  writeFileSync(roots.exclude, JSON.stringify({ labels: ['blocked'] }));
+  const row = { type: 'message', parentId: 'u', message: { role: 'assistant', content: [
+    { type: 'thinking', thinkingSignature: 'x'.repeat(1 << 20) }, { type: 'text', text: 'résumé' },
+  ] } };
+  appendFileSync(file, lines({ type: 'session_info', name: 'Blocked' }, { ...row, id: 'hidden' }, row,
+    { type: 'context_edit', targetId: 'hidden' }, { type: 'session_info', name: 'visible' }));
+  const { readSync } = fs, { ino } = statSync(file);
+  let bytes = 0;
+  const hook = t.mock.method(fs, 'readSync', (fd, ...args) => {
+    const n = readSync(fd, ...args);
+    if (fs.fstatSync(fd).ino === ino) bytes += n;
+    return n;
+  });
+  syncBuiltinESMExports();
+  try {
+    assert.deepEqual(view().rows.map(r => [r.id, r.text]), [['u', 'first'], ['line:5:2', 'résumé']]);
+    assert.equal(bytes, statSync(file).size);
+    bytes = 0;
+    appendFileSync(file, lines({ ...row, id: 'later' }));
+    assert.deepEqual(view().texts, ['first', 'résumé', 'résumé']);
+    assert.equal(bytes, statSync(file).size); // one prefix verification plus one tail scan
+  } finally {
+    hook.mock.restore();
+    syncBuiltinESMExports();
+  }
+});
+
+test('a different projection pass cannot publish under the metadata pass CRC', (t) => {
+  const { roots, file, view } = fixture(t);
+  view();
+  const cache = join(roots.cache, 'local.jsonl');
+  const before = readFileSync(cache);
+  writeFileSync(file + '.new', lines(header, message('u', 'x'.repeat(600000)), { type: 'context_edit', targetId: 'u' }));
+  fs.renameSync(file + '.new', file);
+  const inode = statSync(file).ino;
+  const read = fs.readSync;
+  let passes = 0;
+  const hook = t.mock.method(fs, 'readSync', (fd, buffer, offset, length, position) => {
+    const n = read(fd, buffer, offset, length, position);
+    if (position === 0 && fs.fstatSync(fd).ino === inode && ++passes === 2) {
+      // Same size, timestamps and valid JSON, but the edit no longer matches.
+      buffer[buffer.indexOf('"id":"u"') + 6] = 'v'.charCodeAt(0);
+    }
+    return n;
+  });
+  syncBuiltinESMExports();
+  try {
+    assert.throws(() => view(), /session/i);
+  } finally {
+    hook.mock.restore();
+    syncBuiltinESMExports();
+  }
+  assert.equal(passes, 2);
+  assert.deepEqual(readFileSync(cache), before);
+  assert.deepEqual(view().texts, []);
+});
+
+test('a label-excluded Pi session still verifies its pinned input before publication', (t) => {
+  const { roots, file, view } = fixture(t);
+  writeFileSync(roots.exclude, JSON.stringify({ labels: ['blocked'] }));
+  appendFileSync(file, lines({ type: 'session_info', name: 'Blocked' }));
+  const replace = () => {
+    writeFileSync(file + '.new', lines(header, message('v', 'replacement')));
+    fs.renameSync(file + '.new', file);
+  };
+  assert.throws(() => duringRead(file, replace, view), /session/i);
+  assert.deepEqual(view().texts, ['replacement']);
+});
+
+test('same-size exclusion edits invalidate both cached and appended prose despite matching timestamps', (t) => {
+  const { roots, file, view } = fixture(t);
+  appendFileSync(file, lines({ type: 'session_info', name: 'one' }));
+  function exclude(label) {
+    writeFileSync(roots.exclude, JSON.stringify({ labels: [label] }));
+    fs.utimesSync(roots.exclude, 1000000000, 1000000000);
+  }
+  exclude('two');
+  assert.deepEqual(view().texts, ['first']);
+  exclude('one');
+  assert.deepEqual(view().texts, []);
+  exclude('two');
+  assert.deepEqual(view().texts, ['first']);
+  exclude('one');
+  appendFileSync(file, lines(message('big', 'x'.repeat(600000))));
+  assert.deepEqual(view().rows, []);
+});

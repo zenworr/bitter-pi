@@ -20,7 +20,6 @@ function run(profile, size, paths) {
     mkdirSync(agentDir);
     const deps = join(root, 'node_modules');
     const reads = new Set([import.meta.filename, deps, realpathSync(deps), home]);
-    if (size === 'scale') reads.add(join(root, 'benchmarks/scale.mjs'));
     for (const path of paths) {
       // Package entries can import siblings. Standalone files need no profile access.
       const dir = dirname(path);
@@ -28,7 +27,6 @@ function run(profile, size, paths) {
       reads.add(pkg ?? path);
     }
     const result = spawnSync(process.execPath, [
-      ...(size === 'scale' ? ['--max-old-space-size=8192'] : []),
       '--permission', '--allow-worker', '--disable-warning=PERM0006', `--allow-fs-write=${home}`,
       ...Array.from(reads, path => `--allow-fs-read=${path}`), import.meta.filename, size, ...paths,
     ], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'], env: {
@@ -62,8 +60,6 @@ async function measure(size, paths) {
   const script = () => reply(fauxToolCall('codemode', { code: 'return 6 * 7' }), { stopReason: 'toolUse' });
 
   const file = join(home, 'saved.jsonl');
-  const scale = size === 'scale' && await import('./scale.mjs');
-  const log = scale ? scale.largeLog(file, SessionManager.inMemory(cwd).getHeader(), reply, fauxToolCall) : undefined;
   if (size === 'long') {
     const fixture = SessionManager.inMemory(cwd);
     let keep;
@@ -92,7 +88,7 @@ async function measure(size, paths) {
   assert.equal(extensions.length, paths.length + 1);
   const sm = size === 'fresh' ? SessionManager.create(cwd, home) : SessionManager.open(file, home);
   const opened = now();
-  assert.equal(sm.getEntryCount(), log?.entries ?? (size === 'long' ? 4097 : 0));
+  assert.equal(sm.getEntryCount(), size === 'long' ? 4097 : 0);
 
   // Pi also constructs temporary session managers for boundary hooks. Count those separately.
   const counters = () => ({ projections: 0, previews: 0, branches: 0, copies: 0, lookups: 0, projectionMs: 0 });
@@ -168,9 +164,8 @@ async function measure(size, paths) {
     const names = declared.map(tool => tool.name);
     const indirect = callable.filter(name => !names.includes(name));
     row = counters();
-    const history = scale && paths.length ? await scale.inspectLog(session) : undefined;
     return { startup, declared: names, indirect, bytes: Buffer.byteLength(JSON.stringify(declared)), turns,
-      log, history, peakRssMiB: process.resourceUsage().maxRSS / 1024 };
+      peakRssMiB: process.resourceUsage().maxRSS / 1024 };
   } finally {
     await runner.emit({ type: 'session_shutdown', reason: 'quit' });
     session.dispose();
@@ -190,9 +185,7 @@ function checkIdle(core, candidate) {
   // Compare the declaration delta, not the SDK's own evolving tool surface.
   const extraBytes = candidate.bytes - core.bytes;
   candidate.extraDeclarationBytes = extraBytes;
-  if (extraBytes > 11 * 1024) {
-    console.warn(`${core.size}: review tool declaration growth (${extraBytes} bytes over core, above 11 KiB).`);
-  }
+  assert(extraBytes <= 11 * 1024, `${core.size}: tool declaration growth (${extraBytes} bytes over core)`);
   function check(label, row, control, extraBranch) {
     const limits = { projections: control.projections, previews: 0, copies: control.copies,
       branches: control.branches + Number(extraBranch), lookups: 8 };
@@ -219,11 +212,10 @@ const args = process.argv.slice(2);
 if (process.permission) {
   console.log(JSON.stringify(await measure(args[0], args.slice(1))));
 } else {
-  const scale = args.length === 1 && args[0] === '--scale';
-  const custom = args.length && !scale;
+  const custom = args.length;
   const paths = custom ? args.map(p => realpathSync(p)) :
     JSON.parse(readFileSync(join(root, 'package.json'))).pi.extensions.map(path => join(root, path));
-  for (const size of scale ? ['scale'] : ['fresh', 'long']) {
+  for (const size of ['fresh', 'long']) {
     const core = run('core', size, []);
     report(core);
     const other = run(custom ? 'baseline' : 'suite', size, paths);

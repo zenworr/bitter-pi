@@ -31,30 +31,30 @@ export async function wait(
   if (!box || box.closed) throw Error('Caller is closed.');
   if (completionOf !== undefined && messageFrom !== undefined) throw Error('Choose completionOf or messageFrom.');
   if (mode && completionOf === undefined) throw Error('mode requires completionOf.');
-  const targets =
-    completionOf === undefined
-      ? undefined
-      : [completionOf].flat().map(id => {
-          const t = lookup(id);
-          if (!t?.controlled) throw Error(`Unknown or uncontrolled process: ${id}`);
-          return t;
-        });
-  if (!targets?.length && completionOf !== undefined) throw Error('Expected at least one ID.');
-  const bound = messageFrom === undefined ? undefined : lookup(messageFrom)?.line;
   const sources = new Set<Lineage>();
   let hasResult = false;
-  if (targets)
-    for (const { line } of targets) {
-      if (!line || line.done) hasResult = true;
-      else sources.add(line);
-    }
-  else if (bound && !bound.done) sources.add(bound);
+  const ids = completionOf === undefined ? undefined : [completionOf].flat();
+  if (ids && !ids.length) throw Error('Expected at least one ID.');
+  const targets = ids?.map(id => {
+    const t = lookup(id);
+    if (!t?.controlled) throw Error(`Unknown or uncontrolled process: ${id}`);
+    if (!t.line || t.line.done) hasResult = true;
+    else sources.add(t.line);
+    return t;
+  });
+  const bound = messageFrom === undefined ? undefined : lookup(messageFrom)?.line;
+  if (bound && !bound.done) sources.add(bound);
   let remaining = sources.size;
   const result = Promise.withResolvers<Result>();
   const bare = !Object.keys(args).length;
   let settled = false;
+  let unindex: (() => void) | undefined;
+  function unlisten() {
+    if (box!.readers.delete(check)) unindex?.();
+  }
   const abort = (error: unknown) => {
     settled = true;
+    unlisten();
     result.reject(error);
   };
   const interrupt = () => abort(Error('Wait interrupted by user steering.'));
@@ -71,23 +71,15 @@ export async function wait(
       return;
     }
     if (bare && box!.steering?.()) return interrupt();
-    if (bound?.away) {
-      settled = true;
-      result.resolve({ event: 'closed' });
-      return;
-    }
-    const item = box!.first(messageFrom);
+    const item = bound?.away ? undefined : box!.first(messageFrom);
+    const closed = messageFrom !== undefined && (!bound || bound.away || bound.done || bound.cancelled);
+    if (!item && !closed && !expired) return;
+    settled = true;
+    unlisten();
     if (item) {
-      settled = true;
       box!.remove(item);
       result.resolve({ event: 'ready', message: item.message });
-    } else if (messageFrom !== undefined && (!bound || bound.done || bound.cancelled)) {
-      settled = true;
-      result.resolve({ event: 'closed' });
-    } else if (expired) {
-      settled = true;
-      result.resolve({ event: 'timeout' });
-    }
+    } else result.resolve({ event: closed ? 'closed' : 'timeout' });
   }
   // One update per finishing invocation; walk the full selection only at
   // collection or when navigation may have invalidated a previously bound ID.
@@ -110,10 +102,14 @@ export async function wait(
     if (timeout_ms === 0) await setImmediate();
     return result.promise;
   }
+  if (!targets) {
+    // The other extension may have supplied an older Inbox with just the Set.
+    unindex = box.indexReader?.(messageFrom, check);
+    box.readers.add(check);
+  }
+  if (bare) box.bare.add(interrupt);
   // A pending promise alone cannot keep a headless Pi process alive.
   const timer = later(() => check(true), timeout_ms ?? Infinity, true);
-  if (bare) box.bare.add(interrupt);
-  if (!targets) box.readers.add(check);
   for (const line of sources) (line.listeners ??= new Set()).add(update);
   moves.add(moved);
   signal?.addEventListener('abort', stop, { once: true });
@@ -123,7 +119,6 @@ export async function wait(
     cancel(timer);
     signal?.removeEventListener('abort', stop);
     moves.delete(moved);
-    box.readers.delete(check);
     box.bare.delete(interrupt);
     for (const line of sources) line.listeners?.delete(update);
   }

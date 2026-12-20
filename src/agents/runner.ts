@@ -1,7 +1,8 @@
-import { closeSync, mkdirSync, openSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, fstatSync, openSync, readSync, statSync, unlinkSync, writeFileSync, writeSync, type Stats } from 'node:fs';
+import { mkdir, open as openFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { contentText, type Usage } from '@earendil-works/pi-ai';
-import { calculateContextTokens, createAgentSession, SessionManager, type AgentSession, type ModelRuntime } from '@earendil-works/pi-coding-agent';
+import { calculateContextTokens, createAgentSession, SessionManager, type AgentSession, type ModelRegistry, type ModelRuntime } from '@earendil-works/pi-coding-agent';
 import { choose } from './profiles.ts';
 import { matchesSavedLeaf, readSaved } from './history.ts';
 import { inherited } from './prompt.ts';
@@ -26,35 +27,133 @@ async function sessions({ ctx, job, settings, resumeFile, cwd }: ChildOptions, d
   const parentSession = ctx.sessionManager.getSessionFile();
   const location = parentSession ? join(dirname(parentSession), ctx.sessionManager.getSessionId()) : defaultDir;
   const create = () => SessionManager.create(cwd, location, { parentSession });
-  if (!resumeFile) return (job.profile.persistSession ?? (!job.owner && settings.rememberAgents))
-    ? create() : SessionManager.inMemory(cwd);
+  if (!resumeFile) return { manager: (job.profile.persistSession ?? (!job.owner && settings.rememberAgents))
+    ? create() : SessionManager.inMemory(cwd) };
   // open() would initialize a missing or empty file as a fresh conversation.
   const stat = statSync(resumeFile, { throwIfNoEntry: false });
   if (!stat?.isFile() || !stat.size) throw Error('Saved child session is missing or empty.');
   const saved = await readSaved({ file: resumeFile, parent: ctx.sessionManager }, job.controller.signal);
-  const { manager: old, leaf } = saved;
+  const { manager: old } = saved;
   const owner = old.getHeader()?.parentSession;
   // A fork can end at an old running checkpoint. Only the original parent
   // can recover progress written past an interrupted record.
   if (job.sessionLeaf && !matchesSavedLeaf(saved, job.sessionLeaf) &&
       !(job.interrupted && owner === parentSession && old.getBranch().some(e => e.id === job.sessionLeaf)))
     throw Error('Saved child branch changed.');
-  if (!owner || owner === parentSession) {
-    const opened = SessionManager.open(resumeFile, location);
-    if (opened.getSessionId() !== old.getSessionId() || opened.getLeafId() !== leaf?.id) throw Error('Saved child changed during reopen.');
-    return opened;
-  }
-  // Pi's forkFrom names the source as parent; here the new parent owns the copy.
-  const copy = SessionManager.create(old.getCwd(), location, { parentSession });
-  const file = copy.getSessionFile()!;
-  mkdirSync(dirname(file), { recursive: true });
-  const fd = openSync(file, 'wx', 0o600);
+  // Bind against the already validated in-memory history. Pi's forkFrom would
+  // name the source as parent; here the new parent owns the copy.
+  const fork = !!owner && owner !== parentSession;
+  const disk = SessionManager.create(old.getCwd(), location, { parentSession });
+  const file = fork ? disk.getSessionFile()! : resumeFile;
+  const { manager, activate } = stage(old, disk, file, fork);
+  const pending = additions(manager);
+  const { signal } = job.controller;
+  return { manager, async commit() {
+    if (!fork) {
+      activate(append(file, pending()?.map(line).join('') ?? '', stat, true));
+      return;
+    }
+    // The verified snapshot belongs to this fork. Later cache charges to the
+    // original child neither belong here nor invalidate the snapshot.
+    await mkdir(dirname(file), { recursive: true });
+    const handle = await openFile(file, 'wx', 0o600);
+    try {
+      const entries = old.getEntries(), extra = additions(old);
+      function* lines() {
+        let chunk = line(disk.getHeader());
+        for (const entry of entries) {
+          chunk += line(entry);
+          if (chunk.length >= 262144) { yield chunk; chunk = ''; }
+        }
+        if (chunk) yield chunk;
+      }
+      await handle.writeFile(lines(), { signal });
+      signal.throwIfAborted();
+      for (const entry of extra() ?? []) writeFileSync(handle.fd, line(entry));
+      activate(fstatSync(handle.fd));
+    } catch (error) { unlinkSync(file); throw error; }
+    finally { await handle.close(); }
+  } };
+}
+
+const line = (entry: unknown) => `${JSON.stringify(entry)}\n`;
+
+// Check the opened descriptor on every append. A partial write leaves the
+// expected length unchanged: refuse further writes, never truncate a rival.
+function append(file: string, rows: string, expected: Stats, initial = false) {
+  const fd = openSync(file, constants.O_APPEND | constants.O_RDWR);
   try {
-    writeFileSync(fd, `${JSON.stringify(copy.getHeader())}\n`);
-    for (const entry of old.getEntries()) writeFileSync(fd, `${JSON.stringify(entry)}\n`);
+    const now = fstatSync(fd);
+    if (expected.dev !== now.dev || expected.ino !== now.ino || expected.size !== now.size ||
+        (initial && expected.ctimeMs !== now.ctimeMs))
+      throw Error(initial ? 'Saved child changed during reopen.' : 'Saved child changed during execution.');
+    if (initial) {
+      const last = Buffer.alloc(1);
+      readSync(fd, last, 0, 1, now.size - 1);
+      if (last[0] !== 10) rows = '\n' + rows;
+    }
+    if (rows) {
+      const bytes = Buffer.from(rows);
+      if (writeSync(fd, bytes) !== bytes.length) throw Error('Incomplete child session write.');
+      now.size += bytes.length;
+    }
+    return now;
   } finally { closeSync(fd); }
-  copy.setSessionFile(file);
-  return copy;
+}
+
+// Child sessions only append or navigate; no /new or /switch. Pi creates the
+// entries and indexes. Keep the very same objects through bind and all turns,
+// without a second synchronous parse or allocating a wrapper on each lookup.
+export function stage(current: SessionManager, disk: SessionManager, file: string, fork: boolean) {
+  type Key = Exclude<keyof SessionManager, `_${string}`>;
+  const methods = new Map<Key, (...args: unknown[]) => unknown>([['getSessionFile', () => file]]);
+  const metadata = new Set<Key>(['getSessionDir', 'getCustomSessionDir', 'usesDefaultSessionDir', 'isPersisted']);
+  if (fork) { metadata.add('getSessionId'); metadata.add('getHeader'); }
+  let live: Stats | undefined, writing = false;
+  const manager = new Proxy(disk, {
+    get(target, key: Key) {
+      const cached = methods.get(key);
+      if (cached) return cached;
+      if (typeof key !== 'string' || typeof target[key] !== 'function') return target[key];
+      const writes = key.startsWith('append') || key === 'branchWithSummary';
+      const meta = metadata.has(key);
+      const call = (...args: unknown[]) => {
+        if (meta) return Reflect.apply(disk[key], disk, args);
+        if (!live || !writes) return Reflect.apply(current[key], current, args);
+        if (writing) throw Error('Recursive child session append.');
+        const before = current.getLeafId(), count = current.getEntryCount();
+        const result = Reflect.apply(current[key], current, args);
+        writing = true;
+        try {
+          if (current.getEntryCount() !== count + 1) throw Error(`Unexpected Pi session write: ${key}`);
+          live = append(file, line(current.getLeafEntry()), live);
+        } catch (error) {
+          // Reindex only on failure; preserve all previously handed-out entries.
+          const entries = current.getEntries();
+          entries.length = count;
+          current = SessionManager.inMemory(current.getCwd(), undefined, [current.getHeader()!, ...entries]);
+          if (before) current.branch(before); else current.resetLeaf();
+          throw error;
+        } finally { writing = false; }
+        return result;
+      };
+      methods.set(key, call);
+      return call;
+    },
+  });
+  return { manager, activate(checkpoint: Stats) { live = checkpoint; } };
+}
+
+// Pi 1.10 compatibility exception: ExtensionContext has no public runtime or
+// stateful virtual router. Never fall back to another catalog or credentials.
+function parentRuntime(registry: ModelRegistry) {
+  const { runtime } = registry as unknown as { runtime?: ModelRuntime };
+  // Extension loaders can use another SDK module instance than the host.
+  if (!runtime || typeof runtime.getModel !== 'function' || typeof runtime.resolveModel !== 'function' ||
+      typeof runtime.getPhysicalModel !== 'function' || typeof runtime.streamSimple !== 'function' ||
+      typeof runtime.hasConfiguredAuth !== 'function' || typeof runtime.getAuth !== 'function')
+    throw Error('Cannot share the parent model runtime. Use Pi 1.10.0 or update Bitter Pi.');
+  return runtime;
 }
 
 async function open(o: ChildOptions) {
@@ -62,7 +161,7 @@ async function open(o: ChildOptions) {
   const { signal } = job.controller;
   const { bind, narrow, ...loader } = await scope(o);
   signal.throwIfAborted();
-  const manager = await sessions(o, process.env.PI_CODING_AGENT_SESSION_DIR ?? loader.settingsManager.getSessionDir());
+  const { manager, commit } = await sessions(o, process.env.PI_CODING_AGENT_SESSION_DIR ?? loader.settingsManager.getSessionDir());
   signal.throwIfAborted();
   if (resumeFile && job.profile.model) {
     const pin = typeof job.profile.model === 'string' && choose(ctx, job.profile, undefined);
@@ -82,11 +181,7 @@ async function open(o: ChildOptions) {
   }
   // Binding can append a new name, model or effort. Don't advance the saved leaf on a rejected resume.
   const appended = additions(manager);
-  const persist = manager._persist;
-  const staged: Parameters<typeof persist>[0][] = [];
-  if (resumeFile) manager._persist = entry => { staged.push(entry); };
-  // Pi exposes the provider runtime only via its registry facade. Reuse it even on isolated launches.
-  const modelRuntime = (ctx.modelRegistry as unknown as { runtime: ModelRuntime }).runtime;
+  const modelRuntime = parentRuntime(ctx.modelRegistry);
   const { session, modelFallbackMessage } = await createAgentSession({ ...loader, customTools, modelRuntime,
     cwd, sessionManager: manager, model: resumeFile ? undefined : job.model,
     thinkingLevel: resumeFile ? undefined : job.thinking });
@@ -103,10 +198,7 @@ async function open(o: ChildOptions) {
       session.model.id !== job.model.id || (Array.isArray(job.profile.model) && session.model.api === 'pi-virtual')))
       throw Error('Agent session did not select the authorized model.');
     narrow(session);
-    if (resumeFile) {
-      manager._persist = persist;
-      for (const entry of staged) manager._persist(entry);
-    }
+    if (commit) await commit();
     return { session, appended };
   } catch (error) { await shutdown(session); throw error; }
 }

@@ -24,7 +24,7 @@ def jobs_cli(home):
     if cli:
         cmd = [str(Path(shutil.which(cli) or cli).resolve())]
     else:
-        cmd = ["node", str(ROOT / "node_modules/@earendil-works/pi-coding-agent/dist/cli.js")]
+        cmd = ["node", str(ROOT / "node_modules/.bin/pi")]
     env = {
         "HOME": str(home), "PATH": os.environ["PATH"], "TMPDIR": tempfile.gettempdir(),
         "PI_CODING_AGENT_DIR": str(home / "agent"), "PI_OFFLINE": "1",

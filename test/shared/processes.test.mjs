@@ -1,0 +1,202 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { DEFAULT_MAX_BYTES } from '@earendil-works/pi-coding-agent';
+import { registerHistory } from '../../src/shared/history-tool.ts';
+import { Inbox } from '../../src/shared/mail.ts';
+import { Processes } from '../../src/shared/processes.ts';
+import { wait } from '../../src/shared/wait.ts';
+
+function fixture(t) {
+  const hooks = {}, tools = {};
+  const pi = {
+    events: { on() {}, emit() {} }, registerCommand() {},
+    on(name, fn) { (hooks[name] ??= []).push(fn); },
+    registerTool(tool) { tools[tool.name] = tool; },
+  };
+  const sm = { getSessionId: () => 'synthetic' };
+  const ctx = { sessionManager: sm, isIdle: () => false };
+  const emit = async (name, data) => { for (const fn of hooks[name] ?? []) await fn(data, ctx); };
+  const hub = new Processes(pi, ctx);
+  t.after(() => emit('session_shutdown'));
+  return { hub, tools, pi, sm, ctx, emit };
+}
+
+test('targeted and wildcard readers compete in arrival order; closing rejects every group', async () => {
+  const box = new Inbox(), moves = new Set(), a = { id: 'a' }, b = { id: 'b' };
+  const read = line => wait({ box }, line ? { messageFrom: line.id } : {}, () => ({ line }), moves);
+  const pending = [read(a), read(), read(b), read(), read(a)];
+  const first = box.first.bind(box);
+  let probes = 0;
+  box.first = id => { probes++; return first(id); };
+  for (const [i, source] of [b, a, b, a, a].entries()) box.post(source, { input: String(i) });
+  assert.deepEqual((await Promise.all(pending)).map(r => r.message.input), ['1', '0', '2', '3', '4']);
+  assert.equal(probes, 5); // A wildcard need not probe unrelated readers.
+  const more = [read(a), read(b)];
+  probes = 0;
+  box.post(b, { input: 'b' });
+  box.post(a, { input: 'a' });
+  await Promise.all(more);
+  assert.equal(probes, 2); // With no wildcard, skip unrelated readers.
+  const wildcard = read(), target = read(b);
+  box.steering = () => true;
+  box.post(b, { input: 'after steering' });
+  await assert.rejects(wildcard, /steering/);
+  assert.equal((await target).message.input, 'after steering');
+  box.steering = undefined;
+  const closed = [read(a), read(b), read()].map(p => assert.rejects(p, /disconnected/));
+  box.close();
+  await Promise.all(closed);
+  assert.equal(box.readers.size, 0);
+  assert.equal(moves.size, 0);
+});
+
+test('large wait batches preserve JSON normalization, duplicates, isolation and exact byte limits', async t => {
+  const { hub, tools } = fixture(t);
+  const a = { id: 'a', state: 'finished', kind: 'bash', output: '🌱\n"', exitCode: 0, error: undefined };
+  const b = { id: 'b', state: 'completed', kind: 'agent', invocation: 2, usage: { cost: { total: NaN, optional: undefined } }, exitCode: null };
+  hub.jobs = { target: id => ({ controlled: true, view: () => id === 'a' ? a : b }) };
+  const call = async ids => {
+    const result = await tools.wait.execute('test', { completionOf: ids });
+    const expected = { event: 'ready', results: ids.map(id => id === 'a' ? a : b) };
+    assert.deepEqual(result.structuredContent, JSON.parse(JSON.stringify(expected)));
+    return { full: result.structuredContent, text: JSON.parse(result.content[0].text) };
+  };
+  a.output += 'x'.repeat(DEFAULT_MAX_BYTES - 64 - [a,b].reduce((n,r) => n + Buffer.byteLength(JSON.stringify(r)) + 1, 0));
+  const exact = await call(['a','b']);
+  assert.deepEqual(exact.text, exact.full);
+  a.output += 'x';
+  const over = await call(['a','b']);
+  assert.equal(over.text.truncated, true);
+  assert.equal(over.text.results[0].output, undefined);
+  const repeated = await call(['b','a','b']);
+  repeated.full.results[0].usage.cost.total = 1;
+  assert.equal(repeated.full.results[2].usage.cost.total, null);
+  assert(Number.isNaN(b.usage.cost.total));
+  b.reason = 'x'.repeat(DEFAULT_MAX_BYTES);
+  assert.equal((await call(['b','b'])).text.count, 2);
+});
+
+test('branch membership covers retired senders and manager anchors without indexing unrelated IDs', async t => {
+  const { hub, sm, emit } = fixture(t);
+  const sender = { id: 'retired', anchor: 'old' };
+  hub.root.box.post(sender, { input: 'saved' });
+  let entries = [{ id: 'other' }, { id: 'agent' }, { id: 'job' }], path;
+  sm.getBranch = () => entries;
+  hub.agents = { *anchors() { yield 'agent'; }, restore(_, branch, ids) { assert.equal(branch, entries); path = ids; } };
+  hub.jobs = { *anchors() { yield 'job'; }, navigate(ids) { assert.equal(ids, path); } };
+  await emit('session_tree');
+  assert.deepEqual(path, new Set(['agent','job']));
+  assert.equal(hub.root.box.first(), undefined);
+  entries = [...entries, { id: 'old' }];
+  await emit('session_tree');
+  assert.equal(hub.root.box.first().source, sender);
+  hub.agents = undefined;
+  sm.getBranch = () => assert.fail('jobs alone must not materialize a branch');
+  sm.getLeafEntry = () => ({ id: 'job', parentId: 'old' });
+  sm.getEntry = id => { assert.equal(id, 'old'); return { id, parentId: 'unneeded' }; };
+  hub.jobs.navigate = ids => assert.deepEqual(ids, new Set(['job','old']));
+  await emit('session_tree');
+  sm.getBranch = () => entries;
+  hub.jobs = { navigate(ids) { assert.deepEqual(ids, new Set(entries.map(e => e.id))); } };
+  await emit('session_tree');
+});
+
+test('concurrent completions check a divergent leaf once, without masking a veto or later navigation', async t => {
+  const { hub, sm, ctx, emit } = fixture(t);
+  let leaf = 'new', reads = 0;
+  sm.getLeafId = () => leaf;
+  sm.getEntry = id => { reads++; return { parentId: id === 'child' ? 'old' : null }; };
+  const before = oldLeafId => emit('session_before_tree', { preparation: { oldLeafId } });
+  await before('old');
+  for (let i = 0; i < 1000; i++) assert(hub.moved());
+  assert.equal(reads, 1);
+  leaf = 'child';
+  assert(!hub.moved());
+  ctx.isIdle = () => true;
+  assert(!hub.moved());
+  assert.equal(reads, 2);
+  leaf = 'new';
+  assert(!hub.moved());
+  await before('new');
+  assert(!hub.moved());
+  await before('old');
+  assert(hub.moved());
+  await emit('session_tree');
+  assert(!hub.moved());
+});
+
+test('opaque IDs with slashes are not parents: use Pi nested-call events for history and process anchors', async t => {
+  const { hub, sm, pi, ctx, tools, emit } = fixture(t);
+  registerHistory(pi, ctx, { current: async (call, _, signal, owner) => ({ path: owner || 'direct', count: call.length }) });
+  sm.getLeafEntry = () => ({ type: 'message', id: 'request', message: { role: 'assistant', content: [{ type: 'toolCall', id: 'a/b' }] } });
+  sm.getLeafId = () => 'later';
+  await emit('tool_call', { toolCallId: 'a/b' });
+  const nested = { toolName: 'history', toolCallId: 'a/b/1', parentToolCallId: 'a/b' };
+  await emit('tool_execution_start', nested);
+  await emit('tool_call', nested);
+  assert.equal(hub.position('a/b/1'), 'request');
+  assert.equal(hub.position('a/1'), 'later');
+  const result = await tools.history.execute('a/b/1', {});
+  assert.deepEqual(result.content, []);
+  assert.deepEqual(result.structuredContent, { path: 'a/b', count: 'a/b/1'.length });
+  await emit('tool_execution_end', nested);
+  await emit('turn_start');
+  const previous = sm.getLeafEntry();
+  sm.getLeafEntry = () => ({ ...previous, id: 'next-turn' });
+  await emit('tool_call', { toolCallId: 'a/b' });
+  await emit('tool_call', nested);
+  assert.equal(hub.position('a/b'), 'next-turn');
+  assert.equal(hub.position('a/b/1'), 'next-turn');
+  await emit('tool_call', { toolCallId: 'a/b/1/1', parentToolCallId: 'a/b/1' });
+  assert.equal(hub.position('a/b/1/1'), 'next-turn');
+  for (const id of ['a/1', 'a/b/1']) {
+    const direct = await tools.history.execute(id, {});
+    assert.equal(JSON.parse(direct.content[0].text).path, 'direct');
+  }
+});
+
+test('an independently loaded older Inbox or wait can still register and consume a message', async () => {
+  const box = new Inbox(), line = { id: 'a' };
+  box.indexReader = undefined; // Only the original readers Set is shared.
+  const pending = wait({ box }, { messageFrom: line.id, timeout_ms: 500 }, () => ({ line }), new Set());
+  box.post(line, { input: 'new wait' });
+  assert.equal((await pending).message.input, 'new wait');
+  assert.equal(box.readers.size, 0);
+  const next = new Inbox();
+  let received;
+  const legacy = () => {
+    const item = next.first(line.id);
+    received = item.message.input;
+    next.remove(item);
+  };
+  next.readers.add(legacy);
+  next.post(line, { input: 'old wait' });
+  next.readers.delete(legacy);
+  assert.equal(received, 'old wait');
+});
+
+test('legacy History callbacks still receive raw nested and top-level call IDs', async t => {
+  const { pi, ctx, tools, emit } = fixture(t);
+  registerHistory(pi, ctx, { current: async call => ({ path: call, count: 1 }) });
+  const nested = { toolName: 'history', toolCallId: 'script/1', parentToolCallId: 'script' };
+  await emit('tool_execution_start', nested);
+  for (const id of ['direct', 'script/1']) assert.equal((await tools.history.execute(id, {})).structuredContent.path, id);
+});
+
+test('bulk admission yields between groups without waiting for launched tasks', async () => {
+  const { launchTurns } = await import('../../src/shared/children.ts');
+  const admit = launchTurns();
+  const seen = [];
+  const requests = Array.from({ length: 5 }, (_, i) => admit(2).then(() => seen.push(i)));
+  const tick = () => new Promise(resolve => setImmediate(resolve));
+  await Promise.resolve();
+  await tick();
+  assert.deepEqual(seen, [0, 1]);
+  await tick();
+  assert.deepEqual(seen, [0, 1, 2, 3]);
+  await Promise.all(requests);
+  const fresh = admit(2).then(() => seen.push(5));
+  await Promise.resolve();
+  assert.deepEqual(seen, [0, 1, 2, 3, 4]); // no stale admission from the previous group
+  await fresh;
+});

@@ -123,6 +123,7 @@ export function rejected(message: AssistantMessage, saved: Details) {
 // Match Pi's summary, not a user message another extension may have prepended.
 export function restore(pi: ExtensionAPI, payload: unknown, model: Model<Api>, saved: ReturnType<typeof checkpoint>) {
   if (!saved || saved.disabled || saved.native !== route(model)) return;
+  if (!payload || typeof payload !== 'object') return 'item' in saved.window ? false : undefined;
   const body = payload as Request;
   const { frames, messages, api, input, model: target } = body;
   if (target !== undefined && target !== model.id) return 'item' in saved.window ? false : undefined;
@@ -134,15 +135,19 @@ export function restore(pi: ExtensionAPI, payload: unknown, model: Model<Api>, s
     if (messages) addCompactionBeta(body);
     return saved;
   }
-  if (input) {
+  // Earlier hooks may replace the wire payload. Pi logs hook exceptions and
+  // continues, so an unverified position must explicitly stop encrypted replay.
+  if (!Array.isArray(input)) return false;
+  try {
     const i = input.findIndex((u) => isUser(u) && u.content.length === 1 && u.content[0].text === text);
     if (i < 0) return false;
     // A verification failure could instead refer to retained encrypted reasoning.
     const ambiguous = input.some((item) => 'encrypted_content' in item && item.encrypted_content);
     input.splice(i, 1, ...window.users, window.item);
     return ambiguous ? undefined : saved;
+  } catch {
+    return false; // Malformed input items or a read-only array.
   }
-  return false;
 }
 
 // Direct registry requests bypass Pi's image filter.

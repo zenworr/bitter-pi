@@ -8,19 +8,24 @@ import { onSessionClose } from '../shared/session-close.ts';
 import type { ExtensionAPI, ExtensionContext, SessionEntry } from '@earendil-works/pi-coding-agent';
 import { registerHistory } from '../shared/history-tool.ts';
 
-import { ancestors, walk } from '../shared/branch.ts';
+import { walk } from '../shared/branch.ts';
 import { transcript } from '../shared/transcript.ts';
 import { addHistoryNote, scriptExpiry } from '../shared/history-note.ts';
 
 type Manager = ExtensionContext['sessionManager'];
 
-// Concurrent tools may append. Only inspect the suffix beyond the captured leaf.
-function stillValid(sm: Manager, leaf: View['leaf']) {
-  for (const entry of ancestors(sm)) {
-    if (entry === leaf) return true;
+// Waiters share the checked suffix, never the appended rows. On a fork we
+// can still reach the captured leaf without passing the last checked head.
+function stillValid(sm: Manager, file: View) {
+  const head = sm.getLeafEntry();
+  for (const entry of walk(sm, head)) {
+    if (entry === file.leaf || entry === file.checked) {
+      file.checked = head;
+      return true;
+    }
     if (entry.type === 'context_edit' || entry.type === 'branch_summary') return false;
   }
-  return !leaf;
+  return !file.leaf;
 }
 
 type View = {
@@ -28,6 +33,7 @@ type View = {
   handle: FileHandle;
   stamp: BigIntStats;
   leaf: SessionEntry | undefined;
+  checked?: SessionEntry;
   count: number;
 };
 const filename = (dir: string) => join(dir, 'history.jsonl');
@@ -42,18 +48,20 @@ async function discard({ dir, handle }: { dir: string; handle?: FileHandle }) {
 async function intact({ dir, stamp }: View) {
   const s = await lstat(filename(dir), { bigint: true }).catch(() => null);
   return (
-    s && s.ino === stamp.ino && s.ctimeNs === stamp.ctimeNs && s.size === stamp.size && s.mode === stamp.mode
+    s && s.dev === stamp.dev && s.ino === stamp.ino && s.ctimeNs === stamp.ctimeNs &&
+    s.mtimeNs === stamp.mtimeNs && s.size === stamp.size && s.mode === stamp.mode
   );
 }
 
-// Walk backwards until the cached leaf, then write forwards. A context edit can reach
-// behind that leaf, so finish the walk and rebuild instead of patching earlier rows.
+// Walk backwards until the cached leaf, then write forwards. Remove edits as
+// we pass their targets: only unresolved edits can affect the cached rows.
 async function snapshot(
   sm: Manager,
   leaf: View['leaf'],
   old: View | undefined,
   signal: AbortSignal,
 ): Promise<View> {
+  if (old && leaf === old.leaf && (await intact(old))) return old;
   const pending: SessionEntry[] = [];
   const edited = new Set<string>();
   let base: View | undefined;
@@ -68,7 +76,7 @@ async function snapshot(
       }
       if (entry.type === 'context_edit') edited.add(entry.targetId);
       if (entry.type === 'message' || entry.type === 'custom_message' || entry.type === 'compaction') {
-        if (!edited.has(entry.id)) pending.push(entry);
+        if (!edited.delete(entry.id)) pending.push(entry);
       }
       if (performance.now() - start > 3) {
         await setImmediate(undefined, { signal });
@@ -76,7 +84,7 @@ async function snapshot(
       }
     }
     signal.throwIfAborted();
-    if (base && !pending.length) return { ...base, leaf };
+    if (base && !pending.length) return { ...base, leaf, checked: undefined };
     if (!base && old) await discard(old);
     const stats = { count: base?.count ?? 0 };
     dir = base?.dir ?? privateDir('history');
@@ -95,7 +103,13 @@ async function snapshot(
 // One idle snapshot, never shared by active scripts. Rename its private directory on return:
 // the old path disappears, no bytes are copied, and the file's own change time stays intact.
 export function historyFiles(idleMs = 120_000) {
-  type Scope = { controller: AbortController; file?: Promise<View>; leaf?: SessionEntry };
+  type Scope = {
+    controller: AbortController;
+    waiters: number;
+    view?: View;
+    build?: Promise<View>;
+    leaf?: SessionEntry;
+  };
   const scripts = new Map<string, Scope>();
   let idle: View | undefined, timer: NodeJS.Timeout | undefined;
   const closing = new Set<Promise<void>>();
@@ -113,24 +127,45 @@ export function historyFiles(idleMs = 120_000) {
     const script = scripts.get(owner);
     if (!script) throw new Error('History request expired.');
     const { controller } = script;
-    const active = signal ? AbortSignal.any([controller.signal, signal]) : controller.signal;
-    const leaf = sm.getLeafEntry();
-    if (!owner && script.file && script.leaf !== leaf) {
-      script.file = script.file.then((old) => snapshot(sm, leaf, old, active));
+    // Recheck the file stamp once per burst, at the script's original leaf.
+    const leaf = owner && (script.build || script.view) ? script.leaf : sm.getLeafEntry();
+    if (!script.build) {
+      script.build = snapshot(sm, leaf, script.view ?? take(), controller.signal);
+    } else if (script.leaf !== leaf) {
+      script.build = script.build.then((old) => snapshot(sm, leaf, old, controller.signal));
     }
     script.leaf = leaf;
-    const current = (script.file ??= snapshot(sm, leaf, take(), active));
+    const current = script.build;
+    // Stop orphaned cold exports. Once a path is published, let appends finish
+    // rather than deleting the previous path or leaving a partial row.
+    script.waiters++;
+    const leave = () => {
+      if (!--script.waiters && !script.view && signal?.aborted && scripts.get(owner) === script) {
+        void close(owner, false)?.catch(console.error);
+        start(owner);
+      }
+    };
+    signal?.addEventListener('abort', leave, { once: true });
     let file: View;
     try {
       file = await current;
       controller.signal.throwIfAborted();
-      if (!stillValid(sm, file.leaf)) {
-        await discard(file);
+      if (!stillValid(sm, file)) {
+        // A queued direct refresh already owns this descriptor.
+        if (script.build === current) {
+          script.build = script.view = undefined;
+          await discard(file);
+        }
         throw new Error('History changed. Retry.');
       }
+      script.view = file;
+      if (script.build === current) script.build = undefined;
     } catch (error) {
-      if (script.file === current) script.file = undefined;
+      if (script.build === current) script.build = script.view = undefined;
       throw error;
+    } finally {
+      signal?.removeEventListener('abort', leave);
+      if (!signal?.aborted) leave();
     }
     // A cancelled waiter must not discard a sibling's snapshot.
     signal?.throwIfAborted();
@@ -139,9 +174,11 @@ export function historyFiles(idleMs = 120_000) {
   function close(id: string, keep = true) {
     const script = scripts.get(id);
     scripts.delete(id);
-    if (!script?.file) return;
+    if (!script) return;
+    const file = script.build ?? script.view;
+    if (!file) return;
     script.controller.abort();
-    const done = retire(script.file, keep).finally(() => closing.delete(done));
+    const done = retire(Promise.resolve(file), keep).finally(() => closing.delete(done));
     closing.add(done);
     return done;
   }
@@ -171,7 +208,7 @@ export function historyFiles(idleMs = 120_000) {
     await Promise.all([file && discard(file), ...closing]);
   }
   function start(id: string) {
-    scripts.set(id, { controller: new AbortController() });
+    scripts.set(id, { controller: new AbortController(), waiters: 0 });
   }
   return { start, get, close, reset };
 }
@@ -188,8 +225,9 @@ export default function history(pi: ExtensionAPI) {
   onSessionClose(pi, files.reset);
   pi.on('session_start', (_, ctx) => {
     registerHistory(pi, ctx, {
-      current(call, context, signal) {
-        const owner = call.slice(0, Math.max(0, call.lastIndexOf('/')));
+      current(call, context, signal, owner) {
+        // Older Agents registrars pass only the raw call ID.
+        owner ??= call.slice(0, Math.max(0, call.lastIndexOf('/')));
         return files.get(owner, context.sessionManager, signal);
       },
     });

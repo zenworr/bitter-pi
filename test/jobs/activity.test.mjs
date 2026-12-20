@@ -1,3 +1,5 @@
+import { createRequire } from 'node:module';
+import { inChild } from '../../src/shared/children.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, statSync } from 'node:fs';
@@ -60,4 +62,21 @@ test('private snapshots expire together at agent end without affecting logs, bra
   assert.ok(existsSync(outputFile));
   assert.equal((await f.rows()).length, 2);
   await assert.rejects(f.call('processes', {}, f.cwd, AbortSignal.abort()), /abort/i);
+});
+
+test('child loads leave the root graph alone, without preventing a later root or reload', async () => {
+  const load = createRequire(import.meta.url);
+  const graph = () => load('../../src/jobs/index.cjs');
+  const first = graph();
+  const { default: child } = await inChild(() => import('../../extensions/jobs.ts?child'));
+  inChild(() => child({}));
+  assert.equal(graph(), first);
+  const tools = [];
+  const pi = { on() {}, events: { on() {} }, registerCommand() {}, registerTool(t) { tools.push(t); } };
+  child(pi);
+  assert.equal(tools[0].name, 'job_run');
+  const second = graph();
+  assert.notEqual(second, first);
+  await import('../../extensions/jobs.ts?reload');
+  assert.notEqual(graph(), second);
 });

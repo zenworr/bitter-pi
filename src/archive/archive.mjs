@@ -13,6 +13,7 @@ import {
   writeSync,
 } from 'node:fs';
 import { crc32 } from 'node:zlib';
+import { hash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { homedir, hostname } from 'node:os';
 import { join, sep } from 'node:path';
@@ -65,61 +66,60 @@ function stamp(path) {
 }
 
 // A writer can be partway through its final record. Keep a complete unterminated line.
-/** @param {string} path @param {Buffer} buffer @param {Snapshot} [file] */
-function* lines(path, buffer, file, offset = 0) {
-  const fd = file?.fd ?? openSync(path, 'r');
-  const limit = file?.size ?? Infinity;
+/** @param {Buffer} buffer @param {Snapshot} file */
+function* lines(buffer, file, offset = 0) {
+  const { fd, size: limit } = file;
+  const pinned = limit !== Infinity;
   let rest = [];
-  try {
-    for (;;) {
-      // Most excluded sessions can be identified in the first few KiB.
-      const length = Math.min(offset ? buffer.length : 8192, limit - offset);
-      const n = length && readSync(fd, buffer, 0, length, offset);
-      if (!n && file && offset < limit) throw Error('Session shortened during read.');
-      offset += n;
-      if (!n) {
-        if (rest.length) {
-          const final = Buffer.concat(rest);
-          try {
-            JSON.parse(final.toString());
-          } catch {
-            return;
-          }
-          yield final;
+  for (;;) {
+    // Most excluded sessions can be identified in the first few KiB.
+    const length = Math.min(offset ? buffer.length : 8192, limit - offset);
+    const n = length && readSync(fd, buffer, 0, length, offset);
+    if (!n && pinned && offset < limit) throw Error('Session shortened during read.');
+    offset += n;
+    if (!n) {
+      if (rest.length) {
+        const final = Buffer.concat(rest);
+        try {
+          JSON.parse(final.toString());
+        } catch {
+          return;
         }
-        return;
+        yield final;
       }
-      const chunk = buffer.subarray(0, n);
-      if (file) file.crc = crc32(chunk, file.crc);
-      let start = 0,
-        end;
-      while ((end = chunk.indexOf(10, start)) !== -1) {
-        let line = chunk.subarray(start, end);
-        if (rest.length) {
-          rest.push(line);
-          line = Buffer.concat(rest);
-          rest = [];
-        }
-        if (line.length) yield line;
-        start = end + 1;
-      }
-      if (start < n) rest.push(Buffer.from(chunk.subarray(start)));
+      return;
     }
-  } finally {
-    if (!file) closeSync(fd);
+    const chunk = buffer.subarray(0, n);
+    if (pinned) file.crc = crc32(chunk, file.crc);
+    let start = 0,
+      end;
+    while ((end = chunk.indexOf(10, start)) !== -1) {
+      let line = chunk.subarray(start, end);
+      if (rest.length) {
+        rest.push(line);
+        line = Buffer.concat(rest);
+        rest = [];
+      }
+      if (line.length) yield line;
+      start = end + 1;
+    }
+    if (start < n) rest.push(Buffer.from(chunk.subarray(start)));
   }
 }
 
-/** @param {string} path @param {string | undefined} policy @returns {ExcludeRow} */
-function exclusions(path, policy) {
-  if (!policy) return () => false;
+/** @param {string} path @returns {{excluded: ExcludeRow; policy?: string}} */
+function exclusions(path) {
+  const before = path && stamp(path);
+  if (!before) return { excluded: () => false };
   const fd = openSync(path, 'r');
   /** @type {{ sessions?: string[]; labels?: string[] }} */
   let rules;
+  let policy;
   try {
     const data = readFileSync(fd, 'utf8');
-    // The policy already selected which cached rows can be reused.
-    if (stamp(fd) !== policy) throw Error('Exclusions changed during refresh. Retry.');
+    if (stamp(fd) !== before) throw Error('Exclusions changed during refresh. Retry.');
+    // An in-place policy edit can preserve both size and modification time.
+    policy = hash('sha256', data);
     rules = JSON.parse(data);
   } finally {
     closeSync(fd);
@@ -133,93 +133,156 @@ function exclusions(path, policy) {
   const excluded = (source, id, title) =>
     ids.has(source + ':' + id) || (typeof title === 'string' && names.has(normalize(title)));
   excluded.labels = names.size;
-  return excluded;
+  return { excluded, policy };
 }
 
-// Most Pi files are children. Check the latest fork title without decoding tool payloads.
-/** @param {Iterable<Buffer>} stream */
-function child(stream) {
-  let name;
-  for (const line of stream) {
-    // Quotes and backslashes are frequent in nested tool JSON. Check the rarer
-    // suffix first; an escaped ASCII discriminator must contain \u00XX.
-    const literal = line.includes('_info"') && line.includes('"session_info"');
-    if (!literal && (!line.includes('\\') || line.lastIndexOf('\\u00') < 0)) continue;
-    /** @type {Entry} */
-    const entry = JSON.parse(line.toString());
-    if (entry.type === 'session_info') name = entry.name;
-  }
-  return pi.isAgentName(name);
+/** @param {Buffer} line @returns {Entry} */
+const decode = (line) => JSON.parse(line.toString());
+
+// In a label scan retain renames, but not Claude's tool-only messages.
+/** @param {Buffer} line */
+function claudeProse(line) {
+  const entry = decode(line);
+  const content = entry?.message?.content;
+  if (entry?.type !== 'session_info' && Array.isArray(content) && !content.some((b) => b?.type === 'text')) return null;
+  return entry;
 }
 
-/** @param {Entry} first @param {Iterable<Buffer>} stream @param {(line: Buffer) => Entry | null} [parse] */
-function* records(first, stream, parse = (line) => JSON.parse(line.toString())) {
-  yield first;
+/** @param {Entry | undefined} first @param {Iterable<Buffer>} stream @param {(line: Buffer) => Entry | null} parse */
+function* records(first, stream, parse) {
+  if (first !== undefined) yield first;
   for (const line of stream) yield parse(line);
 }
 
+/** @typedef {{ id?: string; row: Row }[]} Prose */
+// Budget the visible text, not the much larger provider and tool payloads.
+// Spill dense projections to a second pass instead of retaining the log.
+/** @param {number} size */
+const allowance = (size) => Math.max(512 * 1024, Math.min(32 * 2 ** 20, size / 32));
+
+/** @param {Prose} prose @param {Entry} entry @param {number} number @param {number} budget */
+function collect(prose, entry, number, budget) {
+  for (const row of pi.project(entry, false, number)) {
+    budget -= 128 + 2 * (row.id.length + (row.parentId?.length ?? 0) + (row.timestamp?.length ?? 0) + (row.text?.length ?? 0));
+    if (!(budget > 0)) { prose.length = 0; return 0; }
+    prose.push({ id: entry.id, row });
+  }
+  return budget;
+}
+
+/** @param {Prose} prose @param {Set<string>} edited */
+function* visible(prose, edited) {
+  for (const { id, row } of prose) if (!id || !edited.has(id)) yield row;
+}
+
+/** @param {Entry} first @param {Iterable<Buffer>} stream @param {(line: Buffer) => Entry | null} parse
+ * @param {number} budget */
+function inspect(first, stream, parse, budget) {
+  /** @type {(Entry | null)[]} */
+  const pending = [first];
+  /** @type {Prose} */
+  const prose = [];
+  let number = 1;
+  const info = pi.metadata(records(first, stream, (line) => {
+    if (budget > 0) {
+      const entry = parse(line);
+      if (parse === pi.prose) {
+        number++;
+        if (entry) budget = collect(prose, entry, number, budget);
+      } else {
+        budget -= entry ? line.length + 8 : 8;
+        if (budget > 0) pending.push(entry);
+      }
+      return entry;
+    }
+    // Candidate filter only: the second pass parses every record. An
+    // escaped ASCII discriminator must contain \u00XX.
+    if ((line.includes('_info"') && line.includes('"session_info"')) ||
+        (line.includes('\\') && line.lastIndexOf('\\u00') >= 0)) return decode(line);
+    if (!line.includes('_edit"')) return null;
+    try {
+      return decode(line);
+    } catch (error) {
+      if (!(error instanceof SyntaxError)) throw error;
+      // A child fork historically validates only candidate title records.
+      // All other sessions will reject malformed edits during projection.
+      return null;
+    }
+  }));
+  return { ...info, pending: budget > 0 ? pending : undefined,
+    rows: budget > 0 && parse === pi.prose ? visible(prose, info.edited) : undefined };
+}
+
 /** @param {Input} input @param {Buffer} buffer @param {string | undefined} target
- * @param {ExcludeRow} excluded @param {string} host @param {Saved} [saved] @returns {Generator<Doc>} */
-function* documents(input, buffer, target, excluded, host, saved) {
+ * @param {ExcludeRow} excluded @param {Saved} [saved] @returns {Generator<Doc>} */
+function* documents(input, buffer, target, excluded, saved) {
   const { source, path } = input;
   if (source === 'opencode') {
     yield* sessions(path, target);
     return;
   }
-  if (source === 'pi') {
-    const doc = snapshot(input, buffer, (file) => {
-      const tail = appended(input, saved, buffer, file);
-      if (tail) return tail;
-      // A late edit or rename invalidates reuse, not the pinned byte range.
+  // Pin the same descriptor and byte range across metadata, projection and
+  // prefix validation. Concurrent appends belong to the next view.
+  const pinned = source === 'pi' || (source === 'claude' && excluded.labels);
+  const file = { fd: openSync(path, 'r'), crc: 0, size: Infinity };
+  try {
+    if (pinned) {
+      input.version = stamp(file.fd);
+      file.size = Number(input.version.split(':')[2]);
+    }
+    const tail = source === 'pi' ? appended(input, saved, buffer, file) : undefined;
+    let expected = tail?.expected;
+    if (tail) yield tail;
+    else {
       file.crc = 0;
-      let stream = lines(path, buffer, file);
+      const stream = lines(buffer, file);
       const line = stream.next().value;
       if (!line) return;
-      /** @type {Entry} */
-      const first = JSON.parse(line.toString());
-      const id = pi.session(first, path);
+      const first = decode(line);
+      const id = adapters[source].session(first, path);
       if (!id || (target && id !== target)) return;
       input.id = id;
       if (excluded(source, id)) return;
-      let forkCrc;
-      if (!target && first.parentSession) {
-        if (child(stream)) return;
-        forkCrc = file.crc;
-        file.crc = 0;
-        stream = lines(path, buffer, file);
-        stream.next(); // Header already parsed above.
-      }
       const cwd = first.cwd ?? first.payload?.cwd;
-      const session = host + ':pi:' + id;
-      /** @param {Row} row */
-      const encode = (row) => Buffer.from(JSON.stringify({ session, source, cwd, ...row }) + '\n');
-      const entries = records(first, stream, target ? undefined : pi.prose);
-      const doc = pi.project(entries, !!target, target ? encode : undefined);
-      if (forkCrc !== undefined && forkCrc !== file.crc) throw Error('Fork rewritten during read.');
-      if (doc.edited.size) input.edited = [...doc.edited];
-      return { id, cwd, ...doc };
-    });
-    if (doc) yield doc;
-    return;
-  }
-  const stream = lines(path, buffer);
-  for (const line of stream) {
-    /** @type {Entry} */
-    const first = JSON.parse(line.toString());
-    const id = adapters[source].session(first, path);
-    if (!id || (target && id !== target)) return;
-    input.id = id;
-    if (excluded(source, id)) return;
-    const cwd = first.cwd ?? first.payload?.cwd;
-    /** @type {ReturnType<typeof records> | (Entry | null)[]} */
-    let entries = records(first, stream);
-    let title;
-    if (source === 'claude' && excluded.labels) {
-      entries = Array.from(entries);
-      title = entries.findLast((e) => e?.type === 'session_info')?.name;
-    } else if (first.type === 'session_info') title = first.name;
-    yield { id, cwd, title, rows: adapters[source].rows(entries, !!target) };
-    return;
+      const parse = target || !pinned ? decode : source === 'pi' ? pi.prose : claudeProse;
+      /** @type {Iterable<Entry | null>} */
+      let entries;
+      let title = first.type === 'session_info' ? first.name : undefined;
+      let edited, projected, hidden = false;
+      if (pinned) {
+        const fork = source === 'pi' && first.parentSession && !target;
+        const replay = fork || (target && file.size > buffer.length);
+        const budget = parse === pi.prose ? allowance(file.size) : buffer.length;
+        const info = inspect(first, stream, parse, replay ? 0 : budget);
+        projected = info.rows;
+        if (fork && info.child) return;
+        title = info.title;
+        if (source === 'pi') {
+          edited = info.edited;
+          if (edited.size) input.edited = [...edited];
+        }
+        if (info.pending) entries = info.pending;
+        else {
+          expected = file.crc;
+          file.crc = 0;
+          const again = lines(buffer, file);
+          again.next(); // Header already parsed above.
+          entries = records(first, again, parse);
+        }
+        hidden = (source === 'pi' && info.child) || excluded(source, id, title);
+      } else entries = records(first, stream, parse);
+      if (hidden) {
+        for (const _ of entries) { /* Validate excluded records and the pinned range too. */ }
+      } else yield { id, cwd, title, rows: projected ?? adapters[source].rows(entries, !!target, edited) };
+    }
+    if (!pinned || !input.version) return;
+    if (expected !== undefined && expected !== file.crc) throw Error('Session rewritten during read.');
+    const after = stamp(path);
+    if (after !== input.version && !unchangedPrefix(file, buffer, input.version, after, file.crc))
+      throw Error('Session rewritten during read.');
+    if (source === 'pi') input.crc = file.crc;
+  } finally {
+    closeSync(file.fd);
   }
 }
 
@@ -273,54 +336,39 @@ function unchangedPrefix(file, buffer, before, after, expected, requireNewline =
   return crc === expected;
 }
 
-// Pin one descriptor and byte range for prefix validation, fork checks and
-// projection. A concurrent append belongs to the next view, not this CRC.
-/** @param {Input} input @param {Buffer} buffer @param {(file: Snapshot) => Doc | undefined} read */
-function snapshot(input, buffer, read) {
-  const file = { fd: openSync(input.path, 'r'), crc: 0, size: 0 };
-  try {
-    input.version = stamp(file.fd);
-    file.size = Number(input.version.split(':')[2]);
-    const result = read(file);
-    if (!result) return;
-    const after = stamp(input.path);
-    if (after !== input.version && !unchangedPrefix(file, buffer, input.version, after, file.crc))
-      throw Error('Session rewritten during read.');
-    input.crc = file.crc;
-    return result;
-  } finally {
-    closeSync(file.fd);
-  }
-}
-
 /** @param {Input} input @param {Saved | undefined} old @param {Buffer} buffer @param {Snapshot} file */
 function appended(input, old, buffer, file) {
   if (old?.crc === undefined || !old.count) return;
   if (!unchangedPrefix(file, buffer, old.version, input.version, old.crc, true)) return;
   file.crc = old.crc;
-  // An old edit still applies if a later record reuses its target ID.
-  const edited = new Set(old.edited);
-  const entries = [];
-  for (const line of lines(input.path, buffer, file, Number(old.version.split(':')[2]))) {
-    /** @type {Entry} */
-    const e = JSON.parse(line.toString());
+  // Inspect the entire tail before copying any prior rows. Replay large
+  // tails from the same descriptor instead of holding all the messages.
+  const offset = Number(old.version.split(':')[2]);
+  let budget = allowance(file.size - offset);
+  /** @type {Prose} */
+  const prose = [];
+  for (const line of lines(buffer, file, offset)) {
+    const e = decode(line);
     if (e.type === 'context_edit' || e.type === 'session_info' || !e.id) return;
-    if (e.type === 'message' && !edited.has(e.id) && (e.message?.role === 'user' || e.message?.role === 'assistant'))
-      entries.push(e);
+    if (budget > 0) budget = collect(prose, e, 0, budget); // Every appended entry has an ID.
   }
+  const expected = file.crc;
+  if (budget <= 0) file.crc = old.crc;
   input.id = old.id;
   input.cwd = old.cwd;
   input.edited = old.edited;
-  return { append: true, id: old.id, cwd: old.cwd, rows: pi.rows(entries) };
+  const edited = new Set(old.edited);
+  const rows = budget > 0 ? visible(prose, edited) : pi.rows(records(undefined, lines(buffer, file, offset), pi.prose), false, edited);
+  return { append: true, id: old.id, cwd: old.cwd, rows, expected };
 }
 
-/** @param {Input} input @param {string} host @param {number} out @param {Buffer} buffer
+/** @param {Input} input @param {string} host @param {number} out @param {Buffer} buffer @param {Buffer} batch
  * @param {ExcludeRow} excluded @param {string} [target] @param {Saved} [saved] @param {number} [prior] */
-function render(input, host, out, buffer, excluded, target, saved, prior) {
+function render(input, host, out, buffer, batch, excluded, target, saved, prior) {
   let count = 0,
     size = 0,
-    text = '';
-  const docs = documents(input, buffer, target, excluded, host, saved);
+    used = 0;
+  const docs = documents(input, buffer, target, excluded, saved);
   for (const { id, cwd, title, rows, append } of docs) {
     if (excluded(input.source, id, title)) continue;
     if (append && saved && prior !== undefined) {
@@ -332,21 +380,19 @@ function render(input, host, out, buffer, excluded, target, saved, prior) {
     const source = input.source,
       session = `${host}:${source}:${id}`;
     for (const row of rows) {
-      if (Buffer.isBuffer(row)) {
-        size += write(out, row);
-        count++;
-        continue;
-      }
-      text += JSON.stringify({ session, source, cwd, ...row }) + '\n';
+      const line = JSON.stringify({ session, source, cwd, ...row }) + '\n';
       count++;
-      // A Unicode row widens its whole batch during UTF-8 conversion.
-      if (text.length >= 8 * 1024) {
-        size += write(out, text);
-        text = '';
+      // A Unicode row must not widen the whole batch. Each UTF-16 code
+      // unit needs at most three bytes, even for surrogate pairs.
+      if (used + line.length * 3 > batch.length) {
+        size += write(out, batch.subarray(0, used));
+        used = 0;
       }
+      if (line.length * 3 > batch.length) size += write(out, line);
+      else used += batch.write(line, used);
     }
   }
-  size += write(out, text);
+  size += write(out, batch.subarray(0, used));
   return { size, count };
 }
 
@@ -379,19 +425,23 @@ function local(roots, work) {
   const path = join(roots.cache, 'local.jsonl'),
     temp = join(work, 'local.jsonl');
   const list = inputs(roots);
-  const policy = roots.exclude && stamp(roots.exclude);
+  const { excluded, policy } = exclusions(roots.exclude);
   const cached = readIndex(path);
   const index = cached && 'inputs' in cached && cached.policy === policy ? cached : undefined;
   /** @param {Input} x */
   const key = (x) => x.source + ':' + x.path;
-  const old = new Map(index?.host === roots.host ? index.inputs.map((x) => [key(x), x]) : []);
-  /** @param {Input} x */
-  const same = (x) => old.get(key(x))?.version === x.version;
-  if (index?.host === roots.host && old.size === list.length && list.every(same)) return index;
-  const excluded = exclusions(roots.exclude, policy);
+  const previous = index?.host === roots.host ? index.inputs : [];
+  if (index?.host === roots.host && previous.length === list.length && list.every((x, i) => {
+    const old = previous[i];
+    return x.version === old.version && x.source === old.source && x.path === old.path;
+  })) return index;
+  const old = new Map(previous.map((x) => [key(x), x]));
   const buffer = Buffer.allocUnsafe(512 * 1024);
+  const batch = Buffer.allocUnsafe(64 * 1024);
   const out = openSync(temp, 'wx', 0o400);
   let prior,
+    start = 0,
+    pending = 0,
     count = 0,
     offset = 0;
   try {
@@ -400,11 +450,18 @@ function local(roots, work) {
       const saved = old.get(key(input));
       let entry;
       try {
-        if (saved && prior !== undefined && saved.version === input.version) {
-          copy(prior, out, buffer, saved.offset, saved.size);
+        // Adjacent unchanged sessions share a copy, but deleted ranges must never leak across a gap.
+        const reuse = saved && saved.version === input.version;
+        if (pending && prior !== undefined && (!reuse || saved.offset !== start + pending)) {
+          copy(prior, out, buffer, start, pending);
+          pending = 0;
+        }
+        if (reuse) {
+          if (!pending) start = saved.offset;
+          pending += saved.size;
           entry = Object.assign(input, saved);
         } else {
-          entry = Object.assign(input, render(input, roots.host, out, buffer, excluded, undefined, saved, prior));
+          entry = Object.assign(input, render(input, roots.host, out, buffer, batch, excluded, undefined, saved, prior));
         }
       } catch (e) {
         const cause = e instanceof Error ? ('code' in e && e.code) || e.name : 'Error';
@@ -414,6 +471,7 @@ function local(roots, work) {
       offset += entry.size;
       count += entry.count;
     }
+    if (pending && prior !== undefined) copy(prior, out, buffer, start, pending);
   } finally {
     closeSync(out);
     if (prior !== undefined) closeSync(prior);
@@ -441,16 +499,17 @@ function* candidates(roots, source, id) {
 export function materialize(roots, work, session) {
   if (!session) return refresh(roots, work, true);
   const buffer = Buffer.allocUnsafe(512 * 1024);
+  const batch = Buffer.allocUnsafe(64 * 1024);
   const [host, source, ...parts] = session.split(':');
   const id = parts.join(':');
   if (!id || (source !== 'opencode' && !Object.hasOwn(adapters, source))) throw Error('Session not found.');
   if (host !== roots.host) throw Error('Tool details are available on the session’s original host only.');
-  const excluded = exclusions(roots.exclude, roots.exclude && stamp(roots.exclude));
+  const { excluded } = exclusions(roots.exclude);
   const path = join(work, 'session.jsonl'),
     out = openSync(path, 'wx', 0o400);
   try {
     for (const input of candidates(roots, /** @type {Source} */ (source), id)) {
-      const { count } = render(input, host, out, buffer, excluded, id);
+      const { count } = render(input, host, out, buffer, batch, excluded, id);
       if (count) return { path, count };
       if (input.id === id) break;
     }

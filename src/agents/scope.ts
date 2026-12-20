@@ -1,6 +1,6 @@
 import { registerSessionResourceCleanup } from '@earendil-works/pi-ai';
 import {
-  type AgentSession, type ExtensionAPI, DefaultResourceLoader, SettingsManager,
+  type AgentSession, type ExtensionAPI, type ResourceLoader, createExtensionRuntime, DefaultResourceLoader, SettingsManager,
   createCodemodeExtension, createMcpExtension, createToolSearchExtension, getAgentDir, parseArgs,
 } from '@earendil-works/pi-coding-agent';
 import type { ChildOptions } from './types.ts';
@@ -10,6 +10,21 @@ import { builtins } from './profiles.ts';
 import { describe, editConstraint, introduction } from '../system/index.ts';
 
 const reserved = ['agent_run', 'processes', 'send', 'wait', 'stop'];
+
+// DefaultResourceLoader resolves packages even when all discovery is disabled.
+// An isolated child needs only its prompt and its own unbound extension runtime.
+function isolatedLoader(systemPrompt: string): ResourceLoader {
+  let extensions: ReturnType<ResourceLoader['getExtensions']>;
+  return {
+    getExtensions: () => extensions,
+    getSkills: () => ({ skills: [], diagnostics: [] }), getPrompts: () => ({ prompts: [], diagnostics: [] }),
+    getThemes: () => ({ themes: [], diagnostics: [] }), getAgentsFiles: () => ({ agentsFiles: [] }),
+    getSystemPrompt: () => systemPrompt, getSystemPromptSource: () => undefined,
+    getAppendSystemPrompt: () => [], getAppendSystemPromptSources: () => [],
+    extendResources() {},
+    async reload() { extensions = { extensions: [], errors: [], runtime: createExtensionRuntime() }; },
+  };
+}
 
 export async function scope(o: ChildOptions, systemPrompt = prompt(o)) {
   const { ctx, job: { profile, isolated }, resetHistory } = o;
@@ -67,13 +82,13 @@ export async function scope(o: ChildOptions, systemPrompt = prompt(o)) {
         return { block: true, reason: `Tool "${toolName}" is not available to this subagent.` };
     });
   }
-  const resourceLoader = new DefaultResourceLoader({
+  const resourceLoader = isolated ? isolatedLoader(systemPrompt) : new DefaultResourceLoader({
     cwd: ctx.cwd, agentDir, settingsManager,
     systemPrompt: '', systemPromptOverride: () => systemPrompt, appendSystemPrompt: [],
     noContextFiles: true, noPromptTemplates: true, noThemes: true, noSkills,
     skillsOverride: noSkills ? () => ({ skills: [], diagnostics: [] }) : undefined,
     noExtensions: disabled, disabledBuiltinExtensions,
-    extensionFactories: isolated ? [] : [
+    extensionFactories: [
       { name: 'codemode', builtin: true, replaceable: true, factory: createCodemodeExtension() },
       { name: 'tool-search', builtin: true, replaceable: true, factory: createToolSearchExtension() },
       { name: 'mcp', builtin: true, replaceable: true, factory: createMcpExtension() },

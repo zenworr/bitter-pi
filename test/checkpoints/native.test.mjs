@@ -2,7 +2,9 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { calculateCost } from '@earendil-works/pi-ai';
 import { getBuiltinModel } from '@earendil-works/pi-ai/providers/all';
-import { compact, deferred } from '../../src/checkpoints/native.ts';
+import { SessionManager } from '@earendil-works/pi-coding-agent';
+import checkpoints from '../../src/checkpoints/index.ts';
+import { checkpoint, compact, deferred, route } from '../../src/checkpoints/native.ts';
 
 const anthropic = getBuiltinModel('anthropic', 'claude-opus-5-5');
 const shell = {
@@ -88,4 +90,71 @@ test('only direct Anthropic adds compaction iterations to nonzero message usage'
   const claude = { ...anthropic, provider: 'claude-code', api: 'claude-code-stream-json' };
   const reported = { ...expected, cost: { ...expected.cost, totalFromProvider: true } };
   assert.deepEqual((await run(events, structuredClone(reported), claude)).charges, [reported]);
+});
+
+function replay(model) {
+  const hooks = {};
+  checkpoints({ on: (name, handler) => { hooks[name] = handler; } });
+  const sm = SessionManager.inMemory('/offline');
+  const old = sm.appendMessage({ role: 'user', content: 'old', timestamp: 0 });
+  const kept = sm.appendMessage({ role: 'user', content: 'kept', timestamp: 1 });
+  let reads = 0, aborted = false;
+  const ctx = {
+    model, ui: { notify() {} }, abort() { aborted = true; },
+    sessionManager: {
+      getLeafId: () => sm.getLeafId(), getLeafEntry: () => sm.getLeafEntry(),
+      getEntry(id) { reads++; return sm.getEntry(id); },
+    },
+  };
+  const prepare = async () => {
+    aborted = false;
+    hooks.turn_start({}, ctx);
+    await hooks.context_with_system(sm.buildSessionContext(), ctx);
+  };
+  return {
+    sm, old, kept, prepare, reads: () => reads, aborted: () => aborted,
+    send: payload => hooks.before_provider_request({ payload }, ctx),
+  };
+}
+
+test('edits on plain branches stay incremental, but a new native boundary is always checked', async () => {
+  const { sm, old, kept, prepare, reads, aborted } = replay(anthropic);
+  for (const compacted of [false, true]) {
+    if (compacted) sm.appendCompaction('plain', kept, 100);
+    for (let i = 0; i < 50; i++) sm.appendCustomEntry('status', i);
+    await prepare();
+    const before = reads();
+    sm.appendContextEdit(old, null);
+    await prepare();
+    assert.equal(aborted(), false);
+    assert(reads() - before <= 1, `walked ${reads() - before} parents after one edit`);
+  }
+  sm.appendCompaction('signed', kept, 100, {
+    native: route(anthropic), window: { block: { ...shell, content: 'signed' } },
+  });
+  sm.appendContextEdit(old, null);
+  await prepare();
+  assert(aborted());
+});
+
+test('encrypted replay stops malformed or read-only replacement payloads instead of throwing through Pi', async () => {
+  const model = { ...anthropic, api: 'openai-responses', provider: 'openai' };
+  const item = { type: 'compaction', encrypted_content: 'encrypted' };
+  const { sm, kept, prepare, send, aborted } = replay(model);
+  sm.appendCompaction(deferred, kept, 100, { native: route(model), window: { item, users: [] } });
+  const { text } = checkpoint(sm.getLeafEntry());
+  const marker = { role: 'user', content: [{ type: 'input_text', text }] };
+  const prefix = [{ role: 'developer', content: 'sys' }, { role: 'user', content: 'extra' }];
+  const reasoning = { type: 'reasoning', encrypted_content: 'retained' };
+  const payload = { input: [...prefix, marker, reasoning] };
+  await prepare();
+  assert.equal(send(payload), payload);
+  assert.deepEqual(payload.input, [...prefix, item, reasoning]);
+  assert(!aborted());
+
+  for (const input of ['string', [null], [{ role: 'user' }], [{ role: 'user', content: [null] }], Object.freeze([marker])]) {
+    await prepare();
+    send({ input });
+    assert(aborted());
+  }
 });

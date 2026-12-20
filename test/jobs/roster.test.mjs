@@ -135,3 +135,21 @@ test('only displayed rows are formatted; overflow counts include pending jobs', 
   assert.equal(state.renders, 1);
   assert.equal(draw(80).at(-1), '  +246 jobs');
 });
+
+test('controller sets count overflow without visiting hidden jobs or pending notices', t => {
+  const { pi, screen, draw } = fixture();
+  const jobs = roster(pi, screen, layout);
+  t.after(() => { jobs.update([]); jobs.release(); });
+  const hidden = { get state() { throw Error('hidden job visited'); } };
+  const active = new Set(Array.from({ length: layout.maxRows }, (_, i) =>
+    ({ label: `Live ${i}`, state: 'running', startedAt: Date.now() })));
+  active.add(hidden);
+  const pending = new Set(Array.from({ length: 1000 }, (_, i) =>
+    ({ label: `Ready ${i}`, state: 'finished', wake: 'pending', startedAt: 0, endedAt: 1000 })));
+  jobs.update(active, pending);
+  assert.match(draw(80)[0], /Live 0/);
+  assert.equal(draw(80).at(-1), `  +${active.size + pending.size - 3} jobs`);
+  jobs.update(new Set(), pending);
+  assert.match(draw(80)[0], /Ready 0 .*notice pending/);
+  assert.equal(draw(80).at(-1), '  +997 jobs');
+});

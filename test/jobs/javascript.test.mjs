@@ -353,7 +353,8 @@ test('stopping a program withdraws unread child notices before the root can clai
 });
 
 for (const action of ['reload', 'return']) test(`metered calls settling during ${action} charge their branch once`, async t => {
-  const { session, start, modelRuntime, list, call } = await open(t, 'on', {}, [], true);
+  let events;
+  const { session, start, modelRuntime, list, call } = await open(t, 'on', {}, [pi => { events = pi.events; }], true);
   const entered = Promise.withResolvers(), release = Promise.withResolvers();
   modelRuntime.getModelOfType = (type, provider, id) => ({ type, provider, id });
   modelRuntime.classify = async () => {
@@ -378,6 +379,10 @@ for (const action of ['reload', 'return']) test(`metered calls settling during $
       await entered.promise;
       await session.navigateTree(base);
       assert.deepEqual(charges(), []);
+      let status;
+      events.emit('bitter-pi:jobs:status', { sessionId: sm.getSessionId(), respond: s => { status = s; } });
+      assert.equal(status.busy, true);
+      assert.equal(status.visibleCount, 0);
       await session.navigateTree(anchor);
       assert.deepEqual(await list(), []);
     } finally { release.resolve(); }

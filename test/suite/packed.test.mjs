@@ -32,7 +32,7 @@ test('the bundled Pi CLI loads the packed suite without a build or node_modules'
       assert.equal(png.readUInt32BE(20), Number(size));
     }
   }
-  const cli = join(root, 'node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js');
+  const cli = join(root, 'node_modules/.bin/pi');
   const probe = join(cwd, 'probe.ts');
   writeFileSync(probe, `import {writeFileSync} from 'node:fs';
     export default pi => pi.on('session_shutdown', () => {
@@ -187,7 +187,7 @@ test('the bundled Pi CLI loads the packed suite without a build or node_modules'
   // late stdio MCP registration. No development dependencies in the package.
   const log = join(cwd, 'reads.jsonl');
   writeFileSync(join(cwd, 'mcp.json'), JSON.stringify({ mcpServers: { fixture: { command: process.execPath,
-    args: [join(root, 'benchmarks/jobs/thread.mjs'), log], exposure: 'codemode' } } }));
+    args: [join(root, 'test/suite/thread.mjs'), log], exposure: 'codemode' } } }));
   const body = `
     const read = async () => JSON.parse((await tools.mcp__fixture__replies({ key: 'ticket', change: 4 })).content[0].text);
     const seen = new Set((await read()).messages.map(m => m.id));

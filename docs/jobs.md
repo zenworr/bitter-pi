@@ -147,7 +147,7 @@ A forced exit can leave processes or files behind. `cleanup_error` means Pi coul
 
 ## Code Mode workers
 
-Each Code Mode script occupies one worker, including while sleeping or waiting. A direct `wait` call doesn’t need a worker. See [memory use under concurrent waits](../benchmarks/README.md#waiting-directly-or-inside-code-mode).
+Each Code Mode script occupies one worker, including while sleeping or waiting. A direct `wait` call doesn’t need a worker. See [memory use under concurrent waits](https://github.com/zenworr/bitter-pi/blob/v1.1.2/benchmarks/README.md#waiting-directly-or-inside-code-mode).
 
 Agents and Jobs share a worker limit. By default, it starts at 11 (10 agent slots plus the main agent), even with Jobs alone. Each running JavaScript job adds one worker.
 
@@ -157,7 +157,7 @@ worker limit = maxConcurrent + 1 + running JavaScript jobs
 
 Sessions in one Node process use the highest active [`maxConcurrent`](agents.md#settings) setting and count all running JavaScript jobs once. The limit doesn’t reserve memory.
 
-`PI_CODEMODE_MAX_WORKERS` overrides the calculation. Bash jobs inherit an explicit limit but not the calculated one. Pi queues scripts for up to 60 seconds or until an earlier deadline. With a fixed limit, a parent script can occupy the last worker while waiting for a child script. See [worker contention](../benchmarks/README.md#worker-contention).
+`PI_CODEMODE_MAX_WORKERS` overrides the calculation. Bash jobs inherit an explicit limit but not the calculated one. Pi queues scripts for up to 60 seconds or until an earlier deadline. With a fixed limit, a parent script can occupy the last worker while waiting for a child script. See [worker contention](https://github.com/zenworr/bitter-pi/blob/v1.1.2/benchmarks/README.md#worker-contention).
 
 ## Integration
 

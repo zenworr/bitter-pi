@@ -249,3 +249,37 @@ test('long histories are not scanned at startup, serialized or truncated for acc
   assert.deepEqual(s.usage, { lastInference: totals(1), sinceInput: expected, session: expected });
   assert.ok(Buffer.byteLength(JSON.stringify(s)) < 2048);
 });
+
+test('hidden appends and jumps preserve newest-first costs and the selected parent chain', async () => {
+  const { sm, info } = await fixture();
+  const bill = n => ({ ...usage(n), cost: { total: n / 10 } });
+  const root = sm.appendMessage(user());
+  const a = sm.appendMessage(answer(bill(1)));
+  const b = sm.appendMessage(answer(bill(2)));
+  sm.branch(a);
+  const before = await info();
+  const c = sm.appendCompaction('PRIVATE sibling', null, 8000, undefined, false, bill(3));
+  // One new entry and one parent hop from b to a, but b is NOT the new entry.
+  sm.branch(b);
+  const after = await info();
+  assert.equal(after.usage.session.direct.costUsd, 0.3 + 0.2 + 0.1);
+  assert.equal(after.usage.sinceInput.direct.costUsd, 0.2 + 0.1);
+  assert.equal(after.compactions.count, 0);
+  sm.branch(c);
+  sm.appendUsage('subagent', 'child', 'model', usage(7));
+  sm.branch(b);
+  const visible = await info();
+  assert.deepEqual(visible.usage.session.subagents, totals(7));
+  assert.deepEqual(visible.usage.sinceInput, after.usage.sinceInput);
+  assert.equal(after.usage.session.subagents, undefined);
+  assert.equal(before.usage.session.direct.costUsd, 0.2 + 0.1);
+  for (const id of [root, c, b, a, c, root]) {
+    sm.branch(id);
+    const s = await info();
+    const branch = sm.getBranch().reverse();
+    const charges = branch.map(e => e.message?.usage ?? e.usage).filter(Boolean);
+    assert.equal(s.usage.sinceInput.direct.costUsd, charges.length ? charges.reduce((sum, u) => sum + u.cost.total, 0) : null);
+    assert.equal(s.compactions.count, branch.filter(e => e.type === 'compaction').length);
+    assert.deepEqual(s.usage.session, visible.usage.session);
+  }
+});

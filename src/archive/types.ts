@@ -33,7 +33,7 @@ export type Part = {
 };
 export type Base = { id: string; timestamp: string | null; parentId?: string | null };
 export type Row = Base & { role: string; text?: string; tool?: string; callId?: string; [field: string]: unknown };
-export type Doc = { id: string; cwd?: string; title?: string | null; append?: boolean; rows: Iterable<Row | Buffer> };
+export type Doc = { id: string; cwd?: string; title?: string | null; append?: boolean; rows: Iterable<Row> };
 
 export type View = { path: string; count: number };
 export type Source = 'pi' | 'claude' | 'codex' | 'opencode';

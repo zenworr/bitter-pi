@@ -192,6 +192,22 @@ function classifiers(runtime) {
   });`;
 }
 
+test('Code Mode catalog calls preserve private registry receivers and metering', async t => {
+  const { ctx, run, runtime, usage } = await fixture(t);
+  class Registry extends ModelRegistry {
+    #calls = [];
+    get calls() { return this.#calls; }
+    getModelsOfType() { this.#calls.push('all'); return []; }
+    async getAvailableOfType() { this.#calls.push('available'); return []; }
+    getModelOfType(...args) { this.#calls.push('find'); return super.getModelOfType(...args); }
+  }
+  ctx.modelRegistry = new Registry(runtime);
+  await run(`await models.getModelsOfType('classifier'); await models.getAvailableOfType('classifier');
+    ${classifiers(runtime)}`, { models: true });
+  assert.deepEqual(ctx.modelRegistry.calls, ['all', 'available', 'find', 'find']);
+  assert.deepEqual(usage.map(([v]) => v.totalTokens), [10]);
+});
+
 test('mixed explicit model and nested tool usage counted once even on script error', async t => {
   const { runtime, ctx, run, output, usage } = await fixture(t);
   ctx.tools = ['meter'];

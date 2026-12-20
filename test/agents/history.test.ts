@@ -1,8 +1,9 @@
 import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { SessionManager } from "@earendil-works/pi-coding-agent";
+import { type ExtensionAPI, SessionManager } from "@earendil-works/pi-coding-agent";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
+import type { Context, Job } from "../../src/agents/types.ts";
 import * as transcripts from "../../src/shared/transcript.ts";
 import { captureHistory, historyFiles, matchesSavedLeaf, readSaved } from "../../src/agents/history.ts";
 
@@ -224,4 +225,29 @@ it('releases a cancelled reader without waiting for a shared export to finish', 
     spy.mockRestore();
   }
   expect((await survivor).rows.map(r => r.text)).toEqual(['evidence']);
+});
+
+it('finds evicted deferred records and charges by their own anchors and flushes once on return', async () => {
+  const { Agents } = await import('../../src/agents/agents.ts');
+  const pi = { appendUsage: vi.fn(), appendEntry: vi.fn() };
+  const app = new Agents(pi as unknown as ExtensionAPI);
+  const away = (anchor: string) => ({ anchor, lineage: { away: true } }) as Job;
+  app.jobs.set('visible', away('live'));
+  app.records.save(away('deferred'), { id: 'old', type: 'worker', status: 'completed', description: 'done' });
+  const charge = { provider: 'offline', model: 'test', note: 'worker', usage: {
+    input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2,
+    cost: { input: 1, output: 2, cacheRead: 0, cacheWrite: 0, total: 3 },
+  } };
+  app.records.report(away('charge'), [charge]);
+  expect(new Set(app.anchors())).toEqual(new Set(['live', 'deferred', 'charge']));
+  const ctx = { sessionManager: SessionManager.inMemory() } as Context;
+  const restore = (...ids: string[]) => app.records.restore(ctx, app.jobs, [], new Set(ids));
+  restore('live');
+  expect(pi.appendEntry).not.toHaveBeenCalled();
+  expect(pi.appendUsage).not.toHaveBeenCalled();
+  restore('deferred', 'charge');
+  restore('deferred', 'charge');
+  expect(pi.appendEntry).toHaveBeenCalledOnce();
+  expect(pi.appendUsage).toHaveBeenCalledExactlyOnceWith({ kind: 'subagent', ...charge });
+  expect([...app.anchors()]).toEqual(['live']);
 });

@@ -1,5 +1,4 @@
 import { randomUUID } from 'node:crypto';
-import { setImmediate as tick } from 'node:timers/promises';
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { captureHistory, historyFiles } from './history.ts';
 import { profiles, settings, select, choose } from './profiles.ts';
@@ -47,6 +46,10 @@ export class Agents {
   reload(ctx = this.ctx) {
     this.registry = profiles(this.cwd, !!ctx?.isProjectTrusted());
     return [...this.registry.values()];
+  }
+  *anchors() {
+    for (const j of this.jobs.values()) if (j.anchor) yield j.anchor;
+    yield* this.records.anchors();
   }
   restore(ctx: Context, entries = ctx.sessionManager.getBranch(), path?: Set<string>) {
     this.ctx = ctx;
@@ -258,9 +261,9 @@ export class Agents {
     try {
       signal.throwIfAborted();
       j.status = 'running'; j.startedAt = Date.now();
-      // Pi refreshes its footer from the full session when the leaf changes.
-      // Admit a TUI burst in one turn so its startup records share a paint.
-      await (ctx.mode === 'tui' ? tick() : this.launchTurn());
+      // Batch TUI starts to share Pi’s full-history footer scan, but let
+      // input through between batches even with hundreds of free slots.
+      await this.launchTurn(ctx.mode === 'tui' ? 128 : 1);
       signal.throwIfAborted();
       const { run } = await runner();
       signal.throwIfAborted();
@@ -343,21 +346,29 @@ export class Agents {
     return !!(this.closing || this.settling || this.pending.size || this.active.size || this.hub?.root.box?.first());
   }
   running(scope: 'all' | 'headless' = 'all') {
-    return [...this.active].filter(j => scope === 'all' || !root(j).program);
+    return scope === 'all' ? [...this.active] : [...this.active].filter(j => !root(j).program);
+  }
+  private headless() {
+    for (const j of this.active) if (!root(j).program) return true;
+    return false;
   }
   async waitForAll(scope: 'all' | 'headless' = 'all') {
-    while (this.running(scope).length) await Promise.all(this.running(scope).map(j => j.done));
+    while (this.active.size) {
+      const jobs = this.running(scope);
+      if (!jobs.length) break;
+      await Promise.all(jobs.map(j => j.done));
+    }
   }
   settled() {
     // A standalone compact settles a run before its continuation.
-    if (this.deadline && this.running('headless').length) return;
+    if (this.deadline && this.headless()) return;
     clearTimeout(this.deadline);
     this.deadline = undefined;
   }
   async drain() {
     const box = this.hub.root.box!;
     const minutes = this.settings.headlessWaitMinutes;
-    while (!this.closing && !box.first() && this.running('headless').length) {
+    while (!this.closing && !box.first() && this.headless()) {
       if (minutes) this.deadline ??= setTimeout(() => {
         for (const j of this.running('headless')) this.stop(j, 'session_end');
       }, minutes * 60_000);

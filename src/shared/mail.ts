@@ -48,12 +48,27 @@ export class Inbox {
   readonly queued = new Set<Letter>();
   private bySender = new Map<string, Set<Letter>>();
   readonly readers = new Set<() => void>();
+  private filtered?: Map<string | undefined, Map<() => void, number>>;
+  private order = 0;
+  private indexed = 0;
   readonly bare = new Set<() => void>();
   steering?: () => boolean;
   wake?: () => void;
   changed?: () => void;
   closed = false;
 
+  indexReader(id: string | undefined, read: () => void) {
+    const index = (this.filtered ??= new Map());
+    let group = index.get(id);
+    if (!group) index.set(id, (group = new Map()));
+    group.set(read, this.order++);
+    this.indexed++;
+    return () => {
+      if (!group.delete(read)) return;
+      if (!group.size) index.delete(id);
+      this.indexed--;
+    };
+  }
   first(id?: string) {
     const queue = id === undefined ? this.queued : this.bySender.get(id);
     if (queue) for (const item of queue) if (!item.source.away) return item;
@@ -78,11 +93,27 @@ export class Inbox {
     let index = this.bySender.get(from);
     if (!index) this.bySender.set(from, (index = new Set()));
     index.add(item);
-    this.signal();
+    this.signal(item);
   }
-  signal() {
-    for (const read of this.readers) read();
-    if (this.first()) this.wake?.();
+  signal(item?: Letter) {
+    // A wildcard competes only with this sender's oldest reader. Older
+    // extension versions register in the global Set alone: keep its order.
+    let readers: Iterable<() => void> | undefined = this.readers;
+    if (item && this.readers.size === this.indexed) {
+      const any = this.filtered?.get(undefined), from = this.filtered?.get(item.message.from);
+      if (any && from) {
+        const [wildcard, a] = any.entries().next().value!;
+        const [targeted, b] = from.entries().next().value!;
+        (a < b ? wildcard : targeted)();
+        // If steering interrupted the winner, let the next reader try.
+        if (!this.queued.has(item)) readers = undefined;
+      } else readers = (any ?? from)?.keys();
+    }
+    if (readers) for (const read of readers) {
+      read();
+      if (item && !this.queued.has(item)) break;
+    }
+    if (this.wake && this.first()) this.wake();
     this.changed?.();
   }
   remove(item: Letter, sent = true) {

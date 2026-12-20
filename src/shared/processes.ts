@@ -1,13 +1,15 @@
 import { legacyExcludes } from './exclusions.ts';
-import { CACHE_WARMING_MINIMUM_EXPECTED_SAVINGS, registerSessionResourceCleanup } from '@earendil-works/pi-ai';
+import { CACHE_WARMING_MINIMUM_EXPECTED_SAVINGS, registerSessionResourceCleanup, type JsonObject } from '@earendil-works/pi-ai';
 import {
   DEFAULT_MAX_BYTES,
   defineTool,
   type ExtensionAPI,
   type ExtensionContext,
+  type SessionEntry,
   type ToolDefinition,
 } from '@earendil-works/pi-coding-agent';
 import { Type } from 'typebox';
+import { ancestors } from './branch.ts';
 import { snapshots } from './snapshots.cjs';
 import { Inbox, cancelTree, subtree } from './mail.ts';
 import { delivery } from './delivery.ts';
@@ -21,6 +23,7 @@ type Jobs = {
   expectsNotice(): boolean;
   target(id: string, who: Lineage): Target | undefined;
   rows(who: Lineage): Iterable<object>;
+  anchors?(): Iterable<string>;
   navigate(path: Set<string>): Promise<void>;
   install(pi: ExtensionAPI, who: () => Lineage): void;
 };
@@ -30,6 +33,19 @@ const ok = Type.Object({ id });
 function result<T extends object>(structuredContent: T) {
   const text = JSON.stringify(structuredContent);
   return { content: [{ type: 'text' as const, text }], details: {}, structuredContent: JSON.parse(text) };
+}
+// Views contain optional fields and nested usage records. Keep JSON's
+// normalization and isolation without copying immutable log/result strings.
+function detached(row: object) {
+  const copy: JsonObject = {};
+  for (const [key, value] of Object.entries(row)) {
+    if (typeof value === 'string' || typeof value === 'boolean') copy[key] = value;
+    else {
+      const json = JSON.stringify(value);
+      if (json !== undefined) copy[key] = JSON.parse(json);
+    }
+  }
+  return copy;
 }
 function reply(r: Awaited<ReturnType<typeof wait>>) {
   const results = r.results;
@@ -44,14 +60,18 @@ function reply(r: Awaited<ReturnType<typeof wait>>) {
       const { id, state, reason, exitCode, invocation } = row as Record<string, unknown>;
       return { id, state, reason, exitCode, invocation };
     });
-    const short = { event: r.event, results: states, truncated: true };
-    const text =
-      Buffer.byteLength(JSON.stringify(short)) <= DEFAULT_MAX_BYTES
-        ? short
-        : { event: r.event, count: results.length, truncated: true, details: 'Results exceed the message size limit.' };
-    return { ...result(text), structuredContent: JSON.parse(JSON.stringify(r)) };
+    const { event } = r;
+    let text = JSON.stringify({ event, results: states, truncated: true });
+    if (Buffer.byteLength(text) > DEFAULT_MAX_BYTES)
+      text = JSON.stringify({ event, count: results.length, truncated: true, details: 'Results exceed the message size limit.' });
+    const structuredContent = { event, results: results.map(detached) };
+    return { content: [{ type: 'text' as const, text }], details: {}, structuredContent };
   }
   return result(r);
+}
+
+function* newest(entries: SessionEntry[]) {
+  for (let i = entries.length - 1; i >= 0; i--) yield entries[i];
 }
 
 // Managers own the records. The shared tools only resolve a target at the
@@ -65,6 +85,7 @@ export class Processes {
   agents?: Agents;
   jobs?: Jobs;
   private starting?: string | null;
+  private checked?: { leaf: string | null; moved: boolean };
   private outer?: { entry: string; calls: Set<string> };
   private sessionName?: string;
   private createdAt?: number;
@@ -91,9 +112,15 @@ export class Processes {
       if (e.missCost - e.warmCost >= CACHE_WARMING_MINIMUM_EXPECTED_SAVINGS &&
           (this.agents?.expectsNotice() || this.jobs?.expectsNotice())) return { action: 'warm' };
     });
+    // Providers can reuse call IDs on later turns of one run.
+    pi.on('turn_start', () => { this.outer = undefined; });
     // Record the enclosing request before tools can append acceptance records.
     pi.on('tool_call', (e, c) => {
-      if (e.parentToolCallId || this.outer?.calls.has(e.toolCallId)) return;
+      if (e.parentToolCallId) {
+        if (this.outer?.calls.has(e.parentToolCallId)) this.outer.calls.add(e.toolCallId);
+        return;
+      }
+      if (this.outer?.calls.has(e.toolCallId)) return;
       const leaf = c.sessionManager.getLeafEntry();
       if (leaf?.type === 'message' && leaf.message.role === 'assistant') {
         this.outer = {
@@ -102,14 +129,21 @@ export class Processes {
         };
       }
     });
+    pi.on('tool_execution_end', e => {
+      if (e.parentToolCallId) this.outer?.calls.delete(e.toolCallId);
+    });
     pi.on('session_before_tree', ({ preparation }) => {
       this.starting = preparation.oldLeafId;
+      this.checked = undefined;
     });
     pi.on('session_tree', async (_, next) => {
       this.starting = undefined;
+      this.checked = undefined;
       this.outer = undefined;
-      const entries = next.sessionManager.getBranch();
-      const path = new Set(entries.map(e => e.id));
+      // Agents need the ordered branch for replay. Jobs alone can stop at
+      // the oldest anchor. Never retain an index of the entire conversation.
+      const entries = this.agents && next.sessionManager.getBranch();
+      const path = this.branchAnchors(next, entries);
       const history = this.agents?.restore(next, entries, path);
       const cleanup = this.jobs?.navigate(path);
       // A letter can outlive the sender's live record in any inbox, including
@@ -139,22 +173,43 @@ export class Processes {
     };
     pi.on('session_shutdown', close);
   }
+  private branchAnchors(ctx: ExtensionContext, entries?: SessionEntry[]) {
+    // Independently loaded older managers expect a complete membership set.
+    if ((this.agents && !this.agents.anchors) || (this.jobs && !this.jobs.anchors))
+      return new Set((entries ?? ctx.sessionManager.getBranch()).map(e => e.id));
+    const needed = new Set(this.agents?.anchors());
+    for (const id of this.jobs?.anchors?.() ?? []) needed.add(id);
+    for (const line of subtree(this.root)) {
+      if (line.box) for (const { source } of line.box.queued) if (source.anchor) needed.add(source.anchor);
+    }
+    const path = new Set<string>();
+    if (!needed.size) return path;
+    for (const { id } of entries ? newest(entries) : ancestors(ctx.sessionManager)) {
+      if (needed.has(id)) path.add(id);
+      if (path.size === needed.size) break;
+    }
+    return path;
+  }
   // Pi moves the leaf before awaiting session_tree handlers in order. A veto
   // leaves the old leaf on the path and emits no session_tree at all.
   moved() {
     if (this.starting === undefined) return false;
     const sm = this.ctx.sessionManager;
-    let id = sm.getLeafId();
-    while (id && id !== this.starting) id = sm.getEntry(id)?.parentId ?? null;
-    if (id !== this.starting) return true;
+    const leaf = sm.getLeafId();
+    // Parent links are immutable. Recheck idle/veto state, not the same
+    // path for every completion while earlier navigation handlers run.
+    if (!this.checked || this.checked.leaf !== leaf) {
+      let id = leaf;
+      while (id && id !== this.starting) id = sm.getEntry(id)?.parentId ?? null;
+      this.checked = { leaf, moved: id !== this.starting };
+    }
+    if (this.checked.moved) return true;
     if (this.ctx.isIdle() || this.ctx.signal) this.starting = undefined;
     return false;
   }
   position(call: string) {
     const outer = this.outer;
-    return outer && (outer.calls.has(call) || outer.calls.has(call.split('/')[0]))
-      ? outer.entry
-      : (this.ctx.sessionManager.getLeafId?.() ?? null);
+    return outer?.calls.has(call) ? outer.entry : (this.ctx.sessionManager.getLeafId?.() ?? null);
   }
   check(who: Lineage) {
     if (this.closed || !who || who.done || who.cancelled || who.away || this.moved())

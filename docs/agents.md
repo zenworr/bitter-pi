@@ -144,6 +144,8 @@ In `processes()` results, `ownUsage` covers the agent alone and `usage` includes
 
 ## Integration
 
+Subagents share the parent’s configured providers and virtual model routes. Pi 1.10 exposes the model registry to extensions but not the runtime that the SDK needs to start a child session. The [Agents extension](../src/agents/runner.ts) reads one private field, `ModelRegistry.runtime`. If that runtime isn’t available, the subagent fails to start rather than switching providers or credentials.
+
 When embedding Pi, bind [`commandContextActions.waitForIdle`](jobs.md#integration) to `() => session.waitForIdle()`. Otherwise, a cancelled `/tree` move can delay messages until the next turn.
 
 Extensions can call `pi.events.emit('bitter-pi:agents:status', callback)` for a synchronous `{ busy: boolean }` response. Queued, running and finishing agents and pending notices count as busy.

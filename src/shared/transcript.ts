@@ -8,7 +8,8 @@ export const transcriptDescription = 'Read-only JSONL path and row count, oldest
 
 export async function* transcript(entries: Iterable<SessionEntry>, stats: { count: number }, signal: AbortSignal) {
   // FileHandle.writeFile consumes each chunk before asking for the next.
-  const buffer = Buffer.allocUnsafe(512 * 1024);
+  // A warm history export often appends only the last tool call.
+  const buffer = Buffer.allocUnsafe(Array.isArray(entries) && entries.length < 16 ? 8192 : 512 * 1024);
   let used = 0;
   let start = performance.now();
   for (const entry of entries) {

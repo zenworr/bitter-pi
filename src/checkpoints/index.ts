@@ -1,4 +1,4 @@
-import { getCurrentTools, registerSessionResourceCleanup, toToolDeclaration, type SystemMessage } from '@earendil-works/pi-ai';
+import { getCurrentTools, registerSessionResourceCleanup, toToolDeclaration } from '@earendil-works/pi-ai';
 import {
   buildSessionProjection,
   convertToLlm,
@@ -8,6 +8,7 @@ import {
   type ExtensionAPI,
   type ExtensionContext,
   type SessionEntry,
+  type ToolInfo,
 } from '@earendil-works/pi-coding-agent';
 import {
   billingStop,
@@ -39,7 +40,8 @@ function lookup(path: Iterable<SessionEntry>, cache?: Replay) {
   let disabled: string | undefined;
   for (const e of path) {
     if (!cut) {
-      if (e.id === cache?.leaf && !cached && !disabled && !edited.size) return cache.saved;
+      // Without a native cut, edits and recovery records cannot change the result.
+      if (e.id === cache?.leaf && (cache.saved === null || (!cached && !disabled && !edited.size))) return cache.saved;
       if (e.type === 'context_edit') edited.add(e.targetId);
       if (e.type === 'custom' && e.customType === rejectedType) disabled ??= (e.data as { id: string })?.id;
       if (!cached && e.type === 'custom' && e.customType === handoffType) cached = e.data as typeof cached;
@@ -76,6 +78,7 @@ function matches(saved: Checkpoint | null, summary?: string) {
 // Only inspect new entries. Ordinary turns can follow the snapshot, but edits,
 // another cut, system changes or leaving the branch invalidate its prefix.
 function unchanged(sm: ExtensionContext['sessionManager'], anchor: string, allowSystem = false) {
+  if (sm.getLeafId() === anchor) return true;
   for (const e of ancestors(sm)) {
     if (e.id === anchor) return true;
     if (
@@ -92,19 +95,16 @@ function unchanged(sm: ExtensionContext['sessionManager'], anchor: string, allow
 // Fold the same tool deltas for chat and compaction, even when the last change
 // falls in the retained tail. Only declarations, never tail content, move up.
 type Messages = ContextWithSystemEvent['messages'];
-function projectTools(pi: ExtensionAPI, messages: Messages, all?: Messages, hidden?: string[]) {
-  const systems = (all ?? messages).filter((m): m is SystemMessage => m.role === 'system');
-  if (!systems.length || (!all && !systems.some((m, i) => m.toolsRemoved?.length || (i && m.toolsAdded?.length)))) return;
-  const registered = new Map(pi.getAllTools().map((t) => [t.name, t]));
-  const active = all ? new Set(pi.getActiveTools()) : undefined;
-  const tools = getCurrentTools(systems).flatMap((t) => {
-    if (active && (!active.has(t.name) || hidden?.includes(t.name))) return [];
+function projectTools(registry: ToolInfo[], messages: Messages, all = messages, active?: Set<string>) {
+  const registered = new Map(registry.map((t) => [t.name, t]));
+  const tools = getCurrentTools(all).flatMap((t) => {
+    if (active && !active.has(t.name)) return [];
     const live = registered.get(t.name);
     if (!live) return [];
     // Pi 1.10's registry omits constrainedSampling and loadout descriptions.
     // Rebuilding an unchanged declaration changes the provider's cache key.
     // Only refresh a stale schema (e.g. /compact before the first turn after reload).
-    if (all && JSON.stringify(t.parameters) !== JSON.stringify(live.parameters)) return [toToolDeclaration(live)];
+    if (active && JSON.stringify(t.parameters) !== JSON.stringify(live.parameters)) return [toToolDeclaration(live)];
     return [t];
   });
   let head = true;
@@ -127,7 +127,11 @@ function nativePrefix(
   // Project only the active range, not months of archived messages.
   const last = path.findLast(e => e.type === 'compaction');
   const boundary = last ? path.findLastIndex(e => e.id === last.firstKeptEntryId) : 0;
-  const { entries, messages: all } = buildSessionProjection(boundary > 0 ? path.slice(boundary) : path);
+  const range = boundary > 0 ? path.slice(boundary) : path;
+  // Supply the same index to both path walks in Pi's projection.
+  const byId = new Map<string, SessionEntry>();
+  for (const e of range) byId.set(e.id, e);
+  const { entries, messages: all } = buildSessionProjection(range, undefined, byId);
   // Direct requests bypass Pi's context hook. Use the same handoff as its text summarizer.
   const summary = entries[0]?.messages.find((m) => m.role === 'compactionSummary');
   if (summary && previousSummary) summary.summary = previousSummary;
@@ -142,12 +146,21 @@ function nativePrefix(
     if (remaining <= 0 && cut >= 0) break;
   }
   if (remaining > 0 || cut <= 0) return;
-  const prefix = entries.slice(0, cut).flatMap((e) => e.messages);
+  // Pi already flattened the projection. Count back over the short retained tail.
+  let end = all.length;
+  for (let i = cut; i < entries.length; i++) end -= entries[i].messages.length;
+  const prefix = all.slice(0, end);
   if (!prefix.some((m) => m.role === 'user' || m.role === 'toolResult')) return;
 
-  projectTools(pi, prefix, all, hidden);
+  const system = prefix.some(m => m.role === 'system');
+  const registry = system || summary ? pi.getAllTools() : [];
+  if (system) {
+    const active = new Set(pi.getActiveTools());
+    for (const name of hidden ?? []) active.delete(name);
+    projectTools(registry, prefix, all, active);
+  }
   // Agents can provide history(id) without access to the current branch.
-  const note = summary && pi.getAllTools().some(t => t.name === 'history' && t.description.startsWith(branchHistory))
+  const note = summary && registry.some(t => t.name === 'history' && t.description.startsWith(branchHistory))
     ? addHistoryNote(pi, prefix) : undefined;
   return { messages: convertToLlm(prefix), note, firstKeptEntryId: entries[cut].sourceEntry.id };
 }
@@ -259,8 +272,16 @@ export default function checkpoints(pi: ExtensionAPI) {
   }
   pi.on('context_with_system', async ({ messages }, ctx) => {
     if (branchChanged(ctx)) return;
-    projectTools(pi, messages);
-    const message = messages.find((m) => m.role === 'compactionSummary');
+    // Ordinary turns need only one scan, no tool registry or transcript copies.
+    let message, system = false, refresh = false;
+    for (let i = 0; i < messages.length; i++) {
+      const m = messages[i];
+      if (m.role === 'compactionSummary') message ??= m;
+      if (m.role !== 'system') continue;
+      if (m.toolsRemoved?.length || (system && m.toolsAdded?.length)) refresh = true;
+      system = true;
+    }
+    if (refresh) projectTools(pi.getAllTools(), messages);
     const saved = current(ctx);
     if (saved === false || !matches(saved, message?.summary) || (saved && !ctx.model)) {
       ctx.ui.notify(unavailable, 'error');
@@ -296,6 +317,7 @@ export default function checkpoints(pi: ExtensionAPI) {
       return ctx.abort();
     }
     inserted = sent;
+    return payload;
   });
 
   pi.on('message_end', ({ message }, ctx) => {

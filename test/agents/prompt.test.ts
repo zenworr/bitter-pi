@@ -119,3 +119,45 @@ it('fails closed on absent, denied or stale grants, even if a leaf id is reused'
   job.profile.disallowedTools = ['history'];
   expect(inherited(job)).toBe('');
 });
+
+it('bounds inherited projection by the newest retained range across older compactions and acceptance bursts', () => {
+  const sm = SessionManager.inMemory(project);
+  const user = (content: string) => sm.appendMessage({ role: 'user', content, timestamp: 0 });
+  for (let i = 0; i < 200; i++) user('summarized');
+  const kept = user('original');
+  sm.appendCompaction('old summary', kept, 10);
+  sm.appendContextEdit(kept, { content: 'old edit' });
+  sm.appendCompaction('latest', kept, 20);
+  sm.appendContextEdit(kept, { content: 'visible' });
+  sm.appendContextEdit(user('removed'), null);
+  const reads = vi.spyOn(sm, 'getEntry'), branches = vi.spyOn(sm, 'getBranch');
+  for (let i = 0; i < 40; i++) {
+    sm.appendCustomEntry('subagents:record', { id: i });
+    expect(inherited(grant(sm))).toBe('# Parent Conversation Context\n[Summary]: latest\n\n[User]: visible\n\n---\n# Your Task (below)\n');
+  }
+  expect(branches).not.toHaveBeenCalled();
+  expect(reads.mock.calls.length).toBeLessThan(400);
+});
+
+it('never inherits another manager’s text via a shared trailing custom entry', () => {
+  const a = SessionManager.inMemory(project);
+  a.appendMessage({ role: 'user', content: 'private', timestamp: 0 });
+  a.appendCustomEntry('subagents:record', {});
+  const [message, tail] = a.getEntries();
+  const b = SessionManager.inMemory(project, undefined, [
+    { ...message, type: 'message', message: { role: 'user', content: 'own', timestamp: 0 } }, tail,
+  ]);
+  expect(inherited(grant(a))).toContain('private');
+  expect(inherited(grant(b))).toBe('# Parent Conversation Context\n[User]: own\n\n---\n# Your Task (below)\n');
+});
+
+it('stops at a full cut without scanning any discarded turns', () => {
+  const sm = SessionManager.inMemory(project);
+  const user = (content: string) => sm.appendMessage({ role: 'user', content, timestamp: 0 });
+  user('discarded');
+  const cut = sm.appendCompaction('summary', null, 10);
+  user('new');
+  const reads = vi.spyOn(sm, 'getEntry');
+  expect(inherited(grant(sm))).toBe('# Parent Conversation Context\n[Summary]: summary\n\n[User]: new\n\n---\n# Your Task (below)\n');
+  expect(reads.mock.calls.at(-1)).toEqual([cut]);
+});

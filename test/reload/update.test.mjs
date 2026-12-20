@@ -9,7 +9,7 @@ import test from 'node:test';
 import { pathToFileURL } from 'node:url';
 
 const root = resolve(import.meta.dirname, '../..');
-const cli = join(root, 'node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js');
+const cli = join(root, 'node_modules/.bin/pi');
 const repo = 'github.com/fixture/reload';
 const empty = 'No activity on this branch';
 

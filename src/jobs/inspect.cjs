@@ -98,8 +98,12 @@ async function inspect(ctx, c, events) {
       scroll = column = 0;
       body = [];
     }
+    // A burst of job transitions needs one regroup per frame, not per event.
+    // Input must also see expiry before acting on a selection or confirmation.
+    let dirty = true;
     function update() {
-      if (disposed) return;
+      if (!dirty) return;
+      dirty = false;
       const id = detail ?? items[index]?.id;
       const snapshot = c.inspectAll();
       warning = snapshot.warning;
@@ -109,7 +113,6 @@ async function inspect(ctx, c, events) {
       const item = current();
       if (confirm && (!item || !stoppable(item))) confirm = false;
       invalidate();
-      tui.requestRender();
     }
     function dispose() {
       if (disposed) return;
@@ -117,12 +120,19 @@ async function inspect(ctx, c, events) {
       off();
     }
     const off = events.on(CHANGED, s => {
-      if (s && typeof s === "object" && "sessionId" in s && s.sessionId === ctx.sessionManager.getSessionId()) update();
+      if (disposed || !s || typeof s !== "object" || !("sessionId" in s) || s.sessionId !== ctx.sessionManager.getSessionId()) return;
+      const request = !dirty;
+      dirty = true;
+      // Establish a missing selection now, before another launch reorders it.
+      if (!current()) update();
+      if (request) tui.requestRender();
     });
     update();
+    tui.requestRender();
     return {
       capturesViewportInput: true, dispose, invalidate,
       render(w) {
+        update();
         const h = tui.terminal?.rows ?? 24, item = detail ? current() : undefined;
         // The existing activity widget already requests frames for live work.
         // Bytes can advance even for a split UTF-8 character.
@@ -229,6 +239,7 @@ async function inspect(ctx, c, events) {
         return lines = rows;
       },
       handleInput(data) {
+        update();
         const item = current();
         if (confirm) {
           confirm = false;

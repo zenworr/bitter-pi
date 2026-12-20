@@ -7,7 +7,7 @@ import { inspect } from "../../src/jobs/inspect.cjs";
 const job = (id, fields) => ({ id, label: id, startedAt: 1000, bytes: 0, state: "running", wake: "off", ...fields });
 const keys = { left: "tui.editor.cursorLeft", right: "tui.editor.cursorRight", enter: "tui.select.confirm", esc: "tui.select.cancel", home: "tui.editor.cursorLineStart", end: "tui.editor.cursorLineEnd" };
 async function fixture(...items) {
-  const terminal = { rows: 24 }, calls = { reads: [], stops: [], off: 0, paints: 0, done: 0 };
+  const terminal = { rows: 24 }, calls = { snapshots: 0, reads: [], stops: [], off: 0, paints: 0, done: 0 };
   let view, change;
   const theme = {
     fg: (color, s) => `\x1b[${({ accent: 36, success: 32, error: 31, warning: 33, dim: 2 })[color] ?? 39}m${s}\x1b[39m`,
@@ -22,7 +22,7 @@ async function fixture(...items) {
   const find = id => items.find(x => x.id === id);
   await inspect(ctx, {
     inspectItem: find,
-    inspectAll: () => ({ items: items.slice() }),
+    inspectAll() { calls.snapshots++; return { items: items.slice() }; },
     read(p) {
       calls.reads.push(p);
       return find(p.id);
@@ -218,4 +218,29 @@ test("height-aware paging preserves identity, ignores foreign events and closes 
   assert.equal(f.calls.off, 1);
   assert.equal(f.calls.done, 1);
   assert.deepEqual(f.calls.stops, []);
+});
+
+test('bursts regroup once before render or input, including expiry during a stop confirmation', async () => {
+  const f = await fixture(job('old'), job('selected'));
+  f.draw();
+  const before = f.calls.snapshots;
+  for (let n = 0; n < 1000; n++) { f.items.push(job(`new${n}`)); f.change(); }
+  assert.equal(f.calls.snapshots, before);
+  assert.match(f.draw(), /1001\/1002[\s\S]*› ▶ selected/);
+  assert.equal(f.calls.snapshots, before + 1);
+  f.press('enter', 'x');
+  f.items.splice(1, 1);
+  f.change();
+  f.press('y');
+  assert.deepEqual(f.calls.stops, []);
+  assert.match(f.draw(), /1\/1001[\s\S]*› ▶ new999/);
+});
+
+test('an empty inspector selects the first arrival even during a burst', async () => {
+  const f = await fixture();
+  f.items.push(job('first'));
+  f.change();
+  f.items.push(job('second'));
+  f.change();
+  assert.match(f.draw(), /2\/2[\s\S]*› ▶ first/);
 });

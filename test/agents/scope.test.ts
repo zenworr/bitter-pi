@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from '@earendil-works/pi-ai';
-import { createAgentSession, ModelRuntime, SessionManager, type AgentSession, type ToolDefinition } from '@earendil-works/pi-coding-agent';
+import { createAgentSession, DefaultResourceLoader, ModelRuntime, SessionManager, type AgentSession, type ToolDefinition } from '@earendil-works/pi-coding-agent';
 import { Type } from 'typebox';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { inChild } from '../../src/shared/children.ts';
@@ -109,7 +109,15 @@ it('keeps isolated sessions free of extensions, skills, prompts, and context fil
   file(join(cwd, '.pi/skills/probe.md'), '---\nname: probe\ndescription: hidden\n---\nprobe');
   for (const path of ['AGENTS.md', '.pi/APPEND_SYSTEM.md', '.pi/SYSTEM.md', '.pi/prompts/test.md'])
     file(join(cwd, path), 'NOT IN PROMPT');
+  const discover = vi.spyOn(DefaultResourceLoader.prototype, 'reload');
   const child = await open({ isolated: true, tools: ['read'] });
+  const second = await open({ isolated: true, tools: ['read'], disallowedTools: ['read'] });
+  expect(discover).not.toHaveBeenCalled();
+  expect(second.active()).toEqual([]);
+  const before = second.loader.getExtensions().runtime;
+  expect(before).not.toBe(child.loader.getExtensions().runtime);
+  await second.loader.reload();
+  expect(second.loader.getExtensions().runtime).not.toBe(before);
   expect(child.active()).toEqual(['read']);
   expect(child.loader.getExtensions().extensions).toEqual([]);
   expect(child.loader.getSkills().skills).toEqual([]);

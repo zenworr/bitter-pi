@@ -2,12 +2,13 @@
 const sessions = new Map();
 const key = (target) => target.tabId ?? target.targetId;
 function emit(s, packet) {
-  for (const [client, listening] of s.clients) if (listening) client.post(packet);
+  for (const client of s.subscribers) client.post(packet);
 }
 function forget(s, reason) {
   for (const id of s.ids) if (sessions.get(id) === s) sessions.delete(id);
   if (reason) emit(s, { ...s.target, method: 'debugger.onDetach', params: { reason } });
   s.clients.clear();
+  s.subscribers.clear();
 }
 function detach(s) {
   return (s.closing ??= s.ready.then(async () => {
@@ -22,6 +23,7 @@ function detach(s) {
 }
 export function disconnect(client) {
   for (const s of sessions.values()) {
+    if (client) s.subscribers.delete(client);
     if (!client || (s.clients.delete(client) && !s.clients.size)) detach(s).catch(() => forget(s));
   }
 }
@@ -31,7 +33,7 @@ chrome.debugger.onDetach.addListener((target, reason) => {
 });
 chrome.debugger.onEvent.addListener((source, method, params) => {
   const s = sessions.get(key(source));
-  if (s && !s.closing) emit(s, { ...source, method, params });
+  if (s?.subscribers.size && !s.closing) emit(s, { ...source, method, params });
 });
 
 let discovery;
@@ -40,7 +42,7 @@ function attach(target, targets) {
   if (!info || info.url.startsWith(chrome.runtime.getURL(''))) throw Error('Target unavailable');
   // Chrome exposes two IDs for a tab, but allows only one attachment.
   const ids = [info.id, info.tabId].filter((id) => id != null);
-  const s = { target, ids, clients: new Map() };
+  const s = { target, ids, clients: new Set(), subscribers: new Set() };
   s.ready = chrome.debugger.attach(target, '1.3').catch((err) => {
     forget(s);
     throw err;
@@ -83,7 +85,8 @@ export async function run({ method, params, tabId, targetId, sessionId }, client
   }
   if (method === 'debugger.detach') return s && detach(s);
   const subscribe = method === 'debugger.events';
-  if (subscribe || !s.clients.has(client)) s.clients.set(client, subscribe);
+  s.clients.add(client);
+  if (subscribe) s.subscribers.add(client);
   // Don't queue behind a pending reply: a paused evaluation may need a resume.
   await s.ready;
   if (!client.active()) return;

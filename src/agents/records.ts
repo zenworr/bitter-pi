@@ -64,6 +64,10 @@ export class Records {
   disposed = false;
   constructor(private pi: ExtensionAPI) {}
 
+  *anchors() {
+    for (const j of this.deferred.keys()) if (j.anchor) yield j.anchor;
+    yield* this.charges.keys();
+  }
   withSaved(live: Job[]): RecordData[] {
     if (this.moving()) return [];
     if (!this.saved.size) return live;

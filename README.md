@@ -84,13 +84,9 @@ Bash can run a process in the background. It can’t, on its own, wake an idle P
 
 ## Performance
 
-Median time to edit a file and verify the change over 22 prompts on Linux, excluding model and network latency. Each simulated exchange in the saved conversation contains four messages.
+We tested Pi with 760 subagents and 240 jobs running together in a 4.12 GB conversation with 1,800 compactions. We measured the longest wait for a screen update in each of three runs per version. The median fell from 1,006 ms in 1.1.2 to 576 ms. At this scale the terminal can still pause for over half a second.
 
-| Previous exchanges | Stock Pi | Bitter Pi 1.0.0 |
-| ---: | ---: | ---: |
-| 1,000 | 85 ms | 98 ms |
-| 10,000 | 195 ms | 218 ms |
-| 100,000 | 2.42 s | 2.60 s |
+The test uses Pi’s real terminal, local files and processes, and scripted model replies. [See the workload, timings and memory use](benchmarks/README.md#terminal-responsiveness).
 
 In a separate [Browser benchmark](benchmarks/README.md#browser), Code Mode sent the model about 40 KB of text for a preview of an 8,193-node accessibility tree, 83 bytes for two counts and a button name, or about 120 bytes for the path to the complete file.
 

@@ -12,8 +12,16 @@ test("store_keys lists only current-branch keys and their JSON storage cost", as
   assert.equal(tool.outputSchema.type, "array");
 
   const entry = (set, deleted = []) => ({ type: "custom", customType: "codemode-store", data: { set, delete: deleted } });
-  const branch = [];
-  const ctx = { sessionManager: { getBranch: () => branch } };
+  const entries = new Map();
+  let leaf;
+  function append(...writes) {
+    for (const write of writes) {
+      leaf = { ...write, id: String(entries.size), parentId: leaf?.id ?? null };
+      entries.set(leaf.id, leaf);
+    }
+    return leaf;
+  }
+  const ctx = { sessionManager: { getLeafEntry: () => leaf, getEntry: id => entries.get(id) } };
   async function check(expected) {
     const result = await tool.execute("id", {}, undefined, undefined, ctx);
     assert.deepEqual(result.structuredContent, expected);
@@ -21,9 +29,19 @@ test("store_keys lists only current-branch keys and their JSON storage cost", as
   }
   await check([]);
   const value = { nested: ["PRIVATE\n🌱", null] };
-  branch.push(entry({ "🔑": 0, gone: "PRIVATE" }), entry({ "🔑": value }, ["gone"]),
-    { ...entry({ unrelated: 1 }), customType: "other" }, entry("invalid"), entry({ bad: true }, [1]));
+  const fork = append(entry({ "🔑": 0, gone: "PRIVATE" }));
+  append({ type: "compaction" });
+  await check([{ key: "🔑", chars: 3 }, { key: "gone", chars: 13 }]);
+  append(entry({ "🔑": value }, ["gone"]), { ...entry({ unrelated: 1 }), customType: "other" },
+    { type: "custom", customType: "codemode-store" }, entry("invalid"), entry({ bad: true }, [1]));
   await check([{ key: "🔑", chars: 2 + JSON.stringify(value).length }]);
-  branch.splice(0, branch.length, entry({ ["__proto__"]: false }));
-  await check([{ key: "__proto__", chars: 14 }]);
+  leaf = fork;
+  append(entry({ b: null, "🔑": 12 }, ["gone"]), entry({ bad: true }, ["b", 1]));
+  await check([{ key: "🔑", chars: 4 }, { key: "b", chars: 5 }]);
+  append(entry({ "🔑": "\n" }, ["🔑"]));
+  await check([{ key: "b", chars: 5 }, { key: "🔑", chars: 6 }]);
+  leaf = undefined;
+  await check([]);
+  append(entry({ ["__proto__"]: false }), entry([true]));
+  await check([{ key: "__proto__", chars: 14 }, { key: "0", chars: 5 }]);
 });

@@ -1,3 +1,4 @@
+import { addAbortListener } from 'node:events';
 import { closeSync, openSync, rmSync, writeFileSync } from 'node:fs';
 import { createConnection, type Socket } from 'node:net';
 import { homedir } from 'node:os';
@@ -22,7 +23,7 @@ const schema = {
 export default function browser(pi: ExtensionAPI) {
   let socket: Socket | undefined, dir: string | undefined, events: number | undefined;
   let sequence = 0;
-  const pending = new Map<number, PromiseWithResolvers<string>>();
+  const pending = new Map<number, PromiseWithResolvers<string | Buffer>>();
   const temp = (name: string) => join((dir ??= privateDir('browser')), name);
   function disconnect(reason: unknown) {
     socket?.destroy();
@@ -41,31 +42,44 @@ export default function browser(pi: ExtensionAPI) {
     }
   }
   // A cancelled tool can delay settlement indefinitely. Stop recording on abort.
-  pi.on('agent_start', (_, ctx) => { ctx.signal?.addEventListener('abort', cleanup, { once: true }); });
+  pi.on('agent_start', (_, ctx) => { if (ctx.signal) addAbortListener(ctx.signal, cleanup); });
   pi.on('agent_settled', cleanup);
   onSessionClose(pi, cleanup);
 
-  function receive(line: string) {
-    // Chromium emits compact JSON. Keep the original result intact for file output.
-    const prefix = /^\{"id":(\d+),"result":/.exec(line);
-    if (prefix) return pending.get(+prefix[1])?.resolve(line.slice(prefix[0].length, -1));
-    // Chrome puts the source before the event payload. Don't parse a full event just to copy it.
-    if (events !== undefined && /^\{"(?:tabId|targetId|sessionId)":/.test(line)) return writeFileSync(events, line + '\n');
-    const { id, error, result, method } = JSON.parse(line);
-    if (method && events !== undefined) writeFileSync(events, line + '\n');
-    else if (error && id == null) throw Error(error);
-    else if (error) pending.get(id)?.reject(Error(error.message));
-    else pending.get(id)?.resolve(JSON.stringify(result));
+  // Keep compact results and consecutive Chrome events in their original UTF-8 bytes.
+  function receive(data: Buffer) {
+    let logged = 0;
+    for (let start = 0, end; start < data.length; start = end + 1) {
+      end = data.indexOf(10, start);
+      // Only the ASCII envelope matters; the payload may contain multibyte text.
+      const head = data.toString('latin1', start, Math.min(start + 40, end));
+      if (events !== undefined && /^\{"(?:tabId|targetId|sessionId)":/.test(head)) continue;
+      if (events !== undefined && start > logged) writeFileSync(events, data.subarray(logged, start));
+      const prefix = /^\{"id":(\d+),"result":/.exec(head);
+      if (prefix) pending.get(+prefix[1])?.resolve(data.subarray(start + prefix[0].length, end - 1));
+      else {
+        const { id, error, result, method } = JSON.parse(data.toString('utf8', start, end));
+        if (method && events !== undefined) writeFileSync(events, data.subarray(start, end + 1));
+        else if (error && id == null) throw Error(error);
+        else if (error) pending.get(id)?.reject(Error(error.message));
+        else pending.get(id)?.resolve(JSON.stringify(result));
+      }
+      logged = end + 1;
+    }
+    if (events !== undefined && data.length > logged) writeFileSync(events, data.subarray(logged));
   }
   async function listen(s: Socket) {
-    let tail = '';
+    const tail: Buffer[] = [];
     try {
       for await (const chunk of s) {
         if (s !== socket) return;
-        const lines = chunk.split('\n');
-        lines[0] = tail + lines[0];
-        tail = lines.pop();
-        for (const line of lines) receive(line);
+        const end = chunk.lastIndexOf(10) + 1;
+        if (end) {
+          const lines = chunk.subarray(0, end);
+          receive(tail.length ? Buffer.concat([...tail, lines]) : lines);
+          tail.length = 0;
+        }
+        if (end < chunk.length) tail.push(chunk.subarray(end));
       }
       throw Error('Browser disconnected. Commands may have run.');
     } catch (e) {
@@ -119,43 +133,45 @@ export default function browser(pi: ExtensionAPI) {
       const nested = /\/\d+$/.test(call); // Pi gives nested calls the ID <caller>/<n>.
       const id = ++sequence;
       const { method, params } = request;
-      let text: string;
-      if (method === 'schema') text = JSON.stringify(schema);
+      let raw: string | Buffer;
+      if (method === 'schema') raw = JSON.stringify(schema);
       else {
         const payload = JSON.stringify({ ...request, id }) + '\n';
         if (Buffer.byteLength(payload) > 1024 * 1024) throw Error('Browser request exceeds 1 MiB');
-        if (timeoutMs) signal = AbortSignal.any([...(signal ? [signal] : []), AbortSignal.timeout(timeoutMs)]);
         signal?.throwIfAborted();
-        const reply = Promise.withResolvers<string>();
-        const abort = () => reply.reject(signal?.reason);
-        signal?.addEventListener('abort', abort);
+        const reply = Promise.withResolvers<string | Buffer>();
+        const timer = timeoutMs ? setTimeout(() => {
+          reply.reject(new DOMException('The operation was aborted due to timeout', 'TimeoutError'));
+        }, timeoutMs).unref() : undefined;
+        const abort = signal && addAbortListener(signal, () => reply.reject(signal.reason));
         pending.set(id, reply);
         try {
           if (method === 'debugger.events') events ??= openSync(temp('events.jsonl'), 'wx', 0o400);
           if (!socket) {
-            socket = createConnection(schema.socket).setEncoding('utf8');
+            socket = createConnection(schema.socket);
             void listen(socket);
           }
           socket.write(payload);
-          text = await reply.promise;
+          raw = await reply.promise;
         } finally {
-          signal?.removeEventListener('abort', abort);
+          clearTimeout(timer);
+          abort?.[Symbol.dispose]();
           pending.delete(id);
         }
       }
       let output: { path: string } | undefined;
       if (method === 'debugger.events') {
-        output = { ...JSON.parse(text), path: temp('events.jsonl') };
-      } else if (file || (!nested && method !== 'Page.captureScreenshot' && Buffer.byteLength(text) > DEFAULT_MAX_BYTES)) {
+        output = { ...JSON.parse(raw.toString()), path: temp('events.jsonl') };
+      } else if (file || (!nested && method !== 'Page.captureScreenshot' && Buffer.byteLength(raw) > DEFAULT_MAX_BYTES)) {
         const path = temp(`${id}.json`);
-        writeFileSync(path, text, { flag: 'wx', mode: 0o400 });
+        writeFileSync(path, raw, { flag: 'wx', mode: 0o400 });
         output = { path };
       } else if (method === 'Page.captureScreenshot') {
         const format = (params as { format?: string })?.format ?? 'png';
-        const block = { type: 'image' as const, mimeType: 'image/' + format, data: JSON.parse(text).data };
+        const block = { type: 'image' as const, mimeType: 'image/' + format, data: JSON.parse(raw.toString()).data };
         return { content: nested ? [] : [block], details: {}, structuredContent: block };
       }
-      if (output && !nested) text = JSON.stringify(output);
+      const text = output ? (nested ? '' : JSON.stringify(output)) : raw.toString();
       return { content: nested ? [] : [{ type: 'text' as const, text }], details: {}, structuredContent: output ?? JSON.parse(text) };
     },
   });

@@ -78,7 +78,17 @@ export function ui(pi: ExtensionAPI, app: API) {
     });
   });
 
+  // Mount immediately (including the first menu selection). Subsequent TUI
+  // transitions in the same burst need only one fleet scan before paint.
+  let pending = false;
+  function schedule() {
+    if (!terminal || (!total && !lastStatus)) return refresh();
+    if (pending) return;
+    pending = true;
+    queueMicrotask(() => { if (pending) refresh(); });
+  }
   function refresh() {
+    pending = false;
     if (!screen) return;
     render(app.active?.() ?? app.list().filter(active));
     updateMenu?.(app.withSaved(app.list()));
@@ -96,6 +106,7 @@ export function ui(pi: ExtensionAPI, app: API) {
   }
   pi.registerCommand('agents', { description: 'Manage agent runs and view profiles and settings', handler: (_, ctx) => open(ctx) });
   function dispose() {
+    pending = false;
     unsubscribe?.();
     unsubscribe = undefined;
     updateMenu = undefined;
@@ -104,5 +115,5 @@ export function ui(pi: ExtensionAPI, app: API) {
     view?.release();
     view = undefined;
   }
-  return { refresh, dispose };
+  return { refresh, schedule, dispose, cancel: () => { pending = false; } };
 }

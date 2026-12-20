@@ -4,7 +4,7 @@ import { transcriptCard } from './activity.ts';
 import { branchHistory, scriptExpiry } from './history-note.ts';
 import { transcriptDescription } from './transcript.ts';
 
-type Read = (ref: string, ctx: ExtensionToolContext, signal?: AbortSignal) => Promise<{ path: string; count: number }>;
+type Read = (ref: string, ctx: ExtensionToolContext, signal?: AbortSignal, owner?: string) => Promise<{ path: string; count: number }>;
 type Sources = { current?: Read; agent?: Read; shared?: boolean };
 
 // Only the first contributor registers the tool. A later one updates the
@@ -15,6 +15,14 @@ export function registerHistory(pi: ExtensionAPI, ctx: ExtensionContext, source:
   const request = { manager, source, joined: false };
   pi.events.emit(key, request);
   if (request.joined) return;
+  // Top-level call IDs are opaque and can themselves contain slashes.
+  const parents = new Map<string, string>();
+  pi.on('tool_execution_start', e => {
+    if (e.toolName === 'history' && e.parentToolCallId) parents.set(e.toolCallId, e.parentToolCallId);
+  });
+  pi.on('tool_execution_end', e => {
+    if (e.toolName === 'history') parents.delete(e.toolCallId);
+  });
   const off = pi.events.on(key, data => {
     const other = data as typeof request;
     if (other.manager !== manager) return;
@@ -55,8 +63,10 @@ export function registerHistory(pi: ExtensionAPI, ctx: ExtensionContext, source:
         const { id } = args as { id?: string };
         const read = id === undefined ? current : agent;
         if (!read) throw Error('History unavailable.');
-        const structuredContent = await read(id ?? call, context, signal);
-        const content = call.includes('/') ? [] : [{ type: 'text' as const, text: JSON.stringify(structuredContent) }];
+        const owner = parents.get(call);
+        // Older History extensions still derive scope from the original call ID.
+        const structuredContent = await read(id ?? call, context, signal, owner ?? '');
+        const content = owner ? [] : [{ type: 'text' as const, text: JSON.stringify(structuredContent) }];
         return { content, details: {}, structuredContent };
       },
     });

@@ -1,7 +1,7 @@
 import { isAscii } from 'node:buffer';
 import { messageRows } from '../shared/pi-transcript.mjs';
 
-/** @import { Entry, Row } from './types.ts' */
+/** @import { Entry } from './types.ts' */
 
 /** @param {Entry} header */
 export function session(header, path = '') {
@@ -28,38 +28,40 @@ export function prose(line) {
   return isAscii(line) ? e : JSON.parse(line.toString());
 }
 
-// A rename or edit can come last. Hold only projected values, keyed by
-// original entry ID, not the derived block or line ID.
-/** @param {Iterable<Entry | null>} entries @param {boolean} full @param {(row: Row) => Row | Buffer} [encode] */
-export function project(entries, full, encode = (row) => row) {
+// A rename or edit can come last, and edits apply to all blocks of an entry.
+/** @param {Iterable<Entry | null>} entries */
+export function metadata(entries) {
   /** @type {Set<string>} */
   const edited = new Set();
-  /** @type {{ id?: string; value: Row | Buffer }[]} */
-  const pending = [];
-  /** @type {string | undefined} */
-  let title;
-  /** @type {string | undefined} */
-  let parent;
-  const mode = full ? 'session' : 'prose';
-  let line = 0;
+  let title, parent, line = 0;
   for (const e of entries) {
     if (++line === 1) parent = e?.parentSession;
-    if (!e) continue;
-    if (e.type === 'session_info') title = e.name;
-    if (e.type === 'context_edit' && e.targetId) edited.add(e.targetId);
-    for (const row of messageRows(e, mode, e.id ?? 'line:' + line)) {
-      row.parentId = e.parentId;
-      pending.push({ id: e.id, value: encode(row) });
-    }
+    if (e?.type === 'session_info') title = e.name;
+    if (e?.type === 'context_edit' && e.targetId) edited.add(e.targetId);
   }
-  function* visible() {
-    if (parent && isAgentName(title)) return;
-    for (const { id, value } of pending) if (!id || !edited.has(id)) yield value;
-  }
-  return { title, edited, rows: visible() };
+  return { title, edited, child: !!parent && isAgentName(title) };
 }
 
-/** @param {Iterable<Entry>} entries */
-export function rows(entries, full = false) {
-  return project(entries, full).rows;
+/** @param {Entry} entry @param {boolean} full @param {number} line */
+export function* project(entry, full, line) {
+  for (const row of messageRows(entry, full ? 'session' : 'prose', entry.id ?? 'line:' + line)) {
+    row.parentId = entry.parentId;
+    yield row;
+  }
+}
+
+/** @param {Iterable<Entry | null>} entries @param {boolean} full @param {Set<string>} [edited] */
+export function* rows(entries, full = false, edited) {
+  if (!edited) {
+    if (!Array.isArray(entries)) entries = Array.from(entries);
+    const info = metadata(entries);
+    if (info.child) return;
+    edited = info.edited;
+  }
+  let line = 0;
+  for (const e of entries) {
+    line++;
+    if (!e || (e.id && edited.has(e.id))) continue;
+    yield* project(e, full, line);
+  }
 }

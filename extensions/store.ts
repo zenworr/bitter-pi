@@ -1,4 +1,4 @@
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { CodemodeStoreEntryData, ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 
 export default function (pi: ExtensionAPI) {
@@ -11,14 +11,18 @@ export default function (pi: ExtensionAPI) {
     outputSchema: Type.Array(Type.Object({ key: Type.String(), chars: Type.Integer() })),
     annotations: { readOnlyHint: true },
     async execute(_call, _args, _signal, _update, ctx) {
+      // Walk back without copying the entire branch, then replay writes in commit order.
+      const writes: CodemodeStoreEntryData[] = [];
+      const session = ctx.sessionManager;
+      for (let e = session.getLeafEntry(); e; e = e.parentId ? session.getEntry(e.parentId) : undefined) {
+        if (e.type === "custom" && e.customType === "codemode-store") writes.push(e.data as CodemodeStoreEntryData);
+      }
       const values = new Map<string, unknown>();
-      for (const entry of ctx.sessionManager.getBranch()) {
-        if (entry.type !== "custom" || entry.customType !== "codemode-store") continue;
-        const data = entry.data as { set: Record<string, unknown>; delete: string[] };
+      for (const data of writes.reverse()) {
         if (!data?.set || typeof data.set !== "object" || !Array.isArray(data.delete) ||
             !data.delete.every(key => typeof key === "string")) continue;
         for (const key of data.delete) values.delete(key);
-        for (const [key, value] of Object.entries(data.set)) values.set(key, value);
+        for (const key of Object.keys(data.set)) values.set(key, data.set[key]);
       }
       const structuredContent = Array.from(values, ([key, value]) => ({ key, chars: key.length + JSON.stringify(value).length }));
       return { content: [], details: {}, structuredContent };

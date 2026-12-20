@@ -8,6 +8,7 @@ const { snapshots } = require('../shared/snapshots.cjs');
 const { readOutput, capResult } = require('./output.cjs');
 const { outputFiles } = require('./files.cjs');
 const { run } = require('./run.cjs');
+const empty = Buffer.alloc(0);
 
 /** @import { ExtensionAPI, ExtensionContext, ExtensionToolContext, ToolDefinition } from '@earendil-works/pi-coding-agent' */
 /** @import { Lineage } from '../shared/children.ts' */
@@ -21,19 +22,21 @@ const { run } = require('./run.cjs');
 function controller(pi, programTools, install) {
   /** @type {Map<string, Job>} */ const records = new Map();
   /** @type {Set<Job>} */ const active = new Set();
+  // Branch changes hide work immediately, but shutdown must still drain it.
+  /** @type {Set<Job>} */ const detached = new Set();
   /** @type {Set<Job>} */ const pending = new Set();
   /** @type {Processes} */ let hub;
   /** @type {ReturnType<typeof roster> | undefined} */ let panel;
   const files = outputFiles();
   let sessionId = '';
   const spawnTurn = launchTurns();
+  /** @type {(() => void) | undefined} */ let drained;
   let scheduled = false, closing = false, uncertain = false;
 
-  const visible = () => [...active].filter(j => records.has(j.id)).concat([...pending]);
   /** @returns {Status} */
   function snapshot() {
-    return { sessionId, busy: !!(closing || active.size || pending.size || hub?.root.box?.first()),
-      visibleCount: panel ? 0 : visible().length };
+    return { sessionId, busy: !!(closing || active.size || detached.size || pending.size || hub?.root.box?.first()),
+      visibleCount: panel || closing ? 0 : active.size + pending.size };
   }
   function releasePanel() {
     if (!panel) return;
@@ -47,7 +50,7 @@ function controller(pi, programTools, install) {
       scheduled = false;
       if (closing) return;
       if (panel) {
-        try { panel.update(visible()); }
+        try { panel.update(active, pending); }
         catch { releasePanel(); }
       }
       pi.events.emit(CHANGED, snapshot());
@@ -92,12 +95,10 @@ function controller(pi, programTools, install) {
     const line = { id, parent, excludeTools: parent.excludeTools, depth: parent.depth,
       allowedSubagents: parent.allowedSubagents, box: script ? new mail.Inbox() : undefined,
       anchor: caller ? parent.anchor : hub.position(call) };
-    const { promise, resolve } = /** @type {PromiseWithResolvers<void>} */ (Promise.withResolvers());
     const createdAt = Date.now();
     /** @type {Job} */
     const j = { id, line, kind: script ? 'javascript' : 'bash', cwd: ctx.cwd, createdAt, label: p.label,
-      state: 'starting', done: promise,
-      tail: Buffer.alloc(0), bytes: 0, incomplete: false, wake: p.notify ? 'enabled' : 'off' };
+      state: 'starting', tail: empty, bytes: 0, incomplete: false, wake: p.notify ? 'enabled' : 'off' };
     if (p.timeoutSeconds) j.deadlineAt = createdAt + p.timeoutSeconds * 1000;
     records.set(id, j);
     for (let p = parent; p.parent; p = p.parent) {
@@ -107,7 +108,7 @@ function controller(pi, programTools, install) {
     mail.attach(line, () => { j.wake = 'off'; j.stop?.('cancelled'); });
     changed();
     function done() {
-      active.delete(j);
+      if (!active.delete(j)) detached.delete(j);
       if (j.reason === 'cleanup_error') uncertain = true;
       if (j.wake === 'enabled' && !line.away) {
         j.wake = 'pending'; pending.add(j);
@@ -115,8 +116,8 @@ function controller(pi, programTools, install) {
           j.wake = sent ? 'sent' : 'off'; pending.delete(j); changed();
         });
       } else mail.finish(line);
-      if (j.file) j.tail = Buffer.alloc(0);
-      resolve();
+      if (j.file) j.tail = empty;
+      if (drained && !active.size && !detached.size) drained();
       changed();
     }
     const out = files.stream(j);
@@ -172,13 +173,14 @@ function controller(pi, programTools, install) {
     for (const j of records.values()) {
       if (!j.line.anchor || path.has(j.line.anchor)) continue;
       records.delete(j.id);
+      if (active.delete(j)) detached.add(j);
       j.line.away = true;
       mail.cancelTree(j.line);
       removed.push(j);
     }
     // A cancelled program may still be draining a metered call when the
     // user returns. Its record stays discarded, but its charge belongs here.
-    for (const j of active) if (j.line.anchor && !records.has(j.id)) j.line.away = !path.has(j.line.anchor);
+    for (const j of detached) if (j.line.anchor) j.line.away = !path.has(j.line.anchor);
     for (const [anchor, charges] of parked) if (path.has(anchor)) {
       parked.delete(anchor);
       for (const charge of charges) pi.appendUsage(charge);
@@ -193,15 +195,17 @@ function controller(pi, programTools, install) {
     if (closing) return;
     closing = true;
     releasePanel();
-    const work = [...active];
-    for (const j of [...work, ...pending]) mail.cancelTree(j.line);
+    for (const j of [...active, ...detached, ...pending]) mail.cancelTree(j.line);
     records.clear();
-    if (work.length) {
-      const end = Promise.withResolvers();
-      const timer = setTimeout(end.resolve, 9000);
-      await Promise.race([Promise.all(work.map(j => j.done)), end.promise]);
+    if (active.size || detached.size) {
+      // Admission is closed. Only the last completion needs to wake shutdown.
+      /** @type {PromiseWithResolvers<void>} */ const end = Promise.withResolvers();
+      drained = end.resolve;
+      const timer = setTimeout(drained, 9000);
+      await end.promise;
       clearTimeout(timer);
-      if (active.size) uncertain = true;
+      drained = undefined;
+      if (active.size || detached.size) uncertain = true;
     }
     await files.clear();
     if (uncertain) hub.ctx.ui.notify('Job cleanup could not be confirmed.', 'warning');
@@ -215,6 +219,11 @@ function controller(pi, programTools, install) {
     // final usage still belongs to the selected path.
     pi.on('session_shutdown', () => { offDispose?.(); return shutdown(); });
     hub.jobs = {
+      *anchors() {
+        for (const j of records.values()) if (j.line.anchor) yield j.line.anchor;
+        for (const j of detached) if (j.line.anchor) yield j.line.anchor;
+        yield* parked.keys();
+      },
       expectsNotice() {
         for (const j of active) {
           if (j.wake === 'enabled' && !j.line.away && mail.recipient(j.line) === hub.root.box) return true;
@@ -228,7 +237,7 @@ function controller(pi, programTools, install) {
           for (const j of records.values()) yield target(j, who).view(false);
           return;
         }
-        for (const j of active) if (records.has(j.id) && !who.jobIds?.has(j.id)) yield target(j, who).view(false);
+        for (const j of active) if (!who.jobIds?.has(j.id)) yield target(j, who).view(false);
         for (const id of who.jobIds ?? []) {
           const j = records.get(id);
           if (j) yield target(j, who).view(false);
@@ -246,7 +255,7 @@ function controller(pi, programTools, install) {
     }
     changed();
   });
-  return { start, read, cancel, snapshot, activity: () => ({ ...warning(), items: visible() }),
+  return { start, read, cancel, snapshot, activity: () => ({ ...warning(), items: [...active, ...pending] }),
     inspectItem: records.get.bind(records), inspectAll: () => ({ ...warning(), items: [...records.values()] }) };
 }
 module.exports = { controller };

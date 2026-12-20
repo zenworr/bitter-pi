@@ -26,7 +26,7 @@ export default function agents(pi: ExtensionAPI) {
         ...('status' in item ? { resume: item.id } : { subagent_type: item.name }) }, undefined, true);
     },
   });
-  app.refresh = panel.refresh;
+  app.refresh = panel.schedule;
   let tool = launch(app);
   if (!legacyExcludes.has(tool.name)) pi.registerTool(tool);
   registerNotices(pi, noticeType);
@@ -55,6 +55,7 @@ export default function agents(pi: ExtensionAPI) {
       if (session !== undefined && session !== id) return;
       offDispose?.();
       clearTimeout(cleanup);
+      panel.cancel(); // SDK disposal invalidates the UI before invoking cleanup.
       app.records.disposed = true;
       app.refresh = () => {};
       void app.close().catch(console.error);

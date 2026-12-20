@@ -1,5 +1,7 @@
 import { contentText } from '@earendil-works/pi-ai';
 import { buildSessionContext } from '@earendil-works/pi-coding-agent';
+import { walk } from '../shared/branch.ts';
+import { evidence } from './history.ts';
 import type { ChildOptions, Context, Job } from './types.ts';
 
 // A forced prompt without Pi's cwd boundary is opaque. Never strip examples in project policy.
@@ -43,7 +45,16 @@ export function inherited(job: Job): string {
   const { manager, leaf, session } = job.parentHistory;
   if (!leaf || session !== manager.getSessionId() || manager.getEntry(leaf.id) !== leaf) return '';
   const parts: string[] = [];
-  for (const m of buildSessionContext(manager.getBranch(leaf.id)).messages) {
+  // Pi projects messages only from the latest retained range. Keep its exact
+  // edit/summary semantics, without indexing the entire pre-compaction log.
+  const path = [];
+  let first: string | undefined;
+  for (const entry of walk(manager, evidence(job.parentHistory))) {
+    path.push(entry);
+    if (entry.type === 'compaction') first ??= entry.firstKeptEntryId;
+    if (entry.id === first) break; // A full cut keeps the compaction itself.
+  }
+  for (const m of buildSessionContext(path.reverse()).messages) {
     if (m.role === 'user' || m.role === 'assistant') {
       const text = contentText(m.content).trim();
       if (text) parts.push(`[${m.role === 'user' ? 'User' : 'Assistant'}]: ${text}`);
