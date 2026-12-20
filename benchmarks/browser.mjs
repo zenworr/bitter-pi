@@ -70,6 +70,7 @@ async function measure(home, agentDir, path) {
   const evaluate = { method: 'Runtime.evaluate', tabId: 7, params: { expression: 'document.title', returnByValue: true } };
   const ax = { method: 'Accessibility.getFullAXTree', tabId: 7 };
   const scripts = {
+    discovery: `return await api('browser')`,
     tabs: `const [{id}] = await tools.browser(${JSON.stringify(query)});
       const [tab, title] = await Promise.all([
         tools.browser({method:'tabs.get', params:[id]}),
@@ -114,12 +115,16 @@ async function measure(home, agentDir, path) {
   // count only the text blocks Pi sends back, including its Code Mode header.
   function verify(profile, result, file) {
     assert(result.role === 'toolResult' && result.toolName === 'codemode' && !result.isError, JSON.stringify(result.content).slice(0, 500));
-    assert.equal(connections, 1);
-    assert.deepEqual(requests, profile === 'tabs' ? [query, get, evaluate] : [ax]);
+    const discovery = profile === 'discovery';
+    assert.equal(connections, discovery ? 0 : 1);
+    assert.deepEqual(requests, discovery ? [] : profile === 'tabs' ? [query, get, evaluate] : [ax]);
     assert(result.content.every(b => b.type === 'text'));
     const bytes = result.content.reduce((n, b) => n + Buffer.byteLength(b.text), 0);
     const output = result.content.at(-1).text;
-    if (profile === 'raw') {
+    if (discovery) {
+      assert.match(output, /tools\.browser\(/);
+      assert.match(output, /debugger\.events/);
+    } else if (profile === 'raw') {
       // Code Mode truncates the text. Check the preview and the complete spill.
       assert.match(output, /Warning: truncated output/);
       assert(output.includes(tree.slice(0, 1000)) && output.includes(tree.slice(-1000)));

@@ -3,22 +3,22 @@
 The Jobs extension runs Bash commands and JavaScript programs in the background. Each job has an ID, a log and a result. Pi can continue working while the job runs and receive a notification when it finishes.
 
 - **Bash** requires a Unix-like environment with Bash, including Linux, macOS and WSL. Output streams to the log as the command runs.
-- **JavaScript** requires Pi’s Code Mode. Programs can call Pi tools and connected MCP servers. Output is available when the program finishes.
+- **JavaScript** requires [Code Mode](../README.md#enabling-code-mode). Programs can call Pi tools and connected MCP servers. Output is available when the program finishes.
 
 ## Usage
 
-Ask Pi to run a command or program in the background. Request a notification if you want Pi to follow up when it finishes. Jobs run in the current Pi session and stop when it closes.
+Ask Pi to run a command or program in the background and notify you when it finishes. Closing the main Pi session stops all its jobs, even JavaScript programs running in separate temporary sessions.
 
-Open `/jobs` and press Enter on a job to inspect its output. Outside the terminal UI, `/jobs` prints an activity summary.
+Open `/jobs` and press Enter on a job to inspect recent output. Outside the terminal UI, `/jobs` prints an activity summary.
 
 | Key | Action |
 | --- | --- |
-| ↑ / ↓ | Scroll vertically. |
+| ↑ / ↓ | Scroll vertically. This pauses automatic scrolling, not the job. |
 | ← / → | Pan horizontally. |
-| `f` | Follow new output or pause scrolling. |
+| `f` | Pause or resume following new output. |
 | `i` | Show job details and the log path. |
 | `x` | Stop the job and its descendants after confirmation. |
-| Esc | Return to the job list. |
+| Esc | Go back from details to output, or from output to the job list. |
 
 ## Tool reference
 
@@ -29,13 +29,13 @@ Starts a job in the caller’s working directory and returns `{ id }` immediatel
 | Parameter | Description |
 | --- | --- |
 | `command` | Nonblank Bash command. |
-| `code` | Self-contained JavaScript function body. Available when Code Mode is active. |
-| `label` | Plain-text label for the terminal. |
+| `code` | Self-contained body of an async JavaScript function. Available when Code Mode is active. |
+| `label` | Plain-text label visible in the terminal and to peers on this branch. |
 | `notify` | Send a completion notice with a short output preview. Default: `false`. |
-| `timeoutSeconds` | Stop the job after this many seconds, including startup. No deadline by default. |
-| `stdin` | Open a Bash input pipe for `send`. Default: `false`. |
+| `timeoutSeconds` | Positive integer. Stop the job after this many seconds, including startup. No deadline by default. |
+| `stdin` | Bash only. Open an input pipe for `send` (default: `false`). JavaScript rejects even `stdin: false`. |
 
-The model can call `job_run` directly or from JavaScript in Code Mode. This script starts a command and waits up to five seconds for its result:
+Pi can call `job_run` directly or from Code Mode. This script waits up to five seconds for a Bash job:
 
 ```js
 const job = await tools.job_run({ command: "npm test" })
@@ -43,25 +43,25 @@ const { event, results } = await tools.wait({ completionOf: job.id, timeout_ms: 
 return { event, result: results[0] }
 ```
 
-`timeout_ms` limits the wait, not the job. A timeout returns the current state and the end of the log. To stop the job itself, use `timeoutSeconds` at launch or `stop({ id })` while it’s running.
+`timeout_ms` limits the wait, not the job. On timeout, `wait` returns the current state. Only Bash jobs stream output while running. If a JavaScript job stops early, its log includes any output Code Mode returned before cancellation. To stop the job itself, use `timeoutSeconds` at launch or `stop({ id })` while it’s running.
 
 ### Output and exit status
 
-`wait({ completionOf: id })` retrieves the final result. Add `timeout_ms: 0` for an immediate status check. A failed or cancelled job also counts as finished.
+`wait({ completionOf: id })` returns the job’s result in `results[0]`. Add `timeout_ms: 0` for an immediate status check. Failed and cancelled jobs also count as finished. For Bash, check `exitCode: 0` for success. `reason: "exit"` also covers nonzero exits.
 
 | Result field | Description |
 | --- | --- |
 | `output` | End of the combined Bash output and error streams, or the formatted JavaScript output and return value. |
-| `outputFile` | Path to the full log, when available. |
+| `outputFile` | Path to the captured log, if available. Code Mode may shorten large values before logging. |
 | `exitCode`, `signal` | Bash exit status or termination signal. Both are `null` for JavaScript. |
 | `reason` | How the job ended. A JavaScript program normally reports `completed` or `script_error`. |
-| `truncated` | The preview omits some captured output. |
+| `truncated` | The `output` preview omits part of the log. |
 | `outputIncomplete` | The log itself may be missing data. |
 | `outputFileError` | Error accessing the log file. |
 
 ### Finding jobs
 
-[`processes()`](coordination.md#processes) lists active jobs and saved results on the current branch. For jobs the caller controls, it includes the working directory, timing, log path, byte count, notice status and exit details.
+[`processes()`](coordination.md#processes) lists active jobs and results retained for this session on the current branch. The listing shows the launch `label` as `name`. For jobs the caller controls, it also includes the working directory, timing, log path, byte count, notice status and exit details.
 
 To list timed-out jobs, set `path` to the returned file path and run:
 
@@ -73,9 +73,11 @@ The listing expires at the end of the caller’s run. Job logs stay in `$XDG_CAC
 
 ## Bash input
 
-Bash jobs run in their own process groups without a terminal. They inherit Pi’s environment except for the [calculated worker limit](#code-mode-workers). Pi’s interactive Bash settings and command prefix don’t apply.
+Each Bash job runs without a terminal in its own process group. Starting a child with `&` doesn’t detach it: Pi stops the group when the shell exits.
 
-Set `stdin: true` to accept input from other agents and programs. `send` writes UTF-8 text without adding a newline. Send `null` to close the pipe after pending writes finish. An empty string leaves it open.
+Bash jobs inherit Pi’s environment except for the [calculated worker limit](#code-mode-workers). Pi’s interactive Bash settings and command prefix don’t apply.
+
+Set `stdin: true` to accept input from any peer that can see the job on the current branch. `send` writes UTF-8 text without adding a newline. Send `null` to close the pipe after pending writes finish. An empty string leaves it open.
 
 ```js
 const job = await tools.job_run({ command: "git check-ignore --stdin", stdin: true })
@@ -84,17 +86,19 @@ await tools.send({ to: job.id, input: null })
 return (await tools.wait({ completionOf: job.id })).results[0]
 ```
 
-Any peer that knows the job ID can write to an open pipe. Await each write before sending more data to a slow reader.
+Await each write. If the pipe fills, Pi can reject another write while the previous one is pending.
 
 ## JavaScript and MCP
 
-A JavaScript job runs the body of an async function in a temporary Pi session with its own Code Mode store. It has no access to the launching script’s variables. Pass external values as data rather than interpolating them into the code.
+A JavaScript job runs in a temporary Pi session with its own Code Mode store. It can’t read variables from the script that launched it. `job_run` returns `{ id }` immediately. The program’s formatted return value appears in `results[0].output` when you collect it with `wait`.
 
-`tools.sleep({ seconds })` suspends the program without losing its local state. It accepts positive fractional or whole seconds up to 2,147,483.647. Stopping the job interrupts sleep.
+`tools.sleep({ seconds })` suspends the program without losing its local state. It accepts positive whole or fractional seconds up to 2,147,483.647. Stopping the job interrupts sleep.
 
 ### Polling a tool
 
-This program polls a Slack thread once a minute for up to an hour and returns the first batch of new replies. It assumes a Model Context Protocol (MCP) tool named `mcp__slack__read_thread` that returns the full thread as JSON in its first text block. Tool names, pagination and response formats depend on the server.
+This job checks a Slack thread once a minute and returns the first batch of new replies. If it finds none within an hour, the job ends with `reason: "timeout"`.
+
+Replace `C123` and `123.456` with the channel ID and thread timestamp. Adapt `readThread` to your MCP server. This example expects the entire thread as JSON (`{"messages":[{"ts":"…"}]}`) in the first text block.
 
 ```js
 return await tools.job_run({
@@ -124,11 +128,11 @@ Polling doesn’t require a model request per iteration. Explicit model calls, s
 
 The job starts with its caller’s tool selection and project trust settings. Pi loads extensions in the job session and can open separate MCP connections. A tool call can wait for its own server to connect. Calls requiring fresh approval fail instead of prompting in the main conversation.
 
-Pi validates arguments and runs the hooks installed in the job session. Parent-only hooks, some SDK filters for tools still connecting and later changes to the parent’s tool selection may not apply. Restrict remote access at the service or MCP server. Run untrusted local work in a container or VM.
+Pi validates arguments and runs the hooks installed in the job session. Parent-only hooks, some SDK filters for tools still connecting and later changes to the parent’s tool selection may not apply.
 
 ### Delegation
 
-With [Agents](agents.md#tools-and-delegation) installed, a program inherits its creator’s delegation permissions and depth. The job itself doesn’t consume an agent slot. Collect subagent results before returning: when the program ends, Pi stops its running and queued subagents. Independent jobs can keep running.
+With [Agents](agents.md#tools-and-delegation) installed, a program inherits its creator’s delegation permissions and depth. The job itself doesn’t consume an agent slot. When the program ends, Pi stops its running and queued subagents. Jobs it launched separately can keep running.
 
 ## Sessions and branches
 
@@ -136,22 +140,22 @@ A job can outlive the agent or program that launched it. Its [completion notice]
 
 - Compaction leaves jobs running.
 - A `/tree` move keeps a job and its log only if the launch remains on the new branch. Otherwise Pi stops the job and removes the log. Returning to the original branch doesn’t restart the job.
-- Jobs launched by a subagent or program follow their creator’s position in the main conversation.
+- If you branch from before the launch of a subagent or program, Pi also removes its jobs and their logs.
 - Reloading, replacing the session or closing Pi stops live jobs and clears temporary logs. Print and JSON sessions don’t wait for jobs before exiting.
 
-A forced exit can leave processes or files behind. `cleanup_error` means Pi couldn’t confirm cleanup. Check the host for remaining processes.
+A forced exit can leave processes or files behind. `cleanup_error` means Pi couldn’t confirm cleanup of a Bash process group or shut down a JavaScript session cleanly.
 
 ## Code Mode workers
 
 Each Code Mode script occupies one worker, including while sleeping or waiting. A direct `wait` call doesn’t need a worker. See [memory use under concurrent waits](../benchmarks/README.md#waiting-directly-or-inside-code-mode).
 
-Agents and Jobs share a worker limit. The calculation also applies when only one extension is installed.
+Agents and Jobs share a worker limit. By default, it starts at 11 (10 agent slots plus the main agent), even with Jobs alone. Each running JavaScript job adds one worker.
 
 ```text
 worker limit = maxConcurrent + 1 + running JavaScript jobs
 ```
 
-The extra worker is for the main agent. Sessions in one Node process use the highest active [`maxConcurrent`](agents.md#settings) setting and count all running JavaScript jobs once. The limit doesn’t reserve memory.
+Sessions in one Node process use the highest active [`maxConcurrent`](agents.md#settings) setting and count all running JavaScript jobs once. The limit doesn’t reserve memory.
 
 `PI_CODEMODE_MAX_WORKERS` overrides the calculation. Bash jobs inherit an explicit limit but not the calculated one. Pi queues scripts for up to 60 seconds or until an earlier deadline. With a fixed limit, a parent script can occupy the last worker while waiting for a child script. See [worker contention](../benchmarks/README.md#worker-contention).
 
@@ -159,4 +163,6 @@ The extra worker is for the main agent. Sessions in one Node process use the hig
 
 When embedding Pi, bind `commandContextActions.waitForIdle` to `() => session.waitForIdle()` as Pi’s CLI does. If another extension cancels a tree move, Pi doesn’t emit `session_tree`. Without the idle callback, messages received during the move may wait for another turn.
 
-Emit `bitter-pi:jobs:status` with `{ sessionId, respond }` to check job activity. The callback receives `sessionId`, `busy` and `visibleCount`. The count is zero when the panel already displays the jobs. Listen for `bitter-pi:jobs:changed` to refresh the display. Only `busy: false` confirms that Jobs is idle. A finished job’s `cleanup_error` warning alone doesn’t keep the session busy.
+Emit `bitter-pi:jobs:status` with `{ sessionId, respond }` to check job activity. Pi calls `respond({ sessionId, busy, visibleCount })`. Listen for `bitter-pi:jobs:changed` to refresh the display.
+
+Use `busy`, not `visibleCount`, to check for activity. `visibleCount` counts jobs to display, including finished jobs with pending notices. It’s zero when the panel already shows them. A `cleanup_error` warning alone doesn’t keep the session busy.

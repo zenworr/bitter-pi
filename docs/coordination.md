@@ -15,44 +15,40 @@ The model can call these tools directly or from JavaScript as `tools.processes()
 
 `processes()` returns `{ self, path, count }`. `self` is the caller’s ID. `path` points to a read-only file containing one JSON object per line. `count` is the number of rows. The file lasts until the caller’s run ends.
 
-The listing includes the main session, live agents and jobs on the current branch, and results the caller controls. Messaging a peer doesn’t grant access to its assignment, result or transcript. The main agent controls its delegates and all jobs on the branch. Subagents control their own delegates and the jobs below them.
+The listing shows live **peers** on this branch (the main session, agents and jobs) and work you control. Check `accepts` before sending input. You may see a peer’s description, but visibility alone doesn’t grant access to its assignment prompt, transcript or result.
+
+**Control** lets you collect results and stop work. The main session, subagents and JavaScript jobs each control their own **delegates** (agents they launch directly) and all jobs below them, including jobs started by their delegates.
 
 | Field | Meaning |
 | --- | --- |
 | `accepts` | `"message"`, `"stdin"` or `false`. Isolated agents don’t accept messages. |
 | `id`, `parentId` | Task ID and creator’s ID. The main session has no parent. |
-| `invocation`, `parentInvocation` | Agent run number and, for jobs started by an agent, the run that started the job. |
+| `invocation`, `parentInvocation` | Agent run number and, if the creator was a subagent, the run that launched this agent or job. |
 | `createdAt`, `invokedAt` | First launch and most recent agent invocation, in Unix milliseconds. |
 | `startedAt`, `completedAt` | Start and finish times in Unix milliseconds, when available. |
 
 To find the caller’s parent, match `id` to `self` and read `parentId`.
 
-To search saved answers for `timeout`, set `path` to the returned file path and run:
-
-```sh
-jq -c 'select(.result? | strings | test("timeout"; "i")) | {id, description}' "$path"
-```
-
 ## `send`
 
-`send({ to: id, input: text })` returns `{ id }` when the recipient accepts the input.
+`send({ to: id, input: text })` returns `{ id }` when the recipient accepts the input. This doesn’t mean the recipient has acted on it.
 
 | Recipient | Delivery |
 | --- | --- |
-| Main session or non-isolated subagent | `wait` can receive the message. Unclaimed messages arrive together after the agent’s current tools finish. |
+| Main session or non-isolated subagent | `wait` can receive the message. Pi delivers unclaimed messages in batches after the agent’s current tools finish. |
 | JavaScript job | The program reads messages explicitly with `wait`. |
 | Bash job with `stdin: true` | Writes [literal text](jobs.md#bash-input) without adding a newline. Send `null` to close the pipe. |
 
-A message can wake the idle main session and start a billable turn. A draft or open dialog can delay delivery. After Esc, pending messages wait for another turn or a new message. To contact a finished subagent, [resume it](agents.md#agent_run).
+A message can wake the idle main session and start a billable turn. A draft or open dialog can delay delivery. If you interrupt Pi’s response with Esc, pending messages wait for another turn or a new message. To contact a finished subagent, [resume it](agents.md#agent_run).
 
 ## `wait`
 
-Messages are consumed once. Results remain available after collection. A completion notice is a message containing a preview of a result.
+Messages are consumed once. Results remain available after collection. A completion notice is a message about a finished task. It may include a result preview.
 
 | Call | Returns when |
 | --- | --- |
 | `wait()` | Any message or completion notice arrives. |
-| `wait({ messageFrom: id })` | A message or notice arrives from `id`, or the sender closes. |
+| `wait({ messageFrom: id })` | A message or notice arrives from `id`, or the sender is unavailable. |
 | `wait({ completionOf: id })` | The task finishes. |
 | `wait({ completionOf: [a, b] })` | Both tasks finish. |
 | `wait({ completionOf: [a, b], mode: "any" })` | Either task finishes. |
@@ -60,7 +56,7 @@ Messages are consumed once. Results remain available after collection. A complet
 
 `messageFrom` and `completionOf` are mutually exclusive. Only `completionOf` accepts `mode` (`"all"` by default). Already finished tasks count, so remove their IDs before repeating an `"any"` wait.
 
-**Messages don’t interrupt `completionOf`.** If the other agent needs a reply to finish, waiting for its result can block both agents indefinitely. Wait for a message or set `timeout_ms`. To ask the user a question, end the turn instead of calling `wait`.
+**Messages don’t interrupt `completionOf`.** If the other agent needs a reply to finish, waiting for its result can block both agents indefinitely. Wait for a message or set `timeout_ms`. `wait` doesn’t receive user input.
 
 ### Return value
 
@@ -68,28 +64,30 @@ Messages are consumed once. Results remain available after collection. A complet
 | --- | --- |
 | `ready` | A `message` or the requested `results` are available. |
 | `timeout` | The wait expired. The work continues. Omit `timeout_ms` to wait indefinitely. |
-| `closed` | The selected sender can no longer reply and has no pending messages. |
+| `closed` | The sender selected by `messageFrom` is unknown, unavailable on this branch or finished with no pending messages. |
 
 A `message` contains `from`, an agent’s `invocation` when applicable, and either `input` or `completion`. Messages that arrive before `wait` remain available until received or delivered to the agent.
 
-A `completionOf` wait returns `results` in request order for every selected ID, including unfinished tasks on timeout or in `"any"` mode. Check each result’s state. Failure and cancellation count as finished. For large batches, Pi may shorten the displayed results to states or a count. Code Mode receives the complete structured results.
+A `completionOf` wait returns `results` in request order for every selected ID, including unfinished tasks on timeout or in `"any"` mode. For large batches, Pi may shorten the displayed results to states or a count. Code Mode receives the complete structured results.
 
-Esc interrupts a wait without stopping the tasks. Steering the main conversation with Enter or RPC `steer` can interrupt a bare `wait()`. For a wait with a target or timeout, steering stays queued.
+**`ready` doesn’t mean success.** Failed and cancelled tasks count as finished. For example, `wait` can return `event: "ready"` for a Bash job with `exitCode: 1`.
+
+Esc interrupts a wait without stopping the tasks. Sending another instruction while Pi is working (Enter or RPC `steer`) can interrupt `wait()` without arguments. If the wait specifies a target or timeout, the instruction stays queued.
 
 ### Completion notices
 
-`notify` defaults to `true` for agents and `false` for jobs. Collecting a finished result withdraws its pending notice for that caller. Listing results with `processes()` doesn’t affect delivery.
+`notify` defaults to `true` for agents and `false` for jobs. Collecting a finished result withdraws its pending notice for that caller, even when polling with `timeout_ms: 0`. Listing results with `processes()` doesn’t affect delivery.
 
-If a job outlives its caller, the notice goes to the nearest running agent in the chain, ultimately the main session. Direct messages go only to the named recipient. Resuming an agent creates a new inbox.
+A job’s notice goes to its caller, which can be a running JavaScript job. If the caller has finished, the nearest running parent agent or the main session receives it instead. Direct messages aren’t forwarded and don’t carry over when an agent resumes.
 
 ### Prompt cache warming
 
-With Pi’s `cacheWarming` set to `"idle"`, a running agent or job can keep the main session’s prompt cache warm if its completion notice will go to that session. Pi estimates the savings as it would during an active turn. Silent tasks and notices for other recipients don’t count.
+With `cacheWarming` set to `"idle"`, Pi may refresh the prompt cache while the main session waits for a completion notice. Tasks with `notify: false` or notices addressed to other recipients don’t count.
 
 Pi 1.10.0 requires a known cache lifetime and at least $0.05 in estimated savings per refresh. Refreshes count toward usage. The idle limit is 30 minutes from the last regular model request.
 
 ## `stop`
 
-`stop({ id })` cancels an active task and its descendants, including queued launches and Bash process groups. Only callers that control a task can stop it or collect its result.
+`stop({ id })` cancels an active task and its descendants, including queued launches and Bash process groups. Cancellation with `stop` doesn’t send a completion notice.
 
 For finished work, `stop` only withdraws the pending notice. Stop any surviving jobs by their own IDs.

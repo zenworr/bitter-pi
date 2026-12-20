@@ -1,101 +1,113 @@
 # Browser
 
-Browser is an experimental Pi extension for the Chromium-based browser you already use. A separate extension, **Bitter Browser**, controls access from the browser toolbar. It accepts [Chrome DevTools Protocol](https://chromedevtools.github.io/devtools-protocol/) (CDP) commands over a private Unix socket. Other programs can use the [socket](#unix-socket) without Pi.
-
-## Upgrading from the standalone Pi package
-
-Bitter Pi 1.1.0 includes Browser. Loading both Pi extensions registers `browser` twice and can break JavaScript jobs. If both packages are already installed, follow these steps before reloading Pi.
-
-1. **Check the browser files before running `pi remove`.** It can delete the package checkout. If `bitter-browser` and `extension/` are already in a separate, stable directory, keep them there. If the browser uses the package checkout, copy both items out of it first. Moving `extension/` changes its Chromium ID. Remove the old unpacked extension and its [native messaging manifest](#updating-and-removing), then [register and load the copies](#installing-bitter-browser-on-linux).
-2. Use `pi list` to find the standalone `bitter-browser` package. Remove it with `pi remove <source>` using the source shown. For a project-local install, add `-l`. You can also disable the standalone Pi extension with `pi config`.
-3. Install or update Bitter Pi. If your package settings list individual extensions, add `extensions/browser.ts`. Start Pi or run `/reload`.
-4. [Update the browser files](#installing-bitter-browser-on-linux) in place and reload the unpacked extension. The new Pi client also works with Bitter Browser 0.8.0, but not earlier versions.
+**Browser** lets Pi inspect pages, run JavaScript and capture screenshots in your existing tabs. The **Bitter Browser** extension adds an access switch to Chromium’s toolbar. A small Linux helper connects Pi and other local programs to the extension.
 
 ## Access and privacy
 
-**While access is on, any program running as your user can debug your signed-in browser.** This includes running JavaScript in pages, reading private data and acting on your behalf. There’s no per-tab approval. Forwarding the socket extends that trust to the other machine. Page content and screenshots the model reads can go to your model provider.
+**While access is on, any program running under your operating system account can control the browser.** It can read private pages and act on sites where you’re signed in. Access covers the whole browser profile, not just the current tab. Incognito windows are excluded. Page content and screenshots that Pi sends to the model go to your model provider.
 
-Bitter Browser uses `debugger` to control tabs, `nativeMessaging` to communicate with the local executable and `storage` to remember the access deadline. It doesn’t run in incognito mode.
+Choose a duration or **Indefinitely**. Access stays on across browser restarts until the deadline or until you switch it off. Turning it off disconnects clients and detaches the debugger. It can’t undo commands or stop JavaScript already running on a page.
 
-Choose a duration in the toolbar popup or leave access on until you switch it off. Closing the popup or restarting the browser doesn’t reset the deadline. Switching off disconnects clients and detaches the debuggers. It can’t undo commands already sent or stop page code that’s already running.
+Bitter Browser uses three Chromium permissions: `debugger` to control tabs, `nativeMessaging` to communicate with the helper and `storage` to remember when access expires.
 
 ## Installing Bitter Browser on Linux
 
-The browser machine needs Python 3.9 or later and a Chromium-based browser with native messaging and [`chrome.debugger`](https://developer.chrome.com/docs/extensions/reference/api/debugger). It needs only the `bitter-browser` executable and the `extension/` directory from [src/browser](../src/browser). You don’t need Pi, Node.js, a build step or any Python packages.
+You need Python 3.9 or later and a Chromium-based browser with native messaging and [`chrome.debugger`](https://developer.chrome.com/docs/extensions/reference/api/debugger) support.
 
-Run `pi list` to find the installed checkout. On a separate browser machine, you can [download Bitter Pi](https://github.com/zenworr/bitter-pi/releases/latest) instead. From the root of the checkout or extracted archive:
+If you [installed Bitter Pi](../README.md#installation), run `pi list` and change to the directory shown under `bitter-pi`. Otherwise, download `bitter-browser-<version>.tar.gz` from the [latest release](https://github.com/zenworr/bitter-pi/releases/latest), extract it and change to the extracted directory.
+
+Copy the helper and extension to a permanent location:
 
 ```sh
 mkdir -p ~/.local/share/bitter-browser
 cp -R src/browser/bitter-browser src/browser/extension ~/.local/share/bitter-browser/
 ```
 
-Chromium derives the unpacked extension’s ID from its path. To keep an existing ID, substitute the directory **containing** your existing `extension/` for `~/.local/share/bitter-browser` above. If both paths are already registered, reload the unpacked extension instead of repeating steps 1 and 2.
+Register the helper with your browser. The command below uses Chromium’s default user data directory. To find yours, open `chrome://version` and use the parent directory of **Profile Path**. For a path ending in `chromium/Default`, use the `chromium` directory.
 
-1. In the directory containing `bitter-browser`, run `./bitter-browser register ~/.config/chromium`. Substitute your browser’s existing user data directory, not its `Default` subdirectory. Registration won’t overwrite an existing [native messaging manifest](#updating-and-removing).
-2. Open `chrome://extensions`, enable Developer mode, select **Load unpacked** and choose `extension/` next to the executable.
-3. Pin **Bitter Browser**. When you want to grant access, choose a duration and switch it on. `./bitter-browser test` checks the local connection without reading any tabs.
+```sh
+~/.local/share/bitter-browser/bitter-browser register ~/.config/chromium
+```
+
+Registration tells Chromium where the helper is and which extension can launch it. Both paths matter: keep the `extension` directory next to the helper. If a registration already exists, the command prints its location and leaves it unchanged.
+
+1. Open `chrome://extensions` and enable **Developer mode**.
+2. Select **Load unpacked** and choose `~/.local/share/bitter-browser/extension`.
+3. Open **Bitter Browser** from the extensions menu, choose a duration and turn access on. You can pin Bitter Browser to the toolbar for quicker access.
+
+To check the local connection without reading any tabs, run:
+
+```sh
+~/.local/share/bitter-browser/bitter-browser test
+```
+
+`Connected` means the helper can reach the extension. Only one browser profile per operating system account can use the default socket at a time. If the switch won’t stay on, check the registration directory and turn off Bitter Browser in any other profile using it.
 
 ## Using Browser in Pi
 
-[Install Bitter Pi](../README.md#installation) on the machine running Pi. To load Browser alone, select `extensions/browser.ts`. Disabling the Pi extension doesn’t turn off the toolbar switch.
+Browser is included in Bitter Pi. If you [load selected extensions](../README.md#loading-selected-extensions), include `extensions/browser.ts`. Disabling Browser in Pi doesn’t turn off access for other programs.
 
-Pi uses the local socket by default. If you forward the socket to another machine, set `BITTER_BROWSER_SOCKET` to the forwarded socket path on the Pi machine. Pi connects on the first browser command and shares one connection for the run.
+The model can call `browser` directly when [Code Mode](../README.md#enabling-code-mode) is off. In Code Mode, `await api('browser')` describes the tool and `await tools.browser({ method: 'ping' })` checks the connection.
 
-In Code Mode, `await api('browser')` describes `tools.browser()`. Without Code Mode, the model calls `browser` directly.
+Pi connects on the first command that needs the browser and reuses the connection until Pi finishes responding or you cancel the run. Subagents and JavaScript jobs use their own connections.
 
 ### Offline references
 
-`method: "schema"` works without a browser connection. It returns paths on the Pi machine:
+`method: "schema"` returns the configured `socket` path and paths to three [bundled references](../src/browser/reference) without connecting to the browser:
 
-| Field | Path |
+| Field | File |
 | --- | --- |
-| `browser` | Browser CDP definitions (`browser_protocol.json`). |
-| `javascript` | JavaScript CDP definitions (`js_protocol.json`). |
-| `extensions` | Chrome extension API types (`chrome.d.ts`). |
-| `socket` | The Unix socket Pi uses. |
+| `browser` | Browser protocol definitions (`browser_protocol.json`) |
+| `javascript` | JavaScript protocol definitions (`js_protocol.json`) |
+| `extensions` | Chrome extension API types (`chrome.d.ts`) |
 
-The three reference files ship with Bitter Pi and remain available between runs. They’re snapshots, not a list of what your browser permits.
-
-### Results and events
-
-Code Mode receives native results for processing in JavaScript. `Page.captureScreenshot` returns an image block for `image()`.
-
-- `file: true` returns `{ path }` pointing to the original JSON result, including for screenshots. Large direct JSON replies automatically use this form.
-- `debugger.events` returns a target identifier and a `path` to a live JSONL file. Subscribed targets share one file per run. It starts empty and can grow while domains are enabled. Pi records `debugger.onDisconnect` if the connection breaks. Subscriptions don’t resume automatically.
-
-Browser removes its result and event files from the Pi machine when the run ends. Copies in the conversation, Code Mode output or job logs can outlive the run.
-
-The default reply timeout is 30 seconds. Set `timeoutMs` to change it or use `0` to wait indefinitely. Timing out doesn’t cancel the command.
+These files describe the APIs, not which commands your browser permits.
 
 ## Commands
 
-For a CDP command, supply its name as `method`, either `tabId` or `targetId`, and an object for `params` if needed. Use `sessionId` for a child session. Chromium determines which [domains and targets](https://developer.chrome.com/docs/extensions/reference/api/debugger#restricted_domains) are available.
+`debugger.getTargets` lists targets. Each `id` is a `targetId`. Tabs also have a `tabId`.
 
-The first CDP command attaches the debugger. Clients share the attachment, including enabled domains and object handles. Commands can run concurrently, even on the same tab.
+[Chrome tabs methods](https://developer.chrome.com/docs/extensions/reference/api/tabs) take a positional array in `params`. [Chrome DevTools Protocol](https://chromedevtools.github.io/devtools-protocol/) (CDP) commands take either `tabId` or `targetId`, an optional `params` object and, for a CDP child session, a `sessionId`.
 
-| Other method | Effect |
-| --- | --- |
-| `debugger.getTargets` | List targets. Each `id` is a `targetId`. Tabs also have a `tabId`. |
-| `debugger.events` | Subscribe this connection to events from a target and its child sessions. Attach if necessary. |
-| `debugger.detach` | Release the attachment for all clients and end its subscriptions. |
-| `tabs.*` | Call a [Chrome tabs method](https://developer.chrome.com/docs/extensions/reference/api/tabs) with a positional array in `params`. Chrome may omit the URL and title. |
-| `ping` | Return `"connected"` without inspecting tabs. |
+```js
+await tools.browser({ method: 'tabs.get', params: [7] })
+await tools.browser({ method: 'Runtime.evaluate', tabId: 7, params: { expression: 'document.title' } })
+```
+
+The first CDP command attaches the debugger. Commands can run concurrently on the same tab. Clients share the attachment, so enabling a domain or detaching affects everyone using that target. Chromium determines which [domains and targets](https://developer.chrome.com/docs/extensions/reference/api/debugger#restricted_domains) are available and may omit the URL and title from `tabs.*` results.
+
+- `debugger.events` attaches if needed and subscribes to events from the target and its child sessions. Subscribing doesn’t enable CDP domains. Network events, for instance, require `Network.enable`.
+- `debugger.detach` detaches all clients from the target and ends their subscriptions. Otherwise, Bitter Browser releases the debugger when the last connection using that target closes.
+- `ping` returns `"connected"` without inspecting tabs.
+
+### Results and events
+
+Code Mode receives JavaScript values. `Page.captureScreenshot` returns an image block for `image()`. With `file: true`, Browser returns `{ path }` to the original JSON result, even for screenshots. The file contains JSON, not a decoded image.
+
+Direct calls automatically return a file path for JSON results over Pi’s output limit (50 KiB in Pi 1.10). Code Mode can process the whole value in JavaScript before applying its own output limit.
+
+In Pi, `debugger.events` returns a target identifier and the `path` to a live JSONL file. All subscriptions on the connection share this file. `debugger.onDetach` means the debugger detached from a target. If the connection breaks, Pi records `debugger.onDisconnect`. Reconnecting doesn’t restore subscriptions or replay events.
+
+Browser deletes its result and event files when the run finishes or is cancelled. Text already in the conversation or saved in a job log remains there.
+
+The default reply timeout is 30 seconds. Set `timeoutMs` to change it or use `0` to wait indefinitely. Timing out doesn’t cancel the command.
 
 ## Unix socket
 
-Bitter Browser uses `$XDG_RUNTIME_DIR/bitter-browser/control.sock`, with `/run/user/<uid>` as the fallback runtime directory. There’s no network listener. The socket uses the same message stream as Bitter Browser 0.8.0, not a WebSocket debugging server.
+Programs can use Bitter Browser without Pi. The helper listens on `$XDG_RUNTIME_DIR/bitter-browser/control.sock`, using `/run/user/<uid>` if `XDG_RUNTIME_DIR` is unset or empty. It doesn’t open a network port.
 
-Send and receive one JSON object per line. Include a unique JavaScript-safe integer `id` with each [command](#commands). Replies arrive as `{ id, result }` or `{ id, error: { message } }`, possibly out of order. JavaScript exceptions reported in a successful CDP result remain part of that result.
+If you forward the socket to a computer running Pi, set `BITTER_BROWSER_SOCKET` there to the forwarded path. Anyone who can use that socket has the same browser access as a local client.
 
-Events carry `method`, optional `params` and a target identifier instead of a request ID. `debugger.events` returns the target identifier; events arrive on the same connection. `schema`, `file`, `timeoutMs` and event files are Pi features.
+Send and receive one JSON object per line. Include a unique JavaScript-safe integer `id` with each [command](#commands). For example, `{"id":1,"method":"ping"}` returns `{"id":1,"result":"connected"}`.
 
-Detachment sends `debugger.onDetach`. Closing a connection ends its subscriptions. Bitter Browser releases the debugger when the last connection using that target closes. It never replays commands or events.
+Replies arrive as `{ id, result }` or `{ id, error: { message } }`, possibly out of order. JavaScript exceptions reported in a successful CDP result remain part of that result. Malformed requests can produce an error without an ID and close the connection.
 
-Native messages can be up to 1 MiB toward the browser and 64 MiB back, including metadata. A stalled reader can be disconnected.
+`debugger.events` returns the target identifier and streams events on the same connection. Events carry `method`, optional `params` and a target identifier instead of a request ID. `schema`, `file`, `timeoutMs` and event files are Pi features.
+
+Keep each request line within 1 MiB. Native messages, including routing metadata, are limited to 1 MiB from helper to extension and 64 MiB from extension to helper. The helper can disconnect clients that stop reading.
 
 ## Updating and removing
 
-Bitter Browser now ships with Bitter Pi and uses the same version. Update the checkout or package, repeat the copy if you used a separate directory, then reload the unpacked extension and Pi. The old single-request socket and event cursors from before 0.8 are no longer supported. Access granted by web-only versions before 0.7 doesn’t authorize debugging.
+To update, repeat the [file copy](#installing-bitter-browser-on-linux) with the new files, then click **Reload** for Bitter Browser in `chrome://extensions`. Keep the same directory: Chromium uses its path to identify the extension. You don’t need to register it again. If you also updated Bitter Pi, [reload Pi](../README.md#installation) after active jobs and agents finish.
 
-To remove Bitter Browser, remove the unpacked extension and delete `NativeMessagingHosts/org.bitter_browser.host.json` under the browser’s user data directory. You can disable Browser in Pi separately with `pi config`.
+To uninstall Bitter Browser, remove it from `chrome://extensions` and delete `NativeMessagingHosts/org.bitter_browser.host.json` from the user data directory you registered. You can then delete `~/.local/share/bitter-browser`. To disable the tool in Pi as well, use `pi config`.

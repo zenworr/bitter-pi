@@ -1,26 +1,32 @@
 # Changelog
 
+## Unreleased
+
+- Browser respects Pi’s tool selection, including read-only configurations. Cancelling a run closes its browser connection immediately, even if another tool is still running.
+- Browser uses less CPU when recording large event streams. The Linux helper releases large replies sooner and handles JavaScript strings containing unpaired surrogates.
+- Bitter Browser reports failed debugger detachments and warns if the browser can’t save the **Off** setting.
+- Stopped and timed-out JavaScript jobs retain output already returned by Code Mode, including paths to saved images.
+- In `/agents`, **Start agent** launches a profile and **Message** contacts an existing agent. In `/jobs`, the controls make clear that pausing output doesn’t pause the job.
+
 ## [1.1.0]
 
-The new [Browser](docs/browser.md) extension is experimental. It connects Pi to a Chromium-based browser you already use. It accepts Chrome DevTools Protocol commands, returns screenshots and can write full results and live events to local files. The browser extension and native host work without Pi.
+[Browser](docs/browser.md) lets Pi control a Chromium-based browser through the Chrome DevTools Protocol. It can return screenshots, save complete results to local files and stream events. With Code Mode on, the model can call `tools.browser()` without an extra tool declaration.
 
-Installing Bitter Pi doesn’t grant access. The **Bitter Browser** toolbar switch controls when programs running as your user can debug your signed-in browser. [Setup and permissions](docs/browser.md#access-and-privacy) explain what that allows.
+[Set up Bitter Browser on Linux](docs/browser.md#installing-bitter-browser-on-linux) to control access from the browser toolbar. Installing Bitter Pi alone doesn’t grant access.
 
-If you use the standalone Bitter Browser Pi package, [switch to the bundled extension](docs/browser.md#upgrading-from-the-standalone-pi-package) before reloading. Loading both registers the same tool twice.
-
-With Code Mode enabled, Pi lists `browser` by name and loads its description on request. The [first input](benchmarks/README.md#request-size-and-cache-reuse) still has 15 tool declarations. System now describes how scripts can filter results before returning them. The [Browser benchmark](benchmarks/README.md#browser) compares raw results, summaries and files.
+The [Browser benchmark](benchmarks/README.md#browser) compares how much text reaches the model for a preview, a summary and a file path.
 
 ## [1.0.3]
 
-While an agent or job is set to notify the idle main session, [prompt cache warming](docs/coordination.md#prompt-cache-warming) uses Pi’s active-turn savings estimate. Pi’s model eligibility rules, cache settings and idle time limit still apply.
+Pi can [keep the prompt cache warm](docs/coordination.md#prompt-cache-warming) while the main conversation waits for a completion notice from an agent or job. Pi’s model eligibility rules, cache settings and idle time limit still apply.
 
 ## [1.0.2]
 
-Pi describes the tools available to each agent, including when you install extensions separately or restrict a subagent’s tools. An agent with a shared conversation snapshot can tell it has access. An agent without one no longer sees that option.
+Pi describes the tools available to each agent, even when you load only some extensions or restrict a subagent’s tools. The History tool mentions the parent transcript only when the parent shared it.
 
-The tool descriptions explain what a process accepts, what a timeout leaves running and why a `ready` result doesn’t necessarily mean the work succeeded. Tool names, arguments and defaults are unchanged.
+Tool descriptions distinguish messages from Bash input, explain which timeouts leave work running and clarify why a `ready` result doesn’t guarantee success. Tool names, arguments and defaults are unchanged.
 
-With all eight extensions enabled, the system prompt measured 592 tokens, down from 658. The more detailed tool definitions brought the complete first input from 3,642 to 3,730 tokens. These are [estimates](benchmarks/README.md#request-size-and-cache-reuse) for Pi 1.10.0 with Code Mode enabled.
+With all eight extensions enabled, the system prompt measured 592 tokens, down from 658. The more detailed tool definitions brought the complete first input from 3,642 to 3,730 tokens. These are [estimates](benchmarks/README.md#request-size-and-shared-prefixes) for Pi 1.10.0 with Code Mode enabled.
 
 ## [1.0.1]
 
@@ -28,11 +34,11 @@ Fixed a Jobs status bug that could block automatic restarts and reloads for the 
 
 ## [1.0.0]
 
-Agents and Jobs share a common interface for messaging, result collection and cancellation. If your scripts or profiles use the old tool names, see [Updating scripts and profiles](#updating-scripts-and-profiles).
+If your scripts or profiles use the old tool names, see [Updating scripts and profiles](#updating-scripts-and-profiles).
 
 ### Agents and jobs
 
-`agent_run` takes an assignment and a profile. `job_run` takes a Bash command or a JavaScript program. Both return an ID immediately. Once a task starts, the same [four tools](docs/coordination.md) work with either kind of ID. This lets a single `wait` call collect results from a mix of agents and jobs.
+`agent_run` takes an assignment and a profile. `job_run` takes a Bash command or a JavaScript program. Both return an ID immediately, even for queued agents. The same [four tools](docs/coordination.md) work with either kind of ID. A single `wait` call can collect results from a mix of agents and jobs.
 
 - `processes()` lists live peers, their parent IDs and the caller’s saved results in a searchable JSONL file.
 - `send` delivers messages between agents and JavaScript jobs. It also writes to Bash jobs started with `stdin: true`.
@@ -62,9 +68,9 @@ Use IDs for follow-ups. Names are display labels and can repeat. The model can m
 
 ### Performance
 
-With all eight extensions enabled, Pi sent 15 tool definitions instead of 19. The [first request](benchmarks/README.md#comparing-versions) used an estimated 3,642 tokens, down from 4,488 (18.9% fewer). Starting a fresh SDK session with an empty cache took 830 ms, compared with 743 ms on 0.11.0.
+With all eight extensions enabled, Pi sent 15 tool definitions instead of 19. The [first request](benchmarks/README.md#comparing-versions) used an estimated 3,642 tokens, down from 4,488 (18.9% fewer). Starting a fresh SDK session with no cached TypeScript transforms took 830 ms, compared with 743 ms on 0.11.0.
 
-With 100,000 messages and [one idle subagent](benchmarks/README.md#one-idle-subagent), median turn latency fell from 262 and 256 ms in two runs to 61 and 65 ms. Timings exclude model and network latency.
+With 100,000 messages and [one subagent waiting for a scripted reply](benchmarks/README.md#one-subagent-waiting-for-a-reply), the main agent’s median turn latency fell from 262 and 256 ms in two runs on 0.11.0 to 61 and 65 ms on 1.0.0. Timings exclude model and network latency.
 
 ## Earlier releases
 
@@ -72,17 +78,17 @@ With 100,000 messages and [one idle subagent](benchmarks/README.md#one-idle-suba
 | --- | --- |
 | [0.11.0](https://github.com/zenworr/bitter-pi/releases/tag/v0.11.0) | Searchable agent results and job listings, saved runs in `/agents`, duration formatting and separate subagent usage totals. Restricted custom compaction instructions to `/compact`. |
 | [0.10.0](https://github.com/zenworr/bitter-pi/releases/tag/v0.10.0) | JavaScript jobs with Pi tools, MCP, sleep and completion notices. Added worker capacity for running programs and support for `PI_CODEMODE_MAX_WORKERS` overrides. |
-| [0.9.0](https://github.com/zenworr/bitter-pi/releases/tag/v0.9.0) | Added the System extension and preserved the History reminder across repeated native OpenAI and Codex compactions. |
+| [0.9.0](https://github.com/zenworr/bitter-pi/releases/tag/v0.9.0) | Added the System extension. OpenAI and Codex models retain a reminder that History can retrieve messages from before compaction. |
 | [0.8.0](https://github.com/zenworr/bitter-pi/releases/tag/v0.8.0) | Added Session, subagent usage reporting, Markdown profiles and conversation and output viewers. Shortened tool names and deferred checkpoint creation until compaction. |
 | [0.7.3](https://github.com/zenworr/bitter-pi/releases/tag/v0.7.3) | Fixed avoidable prompt-cache misses during native Claude compaction ([#1](https://github.com/zenworr/bitter-pi/issues/1)). |
 | [0.7.2](https://github.com/zenworr/bitter-pi/releases/tag/v0.7.2) | Clarified delegation, shared conversations, notification delivery and output cursors. |
 | [0.7.1](https://github.com/zenworr/bitter-pi/releases/tag/v0.7.1) | Reused rendered job cards and agent notifications until their content or width changed. |
-| [0.7.0](https://github.com/zenworr/bitter-pi/releases/tag/v0.7.0) | Handled changed tools and recovered rejected checkpoints without rewriting signed blocks. |
+| [0.7.0](https://github.com/zenworr/bitter-pi/releases/tag/v0.7.0) | Fixed checkpoint recovery when the provider rejects a checkpoint. |
 | [0.6.0](https://github.com/zenworr/bitter-pi/releases/tag/v0.6.0) | Combined job and agent activity above the editor and added incremental output reads. |
 | [0.5.0](https://github.com/zenworr/bitter-pi/releases/tag/v0.5.0) | Showed elapsed time, token use and tool counts for each active agent. |
-| [0.4.2](https://github.com/zenworr/bitter-pi/releases/tag/v0.4.2) | Moved tool names to `/agents` and used one clock for active timers. |
-| [0.4.1](https://github.com/zenworr/bitter-pi/releases/tag/v0.4.1) | Compared answers with and without a History reminder and tested longer handoffs. |
-| [0.4.0](https://github.com/zenworr/bitter-pi/releases/tag/v0.4.0) | Introduced exact model IDs, simplified profiles and removed Receipts. |
+| [0.4.2](https://github.com/zenworr/bitter-pi/releases/tag/v0.4.2) | Moved tool names to `/agents`. |
+| [0.4.1](https://github.com/zenworr/bitter-pi/releases/tag/v0.4.1) | Compared answer accuracy with and without a reminder about History. |
+| [0.4.0](https://github.com/zenworr/bitter-pi/releases/tag/v0.4.0) | Introduced exact model IDs and simplified agent profiles. |
 | [0.3.0](https://github.com/zenworr/bitter-pi/releases/tag/v0.3.0) | Added Code Mode timing reports and bounded the in-memory tail of job logs. |
 | [0.2.0](https://github.com/zenworr/bitter-pi/releases/tag/v0.2.0) | Delivered job notifications between tool calls and added expandable agent notices. |
 | [0.1.0](https://github.com/zenworr/bitter-pi/releases/tag/v0.1.0) | First release of History, Checkpoints, Agents, Jobs, Archive and Store. |

@@ -1,6 +1,6 @@
 # ![Bitter Pi](docs/assets/bitter-pi.svg)
 
-Bitter Pi is a collection of nine independent extensions for the [Pi coding agent](https://pi.dev). It adds subagents, background jobs, inter-agent messaging, searchable conversation history, context management and browser access.
+Bitter Pi is a collection of independent extensions for the [Pi coding agent](https://pi.dev). Use them together or load just the ones you need.
 
 ## Extensions
 
@@ -8,31 +8,33 @@ Bitter Pi is a collection of nine independent extensions for the [Pi coding agen
 | --- | --- |
 | [Agents](docs/agents.md) | Run subagents with their own models, tools and conversations. |
 | [Jobs](docs/jobs.md) | Run Bash commands and JavaScript programs in the background. |
-| [History](docs/context.md#history) | Search messages, tool calls and results on the current branch, including those from before compaction. |
-| [Archive](docs/archive.md) | Search local Pi, Claude Code, Codex and OpenCode sessions across projects. See [privacy and exclusions](docs/archive.md#privacy). |
+| [History](docs/context.md#history) | Export the current branch, including messages and tool results from before compaction. |
+| [Archive](docs/archive.md) | Export saved Pi, Claude Code, Codex and OpenCode conversations across projects. See [privacy and exclusions](docs/archive.md#privacy). |
 | [Session](docs/context.md#session) | Track context usage, tokens and costs, and request compaction. |
 | [Checkpoints](docs/context.md#checkpoints) | Use native OpenAI and Anthropic compaction when available. |
 | [Store](docs/context.md#store) | List the keys and sizes of values saved in Pi’s Code Mode. |
 | [System](docs/system.md) | Replace Pi’s default system prompt with instructions based on the active tools. |
-| [Browser](docs/browser.md) | Inspect and control your signed-in browser through the Chrome DevTools Protocol. |
+| [Browser](docs/browser.md) | Inspect pages, run JavaScript and capture screenshots in your browser. |
 
 ## Installation
 
-Requires Pi 1.10 or later and Node.js 24 or later. No third-party runtime dependencies.
-
-If you installed the standalone Bitter Browser Pi package, [follow the migration steps](docs/browser.md#upgrading-from-the-standalone-pi-package) before installing or updating Bitter Pi.
+Requires Pi 1.10 or later and Node.js 24 or later. The extensions need no additional npm packages at runtime.
 
 ```sh
 pi install git:github.com/zenworr/bitter-pi
 ```
 
-This installs all nine Pi extensions. Start Pi or run `/reload` in an existing session. Use `pi config` to enable or disable individual extensions.
+This installs all nine extensions. Use `pi config` to choose which ones to load. Start Pi or run `/reload` to apply changes. **Reloading stops running subagents and jobs and clears job logs.**
 
-Installing Bitter Pi doesn’t grant browser access. That requires [setting up Bitter Browser](docs/browser.md#installing-bitter-browser-on-linux) on the machine running the browser.
+Browser access requires a [separate setup](docs/browser.md#installing-bitter-browser-on-linux) with a Chromium-based browser on Linux and Python 3.9 or later.
 
-### Installing individual extensions
+### Enabling Code Mode
 
-To load only specific extensions, add the following entry to `packages` in `~/.pi/agent/settings.json`. Replace the existing Bitter Pi entry if present.
+Pi’s Code Mode lets the model call tools from JavaScript and return just the results it needs. It’s required for JavaScript jobs and Store. To enable it for one session, start Pi with `pi --tools +codemode`. To enable it by default, add `"defaultTools": ["+codemode"]` to `~/.pi/agent/settings.json`. If `defaultTools` already lists tools by name, add `codemode`. If it contains only `+` and `-` entries, add `+codemode`.
+
+### Loading selected extensions
+
+To load only Agents and Jobs, put this entry in the `packages` array in `~/.pi/agent/settings.json`, replacing any existing Bitter Pi entry:
 
 ```json
 {
@@ -41,40 +43,40 @@ To load only specific extensions, add the following entry to `packages` in `~/.p
 }
 ```
 
-Use the [extension filenames](extensions) without a `+` prefix. A `+` adds to the default selection, which already includes all nine.
+Choose from the [extension filenames](extensions), then start Pi or run `/reload`.
 
 ## Usage
 
 ### Agents and jobs
 
-The model starts a subagent with `agent_run` or a job with `job_run`. Both return immediately, so you can keep working in the main conversation. Each task can notify Pi when it finishes, even if the conversation is idle.
+Ask Pi to delegate a task or run a command in the background. You can keep working in the main conversation. A completion notice can start another model turn, even if the conversation is idle. Notices are on by default for subagents and off for jobs.
 
 | Command | Actions |
 | --- | --- |
-| `/agents` | Start, message, stop or resume subagents. Inspect transcripts and manage profiles. |
-| `/jobs` | Follow live command output, inspect logs and stop jobs. |
+| `/agents` | Choose a profile, start a subagent, browse its conversation, send a message, stop it or resume it. |
+| `/jobs` | Follow recent output, find log files and stop jobs. |
 
-Bash jobs run on Linux, macOS and other Unix-like systems with Bash, including WSL. JavaScript jobs run in Pi’s Code Mode and can call Pi tools and connected MCP servers without a model request for each step.
+Bash jobs run on Linux, macOS and other Unix-like systems with Bash, including WSL. JavaScript jobs run in Pi’s Code Mode and can call Pi tools and connected Model Context Protocol (MCP) servers without a model request for each step.
 
 Agents and Jobs share [four tools](docs/coordination.md) for listing tasks (`processes`), sending input (`send`), receiving messages and results (`wait`) and cancelling work (`stop`).
 
 ### Conversation history
 
-When Pi condenses a conversation to fit the model’s context window, History keeps the original messages and tool results searchable. Archive extends the search to other sessions and projects. Both return local files the model can filter before reading the results into context.
+Ask Pi to look up an earlier message or tool result. History exports the current branch, including messages from before compaction. Archive exports saved conversations across projects. Pi can search these files locally and send selected excerpts to your current model provider.
 
-Excerpts can go to your current model provider. [Exclude private sessions](docs/archive.md#exclusions) before the first Archive search.
+You can [exclude private sessions from Archive](docs/archive.md#exclusions). This doesn’t affect History.
 
 ### Browser
 
-The experimental [Browser extension](docs/browser.md) lets Pi inspect pages, run JavaScript and capture screenshots in your existing tabs. Use the Bitter Browser toolbar switch to grant access for a set time or until you turn it off.
+Open **Bitter Browser** in the browser toolbar, choose a duration and switch on access. You can [turn it off](docs/browser.md#access-and-privacy) at any time.
 
-**While access is on, any program running as your user can read private data and act on your behalf.** Forwarding the socket extends that access to the other machine.
+**While access is on, any program running under your operating system account can read private pages and act on sites where you’re signed in.**
 
 ## Design
 
 **Give the model capabilities, not strategies.**
 
-Bitter Pi takes its name from Rich Sutton’s [The Bitter Lesson](http://www.incompleteideas.net/IncIdeas/BitterLesson.html). The premise is that tools for delegation, communication and recall will outlast any particular advice about how to use them. The model decides when to delegate, what to run in parallel, which messages to retrieve and how to inspect a page. Project-specific rules belong in your own instructions.
+Bitter Pi takes its name from Rich Sutton’s [The Bitter Lesson](http://www.incompleteideas.net/IncIdeas/BitterLesson.html). The model decides when to delegate, what to run in parallel, which messages to retrieve and how to inspect a page.
 
 ### Why not just Bash?
 
@@ -82,15 +84,15 @@ Bash can run a process in the background. It can’t, on its own, wake an idle P
 
 ## Performance
 
-Median time to edit a file and validate the change over 22 prompts on Linux, excluding model and network latency:
+Median time to edit a file and verify the change over 22 prompts on Linux, excluding model and network latency. Each simulated exchange in the saved conversation contains four messages.
 
-| Previous exchanges | Stock Pi | Bitter Pi 1.0.0 (all eight extensions) |
+| Previous exchanges | Stock Pi | Bitter Pi 1.0.0 |
 | ---: | ---: | ---: |
 | 1,000 | 85 ms | 98 ms |
 | 10,000 | 195 ms | 218 ms |
 | 100,000 | 2.42 s | 2.60 s |
 
-In the [Browser benchmark](benchmarks/README.md#browser), returning an 8,193-node accessibility tree through Code Mode put 40,587 bytes of truncated output into context. A JavaScript summary took 83 bytes. A path to the complete JSON file took 117–118 bytes.
+In a separate [Browser benchmark](benchmarks/README.md#browser), Code Mode sent the model about 40 KB of text for a preview of an 8,193-node accessibility tree, 83 bytes for two counts and a button name, or about 120 bytes for the path to the complete file.
 
 [Benchmarks and methodology](benchmarks/README.md) · [Model evaluations](evals/README.md) · [Changelog](CHANGELOG.md)
 
