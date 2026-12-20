@@ -184,6 +184,28 @@ test('job deadlines interrupt sleeping programs and preserve the requested exit 
   assert.equal(process.env.PI_CODEMODE_MAX_WORKERS, '2');
 });
 
+test('a cleanup error stays on the job without keeping maintenance busy after delivery', async t => {
+  let events;
+  const { cwd, session, start, read, list } = await open(t, 'on', {}, [pi => { events = pi.events; }]);
+  const busy = () => {
+    let status;
+    events.emit('bitter-pi:jobs:status', { sessionId: session.sessionManager.getSessionId(), respond: s => { status = s; } });
+    return status.busy;
+  };
+  const probe = join(cwd, 'cleanup.mjs');
+  writeFileSync(probe, `export default pi => { pi.on('session_shutdown', () => { throw Error('fixture cleanup failed'); }); }`);
+  writeFileSync(join(cwd, 'settings.json'), JSON.stringify({ extensions: [probe] }));
+  await session.extensionRunner.emit({ type: 'ui_prompt_start' });
+  const job = await start('return 42', { notify: true });
+  assert.equal(busy(), true);
+  await t.waitFor(async () => assert.equal((await list())[0].notice, 'pending'));
+  assert.equal(busy(), true);
+  const result = await read(job);
+  assert.equal(result.reason, 'cleanup_error');
+  assert.match(result.error, /fixture cleanup failed/);
+  assert.equal(busy(), false);
+});
+
 test('a branch change clears live JavaScript, pending workers, handles and logs', async t => {
   const { start, call, session, list } = await open(t);
   process.env.PI_CODEMODE_MAX_WORKERS = '1';

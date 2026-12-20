@@ -32,7 +32,7 @@ function controller(pi, programTools, install) {
   const visible = () => [...active].filter(j => records.has(j.id)).concat([...pending]);
   /** @returns {Status} */
   function snapshot() {
-    return { sessionId, busy: !!(uncertain || closing || active.size || pending.size || hub?.root.box?.first()),
+    return { sessionId, busy: !!(closing || active.size || pending.size || hub?.root.box?.first()),
       visibleCount: panel ? 0 : visible().length };
   }
   function releasePanel() {

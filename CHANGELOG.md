@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.0.1]
+
+A finished job could block automatic restarts and reloads for the rest of the session if Pi couldn’t confirm cleanup. Jobs now reports the session as idle once work and message delivery have finished.
+
+The job keeps its `cleanup_error` result and `/jobs` still shows a warning. Check the host for leftover processes if you see one.
+
 ## [1.0.0]
 
 You can ask Pi to run your tests and get a second opinion on a patch at the same time. If a test fails halfway through the review, Pi can send the failure straight to the reviewer. You can follow both tasks in `/jobs` and `/agents`.
