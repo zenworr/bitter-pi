@@ -58,32 +58,32 @@ export function launch(app: Agents, initial?: Owner): ToolDefinition {
     outputSchema: Type.Object({ id: Type.String(), invocation: Type.Integer() }),
     parameters: Type.Object(
       {
-        prompt: field('Assignment for a new agent or follow-up on resume.'),
-        description: field('Short task description for the terminal.'),
-        name: Type.Optional(field('Display name. Names need not be unique.')),
-        subagent_type: Type.Optional(field('Profile for a new agent. Required unless resuming.')),
+        prompt: field('Assignment or follow-up on resume.'),
+        description: field('Short task description visible in the terminal and to peers.'),
+        name: Type.Optional(field('Display name. Duplicates allowed.')),
+        subagent_type: Type.Optional(field('Profile name. Required unless resuming.')),
         model: Type.Optional(
           field(
-            'Exact provider/model ID. Defaults to your model unless pinned or restricted to a profile list (default: first entry).'
+            'Exact provider/model ID. Defaults to your model unless the profile pins one or lists choices (first by default).'
           )
         ),
         thinking: Type.Optional(field('Reasoning effort: off, minimal, low, medium, high, xhigh, max.')),
         max_minutes: Type.Optional(
           Type.Number({
             exclusiveMinimum: 0,
-            description: 'Minutes until Pi warns the agent. Pi stops it one minute later if still running. No deadline by default.',
+            description: 'Minutes before a warning, then one minute to finish. No deadline by default.',
           })
         ),
-        notify: bool('Send a completion notice to the caller. Default true. Notices use status; collected results use state.'),
+        notify: bool('Notify the caller on completion (default true). Notices use status; results use state.'),
         resume: Type.Optional(
           field(
             'ID of a finished agent. Preserves its conversation, profile, model and reasoning effort. Reopening from disk does not restore parent history access.'
           )
         ),
-        isolated: bool('Built-in tools only. No extensions, skills, delegation or peer messaging. Does not isolate the filesystem. Default false.'),
+        isolated: bool('New agents only. Built-in tools, shared filesystem. No extensions, skills, delegation or peer messaging. Default false.'),
         ...(!initial?.program && {
           inherit_context: bool(
-            'Share a snapshot at launch if history is permitted. Isolated agents get conversation text and summaries without tool calls or results. Default false.'
+            'New agents only. Share a conversation snapshot if history is permitted. Isolated agents get text and summaries without tool calls or results. Default false.'
           ),
         }),
       },

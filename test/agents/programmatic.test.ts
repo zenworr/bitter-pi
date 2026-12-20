@@ -224,7 +224,7 @@ it('uses System for a profile launched from the idle /agents menu', async () => 
   const ui = {
     ...ctx.ui,
     editor: async () => 'check',
-    select: async (_: string, rows: string[]) => rows.find(s => s.startsWith('append ')) ?? 'Message',
+    select: async (_: string, rows: string[]) => rows.find(s => s.startsWith('append ')) ?? 'Start agent',
   };
   let prompt = '';
   faux.setResponses([

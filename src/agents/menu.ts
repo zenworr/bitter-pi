@@ -2,7 +2,7 @@ import { stripTerminalSequences } from '@earendil-works/pi-tui';
 import { short } from '../shared/activity.ts';
 import { active, isLive, resumable } from './records.ts';
 import { conversation } from './conversation.ts';
-import { duration, pick, settingsPaths, snapshot, type Choice, type Watch } from './menu-view.ts';
+import { duration, pick, settingsPaths, snapshot, statusLabel, type Choice, type Watch } from './menu-view.ts';
 import { label, line, type API } from './ui.ts';
 import type { Context, Profile, RecordData, Settings } from './types.ts';
 
@@ -10,7 +10,7 @@ function summary(job: RecordData, settings: Settings) {
   const usage = job.ownUsage ?? job.usage;
   const live = isLive(job) ? job : undefined;
   return line([
-    live?.owner && `${label(live.owner)} →`, label(job), job.status, duration(job, Date.now()), live?.lastTool,
+    live?.owner && `${label(live.owner)} →`, label(job), statusLabel(job), duration(job, Date.now()), live?.lastTool,
     settings.showModel && live?.model && `${live.model.id}:${live.thinking ?? 'off'}`,
     usage && `${short(usage.totalTokens)} tokens`,
     settings.showCost && usage?.cost?.total && `~$${usage.cost.total.toFixed(4)}`, job.description.slice(0, 512),
@@ -18,7 +18,7 @@ function summary(job: RecordData, settings: Settings) {
 }
 
 function actions(item: RecordData | Profile) {
-  if (!('status' in item)) return item.enabled === false ? [] : ['Message'];
+  if (!('status' in item)) return item.enabled === false ? [] : ['Start agent'];
   const live = isLive(item) ? item : undefined;
   const choices = ['Conversation'];
   if (live?.owner) return choices;
@@ -44,7 +44,7 @@ async function inspect(ctx: Context, app: API, job: RecordData, action: string) 
   } else {
     const message = (await ctx.ui.editor(`${action} ${name}`))?.trim();
     if (!message) return;
-    if (!current() || !actions(job).includes(action)) return ctx.ui.notify('Agent changed. Reopen /agents.');
+    if (!current() || !actions(job).includes(action)) return ctx.ui.notify('Agent changed. Nothing was sent. Reopen /agents.');
     if (action === 'Resume') launch(ctx, app, job, message);
     else ctx.ui.notify(app.steer(job.id, message) ? 'Message sent' : 'Agent no longer running');
   }
@@ -82,6 +82,6 @@ export async function menu(ctx: Context, app: API, watch?: Watch) {
   if (!choice) return;
   const { action, item } = choice;
   if ('status' in item) return inspect(ctx, app, item, action);
-  const message = (await ctx.ui.editor(`Message ${line(item.name)}`))?.trim();
+  const message = (await ctx.ui.editor(`Task for ${line(item.name)}`))?.trim();
   if (message) launch(ctx, app, item, message);
 }

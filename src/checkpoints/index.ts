@@ -152,7 +152,7 @@ function nativePrefix(
   return { messages: convertToLlm(prefix), note, firstKeptEntryId: entries[cut].sourceEntry.id };
 }
 
-const unavailable = 'Native checkpoint unavailable. Restore the original model and access, or resume before this compaction.';
+const unavailable = 'Native checkpoint unavailable. Restore access to the original model or use /tree to resume before this compaction.';
 
 export default function checkpoints(pi: ExtensionAPI) {
   // Pi applies loadout visibility (e.g. Code Mode only) after context hooks,
@@ -310,7 +310,7 @@ export default function checkpoints(pi: ExtensionAPI) {
       if (!saved || saved.id !== id || branchChanged(ctx)) return;
       if (!readable(saved.summary)) {
         pi.appendEntry(rejectedType, { id });
-        ctx.ui.notify('Provider rejected the encrypted checkpoint. No saved handoff. Resume before this compaction.', 'error');
+        ctx.ui.notify('Provider rejected the encrypted checkpoint. No saved text summary is available. Use /tree to resume before this compaction.', 'error');
         return ctx.abort();
       }
       // A boundary preview is expensive. Subscribe only for this failed request.

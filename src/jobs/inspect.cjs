@@ -208,7 +208,7 @@ async function inspect(ctx, c, events) {
           length = content.length;
           const end = Math.max(0, length - page);
           scroll = follow && !showInfo ? end : Math.min(scroll, end);
-          const mode = showInfo ? "Info" : !live(item) ? "Output" : follow ? "Following" : "Paused";
+          const mode = showInfo ? "Info" : !live(item) ? "Output" : follow ? "Following" : "Output paused";
           const pan = column && !showInfo ? " · col " + (column + 1) : "";
           rows.push(pair(theme.fg("muted", mode + pan), `${scroll + 1}–${Math.min(length, scroll + page)}/${length}`));
           for (let i = scroll; i < Math.min(length, scroll + page); i++) {
@@ -216,7 +216,7 @@ async function inspect(ctx, c, events) {
             rows.push(theme.fg("text", clip(pan ? sliceByColumn(value, column, w, true) : value)));
           }
           const stop = stoppable(item) ? "  x stop" : "";
-          const toggle = live(item) ? follow ? "  f pause" : "  f follow" : "";
+          const toggle = live(item) ? follow ? "  f pause output" : "  f follow" : "";
           const controls = (w >= 68 ? "  ←→ pan" : "") + toggle + stop + "  i info";
           const short = "↑↓" + (toggle ? " f" : "") + (stop ? " x" : "") + " i Esc";
           help = showInfo ? "↑↓ scroll  Esc back" : w >= controls.length + 20 ? "↑↓ scroll" + controls + "  Esc back"

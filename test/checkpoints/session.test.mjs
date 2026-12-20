@@ -994,7 +994,7 @@ for (const aboveThreshold of [false, true]) {
     await f.session.prompt('Resume A921');
     assert.equal(f.sent.length, 1);
     assert.match(JSON.stringify(f.sent[0]), /encrypted-test/);
-    assert.match(notices.at(-1), /rejected.*no saved handoff/i);
+    assert.match(notices.at(-1), /rejected.*no saved text summary.*\/tree/i);
     const next = await f.reopen(claude);
     await next.prompt('Do not lose context.');
     await assert.rejects(next.compact('only files'), /cancelled/i);

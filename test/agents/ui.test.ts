@@ -467,7 +467,7 @@ describe('read-only configuration dialogs', () => {
     expect(app.launch).not.toHaveBeenCalled();
   });
 
-  it('offers only Message for a profile and launches the selection, not a run with the same handle', async () => {
+  it('offers only Start agent for a profile and launches the selection, not a run with the same handle', async () => {
     const { app, ctx, dialogs: menu, screen } = setup([job({ handle: 'custom' })]);
     const dir = join(ctx.cwd, '.pi', 'agents');
     mkdirSync(dir, { recursive: true });
@@ -476,17 +476,17 @@ describe('read-only configuration dialogs', () => {
     writeFileSync(path, content);
     expect(app.profiles().map(p => p.name)).toEqual(['custom']);
     screen.editor.mockResolvedValueOnce('  prepare a plan  ');
-    await menu('custom', 'Message');
-    expect(screen.select.mock.calls[1]).toEqual([path, ['Message']]);
+    await menu('custom', 'Start agent');
+    expect(screen.select.mock.calls[1]).toEqual([path, ['Start agent']]);
     expect(app.launch).toHaveBeenCalledWith({ ...ctx, mode: 'rpc' }, expect.objectContaining({ name: 'custom', path }), 'prepare a plan');
     expect(app.steer).not.toHaveBeenCalled();
     expect(readFileSync(path, 'utf8')).toBe(content);
   });
 
-  it('allows messaging the built-in profile without creating a local copy', async () => {
+  it('starts a subagent from the built-in profile without creating a local copy', async () => {
     const { app, ctx, dialogs: menu, screen } = setup();
     screen.editor.mockResolvedValueOnce('go');
-    await menu('general-purpose', 'Message');
+    await menu('general-purpose', 'Start agent');
     expect(app.launch).toHaveBeenCalledWith({ ...ctx, mode: 'rpc' }, expect.objectContaining({ name: 'general-purpose' }), 'go');
     expect(existsSync(join(ctx.cwd, '.pi'))).toBe(false);
     expect(existsSync(join(ctx.cwd, 'global'))).toBe(false);

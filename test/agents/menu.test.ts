@@ -347,23 +347,24 @@ describe('/agents', () => {
     expect(text()).not.toContain('Create');
     key(enter, right, enter);
     expect(text()).toContain(prof.path);
-    expect(text()).not.toMatch(/Message|Delete|Enable|Edit|secret/);
+    expect(text()).not.toMatch(/Start agent|Delete|Enable|Edit|secret/);
     key(esc, esc);
     await done;
     expect(ui.editor).not.toHaveBeenCalled();
     expect(app.launch).not.toHaveBeenCalled();
   });
 
-  it('messages the selected profile from the keyboard, without exposing its prompt', async () => {
+  it('launches the selected profile from the keyboard, without exposing its prompt', async () => {
     const prof = { name: 'custom', description: 'Look around', prompt: 'secret', path: '/profiles/custom.md' };
     const { text, ctx, ui, key, app, done } = setup([job('custom')], [prof]);
     key(tab, down, enter);
     expect(text()).toContain(prof.path);
-    expect(text()).toContain('› Message');
+    expect(text()).toContain('› Start agent');
     expect(text()).not.toMatch(/Edit|Delete|Disable|secret/);
     ui.editor.mockResolvedValueOnce('  first\nsecond  ');
     key(enter);
     await done;
+    expect(ui.editor).toHaveBeenCalledWith('Task for custom');
     expect(app.launch).toHaveBeenCalledExactlyOnceWith(ctx, prof, 'first\nsecond');
     expect(app.steer).not.toHaveBeenCalled();
   });

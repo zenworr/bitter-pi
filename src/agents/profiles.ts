@@ -96,7 +96,7 @@ export function select(registry: Map<string, Profile>, name: string): Profile {
   const profile = matches.length === 1 && key ? registry.get(matches[0]) : undefined;
   if (profile && profile.enabled !== false) return profile;
   const available = [...registry.values()].filter(p => p.enabled !== false).map(p => p.name);
-  throw Error(`Unknown or disabled agent type: "${key}". Available: ${available.join(', ') || '(none)'}.`);
+  throw Error(`Unknown or disabled agent type: "${key}". Enabled profiles: ${available.join(', ') || '(none)'}.`);
 }
 
 export function choose(ctx: Context, p: Profile, requested?: string, resume?: Pick<AgentModel, 'provider' | 'id'>): AgentModel | undefined {

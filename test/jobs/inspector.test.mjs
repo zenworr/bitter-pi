@@ -80,9 +80,9 @@ test("follow decodes only on byte changes; pause, info, resize and final output 
   f.change();
   f.draw();
   f.press("pageUp");
-  assert.match(f.draw(), /Paused +9–19\/30/);
+  assert.match(f.draw(), /Output paused +9–19\/30/);
   f.press("w");
-  assert.match(f.draw(), /Paused +9–19\/30[\s\S]*f follow/);
+  assert.match(f.draw(), /Output paused +9–19\/30[\s\S]*f follow/);
   f.press("w", "i");
   f.draw();
   f.press("esc");
@@ -94,7 +94,7 @@ test("follow decodes only on byte changes; pause, info, resize and final output 
   assert.match(f.draw(), /fresh/);
   assert.equal(f.calls.reads.length, 2);
   f.press("home");
-  assert.match(f.draw(), /Paused +1–11\/31/);
+  assert.match(f.draw(), /Output paused +1–11\/31/);
   Object.assign(j, { state: "finished", endedAt: 8000, exitCode: 7, output: "final only", bytes: 100, incomplete: true });
   f.change();
   assert.match(f.draw(), /✗ Smoke +100 B +7s +exit 7\nOutput incomplete.*\nOutput +1–1\/1\nfinal only/);

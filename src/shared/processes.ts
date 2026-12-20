@@ -236,10 +236,10 @@ export class Processes {
         name: 'wait',
         label: 'Wait',
         description:
-          'Receive one message or completion notice (any sender by default), or collect results for work you control. Does not wait for user input. ' +
-          'Messages are consumed once. Truncated notices may omit results. Results remain available after collection, which withdraws pending notices. ' +
+          'Receive a message or completion notice (any sender by default), or collect results for work you control. Does not wait for user input. ' +
+          'Messages are consumed once. Notices may omit results. Results remain available after collection, which withdraws pending notices. ' +
           'Returns event "ready", "timeout" or "closed" (no further reply), with message or results. Ready does not imply success. ' +
-          'Each result has a state. Answers use result or error. Execution details include reason, exitCode, output (tail) and outputFile (full log path) where applicable.',
+          'Results include state and, where applicable, result, error, reason, exitCode, output (tail) and outputFile (log path). Large batches may display only states or a count.',
         parameters: Type.Object(
           {
             messageFrom: Type.Optional(

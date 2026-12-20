@@ -116,7 +116,7 @@ describe('profile discovery and dispatch', () => {
     agent('enabled: false', 'retired');
     const registry = load();
     for (const name of ['missing', 'retired', 'general-purpose']) {
-      expect(() => select(registry, name)).toThrow('Available: (none)');
+      expect(() => select(registry, name)).toThrow('Enabled profiles: (none)');
     }
   });
 
@@ -131,7 +131,7 @@ describe('profile discovery and dispatch', () => {
     expect(select(registry, 'Audit')).toMatchObject({ path, description: 'local' });
     expect(select(registry, 'audit').name).toBe('audit');
     expect(() => select(registry, 'AUDIT')).toThrow('Unknown or disabled');
-    expect(() => select(registry, 'missing')).toThrow('Available: Audit, audit');
+    expect(() => select(registry, 'missing')).toThrow('Enabled profiles: Audit, audit');
     expect(() => select(registry, 'general-purpose')).toThrow('disabled');
     expect(roster([...registry.values()])).not.toContain('general-purpose');
     agent('enabled: true', 'general-purpose');
@@ -178,8 +178,8 @@ isolated: false`);
     const path = agent(fields);
     const registry = load();
     expect(warn).toHaveBeenCalledWith(expect.stringContaining(path));
-    expect(() => select(registry, 'review')).toThrow('Available: (none)');
-    expect(() => select(registry, 'general-purpose')).toThrow('Available: (none)');
+    expect(() => select(registry, 'review')).toThrow('Enabled profiles: (none)');
+    expect(() => select(registry, 'general-purpose')).toThrow('Enabled profiles: (none)');
   });
 
   it.each([['review', 'description: ['], ['override', 'name: review\ntools: [read, ext:git]']])(
@@ -192,7 +192,7 @@ isolated: false`);
       expect(warn).not.toHaveBeenCalled();
       const registry = load();
       expect(warn).toHaveBeenCalledWith(expect.stringContaining(broken));
-      expect(() => select(registry, 'review')).toThrow('Available: plan');
+      expect(() => select(registry, 'review')).toThrow('Enabled profiles: plan');
       expect(select(registry, 'plan').description).toBe('local');
       expect(roster([...registry.values()])).not.toContain('review');
     });
@@ -223,7 +223,7 @@ run_in_background: false`);
     const path = agent(`model: ${raw}`, 'general-purpose');
     const registry = load();
     expect(warn).toHaveBeenCalledWith(expect.stringContaining(path));
-    expect(() => select(registry, 'general-purpose')).toThrow('Available: (none)');
+    expect(() => select(registry, 'general-purpose')).toThrow('Enabled profiles: (none)');
   });
 
   it('holds a malformed override in place and recovers on edit; resumes must match the new policy', () => {

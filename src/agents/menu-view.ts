@@ -46,6 +46,7 @@ function ordered(jobs: RecordData[]) {
   for (const j of sorted) if (!nested.has(j)) add(j);
   return out;
 }
+export const statusLabel = (job: RecordData) => job.status === 'steered' ? 'completed after time warning' : job.status;
 const mark = {
   running: ['success', '●'], queued: ['dim', '○'], completed: ['success', '✓'], steered: ['success', '✓'],
   stopped: ['muted', '○'], aborted: ['warning', '◷'], error: ['error', '✗'],
@@ -97,12 +98,12 @@ function details(ctx: Context, item: Item | undefined, settings: Settings, width
     const [color, icon] = mark[j.status] ?? mark.stopped;
     const clock = duration(j, now) ?? (j.startedAt != null ? 'started ' + new Date(j.startedAt).toLocaleTimeString()
       : j.invokedAt != null ? 'accepted ' + new Date(j.invokedAt).toLocaleTimeString() : '');
-    rows.push(theme.fg(color, `${icon} ${j.status}`) + (clock ? theme.fg('muted', ` · ${clock}`) : ''), clean(j.description));
+    rows.push(theme.fg(color, `${icon} ${statusLabel(j)}`) + (clock ? theme.fg('muted', ` · ${clock}`) : ''), clean(j.description));
     field('ID', j.id);
     field('Invocation', j.invocation);
     if (isLive(j)) field('Parent', j.owner && label(j.owner));
     field('Error', j.error);
-    field(j.status === 'steered' ? 'Wrapped up' : 'Stopped', j.stopReason ?? j.limit);
+    if (j.status !== 'steered') field('Stopped', j.stopReason ?? j.limit);
     if (isLive(j)) {
       if (j.maxMinutes) field('Time limit', elapsed(j.maxMinutes * 60000) + ' + ' + elapsed(60000) + ' wrap-up');
       field('Last tool', j.lastTool);
@@ -223,7 +224,7 @@ export function pick(ctx: Context, app: API, actions: (item: Item) => string[],
         const j = runs[pos], cost = (j.ownUsage ?? j.usage)?.cost?.total;
         const live = isLive(j) ? j : undefined;
         const tools = j.toolUses;
-        rows.push(theme.fg('muted', '  ' + [j.status, live?.owner && label(live.owner), live?.lastTool,
+        rows.push(theme.fg('muted', '  ' + [statusLabel(j), live?.owner && label(live.owner), live?.lastTool,
           app.settings.showModel && live?.model && `${live.model.id}:${live.thinking ?? 'off'}`,
           live && countOf(live.turns, 'turn'), tools != null && countOf(tools, 'lifetime tool'),
           live?.contextPercent != null && Math.round(live.contextPercent) + '% ctx',
