@@ -28,7 +28,9 @@ function render({ status, until }) {
   if (status === 'connecting') {
     state.textContent = 'Connecting…';
     timer = setTimeout(update, 350);
-  } else if (status === 'error') state.textContent = 'Disconnected. Turn on to retry.';
+  } else if (status === 'unsaved')
+    state.textContent = 'Access is off, but the setting couldn’t be saved. Disable Bitter Browser to keep access off after a restart.';
+  else if (status === 'error') state.textContent = 'Can’t connect. Check the browser registration and make sure Bitter Browser is off in other profiles.';
   else if (!until) state.textContent = 'Off';
   else if (until === -1) state.textContent = 'On until you turn it off';
   else {
@@ -64,6 +66,9 @@ access.onchange = () => {
   update('on', minutes === -1 ? -1 : Math.round(minutes * 60000));
 };
 chrome.storage.onChanged.addListener((changes) => {
-  if (changes.debugUntil?.newValue === 0) update();
+  if (changes.debugUntil && !changes.debugUntil.newValue) update();
+});
+chrome.runtime.onMessage.addListener((message) => {
+  if (message.action === 'unsaved') update();
 });
 update();

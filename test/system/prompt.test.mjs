@@ -45,7 +45,7 @@ async function fixture(t, { suite = false, link = false, mode, before, after, cu
     let sent;
     faux.setResponses([({ messages }) => {
       const declarations = getCurrentTools(messages);
-      sent = { text: getCurrentSystemPrompt(messages), tools: declarations.map(t => t.name), declarations,
+      sent = { active: session.getActiveToolNames(), text: getCurrentSystemPrompt(messages), tools: declarations.map(t => t.name), declarations,
         systems: messages.filter(m => m.role === 'system').length };
       return fauxAssistantMessage('ok');
     }]);
@@ -79,7 +79,7 @@ test('the full package tracks tool selection across runs without patching unchan
   assert.match(first.text, intro);
   for (const s of ['Code Mode runs', 'concurrently', 'store values', 'Bash commands or JavaScript programs',
     'Subagents are separate', 'exchange messages', 'collect results', 'cancel work', 'automatic compaction',
-    'compact your working context', 'before compaction', 'across projects', 'history expires', 'Archive files expire',
+    'compact your working context', 'before compaction', 'across projects', 'history expires', 'Archive result paths expire',
     'script end', 'store_keys']) assert(first.text.includes(s), s);
   assert.doesNotMatch(first.text, /Use codemode to batch/);
   assert.deepEqual(await prompt(), first);
@@ -87,7 +87,7 @@ test('the full package tracks tool selection across runs without patching unchan
   assert.match(reduced.text, /context usage/);
   assert.doesNotMatch(reduced.text, /Code Mode|Subagents|Background|compact your|transcript|across projects|expire|oldText|store_keys/);
   assert.deepEqual(reduced.tools.sort(), ['read', 'session']);
-  assert.equal((await prompt(first.tools)).text, first.text);
+  assert.equal((await prompt(first.active)).text, first.text);
 });
 
 test('Browser discovery follows Code Mode without repeating the tool in System', async t => {
@@ -95,15 +95,19 @@ test('Browser discovery follows Code Mode without repeating the tool in System',
   const prompt = await fixture(t, { suite, mode: 'on' });
   const nested = await prompt();
   assert(!nested.tools.includes('browser'));
-  assert.match(nested.text, /<codemode>[^<]*\bbrowser\b/);
+  assert.match(nested.declarations.find(t => t.name === 'codemode').description, /tools\.browser/);
   assert.doesNotMatch(nested.text.match(/<bitter_pi>([^]*?)<\/bitter_pi>/)[1], /browser/i);
 
-  const direct = await prompt(nested.tools.filter(name => name !== 'codemode'));
+  const off = await prompt(nested.active.filter(name => name !== 'browser'));
+  assert.doesNotMatch(off.text, /browser/i);
+  assert.doesNotMatch(off.declarations.find(t => t.name === 'codemode').description, /tools\.browser/);
+
+  const direct = await prompt(nested.active.filter(name => name !== 'codemode'));
   const browser = direct.declarations.find(tool => tool.name === 'browser');
   assert.match(browser.description, /Chrome DevTools Protocol/);
   assert.deepEqual(browser.parameters.required, ['method']);
   assert.doesNotMatch(direct.text, /browser|<codemode>/i);
-  assert.equal((await prompt(nested.tools)).text, nested.text);
+  assert.equal((await prompt(nested.active)).text, nested.text);
 
   const excluded = await fixture(t, { suite, mode: 'on', excludeTools: ['browser'] });
   for (const names of [undefined, ['read']]) {

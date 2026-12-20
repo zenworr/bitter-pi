@@ -215,3 +215,28 @@ test('switching off during attach releases the late attachment without sending',
   assert.equal(api.sendCommand.mock.callCount(), 0);
   assert.deepEqual(detached, [tab]);
 });
+
+test('failed attachment rejects both aliases without reporting a detach', async (t) => {
+  const { api, send, client, events } = await fixture(t);
+  const other = client();
+  api.attach = async () => { throw Error('Target unavailable'); };
+  await Promise.all([
+    assert.rejects(send(subscribe), /unavailable/),
+    assert.rejects(other.send({ ...page, method: 'debugger.events' }), /unavailable/),
+  ]);
+  assert.deepEqual([...events, ...other.events], []);
+});
+
+test('failed explicit detach preserves the subscription and can be retried through either alias', async (t) => {
+  const { api, send, events, attached } = await fixture(t);
+  await send(subscribe);
+  const detach = api.detach;
+  api.detach = async () => { throw Error('Detach failed'); };
+  await assert.rejects(send({ ...page, method: 'debugger.detach' }), /Detach failed/);
+  api.event(tab, 'Page.loadEventFired', {});
+  assert.deepEqual(events, [{ ...tab, method: 'Page.loadEventFired', params: {} }]);
+  api.detach = detach;
+  await send({ ...tab, method: 'debugger.detach' });
+  assert.equal(events.at(-1).method, 'debugger.onDetach');
+  assert.equal(attached.length, 1);
+});

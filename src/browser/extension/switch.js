@@ -8,8 +8,8 @@ let until = 0;
 let status = 'off';
 const valid = (t) => t === -1 || (Number.isSafeInteger(t) && t > Date.now());
 const allowed = (p) => p === port && !!p && valid(until);
-function stop(error = false) {
-  revision++;
+async function stop(error = false) {
+  const current = ++revision;
   clearTimeout(timer);
   const old = port;
   port = null;
@@ -18,7 +18,20 @@ function stop(error = false) {
   old?.disconnect();
   status = error ? 'error' : 'off';
   badge(error ? 'ERR' : 'OFF');
-  return chrome.storage.local.set({ debugUntil: 0 });
+  try {
+    await chrome.storage.local.set({ debugUntil: 0 });
+  } catch {
+    if (revision !== current) return;
+    try {
+      await chrome.storage.local.remove('debugUntil');
+    } catch {
+      if (revision !== current) return;
+      status = 'unsaved';
+      badge('OFF?');
+      // Neither operation fired storage.onChanged. Notify an open popup, if any.
+      chrome.runtime.sendMessage({ action: 'unsaved' }).catch(() => {});
+    }
+  }
 }
 function schedule() {
   clearTimeout(timer);
@@ -94,9 +107,9 @@ chrome.runtime.onMessage.addListener((m, s, respond) => {
       if (port && !valid(until)) await stop();
       respond({ status, until });
     })
-    .catch(() => {
-      stop(true);
-      respond({ status: 'error', until: 0 });
+    .catch(async () => {
+      await stop(true);
+      respond({ status, until });
     });
   return true;
 });

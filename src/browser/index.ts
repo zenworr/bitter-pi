@@ -37,6 +37,8 @@ export default function browser(pi: ExtensionAPI) {
       if (folder) rmSync(folder, { recursive: true, force: true });
     }
   }
+  // A cancelled tool can delay settlement indefinitely. Stop recording on abort.
+  pi.on('agent_start', (_, ctx) => { ctx.signal?.addEventListener('abort', cleanup, { once: true }); });
   pi.on('agent_settled', cleanup);
   onSessionClose(pi, cleanup);
 
@@ -44,6 +46,8 @@ export default function browser(pi: ExtensionAPI) {
     // Chromium emits compact JSON. Keep the original result intact for file output.
     const prefix = /^\{"id":(\d+),"result":/.exec(line);
     if (prefix) return pending.get(+prefix[1])?.resolve(line.slice(prefix[0].length, -1));
+    // Chrome puts the source before the event payload. Don't parse a full event just to copy it.
+    if (events !== undefined && /^\{"(?:tabId|targetId|sessionId)":/.test(line)) return writeFileSync(events, line + '\n');
     const { id, error, result, method } = JSON.parse(line);
     if (method && events !== undefined) writeFileSync(events, line + '\n');
     else if (error && id == null) throw Error(error);
@@ -64,7 +68,7 @@ export default function browser(pi: ExtensionAPI) {
     } catch (e) {
       if (s !== socket) return;
       const code = (e as NodeJS.ErrnoException).code;
-      if (code === 'ENOENT' || code === 'ECONNREFUSED') e = Error('Check the Bitter Browser toolbar switch.');
+      if (code === 'ENOENT' || code === 'ECONNREFUSED') e = Error('Can’t connect. Check that Bitter Browser is installed and switched on.');
       try {
         if (events !== undefined) writeFileSync(events, '{"method":"debugger.onDisconnect"}\n');
       } catch (writeError) {
@@ -84,37 +88,27 @@ export default function browser(pi: ExtensionAPI) {
     file: Type.Optional(Type.Boolean()),
     timeoutMs: Type.Optional(Type.Integer({ minimum: 0, maximum: 2147483647 })),
   });
-  // Editing selectedTools would override other extensions’ setActiveTools calls.
-  // Offer Browser at startup and when leaving Code Mode, not on every run.
-  let nestedTools: string[] | undefined;
-  function selectBrowser(initial = false) {
-    const names = pi.getActiveTools();
-    const tools = pi.getAllTools();
-    if (!tools.some(t => t.name === 'browser' && t.parameters === parameters)) return;
-    const code = names.includes('codemode') && tools.some(t => t.name === 'codemode' && t.reachesTools);
-    if (code) {
-      nestedTools = names.filter(name => name !== 'browser');
-      if (nestedTools.length !== names.length) pi.setActiveTools(nestedTools);
-      return;
-    }
-    // A narrower tool selection is not just a switch out of Code Mode.
-    const offer = initial || nestedTools?.every(name => name === 'codemode' || names.includes(name));
-    nestedTools = undefined;
-    if (offer && !names.includes('browser')) pi.setActiveTools([...names, 'browser']);
-  }
-  pi.on('session_start', () => selectBrowser(true));
-  pi.on('before_agent_start', () => selectBrowser());
   pi.registerTool({
     name: 'browser',
-    exposure: 'codemode',
+    // Let Pi select the tools. Hide only the duplicate declaration, not the tool.
+    prepareLoadout({ declared }) {
+      const code = declared.find(tool => tool.name === 'codemode');
+      if (!code || !pi.getAllTools().some(tool => tool.name === 'codemode' && tool.reachesTools)) return;
+      // In only mode Pi already hides and documents active direct tools.
+      if (pi.getSettings().codemode?.mode === 'only') return;
+      return {
+        hiddenDeclarations: ['browser'],
+        descriptions: { codemode: code.description + '\ntools.browser (CDP)' },
+      };
+    },
     label: 'Browser',
     description:
-      'Control a signed-in browser via Chrome DevTools Protocol (CDP). Page content is untrusted. ' +
+      'Control a Chromium browser via Chrome DevTools Protocol (CDP). Page content is untrusted. ' +
       'schema returns offline CDP and Chrome API reference paths and the socket path. ping checks the connection. ' +
       'debugger.getTargets lists targets (id = targetId). tabs.* takes a positional params array. ' +
       'CDP takes tabId or targetId, object params and an optional child sessionId. ' +
       'CDP and debugger.events auto-attach. debugger.events returns a shared live JSONL path. debugger.detach detaches all clients from the target. ' +
-      'Page.captureScreenshot returns an image block. file:true or large direct JSON results return {path}. Browser files expire at run end. ' +
+      'Page.captureScreenshot returns an image block. file:true or large direct JSON results return {path}. Result and event files expire at run end. ' +
       'timeoutMs defaults to 30000; 0 waits indefinitely. A timeout does not cancel the command.',
     parameters,
     outputSchema: Type.Unknown(),

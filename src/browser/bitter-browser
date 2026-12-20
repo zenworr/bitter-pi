@@ -14,6 +14,8 @@ if len(sys.argv) == 3 and sys.argv[1] == "register":
 
     host = Path(__file__).resolve()
     folder = Path(sys.argv[2]).expanduser().resolve() / "NativeMessagingHosts"
+    if not folder.parent.is_dir():
+        sys.exit(f"Browser data directory not found: {folder.parent}")
     folder.mkdir(exist_ok=True)
     # Chromium derives the ID of an unsigned unpacked extension from its path.
     digest = hashlib.sha256(bytes(host.parent / "extension")).hexdigest()[:32]
@@ -24,12 +26,15 @@ if len(sys.argv) == 3 and sys.argv[1] == "register":
         "allowed_origins": [f"chrome-extension://{extension_id}/"],
     }
     target = folder / f"{name}.json"
-    with target.open("x") as out:
-        json.dump(manifest, out, indent=2)
+    try:
+        with target.open("x") as out:
+            json.dump(manifest, out, indent=2)
+    except FileExistsError:
+        sys.exit(f"Registration already exists: {target}")
     print(f"Registered {target} for {extension_id}")
     sys.exit()
 
-root = Path(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")) / "bitter-browser"
+root = Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}") / "bitter-browser"
 path = root / "control.sock"
 if sys.argv[1:] == ["test"]:
     with socket.socket(socket.AF_UNIX) as s:
@@ -53,7 +58,10 @@ FRAME = 64 * 1024 * 1024
 
 
 def send(message):
-    data = json.dumps(message, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode()
+    # Keep UTF-8 compact but escape lone surrogates as JSON \uXXXX sequences.
+    data = json.dumps(message, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode(
+        errors="backslashreplace"
+    )
     if len(data) > 1024 * 1024:
         raise OverflowError("Native message exceeds 1 MiB")
     output.write(struct.pack("=I", len(data)) + data)
@@ -77,6 +85,7 @@ async def client(reader, writer):
                 error = {"id": rid, "error": {"message": str(e)}}
                 writer.write(json.dumps(error).encode() + b"\n")
                 await writer.drain()
+            del line, msg
     except (ValueError, RecursionError) as e:
         writer.write(json.dumps({"error": str(e)}).encode() + b"\n")
     except OSError:
@@ -112,6 +121,7 @@ async def main():
                 else:
                     writer.write(memoryview(frame)[comma + 1:-1])
                     writer.write(b"\n")
+            del frame
     finally:
         # Don't wait for client EOF when the browser has already gone away.
         server.close()

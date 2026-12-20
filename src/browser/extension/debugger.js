@@ -6,20 +6,23 @@ function emit(s, packet) {
 }
 function forget(s, reason) {
   for (const id of s.ids) if (sessions.get(id) === s) sessions.delete(id);
-  emit(s, { ...s.target, method: 'debugger.onDetach', params: { reason } });
+  if (reason) emit(s, { ...s.target, method: 'debugger.onDetach', params: { reason } });
   s.clients.clear();
 }
 function detach(s) {
-  return (s.closing ??= s.ready
-    .then(() => {
-      if (sessions.get(key(s.target)) === s) return chrome.debugger.detach(s.target);
-    })
-    .catch(() => {})
-    .finally(() => forget(s, 'detached')));
+  return (s.closing ??= s.ready.then(async () => {
+    if (sessions.get(key(s.target)) !== s) return;
+    try {
+      await chrome.debugger.detach(s.target);
+      forget(s, 'detached');
+    } finally {
+      s.closing = undefined;
+    }
+  }));
 }
 export function disconnect(client) {
   for (const s of sessions.values()) {
-    if (!client || (s.clients.delete(client) && !s.clients.size)) detach(s);
+    if (!client || (s.clients.delete(client) && !s.clients.size)) detach(s).catch(() => forget(s));
   }
 }
 chrome.debugger.onDetach.addListener((target, reason) => {

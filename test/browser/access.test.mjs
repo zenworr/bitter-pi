@@ -52,7 +52,7 @@ async function worker(t) {
   global.chrome = {
     runtime,
     storage: { local },
-    action: { setBadgeText() {} },
+    action: { setBadgeText: t.mock.fn() },
     tabs: { create: t.mock.fn(async ({ url }) => ({ id: 7, url })) },
     debugger: {
       ...debuggerEvents,
@@ -277,4 +277,70 @@ test('a delayed grant cannot undo Off; old native handshakes fail closed', async
     assert.deepEqual(await send('get'), { status: 'error', until: 0 });
     assert.equal(stored.debugUntil, 0);
   }
+});
+
+test('Off closes the port before storage settles and removal survives restart', async (t) => {
+  const { send, ports, local, stored, start, detached } = await worker(t);
+  await send('on', -1);
+  const [port] = ports;
+  await port.onMessage.fire({ ready: 4 });
+  await port.request(subscribe);
+  const clear = Promise.withResolvers();
+  const set = local.set;
+  local.set = () => clear.promise;
+  const stopping = send('off');
+  await setImmediate();
+  assert.equal(port.closed, true);
+  assert.deepEqual(detached, [target]);
+  clear.reject(Error('write failed'));
+  assert.deepEqual(await stopping, off);
+  assert.equal(Object.hasOwn(stored, 'debugUntil'), false);
+  local.set = set;
+  await start();
+  assert.deepEqual(await send('get'), off);
+  assert.equal(ports.length, 1);
+});
+
+for (const reason of ['Off', 'native disconnect']) {
+  test(`${reason} warns when neither clear persists and a restart can reconnect`, async (t) => {
+    const { send, ports, local, runtime, start, stored } = await worker(t);
+    await send('on', -1);
+    const [port] = ports;
+    await port.onMessage.fire({ ready: 4 });
+    runtime.sendMessage = t.mock.fn(async () => {
+      throw Error('popup closed');
+    });
+    local.set = local.remove = async () => {
+      throw Error('storage unavailable');
+    };
+    const warning = { status: 'unsaved', until: 0 };
+    if (reason === 'Off') assert.deepEqual(await send('off'), warning);
+    else port.onDisconnect.fire();
+    await setImmediate();
+    assert.equal(port.closed, true);
+    await port.request(create);
+    assert.equal(chrome.tabs.create.mock.callCount(), 0);
+    assert.deepEqual(await send('get'), warning);
+    assert.deepEqual(chrome.action.setBadgeText.mock.calls.at(-1).arguments, [{ text: 'OFF?' }]);
+    assert.deepEqual(runtime.sendMessage.mock.calls[0].arguments, [{ action: 'unsaved' }]);
+    assert.equal(stored.debugUntil, -1);
+    await start();
+    assert.deepEqual(await send('get'), { status: 'connecting', until: -1 });
+  });
+}
+
+test('a delayed clear failure cannot remove a newer grant', async (t) => {
+  const { send, ports, local, stored } = await worker(t);
+  await send('on', -1);
+  const clear = Promise.withResolvers();
+  const set = local.set;
+  local.set = (obj) => (obj.debugUntil ? set(obj) : clear.promise);
+  ports[0].onDisconnect.fire();
+  assert.equal(ports[0].closed, true);
+  await send('on', 5000);
+  await ports[1].onMessage.fire({ ready: 4 });
+  clear.reject(Error('write failed'));
+  await setImmediate();
+  assert.equal(stored.debugUntil, 15000);
+  assert.deepEqual(await send('get'), { status: 'on', until: 15000 });
 });

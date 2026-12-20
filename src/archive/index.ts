@@ -25,7 +25,7 @@ export default function archive(pi: ExtensionAPI) {
     ...transcriptCard('Archive'),
     name: 'archive',
     label: 'Global history',
-    promptGuidelines: ['Archive files expire at the end of the run.'],
+    promptGuidelines: ['Archive result paths expire at the end of the run.'],
     description:
       'Export saved conversations across projects to a read-only JSONL file. Returns path and count. Without session: user and assistant text, session (host:source:id), source, timestamp and role.',
     parameters: Type.Object({
@@ -58,7 +58,7 @@ export default function archive(pi: ExtensionAPI) {
           await worker.terminate();
         }
         signal?.throwIfAborted();
-        if (!active.has(work)) throw Error('History request expired.');
+        if (!active.has(work)) throw Error('Archive request expired.');
         return {
           content: [{ type: 'text', text: JSON.stringify(result) }],
           details: {},

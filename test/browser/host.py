@@ -22,8 +22,18 @@ class Registration(unittest.TestCase):
             self.assertRegex(origin, r"^chrome-extension://[a-p]{32}/$")
             self.assertIn(proc.stdout.split()[-1], origin)
             target.write_text("existing")
-            self.assertNotEqual(subprocess.run(register, capture_output=True, check=False).returncode, 0)
+            duplicate = subprocess.run(register, capture_output=True, text=True)
+            self.assertNotEqual(duplicate.returncode, 0)
+            self.assertEqual(duplicate.stderr.strip(), f"Registration already exists: {target.resolve()}")
             self.assertEqual(target.read_text(), "existing")
+
+    def test_missing_data_directory(self):
+        with tempfile.TemporaryDirectory() as root:
+            missing = Path(root).resolve() / "missing"
+            proc = subprocess.run([HOST, "register", missing], capture_output=True, text=True)
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertEqual(proc.stderr.strip(), f"Browser data directory not found: {missing}")
+            self.assertFalse(missing.exists())
 
 
 class Host(unittest.TestCase):
@@ -119,6 +129,17 @@ class Host(unittest.TestCase):
             params={"arguments": [{"value": {"items": [None, False, text]}}]},
         )
         packet = {"id": 1, "result": {"value": [text, text, text]}}
+        self.deliver(channel, packet)
+        self.expect(client, packet)
+
+    def test_unpaired_surrogate_preserves_pending_request(self):
+        client = self.connect()
+        channel = self.call(client, id=1, method="ping")
+        request = {"id": 2, "method": "Runtime.evaluate", "tabId": 1, "params": {"expression": "'雪\ud83d'"}}
+        client.write(json.dumps(request).encode() + b"\n")
+        client.flush()
+        self.assertEqual(self.message(), [channel, request])
+        packet = {"id": 1, "result": "connected"}
         self.deliver(channel, packet)
         self.expect(client, packet)
 

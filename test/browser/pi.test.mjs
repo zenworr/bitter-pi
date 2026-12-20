@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
@@ -16,6 +16,11 @@ for (const [mode, flags, change] of [
   ['direct', []],
   ['nested', ['--tools', '+codemode']],
   ['direct', ['--tools', '+codemode'], 'disable'],
+  ['excluded', ['--tools', 'read,codemode,browser'], 'before'],
+  ['excluded', ['--tools', 'read,codemode,browser'], 'after'],
+  ['nested', ['--tools', 'read,codemode,browser']],
+  ['nested', ['--tools', 'read,codemode,browser'], 'only'],
+  ['excluded', ['--tools', 'read,codemode']],
   ['excluded', [], 'before'],
   ['excluded', [], 'after'],
   ['excluded', ['--tools', '+codemode'], 'before'],
@@ -25,9 +30,13 @@ for (const [mode, flags, change] of [
   ['excluded', ['--no-tools']],
 ]) {
   const restricted = change === 'before' || change === 'after';
-  const label = restricted ? `read-only hook ${change} Browser` : change === 'disable' ? 'direct after disabling Code Mode' : mode;
+  const label = restricted ? `read-only hook ${change} Browser` : change === 'disable' ? 'direct after disabling Code Mode' : change === 'only' ? 'nested only' : mode;
   test(`Pi: Browser ${label} ${flags.join(' ')}`.trim(), async (t) => {
     const cwd = mkdtempSync(resolve(tmpdir(), 'bb-'));
+    if (change === 'only') {
+      mkdirSync(`${cwd}/agent`);
+      writeFileSync(`${cwd}/agent/settings.json`, JSON.stringify({ codemode: { mode: 'only' } }));
+    }
     const path = `${cwd}/socket`;
     const requests = [];
     let connections = 0;
@@ -115,7 +124,9 @@ for (const [mode, flags, change] of [
       toolsAdded.some((tool) => tool.name === 'browser'),
       mode === 'direct',
     );
-    assert.equal(/\bbrowser\b/.test(sections.codemode), mode === 'nested');
+    const code = toolsAdded.find(t => t.name === 'codemode');
+    assert.equal(/\bbrowser\b/.test(sections.codemode), change === 'only');
+    assert.equal(/tools\.browser/.test(code?.description), mode === 'nested' && change !== 'only');
     const results = messages.filter((m) => m.role === 'toolResult');
     assert.deepEqual(results.filter((r) => r.isError), []);
     assert.equal(connections, { direct: 2, nested: 1, excluded: 0 }[mode]);
@@ -165,3 +176,36 @@ for (const [mode, flags, change] of [
     }
   });
 }
+
+test('aborting the run closes the event stream before unrelated tools settle', async (t) => {
+  const cwd = mkdtempSync(resolve(tmpdir(), 'bb-'));
+  const path = `${cwd}/socket`;
+  const server = createServer(socket => socket.once('data', () => {
+    socket.write('{"id":1,"result":{"tabId":7}}\n');
+  }));
+  const hooks = {};
+  let tool;
+  t.after(() => {
+    hooks.agent_settled?.();
+    server.close();
+    rmSync(cwd, { recursive: true, force: true });
+  });
+  server.listen(path);
+  await once(server, 'listening');
+  const connected = once(server, 'connection');
+  const old = process.env.BITTER_BROWSER_SOCKET;
+  process.env.BITTER_BROWSER_SOCKET = path;
+  const { default: browser } = await import('../../src/browser/index.ts');
+  if (old === undefined) delete process.env.BITTER_BROWSER_SOCKET;
+  else process.env.BITTER_BROWSER_SOCKET = old;
+  browser({ on(name, fn) { hooks[name] = fn; }, registerTool(def) { tool = def; } });
+  const run = new AbortController();
+  hooks.agent_start?.({}, run);
+  const { path: log } = (await tool.execute('a', { method: 'debugger.events', tabId: 7 }, run.signal, undefined, run)).structuredContent;
+  const [socket] = await connected;
+  const closed = once(socket, 'close', { signal: AbortSignal.timeout(3000) });
+  assert(existsSync(log));
+  run.abort();
+  assert(!existsSync(log));
+  await closed;
+});

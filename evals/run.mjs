@@ -18,7 +18,7 @@ function surfaces() {
     assert(!main.tools.some(t => ['store_keys', 'browser', 'parent_history'].includes(t.name)));
     const code = main.systemPrompt.match(/<codemode>([^]*?)<\/codemode>/)?.[1];
     assert.match(code, /\bstore_keys\b/);
-    assert.match(code, /\bbrowser\b/);
+    assert.match(main.tools.find(t => t.name === 'codemode').description, /tools\.browser\b/);
     assert.doesNotMatch(JSON.stringify(delegated), /\bbrowser\b/i);
     const roster = main.tools.find(t => t.name === 'agent_run').description;
     assert.match(roster, /worker:.*example\/astra.*example\/terra/);

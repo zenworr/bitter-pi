@@ -58,7 +58,7 @@ test('the bundled Pi CLI loads the packed suite without a build or node_modules'
     });
     const loaded = new Map(JSON.parse(readFileSync(result)));
     assert.deepEqual(tools.filter(k => loaded.has(k)), expected);
-    if (expected.includes('browser')) assert.equal(loaded.get('browser'), 'codemode');
+    if (expected.includes('browser')) assert.equal(loaded.get('browser'), 'direct');
     if (expected.includes('session')) {
       assert.equal(loaded.get('session'), 'direct');
       assert.equal(loaded.get('compact'), 'model-only');
