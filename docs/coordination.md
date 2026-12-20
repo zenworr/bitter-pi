@@ -19,6 +19,7 @@ The listing includes the main session, live agents and jobs on the current branc
 
 | Field | Meaning |
 | --- | --- |
+| `accepts` | `"message"`, `"stdin"` or `false`. Isolated agents don’t accept messages. |
 | `id`, `parentId` | Task ID and creator’s ID. The main session has no parent. |
 | `invocation`, `parentInvocation` | Agent run number and, for jobs started by an agent, the run that started the job. |
 | `createdAt`, `invokedAt` | First launch and most recent agent invocation, in Unix milliseconds. |
@@ -38,7 +39,7 @@ jq -c 'select(.result? | strings | test("timeout"; "i")) | {id, description}' "$
 
 | Recipient | Delivery |
 | --- | --- |
-| Main session or running subagent | `wait` can receive the message. Unclaimed messages arrive together after the agent’s current tools finish. |
+| Main session or non-isolated subagent | `wait` can receive the message. Unclaimed messages arrive together after the agent’s current tools finish. |
 | JavaScript job | The program reads messages explicitly with `wait`. |
 | Bash job with `stdin: true` | Writes [literal text](jobs.md#bash-input) without adding a newline. Send `null` to close the pipe. |
 

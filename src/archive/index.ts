@@ -39,14 +39,14 @@ export default function archive(pi: ExtensionAPI) {
     ...transcriptCard('Archive'),
     name: 'archive',
     label: 'Global history',
-    promptGuidelines: ['The path returned by archive expires when this run ends.'],
+    promptGuidelines: ['Archive files expire at the end of the run.'],
     description:
-      'Exports conversation history across projects and returns a read-only JSONL path and row count. With no arguments, rows contain user or assistant text, session (host:source:id), source, timestamp and role.',
+      'Export saved conversations across projects to a read-only JSONL file. Returns path and count. Without session: user and assistant text, session (host:source:id), source, timestamp and role.',
     parameters: Type.Object({
       session: Type.Optional(
         Type.String({
           minLength: 1,
-          description: 'Full session field from a row. On its original host, includes tool calls, results and Pi compaction boundaries for that session.',
+          description: 'Full session field. On the original host, includes tool calls, results and Pi compaction boundaries.',
         }),
       ),
     }),

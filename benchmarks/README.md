@@ -1,19 +1,19 @@
 # Performance benchmarks
 
-These benchmarks compare stock Pi with Bitter Pi 1.0.0. They measure startup, request size, tool execution, memory use and terminal responsiveness. A local provider supplies scripted responses to exclude model and network latency. For tool selection and task accuracy, see [Model evaluations](../evals/README.md).
+These benchmarks compare stock Pi with Bitter Pi. They measure startup, request size, tool execution, memory use and terminal responsiveness. A local provider supplies scripted responses to exclude model and network latency. For tool selection and task accuracy, see [Model evaluations](../evals/README.md).
 
 ## Summary
 
-| What we measured | Pi alone | With Bitter Pi 1.0.0 |
+| What we measured | Pi alone | With Bitter Pi |
 | --- | ---: | ---: |
 | [Opening Pi in a terminal](#typing-in-pi), two runs | 672 / 657 ms | 1,425 / 1,427 ms |
 | [Editing and verifying a change](#editing-and-verifying-a-change) after 1,000 exchanges, median | 85 ms | 98 ms |
 | The same edit after 100,000 exchanges, median | 2.42 s | 2.60 s |
-| [First request to the model](#request-size-and-cache-reuse), estimated tokens | 1,823 | 3,642 |
+| [First request to the model](#request-size-and-cache-reuse), estimated tokens | 1,824 | 3,730 |
 
 Median latency per keystroke was under 2 ms in both configurations. In the [5.86 GB stress test](#a-586-gb-session-with-470-live-tasks), the longest delay reached 2.30 seconds as 220 agents and 250 jobs finished together.
 
-We ran the [benchmarks](results/1.0.0.jsonl) one at a time on December 20, 2026. The host ran Linux, Node.js 24.22.3 and Pi 1.10.0 on an Intel Core i7-9700T with 8 virtual CPUs and 12 GiB of RAM. Unless noted, Bitter Pi means all eight extensions. Paired times show the first and second passes unless the table specifies a different comparison. The 95th percentile (p95) shows how long all but the slowest 5% of samples took.
+The [request sizes](results/prompt.jsonl) reflect the prompts and tools in this checkout. The [timings and scale tests](results/1.0.0.jsonl) cover Bitter Pi 1.0.0. We ran each benchmark separately on December 20, 2026. The host ran Linux, Node.js 24.22.3 and Pi 1.10.0 on an Intel Core i7-9700T with 8 virtual CPUs and 12 GiB of RAM. Unless noted, Bitter Pi means all eight extensions. Paired times show the first and second passes unless the table specifies a different comparison. The 95th percentile (p95) shows how long all but the slowest 5% of samples took.
 
 - [Everyday use](#active-sessions): editing, background activity and model requests
 - [Terminal responsiveness](#terminal-responsiveness): typing, rendering and large bursts of work
@@ -88,13 +88,15 @@ The main agent’s time excludes the wait for each round to be ready. The timer 
 
 [This test](prefix.mjs) captures the Codex requests Pi prepares for two file reads and a final answer. All configurations use Code Mode. The last two have identical tools and messages. Only the [system prompt](../docs/system.md#comparing-the-prompts) differs.
 
-| First request | Tools | System prompt, tokens | Full input JSON, tokens |
-| --- | ---: | ---: | ---: |
-| Pi alone | 5 | 602 | 1,823 |
-| Bitter Pi without System | 15 | 657 | 3,636 |
-| All eight extensions | 15 | 658 | 3,642 |
+| First request | Tools | System prompt, bytes | System prompt, tokens | Full input JSON, tokens |
+| --- | ---: | ---: | ---: | ---: |
+| Pi alone | 5 | 2,606 | 603 | 1,824 |
+| Bitter Pi without System | 15 | 2,831 | 655 | 3,788 |
+| All eight extensions | 15 | 2,675 | 592 | 3,730 |
 
-System added one token to the prompt text and six to the full input, which includes tool definitions, message formatting and the user request. All eight extensions added 8,226 bytes to each of the first three inputs compared with Pi alone. We estimated tokens with `o200k_base`. Installation paths can affect the count. These estimates aren’t billing data.
+With the same 15 tools, System saved 63 tokens in the prompt and 58 in the full input. The full input includes tool definitions, message formatting and the user request. We counted the prompt as plain text and the input as JSON with `o200k_base`. Paths and JSON escaping affect the estimates. These aren’t billing data.
+
+Compared with Pi alone, the full suite used 11 fewer tokens for the prompt but 1,906 more for the first input. The [SDK measurements](results/prompt.jsonl) put the extra tool definitions at 8,442 bytes. On the wire, each of the first three inputs was 8,849 bytes larger than Pi’s.
 
 Providers may reuse earlier input if the beginning of each request stays the same. We compared requests through two native compactions. Between checkpoints, both Bitter Pi configurations kept all preceding input items in order, with the same cache key and request settings. At the second compaction all 11 items matched, including the History reminder. Only the provider can confirm an actual cache hit.
 
@@ -193,7 +195,7 @@ The [large session](scale.mjs) held 180,000 exchanges in a 5.86 GB file. Each ex
 | Code Mode turn in the large session | 2.66 s | 2.70 s |
 | Peak memory during the large run | 6.98 GiB | 6.74 GiB |
 
-Turn times are medians of seven samples after warm-up. Startup and peak memory are single measurements. Pi alone ran first, so filesystem caching and memory pressure may affect the comparison. The extensions added 7,586 bytes of tool definitions without adding session copies or projections on individual turns.
+Turn times are medians of seven samples after warm-up. Startup and peak memory are single measurements. Pi alone ran first, so filesystem caching and memory pressure may affect the comparison. In this 1.0.0 scale test the extensions added 7,586 bytes of tool definitions without adding session copies or projections on individual turns.
 
 After the timed turns, `session()` took 572 ms to report context and usage. The first `history()` call took 14.1 seconds to write a 5.71 GB transcript with 720,948 rows, including 900 compaction markers. A second call with no intervening messages reused the file in under 1 ms. Neither time includes a search.
 

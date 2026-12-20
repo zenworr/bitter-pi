@@ -202,7 +202,7 @@ async function fixture(t, model, options = {}) {
       noPromptTemplates: true,
       noContextFiles: true,
       systemPromptOverride: () => 'Synthetic test.',
-      additionalExtensionPaths: ['checkpoints', 'history'].map(name => join(import.meta.dirname, '../../extensions/', name + '.ts')),
+      additionalExtensionPaths: ['checkpoints', options.agentHistory ? 'agents' : 'history'].map(name => join(import.meta.dirname, '../../extensions/', name + '.ts')),
       extensionFactories: [
         ...(options.codeOnly ? [createCodemodeExtension({ models: false })] : []),
         (pi) => {
@@ -229,6 +229,7 @@ async function fixture(t, model, options = {}) {
       onError: (e) => errors.push(e.error),
     });
     const active = options.lookup ? ['history', lookup.name] : ['history'];
+    if (options.agentHistory) session.setActiveToolsByName(['history']);
     if (!options.wireKey) assert.deepEqual(session.getActiveToolNames().sort(), active);
     return session;
   };
@@ -528,6 +529,18 @@ for (const enabled of [true, false]) {
     }
   });
 }
+
+test('a transcript tool requiring an agent ID does not imply access to pre-compaction branch history', async t => {
+  const f = await fixture(t, codex, { enabled: false, agentHistory: true });
+  assert.deepEqual(f.session.getToolDefinition('history').parameters.required, ['id']);
+  for (let i = 0; i < 2; i++) {
+    f.sm.appendMessage(user(`task ${i}`));
+    f.sm.appendMessage(assistant(codex, 'Retained answer. '.repeat(60)));
+    await f.session.compact();
+  }
+  assert.equal(f.native.length, 2);
+  assert.doesNotMatch(JSON.stringify(f.native[1].request), /The history tool includes/);
+});
 
 test('prompt replay respects zero, short tails, small windows and the default budget', async (t) => {
   // Fill the replay budget exactly. No older prompt should fit.

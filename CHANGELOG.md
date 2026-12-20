@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.0.2]
+
+Pi describes the tools available to each agent, including when you install extensions separately or restrict a subagent’s tools. An agent with a shared conversation snapshot can tell it has access. An agent without one no longer sees that option.
+
+The tool descriptions explain what a process accepts, what a timeout leaves running and why a `ready` result doesn’t necessarily mean the work succeeded. Tool names, arguments and defaults are unchanged.
+
+With all eight extensions enabled, the system prompt measured 592 tokens, down from 658. The more detailed tool definitions brought the complete first input from 3,642 to 3,730 tokens. These are [estimates](benchmarks/README.md#request-size-and-cache-reuse) for Pi 1.10.0 with Code Mode enabled.
+
 ## [1.0.1]
 
 Fixed a Jobs status bug that could block automatic restarts and reloads for the rest of a session. A finished job with `cleanup_error` no longer keeps the session busy once all work and message delivery have finished. The result and the warning in `/jobs` remain available.

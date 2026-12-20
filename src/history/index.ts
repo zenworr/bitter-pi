@@ -10,7 +10,7 @@ import { registerHistory } from '../shared/history-tool.ts';
 
 import { ancestors, walk } from '../shared/branch.ts';
 import { transcript } from '../shared/transcript.ts';
-import { addHistoryNote } from '../shared/history-note.ts';
+import { addHistoryNote, scriptExpiry } from '../shared/history-note.ts';
 
 type Manager = ExtensionContext['sessionManager'];
 
@@ -178,6 +178,12 @@ export function historyFiles(idleMs = 120_000) {
 
 export default function history(pi: ExtensionAPI) {
   const files = historyFiles();
+  pi.on('before_agent_start', ({ systemPromptOptions: options }) => {
+    const rules = options.toolGuidelines.history;
+    if (rules && !options.selectedTools.includes('codemode')) {
+      options.toolGuidelines.history = rules.filter(rule => rule !== scriptExpiry);
+    }
+  });
   pi.on('context_with_system', ({ messages }) => { addHistoryNote(pi, messages); });
   let release: (() => void) | undefined;
   pi.on('session_start', (_, ctx) => {

@@ -7,16 +7,19 @@ const { clean } = require('./notices.cjs');
 /** @import { Static } from 'typebox' */
 
 const str = T.String({ minLength: 1 }), opt = T.Optional, strict = { additionalProperties: false };
+const command = T.String({ minLength: 1, description: 'Bash command without a terminal. stdout and stderr stream to one log. The result includes exitCode.' });
+const code = T.String({ minLength: 1, description: 'Self-contained async JavaScript function body with access to Pi tools, its own Code Mode store and tools.sleep({ seconds }). The program reads incoming messages explicitly. Output is available at completion. No exit code.' });
 const options = {
-  label: opt(T.String({ description: 'Plain-text label for display.' })),
-  stdin: opt(T.Boolean({ description: 'Bash only. Open an input pipe for send. Default false.' })),
-  notify: opt(T.Boolean({ description: 'Send a completion notice with a short output tail. Default false.' })),
-  timeoutSeconds: opt(T.Integer({ minimum: 1, description: 'Stops the job after this many seconds. No time limit by default.' })),
+  label: opt(T.String({ description: 'Plain-text label for the terminal.' })),
+  stdin: opt(T.Boolean({ description: 'Bash only. Open a standard input pipe. Default false.' })),
+  notify: opt(T.Boolean({ description: 'Send a completion notice with a short output preview. Default false.' })),
+  timeoutSeconds: opt(T.Integer({ minimum: 1, description: 'Stop the job after this many seconds, including startup. No deadline by default.' })),
 };
-const bash = T.Object({ command: str, ...options }, strict);
-const both = T.Object({ command: opt(str), code: opt(str), ...options }, strict);
+const bash = T.Object({ command, ...options }, strict);
+const both = T.Object({ command: opt(command), code: opt(code), ...options }, strict);
 const output = T.Object({ id: str });
-const scriptDescription = 'Start a job and return its ID. Supply either command (Bash, no TTY) or code (a self-contained Code Mode function body with its own store and tools.sleep({ seconds })). Bash output streams to a log. Script output is available at completion.';
+const lifetime = 'Reloading or closing Pi stops jobs and removes their logs.';
+const scriptDescription = `Start a background job in your working directory and return its ID immediately. Supply exactly one of command or code. ${lifetime}`;
 /** @typedef {Static<typeof both>} Params */
 
 /** @param {ReturnType<typeof controller>} c @param {Caller} [caller] @param {boolean} [program] @returns {ToolDefinition} */
@@ -24,7 +27,7 @@ function definition(c, caller, program = false) {
   /** @type {ToolDefinition<typeof both>} */
   const tool = {
     name: 'job_run', label: 'Run job', parameters: both, outputSchema: output,
-    description: program ? scriptDescription : 'Start a Bash command in the background without a TTY. Returns a job ID.',
+    description: program ? scriptDescription : `Start a background Bash command in your working directory and return its ID immediately. ${lifetime}`,
     ...processCard('job_run'),
     async execute(id, p, signal, _update, ctx) {
       if (p.label && clean(p.label) !== p.label) throw Error('invalid: plain text label required');

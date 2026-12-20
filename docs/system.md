@@ -19,4 +19,8 @@ Excerpts from Pi 1.10.0 with Code Mode and the other seven Bitter Pi extensions 
 | Pi’s original system prompt | Bitter Pi’s system prompt |
 | --- | --- |
 | You are a coding assistant running inside pi, a coding agent harness. Help users inspect files, run commands, and modify code. | You are a coding agent running inside Pi. Complete the user's task accurately and efficiently. You decide how to organize the work and manage your time and context. |
-| Use `codemode` to batch independent tool calls (`Promise.allSettled`), chain them, or filter large output, instead of many separate calls. | Code Mode runs JavaScript in a sandbox. You can batch tool calls in one script, run independent calls concurrently and pass results from one call to the next. You can filter results before they enter your context and store values for later scripts on this branch. |
+| Use `codemode` to batch independent tool calls (`Promise.allSettled`), chain them, or filter large output, instead of many separate calls. | Code Mode runs JavaScript in a sandbox with access to your tools. Scripts can run tool calls concurrently, process their results and store values across calls on the same conversation branch. |
+
+## Initial context size
+
+With the same 15 tools, Pi’s default prompt took an estimated 655 tokens and Bitter Pi’s took 592. The complete first request, including the tool definitions and user message, took 3,788 and 3,730 tokens respectively. The [request size benchmark](../benchmarks/README.md#request-size-and-cache-reuse) also measures Pi without any Bitter Pi extensions.

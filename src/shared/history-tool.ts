@@ -1,10 +1,11 @@
 import { Type } from 'typebox';
 import type { ExtensionAPI, ExtensionContext, ExtensionToolContext } from '@earendil-works/pi-coding-agent';
 import { transcriptCard } from './activity.ts';
+import { branchHistory, scriptExpiry } from './history-note.ts';
 import { transcriptDescription } from './transcript.ts';
 
 type Read = (ref: string, ctx: ExtensionToolContext, signal?: AbortSignal) => Promise<{ path: string; count: number }>;
-type Sources = { current?: Read; agent?: Read };
+type Sources = { current?: Read; agent?: Read; shared?: boolean };
 
 // Only the first contributor registers the tool. A later one updates the
 // definition through the same Pi extension, not a competing registration.
@@ -28,11 +29,13 @@ export function registerHistory(pi: ExtensionAPI, ctx: ExtensionContext, source:
     const { current, agent } = source;
     const id = Type.String({
       minLength: 1,
-      description: 'ID of an agent you control, or your parent’s ID for a snapshot shared at launch.',
+      description: source.shared
+        ? 'ID of a subagent you control, or your parentId for the conversation snapshot shared with you at launch.'
+        : 'ID of a subagent you control.',
     });
     const description = [
-      current && 'Transcript of the current branch.',
-      agent && 'Pass an ID for an agent transcript or a shared parent snapshot.',
+      current ? branchHistory : 'Export a conversation transcript by ID.',
+      current && agent && 'An id selects a different transcript.',
       transcriptDescription,
     ]
       .filter(Boolean)
@@ -43,7 +46,8 @@ export function registerHistory(pi: ExtensionAPI, ctx: ExtensionContext, source:
       label: 'History',
       description,
       promptGuidelines: [
-        'The path returned by history expires at the end of the run (in Code Mode, the current branch file expires at script end).',
+        'The path returned by history expires at run end.',
+        ...(current ? [scriptExpiry] : []),
       ],
       parameters: Type.Object(agent ? { id: current ? Type.Optional(id) : id } : {}, { additionalProperties: false }),
       outputSchema: Type.Object({ path: Type.String(), count: Type.Integer() }),

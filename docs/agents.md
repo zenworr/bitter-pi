@@ -43,9 +43,9 @@ Starts or resumes a subagent and returns `{ id, invocation }` immediately, even 
 | `name` | Optional display name. |
 | `model`, `thinking` | Provider/model ID and reasoning effort. Profile restrictions take precedence. |
 | `inherit_context` | Share a snapshot of the caller’s conversation. Default: `false`. |
-| `isolated` | Use built-in tools only, without extensions, skills or delegation. Default: `false`. |
+| `isolated` | Use built-in tools only, without extensions, skills, delegation or peer messaging. Default: `false`. |
 | `notify` | Send a completion notice. Default: `true`. |
-| `max_minutes` | Ask the agent to finish after this many minutes. Stop it one minute later if necessary. No deadline by default. |
+| `max_minutes` | Warn the agent after this many minutes. Stop it one minute later if still running. No deadline by default. |
 
 The first run has `invocation: 1`. Each accepted resume increments `invocation` and starts with a new inbox. The ID stays the same.
 

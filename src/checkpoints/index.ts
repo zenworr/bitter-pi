@@ -22,7 +22,7 @@ import {
   route,
 } from './native.ts';
 import { ancestors } from '../shared/branch.ts';
-import { addHistoryNote } from '../shared/history-note.ts';
+import { addHistoryNote, branchHistory } from '../shared/history-note.ts';
 
 type Checkpoint = NonNullable<ReturnType<typeof checkpoint>>;
 // null: ordinary Pi context; false: an unsafe native cut must stop the request.
@@ -146,7 +146,9 @@ function nativePrefix(
   if (!prefix.some((m) => m.role === 'user' || m.role === 'toolResult')) return;
 
   projectTools(pi, prefix, all, hidden);
-  const note = summary && addHistoryNote(pi, prefix);
+  // Agents can provide history(id) without access to the current branch.
+  const note = summary && pi.getAllTools().some(t => t.name === 'history' && t.description.startsWith(branchHistory))
+    ? addHistoryNote(pi, prefix) : undefined;
   return { messages: convertToLlm(prefix), note, firstKeptEntryId: entries[cut].sourceEntry.id };
 }
 

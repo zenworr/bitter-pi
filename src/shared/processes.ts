@@ -47,7 +47,7 @@ function reply(r: Awaited<ReturnType<typeof wait>>) {
     const text =
       Buffer.byteLength(JSON.stringify(short)) <= DEFAULT_MAX_BYTES
         ? short
-        : { event: r.event, count: results.length, truncated: true, details: 'Use processes() for results.' };
+        : { event: r.event, count: results.length, truncated: true, details: 'Results exceed the message size limit.' };
     return { ...result(text), structuredContent: JSON.parse(JSON.stringify(r)) };
   }
   return result(r);
@@ -186,7 +186,7 @@ export class Processes {
         name: 'processes',
         label: 'Processes',
         description:
-          'List live peers and work you control on this branch. Returns your ID (self), a read-only JSONL path and a row count. Rows include parentId. Owned work includes results, log paths and agent usage (ownUsage excludes delegates; usage includes them). The file lasts for your run.',
+          'List live peers and work you control on this branch. Returns your ID (self), a read-only JSONL path and row count. Each row, including yours, has id, parentId, state and accepts ("message", "stdin" or false). Controlled work includes results, log paths and usage where available. ownUsage excludes delegates; usage includes them. File expires at run end.',
         parameters: Type.Object({}, strict),
         outputSchema: Type.Object({ self: id, path: id, count: Type.Integer() }),
         annotations: { readOnlyHint: true },
@@ -201,8 +201,13 @@ export class Processes {
         name: 'send',
         label: 'Send',
         description:
-          'Send a message to a session, agent or JavaScript job by ID. Messages can wake the idle main session. For Bash jobs with stdin, write literal text without adding a newline, or null for EOF.',
-        parameters: Type.Object({ to: id, input: Type.Union([Type.String(), Type.Null()]) }, strict),
+          'Deliver input to a live process. Returns { id } on acceptance, not a reply. Messages can wake the idle main session.',
+        parameters: Type.Object({
+          to: Type.String({ minLength: 1, description: 'ID of a process accepting messages or stdin.' }),
+          input: Type.Union([Type.String(), Type.Null()], {
+            description: 'Message text. For stdin, literal UTF-8 text without an added newline, or null for EOF.',
+          }),
+        }, strict),
         outputSchema: ok,
         async execute(_, { to, input }, signal) {
           signal?.throwIfAborted();
@@ -223,30 +228,33 @@ export class Processes {
         name: 'wait',
         label: 'Wait',
         description:
-          'Receive one process message or completion notice, or wait for work you control to finish. To ask the user a question, end your turn. Returns event ready, timeout or closed (no further reply), with a message or results in request order. Collecting a result suppresses its pending notice.',
+          'Receive one message or completion notice (any sender by default), or collect results for work you control. Does not wait for user input. ' +
+          'Messages are consumed once. Truncated notices may omit results. Results remain available after collection, which withdraws pending notices. ' +
+          'Returns event "ready", "timeout" or "closed" (no further reply), with message or results. Ready does not imply success. ' +
+          'Each result has a state. Answers use result or error. Execution details include reason, exitCode, output (tail) and outputFile (full log path) where applicable.',
         parameters: Type.Object(
           {
             messageFrom: Type.Optional(
               Type.String({
                 minLength: 1,
-                description: 'Receive one message from this ID. Cannot combine with completionOf.',
+                description: 'One message or notice from this ID. Mutually exclusive with completionOf.',
               })
             ),
             completionOf: Type.Optional(
               Type.Union([id, Type.Array(id, { minItems: 1 })], {
-                description: 'One or more agent or job IDs. Messages do not interrupt this wait.',
+                description: 'Process ID or IDs. Messages do not interrupt this wait. Results follow request order, including unfinished work on timeout or with mode "any".',
               })
             ),
             mode: Type.Optional(
               Type.Union([Type.Literal('all'), Type.Literal('any')], {
-                description: 'For completionOf. Default all. Already finished work counts.',
+                description: 'For completionOf. Default all. Already finished tasks count immediately.',
               })
             ),
             timeout_ms: Type.Optional(
               Type.Integer({
                 minimum: 0,
                 maximum: Number.MAX_SAFE_INTEGER,
-                description: 'Zero checks immediately. Omit for no deadline.',
+                description: 'Zero checks immediately. Omit for no deadline. Timeout leaves work running.',
               })
             ),
           },
@@ -291,8 +299,8 @@ export class Processes {
         name: 'stop',
         label: 'Stop',
         description:
-          'Cancel an agent or job you control and its descendants. For finished work, withdraw only its pending notice.',
-        parameters: Type.Object({ id }, strict),
+          'Cancel work you control and its descendants. For finished work, withdraw only its pending completion notice.',
+        parameters: Type.Object({ id: Type.String({ minLength: 1, description: 'Process ID.' }) }, strict),
         outputSchema: ok,
         async execute(_, { id }, signal) {
           signal?.throwIfAborted();

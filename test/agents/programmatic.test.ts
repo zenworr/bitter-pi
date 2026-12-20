@@ -6,6 +6,7 @@ import {
   fauxThinking,
   fauxToolCall,
   getCurrentSystemPrompt,
+  getCurrentTools,
   type FauxResponseFactory,
   type FauxResponseStep,
 } from '@earendil-works/pi-ai';
@@ -30,6 +31,7 @@ async function setup(settings = {}, withSystem = false) {
   const { cwd, agentDir, profile, sessionDir } = project({ maxConcurrent: 2, ...settings });
   profile('audit', 'model: [faux/reviewer]\ntools: read\nextensions: false\nskills: false');
   profile('append', 'tools: read\nprompt_mode: append');
+  if (withSystem) profile('delegate', 'allowed_subagents: all\nprompt_mode: append');
   if (withSystem) profile('editor', 'tools: read, edit\nprompt_mode: append\nextensions: false');
   writeFileSync(agentDir + '/settings.json', JSON.stringify({ defaultTools: ['+codemode'] }));
   const previous = process.cwd();
@@ -148,7 +150,7 @@ it.each([true, false])('System describes only the append child’s own tools (is
   expect(content).toContain('Parent-only policy.');
   expect(content).toContain('docs/extensions.md');
   expect(content.includes('Code Mode runs')).toBe(!isolated);
-  expect(content).not.toMatch(/oldText|delegate work|PI_\*/);
+  expect(content).not.toMatch(/oldText|Subagents are separate|PI_\*/);
 });
 
 it.each([true, false])(
@@ -164,7 +166,7 @@ it.each([true, false])(
     expect(content).toContain('Parent-only policy.');
     expect(content).toContain('docs/extensions.md');
     expect(content.match(/oldText/g)).toHaveLength(1);
-    expect(content).not.toContain('delegate work');
+    expect(content).not.toContain('Subagents are separate');
   }
 );
 
@@ -363,6 +365,23 @@ it('leaves explicit mail queued while completing a strict wait and consuming the
   expect(mail).toMatchObject({ event: 'ready', message: { from: answer.results[0].id, invocation: 1, input: 'question' } });
   expect(answer.results[0].result).toBe('complete');
   expect(closed.event).toBe('closed');
+});
+
+it('describes a shared parent snapshot only for a child that received one', async () => {
+  const { session, faux } = await setup({}, true);
+  for (const inherit_context of [false, true]) {
+    let hint = '';
+    faux.setResponses([ctx => {
+      const history = getCurrentTools(ctx.messages).find(t => t.name === 'history');
+      hint = history?.parameters.properties?.id?.description ?? '';
+      return reply('checked');
+    }]);
+    const result = await runAgent(session, { ...task, subagent_type: 'delegate', inherit_context });
+    expect(hint).toContain('subagent you control');
+    expect(result).toMatchObject({ result: 'checked' });
+    expect(hint.includes('parentId')).toBe(inherit_context);
+    expect(hint.includes('shared with you')).toBe(inherit_context);
+  }
 });
 
 it('gates parent history, resumes by ID and exports only visible child history inside QuickJS', async () => {

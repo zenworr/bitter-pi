@@ -41,7 +41,8 @@ test('ordinary prompt declares standalone compaction and continuation without tr
   assert.equal(f.chats.length, 1);
   const declaration = f.messages.flatMap(m => m.toolsAdded ?? []).find(tool => tool.name === 'compact');
   assert.match(declaration.description, /alone|standalone|by itself/i);
-  assert.match(declaration.description, /last|final/i);
+  assert.match(declaration.description, /at the end of this turn/i);
+  assert.match(declaration.description, /directly/i);
   assert.match(declaration.description, /follow-up|continue|resume/i);
   assert.deepEqual(declaration.parameters.properties, {});
   assert.equal(declaration.parameters.additionalProperties, false);

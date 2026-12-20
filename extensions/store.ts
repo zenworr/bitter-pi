@@ -6,7 +6,7 @@ export default function (pi: ExtensionAPI) {
     name: "store_keys",
     exposure: "codemode",
     label: "Code Mode store",
-    description: "Lists committed Code Mode keys on this branch, not their values. The chars field counts characters in the key plus its JSON-encoded value. Changes from the current script are not yet included. Stored values survive compaction and resume. load(key) reads a value; store(key, undefined) deletes it.",
+    description: "List committed Code Mode store entries on this branch without loading their values. Returns { key, chars } per entry. chars counts the key and its JSON-encoded value. Values survive compaction and resume. Changes in this script are not yet visible. load(key) reads a value; store(key, undefined) deletes it.",
     parameters: Type.Object({}),
     outputSchema: Type.Array(Type.Object({ key: Type.String(), chars: Type.Integer() })),
     annotations: { readOnlyHint: true },

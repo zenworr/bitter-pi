@@ -23,7 +23,8 @@ async function fixture(t, { suite = false, link = false, mode, before, after, cu
   const resourceLoader = new DefaultResourceLoader({
     cwd, agentDir: cwd, settingsManager, noExtensions: true, noSkills: true, noThemes: true, noContextFiles: true, noPromptTemplates: true,
     extensionFactories: [mode && createCodemodeExtension({ mode }), before, !suite && system, after].filter(Boolean),
-    additionalExtensionPaths: suite ? pkg.pi.extensions.map(p => resolve(source, p)) : [],
+    additionalExtensionPaths: suite ? (suite === true ? pkg.pi.extensions : suite.map(name => `extensions/${name}.ts`))
+      .map(p => resolve(source, p)) : [],
   });
   await resourceLoader.reload();
   assert.deepEqual(resourceLoader.getExtensions().errors, []);
@@ -43,7 +44,8 @@ async function fixture(t, { suite = false, link = false, mode, before, after, cu
     if (names) session.setActiveToolsByName(names);
     let sent;
     faux.setResponses([({ messages }) => {
-      sent = { text: getCurrentSystemPrompt(messages), tools: getCurrentTools(messages).map(t => t.name),
+      const declarations = getCurrentTools(messages);
+      sent = { text: getCurrentSystemPrompt(messages), tools: declarations.map(t => t.name), declarations,
         systems: messages.filter(m => m.role === 'system').length };
       return fauxAssistantMessage('ok');
     }]);
@@ -68,30 +70,75 @@ test('standalone System keeps Pi context, documentation and edit constraints, wi
   assert.deepEqual(tools, ['read', 'bash', 'edit', 'write']);
   for (const s of [getReadmePath(), getDocsPath(), getExamplesPath(), 'docs/extensions.md', 'examples/extensions/',
     'Project policy.', 'Appended policy.', 'Local section.', '/review/SKILL.md', '<model>', '<cwd>', 'match exactly once', 'must not overlap']) assert(text.includes(s), s);
-  assert.doesNotMatch(text, /Use read|Use edit|Use write|Code Mode runs|subagents|background|compaction|archive tool/);
+  assert.doesNotMatch(text, /Use read|Use edit|Use write|Code Mode|[Ss]ubagents|[Bb]ackground|compaction|across projects/);
 });
 
 test('the full package tracks tool selection across runs without patching unchanged prompts', async t => {
   const prompt = await fixture(t, { suite: true, mode: 'on' });
   const first = await prompt();
   assert.match(first.text, intro);
-  for (const s of ['Code Mode runs', 'batch tool calls', 'concurrently', 'later scripts', 'run Bash commands or Code Mode scripts in the background', 'delegate work',
-    'automatic compaction', 'compact tool', 'before compaction', 'archive tool', 'history expires', 'archive expires', 'store_keys']) assert(first.text.includes(s), s);
+  for (const s of ['Code Mode runs', 'concurrently', 'store values', 'Bash commands or JavaScript programs',
+    'Subagents are separate', 'exchange messages', 'collect results', 'cancel work', 'automatic compaction',
+    'compact your working context', 'before compaction', 'across projects', 'history expires', 'Archive files expire',
+    'script end', 'store_keys']) assert(first.text.includes(s), s);
   assert.doesNotMatch(first.text, /Use codemode to batch/);
   assert.deepEqual(await prompt(), first);
   const reduced = await prompt(['session', 'read']);
-  assert.match(reduced.text, /session tool/);
-  assert.doesNotMatch(reduced.text, /Code Mode runs|subagents|background|compact tool|history tool|archive tool|expires|oldText|store_keys/);
+  assert.match(reduced.text, /context usage/);
+  assert.doesNotMatch(reduced.text, /Code Mode|Subagents|Background|compact your|transcript|across projects|expire|oldText|store_keys/);
   assert.deepEqual(reduced.tools.sort(), ['read', 'session']);
   assert.equal((await prompt(first.tools)).text, first.text);
 });
 
-test('a symlinked package still describes its tools', async t => {
+test('shared controls describe only visible operations, independently of launch tools', async t => {
+  const prompt = await fixture(t, { suite: true });
+  for (const [tool, expected] of [['send', 'send messages'], ['wait', 'receive messages and collect results'],
+    ['processes', 'discover live peers and inspect results'], ['stop', 'cancel work']]) {
+    const { text } = await prompt([tool]);
+    assert.equal(text.match(/Processes have unique IDs. You can ([^.]+)\./)?.[1], expected);
+    assert.equal(text.includes('wake the idle main session'), tool === 'send');
+    assert.doesNotMatch(text, /Background jobs|Subagents are separate|Code Mode/);
+  }
+});
+
+test('a symlinked package describes Bash-only jobs and direct branch history without Code Mode', async t => {
   const prompt = await fixture(t, { suite: true, link: true });
-  const { text } = await prompt();
-  assert.match(text, /delegate work/);
-  assert.match(text, /session tool/);
-  assert.match(text, /history tool/);
+  const { text, declarations } = await prompt();
+  assert.match(text, /Subagents are separate/);
+  assert.match(text, /Background jobs run Bash commands independently/);
+  assert.match(text, /context usage/);
+  assert.match(text, /transcript of this conversation branch/);
+  assert.doesNotMatch(text, /Code Mode|script end|JavaScript/);
+  assert.doesNotMatch(JSON.stringify(declarations), /Code Mode|JavaScript|tools.sleep/);
+  const history = declarations.find(t => t.name === 'history');
+  assert.doesNotMatch(history.parameters.properties.id.description, /parentId|snapshot/);
+});
+
+test('independent extensions describe only the transcripts they can export', async t => {
+  for (const ext of ['archive', 'history', 'agents']) {
+    const prompt = await fixture(t, { suite: ['system', ext] });
+    const { text, declarations } = await prompt();
+    assert.equal(text.includes('across projects'), ext === 'archive');
+    assert.equal(text.includes('before compaction'), ext === 'history');
+    const archive = declarations.find(t => t.name === 'archive');
+    assert.doesNotMatch(text.split('<bitter_pi>')[1] + JSON.stringify(archive), /Claude Code|Codex|OpenCode|Code Mode|script end/i);
+    const history = declarations.find(t => t.name === 'history');
+    if (ext === 'archive') assert.equal(history, undefined);
+    if (ext === 'history') assert.deepEqual(history.parameters.properties, {});
+    if (ext === 'agents') {
+      assert.deepEqual(history.parameters.required, ['id']);
+      assert.doesNotMatch(JSON.stringify(history), /current (conversation )?branch|snapshot|parentId/);
+    }
+  }
+});
+
+test('standalone History describes script lifetime only while Code Mode is active', async t => {
+  const prompt = await fixture(t, { suite: ['history'], mode: 'on' });
+  assert.match((await prompt()).text, /transcript expires at script end/);
+  const direct = (await prompt(['history'])).text;
+  assert.match(direct, /history expires at run end/);
+  assert.doesNotMatch(direct, /transcript expires at script end/);
+  assert.match((await prompt(['history', 'codemode'])).text, /transcript expires at script end/);
 });
 
 test('Code Mode only keeps hidden tools out of the direct instructions', async t => {
@@ -99,9 +146,9 @@ test('Code Mode only keeps hidden tools out of the direct instructions', async t
   const { text, tools } = await prompt();
   assert.deepEqual(tools.sort(), ['codemode', 'compact']);
   assert.match(text, /Code Mode runs/);
-  assert.match(text, /compact tool/);
-  assert.match(text, /<codemode>[^]*history/);
-  assert.doesNotMatch(text.match(/<bitter_pi>([^]*?)<\/bitter_pi>/)[1], /the history tool|session tool|oldText|archive expires/i);
+  assert.match(text, /compact your working context/);
+  assert.match(text, /<codemode>[^]*history[^]*script end/);
+  assert.doesNotMatch(text.match(/<bitter_pi>([^]*?)<\/bitter_pi>/)[1], /transcript|context usage|oldText|archive|Background jobs|Subagents|Processes/);
 });
 
 test('preserves third-party snippets, guidelines and sections, even from later handlers and namesakes', async t => {

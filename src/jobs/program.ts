@@ -28,8 +28,8 @@ interface Options {
 function sleep(stop: AbortSignal): ToolDefinition {
   return {
     name: 'sleep', label: 'Sleep', exposure: 'codemode',
-    description: 'Wait for a positive number of seconds inside this JavaScript job.',
-    parameters: Type.Object({ seconds: Type.Number({ exclusiveMinimum: 0, maximum: 2147483.647 }) }),
+    description: 'Suspend this program without losing local state. Cancellation interrupts the wait.',
+    parameters: Type.Object({ seconds: Type.Number({ exclusiveMinimum: 0, maximum: 2147483.647, description: 'Positive duration in seconds. Fractions allowed.' }) }),
     async execute(_id, { seconds }, signal) {
       const ms = Math.ceil(seconds * 1000);
       if (!Number.isSafeInteger(ms) || ms < 1 || ms > 2 ** 31 - 1)

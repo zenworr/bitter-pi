@@ -35,7 +35,7 @@ export function registerCompact(pi: ExtensionAPI) {
   pi.registerTool({
     ...compactCard,
     name: 'compact', label: 'Compact session', exposure: 'model-only',
-    description: 'Compact context as the final action of this turn. Call alone, not in a batch or Code Mode. Pi resumes once with the result, even on failure, unless cancelled or superseded by input or navigation.',
+    description: 'Compact the current context at the end of this turn. Must be called alone and directly. Pi resumes once with the outcome, even on failure, unless cancelled or superseded by input or navigation.',
     parameters: Type.Object({}, { additionalProperties: false }),
     async execute(id, _args, signal, _update, ctx) {
       signal?.throwIfAborted();

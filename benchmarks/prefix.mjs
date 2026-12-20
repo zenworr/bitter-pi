@@ -183,7 +183,7 @@ if (process.permission) {
     assert.deepEqual(tail, rest);
     assert.match(prompt.content, /Use codemode to batch/);
     assert.match(replacement.content, /Code Mode runs JavaScript/);
-    assert.match(replacement.content, /The session tool shows/);
+    assert.match(replacement.content, /context usage, the automatic compaction threshold/);
   }
   // Pair only identical user/tool traffic; stock Pi has no Bitter Pi native checkpoint.
   for (const [i, row] of stock.entries()) {

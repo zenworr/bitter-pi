@@ -16,7 +16,7 @@ function description(app: Agents, owner?: Owner) {
   const profiles = [...app.registry.values()].filter(
     p => !allowed || allowed === 'all' || allowed.some(n => n.toLowerCase() === p.name.toLowerCase())
   );
-  return `Start or resume a subagent. Returns its ID and invocation immediately, even when queued. Pinned profile settings take precedence.${owner?.program ? ' Collect answers before returning; outstanding agents stop when the program exits.' : ''}\n${roster(profiles)}`;
+  return `Start or resume a subagent. Returns { id, invocation } immediately, even when queued. Resumes keep the ID and increment invocation. Pinned profile settings take precedence.${owner?.program ? ' Queued and running subagents stop when this program ends.' : ''}\n${roster(profiles)}`;
 }
 
 // A child keeps its tool definitions across live resumes, not its old inbox.
@@ -27,6 +27,7 @@ export function agentHistory(pi: ExtensionAPI, ctx: ExtensionContext, app: Agent
   if (legacyExcludes.has('history')) return;
   const files = initial?.files ?? app.files;
   registerHistory(pi, ctx, {
+    shared: !!(initial && !initial.program && initial.parentHistory),
     async agent(id, context, signal) {
       const owner = current(app, initial);
       app.hub.check(owner?.lineage ?? app.hub.root);
@@ -57,32 +58,32 @@ export function launch(app: Agents, initial?: Owner): ToolDefinition {
     outputSchema: Type.Object({ id: Type.String(), invocation: Type.Integer() }),
     parameters: Type.Object(
       {
-        prompt: field('Task for a new agent or follow-up on resume.'),
-        description: field('Short task description.'),
-        name: Type.Optional(field('Display label. Names may repeat.')),
+        prompt: field('Assignment for a new agent or follow-up on resume.'),
+        description: field('Short task description for the terminal.'),
+        name: Type.Optional(field('Display name. Names need not be unique.')),
         subagent_type: Type.Optional(field('Profile for a new agent. Required unless resuming.')),
         model: Type.Optional(
           field(
-            'Provider/model ID. A profile list limits the choice and defaults to its first model. Otherwise the agent inherits your model.'
+            'Exact provider/model ID. Defaults to your model unless pinned or restricted to a profile list (default: first entry).'
           )
         ),
-        thinking: Type.Optional(field('off, minimal, low, medium, high, xhigh, max.')),
+        thinking: Type.Optional(field('Reasoning effort: off, minimal, low, medium, high, xhigh, max.')),
         max_minutes: Type.Optional(
           Type.Number({
             exclusiveMinimum: 0,
-            description: 'Minutes before Pi asks the agent to finish. Pi stops it one minute later if still running.',
+            description: 'Minutes until Pi warns the agent. Pi stops it one minute later if still running. No deadline by default.',
           })
         ),
-        notify: bool('Send a completion notice to the caller. Default true.'),
+        notify: bool('Send a completion notice to the caller. Default true. Notices use status; collected results use state.'),
         resume: Type.Optional(
           field(
-            'ID of a finished agent. Keeps its conversation, profile, model and thinking level. Reopening from disk does not restore parent history access.'
+            'ID of a finished agent. Preserves its conversation, profile, model and reasoning effort. Reopening from disk does not restore parent history access.'
           )
         ),
-        isolated: bool('Built-in tools only, without extensions, skills or delegation. Does not isolate the filesystem.'),
+        isolated: bool('Built-in tools only. No extensions, skills, delegation or peer messaging. Does not isolate the filesystem. Default false.'),
         ...(!initial?.program && {
           inherit_context: bool(
-            'Grant a snapshot of your conversation through history({id: parentId}). Isolated agents receive active conversation text instead. Default false.'
+            'Share a snapshot at launch if history is permitted. Isolated agents get conversation text and summaries without tool calls or results. Default false.'
           ),
         }),
       },

@@ -3,9 +3,11 @@ import { fileURLToPath } from 'node:url';
 import {
   getDocsPath, getExamplesPath, getReadmePath, type ExtensionAPI, type NormalizedBuildSystemPromptOptions as Options,
 } from '@earendil-works/pi-coding-agent';
+import { branchHistory } from '../shared/history-note.ts';
 
 export const introduction = `You are a coding agent running inside Pi. Complete the user's task accurately and efficiently. You decide how to organize the work and manage your time and context.`;
 
+// Code Mode supplies its own documentation path when active.
 const docs = `You can extend Pi with your own tools, extensions, skills and themes, or embed Pi in an application through its SDK.
 
 Pi manual: ${getReadmePath()}
@@ -24,8 +26,7 @@ The paths below refer to these directories, not the working directory.
 - Models: docs/models.md
 - Packages: docs/packages.md
 - Environment variables: docs/environment-variables.md
-- MCP servers: docs/mcp.md
-- Code Mode and non-LLM models: docs/codemode.md`;
+- MCP servers: docs/mcp.md`;
 
 // Only replace known Pi instructions. Keep new guidelines and extension contributions.
 const defaults = new Map([
@@ -61,23 +62,38 @@ function capabilities(pi: ExtensionAPI, options: Options, child: boolean) {
   const has = (name: string, extension: string) => active.includes(name) && owns(tools.get(name)?.sourceInfo.path, extension);
   const parts: string[] = [];
   const code = active.includes('codemode') && tools.get('codemode')?.description.startsWith('Run JavaScript in a sandbox');
-  if (code) parts.push('Code Mode runs JavaScript in a sandbox. You can batch tool calls in one script, run independent calls concurrently and pass results from one call to the next. You can filter results before they enter your context and store values for later scripts on this branch.');
-  if (has('job_run', 'jobs') || (child && active.includes('job_run') && tools.get('job_run')?.sourceInfo.path === '<inline:child-scope>')) {
-    parts.push(code ? 'You can run Bash commands or Code Mode scripts in the background and receive a notification when a job finishes.'
-      : 'You can run Bash commands in the background and receive a notification when a command finishes.');
+  if (code) parts.push('Code Mode runs JavaScript in a sandbox with access to your tools. Scripts can run tool calls concurrently, process their results and store values across calls on the same conversation branch.');
+  const jobs = has('job_run', 'jobs') || (child && active.includes('job_run') && tools.get('job_run')?.sourceInfo.path === '<inline:child-scope>');
+  if (jobs) {
+    const work = code ? 'Bash commands or JavaScript programs' : 'Bash commands';
+    parts.push(`Background jobs run ${work} independently of your conversation. Completion notices are optional.`);
   }
-  // Agents injects the delegation tool through the SDK in children allowed to delegate.
-  const nested = child && active.includes('agent_run') && tools.get('agent_run')?.sourceInfo.source === 'sdk';
-  if (nested || has('agent_run', 'agents')) parts.push('You can delegate work to subagents. Each has its own context and can work independently while you continue.');
-  if (has('processes', 'agents') || has('processes', 'jobs') || (child && active.includes('processes') && tools.get('processes')?.sourceInfo.source === 'sdk')) {
-    parts.push(active.includes('send') && active.includes('wait')
-      ? 'The processes tool lists peers and results. The send and wait tools let you exchange messages. You can also wait for work to finish.'
-      : 'You can find peers and results with processes.');
+  // Child sessions receive their own delegation and process tools through the SDK.
+  const injected = (name: string) => child && active.includes(name) && tools.get(name)?.sourceInfo.source === 'sdk';
+  const agents = has('agent_run', 'agents') || injected('agent_run');
+  if (agents) {
+    parts.push('Subagents are separate Pi sessions with their own context, model and tools. They can work concurrently with you and retain their conversations across invocations.');
   }
-  if (has('session', 'session')) parts.push('The session tool shows how much context you have used and how much remains. It also reports the automatic compaction threshold, elapsed time, token usage and estimated costs.');
-  if (has('compact', 'session')) parts.push('You can request compaction to reduce the size of your working context and continue where you left off. The compact tool must be called on its own.');
-  if ((has('history', 'history') || has('history', 'agents') || (child && active.includes('history'))) && tools.get('history')?.description.startsWith('Transcript of the current branch.')) parts.push('The history tool gives you access to the full conversation on this branch, including messages, tool calls and results from before compaction.');
-  if (has('archive', 'archive')) parts.push('The archive tool lets you search other sessions across projects on this machine.');
+  const control = (name: string) => has(name, 'agents') || has(name, 'jobs') || injected(name);
+  const send = control('send'), wait = control('wait');
+  const actions: string[] = [];
+  if (control('processes')) actions.push(wait ? 'discover live peers' : 'discover live peers and inspect results');
+  if (send) actions.push(wait ? 'exchange messages' : 'send messages');
+  if (wait && !send) actions.push('receive messages');
+  if (wait) actions.push('collect results');
+  if (control('stop')) actions.push('cancel work');
+  if (actions.length) {
+    const list = actions.length === 1 ? actions[0] : `${actions.slice(0, -1).join(', ')} and ${actions.at(-1)}`;
+    const peers = agents && jobs ? 'Agents and jobs' : 'Processes';
+    parts.push(`${peers} have unique IDs. You can ${list}.` + (send ? ' Messages can wake the idle main session.' : ''));
+  }
+  if (has('session', 'session')) parts.push('You can inspect context usage, the automatic compaction threshold, elapsed time, token counts and estimated costs.');
+  if (has('compact', 'session')) parts.push('You can compact your working context and continue the current task.');
+  if ((has('history', 'history') || has('history', 'agents') || (child && active.includes('history'))) &&
+      tools.get('history')?.description.startsWith(branchHistory)) {
+    parts.push('The transcript of this conversation branch includes messages, tool calls and results from before compaction.');
+  }
+  if (has('archive', 'archive')) parts.push('You can access conversations saved across projects on this machine.');
 
   const rules = new Set<string>();
   for (const name of active) {
