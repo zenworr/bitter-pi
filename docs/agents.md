@@ -26,7 +26,9 @@ The activity panel shows running (●) and queued (○) agents. Time, turns, too
 
 Compaction leaves subagents running. If you use `/tree` to branch from a message written before a subagent started, it can finish on the original branch but can’t send messages to the new one.
 
-Top-level results survive a restart even if you don’t save the conversations. To read a saved transcript, Pi needs the subagent’s session file at the recorded position. To resume, the original profile must also be available and still allow the original model.
+With `pi --no-session`, subagent conversations stay in memory even if a profile sets `persist_session: true`. You can resume a subagent until the main session ends.
+
+When Pi saves the main session, top-level results survive a restart even if you don’t save the subagent conversations. To read a saved transcript, Pi needs the subagent’s session file at the recorded position. To resume, the original profile must also be available and still allow the original model.
 
 ## Tool reference
 

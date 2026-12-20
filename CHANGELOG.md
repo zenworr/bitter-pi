@@ -2,6 +2,7 @@
 
 ## [1.1.3]
 
+- `pi --no-session` now keeps subagent conversations in memory too. Previously, Pi could save them as separate conversations visible in the session picker and Archive ([#2](https://github.com/zenworr/bitter-pi/issues/2)). This change doesn’t delete existing files.
 - Large groups of subagents start in batches so the terminal can process input between launches. Isolated agents skip discarded context after compaction. Resuming a saved subagent no longer parses the entire file twice.
 - Agents and Jobs skip unrelated waits when delivering messages. Their menus do less work when many tasks change state together. The Jobs extension reads less of a long log to show recent output.
 - History can reuse an export after edits to newer messages. Archive uses less memory for large exports and detects changes to exclusions even when the file size and timestamp stay the same. Store no longer copies the entire branch to list keys.

@@ -1,9 +1,10 @@
-import { readdirSync, utimesSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, utimesSync } from 'node:fs';
 import { join } from 'node:path';
 import { fauxToolCall } from '@earendil-works/pi-ai';
 import { SessionManager } from '@earendil-works/pi-coding-agent';
 import { expect, it, vi } from 'vitest';
-import { agentCall, collect, isSubagentContext, project, receiptId, runPrintMode } from '../helpers/print-mode-runner.ts';
+import { locations, materialize } from '../../../src/archive/archive.mjs';
+import { agentCall, collect, firstUserText, isSubagentContext, project, receiptId, runAgent, runPrintMode } from '../helpers/print-mode-runner.ts';
 
 // Quit during an actual tool call. A normal headless prompt would wait for the child.
 async function interruptAudit() {
@@ -96,4 +97,35 @@ it('returns the saved record from wait if nobody resumed the lost agent', async 
   expect(await collect(run.parentSession,id)).toMatchObject({
     id, state: 'stopped', stopReason: 'session_end', saved: true,
   });
+});
+
+it.each([false, true])('keeps child transcripts out of the session picker and Archive (saved parent: %s)', async saved => {
+  const workspace = project();
+  const { cwd, agentDir, sessionDir } = workspace;
+  workspace.profile('worker');
+  workspace.profile('writer', 'persist_session: true');
+  const manager = saved ? SessionManager.create(cwd, sessionDir) : SessionManager.inMemory(cwd);
+  const run = await runPrintMode({
+    workspace, sessionManager: manager, prompt: 'PARENT_MARKER',
+    respond: ctx => isSubagentContext(ctx) ? firstUserText(ctx) : 'ready',
+  });
+  for (const [type, isolated] of [['worker', false], ['worker', true], ['writer', false]] as const) {
+    const result = await runAgent(run.parentSession, {
+      subagent_type: type, description: 'test', prompt: 'CHILD_MARKER', isolated, inherit_context: true,
+    });
+    expect(result).toMatchObject({ state: 'completed', result: expect.stringContaining('CHILD_MARKER') });
+    if (isolated) expect(result.result).toContain('PARENT_MARKER');
+  }
+  await run.dispose();
+  const files = readdirSync(sessionDir, { recursive: true }).filter(f => f.endsWith('.jsonl'));
+  expect.soft(files).toHaveLength(saved ? 4 : 0);
+  const picker = await SessionManager.list(cwd, sessionDir);
+  expect.soft(picker.map(s => s.path)).toEqual(saved ? [manager.getSessionFile()] : []);
+  const roots = { ...locations(agentDir, {}), pi: sessionDir };
+  mkdirSync(roots.cache, { recursive: true });
+  const view = materialize(roots, mkdtempSync(join(roots.cache, 'read-')));
+  const text = readFileSync(view.path, 'utf8');
+  expect.soft(text).not.toContain('CHILD_MARKER');
+  if (saved) expect(text).toContain('PARENT_MARKER');
+  else expect(text).toBe('');
 });

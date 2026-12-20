@@ -19,7 +19,7 @@ it('an agent returns the delayed final answer after compact', async () => {
   const final = 'Delayed child answer X203';
   const requests: string[] = [];
   const run = await runPrintMode({
-    workspace, timeoutMs: 10000,
+    workspace, sessionManager: SessionManager.create(workspace.cwd, workspace.sessionDir), timeoutMs: 10000,
     async respond(ctx) {
       const input = firstUserText(ctx);
       if (input.startsWith('# Conversation')) {

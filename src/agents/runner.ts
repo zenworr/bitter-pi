@@ -23,12 +23,14 @@ export async function shutdown(session?: AgentSession) {
   finally { clearTimeout(timer); session.dispose(); }
 }
 
-async function sessions({ ctx, job, settings, resumeFile, cwd }: ChildOptions, defaultDir?: string) {
+async function sessions({ ctx, job, settings, resumeFile, cwd }: ChildOptions) {
   const parentSession = ctx.sessionManager.getSessionFile();
-  const location = parentSession ? join(dirname(parentSession), ctx.sessionManager.getSessionId()) : defaultDir;
-  const create = () => SessionManager.create(cwd, location, { parentSession });
-  if (!resumeFile) return { manager: (job.profile.persistSession ?? (!job.owner && settings.rememberAgents))
-    ? create() : SessionManager.inMemory(cwd) };
+  // Without a saved parent, Pi would list a child as a standalone conversation.
+  const location = parentSession && join(dirname(parentSession), ctx.sessionManager.getSessionId());
+  if (!resumeFile) {
+    const save = job.profile.persistSession ?? (!job.owner && settings.rememberAgents);
+    return { manager: location && save ? SessionManager.create(cwd, location, { parentSession }) : SessionManager.inMemory(cwd) };
+  }
   // open() would initialize a missing or empty file as a fresh conversation.
   const stat = statSync(resumeFile, { throwIfNoEntry: false });
   if (!stat?.isFile() || !stat.size) throw Error('Saved child session is missing or empty.');
@@ -40,6 +42,7 @@ async function sessions({ ctx, job, settings, resumeFile, cwd }: ChildOptions, d
   if (job.sessionLeaf && !matchesSavedLeaf(saved, job.sessionLeaf) &&
       !(job.interrupted && owner === parentSession && old.getBranch().some(e => e.id === job.sessionLeaf)))
     throw Error('Saved child branch changed.');
+  if (!location) return { manager: old };
   // Bind against the already validated in-memory history. Pi's forkFrom would
   // name the source as parent; here the new parent owns the copy.
   const fork = !!owner && owner !== parentSession;
@@ -161,7 +164,7 @@ async function open(o: ChildOptions) {
   const { signal } = job.controller;
   const { bind, narrow, ...loader } = await scope(o);
   signal.throwIfAborted();
-  const { manager, commit } = await sessions(o, process.env.PI_CODING_AGENT_SESSION_DIR ?? loader.settingsManager.getSessionDir());
+  const { manager, commit } = await sessions(o);
   signal.throwIfAborted();
   if (resumeFile && job.profile.model) {
     const pin = typeof job.profile.model === 'string' && choose(ctx, job.profile, undefined);

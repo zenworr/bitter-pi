@@ -198,7 +198,7 @@ it('delivers an oversized nested completion once and leaves its full result unre
   const answer = 'BEGIN_' + 'x'.repeat(4096) + '_END';
   let id: string | undefined;
   const run = await runPrintMode({
-    workspace,
+    workspace, sessionManager: SessionManager.create(workspace.cwd, workspace.sessionDir),
     respond(ctx) {
       const task = firstUserText(ctx);
       if (task === 'long report') return answer;

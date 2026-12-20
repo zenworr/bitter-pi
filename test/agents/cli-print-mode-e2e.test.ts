@@ -1,6 +1,6 @@
 // Only the real CLI owns print-mode disposal and reports late extension errors on stderr.
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -36,6 +36,7 @@ function runPi(...args: string[]) {
   const shutdown = JSON.parse(readFileSync(join(cwd, 'shutdown.json'), 'utf8'));
   expect(shutdown.reason).toBe('quit');
   if (!args.length) expect(shutdown.calls).toBe(0);
+  expect(readdirSync(agentDir, { recursive: true }).filter(f => f.endsWith('.jsonl'))).toEqual([]);
   return run;
 }
 
