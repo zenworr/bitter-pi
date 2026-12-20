@@ -1,4 +1,4 @@
-# ![Bitter Pi](docs/assets/bitter-pi.svg)
+# ![Bitter Pi](src/browser/extension/bitter-pi.svg)
 
 Bitter Pi is a collection of independent extensions for the [Pi coding agent](https://pi.dev). Use them together or load just the ones you need.
 

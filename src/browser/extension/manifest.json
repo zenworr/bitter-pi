@@ -7,8 +7,8 @@
   "permissions": ["debugger", "storage", "nativeMessaging"],
   "icons": {"16": "icons/16.png", "24": "icons/24.png", "32": "icons/32.png", "48": "icons/48.png", "128": "icons/128.png"},
   "action": {
-    "default_icon": {"16": "icons/16.png", "24": "icons/24.png", "32": "icons/32.png", "48": "icons/48.png"},
-    "default_title": "Bitter Browser access",
+    "default_icon": {"16": "icons/off-16.png", "24": "icons/off-24.png", "32": "icons/off-32.png", "48": "icons/off-48.png"},
+    "default_title": "Bitter Browser: Off",
     "default_popup": "popup.html"
   },
   "background": { "type": "module", "service_worker": "switch.js" }

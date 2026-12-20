@@ -52,7 +52,7 @@ async function worker(t) {
   global.chrome = {
     runtime,
     storage: { local },
-    action: { setBadgeText: t.mock.fn() },
+    action: { setIcon: t.mock.fn(), setTitle: t.mock.fn() },
     tabs: { create: t.mock.fn(async ({ url }) => ({ id: 7, url })) },
     debugger: {
       ...debuggerEvents,
@@ -71,6 +71,24 @@ async function worker(t) {
 
 const off = { status: 'off', until: 0 };
 const create = { method: 'tabs.create', params: [{ url: 'https://example.org/' }] };
+
+test('the toolbar shows green only after the handshake, with a text alternative', async (t) => {
+  const { ports, send } = await worker(t);
+  async function check(label, color) {
+    await setImmediate();
+    const { setIcon, setTitle } = chrome.action;
+    assert.equal(setTitle.mock.calls.at(-1).arguments[0].title, `Bitter Browser: ${label}`);
+    const { path } = setIcon.mock.calls.at(-1).arguments[0];
+    for (const n of [16, 24, 32, 48]) assert.equal(path[n], `icons/${color}-${n}.png`);
+  }
+  await check('Off', 'off');
+  await send('on', 5000);
+  await check('Connecting…', 'off');
+  await ports[0].onMessage.fire({ ready: 4 });
+  await check('On', 'on');
+  t.mock.timers.tick(5000);
+  await check('Off', 'off');
+});
 
 test('upgrade discards unlimited web access once; deadlines survive restarts and sleep', async (t) => {
   const { stored, ports, runtime, send, start } = await worker(t);
@@ -321,7 +339,7 @@ for (const reason of ['Off', 'native disconnect']) {
     await port.request(create);
     assert.equal(chrome.tabs.create.mock.callCount(), 0);
     assert.deepEqual(await send('get'), warning);
-    assert.deepEqual(chrome.action.setBadgeText.mock.calls.at(-1).arguments, [{ text: 'OFF?' }]);
+    assert.equal(chrome.action.setTitle.mock.calls.at(-1).arguments[0].title, 'Bitter Browser: Off — setting not saved');
     assert.deepEqual(runtime.sendMessage.mock.calls[0].arguments, [{ action: 'unsaved' }]);
     assert.equal(stored.debugUntil, -1);
     await start();

@@ -1,7 +1,16 @@
 import { run, disconnect } from './debugger.js';
 let port, timer;
 let revision = 0;
-const badge = (text) => chrome.action.setBadgeText({ text });
+// Chromium loads PNGs asynchronously. Keep rapid switch changes in order.
+let icon = Promise.resolve();
+function indicate(label) {
+  chrome.action.setTitle({ title: `Bitter Browser: ${label}` });
+  icon = icon.then(() => {
+    const dot = status === 'on' ? 'on' : 'off';
+    const path = Object.fromEntries([16, 24, 32, 48].map(n => [n, `icons/${dot}-${n}.png`]));
+    return chrome.action.setIcon({ path });
+  }).catch(console.error);
+}
 // A native messaging port keeps the worker alive. Recheck the absolute
 // deadline on every request and after startup, even if a timer was suspended.
 let until = 0;
@@ -17,7 +26,7 @@ async function stop(error = false) {
   disconnect();
   old?.disconnect();
   status = error ? 'error' : 'off';
-  badge(error ? 'ERR' : 'OFF');
+  indicate(error ? 'Off — can’t connect' : 'Off');
   try {
     await chrome.storage.local.set({ debugUntil: 0 });
   } catch {
@@ -27,7 +36,7 @@ async function stop(error = false) {
     } catch {
       if (revision !== current) return;
       status = 'unsaved';
-      badge('OFF?');
+      indicate('Off — setting not saved');
       // Neither operation fired storage.onChanged. Notify an open popup, if any.
       chrome.runtime.sendMessage({ action: 'unsaved' }).catch(() => {});
     }
@@ -44,7 +53,7 @@ function connect(deadline) {
   schedule();
   if (port) return;
   status = 'connecting';
-  badge('…');
+  indicate('Connecting…');
   const p = (port = chrome.runtime.connectNative('org.bitter_browser.host'));
   p.onDisconnect.addListener(() => {
     void chrome.runtime.lastError;
@@ -56,7 +65,7 @@ function connect(deadline) {
     if (!allowed(p)) return stop();
     if (m.ready === 4) {
       status = 'on';
-      return badge('ON');
+      return indicate('On');
     }
     if (status !== 'on' || !Array.isArray(m)) return stop(true);
     const [channel, request] = m;

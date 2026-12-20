@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A small green or red dot shows browser access on the toolbar. The popup and README share the Bitter Pi wordmark.
 - Browser respects Pi’s tool selection, including read-only configurations. Cancelling a run closes its browser connection immediately, even if another tool is still running.
 - Browser uses less CPU when recording large event streams. The Linux helper releases large replies sooner and handles JavaScript strings containing unpaired surrogates.
 - Bitter Browser reports failed debugger detachments and warns if the browser can’t save the **Off** setting.

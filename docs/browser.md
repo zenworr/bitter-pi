@@ -33,7 +33,7 @@ Registration tells Chromium where the helper is and which extension can launch i
 
 1. Open `chrome://extensions` and enable **Developer mode**.
 2. Select **Load unpacked** and choose `~/.local/share/bitter-browser/extension`.
-3. Open **Bitter Browser** from the extensions menu, choose a duration and turn access on. You can pin Bitter Browser to the toolbar for quicker access.
+3. Open **Bitter Browser** from the extensions menu, choose a duration and turn access on. You can pin Bitter Browser to the toolbar. A green dot means access is on. A red dot means it’s off.
 
 To check the local connection without reading any tabs, run:
 

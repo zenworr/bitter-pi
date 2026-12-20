@@ -29,7 +29,7 @@ function render({ status, until }) {
     state.textContent = 'Connecting…';
     timer = setTimeout(update, 350);
   } else if (status === 'unsaved')
-    state.textContent = 'Access is off, but the setting couldn’t be saved. Disable Bitter Browser to keep access off after a restart.';
+    state.textContent = 'Off, but the setting couldn’t be saved. Disable Bitter Browser to keep it off after a restart.';
   else if (status === 'error') state.textContent = 'Can’t connect. Check the browser registration and make sure Bitter Browser is off in other profiles.';
   else if (!until) state.textContent = 'Off';
   else if (until === -1) state.textContent = 'On until you turn it off';
@@ -52,7 +52,7 @@ async function update(action = 'get', ms) {
     access.hidden = true;
     $('options').hidden = true;
     remaining.textContent = '';
-    state.textContent = 'Access unknown. Reopen this menu.';
+    state.textContent = 'Unknown. Reopen this menu.';
   }
 }
 access.onchange = () => {

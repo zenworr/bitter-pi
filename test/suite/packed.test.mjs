@@ -20,17 +20,18 @@ test('the bundled Pi CLI loads the packed suite without a build or node_modules'
   assert(existsSync(join(source, 'src/archive/export.mjs')));
   const browser = join(source, 'src/browser');
   for (const file of ['bitter-browser', 'extension/manifest.json', 'extension/switch.js', 'extension/debugger.js',
-    'extension/popup.html', 'extension/popup.js']) assert(existsSync(join(browser, file)), file);
+    'extension/popup.html', 'extension/popup.js', 'extension/bitter-pi.svg']) assert(existsSync(join(browser, file)), file);
   const manifest = JSON.parse(readFileSync(join(browser, 'extension/manifest.json')));
   assert.equal(manifest.version, pkg.version);
-  for (const icons of [manifest.icons, manifest.action.default_icon]) {
+  const off = manifest.action.default_icon;
+  const on = Object.fromEntries(Object.keys(off).map(n => [n, `icons/on-${n}.png`]));
+  for (const icons of [manifest.icons, off, on]) {
     for (const [size, file] of Object.entries(icons)) {
       const png = readFileSync(join(browser, 'extension', file));
       assert.equal(png.readUInt32BE(16), Number(size));
       assert.equal(png.readUInt32BE(20), Number(size));
     }
   }
-  assert(existsSync(join(source, 'docs/assets/bitter-pi.svg')));
   const cli = join(root, 'node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js');
   const probe = join(cwd, 'probe.ts');
   writeFileSync(probe, `import {writeFileSync} from 'node:fs';

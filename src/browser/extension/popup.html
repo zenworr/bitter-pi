@@ -3,35 +3,46 @@
 <meta charset="utf-8">
 <title>Bitter Browser</title>
 <style>
-  :root { color-scheme: light dark; font: 14px/1.45 system-ui; --accent: light-dark(#00674f, #6de1be); }
-  body { width: 292px; margin: 18px; }
-  header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-  label { display: block; font-weight: 600; }
-  header label { font-size: 17px; }
-  #state, #remaining { color: var(--accent); font-variant-numeric: tabular-nums; }
-  p { margin: 14px 0 0; }
+  :root { color-scheme: light dark; font: 14px/1.45 system-ui; }
+  body {
+    width: 292px; margin: 0; padding: 16px 18px;
+    color: light-dark(#14392d, #faf9ea); background: light-dark(#fffef8, #12241e);
+  }
+  header {
+    display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 4px;
+    margin: -16px -18px 0; padding: 5px 18px 13px; background: #0c332a; color: #faf9ea;
+  }
+  header img { width: 182px; margin-left: -15px; }
+  header div { grid-column: 1 / -1; }
+  header label { font-weight: 600; }
+  #state, #remaining { color: #bafb81; font-variant-numeric: tabular-nums; }
+  #access:not(:checked) + div #state { color: #faf9ea; }
+  p { margin: 14px 0 0; font-size: 13px; }
   #options { margin-top: 16px; }
+  #options label { display: block; font-weight: 600; }
   #custom { margin-top: 10px; }
   select, input[type=number] {
     display: block; box-sizing: border-box; width: 100%; margin-top: 5px; padding: 8px;
-    font: 400 14px system-ui; border: 1px solid #888; border-radius: 6px;
+    font: 400 14px system-ui; border: 1px solid light-dark(#99afa7, #557268); border-radius: 6px;
+    background: light-dark(white, #19382e); color: inherit;
   }
-  :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
-  #access { flex: none; width: 44px; height: 26px; margin: 0; cursor: pointer; }
+  :focus-visible { outline: 2px solid light-dark(#00674f, #bafb81); outline-offset: 3px; }
+  #access { width: 44px; height: 26px; margin: 0; cursor: pointer; outline-color: #bafb81; }
   @media (forced-colors: none) {
-    #access { appearance: none; padding: 3px; border-radius: 20px; background: #767676; }
-    #access:checked { background: #008568; }
+    #access { appearance: none; padding: 3px; border-radius: 20px; background: #78918a; }
+    #access:checked { background: #bafb81; }
     #access::before { content: ''; display: block; border-radius: 50%; width: 20px; height: 20px; background: white; }
-    #access:checked::before { transform: translateX(18px); }
+    #access:checked::before { transform: translateX(18px); background: #0c332a; }
   }
-  [hidden] { display: none; }
+  [hidden] { display: none !important; }
 </style>
 <header>
-  <div>
-    <label for="access">Bitter Browser</label>
-    <span id="state" role="status">Checking access…</span><span id="remaining" role="timer"></span>
-  </div>
+  <img src="bitter-pi.svg" alt="Bitter Pi">
   <input id="access" type="checkbox" role="switch" aria-label="Bitter Browser access" aria-describedby="notice" hidden disabled>
+  <div>
+    <label for="access">Browser access:</label>
+    <span id="state" role="status">Checking…</span><span id="remaining" role="timer"></span>
+  </div>
 </header>
 <p id="notice">While access is on, any program running under your account can read private pages, run JavaScript and act on sites where you’re signed in.</p>
 <section id="options" hidden>
