@@ -59,7 +59,7 @@ function capabilities(pi: ExtensionAPI, options: Options, child: boolean) {
   const active = options.selectedTools.filter(name => !options.hiddenTools.includes(name));
   const tools = new Map(pi.getAllTools().map(t => [t.name, t]));
   // Another package may own a tool with the same name.
-  const has = (name: string, extension: string) => active.includes(name) && owns(tools.get(name)?.sourceInfo.path, extension);
+  const has = (name: string, extension: string, names = active) => names.includes(name) && owns(tools.get(name)?.sourceInfo.path, extension);
   const parts: string[] = [];
   const code = active.includes('codemode') && tools.get('codemode')?.description.startsWith('Run JavaScript in a sandbox');
   if (code) parts.push('Code Mode runs JavaScript in a sandbox. Scripts can call tools concurrently, filter results before returning them and store values across calls on this branch.');
@@ -94,6 +94,12 @@ function capabilities(pi: ExtensionAPI, options: Options, child: boolean) {
     parts.push('The transcript of this conversation branch includes messages, tool calls and results from before compaction.');
   }
   if (has('archive', 'archive')) parts.push('You can access conversations saved across projects on this machine.');
+  // Browser stays callable when Code Mode hides its declaration. Skip the hint if Pi already inlined its docs.
+  const browser = tools.get('browser');
+  if (browser && has('browser', 'browser', code ? options.selectedTools : active) &&
+      !options.sections.codemode?.includes(browser.description)) {
+    parts.push('You can inspect and control the user’s browser when access is enabled.');
+  }
 
   const rules = new Set<string>();
   for (const name of active) {

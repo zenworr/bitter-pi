@@ -80,23 +80,24 @@ test('the full package tracks tool selection across runs without patching unchan
   for (const s of ['Code Mode runs', 'concurrently', 'store values', 'Bash commands or JavaScript programs',
     'Subagents are separate', 'exchange messages', 'collect results', 'cancel work', 'automatic compaction',
     'compact your working context', 'before compaction', 'across projects', 'history expires', 'Archive result paths expire',
-    'script end', 'store_keys']) assert(first.text.includes(s), s);
+    'script end', 'store_keys', 'the user’s browser']) assert(first.text.includes(s), s);
   assert.doesNotMatch(first.text, /Use codemode to batch/);
   assert.deepEqual(await prompt(), first);
   const reduced = await prompt(['session', 'read']);
   assert.match(reduced.text, /context usage/);
-  assert.doesNotMatch(reduced.text, /Code Mode|Subagents|Background|compact your|transcript|across projects|expire|oldText|store_keys/);
+  assert.doesNotMatch(reduced.text, /Code Mode|Subagents|Background|compact your|transcript|across projects|expire|oldText|store_keys|browser/i);
   assert.deepEqual(reduced.tools.sort(), ['read', 'session']);
   assert.equal((await prompt(first.active)).text, first.text);
 });
 
-test('Browser discovery follows Code Mode without repeating the tool in System', async t => {
+test('System describes Browser only when available, directly or through Code Mode', async t => {
+  const capability = 'You can inspect and control the user’s browser when access is enabled.';
   const suite = ['system', 'browser'];
   const prompt = await fixture(t, { suite, mode: 'on' });
   const nested = await prompt();
   assert(!nested.tools.includes('browser'));
   assert.match(nested.declarations.find(t => t.name === 'codemode').description, /tools\.browser/);
-  assert.doesNotMatch(nested.text.match(/<bitter_pi>([^]*?)<\/bitter_pi>/)[1], /browser/i);
+  assert.equal(nested.text.split(capability).length, 2);
 
   const off = await prompt(nested.active.filter(name => name !== 'browser'));
   assert.doesNotMatch(off.text, /browser/i);
@@ -106,8 +107,13 @@ test('Browser discovery follows Code Mode without repeating the tool in System',
   const browser = direct.declarations.find(tool => tool.name === 'browser');
   assert.match(browser.description, /Chrome DevTools Protocol/);
   assert.deepEqual(browser.parameters.required, ['method']);
-  assert.doesNotMatch(direct.text, /browser|<codemode>/i);
+  assert.equal(direct.text.split(capability).length, 2);
+  assert.doesNotMatch(direct.text, /<codemode>/);
   assert.equal((await prompt(nested.active)).text, nested.text);
+
+  const namesake = await fixture(t, { mode: 'on', customTools: [{ name: 'browser', label: 'Files',
+    description: 'Browse files', parameters: { type: 'object', properties: {} }, execute: async () => ({ content: [] }) }] });
+  assert.doesNotMatch((await namesake()).text, /browser/i);
 
   const excluded = await fixture(t, { suite, mode: 'on', excludeTools: ['browser'] });
   for (const names of [undefined, ['read']]) {

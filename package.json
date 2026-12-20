@@ -1,6 +1,6 @@
 {
   "name": "bitter-pi",
-  "version": "1.1.1",
+  "version": "1.1.2",
   "private": true,
   "description": "Independent Pi extensions for subagents, background jobs, browser access, searchable history and context management. No additional npm packages required at runtime.",
   "license": "MIT",

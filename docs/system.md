@@ -23,5 +23,6 @@ Excerpts from Pi 1.10.0 with Code Mode and the other Bitter Pi extensions enable
 | --- | --- |
 | You are a coding assistant running inside pi, a coding agent harness. Help users inspect files, run commands, and modify code. | You are a coding agent running inside Pi. Complete the user's task accurately and efficiently. You decide how to organize the work and manage your time and context. |
 | Use `codemode` to batch independent tool calls (`Promise.allSettled`), chain them, or filter large output, instead of many separate calls. | Code Mode runs JavaScript in a sandbox. Scripts can call tools concurrently, filter results before returning them and store values across calls on this branch. |
+| — | You can inspect and control the user’s browser when access is enabled. |
 
 The [request size benchmark](../benchmarks/README.md#request-size-and-shared-prefixes) compares the two prompts with the same tools and measures how much context the tool definitions use.

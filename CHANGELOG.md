@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.1.2]
+
+[System](docs/system.md#comparing-the-prompts) now tells the model it can inspect and control the user’s browser when access is enabled. It omits the sentence if Browser is unavailable or Code Mode already includes the full description.
+
+With all nine extensions and Code Mode enabled, the sentence added an estimated [16 tokens to the first input](benchmarks/README.md#request-size-and-shared-prefixes). The model still receives 15 tool declarations.
+
 ## [1.1.1]
 
 - [Browser](docs/browser.md#installing-bitter-browser) now supports macOS (Apple Silicon and Intel) as well as Linux.

@@ -11,13 +11,13 @@ In the editing test, one exchange consists of a user message, an assistant tool 
 | [Opening Pi in a terminal](#typing-in-pi), two runs | 1.0.0 | 672 / 657 ms | 1,425 / 1,427 ms |
 | [Editing and verifying a change](#editing-and-verifying-a-change) after 1,000 exchanges, median | 1.0.0 | 85 ms | 98 ms |
 | The same edit after 100,000 exchanges, median | 1.0.0 | 2.42 s | 2.60 s |
-| [First input JSON](#request-size-and-shared-prefixes), estimated tokens | 1.1.1 | 1,825 | 3,722 |
+| [First input JSON](#request-size-and-shared-prefixes), estimated tokens | 1.1.2 | 1,823 | 3,736 |
 
 Median time to echo a six-character marker was under 2 ms with and without Bitter Pi 1.0.0. In the [5.86 GB stress test](#a-586-gb-session-with-470-live-tasks), one edit took 2.30 seconds as 220 agents and 250 jobs finished.
 
 The [timings and scale tests](results/1.0.0.jsonl) cover Bitter Pi 1.0.0 with the original eight extensions unless noted. We ran those benchmarks separately on December 20, 2026, on Linux with Node.js 24.22.3, Pi 1.10.0, an Intel Core i7-9700T, 8 virtual CPUs and 12 GiB of RAM.
 
-The [request size test](#request-size-and-shared-prefixes) covers all nine extensions in 1.1.1. The [Browser test](#browser) measures Browser with Pi’s Code Mode on Linux. The separate SDK startup comparison uses 1.1.0.
+The [request size test](#request-size-and-shared-prefixes) covers all nine extensions in 1.1.2. The [Browser test](#browser) measures Browser with Pi’s Code Mode on Linux. The separate SDK startup comparison uses 1.1.0.
 
 Paired times show the first and second passes unless the table specifies a different comparison. At least 95% of samples took no longer than the 95th percentile (p95).
 
@@ -100,13 +100,15 @@ The main agent’s time excludes the wait for each round to be ready. The timer 
 
 | First request | Declared tools | System prompt, bytes | System prompt, tokens | Full input JSON, tokens |
 | --- | ---: | ---: | ---: | ---: |
-| Pi alone | 5 | 2,606 | 604 | 1,825 |
-| Bitter Pi without System | 15 | 2,838 | 657 | 3,786 |
-| All nine extensions | 15 | 2,650 | 588 | 3,722 |
+| Pi alone | 5 | 2,606 | 602 | 1,823 |
+| Bitter Pi without System | 15 | 2,838 | 655 | 3,784 |
+| All nine extensions | 15 | 2,724 | 600 | 3,736 |
 
-With the same 15 declarations, System saved 69 tokens in the prompt and 64 in the first input. We used `o200k_base` to count the prompt as plain text and the request’s `input` array as JSON, including tool definitions and the user message. Paths and JSON escaping affect these estimates. They aren’t billing data.
+With the same 15 declarations, System saved 55 tokens in the prompt and 48 in the first input. We used `o200k_base` to count the prompt as plain text and the request’s `input` array as JSON, including tool definitions and the user message. Paths and JSON escaping affect these estimates. They aren’t billing data.
 
-Compared with Pi alone, all nine extensions used 16 fewer prompt tokens but 1,897 more first-input tokens. Each of the [three matched requests](results/prompt.jsonl) added 8,771 bytes before compression. The first request body grew from 3,304 to 6,063 bytes after zstd compression.
+The [Browser sentence](../docs/system.md#comparing-the-prompts) added 14 tokens to the prompt and 16 to the JSON input. We measured its cost by removing just that sentence and its paragraph break from the same request, keeping the paths and tool definitions identical.
+
+Compared with Pi alone, all nine extensions used 2 fewer prompt tokens but 1,913 more first-input tokens. Each of the [three matched requests](results/prompt.jsonl) added 8,847 bytes before compression. The first request body grew from 3,303 to 6,092 bytes after zstd compression.
 
 Both Bitter Pi configurations ran two rounds, each ending in native compaction. Within each round, every request preserved all preceding input items. Replaying the first checkpoint preserved only the tool definitions, developer instructions and original user message as a common prefix. The second compaction request matched all 11 preceding items, including the History reminder. The cache key and request settings stayed fixed within each session. Only the provider can confirm a cache hit.
 
