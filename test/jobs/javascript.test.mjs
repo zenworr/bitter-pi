@@ -170,15 +170,40 @@ test('cancellation traverses completed jobs, revokes wakes and leaves siblings a
   assert.equal(process.env.PI_CODEMODE_MAX_WORKERS, '2');
 });
 
+test('stopping a program retains emitted text and the saved image reference', async t => {
+  const { start, read, call, cwd } = await open(t);
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+  const job = await start(`
+    text('before stop');
+    image({type:'image', mimeType:'image/png', data:'${png}'});
+    await tools.write({path:'ready', content:'ready'});
+    await tools.sleep({seconds:60});`);
+  await t.waitFor(() => assert.ok(existsSync(join(cwd, 'ready'))), { timeout: 5000 });
+  await call('stop', job);
+  const r = await read(job);
+  assert.equal(r.state, 'finished');
+  assert.equal(r.reason, 'cancelled');
+  assert.match(r.output, /before stop/);
+  assert.equal(readFileSync(r.outputFile, 'utf8'), r.output);
+  assert.equal(r.bytes, Buffer.byteLength(r.output));
+  assert.equal(r.outputIncomplete, false);
+  const image = r.output.match(/Image saved to (.+?) \(image/)[1];
+  t.after(() => rmSync(image, { force: true }));
+  assert.equal(readFileSync(image, 'base64'), png);
+});
+
 test('job deadlines interrupt sleeping programs and preserve the requested exit notice', async t => {
   const { start, read, session, call } = await open(t);
   // Hold delivery while checking the result without a model.
   await session.extensionRunner.emit({ type: 'ui_prompt_start' });
-  const job = await start('await tools.sleep({seconds:300})', { timeoutSeconds: 1, notify: true });
+  const job = await start(`text('before deadline'); await tools.sleep({seconds:300})`, { timeoutSeconds: 2, notify: true });
   const answer = await call('wait', {messageFrom:job.id});
   assert.equal(answer.message.completion.reason, 'timeout');
   const r = await read(job);
   assert.equal(r.reason, 'timeout', JSON.stringify(r));
+  assert.equal(r.state, 'finished');
+  assert.match(r.output, /before deadline/);
+  assert.equal(readFileSync(r.outputFile, 'utf8'), r.output);
   assert.equal(r.notice, 'sent');
   assert.equal(r.signal, null);
   assert.equal(process.env.PI_CODEMODE_MAX_WORKERS, '2');

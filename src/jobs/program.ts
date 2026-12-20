@@ -112,7 +112,7 @@ function launch({ ctx, models, customTools, bind, signal, pending = [], excludeT
   };
 }
 
-function report(result: ToolResultMessage, output: Options['output']) {
+function report(result: ToolResultMessage, { output, signal }: Options) {
   const text = contentText(result.content);
   const details = result.details as CodemodeToolDetails | undefined;
   // Pi writes spills and images to private temp files independent of the
@@ -121,6 +121,7 @@ function report(result: ToolResultMessage, output: Options['output']) {
     (block.text.startsWith('Warning: truncated output') && block.text.includes('[Could not save the full output:')) ||
     (result.content[i + 1]?.type === 'image' && /\[Image \([^\n]+\) could not be saved:/.test(block.text))));
   output(text, incomplete);
+  signal.throwIfAborted();
   if (result.isError) throw Error(text.slice(-2048) || 'Code Mode failed without an error message.');
 }
 
@@ -197,9 +198,12 @@ async function drive(session: AgentSession, { signal, code }: Options) {
   if (driver?.sourceInfo.path !== 'builtin:codemode' || !session.getActiveToolNames().includes('codemode'))
     throw Error('Code Mode is unavailable in this job.');
   await agent.prompt(prompt);
-  signal.throwIfAborted();
-  if (failure) throw Error(failure);
-  if (!result) throw Error(agent.state.errorMessage || 'Missing Code Mode result.');
+  // Code Mode can finish an aborted turn with partial output. Validate it
+  // as usual and let report log it before propagating cancellation.
+  if (failure || !result) {
+    signal.throwIfAborted();
+    throw Error(failure || agent.state.errorMessage || 'Missing Code Mode result.');
+  }
   if (result.toolCallId !== id || result.toolName !== 'codemode') unexpected();
   return result;
 }
@@ -299,7 +303,7 @@ export async function program(opts: Options): Promise<void> {
   signal.addEventListener('abort', stop, { once: true });
   try {
     const result = await Promise.race([run(), deadline.promise]);
-    report(result, opts.output);
+    report(result, opts);
   } finally {
     signal.removeEventListener('abort', stop);
     clearTimeout(timer);
