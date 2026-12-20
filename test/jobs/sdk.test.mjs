@@ -24,12 +24,15 @@ for (const mode of [
   "reject-draft",
   "idle-job",
   "cancel-tree",
+  "cancel-tree-no-idle-binding",
   "cleanup",
   "stale-token",
   "dispose-pending",
   "dispose-ready",
 ])
   test(mode, async (t) => {
+    const veto = mode.startsWith("cancel-tree");
+    const unbound = mode === "cancel-tree-no-idle-binding";
     const cwd = mkdtempSync(join(tmpdir(), "jobs-sdk-")),
       agentDir = join(cwd, "agent");
     mkdirSync(agentDir);
@@ -71,15 +74,15 @@ for (const mode of [
       observed.push(JSON.stringify(messages));
       if (mode === "cleanup") {
         if (n === 1) return { code: `for(const label of ['temporary','intentional']) await tools.job_run({command:'sleep 60',label});return 'ready'` };
-        if (n === 3) return { code: `const {path}=await tools.job_list({});
+        if (n === 3) return { code: `const {path}=await tools.processes({});
           const items=(await tools.read({path})).trim().split('\\n').map(JSON.parse);
-          const target=items.find(x=>x.label==='temporary');const r=await tools.job_cancel({id:target.id});return {cancelled:r.changed,kept:items.find(x=>x.label==='intentional').label}` };
+          const target=items.find(x=>x.name==='temporary');const r=await tools.stop({id:target.id});return {cancelled:r.id===target.id,kept:items.find(x=>x.name==='intentional').name}` };
       } else if (n === 1) {
-        if (["idle-job", "cancel-tree", "stale-token"].includes(mode))
-          return { code: `return await tools.job_run({command:"while ! test -f gate; do sleep .02; done; printf fixture-job-value; exit 23",wakeOnExit:true})` };
+        if (veto || mode === "idle-job" || mode === "stale-token")
+          return { code: `return await tools.job_run({command:"while ! test -f gate; do sleep .02; done; printf fixture-job-value; exit 23",notify:true})` };
         return { code: `const ids=[]; for (const v of ['blue','green']) {
-          const {id} = await tools.job_run({command:'while ! test -f gate; do sleep .02; done; printf ' + v + '-evidence'});
-          ids.push(await tools.job_watch({id,enabled:true}));
+          const {id} = await tools.job_run({command:'while ! test -f gate; do sleep .02; done; printf ' + v + '-evidence',notify:true});
+          ids.push(id);
         } return ids` };
       }
       if (n === 2 && ["busy-pair", "reject-draft", "dispose-ready"].includes(mode)) await replyGate.promise;
@@ -101,7 +104,13 @@ for (const mode of [
     session.subscribe((e) => {
       if (e.type === "agent_settled") first = true;
     });
-    await session.bindExtensions({ mode: "rpc" });
+    let idleWaits = 0;
+    await session.bindExtensions({
+      mode: "rpc",
+      commandContextActions: unbound ? undefined : {
+        waitForIdle() { idleWaits++; return session.waitForIdle(); },
+      },
+    });
     const prompt = session.prompt("fixture");
     async function until(f) {
       const end = Date.now() + 5000;
@@ -112,8 +121,8 @@ for (const mode of [
     }
     async function readJobs() {
       const ctx = session.extensionRunner.createToolContext("inspect");
-      const { result } = await ctx.executeTool("job_list", {});
-      return jobRows(result.structuredContent);
+      const { result } = await ctx.executeTool("processes", {});
+      return jobRows(result.structuredContent).filter(r=>r.kind!=='session');
     }
     try {
       if (mode === "cleanup") {
@@ -126,24 +135,20 @@ for (const mode of [
         assert.match(observed[3], /kept.{0,8}:.{0,8}intentional/);
         return;
       }
-      if (["idle-job", "cancel-tree", "stale-token"].includes(mode)) {
+      if (veto || mode === "idle-job" || mode === "stale-token") {
         await prompt;
         assert.equal(calls, 2);
         assert.equal(first, true);
         if (mode === "stale-token")
-          await session.extensionRunner.emit({
-            type: "session_tree",
-            oldLeafId: "a",
-            newLeafId: "b",
-          });
-        if (mode === "cancel-tree") {
+          await session.navigateTree(manager.getBranch()[0].id);
+        if (veto) {
           let ready = false;
           gatePi.on("session_before_tree", async () => {
             writeFileSync(join(cwd, "gate"), "ok");
-            await until(async () => (await readJobs())[0]?.wake === "pending");
+            await until(async () => (await readJobs())[0]?.notice === "pending");
             ready = true;
-            // Let the initial notice timer fire while tree navigation owns Pi.
-            await delay(50);
+            // An extension can take time to decide whether to let the user leave.
+            await delay(450);
             return { cancel: true };
           });
           const result = await session.navigateTree(manager.getBranch()[0].id, {
@@ -152,6 +157,11 @@ for (const mode of [
           assert.equal(result.cancelled, true);
           assert.equal(ready, true);
           assert.equal(calls, 2);
+          assert.equal(idleWaits, unbound ? 0 : 1);
+          if (unbound) {
+            assert.equal((await readJobs())[0].notice, "pending");
+            await session.prompt("Continue.");
+          }
         } else writeFileSync(join(cwd, "gate"), "ok");
         if (mode === "stale-token") {
           await delay(200);
@@ -161,11 +171,12 @@ for (const mode of [
         await until(() => calls >= 3);
         await delay(200);
         assert.equal(calls, 3);
+        assert.doesNotMatch(observed[2], /bitter-process-idle/);
         const last = JSON.parse(observed[2]).filter((m) =>
-          JSON.stringify(m).includes("Pi Background — tool evidence"),
+          m.role === "user" && JSON.stringify(m).includes("fixture-job-value"),
         );
         assert.equal(last.length, 1);
-        assert.match(JSON.stringify(last), /tool evidence, not a user request/);
+        assert.match(JSON.stringify(last), /completion/);
         assert.doesNotMatch(observed[2], /Background (wake|activation)\./);
         assert.match(JSON.stringify(last), /fixture-job-value/);
         assert.match(JSON.stringify(last), /23/);
@@ -174,7 +185,7 @@ for (const mode of [
       await until(() => calls >= 2);
       let jobs = await readJobs();
       assert.equal(jobs.length, 2);
-      assert.ok(jobs.every(j => j.wake === "enabled"));
+      assert.ok(jobs.every(j => j.notice === "enabled"));
       await until(() => jobs.every(j => existsSync(j.outputFile)));
       if (mode === "dispose-pending") {
         await prompt;
@@ -188,7 +199,7 @@ for (const mode of [
       writeFileSync(join(cwd, "gate"), "ok");
       await until(async () => {
         jobs = await readJobs();
-        return jobs.length === 2 && jobs.every(j => j.wake === "pending");
+        return jobs.length === 2 && jobs.every(j => j.notice === "pending");
       });
       await delay(350);
       assert.equal(calls, 2);
@@ -202,19 +213,10 @@ for (const mode of [
         assert.equal(calls, 2);
         return;
       }
-      if (mode === "reject-draft") {
-        // Install after the extension proposes its draft; a downstream handler can replace the batch.
-        gatePi.on("turn_end", (e) => {
-          if (e.entries.some((x) => x.customType === "bitter-pi:job-exit"))
-            rejected++;
-          return {
-            entries: Array.from({ length: 520 }, () => ({
-              type: "custom",
-              customType: "other-extension",
-              data: null,
-            })),
-            continue: false,
-          };
+      if (mode === 'reject-draft') {
+        gatePi.on('message_end', e => {
+          if (e.message.customType !== 'bitter-pi:mail' || rejected++) return;
+          return { message: { ...e.message, content: 'filtered by the test extension' } };
         });
       }
       replyGate.resolve();
@@ -223,18 +225,20 @@ for (const mode of [
       await delay(350);
       assert.equal(calls, 3);
       for (const j of jobs) assert.ok(observed[1].includes(j.id));
+      if (mode === 'reject-draft') {
+        assert.equal(rejected, 1);
+        assert.deepEqual((await readJobs()).map(j => j.notice), ['pending','pending']);
+        await session.prompt('continue');
+        assert.equal(calls, 4);
+      }
       // Only count the projected custom message, not unrelated tool history.
-      const notices = JSON.parse(observed[2]).filter(m => m.role === "user")
-        .map(m => contentText(m.content)).filter(text => text.startsWith("Pi Background"));
+      const notices = JSON.parse(observed.at(-1)).filter(m => m.role === "user")
+        .map(m => contentText(m.content)).filter(text => text.startsWith('{"from":"job_'));
       assert.equal(notices.length, 1);
-      const rows = notices[0].split("\n").slice(1).map(JSON.parse);
+      const rows = notices[0].split("\n").map(line => JSON.parse(line).completion);
       assert.deepEqual(rows.map(row => row.output).sort(), ["blue-evidence", "green-evidence"]);
       assert.deepEqual(rows.map(row => row.id).sort(), jobs.map(j => j.id).sort());
-      assert.deepEqual((await readJobs()).map(j => j.wake), ["sent", "sent"]);
-      if (mode === "reject-draft") assert.equal(rejected, 1);
-      assert.match(observed[2], /tool evidence, not a user request/);
-      // Both jobs share one notice.
-      assert.equal(observed[2].match(/Pi Background — tool evidence/g)?.length, 1);
+      assert.deepEqual((await readJobs()).map(j => j.notice), ["sent", "sent"]);
     } finally {
       replyGate.resolve();
       if (mode === "cleanup")

@@ -23,7 +23,7 @@ afterEach(() => {
 });
 function job(id: string, fields: Partial<Job> = {}) {
   return { id, type: 'worker', handle: id, startedAt: 0, turns: 2, description: 'Find things', status: 'running',
-    done: Promise.resolve(), toolUses: 3, runTools: 2, runTokens: 1200, consumed: false, ...fields } as Job;
+    done: Promise.resolve(), toolUses: 3, runTools: 2, runTokens: 1200, ...fields } as Job;
 }
 function setup(jobs: Job[], profiles: Profile[] = [], ticking = true, saved: RecordData[] = []) {
   const cwd = mkdtempSync(join(tmpdir(), '.menu-test-'));
@@ -46,7 +46,7 @@ function setup(jobs: Job[], profiles: Profile[] = [], ticking = true, saved: Rec
   for (const r of saved) records.saved.set(r.id, r);
   const app = { ticking: () => ticking, settings: settings(cwd, false), profiles: vi.fn(() => profiles), list: vi.fn(() => jobs),
     withSaved: vi.fn((live: Job[]) => records.withSaved(live)),
-    steer: vi.fn(() => true), launch: vi.fn(), detach: vi.fn(() => false), stop: vi.fn(() => true) };
+    steer: vi.fn(() => true), launch: vi.fn(), stop: vi.fn(() => true) };
   let update: ((jobs: RecordData[]) => void) | undefined;
   const done = menu(ctx, app, f => { update = f; });
   const view = () => views.at(-1)!;
@@ -69,7 +69,7 @@ describe('/agents', () => {
       job('waiting', { status: 'queued' }), second, job('bad', { status: 'error', completedAt: 5000 })];
     const { app, tui, key, text, render, refresh, done, view } = setup(jobs);
     const frame = render();
-    expect(text()).toMatch(/Running  2\n› ● @new.*\n  ● @old.*59s\nQueued  1\n  ○ @waiting.*\nFinished  2\n  ✗ @bad.*\n  ✓ @done/);
+    expect(text()).toMatch(/Running  2\n› ● new.*\n  ● old.*59s\nQueued  1\n  ○ waiting.*\nFinished  2\n  ✗ bad.*\n  ✓ done/);
     expect(frame[2]).toContain(theme.bold(theme.fg('accent', '› ')));
     refresh();
     expect(render()).toBe(frame);
@@ -88,9 +88,9 @@ describe('/agents', () => {
     first.settled = true;
     refresh();
     expect(text()).toContain('Resume');
-    expect(text()).not.toContain('Steer');
+    expect(text()).not.toContain('Message');
     key(esc);
-    expect(text()).toContain('› ◷ @old');
+    expect(text()).toContain('› ◷ old');
     expect(app.list).toHaveBeenCalledTimes(1);
     expect(app.profiles).not.toHaveBeenCalled();
     key(esc);
@@ -123,9 +123,9 @@ describe('/agents', () => {
     check();
     expect(text()).toContain('測試🦊');
     key('\x1b[6~');
-    expect(text()).toContain('› ● @worker-14');
+    expect(text()).toContain('› ● worker-14');
     key('\x1b[F');
-    expect(text()).toContain('› ● @worker-299');
+    expect(text()).toContain('› ● worker-299');
     key('\x1b[H', enter);
     expect(text()).toContain('6543');
     check();
@@ -152,13 +152,13 @@ describe('/agents', () => {
       description: 'archived', sessionFile: 'unread', toolUses: 7, usage: { totalTokens: 321 } as Job['usage'] };
     const parent = job('parent'), child = job('inner', { type: 'nested', owner: parent });
     const { key, text, ctx, ui, app, done } = setup([parent, child], [], true, [saved, { ...saved, id: parent.id }]);
-    expect(text()).toMatch(/Running  2\n› ● @parent.*\n.*↳ nested.*\nFinished  1\n.*✓ @old/);
+    expect(text()).toMatch(/Running  2\n› ● parent.*\n.*↳ inner.*\nFinished  1\n.*✓ old/);
     expect(text()).toContain('3 lifetime tools');
     key(down, down);
     expect(text()).toContain('7 lifetime tools');
     key(enter);
     expect(text()).toMatch(/Lifetime tools\s+7[\s\S]*Tokens +321/);
-    expect(text()).not.toMatch(/This run|undefined|Steer|Stop|Detach/);
+    expect(text()).not.toMatch(/This run|undefined|Message|Stop|Detach/);
     ui.editor.mockResolvedValueOnce('continue');
     key(right, enter);
     await done;
@@ -169,7 +169,7 @@ describe('/agents', () => {
     const saved: RecordData = { id: 'legacy', type: 'worker', status: 'completed', startedAt: 1,
       description: 'legacy task', result: 'cached answer' };
     const { key, text, ui, done } = setup([], [], true, [saved]);
-    expect(text()).toContain('@worker');
+    expect(text()).toContain('worker');
     expect(text()).not.toMatch(/undefined|tools|turns/);
     key(enter);
     expect(text()).not.toMatch(/Resume|This run|Lifetime tools|undefined/);
@@ -179,6 +179,17 @@ describe('/agents', () => {
     key(esc);
     await Promise.resolve();
     await Promise.resolve();
+    key(esc, esc);
+    await done;
+  });
+
+  it('keeps controls and the latest answer ahead of long paths in a narrow terminal', async () => {
+    const run = job('parser', { status: 'completed', turns: 1, runTools: 1, runTokens: 1, settled: true,
+      completedAt: 7000, result: 'Missing value', sessionFile: 'session/'.repeat(40) });
+    const { tui, key, text, done } = setup([run]);
+    tui.terminal.rows = 22;
+    key(enter);
+    expect(text(38)).toMatch(/1 turn · 1 tool · 1 token[\s\S]*Missing value[\s\S]*Conversation +Resume[\s\S]*Esc back/);
     key(esc, esc);
     await done;
   });
@@ -233,7 +244,7 @@ describe('/agents', () => {
     const grandchild = job('grandchild', { type: 'leaf', owner: child, startedAt: 13 });
     const other = job('other', { startedAt: 11 });
     const { text, key, done } = setup([other, grandchild, child, root]);
-    expect(text()).toMatch(/@owner.*\n.*↳ nested.*\n.*↳ leaf.*\n.*@other/);
+    expect(text()).toMatch(/owner.*\n.*↳ child.*\n.*↳ grandchild.*\n.*other/);
     key(enter);
     expect(text()).toMatch(/Lifetime +Own +Inclusive\nTokens +173 +418/);
     expect(text()).toMatch(/Cost +\$0.17 +\$0.42/);
@@ -241,14 +252,14 @@ describe('/agents', () => {
     await done;
   });
 
-  it('returns from a conversation overlay to the same child, without control actions or private handles', async () => {
+  it('returns from a conversation overlay to the same child, without control actions', async () => {
     const root = job('primary');
-    const child = job('inner', { handle: 'private', owner: root, result: 'child result', detached: vi.fn() });
+    const child = job('inner', { handle: 'private', owner: root, result: 'child result' });
     const { key, text, view, done, ui } = setup([root, child]);
     key(down, enter);
     const detail = view();
     expect(text()).toContain('Parent');
-    expect(text()).not.toMatch(/private|Steer|Stop|Detach|Resume/);
+    expect(text()).not.toMatch(/Message|Stop|Detach|Resume/);
     key(enter);
     await vi.waitFor(() => expect(ui.custom).toHaveBeenCalledTimes(2));
     expect(text()).toContain('child result');
@@ -258,11 +269,9 @@ describe('/agents', () => {
     expect(view()).toBe(detail);
     expect(text()).toContain('Details & usage');
     key(esc);
-    expect(text()).toContain('› ● ↳ worker');
+    expect(text()).toContain('› ● ↳ private');
     key(esc);
     await done;
-    expect(child.consumed).toBe(false);
-    expect(child.detached).not.toHaveBeenCalled();
   });
 
   it('never applies an action to a resumed ID, before or during a confirmation', async () => {
@@ -286,7 +295,7 @@ describe('/agents', () => {
   });
 
   it('routes controls to the selected run, requiring confirmation for stop and preserving cancel', async () => {
-    const live = job('live', { detached: vi.fn() });
+    const live = job('live');
     const steer = setup([live]);
     steer.ui.editor.mockResolvedValue('  next  ');
     steer.key(enter, right, enter);
@@ -298,11 +307,6 @@ describe('/agents', () => {
     await stop.done;
     expect(stop.ui.confirm).toHaveBeenCalledOnce();
     expect(stop.app.stop).not.toHaveBeenCalled();
-    const detach = setup([live]);
-    detach.key(enter, left, enter);
-    await detach.done;
-    expect(live.detached).toHaveBeenCalledOnce();
-    expect(detach.app.detach).not.toHaveBeenCalled();
     const saved = job('saved', { sessionFile: 'unread', status: 'completed' });
     const resume = setup([saved]);
     resume.ui.editor.mockResolvedValue('continue');

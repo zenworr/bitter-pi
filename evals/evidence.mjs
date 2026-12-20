@@ -11,7 +11,7 @@ const probe = `
   const cached = await tools.bash({command: 'test -f prior-result'});
   if (cached.exit_code !== 1) throw Error('Expected a cache miss');
   const {id} = await tools.job_run({command: 'read suite code < probe; echo "$suite"; exit "$code"'});
-  const {output, exitCode} = await tools.job_read({id, waitSeconds: 5});
+  const {output, exitCode} = (await tools.wait({completionOf: id, timeout_ms: 5000})).results[0];
   const incident = {suite: output.trim(), exitCode};
   store('incident', incident);
   return incident;

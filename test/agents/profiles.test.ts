@@ -46,19 +46,19 @@ afterEach(() => {
 describe('effective settings', () => {
   it('returns a fresh serializable view, validating project values before overriding user settings', () => {
     const defaults = trustedSettings();
-    expect(defaults).toStrictEqual({ maxConcurrent: 10, maxSubagentDepth: 2, backgroundByDefault: true,
-      rememberAgents: true, reportUsage: true, headlessWaitMinutes: 0, widgetMode: 'background',
+    expect(defaults).toStrictEqual({ maxConcurrent: 10, maxSubagentDepth: 2,
+      rememberAgents: true, reportUsage: true, headlessWaitMinutes: 0, widgetMode: 'all',
       showModel: false, showCost: false });
-    write('home/subagents.json', { maxConcurrent: 1, backgroundByDefault: false, widgetMode: 'all', showModel: true });
+    write('home/subagents.json', { maxConcurrent: 1, widgetMode: 'background', showModel: true });
     write('.pi/subagents.json', { maxConcurrent: 0, maxSubagentDepth: 17, headlessWaitMinutes: 1441,
       backgroundByDefault: 'true', widgetMode: 'bad', rememberAgents: false, showCost: true, extra: true });
     const view = trustedSettings();
-    expect(view).toStrictEqual({ ...defaults, maxConcurrent: 1, backgroundByDefault: false, widgetMode: 'all',
+    expect(view).toStrictEqual({ ...defaults, maxConcurrent: 1, widgetMode: 'all',
       rememberAgents: false, showModel: true, showCost: true });
     expect(JSON.parse(JSON.stringify(view))).toEqual(view);
     write('.pi/subagents.json', { maxConcurrent: 3, maxSubagentDepth: 0, headlessWaitMinutes: 5, widgetMode: 'off' });
     expect(trustedSettings()).toStrictEqual({ ...defaults, maxConcurrent: 3, maxSubagentDepth: 0,
-      headlessWaitMinutes: 5, backgroundByDefault: false, showModel: true, widgetMode: 'off' });
+      headlessWaitMinutes: 5, showModel: true, widgetMode: 'off' });
   });
 
   it('keeps global settings and profiles until Pi trusts the project', () => {
@@ -154,7 +154,7 @@ isolated: false`);
     expect(select(load(), 'Code Reviewer')).toMatchObject({ path, description: 'Code Reviewer',
       prompt: 'Do the work.', tools: ['read', 'find', 'edit', 'ls'], disallowedTools: ['find', 'git_status'],
       extensions: false, skills: false, allowedSubagents: ['Plan', 'Explore'], thinking: 'max', promptMode: 'append',
-      persistSession: false, inheritContext: true, runInBackground: false, isolated: false });
+      persistSession: false, inheritContext: true, isolated: false });
     agent('allowed_subagents: all\nisolated: true');
     expect(load().get('review')).toMatchObject({ allowedSubagents: 'all', isolated: true });
     agent('allowed_subagents: Plan');
@@ -199,7 +199,7 @@ isolated: false`);
 });
 
 describe('model policy', () => {
-  it('shows the authored description, every model choice and explicit false pins', () => {
+  it('shows the authored description, every model choice and omits inert background settings', () => {
     agent(`name: audit
 description: Check. Report.
 model: ${JSON.stringify([...ids, ids[0]])}
@@ -208,7 +208,7 @@ disallowed_tools: [write]
 run_in_background: false`);
     const profile = load().get('audit')!;
     expect(profile.model).toEqual(ids);
-    const suffix = '(built-ins: read; exact models (default first): local/org/fast | local/other:free; pinned: run_in_background=false)';
+    const suffix = '(built-ins: read; exact models (default first): local/org/fast | local/other:free)';
     expect(roster([profile])).toBe(`- audit: Check. Report. ${suffix}`);
     expect(roster([{ ...audit, model: ids[1], thinking: 'max', inheritContext: false, isolated: true }]))
       .toBe('- audit: Check. Report. (built-ins: *; extensions: off; pinned: model=local/other:free, thinking=max, inherit_context=false, isolated=true)');

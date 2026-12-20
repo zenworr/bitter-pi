@@ -36,7 +36,7 @@ export async function workers({ mode, limit, width, smoke, ai, faux, open, probe
   const code = source => call('codemode', { code: source });
   async function wave(n) {
     const tasks = Array.from({ length: n }, (_, i) => ({ prompt: `task-${i}`, description: 'fixture',
-      subagent_type: 'general-purpose', run_in_background: false }));
+      subagent_type: 'general-purpose', notify: false }));
     const gate = Promise.withResolvers(), first = Promise.withResolvers();
     const arrivals = new Set(), starts = new Map(), answers = new Map(), timeouts = new Set();
     const queued = [], created = [];
@@ -57,8 +57,9 @@ export async function workers({ mode, limit, width, smoke, ai, faux, open, probe
       if (last.role === 'user') {
         if (id === 'parent') return code(`
           const tasks = ${JSON.stringify(tasks)};
-          const results = await Promise.all(tasks.map(t => tools.agent(t)));
-          if (!results.every((r,i) => r.status === 'completed' && r.result === 'ok:' + tasks[i].prompt)) throw Error('agent result');
+          const accepted = await Promise.all(tasks.map(t => tools.agent_run(t)));
+          const { results } = await tools.wait({completionOf:accepted.map(r => r.id)});
+          if (!results.every((r,i) => r.state === 'completed' && r.result === 'ok:' + tasks[i].prompt)) throw Error('agent result');
           return 'collected:' + results.length + '!';`);
         if (id !== 'front') {
           assert(!arrivals.has(id) && tasks.some(t => t.prompt === id));
@@ -92,7 +93,8 @@ export async function workers({ mode, limit, width, smoke, ai, faux, open, probe
     const watchdog = setTimeout(() => { throw Error(`Barrier stalled: ${arrivals.size}/${n}, ${starts.size} starts`); }, 100000);
     const start = now();
     try {
-      const batch = held ? parent.session.prompt('parent') : Promise.all(tasks.map(t => parent.tool('agent', t)));
+      const batch = held ? parent.session.prompt('parent') : Promise.all(tasks.map(t => parent.tool('agent_run', t)))
+        .then(async receipts => (await parent.tool('wait', { completionOf: receipts.map(r => r.id) })).results);
       const foreground = first.promise.then(async () => {
         const t = now();
         await front.session.prompt('front');
@@ -103,7 +105,7 @@ export async function workers({ mode, limit, width, smoke, ai, faux, open, probe
       const foregroundMs = await foreground, timing = stop();
       if (held) assert.equal(parent.session.getLastAssistantText(), 'ok:parent');
       else results.forEach((r, i) => {
-        assert.equal(r.status, 'completed', r.error);
+        assert.equal(r.state, 'completed', r.error);
         assert.equal(r.result, 'ok:' + tasks[i].prompt);
       });
       assert.equal(faux.state.callCount - before, calls);

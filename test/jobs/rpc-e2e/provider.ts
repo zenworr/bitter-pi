@@ -48,25 +48,18 @@ export default function (pi: any) {
       });
     }});
   }
-  // Hold a Pi boundary until the real job reads finish. The status bus intentionally
-  // doesn't distinguish jobs that are running from those awaiting delivery.
-  const waits: (() => Promise<void>)[] = [];
-  if (process.env.E2E_VETO || process.env.E2E_BUSY) {
-    pi.registerTool({
-      name: "stage_exit", label: "Stage exit", description: "Track a gated fixture job for synchronization.",
-      parameters: { type: "object", properties: { id: { type: "string" } }, required: ["id"] },
-      async execute(_call: string, { id }: { id: string }, _signal: unknown, _update: unknown, ctx: any) {
-        waits.push(async () => {
-          const { result } = await ctx.executeTool("job_read", { id, view: "status", waitSeconds: 5 });
-          if (result.structuredContent?.wake !== "pending") throw Error("Missing pending exit: " + id);
-        });
-        return { content: [{ type: "text", text: id }], details: {} };
-      },
+  if (process.env.E2E_TREE_VETO) {
+    pi.registerCommand('e2e-tree', { handler: async (_: string, ctx: any) => {
+      const target = ctx.sessionManager.getBranch().find((e: any) => e.message?.role === 'user');
+      const result = await ctx.navigateTree(target.id);
+      writeFileSync(`${dir}/tree-result`, JSON.stringify(result));
+    }});
+    pi.on('session_before_tree', async () => {
+      writeFileSync(`${dir}/gate`, 'ready');
+      await new Promise(resolve => setTimeout(resolve, 600));
+      return { cancel: true };
     });
   }
-  if (process.env.E2E_BUSY) pi.on("tool_result", async (e: any) => {
-    if (e.toolName === "bash") await Promise.all(waits.map(wait => wait()));
-  });
   // Hold a manual compaction open while a result becomes ready.
   pi.on("session_before_compact", async (e: any) => {
     appendFileSync(`${dir}/compactions.log`, "compact\n");
@@ -74,22 +67,11 @@ export default function (pi: any) {
     return { compaction: { summary: "scripted summary", tokensBefore: e.preparation.tokensBefore, firstKeptEntryId: e.preparation.firstKeptEntryId } };
   });
   if (process.env.E2E_VETO) {
-    // continue:false cannot stop a natural tool continuation. Release the job at the final
-    // assistant message, or after turn_end for a notice only settlement can propose.
-    const release = process.env.E2E_VETO === "turn_end" ? "message_end" : "agent_end";
-    const off = pi.on(release, async (e: any) => {
-      if (e.type === "message_end" && e.message.stopReason !== "stop") return;
+    const off = pi.on('message_end', (e: any) => {
+      if(e.message.customType!=='bitter-pi:mail')return;
       off();
-      writeFileSync(`${dir}/gate`, "");
-      await Promise.all(waits.map(wait => wait()));
+      return {message:{...e.message,content:'replaced'}};
     });
-    const veto = (e: any) => {
-      if (!e.entries.some((x: any) => x.customType === "bitter-pi:job-exit")) return;
-      appendFileSync(`${dir}/veto.log`, e.type + "\n");
-      return { continue: false };
-    };
-    pi.on("turn_end", veto);
-    pi.on("agent_before_settle", veto);
   }
   // RPC mode has no built-in /reload; this performs the same runtime reload the TUI command does.
   pi.registerCommand("e2e-reload", { description: "Reload the runtime", handler: async (_a: string, ctx: any) => ctx.reload() });

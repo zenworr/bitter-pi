@@ -5,9 +5,9 @@ import { fileURLToPath } from 'node:url';
 import { fauxToolCall } from '@earendil-works/pi-ai';
 import { SessionManager } from '@earendil-works/pi-coding-agent';
 import { expect, it } from 'vitest';
-import { agentCall, firstUserText, isSubagentContext, project, runPrintMode, toolResults, tools } from '../helpers/print-mode-runner.ts';
+import { relay, agentCall, firstUserText, isSubagentContext, project, runPrintMode, toolResults, tools } from '../helpers/print-mode-runner.ts';
 
-it('foreground agent returns the delayed final answer after compact', async () => {
+it('an agent returns the delayed final answer after compact', async () => {
   const workspace = project();
   const extension = fileURLToPath(new URL('../../../extensions/session.ts', import.meta.url));
   workspace.profile('worker', 'tools: read');
@@ -15,7 +15,7 @@ it('foreground agent returns the delayed final answer after compact', async () =
   writeFileSync(join(workspace.agentDir, 'settings.json'), JSON.stringify({
     extensions: [extension], compaction: { enabled: false, keepRecentTokens: 1 },
   }));
-  const call = agentCall({ subagent_type: 'worker', prompt: 'Investigate Z71.', description: 'review', run_in_background: false });
+  const call = agentCall({ subagent_type: 'worker', prompt: 'Investigate Z71.', description: 'review', notify: false });
   const final = 'Delayed child answer X203';
   const requests: string[] = [];
   const run = await runPrintMode({
@@ -26,7 +26,7 @@ it('foreground agent returns the delayed final answer after compact', async () =
         requests.push('summary');
         return 'Archived child context';
       }
-      if (!isSubagentContext(ctx)) return toolResults(ctx)[0] ?? call;
+      if (!isSubagentContext(ctx)) return relay(ctx,call);
       if (!requests.length && tools(ctx).includes('compact')) {
         requests.push('compact');
         return fauxToolCall('compact', {});
@@ -38,8 +38,8 @@ it('foreground agent returns the delayed final answer after compact', async () =
     },
   });
   expect(run.results).toHaveLength(1);
-  expect(run.results[0]).toContain(final);
-  expect(run.results[0]).toContain('Status: completed');
+  expect(run.waited[0]).toContain(final);
+  expect(run.waited[0]).toContain('"state":"completed"');
   expect(run.responseText).toContain(final);
   expect(requests).toEqual(['compact', 'summary', 'resumed']);
   const entries = run.parentSession.sessionManager.getEntries();

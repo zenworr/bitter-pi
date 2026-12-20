@@ -38,7 +38,7 @@ it.each([1, 2])('delivers %i completion(s) together after the blocking tool batc
         }));
         if (calls.length > 1) return 'done';
         return [
-          ...descriptions.map(description => agentCall({ description, prompt: description, run_in_background: true })),
+          ...descriptions.map(description => agentCall({ description, prompt: description, notify: true })),
           fauxToolCall('blocking_tool', {}),
         ];
       },
@@ -46,10 +46,10 @@ it.each([1, 2])('delivers %i completion(s) together after the blocking tool batc
         // Listing must not consume the completions queued for delivery.
         await vi.waitFor(async () => {
           expect(atEntry).toBeDefined();
-          jobs = listing(await execute(parent, 'agent_result')) as typeof jobs;
+          jobs = listing(await execute(parent, 'processes')).filter(r => r.kind === 'agent') as typeof jobs;
           expect(jobs).toHaveLength(count);
           for (const description of descriptions) {
-            expect(jobs).toContainEqual(expect.objectContaining({ description, status: 'completed' }));
+            expect(jobs).toContainEqual(expect.objectContaining({ description, state: 'completed' }));
           }
         }, { timeout: 10_000 });
         // Allow a premature, timer-driven delivery to become visible while the batch is blocked.
@@ -69,9 +69,9 @@ it.each([1, 2])('delivers %i completion(s) together after the blocking tool batc
     expect(calls[1]).toHaveLength(1);
     const rows = calls[1][0].split('\n').map(line => JSON.parse(line));
     expect(rows).toHaveLength(count);
-    expect(new Set(rows.map(r => r.id)).size).toBe(count);
+    expect(new Set(rows.map(r => r.from)).size).toBe(count);
     for (const { id } of jobs) expect(rows).toContainEqual(expect.objectContaining({
-      id, result: marker, status: 'completed',
+      from:id, invocation:1, completion:expect.objectContaining({result:marker,status:'completed'}),
     }));
   } finally {
     unblock();

@@ -1,4 +1,5 @@
 'use strict';
+const { openSync, readSync, closeSync } = require('node:fs');
 const { DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, truncateTail } = require('./host.cjs');
 /** @import { JobOutput } from './types.ts' */
 
@@ -30,16 +31,28 @@ function decode(buf) {
   return buf.toString('utf8', i);
 }
 
-/** @param {JobOutput} j @param {number} [cursor] */
-function readOutput(j, cursor) {
-  if (cursor !== undefined && (!Number.isSafeInteger(cursor) || cursor < 0 || cursor > j.bytes))
-    throw Error('invalid: cursor outside available range');
-  const from = cursor ?? 0, tailStart = Math.max(0, j.bytes - TAIL_BYTES);
+/** @param {JobOutput} j @param {number} [from] */
+function readOutput(j, from = 0) {
+  const tailStart = Math.max(0, j.bytes - TAIL_BYTES);
   const first = Math.max(from, tailStart);
   const start = first % TAIL_BYTES, stop = start + (j.bytes - first);
-  const slice = stop <= TAIL_BYTES ? j.tail.subarray(start, stop)
+  // Finished jobs release their ring. Read the bounded suffix only on explicit
+  // collection or inspection, never to populate the process table.
+  let slice;
+  if (!j.tail.length && j.file && j.bytes) {
+    let fd;
+    try {
+      fd = openSync(j.file, 'r');
+      const data = Buffer.allocUnsafe(j.bytes - first);
+      if (readSync(fd, data, 0, data.length, first) !== data.length) throw Error('Short job log');
+      slice = data;
+    } catch (e) {
+      j.fileError = String(e); j.incomplete = true; j.file = undefined;
+      slice = Buffer.alloc(0);
+    } finally { if (fd !== undefined) closeSync(fd); }
+  } else slice = stop <= TAIL_BYTES ? j.tail.subarray(start, stop)
     : Buffer.concat([j.tail.subarray(start), j.tail.subarray(0, stop - TAIL_BYTES)]);
-  // Leave an incomplete trailing character for the next byte cursor.
+  // Show only complete trailing characters while a write is in progress.
   let i = slice.length - 1;
   while (i >= 0 && i >= slice.length - 4 && (slice[i] & 0xc0) === 0x80) i--;
   const lead = slice[i];
@@ -48,7 +61,6 @@ function readOutput(j, cursor) {
   const t = truncateTail(decode(slice.subarray(0, end)));
   return {
     output: t.content,
-    cursor: first + end,
     ...(t.truncated || from < tailStart ? { truncated: true } : {}),
     ...(j.file ? { outputFile: j.file } : j.fileError ? { outputFileError: j.fileError } : {}),
     outputIncomplete: j.incomplete,
@@ -68,13 +80,13 @@ const size = value => Buffer.byteLength(JSON.stringify(value));
 
 /**
  * Cap the serialized read result, including JSON escaping.
- * @template {{label?: string, output?: string, truncated?: boolean}} T
+ * @template {{name?: string, output?: string, truncated?: boolean}} T
  * @param {T} value
  */
 function capResult(value) {
   if (size(value) <= DEFAULT_MAX_BYTES) return value;
   value = { ...value };
-  if (value.label && Buffer.byteLength(value.label) > 200) value.label = prefix(value.label, 200) + '…';
+  if (value.name && Buffer.byteLength(value.name) > 200) value.name = prefix(value.name, 200) + '…';
   while (value.output) {
     const over = size(value) - DEFAULT_MAX_BYTES;
     if (over <= 0) break;

@@ -7,7 +7,8 @@ const interval = 200;
 const cuts = exchanges / interval;
 const now = () => performance.now();
 
-export function largeLog(file, header, reply, call) {
+export function largeLog(file, header, reply, call, count = exchanges) {
+  assert(count > 0 && count % interval === 0);
   const timestamp = new Date().toISOString();
   const payload = '0123456789abcdef'.repeat(1952);
   const fd = openSync(file, 'wx');
@@ -25,12 +26,12 @@ export function largeLog(file, header, reply, call) {
   }
   const message = message => append({ type: 'message', message });
   try {
-    for (let i = 1; i <= exchanges; i++) {
+    for (let i = 1; i <= count; i++) {
       const id = message({ role: 'user', content: 'Inspect sample ' + i, timestamp: Date.now() });
       if (i % interval === interval - 7) keep = id;
       const tool = call('read', { path: 'sample-' + i }, { id: 'tool-' + i });
       message(reply(tool, { stopReason: 'toolUse' }));
-      const text = 'sample-' + i + ': ' + (i > exchanges - 8 ? 'ok' : payload);
+      const text = 'sample-' + i + ': ' + (i > count - 8 ? 'ok' : payload);
       message({ role: 'toolResult', toolCallId: tool.id, toolName: tool.name, isError: false,
         content: [{ type: 'text', text }], timestamp: Date.now() });
       message(reply('Checked ' + i));
@@ -40,9 +41,9 @@ export function largeLog(file, header, reply, call) {
     writeFileSync(fd, chunk);
   } finally { closeSync(fd); }
   const bytes = statSync(file).size;
-  assert(bytes > 5_550_000_000);
-  assert.equal(n, 4 * exchanges + cuts);
-  return { entries: n, bytes, cuts };
+  if (count === exchanges) assert(bytes > 5_550_000_000);
+  assert.equal(n, 4 * count + count / interval);
+  return { entries: n, bytes, cuts: count / interval };
 }
 
 // Exercise the actual registered tools after the ordinary-turn measurements.

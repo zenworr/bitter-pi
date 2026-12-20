@@ -1,4 +1,6 @@
+import { setImmediate } from 'node:timers/promises';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import type { Inbox, Letter } from './mail.ts';
 import type { ExtensionAPI, ToolDefinition } from '@earendil-works/pi-coding-agent';
 
 // A child loader can import a separate copy of either extension, even via a symlink.
@@ -8,24 +10,37 @@ Reflect.set(process, key, child);
 export const inChild = <T>(fn: () => T) => child.run(true, fn);
 export const isChild = () => child.getStore() === true;
 
+// Stagger synchronous SDK setup and fork() over event-loop turns. A turn
+// ends at admission, not when the launched work finishes.
+export function launchTurns() {
+  let turn = Promise.resolve();
+  return () => (turn = turn.then(() => setImmediate()));
+}
+
 // Identity is per invocation. Descendants can outlive every record on this path.
 export interface Lineage {
+  id: string;
+  invocation?: number;
   parent?: Lineage;
+  children?: Set<Lineage>;
+  // Non-root discovery visits live peers and owned IDs, not other callers’ archives.
+  agentIds?: Set<string>;
+  jobIds?: Set<string>;
+  box?: Inbox;
+  notice?: Letter;
+  stop?: () => void;
+  done?: boolean;
+  away?: boolean;
+  listeners?: Set<(source: Lineage) => void>;
   cancelled?: boolean;
-  generation?: number;
   depth: number;
   allowedSubagents?: 'all' | string[];
   excludeTools?: readonly string[];
   anchor: string | null;
 }
 
-export interface JobBridge {
-  install(pi: ExtensionAPI): void;
-  open(line: Lineage): void;
-  close(): void;
-}
-
 export interface ProgramAgents {
   tools: ToolDefinition[];
+  bind(pi: ExtensionAPI): void;
   close(): Promise<void>;
 }

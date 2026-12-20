@@ -21,7 +21,7 @@ const timing = { timeout: 5000, interval: 15 };
 const quietMs = 750; // Include a deferred idle recheck, not just settlement microtasks.
 const initial = "Run the ticket check";
 const output = "ticket-resolved-391";
-const notice = "bitter-pi:job-exit";
+const notice = "bitter-pi:mail";
 
 // Independently release the job and the response following registration.
 async function start(t, beforeJobs = () => {}) {
@@ -54,7 +54,7 @@ async function start(t, beforeJobs = () => {}) {
         messages.filter((m) => m.role === "user").map((m) => contentText(m.content)),
       );
       if (requests.length === 1) {
-        const args = { command: "while ! test -f gate; do sleep .02; done; printf " + output, wakeOnExit: true };
+        const args = { command: "while ! test -f gate; do sleep .02; done; printf " + output, notify: true };
         return { tool: { name: "job_run", arguments: args } };
       }
       if (requests.length === 2) await reply.promise;
@@ -77,19 +77,19 @@ async function start(t, beforeJobs = () => {}) {
   const prompt = session.prompt(initial);
   await t.waitFor(() => assert.equal(requests.length, 2), timing);
   const ctx = session.extensionRunner.createToolContext("inspect");
-  const list = await ctx.executeTool("job_list", {});
-  const [{ id, wake }] = jobRows(list.result.structuredContent);
+  const list = await ctx.executeTool("processes", {});
+  const [, { id, notice: wake }] = jobRows(list.result.structuredContent);
   assert.equal(wake, "enabled");
   function release() {
     writeFileSync(join(cwd, "gate"), "ready");
   }
   async function read() {
-    const { result } = await ctx.executeTool("job_read", { id, waitSeconds: 4 });
-    return result.structuredContent;
+    const { result } = await ctx.executeTool('processes', {});
+    return jobRows(result.structuredContent).find(r=>r.id===id);
   }
   async function readyDuringCall() {
     release();
-    assert.equal((await read()).wake, "pending");
+    await t.waitFor(async () => assert.equal((await read()).notice, 'pending'), timing);
     assert.equal(session.isStreaming, true);
   }
   return { session, requests, prompt, release, reply, readyDuringCall, read, downstream };
@@ -115,8 +115,8 @@ for (const slow of [false, true]) {
     if (slow) assert.ok(idleDuringAbort);
     await delay(quietMs);
     const held = await f.read();
-    assert.equal(held.output, output);
-    assert.equal(held.wake, "pending");
+    assert.ok(held.outputFile);
+    assert.equal(held.notice, "pending");
     assert.equal(f.requests.length, 2, "abort must not start another provider call");
     assert.equal(f.session.messages.at(-1).stopReason, "aborted");
   });
@@ -124,15 +124,14 @@ for (const slow of [false, true]) {
 
 test("a delayed earlier session_tree handler cannot bring an old wake onto the new branch", async (t) => {
   let readyOnNewBranch = false, before, during;
-  let pending;
+
   const f = await start(t, pi => {
     pi.on("session_tree", async (_, ctx) => {
       f.release();
-      const job = await pending;
-      assert.equal(job.wake, "pending");
+      await delay(120);
       readyOnNewBranch = ctx.isIdle();
       const tc = f.session.extensionRunner.createToolContext('during');
-      during = await f.session.getToolDefinition('job_list').execute('during', {}, undefined, undefined, tc).catch(e => e.message);
+      during = await f.session.getToolDefinition('processes').execute('during', {}, undefined, undefined, tc).catch(e => e.message);
       await delay(80);
     });
   });
@@ -140,16 +139,16 @@ test("a delayed earlier session_tree handler cannot bring an old wake onto the n
   await f.prompt;
   f.downstream.on("session_before_tree", async () => {
     const tc = f.session.extensionRunner.createToolContext('before');
-    before = (await f.session.getToolDefinition('job_list').execute('before', {}, undefined, undefined, tc)).structuredContent.count;
+    before = (await f.session.getToolDefinition('processes').execute('before', {}, undefined, undefined, tc)).structuredContent.count;
   });
   // Start the wait on the owning branch; its tool context is invalid after navigation.
-  pending = f.read();
+
   const first = f.session.sessionManager.getBranch()[0].id;
   assert.equal((await f.session.navigateTree(first)).cancelled, false);
   await f.session.waitForIdle();
   assert.equal(readyOnNewBranch, true);
-  assert.equal(before, 1);
-  assert.match(during, /session changed/);
+  assert.equal(before, 2);
+  assert.match(during, /branch/);
   assert.equal(f.requests.length, 2);
   assert.equal(f.session.messages.some(m => m.customType === notice), false);
 });
@@ -170,11 +169,11 @@ test("cancelled navigation followed by metadata on the same branch still wakes",
 function onlyNotice(messages) {
   const notices = messages.filter((m) => m.includes(output));
   assert.equal(notices.length, 1);
-  assert.match(notices[0], /tool evidence, not a user request/);
+  assert.match(notices[0], /"from":"job_/);
   assert.equal(notices[0].indexOf(output), notices[0].lastIndexOf(output));
-  const [, line, ...more] = notices[0].split("\n");
+  const [line, ...more] = notices[0].split("\n");
   assert.deepEqual(more, []);
-  assert.equal(JSON.parse(line).output, output);
+  assert.equal(JSON.parse(line).completion.output, output);
   return notices[0];
 }
 
@@ -184,7 +183,7 @@ function checkEvidence(messages, userInputs) {
   assert.deepEqual(messages.filter((m) => m !== delivered), userInputs);
 }
 
-test("a filtered notice waits for /jobs retry with its evidence intact", async (t) => {
+test("a committed notice filtered by another extension never spins or repeats", async (t) => {
   const f = await start(t);
   f.reply.resolve();
   await f.prompt;
@@ -204,46 +203,11 @@ test("a filtered notice waits for /jobs retry with its evidence intact", async (
   assert.deepEqual(f.requests[2], [initial]);
   const held = await f.read();
   assert.equal(held.state, "finished");
-  assert.equal(held.wake, "pending");
-  assert.match(held.deliveryError, /Activation not confirmed/);
-  assert.equal(held.output, output);
-
+  assert.equal(held.notice, 'sent');
   unfilter();
-  await f.session.prompt("/jobs retry");
-  await t.waitFor(() => assert.ok(f.requests.length >= 4), timing);
-  await f.session.waitForIdle();
+  await f.session.prompt('follow up');
   assert.equal(f.requests.length, 4);
   assert.ok(onlyNotice(f.requests[3]).includes(held.id));
-  const sent = await f.read();
-  assert.equal(sent.wake, "sent");
-  assert.equal(sent.deliveryError, undefined);
-});
-
-test("abort at agent_before_settle: next prompt sees committed evidence once in one turn", async (t) => {
-  const f = await start(t);
-  let aborted = false;
-  f.downstream.on("agent_settled", (event) => { aborted = event.aborted; });
-  // Finish after turn_end, so the first chance to include the evidence is settlement.
-  const release = f.downstream.on("agent_end", async () => {
-    release();
-    await f.readyDuringCall();
-  });
-  const stop = f.downstream.on("agent_before_settle", (_, ctx) => {
-    stop();
-    ctx.abort();
-  });
-  f.reply.resolve();
-  await f.prompt;
-  assert.ok(aborted);
-  assert.equal(f.requests.length, 2);
-  const committed = f.session.messages.find((m) => m.customType === notice);
-  assert.ok(committed && contentText(committed.content).includes(output));
-
-  const followUp = "What happened to the ticket?";
-  await f.session.prompt(followUp);
-  await delay(quietMs);
-  assert.equal(f.requests.length, 3, "the user prompt needs only one provider call");
-  checkEvidence(f.requests[2], [initial, followUp]);
 });
 
 for (const [scenario, steer] of [
@@ -270,9 +234,9 @@ for (const [scenario, steer] of [
     await f.session.waitForIdle();
     const followUp = "What changed?";
     await f.session.prompt(followUp);
-    assert.equal(f.requests.length, 4);
     const inputs = steer ? [initial, steer] : [initial];
-    checkEvidence(f.requests[2], inputs);
-    checkEvidence(f.requests[3], [...inputs, followUp]);
+    assert.equal(f.requests.length, steer ? 5 : 4);
+    checkEvidence(f.requests.at(-2), inputs);
+    checkEvidence(f.requests.at(-1), [...inputs, followUp]);
   });
 }

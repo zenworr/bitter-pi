@@ -141,7 +141,7 @@ test('Bash inherits unrelated variables and explicit overrides but not the manag
     async function spawn() {
       const command = 'printf "%s:%s" "${PI_CODEMODE_MAX_WORKERS-unset}" "$PI_CODING_AGENT_DIR"';
       const { id } = await call('job_run', { command });
-      const result = await call('job_read', { id, waitSeconds: 5 });
+      const result = (await call('wait', { completionOf: id, timeout_ms: 5000 })).results[0];
       assert.equal(result.exitCode, 0);
       return result.output;
     }

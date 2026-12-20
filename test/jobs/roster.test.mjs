@@ -66,15 +66,11 @@ test('one process countdown, cached updates and frozen elapsed time while delive
   assert.doesNotMatch(draw(80)[0], /on exit/);
   Object.assign(job, { state: 'finished', endedAt: 15000, wake: 'pending', reason: 'timeout' });
   update();
-  assert.match(draw(80)[0], /^◷ .*wake pending +10s$/);
+  assert.match(draw(80)[0], /^◷ .*notice pending +10s$/);
   const frozen = state.widget.render(80);
   t.mock.timers.tick(60000);
   assert.equal(state.widget.render(80), frozen);
   assert.doesNotMatch(draw(80)[0], /left/);
-  job.deliveryError = 'PRIVATE';
-  update();
-  assert.match(draw(80)[0], /^! .*retry +10s$/);
-  assert.doesNotMatch(draw(80)[0], /PRIVATE/);
   jobs.update([]);
   assert.equal(state.widget, undefined);
 });
@@ -92,7 +88,7 @@ for (const jobsFirst of [true, false]) test('one responsive roster, Jobs first: 
   update();
   assert.equal(draw(80).length, 2);
   assert.match(draw(80)[0], /^▶ Lint +on exit +\d+s$/);
-  assert.match(draw(80)[1], /^◉ CI check +wake pending +5s$/);
+  assert.match(draw(80)[1], /^◉ CI check +notice pending +5s$/);
   const cached = state.widget.render(80);
   update();
   assert.equal(state.renders, 0);
@@ -113,11 +109,10 @@ for (const jobsFirst of [true, false]) test('one responsive roster, Jobs first: 
   panel.update('agents', []);
   delete job.label;
   job.wake = 'off';
-  ci.deliveryError = 'PRIVATE';
   update();
   assert.match(draw(80)[0], /^▶ Background job +\d+s$/);
   assert.doesNotMatch(draw(80)[0], /retry|on exit/);
-  assert.match(draw(80)[1], /^! CI check +retry/);
+  assert.match(draw(80)[1], /^◉ CI check +notice pending/);
   jobs.update([]);
   assert.equal(state.widget, undefined);
 });
@@ -133,7 +128,7 @@ test('only displayed rows are formatted; overflow counts include pending jobs', 
   }));
   jobs.update(rows);
   assert.equal(draw(80).length, 4);
-  assert.match(draw(80)[0], /^◉ Job #fa19bc +wake pending +4s$/);
+  assert.match(draw(80)[0], /^◉ Job #fa19bc +notice pending +4s$/);
   assert.equal(draw(80).at(-1), '  +247 jobs');
   rows.pop();
   jobs.update(rows);

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
 import { contentText, fauxAssistantMessage as say, fauxToolCall as call, validateToolCall } from '@earendil-works/pi-ai';
-import { convertToLlm, createReadTool, ModelRuntime, SessionManager } from '@earendil-works/pi-coding-agent';
+import { convertToLlm, createEventBus, createReadTool, ModelRuntime, SessionManager } from '@earendil-works/pi-coding-agent';
 import history from '../extensions/history.ts';
 import cases from './recovery-cases.mjs';
 
@@ -16,7 +16,10 @@ const result = ({ name, id }, text, isError) => ({
 async function fixture({ request, prior, runs = [], last, summary, task, ticket, expected }) {
   const sm = SessionManager.inMemory('/project'), hooks = {};
   let tool;
-  history({ registerTool: t => tool = t, on: (name, fn) => hooks[name] = fn, getActiveTools: () => ['history'] });
+  const shutdown = [];
+  history({ events: createEventBus(), registerTool: t => tool = t, getActiveTools: () => ['history'],
+    on: (name, fn) => name === 'session_shutdown' ? shutdown.push(fn) : hooks[name] = fn });
+  hooks.session_start({}, { sessionManager: sm });
   const root = sm.appendMessage(user(request));
   sm.appendMessage(say('Discarded fork: code 912-S.'));
   sm.branch(root);
@@ -51,7 +54,7 @@ async function fixture({ request, prior, runs = [], last, summary, task, ticket,
     lines = (await readFile(snap.path, 'utf8')).trimEnd().split('\n');
     assert.equal(lines.length, snap.count);
   } finally {
-    await hooks.session_shutdown();
+    for (const close of shutdown) await close();
   }
   const files = new Map([[path, lines]]);
   if (ticket) for (const name of ['ticket.txt', './ticket.txt', '/project/ticket.txt']) files.set(name, [ticket]);

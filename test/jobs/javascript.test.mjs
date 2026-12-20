@@ -35,13 +35,13 @@ async function open(t, mode = 'on', config = {}, extra = [], models = false) {
     assert.equal(process.env.PI_CODEMODE_MAX_WORKERS, undefined);
   });
   let serial = 0;
-  async function call(name, args, tool = session.getToolDefinition('job_' + name)) {
+  async function call(name, args, tool = session.getToolDefinition(name)) {
     const id = 'test-' + ++serial;
     return (await tool.execute(id, args, undefined, undefined, session.extensionRunner.createToolContext(id))).structuredContent;
   }
-  const start = (code, options) => call('run', { code, ...options });
-  const read = job => call('read', { ...job, waitSeconds: 10 });
-  const list = async () => jobRows(await call('list', {}));
+  const start = (code, options) => call('job_run', { code, ...options });
+  const read = async job => (await call('wait', { completionOf: job.id, timeout_ms: 10000 })).results[0];
+  const list = async () => jobRows(await call('processes', {})).filter(r => r.kind !== 'session');
   return { cwd, session, call, start, read, list, modelRuntime };
 }
 
@@ -57,12 +57,12 @@ test('Bash-only, stale, and restored declarations enforce the current Code Mode 
   const enabled = tool();
   assert.ok(enabled.parameters.properties.code);
   for (const p of [{}, { command: '' }, { code: ' ' }, { command: 'true', code: 'return 1' }])
-    await assert.rejects(call('run', p), /exactly one/);
+    await assert.rejects(call('job_run', p), /exactly one/);
   session.setActiveToolsByName(names);
-  await assert.rejects(call('run', { code: 'return 1' }, enabled), /disabled/);
+  await assert.rejects(call('job_run', { code: 'return 1' }, enabled), /disabled/);
   assert.deepEqual(await list(), []);
   assert.deepEqual(tool().parameters.required, ['command']);
-  assert.equal((await read(await call('run', { command: 'printf ok' }))).output, 'ok');
+  assert.equal((await read(await call('job_run', { command: 'printf ok' }))).output, 'ok');
   session.setActiveToolsByName([...names, 'codemode']);
   await setImmediate();
   assert.match((await read(await start('return 6 * 7'))).output, /42$/);
@@ -78,8 +78,8 @@ for (const mode of ['on', 'only']) test(`job logs, errors and isolated storage i
   assert.match(r.output, /START[^]*17$/);
   assert.equal(r.output.split('START').length, 2);
   assert.equal(readFileSync(r.outputFile, 'utf8'), r.output);
-  assert.equal(r.cursor, Buffer.byteLength(r.output));
-  assert.equal((await read({ ...job, cursor: r.cursor })).output, '');
+  assert.equal(r.bytes, Buffer.byteLength(r.output));
+  assert.equal((await read(job)).output, r.output);
   assert.equal(process.env.PI_CODEMODE_MAX_WORKERS, '2');
   assert.equal(session.getToolDefinition('sleep'), undefined);
   const failure = await read(await start(`if (load('v') != null) throw Error('shared'); text('progress'); throw Error('bail')`));
@@ -88,7 +88,8 @@ for (const mode of ['on', 'only']) test(`job logs, errors and isolated storage i
   const row = (await list()).find(r => r.id === failure.id);
   assert.equal(row.reason, 'script_error');
   assert.equal(row.outputFile, failure.outputFile);
-  assert.doesNotMatch(JSON.stringify(row), /progress|bail/);
+  assert.match(row.error, /bail/);
+  assert.equal(row.output, undefined);
   assert.equal(failure.signal, null);
   assert.equal(failure.exitCode, null);
   assert.equal(session.sessionManager.getEntryCount(), before);
@@ -98,50 +99,53 @@ test('a completed parent cannot retroactively kill a live child; peers cannot in
   const { start, call, read, list } = await open(t);
   const parent = await start(`return await tools.job_run({code:'await tools.sleep({seconds:60})',label:'survivor'})`);
   assert.equal((await read(parent)).reason, 'completed');
-  const child = (await list()).find(row => row.label === 'survivor');
-  assert.equal((await call('cancel', parent)).changed, false);
+  const child = (await list()).find(row => row.name === 'survivor');
+  assert.deepEqual(await call('stop', parent), parent);
   const outsider = await read(await start(`
     const id = ${JSON.stringify(child.id)};
-    for (const name of ['job_read','job_cancel','job_watch']) {
-      try { await tools[name](name === 'job_watch' ? {id,enabled:true} : {id}); throw Error('peer access'); }
-      catch(e) { if (!e.message.includes('unknown_handle')) throw e; }
+    for (const action of [() => tools.wait({completionOf:id, timeout_ms:0}), () => tools.stop({id})]) {
+      try { await action(); throw Error('peer access'); }
+      catch(e) { if (!e.message.includes('uncontrolled')) throw e; }
     }
-    return (await tools.job_list({})).count`));
+    const {path}=await tools.processes();
+    const rows=(await tools.read({path})).trim().split('\\n').map(JSON.parse);
+    return rows.find(r=>r.id===id);`));
   assert.equal(outsider.reason, 'completed', JSON.stringify(outsider));
-  assert.match(outsider.output, /\n0$/);
-  assert.equal((await call('cancel', { id: child.id })).changed, true);
+  assert.match(outsider.output, /survivor/);
+  assert.doesNotMatch(outsider.output, /outputFile|cwd/);
+  assert.deepEqual(await call('stop', {id:child.id}), {id:child.id});
   assert.equal((await read({ id: child.id })).reason, 'cancelled');
 });
 
 test('a program can read its own job snapshot until completion without expiring the root list', async t => {
   const { call, start, read } = await open(t);
-  const root = await call('list', {});
+  const root = await call('processes', {});
   const result = await read(await start(`
     const child = await tools.job_run({command:'printf child'});
-    await tools.job_read({...child,waitSeconds:5});
-    const {path,count} = await tools.job_list({});
-    const row = JSON.parse(await tools.read({path}));
-    if (count !== 1 || row.id !== child.id || row.exitCode !== 0 || 'output' in row) throw Error('wrong row');
+    await tools.wait({completionOf:child.id});
+    const {path,count} = await tools.processes();
+    const row = (await tools.read({path})).trim().split('\\n').map(JSON.parse).find(r=>r.id===child.id);
+    if (count !== 3 || row.id !== child.id || row.exitCode !== 0 || 'output' in row) throw Error('wrong row');
     return {path};`));
   assert.equal(result.reason, 'completed', JSON.stringify(result));
   const { path } = JSON.parse(result.output.split('Output:\n')[1]);
   assert.ok(path && !existsSync(path));
-  assert.deepEqual(jobRows(root), []);
+  assert.equal(jobRows(root)[0].id, root.self);
 });
 
 test('a program snapshot survives root settlement but not program cancellation', async t => {
   const { call, start, read, cwd, session } = await open(t);
   const job = await start(`
-    const list = await tools.job_list({});
+    const list = await tools.processes();
     await tools.write({path:'snapshot',content:JSON.stringify(list)});
     await tools.sleep({seconds:60});`);
   const get = () => JSON.parse(readFileSync(join(cwd, 'snapshot'), 'utf8'));
-  await t.waitFor(() => assert.equal(get().count, 0), { timeout: 5000 });
-  const root = await call('list', {});
+  await t.waitFor(() => assert.equal(get().count, 2), { timeout: 5000 });
+  const root = await call('processes', {});
   await session.extensionRunner.emit({ type: 'agent_end', messages: [] });
   assert.ok(!existsSync(root.path));
-  assert.deepEqual(jobRows(get()), []);
-  await call('cancel', job);
+  assert.ok(jobRows(get()).some(row => row.id === job.id));
+  await call('stop', job);
   assert.equal((await read(job)).reason, 'cancelled');
   assert.ok(!existsSync(get().path));
 });
@@ -149,31 +153,33 @@ test('a program snapshot survives root settlement but not program cancellation',
 test('cancellation traverses completed jobs, revokes wakes and leaves siblings alone', async t => {
   const { start, read, call, list } = await open(t);
   const sibling = await start(`await tools.sleep({seconds:60})`);
-  const middle = `return await tools.job_run({command:'exec sleep 60',wakeOnExit:true,label:'last'})`;
+  const middle = `return await tools.job_run({command:'exec sleep 60',notify:true,label:'last'})`;
   const top = await start(`await tools.job_run({code:${JSON.stringify(middle)},label:'middle'}); await tools.sleep({seconds:60})`);
-  await t.waitFor(async () => assert.ok((await list()).some(row => row.label === 'middle' && row.state === 'finished')), { timeout: 5000 });
-  const child = (await list()).find(row => row.label === 'last');
+  await t.waitFor(async () => assert.ok((await list()).some(row => row.name === 'middle' && row.state === 'finished')), { timeout: 5000 });
+  const child = (await list()).find(row => row.name === 'last');
   assert.ok(child, JSON.stringify(await list()));
-  await call('cancel', top);
+  await call('stop', top);
   for (const handle of [top, { id: child.id }]) {
     const r = await read(handle);
     assert.equal(r.reason, 'cancelled');
-    assert.equal(r.wake, 'off');
+    assert.equal(r.notice, 'off');
   }
   assert.equal(process.env.PI_CODEMODE_MAX_WORKERS, '3');
-  assert.equal((await call('cancel', sibling)).changed, true);
+  assert.deepEqual(await call('stop', sibling), sibling);
   await read(sibling);
   assert.equal(process.env.PI_CODEMODE_MAX_WORKERS, '2');
 });
 
 test('job deadlines interrupt sleeping programs and preserve the requested exit notice', async t => {
-  const { start, read, session } = await open(t);
+  const { start, read, session, call } = await open(t);
   // Hold delivery while checking the result without a model.
   await session.extensionRunner.emit({ type: 'ui_prompt_start' });
-  const job = await start('await tools.sleep({seconds:300})', { timeoutSeconds: 1, wakeOnExit: true });
+  const job = await start('await tools.sleep({seconds:300})', { timeoutSeconds: 1, notify: true });
+  const answer = await call('wait', {messageFrom:job.id});
+  assert.equal(answer.message.completion.reason, 'timeout');
   const r = await read(job);
   assert.equal(r.reason, 'timeout', JSON.stringify(r));
-  assert.equal(r.wake, 'pending');
+  assert.equal(r.notice, 'sent');
   assert.equal(r.signal, null);
   assert.equal(process.env.PI_CODEMODE_MAX_WORKERS, '2');
 });
@@ -181,9 +187,12 @@ test('job deadlines interrupt sleeping programs and preserve the requested exit 
 test('a branch change clears live JavaScript, pending workers, handles and logs', async t => {
   const { start, call, session, list } = await open(t);
   process.env.PI_CODEMODE_MAX_WORKERS = '1';
+  const first=session.sessionManager.appendCustomEntry('before', {});
+  session.sessionManager.appendCustomEntry('launch', {});
   const work = await Promise.all([1, 2, 3].map(() => start('await tools.sleep({seconds:300})')));
   await t.waitFor(async () => assert.ok((await list()).every(j => j.state === 'running')));
-  const files = await Promise.all(work.map(job => call('read', job).then(r => r.outputFile)));
+  const files = (await list()).map(r=>r.outputFile);
+  session.sessionManager.branch(first);
   await session.extensionRunner.emit({ type: 'session_tree', oldLeafId: 'old', newLeafId: 'new' });
   assert.deepEqual(await list(), []);
   for (const file of files) assert.ok(!existsSync(file));
@@ -204,14 +213,16 @@ test('standalone and nested tool charges stay on the launch branch, including fa
   const anchor = sm.appendCustomEntry('anchor', {});
   const launch = async () => start(`await tools.read({path: 'measure.mjs'}); throw Error('after read')`);
   const j = await launch();
+  await session.extensionRunner.emit({ type: 'session_before_tree', preparation: {oldLeafId:anchor} });
   sm.branch(sm.getEntry(anchor).parentId);
-  const r = await read(j);
-  assert.equal(r.reason, 'script_error', JSON.stringify(r));
-  assert.match(r.output, /after read/);
+  await t.waitFor(() => assert.equal(process.env.PI_CODEMODE_MAX_WORKERS, '2'));
   const charges = () => sm.getBranch().filter(e => e.type === 'usage');
   assert.deepEqual(charges(), []);
   sm.branch(anchor);
   await session.extensionRunner.emit({ type: 'session_tree', newLeafId: anchor });
+  const r = await read(j);
+  assert.equal(r.reason, 'script_error', JSON.stringify(r));
+  assert.match(r.output, /after read/);
   assert.deepEqual(charges().map(e => [e.kind,e.note,e.provider,e.model,e.usage.totalTokens]), [
     ['job',j.id,'fixture','one',4], ['job',j.id,'','',4],
   ]);
@@ -277,7 +288,54 @@ test('a reconnect in a nested job keeps the registered tool names from launch', 
   writeFileSync(join(cwd, 'settings.json'), JSON.stringify({extensions:[path],defaultTools:['-job_run','-codemode']}));
   const code = `text(await tools.mcp__fake__one({})); return await tools.mcp__fake__two({})`;
   const parent = await read(await start(`const j=await tools.job_run({code:${JSON.stringify(code)}});
-    return (await tools.job_read({...j,waitSeconds:4})).output;`));
+    return (await tools.wait({completionOf:j.id,timeout_ms:4000})).results[0].output;`));
   assert.equal(parent.reason, 'completed', JSON.stringify(parent));
   assert.match(parent.output, /mcp__fake__one[\s\S]*Script error:[\s\S]*mcp__fake__two/);
+});
+
+test('stopping a program withdraws unread child notices before the root can claim them', async t => {
+  const { call, list, start, read } = await open(t);
+  const parent = await start(`await tools.job_run({command:'printf child',notify:true}); await tools.wait({messageFrom:'${(await call('processes', {})).self}'})`);
+  const child = async () => (await list()).find(r => r.kind === 'bash');
+  await t.waitFor(async () => assert.equal((await child())?.notice, 'pending'));
+  const waiting = call('wait', { timeout_ms: 150 });
+  await call('stop', parent);
+  assert.deepEqual(await waiting, { event: 'timeout' });
+  assert.equal((await read(parent)).reason, 'cancelled');
+  assert.equal((await child()).notice, 'off');
+});
+
+for (const action of ['reload', 'return']) test(`metered calls settling during ${action} charge their branch once`, async t => {
+  const { session, start, modelRuntime, list, call } = await open(t, 'on', {}, [], true);
+  const entered = Promise.withResolvers(), release = Promise.withResolvers();
+  modelRuntime.getModelOfType = (type, provider, id) => ({ type, provider, id });
+  modelRuntime.classify = async () => {
+    entered.resolve();
+    if (action === 'return') await release.promise;
+    return { stopReason: 'stop', answers: {}, usage: {
+      input: 6, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 6,
+      cost: { input: 1, output: 0, cacheRead: 0, cacheWrite: 0, total: 1 },
+    } };
+  };
+  const sm = session.sessionManager;
+  const base = sm.appendCustomEntry('base', {}), anchor = sm.appendCustomEntry('anchor', {});
+  const charges = () => sm.getBranch().filter(e => e.type === 'usage').map(e => [e.note,e.usage.totalTokens]);
+  const { id } = await start(`await models.classify({provider:'fixture',id:'judge'}, {
+    state:{},questions:{ok:{type:'bool',instructions:'OK?',criteria:{true:'yes',false:'no'}}}
+  }); await tools.send({to:'${sm.getSessionId()}',input:'billed'}); await tools.sleep({seconds:20})`);
+  if (action === 'reload') {
+    assert.equal((await call('wait', { messageFrom: id, timeout_ms: 4000 })).message?.input, 'billed');
+    await session.reload();
+  } else {
+    try {
+      await entered.promise;
+      await session.navigateTree(base);
+      assert.deepEqual(charges(), []);
+      await session.navigateTree(anchor);
+      assert.deepEqual(await list(), []);
+    } finally { release.resolve(); }
+  }
+  await t.waitFor(() => assert.equal(process.env.PI_CODEMODE_MAX_WORKERS, '2'));
+  assert.deepEqual(charges(), [[id,6]]);
+  assert.deepEqual(await list(), []);
 });

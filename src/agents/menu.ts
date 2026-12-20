@@ -23,8 +23,7 @@ function actions(item: RecordData | Profile) {
   const choices = ['Conversation'];
   if (live?.owner) return choices;
   if (live && active(live)) {
-    choices.push('Steer', 'Stop');
-    if (!live.background && live.detached) choices.push('Detach');
+    choices.push('Message', 'Stop');
   } else if (!live?.abandoned && live?.settled !== false && resumable(item)) {
     choices.push('Resume');
   }
@@ -40,12 +39,8 @@ async function inspect(ctx: Context, app: API, job: RecordData, action: string) 
   } else if (action === 'Details & usage') {
     await ctx.ui.editor(`${name} · ${action} (snapshot, edits discarded)`, stripTerminalSequences(snapshot(job)));
   } else if (action === 'Stop') {
-    if (await ctx.ui.confirm('Stop agent?', line(`${name} · ${job.description.slice(0, 512)}`)) && (!current() || !app.stop(job.id)))
+    if (await ctx.ui.confirm('Stop agent and descendants?', line(`${name} · ${job.description.slice(0, 512)}`)) && (!current() || !app.stop(job.id)))
       ctx.ui.notify('Agent no longer running');
-  } else if (action === 'Detach') {
-    if (!isLive(job) || !current() || !job.detached || !active(job) || job.background) return ctx.ui.notify('No longer in foreground');
-    job.detached();
-    ctx.ui.notify(`Sent ${name} to background`);
   } else {
     const message = (await ctx.ui.editor(`${action} ${name}`))?.trim();
     if (!message) return;

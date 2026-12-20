@@ -14,9 +14,13 @@ const { ToolExecutionComponent, ExtensionSelectorComponent, initTheme, createEve
 const { getKeybindings, visibleWidth, Text } = await import('@earendil-works/pi-tui');
 initTheme('dark');
 const tools = new Map(), noop = () => {};
-const pi = { on: noop, registerCommand: noop, registerMessageRenderer: noop, events: createEventBus(),
+const start = [];
+const pi = { on: (name, fn) => { if (name === 'session_start') start.push(fn); }, registerCommand: noop, registerMessageRenderer: noop, events: createEventBus(),
   registerTool: t => tools.set(t.name, t) };
 for (const name of ['jobs', 'agents', 'history', 'session', 'archive']) (await import(`../extensions/${name}.ts`)).default(pi);
+const context = {cwd:home, isProjectTrusted:()=>false, mode:'rpc',
+  sessionManager: {getSessionId:()=>'synthetic', getBranch:()=>[]}};
+for (const fn of start) await fn({}, context);
 const { menu } = await import('../src/agents/menu.ts');
 const { inspect } = await import('../src/jobs/inspect.cjs');
 const tui = { terminal: { rows: 24, columns: 80 }, requestRender: noop };
@@ -34,10 +38,10 @@ const endedAt = Date.now();
 const done = { id, label: 'Run checks', state: 'finished', wake: 'off', startedAt: endedAt - 4560, endedAt,
   durationMs: 4560, reason: 'exit', exitCode: 0, signal: null, outputIncomplete: false };
 const cases = [
-  ['agent', { prompt: 'Check the release notes.', name: 'worker-1', subagent_type: 'worker' },
-    'Agent ID: abc123 (worker-1) · background · running', { status: 'running', name: 'worker-1' }],
-  ['agent_result', { agent_id: 'worker-1' }, 'Agent: abc123 (Check release notes)\nType: worker | Status: completed\nVerified.', { status: 'completed', name: 'worker-1', preview: 9, tokens: 41200 }],
-  ['job_read', { id }, { ...done, bytes: 300, output: 'ok\n'.repeat(100), cursor: 300 }],
+  ['agent_run', { prompt: 'Check the release notes.', description: 'Review notes', name: 'worker-1', subagent_type: 'worker' },
+    { id: 'abc123', invocation: 1 }],
+  ['wait', { completionOf: 'abc123' }, {event:'ready',results:[{id:'abc123', name:'worker-1', kind:'agent',state:'completed',result:'Verified.'}]}],
+  ['wait', { completionOf: id }, { event:'ready',results:[{...done,name:'Run checks',bytes: 300,output:'ok\n'.repeat(100)}]}],
   ['job_run', { label: 'Run checks', timeoutSeconds: 600, command: 'npm test' }, { id }],
   ['session', {}, snapshot], ['history', {}, { path: '/tmp/pi/history/session.jsonl', count: 19248 }],
 ];
@@ -80,7 +84,7 @@ function replay() {
     }
   }, 5);
   time('restore-and-render', () => draw(create(), 80), 5);
-  const large = card(['job_read', { id }, { ...done, bytes: 32000, cursor: 32000, output: 'foo\n'.repeat(8000) }], 1);
+  const large = card(['wait', {completionOf:id}, {event:'ready',results:[{...done, name:'Run checks',bytes:32000,output:'foo\n'.repeat(8000)}]}], 1);
   large.setExpanded(true);
   log('expanded-read', { lines: large.render(80).length });
 }
@@ -145,7 +149,7 @@ const handlers = {};
 let panel;
 const screen = { theme, setStatus: noop, addAutocompleteProvider: noop,
   setWidget(_, build) { panel = build?.(tui, theme); } };
-const live = agents.slice(0, 100).map(row => ({ ...row, background: true, status: 'running' }));
+const live = agents.slice(0, 100).map(row => ({ ...row, status: 'running' }));
 const fleet = ui({ ...pi, on: (k, fn) => { handlers[k] = fn; } }, { ...app, list: () => live });
 await handlers.session_start({}, { mode: 'tui', hasUI: true, ui: screen });
 fleet.refresh();

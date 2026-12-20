@@ -2,7 +2,7 @@ import type { ExtensionAPI, ModelRegistry } from '@earendil-works/pi-coding-agen
 import type { Lineage } from '../shared/children.ts';
 
 export interface Caller {
-  pi?: ExtensionAPI; line?: Lineage; generation: number;
+  pi?: ExtensionAPI; line?: Lineage;
   lists?: ReturnType<typeof import('../shared/snapshots.cjs').snapshots>;
   program?: { tools: string[]; pending: string[]; modelRegistry: ModelRegistry };
 }
@@ -31,8 +31,10 @@ type StopReason = "cancelled" | "timeout";
 export type JobReason = StopReason | "script_error" | "completed" | "exit" | "signal" | "start_error" | "cleanup_error";
 
 export interface JobProcess extends JobOutput {
+  write?: (text: string | null, signal?: AbortSignal) => Promise<void>;
   state: "starting" | "running" | "stopping" | "draining" | "finished";
   stop?: (why: StopReason) => boolean;
+  startedAt?: number;
   endedAt?: number;
   exitCode?: number | null;
   signal?: NodeJS.Signals | null;
@@ -50,11 +52,9 @@ export interface OutputStream {
 export interface Job extends JobProcess {
   line: Lineage;
   deadlineAt?: number;
-  startedAt: number;
   label?: string;
   done: Promise<void>;
-  readers?: Set<() => void>;
+  kind: 'bash' | 'javascript';
+  cwd: string; createdAt: number;
   wake: 'off' | 'enabled' | 'pending' | 'sent';
-  proposed?: boolean;
-  deliveryError?: string;
 }

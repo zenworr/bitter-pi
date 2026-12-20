@@ -1,17 +1,16 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { contentText, fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai';
+import { contentText, fauxToolCall } from '@earendil-works/pi-ai';
 import { createEventBus, type ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { afterEach, expect, it, vi } from 'vitest';
-import type { JobBridge, Lineage } from '../../src/shared/children.ts';
 import {
-  agentCall, delegate, execute, firstUserText, isSubagentContext, project, runPrintMode, toolResults, tools,
+  agentCall, delegate, start, runAgent, listing, collect, poll, execute, firstUserText, isSubagentContext, project, runPrintMode, toolResults, tools,
 } from './helpers/print-mode-runner.ts';
 
 const jobs = fileURLToPath(new URL('../../extensions/jobs.ts', import.meta.url));
-const launch = (background = false) => agentCall({
-  name: 'job-owner', description: 'job owner', prompt: 'Run the job.', run_in_background: background,
+const launch = () => agentCall({
+  name: 'job-owner', description: 'job owner', prompt: 'Run the job.', notify:false,
 });
 
 // The child discovers its own extensions. Observe its SDK lifecycle, not the manager's private state.
@@ -29,18 +28,19 @@ afterEach(() => { vi.unstubAllGlobals(); });
 
 // These cases launch real Bash process groups, unavailable on native Windows.
 const posix = it.skipIf(process.platform === 'win32');
-posix('wakeOnExit reaches the next child request inside the tool loop exactly once', async () => {
+posix('An unclaimed exit notice reaches the next child request inside the tool loop exactly once', async () => {
   const events: string[] = [];
   let status: unknown;
   let evidence = '';
   const workspace = fixture(pi => {
-    // Release only inside the read call: the next request must get the notice,
-    // not the output of the status-only read or a later idle activation.
-    pi.on('tool_call', e => {
-      if (e.toolName === 'job_read') writeFileSync(join(workspace.cwd, 'release'), 'ok');
+    pi.on('tool_call', async e => {
+      if(e.toolName!=='processes')return;
+      writeFileSync(join(workspace.cwd, 'release'), 'ok');
+      await vi.waitFor(()=>expect(existsSync(join(workspace.cwd,'finished'))).toBe(true));
+      await new Promise(resolve=>setTimeout(resolve,80));
     });
     pi.on('tool_result', e => {
-      if (e.toolName === 'job_read') status = JSON.parse(contentText(e.content));
+      if(e.toolName==='processes') status=listing(JSON.parse(contentText(e.content))).find(r=>r.kind==='bash');
     });
     pi.on('agent_end', () => { events.push('end'); });
     pi.on('agent_settled', () => { events.push('settled'); });
@@ -50,20 +50,20 @@ posix('wakeOnExit reaches the next child request inside the tool loop exactly on
     respond: delegate(launch(), ctx => {
       const [receipt] = toolResults(ctx, 'job_run');
       if (!receipt) return fauxToolCall('job_run', {
-        command: 'until test -f release; do sleep .02; done; printf "proof-%s" 547', wakeOnExit: true, timeoutSeconds: 15,
+        command: 'until test -f release; do sleep .02; done; printf "proof-%s" 547; touch finished', notify: true, timeoutSeconds: 15,
       });
-      const result = ctx.messages.findIndex(m => m.role === 'toolResult' && m.toolName === 'job_read');
-      if (result === -1) return fauxToolCall('job_read', { id: JSON.parse(receipt).id, view: 'status', waitSeconds: 10 });
+      const result = ctx.messages.findIndex(m => m.role === 'toolResult' && m.toolName === 'processes');
+      if (result === -1) return fauxToolCall('processes', {});
       evidence = ctx.messages.slice(result + 1).flatMap(m => m.role === 'user' ? [contentText(m.content)] : []).join('\n');
       const count = evidence.match(/proof-547/g)?.length ?? 0;
       events.push(`evidence: ${count}`);
       return count ? 'Child saw proof-547' : 'Missing evidence';
     }),
   });
-  expect(status).toMatchObject({ state: 'finished', wake: 'pending', exitCode: 0 });
+  expect(status).toMatchObject({ state: 'finished', notice:'pending', exitCode: 0 });
   expect(status).not.toHaveProperty('output');
   expect(events).toEqual(['evidence: 1', 'end', 'settled']);
-  expect(evidence.split('\n')[0]).toBe('Pi Background — tool evidence, not a user request.');
+  expect(JSON.parse(evidence).completion.output).toBe('proof-547');
   expect(run.responseText).toContain('Child saw proof-547');
 });
 
@@ -76,25 +76,26 @@ posix('a requested wake does not hold a child open and falls back to the root ex
       if (isSubagentContext(ctx)) {
         if (++requests === 1) return fauxToolCall('job_run', {
           command: 'until test -f release; do sleep .02; done; printf "proof-%s" 831; exit 23',
-          wakeOnExit: true, timeoutSeconds: 10,
+          notify: true, timeoutSeconds: 10,
         });
         id = JSON.parse(toolResults(ctx, 'job_run')[0]).id;
         return 'Returning before the job exits.';
       }
       if (!toolResults(ctx).length) return launch();
-      if (!toolResults(ctx, 'job_read').length) {
+      if (!toolResults(ctx,'wait').length) return poll(toolResults(ctx)[0]);
+      if (!toolResults(ctx, 'bash').length) {
         writeFileSync(join(workspace.cwd, 'release'), 'ok');
-        return fauxToolCall('job_read', { id, view: 'status', waitSeconds: 5 });
+        return fauxToolCall('bash',{command:'sleep 0.3'});
       }
       return JSON.stringify(ctx.messages).includes('proof-831') ? 'Root saw proof-831' : 'Missing evidence';
     },
   });
   expect(requests).toBe(2);
-  expect(run.results[0]).toContain('Returning before the job exits.');
+  expect(run.waited[0]).toContain('Returning before the job exits.');
   expect(run.responseText).toBe('Root saw proof-831');
-  const notices = run.parentSession.messages.filter(m => m.role === 'custom' && m.customType === 'bitter-pi:job-exit');
+  const notices = run.parentSession.messages.filter(m => m.role === 'custom' && m.customType === 'bitter-pi:mail');
   expect(notices).toHaveLength(1);
-  const evidence = JSON.parse(String(notices[0].content).split('\n')[1]);
+  const evidence = JSON.parse(String(notices[0].content)).completion;
   expect(evidence).toMatchObject({ id, reason: 'exit', exitCode: 23, output: 'proof-831' });
   expect(readFileSync(evidence.outputFile, 'utf8')).toBe('proof-831');
   await run.dispose();
@@ -110,7 +111,7 @@ posix('stops only jobs of the explicitly cancelled invocation, not its previous 
     workspace, extensionPaths: [jobs],
     async respond(ctx, options) {
       if (!isSubagentContext(ctx)) return 'ready';
-      if (++turns % 2) return fauxToolCall('job_run', { command: 'exec sleep 30', wakeOnExit: true });
+      if (++turns % 2) return fauxToolCall('job_run', { command: 'exec sleep 30', notify: true });
       ids.push(JSON.parse(toolResults(ctx, 'job_run').at(-1)!).id);
       if (ids.length === 1) return 'launched';
       started.resolve();
@@ -119,12 +120,16 @@ posix('stops only jobs of the explicitly cancelled invocation, not its previous 
     },
   });
   const parent = run.parentSession;
-  expect(await execute(parent, 'agent', launch().arguments)).toMatchObject({ result: 'launched' });
-  await execute(parent, 'agent', { resume: 'job-owner', description: 'continue', prompt: 'more', run_in_background: true });
+  const first=await runAgent(parent, launch().arguments);
+  expect(first).toMatchObject({result:'launched',invocation:1});
+  const second=await start(parent,{resume:first.id,description:'continue',prompt:'more'});
+  expect(second).toEqual({id:first.id,invocation:2});
   await started.promise;
-  expect(await execute(parent, 'agent_stop', { agent_id: 'job-owner' })).toMatchObject({ status: 'stopped' });
-  expect(await execute(parent, 'job_read', { id: ids[1], waitSeconds: 5 })).toMatchObject({ state: 'finished', wake: 'off', reason: 'cancelled' });
-  expect(await execute(parent, 'job_read', { id: ids[0] })).toMatchObject({ state: 'running', wake: 'enabled' });
+  const rows=listing(await execute(parent,'processes')).filter(r=>r.kind==='bash');
+  for (const [i,id] of ids.entries()) expect(rows.find(r=>r.id===id)).toMatchObject({parentId:first.id,parentInvocation:i+1});
+  await execute(parent,'stop',{id:first.id});
+  expect(await collect(parent,ids[1])).toMatchObject({state:'finished',notice:'off',reason:'cancelled'});
+  expect(await collect(parent,ids[0],0)).toMatchObject({state:'running',notice:'enabled'});
   await run.dispose();
 });
 
@@ -135,59 +140,25 @@ it('never starts a separate root when a child discovers Agents and Jobs by itsel
   let names: string[] = [];
   await runPrintMode({
     workspace,
-    respond: delegate(agentCall({ subagent_type: 'solo', prompt: 'inventory', description: 'inventory', run_in_background: false }), ctx => {
+    respond: delegate(agentCall({ subagent_type: 'solo', prompt: 'inventory', description: 'inventory', notify:false }), ctx => {
       names = tools(ctx);
       return 'done';
     }),
   });
   expect(names).toContain('read');
-  expect(names).not.toContain('agent');
-  expect(names).not.toContain('job_list');
+  expect(names).not.toContain('agent_run');
+  expect(names).not.toContain('job_run');
 });
 
-it('captures each invocation at dispatch but reuses the installed bridge on live resume', async () => {
-  const eventBus = createEventBus();
-  const events: string[] = [], lines: Lineage[] = [];
-  eventBus.on('bitter-pi:jobs:bind', data => {
-    const { attach, line } = data as { attach: (bridge: JobBridge) => void; line: Lineage };
-    events.push('bind');
-    lines.push(line);
-    const index = lines.length;
-    attach({
-      install() { events.push('install'); },
-      open(line) { events.push(`open ${index} for ${lines.indexOf(line) + 1}`); },
-      close() { events.push('close'); },
-    });
-  });
-  let calls = 0;
-  const run = await runPrintMode({
-    eventBus,
-    respond(ctx) {
-      if (isSubagentContext(ctx)) return ++calls === 1 ? 'first' : fauxAssistantMessage([], { stopReason: 'error', errorMessage: 'test rejection' });
-      const results = toolResults(ctx);
-      if (!results.length) return launch();
-      if (results.length === 1) return agentCall({ resume: 'job-owner', description: 'continue', prompt: 'explicit resume', run_in_background: false });
-      return results[1];
-    },
-  });
-  expect(run.results[1]).toContain('test rejection');
-  expect(calls).toBe(2);
-  expect(events).toEqual(['bind', 'install', 'open 1 for 1', 'close', 'bind', 'open 1 for 2', 'close']);
-  expect(lines[0]).not.toBe(lines[1]);
-  for (const line of lines) {
-    expect(line).toMatchObject({ depth: 1, allowedSubagents: 'all' });
-    expect(line.cancelled).toBeUndefined();
-  }
-});
-
-it.each([false, true])('captures Jobs generation before queueing and refreshes it only on a new invocation (queued resume: %s)', async resume => {
+it.each([false, true])('never starts queued inference on a different branch (queued resume: %s)', async resume => {
   const workspace = project({ maxConcurrent: 1, rememberAgents: false });
   writeFileSync(join(workspace.agentDir, 'settings.json'), JSON.stringify({ defaultTools: ['+codemode'] }));
   const held = Promise.withResolvers<string>();
   const attempts: string[] = [];
+  const eventBus = createEventBus();
   let warm = resume, dispatch = true;
   const { parentSession: parent } = await runPrintMode({
-    workspace, extensionPaths: [jobs],
+    workspace, eventBus, extensionPaths: [jobs],
     respond(ctx) {
       if (!isSubagentContext(ctx)) return 'root';
       if (firstUserText(ctx) === 'hold') return held.promise;
@@ -201,22 +172,28 @@ it.each([false, true])('captures Jobs generation before queueing and refreshes i
   });
   const tree = parent.sessionManager;
   const other = tree.getBranch()[0].id;
-  const start = launch().arguments;
-  const again = { resume: 'job-owner', description: 'continue', prompt: 'continue', run_in_background: false };
-  if (resume) expect(await execute(parent, 'agent', start)).toMatchObject({ result: 'parked' });
-  const first = execute(parent, 'agent', { ...start, name: 'hold', prompt: 'hold' });
-  const queued = execute(parent, 'agent', resume ? again : start);
-  const original = tree.getLeafId()!;
+  const args=launch().arguments;
+  const originalAgent=resume ? await runAgent(parent,args) : undefined;
+  const first=await start(parent,{...args,name:'hold',prompt:'hold'});
+  const queued=await start(parent,originalAgent ? {resume:originalAgent.id,description:'continue',prompt:'continue'} :args);
+  const original=tree.getLeafId()!;
   try {
-    expect(await execute(parent, 'agent_result', { agent_id: 'job-owner' })).toMatchObject({ status: 'queued' });
+    expect(await collect(parent,queued.id,0)).toMatchObject({state:'queued'});
     await parent.navigateTree(other);
   } finally { held.resolve('released'); }
-  await Promise.all([first, queued]);
-  expect(attempts[0]).toContain('unavailable');
-  expect(await execute(parent, 'job_list')).toMatchObject({ count: 0 });
+  expect(tree.getBranch().filter(e=>e.type==='usage')).toEqual([]);
+  await vi.waitFor(() => {
+    let status;
+    eventBus.emit('bitter-pi:agents:status', (value: unknown) => { status = value; });
+    expect(status).toEqual({ busy: false });
+  });
+  expect(attempts).toEqual([]);
+  expect(await execute(parent,'processes')).toMatchObject({count:1});
   await parent.navigateTree(original);
-  const resumed = await execute(parent, 'agent', again);
-  expect(resumed).toMatchObject({ status: 'completed' });
-  const { id } = JSON.parse(resumed.result);
-  expect(await execute(parent, 'job_read', { id, waitSeconds: 5 })).toMatchObject({ reason: 'completed', output: expect.stringContaining('proof') });
+  expect(await collect(parent,first.id)).toMatchObject({result:'released'});
+  expect(await collect(parent,queued.id)).toMatchObject({state:'stopped',invocation:resume ? 2 : 1});
+  const resumed=await runAgent(parent,resume?{resume:queued.id,description:'retry',prompt:'retry'}:args);
+  expect(resumed).toMatchObject({state:'completed'});
+  const {id}=JSON.parse(resumed.result);
+  expect(await collect(parent,id)).toMatchObject({reason:'completed',output:expect.stringContaining('proof')});
 });

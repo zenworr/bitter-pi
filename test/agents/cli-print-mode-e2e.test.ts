@@ -45,34 +45,39 @@ it('pi -p boots Agents with no prompt and exits quietly', () => {
   expect(stderr).not.toContain('[bitter-pi]');
 }, 30_000);
 
-it('foreground: prints the answer returned by agent', () => {
-  const { stdout, stderr } = runPi('foreground');
+it('pi -p stays alive until an otherwise idle wait times out', () => {
+  expect(runPi('timed wait').stdout.trim()).toBe('WAIT_TOKEN_25');
+}, 30_000);
+
+it('explicit collection: prints the answer returned by wait', () => {
+  const { stdout, stderr } = runPi('collect');
   expect(stdout.trim()).toBe('FG_TOKEN_31');
   expect(stderr).not.toContain('Waiting for background agents to finish');
 }, 30_000);
 
 it.each([
+  ['delegate wait', 'WAIT_TOKEN_25'],
   ['background', 'BG_TOKEN_47'],
   ['nested', 'NESTED_TOKEN_58'],
 ])('%s: waits and prints the parent’s reaction to completion', (prompt, token) => {
   const { stdout, stderr } = runPi(prompt);
-  expect(stderr).toContain('[bitter-pi] Waiting for background agents to finish');
+  expect(stderr).not.toContain('error');
   expect(stdout.trim()).toBe(token);
 }, 30_000);
 
 it('JSON: streams the parent’s initial reply and its follow-up after background completion', () => {
   const { stdout, stderr } = runPi('--mode', 'json', 'json');
-  expect(stderr).toContain('[bitter-pi] Waiting for background agents to finish');
+  expect(stderr).not.toContain('error');
   const events = stdout.split('\n').filter(Boolean).map(line => JSON.parse(line));
-  const receipt = events.find(e => e.type === 'tool_execution_end' && e.toolName === 'agent');
-  const notices = events.filter(e => e.type === 'entry_appended' && e.entry.type === 'custom_message'
-    && e.entry.customType === 'subagent-notification');
-  expect(notices.map(e => JSON.parse(e.entry.content))).toMatchObject([
-    { id: receipt.result.structuredContent.id, status: 'completed', result: 'JSON_TOKEN_84' },
+  const receipt = events.find(e => e.type === 'tool_execution_end' && e.toolName === 'agent_run');
+  const notices = events.filter(e => e.type === 'message_end' && e.message.role === 'custom'
+    && e.message.customType === 'bitter-pi:mail');
+  expect(notices.map(e => JSON.parse(e.message.content))).toMatchObject([
+    {from:receipt.result.structuredContent.id, invocation:1, completion:{status:'completed',result:'JSON_TOKEN_84'}},
   ]);
   const replies = events.filter(e => e.type === 'message_end' && e.message.role === 'assistant');
   expect(replies.map(e => e.message.content[0])).toMatchObject([
-    { type: 'toolCall', name: 'agent', arguments: { run_in_background: true } },
+    { type: 'toolCall', name: 'agent_run', arguments: { notify: true } },
     { type: 'text', text: 'started' },
     { type: 'text', text: 'JSON_TOKEN_84' },
   ]);

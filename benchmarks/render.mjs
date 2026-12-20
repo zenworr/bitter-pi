@@ -17,15 +17,15 @@ function tool(i, mixed) {
   if (mixed && i % 4 === 2) {
     const id = `job_${String(i).padStart(8, '0')}-0000-4000-8000-000000000000`;
     const bytes = Buffer.byteLength(log);
-    return ['job_read', { id }, JSON.stringify({ id, label: `Check shard ${i}`, state: 'finished', wake: 'off',
-      startedAt: timestamp, endedAt: timestamp + 3500, durationMs: 3500, reason: 'exit', exitCode: 0,
-      signal: null, bytes, cursor: bytes, output: log, outputIncomplete: false })];
+    return ['wait', { completionOf: id }, JSON.stringify({ event: 'ready', results: [{ id, name: `Check shard ${i}`,
+      kind: 'bash', state: 'finished', notice: 'off', startedAt: timestamp, completedAt: timestamp + 3500,
+      durationMs: 3500, reason: 'exit', exitCode: 0, signal: null, bytes, output: log, outputIncomplete: false }] })];
   }
   if (mixed && i % 4 === 3) {
     const name = `reviewer-${i}`;
-    const preview = `Verified ${path}. The eviction order is stable across retries.`;
-    return ['agent_result', { agent_id: name }, `Agent: ${name} (Review eviction)\nType: worker | Status: completed\n${preview}`,
-      { name, status: 'completed', tokens: 12400 + i, preview: preview.length }];
+    const result = `Verified ${path}. The eviction order is stable across retries.`;
+    return ['wait', { completionOf: name }, JSON.stringify({ event: 'ready', results: [{ id: name, name,
+      kind: 'agent', state: 'completed', description: 'Review eviction', result }] })];
   }
   if (i % 2) return ['bash', { command: `node --test test/shard-${i}.test.js` }, log];
   return ['read', { path, offset: 1, limit: 16 }, Array.from({ length: 16 }, (_, n) =>
@@ -81,7 +81,7 @@ function render(session, pi, { TuiAltScreen, stripTerminalSequences, visibleWidt
   const samples = {}, output = createHash('sha256');
   const runner = session.extensionRunner;
   const cards = { read: 0, bash: 0 };
-  if (messages.some(m => m.toolName === 'job_read')) Object.assign(cards, { job_read: 0, agent_result: 0 });
+  if (messages.some(m => m.toolName === 'wait')) Object.assign(cards, { wait: 0 });
   const resolveTool = name => runner.resolveToolRenderers(name, () => session.getToolDefinition(name));
   for (const name of Object.keys(cards)) {
     const spec = resolveTool(name);
@@ -133,7 +133,7 @@ function render(session, pi, { TuiAltScreen, stripTerminalSequences, visibleWidt
       ui.addChild(new pi.AssistantMessageComponent(reply));
     }
     const buildMs = performance.now() - start;
-    assert(Object.values(cards).every(count => count === exchanges / Object.keys(cards).length));
+    assert.deepEqual(cards, cards.wait ? {read: exchanges/4, bash: exchanges/4, wait: exchanges/2} : {read: exchanges/2, bash: exchanges/2});
     const first = performance.now();
     ui.renderNow();
     const firstFrameMs = performance.now() - first;
@@ -143,16 +143,21 @@ function render(session, pi, { TuiAltScreen, stripTerminalSequences, visibleWidt
     assert.match(collapsed.text, /Trace the eviction path/);
     assert.match(collapsed.text, /assert\.deepEqual/);
     assert(!collapsed.text.includes('makeCacheKey'));
-    if (cards.job_read) {
-      assert.equal(collapsed.text.includes('job_read'), !custom);
-      assert.equal(collapsed.text.includes('@reviewer-3'), custom);
+    if (cards.wait) {
+      assert.equal(collapsed.text.includes('completionOf'), !custom);
+      assert.equal(collapsed.text.includes('reviewer-3 · completed'), custom);
     }
     // One unmeasured pass through each state; verify full documents outside frame timers.
     expand(true);
     const expanded = document();
     assert(expanded.lines > collapsed.lines);
     assert.match(expanded.text, /makeCacheKey/);
-    if (custom && cards.job_read) assert.match(expanded.text, /Truncated · \/jobs/);
+    if (custom && cards.wait) {
+      assert.match(expanded.text, /Check shard 2 · exit 0/);
+      assert.match(expanded.text, /ok 22 - shard 2 preserves cache key 21 after eviction/);
+      assert.match(expanded.text, /Verified src\/cache\/shard-3\.ts\. The eviction order is stable across retries\./);
+      assert.doesNotMatch(expanded.text, /outputIncomplete/);
+    }
     expand(false);
     assert.equal(document().text, collapsed.text);
     resize(true);

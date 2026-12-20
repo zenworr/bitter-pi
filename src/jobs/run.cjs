@@ -36,9 +36,9 @@ function track(kill) {
 /**
  * @param {JobProcess} j @param {string} command @param {string} cwd
  * @param {number | undefined} timeout @param {() => void} onChange
- * @param {() => void} onDone @param {OutputStream} out
+ * @param {() => void} onDone @param {OutputStream} out @param {boolean} [input]
  */
-function run(j, command, cwd, timeout, onChange, onDone, out) {
+function run(j, command, cwd, timeout, onChange, onDone, out, input = false) {
   /** @type {string | undefined} */ let dir;
   function removeScript() {
     if (dir) rmSync(dir, { recursive: true, force: true });
@@ -53,7 +53,7 @@ function run(j, command, cwd, timeout, onChange, onDone, out) {
       writeFileSync(script, 'unset __pi_background_script\n' + command, { mode: 0o600 });
       args = ['-c', '__pi_background_script=$1; set --; . "$__pi_background_script"', 'bash', script];
     }
-    return spawn('bash', args, { cwd, env: host.bashEnv?.(), detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    return spawn('bash', args, { cwd, env: host.bashEnv?.(), detached: true, stdio: [input ? 'pipe' : 'ignore', 'pipe', 'pipe'] });
   }
   /** @type {ReturnType<typeof start>} */ let child;
   try {
@@ -67,6 +67,26 @@ function run(j, command, cwd, timeout, onChange, onDone, out) {
   /** @type {NodeJS.Timeout | undefined} */ let drain;
   /** @type {JobReason | undefined} */ let reason;
   /** @type {string | undefined} */ let cleanupError;
+  if (child.stdin) {
+    const pipe = child.stdin;
+    function closed() { j.write = undefined; }
+    pipe.on('error', closed); // EPIPE is normal when the reader exits first.
+    pipe.once('close', closed);
+    j.write = async (text, signal) => {
+      signal?.throwIfAborted();
+      if (!pipe.writable) throw Error('Bash input is closed.');
+      if (text === null) { closed(); pipe.end(); return; }
+      if (pipe.writableNeedDrain) throw Error('Bash input is full. Retry after the preceding write.');
+      await new Promise((resolve, reject) => {
+        const abort = () => reject(signal?.reason);
+        signal?.addEventListener('abort', abort, { once: true });
+        pipe.write(text, 'utf8', error => {
+          signal?.removeEventListener('abort', abort);
+          if (error) reject(error); else resolve(undefined);
+        });
+      });
+    };
+  }
   let killed = false;
   function kill() {
     if (!child.pid) return;
@@ -82,6 +102,8 @@ function run(j, command, cwd, timeout, onChange, onDone, out) {
   j.stop = why => {
     if (killed || child.exitCode !== null || child.signalCode !== null || j.state === 'draining') return false;
     killed = true;
+    child.stdin?.destroy();
+    j.write = undefined;
     reason = why;
     j.state = 'stopping';
     kill();
@@ -89,11 +111,13 @@ function run(j, command, cwd, timeout, onChange, onDone, out) {
     return true;
   };
   child.once('spawn', () => {
+    j.startedAt = Date.now();
     if (!killed) j.state = 'running';
     onChange();
   });
   // Preserve exact bytes and pause each pipe independently when disk writes fall behind.
   for (const pipe of [child.stdout, child.stderr]) {
+    if (!pipe) continue;
     pipe.on('data', (/** @type {Buffer} */ chunk) => {
       appendTail(j, chunk);
       if (!out.write(chunk)) {
@@ -108,6 +132,8 @@ function run(j, command, cwd, timeout, onChange, onDone, out) {
     j.error = e.code ?? 'spawn failed';
   });
   child.once('exit', () => {
+    j.write = undefined;
+    child.stdin?.destroy();
     untrack?.(); // Don't retain a reusable group ID while output drains.
     cancel(deadline);
     kill();
@@ -115,8 +141,8 @@ function run(j, command, cwd, timeout, onChange, onDone, out) {
     onChange();
     drain = setTimeout(() => {
       j.incomplete = true;
-      child.stdout.destroy();
-      child.stderr.destroy();
+      child.stdout?.destroy();
+      child.stderr?.destroy();
     }, 500).unref();
   });
   child.once('close', async (code, signal) => {

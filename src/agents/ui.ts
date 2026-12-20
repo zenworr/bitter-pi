@@ -9,18 +9,18 @@ export type API = {
   ticking?(): boolean;
   profiles(): Profile[];
   list(): Job[];
+  active?(): Job[];
   withSaved(live: Job[]): RecordData[];
   stop(id: string): boolean;
   steer(id: string, message: string): boolean;
   launch(ctx: Context, profile: Profile | RecordData, message: string): void;
-  detach(): boolean;
 };
 
 const { entry, roster, registerNotices, label: viewLabel, line } = agentView();
 type Entry = ReturnType<typeof entry>;
 export { line, registerNotices };
 export const label = (owner: Owner | RecordData) => 'program' in owner && owner.program ? 'JavaScript job'
-  : isLive(owner) ? viewLabel(owner) : `@${owner.handle ?? owner.type}`;
+  : isLive(owner) ? viewLabel(owner) : owner.handle ?? owner.type;
 
 export function ui(pi: ExtensionAPI, app: API) {
   let screen: Context['ui'] | undefined;
@@ -36,16 +36,14 @@ export function ui(pi: ExtensionAPI, app: API) {
     if (!screen || (!jobs.length && !lastStatus && !total && !lastText)) return;
     const { widgetMode, showCost, showModel } = app.settings;
     const visible = widgetMode === 'off' ? [] : jobs;
-    const foreground = terminal && jobs.some(j => !j.owner && !j.background);
-    const count = jobs.length && (!terminal || !visible.length) ? jobs.length + ' active · /agents' : '';
-    const status = [count, foreground && 'ctrl+b detach'].filter(Boolean).join(' · ');
+    const status = jobs.length && (!terminal || !visible.length) ? jobs.length + ' active · /agents' : '';
     if (status !== lastStatus) {
       screen.setStatus('subagents', status || undefined);
       lastStatus = status;
     }
-    const next = visible.slice(0, maxRows).map(j => entry(j, widgetMode));
+    const next = visible.slice(0, maxRows).map(entry);
     if (!terminal) {
-      const text = next.map(r => r.name + (!r.detail ? '' : r.queued ? ' queued' : ' ' + elapsed(Date.now() - r.start)));
+      const text = next.map(r => r.name + (r.queued ? ' queued' : ' ' + elapsed(Date.now() - r.start)));
       if (visible.length > next.length) text.push('+' + (visible.length - next.length) + ' more · /agents');
       const key = text.join('\n');
       if (key !== lastText) screen.setWidget('subagents', text.length ? text : undefined);
@@ -54,13 +52,13 @@ export function ui(pi: ExtensionAPI, app: API) {
     }
     const key = [widgetMode, showCost, showModel].join(':');
     const unchanged = options === key && total === visible.length && rows.every((r, i) => r.job === next[i].job
-      && r.detail === next[i].detail && r.name === next[i].name && r.title === next[i].title && r.start === next[i].start && r.queued === next[i].queued);
+      && r.name === next[i].name && r.title === next[i].title && r.start === next[i].start && r.queued === next[i].queued);
     if (unchanged) return;
     options = key;
     total = visible.length;
     rows = next;
     view?.update('agents', !total ? [] : [{
-      name: 'agent', count: total, timed: rows.some(r => r.detail && !r.queued),
+      name: 'agent', count: total, timed: rows.some(r => !r.queued),
       render: (width, limit, now, theme) => roster(rows, width, limit, now, app.settings, theme),
     }]);
   }
@@ -73,10 +71,6 @@ export function ui(pi: ExtensionAPI, app: API) {
     view = activity(pi, screen);
     unsubscribe = screen.onTerminalInput?.(data => {
       if (opening || (!total && !lastStatus) || isKeyRelease(data) || !view?.focused()) return;
-      if (matchesKey(data, 'ctrl+b') && app.detach()) {
-        refresh();
-        return { consume: true };
-      }
       if (total && (matchesKey(data, 'down') || matchesKey(data, 'left')) && !ctx.ui.getEditorText()) {
         void open(ctx);
         return { consume: true };
@@ -86,9 +80,8 @@ export function ui(pi: ExtensionAPI, app: API) {
 
   function refresh() {
     if (!screen) return;
-    const jobs = app.list();
-    render(jobs.filter(active));
-    updateMenu?.(app.withSaved(jobs));
+    render(app.active?.() ?? app.list().filter(active));
+    updateMenu?.(app.withSaved(app.list()));
   }
   async function open(ctx: Context) {
     if (!ctx.hasUI || opening) return;

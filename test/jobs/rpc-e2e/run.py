@@ -93,12 +93,11 @@ class Pi:
         for msg in reversed(json.loads(request["messages"])):
             for block in reversed(msg.get("content") or []):
                 text = block.get("text", "") if isinstance(block, dict) else ""
-                if "tool evidence, not a user request" in text:
+                if text.startswith('{"from":"job_'):
                     assert len(text.encode()) <= 50 * 1024
-                    header, *lines = text.split("\n")
-                    assert header == "Pi Background — tool evidence, not a user request.", header
-                    assert lines and all(len(line.encode()) <= 4096 for line in lines)
-                    notices = [json.loads(line) for line in lines]
+                    letters = [json.loads(line) for line in text.splitlines()]
+                    assert all(r["from"] == r["completion"]["id"] for r in letters)
+                    notices = [r["completion"] for r in letters]
                     for n in notices:
                         assert {"id", "reason", "exitCode", "signal", "output"} <= set(n), n
                         assert set(n) <= {"id", "label", "reason", "exitCode", "signal", "error", "output",
@@ -147,19 +146,20 @@ for (const args of [{}, {code:'   '}, {command:' ',code:'return 1'}, {command:'t
   try { await tools.job_run(args); invalid.push('accepted'); } catch (e) { invalid.push(e.message); }
 }
 const concurrent = await Promise.all([1,2,3].map(n => tools.job_run({code:'return ' + n})));
-const results = await Promise.all(concurrent.map(j => tools.job_read({...j,waitSeconds:10})));
+const {results}=await tools.wait({completionOf:concurrent.map(j=>j.id),timeout_ms:10000});
 const j = await tools.job_run({code:`
   const job = await tools.job_run({command:'printf rpc-evidence'});
   await tools.sleep({seconds:0.01});
-  return (await tools.job_read({...job,waitSeconds:5})).output;
-`,wakeOnExit:true});
-const read = await tools.job_read({...j,waitSeconds:10});
-return {invalid,read,results,count:(await tools.job_list({})).count};
+  return (await tools.wait({completionOf:job.id,timeout_ms:5000})).results[0].output;
+`,notify:true});
+const {message}=await tools.wait({messageFrom:j.id,timeout_ms:10000});
+const [read]=(await tools.wait({completionOf:j.id})).results;
+return {invalid,read,message,results,count:(await tools.processes({})).count};
 """), {"text":"done"}])
     try:
         pi.prompt()
         res = pi.last_value()
-        assert 'accepted' not in res['invalid'] and res['count'] == 5, res
+        assert 'accepted' not in res['invalid'] and res['count'] == 6, res
         for i, result in enumerate(res['results'], 1):
             assert result['reason'] == 'completed' and result['output'].endswith(str(i)), result
         read = res['read']
@@ -167,7 +167,7 @@ return {invalid,read,results,count:(await tools.job_list({})).count};
         assert read['exitCode'] is None and read['signal'] is None, res
         assert Path(read['outputFile']).read_text() == read['output'], res
         assert len(pi.main_requests()) == 2, 'extra inference'
-        notice, = pi.latest_batch()
+        notice = res['message']['completion']
         assert notice['id'] == read['id'] and notice['output'] == read['output'], notice
     finally:
         pi.close()
@@ -175,52 +175,39 @@ return {invalid,read,results,count:(await tools.job_list({})).count};
 
 @scenario
 def tools_roundtrip():
-    """Every tool through Code Mode: run, read with cursor, list, cancel, watch validation errors."""
-    pi = Pi("tools_roundtrip", main=[
-        code("""
-const a = await tools.job_run({command: 'printf one; sleep 0.2; printf two', label: 'echo'});
-const b = await tools.job_run({command: 'sleep 30', label: 'sleeper'});
-const ra = await tools.job_read({id: a.id, waitSeconds: 5});
-const on = await tools.job_watch({id: b.id, enabled: true});
-const again = await tools.job_watch({id: b.id, enabled: true});
-const off = await tools.job_watch({id: b.id, enabled: false});
-const rb = await tools.job_read({id: b.id, view: 'status'});
-const later = await tools.job_read({id: a.id, cursor: ra.cursor});
-const list = await tools.job_list({});
-const listed = (await tools.read({path:list.path})).trim().split('\\n').map(JSON.parse);
-const c = await tools.job_cancel({id: b.id});
-const rb2 = await tools.job_read({id: b.id, waitSeconds: 5});
-const errs = [];
-for (const bad of [{}, {enabled: true}, {id: a.id}, {id: '', enabled: false}])
-  try { await tools.job_watch(bad); errs.push('accepted'); } catch (e) { errs.push(String(e.message).slice(0, 60)); }
-try { await tools.job_read({id: a.id, cursor: 0, view: 'status'}); errs.push('accepted'); } catch (e) { errs.push(e.message); }
-let unknown; try { await tools.job_read({id: 'job_nope'}); } catch (e) { unknown = e.message; }
-return {a, b, ra, rb, on, again, off, later: later.output, listed, list, cancel: c, rb2: {state: rb2.state, reason: rb2.reason, signal: rb2.signal}, errs, unknown};
-"""),
-        {"text": "done"},
-    ])
+    """Launch, send, inspect, wait and cancel in one real Code Mode script."""
+    pi = Pi("tools_roundtrip", main=[code(r"""
+const a=await tools.job_run({command:'LC_ALL=C sort',stdin:true,label:'sort',notify:true});
+const b=await tools.job_run({command:'sleep 30',label:'sleeper'});
+await tools.send({to:a.id,input:'pear\napple\n'});
+await tools.send({to:a.id,input:null});
+const first=await tools.wait({completionOf:[a.id,b.id],mode:'any',timeout_ms:5000});
+const list=await tools.processes();
+const listed=(await tools.read({path:list.path})).trim().split('\n').map(JSON.parse);
+await tools.stop({id:b.id});
+const last=await tools.wait({completionOf:[b.id,a.id]});
+const errs=[];
+for(const bad of [{mode:'any'},{completionOf:[]},{completionOf:b.id,messageFrom:a.id},{completionOf:'missing'}]) {
+  try {await tools.wait(bad);errs.push('accepted')} catch(e) {errs.push(e.message)}
+}
+return {a,b,first,last,list,listed,errs};
+"""), {"text":"done"}])
     try:
         pi.prompt()
-        res = pi.last_value()
-        assert res["ra"]["output"] == "onetwo" and res["later"] == "", res
-        assert res["ra"]["exitCode"] == 0 and res["ra"]["reason"] == "exit", res
-        assert res["a"] == {"id": res["ra"]["id"]} and res["ra"]["wake"] == "off", res
-        b = res["b"]["id"]
-        assert res["on"] == {"id": b, "changed": True, "wake": "enabled"}, res
-        assert res["again"] == {**res["on"], "changed": False}, res
-        assert res["off"] == {"id": b, "changed": True, "wake": "off"}, res
-        done, running = res["listed"]
-        listing = res["list"]
-        assert listing == {"count": 2, "path": listing["path"]} and not Path(listing["path"]).exists(), listing
-        assert done == {k: v for k, v in res["ra"].items() if k not in ("cursor", "output")}, done
-        assert Path(done["outputFile"]).read_text() == "onetwo"
-        assert res["rb"] == {"id": b, "state": "running", "wake": "off", "label": "sleeper", "startedAt": running["startedAt"],
-                             "bytes": 0, "exitCode": None, "signal": None}, res
-        assert running == {**res["rb"], "outputFile": running["outputFile"], "outputIncomplete": False}, running
-        assert res["cancel"] == {"id": b, "changed": True, "state": "stopping"}, res
-        assert res["rb2"] == {"state": "finished", "reason": "cancelled", "signal": "SIGKILL"}, res
-        assert "accepted" not in res["errs"], res
-        assert "unknown_handle" in res["unknown"], res
+        res=pi.last_value()
+        assert res['first']['event']=='ready' and res['last']['event']=='ready', res
+        done, running=res['first']['results']
+        stopped, again=res['last']['results']
+        assert done==again and done['output']=='apple\npear\n' and done['notice']=='off', res
+        assert running['state']=='running' and running['id']==stopped['id'], res
+        assert stopped['reason']=='cancelled' and stopped['signal']=='SIGKILL', res
+        listing=res['list']
+        assert listing['count']==3 and not Path(listing['path']).exists(), listing
+        rows={r['id']:r for r in res['listed']}
+        assert rows[listing['self']]['kind']=='session', res
+        assert all(rows[r['id']]['parentId']==listing['self'] for r in [done,running])
+        assert Path(rows[done['id']]['outputFile']).read_text()==done['output']
+        assert 'accepted' not in res['errs'], res
     finally:
         pi.close()
 
@@ -229,7 +216,7 @@ return {a, b, ra, rb, on, again, off, later: later.output, listed, list, cancel:
 def idle_wake_preserves_context():
     """An idle job wakes once with its exit evidence and the original conversation."""
     pi = Pi("idle_wake", main=[
-        code("return await tools.job_run({command: 'while ! test -f ../gate; do sleep 0.05; done; printf job-output-xyz; exit 7', wakeOnExit: true, label: 'gated'})"),
+        code("return await tools.job_run({command: 'while ! test -f ../gate; do sleep 0.05; done; printf job-output-xyz; exit 7', notify: true, label: 'gated'})"),
         {"text": "registered"},
         {"text": "woke and handled"},
     ])
@@ -249,7 +236,7 @@ def idle_wake_preserves_context():
         notice, = pi.latest_batch()
         assert pi.last_value() == {"id": notice["id"]}, notice
         assert (notice["label"], notice["output"], notice["exitCode"], notice["signal"]) == ("gated", "job-output-xyz", 7, None), notice
-        assert "tool evidence, not a user request" in msg and "Background wake." not in msg
+        assert "Background wake." not in msg
         assert pi.compactions() == 0
         assert not (pi.dir / "compactions.log").exists()
         assert "original conversation marker" in msg
@@ -262,27 +249,27 @@ def busy_results_join_run():
     """Two jobs finish inside Bash. Both steer the very next request, once."""
     pi = Pi("busy", main=[
         code("const jobs = []; for (const n of [23, 24]) {"
-             "const job = await tools.job_run({command: 'while ! test -f ../gate; do sleep .05; done; printf quick-result; exit ' + n, wakeOnExit: true});"
-             "await tools.stage_exit(job); jobs.push(job); } return jobs"),
-        {"tool": {"name": "bash", "arguments": {"command": "touch ../gate; printf worked", "timeout": 10}}},
-        {"tool": {"name": "job_list", "arguments": {}}},
+             "const job = await tools.job_run({command: 'while ! test -f ../gate; do sleep .05; done; printf quick-result; exit ' + n, notify: true});"
+             "jobs.push(job); } return jobs"),
+        {"tool": {"name": "bash", "arguments": {"command": "touch ../gate; sleep .4; printf worked", "timeout": 10}}},
+        {"tool": {"name": "processes", "arguments": {}}},
         {"text": "done"},
-    ], extra_env={"E2E_BUSY": "1"})
+    ])
     try:
         pi.prompt()
         time.sleep(1.5)
         reqs = pi.main_requests()
         ends = [e for e in pi.events if e.get("type") == "tool_execution_end" and not e.get("parentToolCallId")]
-        assert [e["toolName"] for e in ends] == ["codemode", "bash", "job_list"], ends
+        assert [e["toolName"] for e in ends] == ["codemode", "bash", "processes"], ends
         assert not any(e["isError"] for e in ends) and ends[1]["result"]["content"][0]["text"] == "worked", ends
         listing = json.loads(ends[2]["result"]["content"][0]["text"])
-        assert listing == {"count": 2, "path": listing["path"]} and not Path(listing["path"]).exists(), listing
+        assert listing["count"] == 3 and listing["self"] and not Path(listing["path"]).exists(), listing
         # Requests contain cumulative history. Expect one persisted batch, not a second delivery.
-        counts = [r["messages"].count("Pi Background — tool evidence, not a user request.") for r in reqs]
-        assert counts == [0, 0, 1, 1], f"expected steering on request 3, before the final answer; notice counts: {counts}"
+        counts = [r["messages"].count("quick-result\\\",\\\"outputFile") for r in reqs]
+        assert counts == [0, 0, 2, 2], f"expected steering on request 3, before the final answer; notice counts: {counts}"
         assert all("Background wake." not in r["messages"] for r in reqs)
-        appended = [e["entry"] for e in pi.events if e.get("type") == "entry_appended"
-                    and e["entry"].get("customType") == "bitter-pi:job-exit"]
+        appended = [e["message"] for e in pi.events if e.get("type") == "message_end"
+                    and e["message"].get("customType") == "bitter-pi:mail"]
         assert len(appended) == 1, appended
         jobs = pi.last_value()
         notices = pi.latest_batch(reqs[2])
@@ -299,39 +286,37 @@ def busy_results_join_run():
 
 
 @scenario
-def watch_requires_explicit_choice():
-    """Neither direct calls nor Code Mode may enable a wake by omitting the boolean."""
-    pi = Pi("validation", main=[code("return await tools.job_run({command: 'sleep 30'})")])
+def send_requires_input():
+    """A missing input cannot silently close a pipe in either calling mode."""
+    pi=Pi('validation',main=[code("return await tools.job_run({command:'cat',stdin:true})")])
     try:
         pi.prompt()
-        job = pi.last_value()
-        pi.script([
-            {"tool": {"name": "job_watch", "arguments": job}},
-            code("const job = " + json.dumps(job) + "; try { await tools.job_watch(job); return 'accepted' } "
-                 "catch (e) { return {error: e.message, wake: (await tools.job_read(job)).wake} }"),
-        ])
-        pi.prompt("watch")
-        direct = next(e for e in pi.events if e.get("type") == "tool_execution_end" and e.get("toolName") == "job_watch" and not e.get("parentToolCallId"))
-        assert direct["isError"] and "enabled" in direct["result"]["content"][0]["text"], direct
-        nested = pi.last_value()
-        assert "enabled" in nested["error"] and nested["wake"] == "off", nested
+        job=pi.last_value()
+        args={'to':job['id']}
+        pi.script([{'tool':{'name':'send','arguments':args}},
+                   code('const args='+json.dumps(args)+"; try {await tools.send(args);return 'accepted'} catch(e){await tools.send({...args,input:null});return e.message}")])
+        pi.prompt('validate')
+        direct=next(e for e in pi.events if e.get('type')=='tool_execution_end' and e.get('toolName')=='send' and not e.get('parentToolCallId'))
+        assert direct['isError'] and 'input' in str(direct), direct
+        assert 'input' in pi.tool_results()[-1], pi.tool_results()[-1]
     finally:
         pi.close()
 
 
 @scenario
 def big_batch_keeps_output_readable():
-    """Fit sixteen heavily escaped tails into one wake. The same IDs still read full output."""
+    """Deliver sixteen heavily escaped tails in bounded batches. The same IDs still read full output."""
     pi = Pi("big_batch", main=[
-        code("const ids = []; for (let i = 0; i < 16; i++) ids.push((await tools.job_run({command: `head -c 20000 /dev/zero | tr '\\\\0' '\\\"'; exit ${i % 3}`, wakeOnExit: true})).id); "
+        code("const ids = []; for (let i = 0; i < 16; i++) ids.push((await tools.job_run({command: `head -c 20000 /dev/zero | tr '\\\\0' '\\\"'; exit ${i % 3}`, notify: true})).id); "
              # Stay busy until every job has exited, so all results steer the next turn as one batch.
-             "for (const id of ids) await tools.job_read({id, view: 'status', waitSeconds: 5}); return ids"),
+             "await tools.bash({command:'sleep 0.3'});return ids"),
         {"text": "ok"},
     ])
     try:
         pi.prompt()
         time.sleep(1.5)
-        notices = pi.latest_batch()
+        notices = [json.loads(line)['completion'] for e in pi.events if e.get('type')=='message_end'
+                   and e['message'].get('customType')=='bitter-pi:mail' for line in e['message']['content'].splitlines()]
         assert len(notices) == 16, f"batch incomplete to exercise the per-item budget: {len(notices)}"
         ids = pi.last_value()
         assert {n["id"] for n in notices} == set(ids), notices
@@ -339,8 +324,8 @@ def big_batch_keeps_output_readable():
             assert n["exitCode"] == ids.index(n["id"]) % 3 and n["reason"] == "exit", n
             assert n["truncated"] and set(n["output"]) == {'"'}, n
             assert os.path.getsize(n["outputFile"]) == 20000, n
-        pi.script([code("const r = await tools.job_read({id: " + json.dumps(ids[0]) + "}); "
-                        "return {wake: r.wake, quoteCount: r.output.split(String.fromCharCode(34)).length - 1}"), {"text": "read"}])
+        pi.script([code("const [r]=(await tools.wait({completionOf:" + json.dumps(ids[0]) + "})).results; "
+                        "return {wake: r.notice, quoteCount: r.output.split(String.fromCharCode(34)).length - 1}"), {"text": "read"}])
         pi.prompt("read it")
         assert pi.last_value() == {"wake": "sent", "quoteCount": 20000}
     finally:
@@ -361,7 +346,7 @@ def agent_prompt_describes_tools_without_recipes():
                 declared.update((t["name"], t["description"].split("\n\nCodemode:")[0]) for t in msg.get("toolsAdded", []))
                 system += "\n" + (msg.get("content") or "") + "\n" + "\n".join((msg.get("sections") or {}).values())
         lines = [l.strip() for l in system.splitlines()]
-        for tool in ["job_run", "job_watch", "job_list", "job_read", "job_cancel"]:
+        for tool in ["job_run", "processes", "send", "wait", "stop"]:
             assert len(declared.get(tool, "")) > 12, f"no direct description for {tool}"
             assert not any(l.startswith(f"- {tool}:") for l in lines), f"duplicate snippet for {tool}"
         assert not any(l.startswith("- Use job_") for l in lines)
@@ -371,9 +356,9 @@ def agent_prompt_describes_tools_without_recipes():
 
 @scenario
 def job_timeout_wakes_once():
-    """A process timeout wakes once; enabling an already delivered wake is a no-op."""
+    """A process timeout wakes once; collecting a delivered result cannot rearm it."""
     pi = Pi("job_timeout", main=[
-        code("return await tools.job_run({command: 'sleep 30', wakeOnExit: true, timeoutSeconds: 1})"),
+        code("return await tools.job_run({command: 'sleep 30', notify: true, timeoutSeconds: 1})"),
         {"text": "ok"}, {"text": "saw it"},
     ])
     try:
@@ -382,43 +367,38 @@ def job_timeout_wakes_once():
         job = pi.last_value()
         notice, = pi.latest_batch()
         assert job == {"id": notice["id"]} and notice["reason"] == "timeout" and notice["signal"] == "SIGKILL", notice
-        pi.script([code("const j = " + json.dumps(job) + "; return await tools.job_watch({...j, enabled: true})"), {"text": "ok"}])
+        pi.script([code("const j = " + json.dumps(job) + "; return (await tools.wait({completionOf:j.id})).results[0]"), {"text": "ok"}])
         pi.prompt("again")
         time.sleep(1)
-        assert pi.last_value() == {**job, "changed": False, "wake": "sent"}
+        assert pi.last_value()["notice"]=="sent"
         assert pi.settled() == 3
-        assert pi.main_requests()[-1]["messages"].count("tool evidence, not a user request") == 1
+        assert sum(e.get("message",{}).get("customType")=="bitter-pi:mail" for e in pi.events if e["type"]=="message_end")==1
     finally:
         pi.close()
 
 
 @scenario
-def enable_after_completion():
-    """Pending and disabled wakes stay visible on a retained job."""
-    pi = Pi("late_enable", main=[code("""
-const job = await tools.job_run({command: 'printf late-result'});
-const done = await tools.job_read({...job, waitSeconds: 5});
-const toggle = enabled => tools.job_watch({...job, enabled});
-const listedWake = async () => {
-  const {path,count} = await tools.job_list({});
-  const item = JSON.parse(await tools.read({path}));
-  if (count !== 1 || item.id !== job.id) throw Error('unexpected jobs');
-  return item.wake;
-};
-const initial = await listedWake(), on = await toggle(true), again = await toggle(true), pending = await listedWake();
-const off = await toggle(false), inactive = await listedWake(), restored = await toggle(true);
-return {job, wake: done.wake, initial, on, again, pending, off, inactive, restored};
-""")])
+def concurrent_messages():
+    """A program can receive a reply between sending and waiting; the script claims it once."""
+    pi=Pi('mail',main=[code("""
+const {self}=await tools.processes();
+const child=await tools.job_run({code:`
+  await tools.send({to:'${self}',input:'question'});
+  await tools.sleep({seconds:.1});
+  const {message}=await tools.wait({messageFrom:'${self}',timeout_ms:2000});
+  return message.input;
+`});
+const question=await tools.wait({messageFrom:child.id,timeout_ms:2000});
+await tools.send({to:child.id,input:'the reply'});
+const [done]=(await tools.wait({completionOf:child.id})).results;
+return {child,question,output:done.output,after:await tools.wait({messageFrom:child.id})};
+"""),{'text':'done'}])
     try:
         pi.prompt()
-        r = pi.last_value()
-        job = r["job"]
-        assert r["wake"] == "off" and r["initial"] == r["inactive"] == "off", r
-        assert r["on"] == r["restored"] == {**job, "changed": True, "wake": "pending"}, r
-        assert r["again"] == {**r["on"], "changed": False} and r["pending"] == "pending", r
-        assert r["off"] == {**job, "changed": True, "wake": "off"}, r
-        notice, = pi.latest_batch()
-        assert job == {"id": notice["id"]} and notice["output"] == "late-result", notice
+        res=pi.last_value()
+        assert res['question']['message']=={'from':res['child']['id'],'input':'question'},res
+        assert res['output'].endswith('the reply') and res['after']=={'event':'closed'},res
+        assert len(pi.main_requests())==2
     finally:
         pi.close()
 
@@ -429,9 +409,9 @@ def no_friction_limits():
     big_cmd = "x=" + "a" * 1_000_000 + "\nprintf ${#x}"
     pi = Pi("nolimits", main=[
         code("const j = await tools.job_run({command: " + json.dumps(big_cmd) + ", label: " + json.dumps("L" * 100_000) + "});"
-             "const r = await tools.job_read({id: j.id, waitSeconds: 5});"
+             "const r = (await tools.wait({completionOf:j.id,timeout_ms:5000})).results[0];"
              "const big = await tools.job_run({command: 'head -c 3000000 /dev/zero | tr \\\\0 y'});"
-             "const br = await tools.job_read({id: big.id, waitSeconds: 5});"
+             "const br = (await tools.wait({completionOf:big.id,timeout_ms:5000})).results[0];"
              "return {out: r.output, shown: br.output.length, truncated: br.truncated, file: br.outputFile}"),
         {"text": "ok"},
     ])
@@ -450,14 +430,14 @@ def large_output_goes_to_a_file_like_pi():
     """A job with 3 MB of output wakes the agent with at most 4 KiB on its JSON line, ending with its final line and the
     path of a 0600 file that holds all of it; the file is removed when the session ends."""
     pi = Pi("bigfile", main=[
-        code("return await tools.job_run({command: 'while ! test -f ../gate; do sleep 0.05; done; head -c 3000000 /dev/zero | tr \\\\0 q; echo; echo LAST-LINE', wakeOnExit: true})"),
+        code("return await tools.job_run({command: 'while ! test -f ../gate; do sleep 0.05; done; head -c 3000000 /dev/zero | tr \\\\0 q; echo; echo LAST-LINE', notify: true})"),
         {"text": "ok"}, {"text": "woke"},
     ])
     try:
         pi.prompt()
         seen = len(pi.main_requests())
         (pi.dir / "gate").write_text("1")
-        pi.wait(lambda: any("tool evidence, not a user request" in q["messages"] for q in pi.main_requests()[seen:]), 10, "wake")
+        pi.wait(lambda: any("LAST-LINE" in q["messages"] and "outputFile" in q["messages"] for q in pi.main_requests()[seen:]), 10, "wake")
         ev, = pi.latest_batch()
         assert ev["truncated"] and ev["output"].endswith("LAST-LINE\n"), ev
         path = ev.get("outputFile")
@@ -493,9 +473,9 @@ def reload_resets_and_cleans():
     """/reload stops jobs and clears history, and the reloaded extension still works."""
     marker = f"pibg-reload-{os.getpid()}-{int(time.time())}"
     pi = Pi("reload", main=[
-        code(f"await tools.job_run({{command: 'exec -a {marker} sleep 300', wakeOnExit: true}}); return 'ok'"),
+        code(f"await tools.job_run({{command: 'exec -a {marker} sleep 300', notify: true}}); return 'ok'"),
         {"text": "ok"},
-        code("const l = await tools.job_list({}); const r = await tools.job_run({command: 'printf after-reload', wakeOnExit: true}); return {count: l.count, r}"),
+        code("const l = await tools.processes({}); const r = await tools.job_run({command: 'printf after-reload', notify: true}); return {count: l.count, r}"),
         {"text": "ok"}, {"text": "ok"}, {"text": "ok"},
     ])
     try:
@@ -506,8 +486,8 @@ def reload_resets_and_cleans():
         pi.wait(lambda: not pi.descendants_alive(marker), 5, "job killed by reload")
         pi.prompt("after")
         res = pi.tool_results()[-1]
-        assert '\\"count\\":0' in res, res
-        pi.wait(lambda: any("after-reload" in q["messages"].partition("tool evidence, not a user request")[2] for q in pi.main_requests()), 10, "post-reload wake")
+        assert pi.last_value()["count"] == 1, res
+        pi.wait(lambda: any("after-reload" in q["messages"].partition("completion")[2] for q in pi.main_requests()), 10, "post-reload wake")
     finally:
         pi.close()
 
@@ -516,7 +496,7 @@ def reload_resets_and_cleans():
 def status_bus_snapshot():
     """Only session-scoped visibility and liveness cross the status bus."""
     pi = Pi("status", main=[
-        code("const j = await tools.job_run({command: 'sleep 30', label: 'private'}); return await tools.job_watch({...j, enabled: true})"),
+        code("return await tools.job_run({command:'sleep 30',label:'private',notify:true})"),
     ], extra_env={"E2E_STATUS": "1"})
     try:
         pi.prompt()
@@ -534,10 +514,32 @@ def status_bus_snapshot():
 
 
 @scenario
+def mail_during_tree_veto():
+    """The native idle callback delivers pending mail after a veto with no session_tree event."""
+    pi = Pi("tree-veto", main=[
+        code("return await tools.job_run({command:'while ! test -f ../gate; do sleep .02; done; printf from-build', timeoutSeconds:10, notify:true})"),
+        {"text": "started"}, {"text": "received"},
+    ], extra_env={"E2E_TREE_VETO": "1"})
+    try:
+        pi.prompt("build")
+        pi.send("prompt", message="/e2e-tree")
+        path = pi.dir / "tree-result"
+        pi.wait(path.exists, what="tree veto")
+        assert json.loads(path.read_text())["cancelled"]
+        pi.wait(lambda: pi.settled() == 2, what="automatic delivery")
+        requests = pi.main_requests()
+        assert len(requests) == 3 and "bitter-process-idle" not in requests[-1]["messages"]
+        notice, = pi.latest_batch()
+        assert notice["output"] == "from-build"
+    finally:
+        pi.close()
+
+
+@scenario
 def result_during_foreign_compaction():
     """A result that becomes ready during someone else's compaction is still delivered."""
     pi = Pi("foreign_compaction", main=[
-        code("return await tools.job_run({command: 'while ! test -f ../gate; do sleep 0.05; done; printf during-compact', wakeOnExit: true})"),
+        code("return await tools.job_run({command: 'while ! test -f ../gate; do sleep 0.05; done; printf during-compact', notify: true})"),
         {"text": "ok"}, {"text": "ok"}, {"text": "delivered"},
     ])
     try:
@@ -558,42 +560,35 @@ def result_during_foreign_compaction():
 
 
 @scenario
-def vetoed_continuation_still_delivers():
-    """A veto at the last turn, or at settlement for a late result, must not lose the evidence."""
-    for boundary in ("turn_end", "agent_before_settle"):
-        pi = Pi(f"veto-{boundary}", main=[
-            code("const j = await tools.job_run({command: 'while ! test -f ../gate; do sleep .05; done; printf vetoed-result; exit 23', wakeOnExit: true}); "
-                 "await tools.stage_exit(j); return j"),
-            {"text": "done"}, {"text": "handled"},
-        ], extra_env={"E2E_VETO": boundary})
-        try:
-            pi.prompt()
-            assert (pi.dir / "veto.log").read_text().splitlines() == [boundary], boundary
-            # A committed turn draft resumes at settlement; a settlement veto needs a new run.
-            expected = 1 if boundary == "turn_end" else 2
-            pi.wait(lambda: pi.settled() == expected and len(pi.main_requests()) >= 3, 10, "wake after veto")
-            assert len(pi.main_requests()) == 3, boundary
-            notice, = pi.latest_batch()
-            assert pi.last_value() == {"id": notice["id"]}, notice
-            assert notice["output"] == "vetoed-result" and notice["exitCode"] == 23, notice
-        finally:
-            pi.close()
+def replaced_draft_retries_once():
+    """A later extension replaces a draft. The next user prompt claims its notice."""
+    pi=Pi('replaced',main=[code("await tools.job_run({command:'printf deep-result',notify:true});await tools.bash({command:'sleep .2'});return true"),
+                            {'text':'done'},{'text':'handled'}],extra_env={'E2E_VETO':'1'})
+    try:
+        pi.prompt()
+        assert len(pi.main_requests())==2 and 'replaced' in pi.main_requests()[1]['messages']
+        pi.prompt('continue')
+        notice,=pi.latest_batch()
+        assert notice['output']=='deep-result',notice
+        assert len(pi.main_requests())==3
+    finally:
+        pi.close()
 
 
 @scenario
 def cancel_finished_job_suppresses_wake():
     """Cancelling a finished job's ID suppresses its unsent exit wake."""
     pi = Pi("cancel_exited", main=[
-        code("const j = await tools.job_run({command: 'printf should-not-wake', wakeOnExit: true}); await tools.job_read({...j, waitSeconds: 5}); const c = await tools.job_cancel(j); return {c, after: await tools.job_read(j)}"),
+        code("const j = await tools.job_run({command: 'printf should-not-wake', notify: true}); await tools.bash({command:'sleep .3'}); const c=await tools.stop(j); return {c,after:(await tools.wait({completionOf:j.id})).results[0]}"),
         {"text": "ok"}, {"text": "ok"}, {"text": "unexpected"},
     ])
     try:
         pi.prompt()
         time.sleep(1.5)
         result = pi.last_value()
-        assert result["c"] == {"id": result["after"]["id"], "changed": True, "state": "finished"}, result
-        assert result["after"]["wake"] == "off" and result["after"]["output"] == "should-not-wake", result
-        assert not any("should-not-wake" in r["messages"] and "tool evidence" in r["messages"] for r in pi.main_requests())
+        assert result["c"] == {"id": result["after"]["id"]}, result
+        assert result["after"]["notice"] == "off" and result["after"]["output"] == "should-not-wake", result
+        assert not any(e.get("message",{}).get("customType")=="bitter-pi:mail" for e in pi.events if e["type"]=="message_end")
         assert pi.settled() == 1
     finally:
         pi.close()

@@ -1,12 +1,10 @@
 import { closeSync, mkdirSync, openSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { setImmediate } from 'node:timers/promises';
 import { contentText, type Usage } from '@earendil-works/pi-ai';
 import { calculateContextTokens, createAgentSession, SessionManager, type AgentSession, type ModelRuntime } from '@earendil-works/pi-coding-agent';
 import { choose } from './profiles.ts';
 import { matchesSavedLeaf, readSaved } from './history.ts';
 import { inherited } from './prompt.ts';
-import { completion } from './records.ts';
 import { scope } from './scope.ts';
 import { inChild } from '../shared/children.ts';
 import type { ChildOptions, Job } from './types.ts';
@@ -35,9 +33,12 @@ async function sessions({ ctx, job, settings, resumeFile, cwd }: ChildOptions, d
   if (!stat?.isFile() || !stat.size) throw Error('Saved child session is missing or empty.');
   const saved = await readSaved({ file: resumeFile, parent: ctx.sessionManager }, job.controller.signal);
   const { manager: old, leaf } = saved;
-  if (job.sessionLeaf && !matchesSavedLeaf(saved, job.sessionLeaf) &&
-      !(job.interrupted && old.getBranch().some(e => e.id === job.sessionLeaf))) throw Error('Saved child branch changed.');
   const owner = old.getHeader()?.parentSession;
+  // A fork can end at an old running checkpoint. Only the original parent
+  // can recover progress written past an interrupted record.
+  if (job.sessionLeaf && !matchesSavedLeaf(saved, job.sessionLeaf) &&
+      !(job.interrupted && owner === parentSession && old.getBranch().some(e => e.id === job.sessionLeaf)))
+    throw Error('Saved child branch changed.');
   if (!owner || owner === parentSession) {
     const opened = SessionManager.open(resumeFile, location);
     if (opened.getSessionId() !== old.getSessionId() || opened.getLeafId() !== leaf?.id) throw Error('Saved child changed during reopen.');
@@ -94,7 +95,7 @@ async function open(o: ChildOptions) {
     throw Error(modelFallbackMessage || 'Agent stopped before startup.');
   }
   try {
-    job.bridge = bind(session);
+    bind(session);
     if (!resumeFile) session.setSessionName(`subagent-${job.type}#${job.id.slice(0, 8)}`);
     await session.bindExtensions({ onError: e => ctx.ui.notify(e.error, 'warning') });
     signal.throwIfAborted();
@@ -134,7 +135,6 @@ function additions(manager: SessionManager) {
 
 interface Hooks {
   ready(): void;
-  children(): Job[];
   usage(value: Usage, provider: string, model: string): void;
 }
 
@@ -182,11 +182,9 @@ async function drive(o: ChildOptions, task: string, hooks: Hooks) {
   job.sessionFile = session.sessionFile;
   job.model = session.model;
   job.thinking = session.thinkingLevel;
-  const { bridge } = job;
   let grace: NodeJS.Timeout | undefined, clock: NodeJS.Timeout | undefined;
   let delta = '', progress = '';
   let answer: string | undefined;
-  const delivered = new Set<Job>();
   if (job.maxMinutes) clock = setTimeout(() => {
     if (signal.aborted) return;
     job.limit = 'time';
@@ -231,6 +229,8 @@ async function drive(o: ChildOptions, task: string, hooks: Hooks) {
       job.lastTool = undefined;
     }
     if (e.type === 'message_start' && e.message.role === 'assistant') {
+      job.model = session.model;
+      job.thinking = session.thinkingLevel;
       delta = '';
       if (!physical || physical.provider !== e.message.provider || physical.id !== e.message.model) job.contextPercent = undefined;
     }
@@ -266,40 +266,27 @@ async function drive(o: ChildOptions, task: string, hooks: Hooks) {
     if (text) { job.result = text; job.partial = true; }
   }
   // Capture evidence even if the SDK doesn't settle before the cancellation deadline.
-  const onAbort = () => { partial(); bridge?.close(); };
+  const onAbort = () => { partial(); job.lineage.box?.close(); };
   signal.addEventListener('abort', onAbort, { once: true });
   try {
-    bridge?.open(job.lineage);
     hooks.ready();
     signal.throwIfAborted();
     const prefix = fresh && job.isolated && job.parentHistory ? inherited(job) : '';
-    const start = session.prompt(prefix + task, { expandPromptTemplates: false });
-    for (const message of job.steering.splice(0)) {
-      void session.steer(message).catch(e => o.ctx.ui.notify(String(e), 'warning'));
-    }
-    await start;
-    // Pi settles the child prompt before background grandchildren may be ready.
-    while (!signal.aborted && !job.error) {
-      const kids = hooks.children();
-      // A notice is not a read. Live resumes share the owner's ID, not its Job.
-      const ready = kids.filter(k => k.owner === job && k.background && k.settled && !k.consumed && !delivered.has(k));
-      if (ready.length) {
-        for (const k of ready) delivered.add(k);
-        await session.sendCustomMessage(completion(ready), { triggerTurn: true });
+    await session.prompt(prefix + task, { expandPromptTemplates: false });
+    // An agent remains an address while its delegates settle. Mail, including
+    // a question from a child, can resume the conversation before they finish.
+    const box = job.lineage.box;
+    while (box && !signal.aborted && !job.error) {
+      const message = job.delivery?.propose();
+      if (message) {
+        await session.sendCustomMessage(message, { triggerTurn: true });
         continue;
       }
-      if (session.getSteeringMessages().length) {
-        await session.prompt(session.clearQueue().steering.join('\n\n'), { expandPromptTemplates: false });
-        continue;
-      }
-      const waits = kids.filter(k => !k.settled).map(k => k.done);
-      if (!waits.length) break;
+      if (!job.delegates.size) break;
       const changed = Promise.withResolvers<void>();
-      const onQueue = session.subscribe(e => { if (e.type === 'queue_update' && e.steering.length) changed.resolve(); });
-      const stop = () => changed.resolve();
-      signal.addEventListener('abort', stop);
-      try { await Promise.race([...waits, changed.promise]); }
-      finally { onQueue(); signal.removeEventListener('abort', stop); }
+      box.changed = changed.resolve;
+      try { await changed.promise; }
+      finally { box.changed = undefined; }
     }
     if (!signal.aborted && !job.error) {
       if (answer) job.result = answer;
@@ -313,7 +300,7 @@ async function drive(o: ChildOptions, task: string, hooks: Hooks) {
     }
     if (signal.aborted || job.error) session.clearQueue();
     signal.removeEventListener('abort', onAbort);
-    if (!signal.aborted) bridge?.close();
+    job.lineage.box?.close();
     await restore();
   }
 }
@@ -326,8 +313,6 @@ export async function run(o: ChildOptions, task: string, hooks: Hooks) {
     if (j.session) void j.session.abort().catch(() => {});
     timer = setTimeout(deadline.resolve, 5000).unref();
   }
-  // Yield during fan-out rather than delaying every child tool or token.
-  if (!j.session) await setImmediate(undefined, { signal });
   signal.addEventListener('abort', stop, { once: true });
   let finished = false;
   const work = drive(o, task, hooks).finally(() => { finished = true; });

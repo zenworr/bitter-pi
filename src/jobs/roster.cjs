@@ -8,10 +8,10 @@ const { stripTerminalSequences, truncateToWidth, visibleWidth } = require('./hos
 /** @param {Job} x */
 function row(x) {
   const text = stripTerminalSequences((x.label || '').slice(0, 512)).replace(/[\s\p{Cc}\p{Bidi_Control}]+/gu, ' ').trim();
-  const note = x.deliveryError ? 'retry' : x.wake === 'pending' ? 'wake pending'
+  const note = x.wake === 'pending' ? 'notice pending'
     : x.state !== 'running' ? x.state : x.wake === 'enabled' ? 'on exit' : '';
   return {
-    text: text || shortId(x.id) || 'Background job', note, start: x.startedAt, end: x.endedAt,
+    text: text || shortId(x.id) || 'Background job', note, start: x.startedAt ?? x.createdAt, end: x.endedAt,
     deadline: x.state === 'running' || x.state === 'starting' ? x.deadlineAt : undefined,
     timedOut: x.reason === 'timeout',
   };
@@ -19,15 +19,14 @@ function row(x) {
 
 /** @param {ReturnType<typeof row>} item @param {number} width @param {number} now @param {Theme} theme @param {Layout} layout */
 function draw({ text, note, start, end, deadline, timedOut }, width, now, theme, { cell, elapsed }) {
-  const retry = note === 'retry';
-  const icon = retry ? theme.fg('warning', '! ') : timedOut ? theme.fg('warning', '◷ ')
-    : note === 'wake pending' ? theme.fg('thinkingHigh', '◉ ') : theme.fg('accent', '▶ ');
+  const icon = timedOut ? theme.fg('warning', '◷ ')
+    : note === 'notice pending' ? theme.fg('thinkingHigh', '◉ ') : theme.fg('accent', '▶ ');
   const clock = width < 11 ? '' : elapsed((end ?? now) - start).padStart(6);
   const room = width - 10 - clock.length;
   const left = deadline ? elapsed(deadline - now + 999) : '';
   const limit = left && left.length + 7 <= room ? left + ' left  ' : '';
-  const detail = note && (retry || width >= 30) && note.length + 2 + limit.length <= room ? note + '  ' : '';
-  const tail = detail + limit + clock;
+  const detail = note && width >= 30 && note.length + 2 + limit.length <= room ? note + '  ' : '';
+  const tail = clock ? ' ' + detail + limit + clock : '';
   return truncateToWidth(icon + theme.fg('text', cell(text, Math.max(1, width - 2 - visibleWidth(tail)))) + theme.fg('dim', tail), width);
 }
 

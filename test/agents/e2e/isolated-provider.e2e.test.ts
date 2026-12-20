@@ -1,7 +1,7 @@
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
-import { agentCall, project, runPrintMode, toolResults } from '../helpers/print-mode-runner.ts';
+import { relay, agentCall, project, runPrintMode, toolResults } from '../helpers/print-mode-runner.ts';
 
 it('runs an isolated child on a provider registered only by a parent extension', async () => {
   const workspace = project({ rememberAgents: false });
@@ -20,7 +20,7 @@ it('runs an isolated child on a provider registered only by a parent extension',
   `);
   // Isolation must still suppress delegation, even though the profile opts in.
   workspace.profile('solo', 'isolated: true\nmodel: local-review/reader\ntools: read\nallowed_subagents: all');
-  const call = agentCall({ subagent_type: 'solo', description: 'review', prompt: 'Review.', run_in_background: false });
+  const call = agentCall({ subagent_type: 'solo', description: 'review', prompt: 'Review.', notify: false });
   // Pi refreshes availability asynchronously after native provider registration.
   const ready = Promise.withResolvers<void>();
   const run = await runPrintMode({
@@ -31,11 +31,11 @@ it('runs an isolated child on a provider registered only by a parent extension',
     },
     async respond(ctx) {
       await ready.promise;
-      return toolResults(ctx)[0] ?? call;
+      return relay(ctx,call);
     },
   });
   expect(run.results).toHaveLength(1);
-  expect(run.results[0]).toContain('Status: completed');
-  expect(run.responseText).toMatch(/local-review\/reader: read$/);
-  expect(run.modelCalls).toBe(2); // Only the parent uses the default faux provider.
+  expect(run.waited[0]).toContain('"state":"completed"');
+  expect(JSON.parse(run.responseText).results[0].result).toMatch(/local-review\/reader: read$/);
+  expect(run.modelCalls).toBe(3); // Only the parent uses the default faux provider.
 });

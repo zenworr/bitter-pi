@@ -5,11 +5,11 @@ import {
 } from '@earendil-works/pi-coding-agent';
 import type { ChildOptions } from './types.ts';
 import { prompt, scopedRules } from './prompt.ts';
+import { exclusions, legacyExcludes } from '../shared/exclusions.ts';
 import { builtins } from './profiles.ts';
 import { describe, editConstraint, introduction } from '../system/index.ts';
 
-const reserved = ['agent', 'agent_result', 'agent_steer', 'agent_stop',
-  'agent_history', 'parent_history'];
+const reserved = ['agent_run', 'processes', 'send', 'wait', 'stop'];
 
 export async function scope(o: ChildOptions, systemPrompt = prompt(o)) {
   const { ctx, job: { profile, isolated }, resetHistory } = o;
@@ -31,9 +31,12 @@ export async function scope(o: ChildOptions, systemPrompt = prompt(o)) {
     if (entry.startsWith('+')) deny.delete(entry.slice(1));
   }
   for (const entry of cli.tools ?? []) if (entry.startsWith('-')) deny.add(entry.slice(1));
-  for (const name of cli.excludeTools ?? []) deny.add(name);
   for (const name of profile.disallowedTools ?? []) deny.add(name);
+  for (const name of exclusions([...deny])) deny.add(name);
+  for (const name of cli.excludeTools ?? []) deny.add(name);
+  for (const name of legacyExcludes) deny.add(name);
   const injected = isolated ? [] : o.customTools.map(tool => tool.name);
+  if (!isolated && (o.job.parentHistory || injected.includes('agent_run'))) injected.push('history');
   for (const name of reserved) if (!injected.includes(name)) deny.add(name);
   const requested = profile.tools ?? builtins;
   for (const name of [...builtins, 'powershell']) if (cli.noBuiltinTools || !requested.includes(name)) deny.add(name);
@@ -46,11 +49,10 @@ export async function scope(o: ChildOptions, systemPrompt = prompt(o)) {
     systemPrompt += '\n\n' + editConstraint;
   }
 
-  const bridge = disabled ? undefined : o.job.bridge;
   let session: AgentSession;
   let unsubscribe: (() => void) | undefined;
   function gate(pi: ExtensionAPI) {
-    bridge?.install(pi);
+    o.install?.(pi);
     if (o.parentTools) pi.on('before_agent_start', ({ systemPromptOptions: opts }) => {
       // System keeps capabilities after the cwd boundary. Rebuild them for the child’s own tools.
       if (opts.customPrompt?.startsWith(introduction + '\n\n')) describe(pi, opts, true);
@@ -93,7 +95,7 @@ export async function scope(o: ChildOptions, systemPrompt = prompt(o)) {
         unsubscribe?.();
         void resetHistory().catch(() => {});
       });
-      return bridge;
+
     },
     narrow(child: AgentSession) {
       if (disabled && !cli.tools) return;

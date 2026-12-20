@@ -93,11 +93,10 @@ module.exports = function display(tui) {
     return card(title, (text, theme, expanded, args) => {
       const { path, count } = JSON.parse(text);
       if (!Number.isSafeInteger(count) || count < 0 || typeof path !== 'string') throw Error();
-      const who = clean(args.agent_id);
-      const alias = who && !/^[a-f\d]{8}-/i.test(who) ? ` @${who.replace(/^@/, '')}` : '';
-      const head = theme.fg('success', '✓ ') + theme.fg('accent', title) + theme.fg('muted', `${alias} · ${digits(count)} ${count === 1 ? 'row' : 'rows'}`);
+      const who = clean(args.id);
+      const head = theme.fg('success', '✓ ') + theme.fg('accent', title) + theme.fg('muted', ` · ${digits(count)} ${count === 1 ? 'row' : 'rows'}`);
       if (!expanded) return single(head);
-      const target = (alias ? '' : who) || plain(args.session);
+      const target = who || plain(args.session);
       return new Text([head, target && theme.fg('muted', target), theme.fg('dim', plain(path))].filter(Boolean).join('\n'), 0, 0);
     });
   }

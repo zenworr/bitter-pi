@@ -1,6 +1,7 @@
 'use strict';
-const { mkdtempSync, createWriteStream, rmSync } = require('node:fs');
-const { tmpdir } = require('node:os');
+const { createWriteStream } = require('node:fs');
+const { rm } = require('node:fs/promises');
+const { privateDir } = require('../shared/disk.cjs');
 const { join } = require('node:path');
 const { randomBytes } = require('node:crypto');
 /** @import { Writable } from 'node:stream' */
@@ -9,6 +10,7 @@ const { randomBytes } = require('node:crypto');
 /** @param {JobOutput} x @param {unknown} error */
 function failed(x, error) {
   x.file = undefined;
+  x.incomplete = true;
   x.fileError = error instanceof Error ? error.message : String(error);
 }
 
@@ -18,12 +20,12 @@ function outputFiles({ open = createWriteStream } = {}) {
   /** @type {string | undefined} */ let dir;
   /** @param {string} id */
   function path(id) {
-    dir ??= mkdtempSync(join(tmpdir(), 'pi-background-'));
+    dir ??= privateDir('jobs');
     return join(dir, `${id}-${randomBytes(4).toString('hex')}.log`);
   }
   /** @param {string} [file] */
-  function remove(file) {
-    if (file) rmSync(file, { force: true });
+  async function remove(file) {
+    if (file) await rm(file, { force: true });
   }
   return {
     /** @param {JobOutput} x @returns {OutputStream} */
@@ -46,7 +48,7 @@ function outputFiles({ open = createWriteStream } = {}) {
         const partial = x.file;
         failed(x, e);
         resume();
-        remove(partial);
+        void remove(partial).catch(console.error);
       });
       /** @type {Promise<void>} */
       const closed = new Promise(resolve => s.once('close', resolve));
@@ -63,9 +65,10 @@ function outputFiles({ open = createWriteStream } = {}) {
       };
     },
     remove,
-    clear() {
-      if (dir) rmSync(dir, { recursive: true, force: true });
+    async clear() {
+      const old = dir;
       dir = undefined;
+      if (old) await rm(old, { recursive: true, force: true });
     },
   };
 }

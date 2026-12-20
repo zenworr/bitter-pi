@@ -67,7 +67,6 @@ function verifyOutput(j, windows, home) {
   assert(j.outputFile.startsWith(home + sep));
   const log = readFileSync(j.outputFile, 'utf8');
   assert.equal(log.length, j.bytes);
-  assert.equal(j.cursor, j.bytes);
   assert(j.output && log.endsWith(j.truncated ? j.output + '\n' : j.output));
   assert.equal(j.bytes % 8192, 0);
   for (let p = 0; p < log.length; p += 8192) {
@@ -145,14 +144,14 @@ async function measure({ agents, jobs, samples, cwd, agentDir, home }) {
   const watchdog = setTimeout(() => { throw Error(`Barrier stalled: ${waves.map(w => w.seen.size)}`); }, 90000);
   try {
     await session.bindExtensions({ mode: 'tui', uiContext: runner.getUIContext(), onError: e => failures.push(e) });
-    const workers = await Promise.all(Array.from({ length: agents }, (_, i) => tool('agent', {
-      prompt: `task-${i}`, description: `task-${i}`, subagent_type: 'general-purpose', run_in_background: true,
+    const workers = await Promise.all(Array.from({ length: agents }, (_, i) => tool('agent_run', {
+      prompt: `task-${i}`, description: `task-${i}`, subagent_type: 'general-purpose', notify: false,
     })));
     if (agents) await waves[0].ready.promise;
     const handles = await Promise.all(Array.from({ length: jobs }, () =>
       tool('job_run', { command, timeoutSeconds: 60 })));
     process.permission.drop?.('child');
-    const status = () => Promise.all(handles.map(({ id }) => tool('job_read', { id, view: 'status' })));
+    const status = async () => handles.length ? (await tool('wait', { completionOf: handles.map(j => j.id), timeout_ms: 0 })).results : [];
     while ((await status()).some(j => !j.bytes && j.state !== 'finished')) await delay(5);
 
     // Synchronize BETWEEN prompts only. Pi never waits on the barrier in the timed parent path.
@@ -177,14 +176,14 @@ async function measure({ agents, jobs, samples, cwd, agentDir, home }) {
     writeFileSync('stop', '');
     if (agents) await waves.at(-1).ready.promise;
     waves.at(-1).release.resolve();
-    const results = agents ? await tool('agent_result', { agent_id: workers.map(w => w.id), wait: true }) : [];
+    const results = agents ? (await tool('wait', { completionOf: workers.map(w => w.id) })).results : [];
     assert.equal(results.length, agents);
     assert.equal(faux.state.callCount, calls);
     const entries = sm.getEntries();
     const charges = entries.filter(e => e.type === 'usage' && e.kind === 'subagent');
     const tokens = results.map((r, i) => {
       assert.equal(r.id, workers[i].id);
-      assert.equal(r.status, 'completed', r.error);
+      assert.equal(r.state, 'completed', r.error);
       assert.equal(r.result, `done:task-${i}`);
       assert.equal(r.toolUses, rounds);
       const record = entries.findLast(e => e.customType === 'subagents:record' && e.data.id === r.id).data;
@@ -202,9 +201,9 @@ async function measure({ agents, jobs, samples, cwd, agentDir, home }) {
     });
     assert.deepEqual(charges.map(e => e.usage.totalTokens).sort(), tokens.sort());
 
-    for (const { id } of handles) verifyOutput(await tool('job_read', { id, waitSeconds: 10 }), windows, home);
-    const inventory = await tool('job_list', {});
-    assert.equal(inventory.count, jobs);
+    for (const { id } of handles) verifyOutput((await tool('wait', { completionOf: id, timeout_ms: 10000 })).results[0], windows, home);
+    const inventory = await tool('processes', {});
+    assert.equal(inventory.count, 1 + agents + jobs);
     assert(!readFileSync(inventory.path, 'utf8').includes('"state":"running"'));
     const busy = windows.filter(w => agents && w.writers.size === jobs && w.reads === agents);
     const fullOverlap = busy.length;

@@ -13,22 +13,23 @@ export type Watch = (listener?: (jobs: RecordData[]) => void) => void;
 const tabs = ['Runs', 'Profiles', 'Settings'];
 const groups = ['Running', 'Queued', 'Finished'];
 const group = (j: RecordData) => j.status === 'running' ? 0 : j.status === 'queued' ? 1 : 2;
-const time = (j: RecordData) => j.completedAt ?? j.startedAt;
+const time = (j: RecordData) => j.completedAt ?? j.startedAt ?? j.invokedAt ?? 0;
 export function duration(j: RecordData, now: number) {
   const end = j.completedAt ?? (active(j) && now >= 0 ? now : undefined);
-  return end == null ? undefined : elapsed(end - j.startedAt);
+  return end == null || j.startedAt == null ? undefined : elapsed(end - j.startedAt);
 }
-// A refresh can be a no-op (e.g. detach); don't re-sort saved history or
+// A refresh can be a no-op; don't re-sort saved history or
 // invalidate the frame then. Only in-flight jobs have changing counters.
 function observe(j: Job) {
-  const { status, startedAt, completedAt, background, turns, runTokens, runTools, lastTool, contextPercent, detached, model } = j;
+  const { status, startedAt, completedAt, turns, runTokens, runTools, lastTool, contextPercent, model } = j;
   const cost = j.ownUsage?.cost?.total, total = j.usage?.totalTokens, settled = j.settled;
   return () => j.status !== status || j.startedAt !== startedAt || j.completedAt !== completedAt
-    || j.background !== background || j.turns !== turns
+    || j.turns !== turns
     || j.runTokens !== runTokens || j.runTools !== runTools || j.lastTool !== lastTool || j.contextPercent !== contextPercent
-    || j.settled !== settled || j.detached !== detached || j.model !== model || j.ownUsage?.cost?.total !== cost || j.usage?.totalTokens !== total;
+    || j.settled !== settled || j.model !== model || j.ownUsage?.cost?.total !== cost || j.usage?.totalTokens !== total;
 }
 const clean = (s: string) => line(s.slice(0, 512).toWellFormed()) + (s.length > 512 ? '…' : '');
+const countOf = (n: number, unit: string, value = String(n)) => `${value} ${unit}${n === 1 ? '' : 's'}`;
 const clamp = (n: number, max: number) => Math.max(0, Math.min(n, max));
 // Keep an active child in the active section even if its owner already finished.
 // Within each section, emit siblings immediately below their parent.
@@ -77,7 +78,7 @@ function details(ctx: Context, item: Item | undefined, settings: Settings, width
     if (value == null || value === '') return;
     const title = theme.fg('muted', key);
     const text = theme.fg('text', format(value));
-    if (key.length > size) rows.push(title, '  ' + text);
+    if (key.length > size || visibleWidth(text) + size + 2 > width) rows.push(title, text);
     else rows.push(theme.fg('muted', cell(key, size)) + '  ' + text);
   }
   if (!item) {
@@ -94,21 +95,23 @@ function details(ctx: Context, item: Item | undefined, settings: Settings, width
   } else {
     const j = item;
     const [color, icon] = mark[j.status] ?? mark.stopped;
-    const clock = duration(j, now) ?? 'started ' + new Date(j.startedAt).toLocaleTimeString();
-    const mode = j.background == null ? '' : j.background ? 'background · ' : 'foreground · ';
-    rows.push(theme.fg(color, `${icon} ${j.status}`) + theme.fg('muted', ` · ${mode}${clock}`), clean(j.description));
+    const clock = duration(j, now) ?? (j.startedAt != null ? 'started ' + new Date(j.startedAt).toLocaleTimeString()
+      : j.invokedAt != null ? 'accepted ' + new Date(j.invokedAt).toLocaleTimeString() : '');
+    rows.push(theme.fg(color, `${icon} ${j.status}`) + (clock ? theme.fg('muted', ` · ${clock}`) : ''), clean(j.description));
+    field('ID', j.id);
+    field('Invocation', j.invocation);
     if (isLive(j)) field('Parent', j.owner && label(j.owner));
     field('Error', j.error);
     field(j.status === 'steered' ? 'Wrapped up' : 'Stopped', j.stopReason ?? j.limit);
     if (isLive(j)) {
       if (j.maxMinutes) field('Time limit', elapsed(j.maxMinutes * 60000) + ' + ' + elapsed(60000) + ' wrap-up');
       field('Last tool', j.lastTool);
-      field('This run', [j.turns + ' turns', j.runTools != null && j.runTools + ' tools',
-        j.runTokens != null && short(j.runTokens) + ' tokens'].filter(Boolean).join(' · '));
+      field('This run', [countOf(j.turns, 'turn'), j.runTools != null && countOf(j.runTools, 'tool'),
+        j.runTokens != null && countOf(j.runTokens, 'token', short(j.runTokens))].filter(Boolean).join(' · '));
       if (j.contextPercent != null) field('Context', Math.round(j.contextPercent) + '%');
-      field('Model', j.model && [j.model.provider, j.model.id].filter(Boolean).join('/'));
-      field('Thinking', j.thinking);
     }
+    field('Model', isLive(j) && j.model ? [j.model.provider, j.model.id].filter(Boolean).join('/') : j.modelId);
+    field('Thinking', j.thinking);
     field('Lifetime tools', j.toolUses);
     const own = j.ownUsage, total = j.usage;
     if (own || total) {
@@ -122,10 +125,9 @@ function details(ctx: Context, item: Item | undefined, settings: Settings, width
       const align = (row: string[]) => row[0].padEnd(12) + row.slice(1).map(s => s.padStart(12)).join('  ');
       rows.push(theme.bold(align(headers)), ...table.map(align));
     }
-    field('Profile', j.type);
-    field('ID', j.id);
-    field('Session', j.sessionFile);
     field('Result', j.result);
+    field('Profile', j.type);
+    field('Session', j.sessionFile);
   }
   return rows.flatMap(row => visibleWidth(row) <= width ? row : wrapTextWithAnsi(row, Math.max(2, width)));
 }
@@ -223,9 +225,9 @@ export function pick(ctx: Context, app: API, actions: (item: Item) => string[],
         const tools = j.toolUses;
         rows.push(theme.fg('muted', '  ' + [j.status, live?.owner && label(live.owner), live?.lastTool,
           app.settings.showModel && live?.model && `${live.model.id}:${live.thinking ?? 'off'}`,
-          live && live.turns + (live.turns === 1 ? ' turn' : ' turns'), tools != null && tools + (tools === 1 ? ' lifetime tool' : ' lifetime tools'),
+          live && countOf(live.turns, 'turn'), tools != null && countOf(tools, 'lifetime tool'),
           live?.contextPercent != null && Math.round(live.contextPercent) + '% ctx',
-          app.settings.showCost && cost && money(cost), j.background != null && (j.background ? 'background' : 'foreground'),
+          app.settings.showCost && cost && money(cost), j.invocation && `run ${j.invocation}`,
           width < 40 && j.description].filter(Boolean).map(s => clean(String(s))).join(' · ')));
       }
       return rows;
@@ -253,7 +255,7 @@ export function pick(ctx: Context, app: API, actions: (item: Item) => string[],
         rows.push(theme.fg('warning', 'Run changed or no longer available.'));
         help = 'Esc back';
       } else if (item || tab === 2) {
-        page = clamp(h - 8, 18) || 1;
+        page = clamp(h - 10, 18) || 1;
         body ??= raw ? wrapTextWithAnsi(raw, Math.max(2, width)) : details(ctx, item, app.settings, width, theme, now);
         maxScroll = Math.max(0, body.length - page);
         scroll = clamp(scroll, maxScroll);
@@ -274,7 +276,7 @@ export function pick(ctx: Context, app: API, actions: (item: Item) => string[],
           help = width < 36 ? (cycle ? '←→  ' : '') + '↵  ↑↓  Esc'
             : cycle + (narrow ? '↵  ↑↓' : 'Enter  ↑↓ scroll') + extra + '  Esc back';
         }
-        if (maxScroll && !narrow) rows[0] += dim(`  ${scroll + 1}–${scroll + page}/${body.length}`);
+        if (maxScroll) rows[0] += dim(`  ${scroll + 1}–${scroll + page}/${body.length}`);
       } else {
         page = clamp(h - (tab ? 7 : 10), 14) || 1;
         rows.push(...list(width, now));

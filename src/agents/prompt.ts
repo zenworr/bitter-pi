@@ -32,14 +32,14 @@ export function prompt({ ctx, job: { profile }, cwd, parentPrompt }: ChildOption
   const { prompt: role, name } = profile;
   const append = profile.promptMode === 'append';
   const parts = [append && (parent(ctx, parentPrompt) || 'You are a general-purpose coding agent.'), `<active_agent name="${name}"/>`,
-    !append && 'You are a pi coding agent sub-agent.', `# Environment\nWorking directory: ${cwd}\nPlatform: ${process.platform}`];
+    !append && 'You are a subagent running inside Pi.', `# Environment\nWorking directory: ${cwd}\nPlatform: ${process.platform}`];
   if (role.trim()) parts.push(append ? `<agent_instructions>\n${role}\n</agent_instructions>` : role);
   return parts.filter(Boolean).join('\n\n');
 }
 
 export function inherited(job: Job): string {
   if (!job.isolated || !job.inheritContext || !job.parentHistory) return '';
-  if (job.profile.disallowedTools?.includes('parent_history')) return '';
+  if (job.profile.disallowedTools?.includes('history')) return '';
   const { manager, leaf, session } = job.parentHistory;
   if (!leaf || session !== manager.getSessionId() || manager.getEntry(leaf.id) !== leaf) return '';
   const parts: string[] = [];

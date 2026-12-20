@@ -1,6 +1,6 @@
 'use strict';
-const { mkdtemp, rm, writeFile } = require('node:fs/promises');
-const { tmpdir } = require('node:os');
+const { rm, writeFile } = require('node:fs/promises');
+const { privateDir } = require('./disk.cjs');
 const { join } = require('node:path');
 
 /** @param {string} dir */
@@ -20,7 +20,8 @@ function snapshots(name) {
     const run = (controller ??= new AbortController()).signal;
     const active = signal ? AbortSignal.any([signal, run]) : run;
     active.throwIfAborted();
-    const file = mkdtemp(join(tmpdir(), `pi-${name}-`)).then(async dir => {
+    const file = Promise.resolve().then(async () => {
+      const dir = privateDir(name);
       try {
         const path = join(dir, `${name}.jsonl`);
         const count = await fill(path, active);

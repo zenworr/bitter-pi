@@ -1,4 +1,7 @@
-import { isChild } from '../src/shared/children.ts';
+import { join as processes } from '../src/shared/processes.ts';
+import * as mail from '../src/shared/mail.ts';
+import { processCard } from '../src/shared/cards.ts';
+import { isChild, launchTurns } from '../src/shared/children.ts';
 import { bashEnv, claimWorker, registerWorkers } from '../src/shared/workers.ts';
 import { createRequire } from 'node:module';
 import { readdirSync } from 'node:fs';
@@ -11,7 +14,7 @@ import { DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, truncateHead, truncateTail } from
 // Pi supplies the SDK even on a bare Git install. Node loads the synchronous Jobs
 // graph natively. Refresh only our own files; existing sessions retain their graph.
 let runtime: Promise<typeof import('../src/jobs/program.ts')> | undefined;
-export const host = { bashEnv, claimWorker, loadProgram: () => runtime ??= import('../src/jobs/program.ts'),
+export const host = { launchTurns, processCard, processes, mail, bashEnv, claimWorker, loadProgram: () => runtime ??= import('../src/jobs/program.ts'),
   loadActivity: () => import('../src/shared/activity.ts'), visibleWidth, wrapTextWithAnsi, Type, registerSessionResourceCleanup, Text, TruncatedText, sliceByColumn, stripTerminalSequences, truncateToWidth,
   DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, truncateHead, truncateTail };
 const load = createRequire(import.meta.url);

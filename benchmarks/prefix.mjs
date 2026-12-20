@@ -123,7 +123,7 @@ function check(rows, all) {
   assert.equal(envelope.tools, undefined); // Declarations are in the measured input.
   const names = initial[0].tools.map(t => t.name);
   assert(names.includes('read') && names.includes('codemode'));
-  for (const name of ['agent', 'job_run', 'compact', 'history', 'archive', 'session'])
+  for (const name of ['agent_run', 'job_run', 'processes', 'send', 'wait', 'stop', 'compact', 'history', 'archive', 'session'])
     assert.equal(names.includes(name), all, name);
   let previous = [], lastBody;
   return rows.map(({ step, json, zstdBytes }, i) => {

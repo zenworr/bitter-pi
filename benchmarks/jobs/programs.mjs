@@ -60,7 +60,7 @@ export async function programs({ name, smoke, mcp, reads, sleepMs, open, probe, 
   async function finish(r, cancel = false) {
     if (cancel) {
       r.cancel = now();
-      assert((await root.tool('job_cancel', { id: r.id })).changed);
+      assert.equal((await root.tool('stop', { id: r.id })).id, r.id);
     }
     const j = await root.finish(r.id, cancel ? 'cancelled' : 'completed');
     r.end = now();
@@ -109,10 +109,10 @@ export async function programs({ name, smoke, mcp, reads, sleepMs, open, probe, 
     assert.equal(total, reads * row.concurrent);
     assert.equal(probe.sleeps, (reads - 1) * row.concurrent);
   }
-  const inventory = await root.tool('job_list', {});
+  const inventory = await root.tool('processes', {});
   assert(!readFileSync(inventory.path, 'utf8').includes('"state":"running"'));
   assert.equal(Number(process.env.PI_CODEMODE_MAX_WORKERS), 11);
-  row.retained = inventory.count;
+  row.retained = inventory.count - 1;
   assert.equal(row.retained, runs.length);
   row.settled = await snapshot();
   row.settled.liveWorkers = started - exited;

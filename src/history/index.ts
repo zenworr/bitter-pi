@@ -1,17 +1,16 @@
 import { randomUUID } from 'node:crypto';
 import type { BigIntStats } from 'node:fs';
-import { lstat, mkdtemp, open, rename, rm, type FileHandle } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { lstat, open, rename, rm, type FileHandle } from 'node:fs/promises';
+import { privateDir } from '../shared/disk.cjs';
+import { join, dirname } from 'node:path';
 import { setImmediate } from 'node:timers/promises';
 import { registerSessionResourceCleanup } from '@earendil-works/pi-ai';
 import type { ExtensionAPI, ExtensionContext, SessionEntry } from '@earendil-works/pi-coding-agent';
-import { Type } from 'typebox';
+import { registerHistory } from '../shared/history-tool.ts';
 
 import { ancestors, walk } from '../shared/branch.ts';
-import { transcript, transcriptDescription } from '../shared/transcript.ts';
+import { transcript } from '../shared/transcript.ts';
 import { addHistoryNote } from '../shared/history-note.ts';
-import { transcriptCard } from '../shared/activity.ts';
 
 type Manager = ExtensionContext['sessionManager'];
 
@@ -80,7 +79,7 @@ async function snapshot(
     if (base && !pending.length) return { ...base, leaf };
     if (!base && old) await discard(old);
     const stats = { count: base?.count ?? 0 };
-    dir = base?.dir ?? (await mkdtemp(join(tmpdir(), 'pi-history-')));
+    dir = base?.dir ?? privateDir('history');
     // Reuse the original descriptor: the path stays read-only even while appending.
     handle = base?.handle ?? (await open(filename(dir), 'wx', 0o400));
     // The branch walk accumulated newest first. Reverse in place, not in another array.
@@ -151,7 +150,7 @@ export function historyFiles(idleMs = 120_000) {
     const file = await build.catch(() => undefined);
     if (!file) return;
     if (!keep || idle || epoch !== generation) return discard(file);
-    const dir = join(tmpdir(), 'pi-history-' + randomUUID());
+    const dir = join(dirname(file.dir), 'history-' + randomUUID());
     try {
       await rename(file.dir, dir);
     } catch {
@@ -183,6 +182,12 @@ export default function history(pi: ExtensionAPI) {
   let release: (() => void) | undefined;
   pi.on('session_start', (_, ctx) => {
     release?.();
+    registerHistory(pi, ctx, {
+      current(call, context, signal) {
+        const owner = call.slice(0, Math.max(0, call.lastIndexOf('/')));
+        return files.get(owner, context.sessionManager, signal);
+      },
+    });
     const id = ctx.sessionManager.getSessionId();
     release = registerSessionResourceCleanup((session) => {
       if (!session || session === id) {
@@ -202,21 +207,5 @@ export default function history(pi: ExtensionAPI) {
   });
   pi.on('tool_execution_end', (e) => {
     if (e.toolName === 'codemode') return files.close(e.toolCallId, !e.isError);
-  });
-  pi.registerTool({
-    ...transcriptCard('History'),
-    name: 'history',
-    label: 'History',
-    promptGuidelines: ['The path returned by history expires at the end of the run (in Code Mode, at script end).'],
-    description: `Transcript of the current conversation branch. ${transcriptDescription}`,
-    parameters: Type.Object({}),
-    outputSchema: Type.Object({ path: Type.String(), count: Type.Integer() }),
-    async execute(call, _args, signal, _update, ctx) {
-      // Pi ToolCallEventBase specifies nested IDs as <parent id>/<n>.
-      const owner = call.slice(0, Math.max(0, call.lastIndexOf('/')));
-      const structuredContent = await files.get(owner, ctx.sessionManager, signal);
-      const content = owner ? [] : [{ type: 'text' as const, text: JSON.stringify(structuredContent) }];
-      return { content, details: {}, structuredContent };
-    },
   });
 }

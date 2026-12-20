@@ -2,25 +2,23 @@ import { isDeepStrictEqual } from 'node:util';
 import { Check } from 'typebox/value';
 
 function normalize(name, args) {
-  if (name === 'agent') {
+  if (name === 'agent_run') {
     delete args.description; // UI only; required by the schema
     if (args.resume) {
       delete args.subagent_type; // ignored on resume
-      args.resume = args.resume.toLowerCase();
     } else args.subagent_type = args.subagent_type?.toLowerCase();
     if (args.isolated === false) delete args.isolated;
     if (args.inherit_context === false) delete args.inherit_context;
-    if (args.run_in_background === true) delete args.run_in_background;
+    if (args.notify === true) delete args.notify;
   }
-  if (name === 'agent_result') {
-    if (args.wait === true) args.wait = 'all';
-    if (args.wait === false) delete args.wait;
-    if (args.wait === undefined && args.timeout_ms === 0) delete args.timeout_ms;
-    if (Array.isArray(args.agent_id)) args.agent_id = args.agent_id.map(s => s.toLowerCase()).sort();
+  if (name === 'wait' && args.completionOf) {
+    if (args.mode === 'all') delete args.mode;
+    args.completionOf = [args.completionOf].flat().sort();
   }
-  if (typeof args.agent_id === 'string') args.agent_id = args.agent_id.toLowerCase();
-  if (name === 'job_run' && args.wakeOnExit === false) delete args.wakeOnExit;
-  if (name === 'job_read' && args.cursor === 0) delete args.cursor;
+  if (name === 'job_run') {
+    if (args.notify === false) delete args.notify;
+    if (args.stdin === false) delete args.stdin;
+  }
   return args;
 }
 
@@ -29,7 +27,6 @@ export function choice({ id, call }, calls, tools) {
   const tool = tools.find(t => t.name === call.name);
   const args = structuredClone(calls[0].arguments);
   if (!tool || !Check(tool.parameters, args)) return false;
-  if (call.name === 'job_read' && args.view !== undefined && args.cursor !== undefined) return false;
   const gold = structuredClone(call.arguments);
   if (call.name === 'job_run') {
     if (args.label && /[\x00-\x1f\x7f-\x9f]/.test(args.label)) return false;

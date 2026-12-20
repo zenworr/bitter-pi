@@ -1,162 +1,179 @@
-# Agents
+# Working with subagents
 
-Pi can delegate a task to a subagent while you keep working in the main conversation. Each subagent has its own Pi session. By default, the main agent gets a notification when the subagent finishes.
+A subagent is another Pi session working on a task you give it. You can keep talking to the main agent while the subagent works. Both can see the same project files, but each has its own conversation.
 
-You can start with the built-in `general-purpose` subagent. It uses the parent’s instructions but doesn’t see the conversation unless the parent shares it. To give an agent a particular role, model or set of tools, create a [profile](#profiles).
+> Ask another agent to review the checkout fix. Send it the bug report but leave out our discussion. I want to know whether the change makes sense on its own.
 
-## Following a run
+Pi can start this review with the built-in `general-purpose` agent. It gets the main agent’s instructions and the assignment. It doesn’t get the conversation unless the caller [shares it](#instructions-and-conversation-access).
 
-Open `/agents` to see live and saved runs on this branch. Press Enter on a run, then use ← and → to choose an action. You can send a message, stop the agent, move it to the background or resume a finished conversation. Esc goes back. Outside the menu, Ctrl+B moves foreground work to the background.
+## Follow a review in the terminal
 
-Press `v` for run details and usage or `c` to read the conversation. In the conversation viewer, ← and → select a message, ↑ and ↓ scroll, and `c` copies the selected preview. Previews and copies stop at 16,384 characters. Pi may shorten tool results further.
+Type `/agents` to see live and saved runs on the current branch of the conversation. Select a run and press Enter. Use ← and → to choose an action. You can send a message, stop the run or resume a finished conversation. Esc goes back.
 
-Tab or ← and → switch between Runs, Profiles and Settings. To start a run yourself, select a profile and choose **Message**. To edit profiles or settings, use the files described below.
+- Press `c` in the details view to read the conversation. Use ← and → to select a message, ↑ and ↓ to scroll and `c` to copy the preview. Previews and copies stop at 16,384 characters. Pi may shorten tool results further.
+- Press `v` in the details view to see a JSON snapshot of the run.
+- Use Tab or ← and → to switch between Runs, Profiles and Settings. To start a task yourself, select a profile and choose **Message**.
 
-A saved answer remains available on the branch that launched the agent, even after you restart Pi. To read or resume the conversation, you’ll also need the subagent’s session file.
+The panel above the editor shows running (●) and queued (○) agents alongside [background jobs](jobs.md). Counts for turns (↻), tools, tokens and elapsed time start at the latest launch or resume. The context percentage comes from the latest usable model response, so it can lag behind tool results. Open `/agents` for tool names and lifetime totals.
 
-### Reading the activity panel
+By default, the reviewer sends a completion notice. Press Ctrl+O to expand it. If several agents report back together, you’ll see who sent each message.
 
-The panel above the editor shows running (●) and queued (○) agents alongside [background jobs](jobs.md). By default, it shows details for background agents and just the names of foreground agents. Set `widgetMode` to `"all"` for details on both or `"off"` to hide the panel.
+## Start a review from a script
 
-The counts for turns (↻), tool calls (⚙), tokens and elapsed time start at the last launch or resume. The context percentage comes from the latest usable model response, so it can lag behind tool results. A dash means Pi doesn’t have a reading yet. Open `/agents` for individual tool names and lifetime usage.
+In Pi’s Code Mode, the model can call tools from JavaScript. For example, this script starts a review and returns the answer. It assumes the project has uncommitted changes and the built-in profile is available.
 
-Expand a completion notice to preview the answer. The symbols indicate success (✓), error (✗), time limit (◷) or cancellation (○).
-
-## Profiles
-
-A profile is a Markdown file. The settings at the top tell Pi how to run the agent. The body gives the agent its instructions.
-
-For example, to create a reviewer that can read code but can’t edit files, save this as `~/.pi/agent/agents/reviewer.md`. Replace the model IDs with ones you use in Pi:
-
-```md
----
-description: Check a change against its original requirements.
-model: [provider/primary, provider/alternate]
-tools: read, grep, find, ls
-extensions: false
-skills: false
----
-Report concrete discrepancies with file references. Do not edit files.
+```js
+const review = await tools.agent_run({
+  subagent_type: "general-purpose",
+  description: "Review the checkout fix",
+  prompt: "Check the changes in git diff for duplicate orders. Don’t edit any files."
+})
+return await tools.wait({ completionOf: review.id })
 ```
 
-The filename gives this profile the name `reviewer`. You can override it with `name` or disable it with `enabled: false`. Reload Pi after editing the files.
+`agent_run` returns `{ id, invocation }` as soon as Pi accepts the task, even if it has to queue. Omit the `wait` call to keep working and get the completion notice later. If you have [profiles](#profiles) of your own, use one of their names for `subagent_type`.
 
-Pi reads profiles from these directories in order. If two profiles have the same name, the later one wins.
+| Launch option | Meaning |
+| --- | --- |
+| `prompt`, `description` | The assignment and a short description for the terminal. Both are required. |
+| `subagent_type` or `resume` | Profile name for a new agent or ID of a finished agent. |
+| `name` | Optional display name. Names can repeat, so use the ID for follow-ups. |
+| `model`, `thinking` | Model ID and reasoning effort. [Profile settings](#choosing-a-model) take precedence. |
+| `inherit_context`, `isolated` | Share a snapshot of the conversation or limit the agent to built-in tools. Both default to false. |
+| `notify` | Send a completion notice to the caller. Defaults to true for agents and false for jobs. |
+| `max_minutes` | After this many minutes, Pi asks the agent to finish. It stops the agent one minute later if necessary. Omit for no deadline. |
 
-1. `~/.pi/agent/agents/`
-2. `.agents/agents/` in a trusted project
-3. `.pi/agents/` in a trusted project
+## Messages and questions
 
-Adding any profile file hides `general-purpose`, even if the file is disabled or invalid. Unknown fields disable a profile.
+Suppose the reviewer needs to know whether the checkout still supports guest orders. It can ask the main agent with `send({ to: parentId, input: "Do we still support guest orders?" })`. The main agent replies with `send` addressed to the reviewer’s ID. Two subagents can also exchange findings directly.
 
-### Choosing a model
+A successful `send` means the message was accepted. An agent that’s busy receives unclaimed messages after its current tools finish. An idle main conversation can wake up and start a billable turn. A finished reviewer won’t restart for a message. Use [resume](#resuming-a-conversation) instead.
 
-The reviewer uses the first model unless the caller chooses the second. Pi won’t retry with the second model if the first fails. To require a particular model, use `model: provider/id`. Omit `model` to use the parent’s model unless the caller supplies a full provider/model ID.
+Choose what to wait for based on whether the other agent might need an answer:
 
-A profile can also set `thinking`, `isolated`, `inherit_context` and `run_in_background`. Values in the profile take precedence over launch arguments. Use `persist_session` to override the default for saving runs.
+| Call | When it returns |
+| --- | --- |
+| `wait()` | The next message or completion notice from anyone. |
+| `wait({ messageFrom: id })` | One message or notice from this sender. |
+| `wait({ completionOf: id })` | The task finishes. Questions won’t interrupt this wait. |
+| `wait({ completionOf: [reviewId, testId] })` | Both the review and the test job finish. |
+| `wait({ completionOf: [reviewId, testId], mode: "any" })` | Either finishes. Remove finished IDs before repeating the call. |
 
-### Instructions and conversation access
+**If the reviewer is waiting for your answer, waiting for the review to finish can block both agents indefinitely.** Wait for a message instead, set a timeout, or let the main agent end its turn. To ask you a question, Pi should ask in the chat and end its turn.
 
-The Markdown body normally replaces the parent’s instructions. Set `prompt_mode: append` to add it to those instructions instead. Pi generates a tool list for the subagent. With [System](context.md#system), the subagent also keeps the Pi documentation index, but not descriptions of tools available only to the parent.
+### Reading a wait result
 
-To share the conversation, set `inherit_context: true`. The subagent can then call `parent_history` to read the conversation as it stood at launch. Resuming the same live session keeps that snapshot. Reopening from disk can’t restore it.
+- `event: "ready"` includes a `message` or `results`. A message has `from`, an agent’s `invocation` when applicable, and either `input` or `completion`. Each message goes to one reader. A reply that arrives between `send` and `wait` in a script is still available.
+- `event: "timeout"` means the wait expired. The work continues. Set `timeout_ms: 0` to check immediately or omit `timeout_ms` to wait indefinitely.
+- `event: "closed"` means the selected sender can’t reply and has no more messages for you.
 
-An isolated subagent has only built-in tools, with no extensions, skills or delegation. If you grant it context, it receives the active conversation as text instead of a `parent_history` tool. **Isolation doesn’t restrict filesystem access.** An agent with Bash can still access local files.
+Use either `messageFrom` or `completionOf`, never both. Only `completionOf` accepts `mode` (`"all"` by default). Its `results` include every selected task in request order, even those still running on timeout or when another task finished first. A failed or cancelled task counts as finished.
 
-### Tools and delegation
-
-- `tools` selects built-ins by exact name. Use a list, a comma-separated string or `[]` for none. Extensions can still add tools unless you set `extensions: false`.
-- `disallowed_tools` blocks exact names, including extension tools. Set `skills: false` to disable skill discovery.
-- Custom profiles can’t delegate by default. Use `allowed_subagents: [reviewer]` to allow a particular profile or `allowed_subagents: all` to allow any profile within the depth limit. Each caller controls only its own subagents.
-
-`maxSubagentDepth` limits how many levels of subagents can delegate to one another. A [JavaScript job](jobs.md#ownership-and-cancellation) can launch subagents with its creator’s delegation rights and depth. With a limit of two, a job started by a first-level subagent can launch an allowed second-level agent. A job started by that second-level agent can’t delegate further.
-
-A program has no conversation to share with its subagents. It must collect their answers before it exits. See [which jobs and agents keep running](jobs.md#ownership-and-cancellation).
+Esc interrupts a wait and leaves the work running. In the main conversation, steering with Enter or RPC `steer` can interrupt a bare `wait()`. For a wait with a target or timeout, steering stays queued.
 
 ## Results and evidence
 
-A background launch returns an ID. The main agent can keep working until a notification arrives or ask for the result by ID. Here’s how to start the [reviewer](#profiles) in Code Mode and wait up to five seconds:
+A completion notice carries a short preview. If it says `truncated: true`, get the full answer with `wait({ completionOf: id })`. Receiving a notice leaves the answer available. Collecting a finished result suppresses its pending notice to that caller. `notify: false` turns off the notice, but the agent can still send messages.
 
-```js
-const run = await tools.agent({
-  subagent_type: "reviewer",
-  description: "Review the parser",
-  prompt: "Check the parser changes against the requirements in SPEC.md."
-})
-if (!run.id) return run
-return await tools.agent_result({ agent_id: run.id, wait: true, timeout_ms: 5000 })
-```
-
-If the wait expires, the reviewer keeps working. To limit the run itself, set `max_minutes` at launch. Pi asks the agent to finish at that point and stops it one minute later if it’s still running. Use `agent_steer` to send a message or `agent_stop` to cancel the run and its descendants.
-
-A notification includes the answer if it fits. Look for `truncated: true` on longer answers. Large batches may list only IDs or a count.
-
-| What you need | Call |
-| --- | --- |
-| The current status and any answer | `agent_result({ agent_id })`. Pass one ID or an array. |
-| Answers once all selected agents finish | `agent_result({ agent_id, wait: "all" })`. `true` also waits for all. |
-| Unread answers as soon as one is ready | `agent_result({ agent_id, wait: "any" })`. You still get the status of agents whose answers you’ve read. |
-| The conversation behind an answer, including tool calls and results | `agent_history({ agent_id })`. This returns a path and row count for a temporary [transcript](context.md#history). |
-
-At launch, the main agent can set `name` to give the subagent a handle to use in place of its ID. Subagents and programs refer to their own agents by ID.
-
-Receiving a notification doesn’t mark an answer as read. Reading a finished result by ID or handle suppresses its pending notification.
+To check the reviewer’s evidence, use `history({ id })`. The [transcript](context.md#history) includes the commands it ran and the results it saw. The Agents extension makes subagent transcripts available even if you haven’t installed History.
 
 ### Searching a batch of answers
 
-`agent_result({})` returns `{ path, count }` for a read-only file with one JSON object per line. You can search it without putting every answer into the model’s context. The call doesn’t wait for agents or mark answers as read. Both this file and the transcript from `agent_history` expire when the caller’s run ends.
+`processes()` takes no arguments. It returns your ID (`self`), a path to a read-only file and a row count. The file lasts for the run and contains one JSON object per line. Listing work neither waits for it nor changes notification delivery.
 
-The main agent sees its live and saved runs on this branch. A subagent or JavaScript job sees only the agents it launched. Rows are ordered by start time. Each agent ID appears once, with its latest status, description, handle if assigned, reported usage and any answer or error.
+For example, to find reviews that mentioned a timeout, put the returned path in `$path` and run `jq`:
 
-For example, this Code Mode script uses `jq` to find answers that mention a timeout:
-
-```js
-const { path } = await tools.agent_result({})
-const filter = 'select(.result? | strings | contains("timeout")) | {id, description}'
-return (await tools.bash({ command: `jq -c '${filter}' ${JSON.stringify(path)}` })).output
+```sh
+jq -c 'select(.result? | strings | test("timeout"; "i")) | {id, description}' "$path"
 ```
+
+The file lists the main session, live agents and jobs on this branch, plus results the caller controls. Each row has an `id` and `parentId`. Match `self` to a row to find the caller’s parent. The main session has no parent. Use `createdAt` for first launch, `invokedAt` for the latest agent run, and `startedAt` and `completedAt` for execution times when available. Times are Unix milliseconds.
+
+You can message another live agent without seeing its private assignment, answer or transcript. The main agent controls its own delegates and all jobs on the branch. A subagent controls its delegates and the jobs below it. Only a caller that controls a task can collect its result or stop it.
+
+For large groups, Pi may shorten the text of a `wait` result to states or a count. Code Mode gets the complete structured results and can select which ones to show the model.
 
 ### Resuming a conversation
 
-Call `agent` with `resume` set to the ID or handle of a finished agent, a new description and a follow-up prompt. The agent keeps its profile, model and thinking level. The next answer replaces the previous one under the same ID. Start a new agent if you need different capabilities.
+To follow up, call `agent_run` with `resume` set to the finished agent’s ID, a new `prompt` and a `description`. The same agent keeps its profile, model and reasoning effort. The first run is `invocation: 1`. Each accepted resume increments that number and gets its own messages, even if opening the conversation fails. `parentInvocation` on a job identifies the run that started it.
 
-Keep the parent and child session files together. Pi checks that the saved conversation ends where the parent recorded it, ignoring any later cache-warming entries. You’ll need access to the original model and the profile must still allow it.
+A saved answer remains on the original branch after a restart. To read or resume the conversation, keep the subagent’s session file too. Pi checks that it ends at the recorded position, ignoring later cache-warming entries. The profile must still permit the original model and you need access to it.
+
+### Stopping work and changing branches
+
+`stop({ id })` cancels an active task and its descendants, including queued work. For a finished task it only withdraws that task’s pending notice. If a build outlives the reviewer that started it, stop the build by its own ID.
+
+[Compaction](context.md) leaves work running. If you use `/tree` to go back before you requested a review, the reviewer can finish on the original branch but can’t contact the new one. Return to the original branch to see its answer. [Jobs](jobs.md#ownership-and-cancellation) stop when you leave their launch behind.
+
+## Profiles
+
+A profile is a Markdown file with settings at the top and instructions in the body. For example, save this as `~/.pi/agent/agents/reviewer.md` to give the reviewer file inspection tools without Bash or file editing:
+
+```md
+---
+description: Check a change against its requirements.
+tools: [read, grep, find, ls]
+extensions: false
+skills: false
+---
+Compare the files named in the assignment with the requirements.
+For each discrepancy, give the file, line and a way to reproduce the problem.
+```
+
+Use `/reload` after editing profiles. The filename gives this profile the name `reviewer`. Set `name` to override it or `enabled: false` to disable it.
+
+Pi reads `~/.pi/agent/agents/` first. In a trusted project it then reads `.agents/agents/` and `.pi/agents/`. The last file with a given name wins. An unknown field disables the profile. **Adding any profile file hides `general-purpose`**, even if the file is invalid or disabled.
+
+### Choosing a model
+
+Omit `model` to use the caller’s model unless the caller requests a different one. To pin a model, set `model: provider/model-id` with the full ID from Pi. A list restricts the choice to those IDs and defaults to the first. Pi won’t retry with the next model on failure.
+
+A profile can pin `thinking` to `off`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max`. It can also pin `isolated` and `inherit_context`. Set `persist_session` to override the default for saving runs.
+
+### Instructions and conversation access
+
+By default the body replaces the parent’s instructions. Set `prompt_mode: append` to keep them and add the body. Pi lists the subagent’s own tools. With [System](context.md#system), it also keeps the Pi documentation index.
+
+With `inherit_context: true`, a subagent can call `history({ id: parentId })` using the parent ID from `processes()`. It sees the conversation as it stood at launch. A live resume keeps the snapshot. Reopening from disk can’t restore it. A JavaScript job has no conversation to share.
+
+An isolated agent gets built-in tools only, without extensions, skills or delegation. If granted context, it receives the active conversation as text. **Isolation doesn’t restrict filesystem access.** An agent with Bash can still read local files.
+
+### Tools and delegation
+
+- `tools` selects built-ins by exact name. Use a list, a comma-separated string or `[]`. Extensions can add tools unless you set `extensions: false`. A non-isolated reviewer can still find peers, send messages and wait for replies with extensions off.
+- `disallowed_tools` excludes named tools, including extension tools. A shared tool such as `wait` applies to both agents and jobs. Check [older tool exclusions](../CHANGELOG.md#updating-scripts-and-profiles) when upgrading.
+- Custom profiles can’t delegate by default. Use `allowed_subagents: [reviewer]` for a specific profile or `allowed_subagents: all` for any profile within the depth limit. The built-in profile allows delegation.
 
 ## Settings and integrations
 
-Use `~/.pi/agent/subagents.json` for global settings or `.pi/subagents.json` in a trusted project. These are the defaults:
+Use `~/.pi/agent/subagents.json` for defaults. In a trusted project, `.pi/subagents.json` can override individual settings. These are the defaults:
 
 ```json
 {
   "maxConcurrent": 10,
   "maxSubagentDepth": 2,
-  "backgroundByDefault": true,
   "rememberAgents": true,
   "reportUsage": true,
   "headlessWaitMinutes": 0,
-  "widgetMode": "background",
+  "widgetMode": "all",
   "showModel": false,
   "showCost": false
 }
 ```
 
-**Concurrency.** Foreground, background and nested agents share `maxConcurrent`. When all slots are full, requests from the main agent queue. Nested requests normally run in the foreground and fail immediately at capacity. The setting also determines the base number of [Code Mode workers](jobs.md#code-mode-workers), even with Jobs alone.
+All agents share `maxConcurrent` slots (1–1,024). Waiting holds a slot. If none are free, the main agent’s requests queue. A subagent’s request fails immediately so it can’t queue behind itself. The same setting affects [Code Mode workers](jobs.md#code-mode-workers).
 
-**Saved runs.** `rememberAgents` saves top-level sessions by default. Pi keeps saved subagent sessions in a separate directory so they don’t appear in the main resume picker.
+`maxSubagentDepth` (0–16) counts each delegation, starting at zero for the main agent. A job keeps its creator’s depth. `rememberAgents` saves top-level conversations separately from the main resume picker. Set `widgetMode` to `"off"` to show just the active count.
 
-**Print and JSON modes.** `headlessWaitMinutes` limits how long Pi waits for outstanding agents before exiting. Zero means wait indefinitely. Jobs and their subagents don’t keep the session open.
+In print and JSON modes, Pi can answer subagent questions while it waits for the agents to finish. `headlessWaitMinutes` limits the whole wait, including follow-ups (0–1,440 minutes, zero for no deadline). Jobs and their subagents don’t keep Pi open.
 
 ### Usage and cost
 
-In a snapshot or Code Mode result, `ownUsage` covers the agent alone and `usage` includes its descendants. Both totals span resumes. `toolUses` counts the agent’s own tool calls across runs that recorded the count.
-
-By default, each agent reports its own usage to Pi when a run ends, including on cancellation, timeout or failure. Pi records the new charges in session statistics, outside the model’s context. They include tool use, compaction and active cache warming. Idle agents don’t warm the cache. Set `reportUsage: false` to keep live statistics without reporting usage to the parent.
-
-Pi dates the whole charge at completion. If you switch branches, Agents holds the charge in memory until you return to the original branch. Closing or reloading Pi first loses that charge. An abrupt exit can also lose usage for runs still in progress. See [how Pi counts usage](session-plan.md) for examples.
+`ownUsage` covers the agent alone. `usage` also includes its delegates. Both totals span resumes. `toolUses` counts the agent’s own calls across runs that recorded the count. Set `reportUsage: false` to keep these counters without adding charges to the parent’s [session totals](context.md#reading-the-usage-totals).
 
 ### Checking for active work
 
-Another extension can call `pi.events.emit('bitter-pi:agents:status', callback)` for a synchronous reply of `{ busy: boolean }`. Queued, running and finishing agents count as busy, as do undelivered results on any branch. Only `busy: false` confirms that Agents is idle.
+If you embed Pi, bind the [idle callback](jobs.md#integrations). An extension can call `pi.events.emit('bitter-pi:agents:status', callback)` for a synchronous reply of `{ busy: boolean }`. Queued, running and finishing agents and pending notices count as busy. Only `busy: false` confirms that Agents is idle.
 
 ## Attribution
 

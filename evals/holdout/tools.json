@@ -1,8 +1,8 @@
 [
   {
     "id": "handoff",
-    "prompt": "You’re the delegated reviewer with parent history access. Get the conversation file showing what your caller knew at handoff, before later edits.",
-    "call": {"name":"parent_history","arguments":{}}
+    "prompt": "You’re a delegated reviewer with access to the parent conversation (ID `parent-1`). Get its transcript as of handoff, before later edits.",
+    "call": {"name":"history","arguments":{"id":"parent-1"}}
   },
   {
     "id": "retry",
@@ -12,7 +12,7 @@
   {
     "id": "helper",
     "prompt": "Our child agent `abcd1234-0000-400` summarized a failed build. Get its transcript file with the actual tool results.",
-    "call": {"name":"agent_history","arguments":{"agent_id":"abcd1234-0000-400"}}
+    "call": {"name":"history","arguments":{"id":"abcd1234-0000-400"}}
   },
   {
     "id": "decision",
@@ -27,22 +27,22 @@
   {
     "id": "reports",
     "prompt": "Get whatever is available now from subagents `links` and `spelling`, including any finished reports. Don’t wait for either.",
-    "call": {"name":"agent_result","arguments":{"agent_id":["links","spelling"]}}
+    "call": {"name":"wait","arguments":{"completionOf":["links","spelling"],"timeout_ms":0}}
   },
   {
     "id": "inventory",
     "prompt": "I lost the IDs of our background builds. Give me the file listing their states and log paths, including completed builds.",
-    "call": {"name":"job_list","arguments":{}}
+    "call": {"name":"processes","arguments":{}}
   },
   {
     "id": "saved",
     "prompt": "I need to search the final answers from all our reviewers, including those from before the restart. Give me a snapshot without their conversations.",
-    "call": {"name":"agent_result","arguments":{}}
+    "call": {"name":"processes","arguments":{}}
   },
   {
     "id": "late",
-    "prompt": "The build `job_00000000-0000-4000-8000-000000000002` finished with notifications off. Enable its exit notification now. Don't rerun it or fetch the log yourself.",
-    "call": {"name":"job_watch","arguments":{"id":"job_00000000-0000-4000-8000-000000000002","enabled":true}}
+    "prompt": "Tell the running sorter `job_00000000-0000-4000-8000-000000000002` it has all its input. Close its pipe without interrupting the sort.",
+    "call": {"name":"send","arguments":{"to":"job_00000000-0000-4000-8000-000000000002","input":null}}
   },
   {
     "id": "quiet",
@@ -52,26 +52,26 @@
   {
     "id": "log",
     "prompt": "The exit alert for `job_00000000-0000-4000-8000-000000000003` was truncated. Get its latest output and any saved output path without rerunning the command.",
-    "call": {"name":"job_read","arguments":{"id":"job_00000000-0000-4000-8000-000000000003"}}
+    "call": {"name":"wait","arguments":{"completionOf":"job_00000000-0000-4000-8000-000000000003"}}
   },
   {
     "id": "abort",
     "prompt": "Stop the build job `job_00000000-0000-4000-8000-000000000004` and its subprocesses. Suppress any unsent exit alert too.",
-    "call": {"name":"job_cancel","arguments":{"id":"job_00000000-0000-4000-8000-000000000004"}}
+    "call": {"name":"stop","arguments":{"id":"job_00000000-0000-4000-8000-000000000004"}}
   },
   {
     "id": "grace",
-    "prompt": "Give job `job_00000000-0000-4000-8000-000000000006` up to 25 seconds to exit, then return its state and only output since byte cursor 7312. No alert or cancellation.",
-    "call": {"name":"job_read","arguments":{"id":"job_00000000-0000-4000-8000-000000000006","cursor":7312,"waitSeconds":25}}
+    "prompt": "Wait up to 25 seconds for both job `job_00000000-0000-4000-8000-000000000006` and agent `metrics` to finish. Do not cancel either.",
+    "call": {"name":"wait","arguments":{"completionOf":["job_00000000-0000-4000-8000-000000000006","metrics"],"timeout_ms":25000}}
   },
   {
     "id": "terra",
     "prompt": "Start a background worker on Terra, not its default. Send exactly `Check the release notes for broken links.`",
-    "call": {"name":"agent","arguments":{"subagent_type":"worker","description":"Review links","prompt":"Check the release notes for broken links.","run_in_background":true,"model":"example/terra"}}
+    "call": {"name":"agent_run","arguments":{"subagent_type":"worker","description":"Review links","prompt":"Check the release notes for broken links.","model":"example/terra"}}
   },
   {
     "id": "astra",
-    "prompt": "Use an explorer on Astra and return its answer inline. Task verbatim: `Find the locale fallback order.`",
-    "call": {"name":"agent","arguments":{"subagent_type":"explorer","description":"Find locale fallback","prompt":"Find the locale fallback order.","run_in_background":false,"model":"example/astra"}}
+    "prompt": "Use an explorer on Astra without a completion notice. Task verbatim: `Find the locale fallback order.`",
+    "call": {"name":"agent_run","arguments":{"subagent_type":"explorer","description":"Find locale fallback","prompt":"Find the locale fallback order.","model":"example/astra","notify":false}}
   }
 ]

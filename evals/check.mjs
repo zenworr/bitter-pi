@@ -75,37 +75,33 @@ export async function check(load, surface) {
       const matches = (...calls) => choice(row, calls, surface(id).tools);
       const change = patch => matches({ ...call, arguments: { ...args, ...patch } });
       assert(matches(call), id);
-      for (const key of ['id', 'after', 'label', 'session', 'command', 'prompt', 'message']) {
+      for (const key of ['id', 'after', 'label', 'session', 'command', 'prompt', 'messageFrom', 'input', 'to', 'resume']) {
         if (args[key]) assert(row.prompt.includes(args[key]), id + ':' + key);
       }
       assert(!matches() && !matches(call, call) && !matches({ ...call, name: 'codemode' }), id);
       assert(!change({ unexpected: true }), id);
-      for (const key of Object.keys(args)) assert(!change({ [key]: null }), id + ':' + key);
-      if (call.name === 'agent') {
+      for (const key of Object.keys(args)) assert(!change({ [key]: args[key] === null ? '' : null }), id + ':' + key);
+      if (call.name === 'agent_run') {
         const { subagent_type, ...withoutProfile } = args;
         assert.equal(matches({ ...call, arguments: withoutProfile }), !!args.resume);
       }
-      if (id === 'join') assert(change({ wait: true, agent_id: ['cli-docs', 'API-DOCS'] }) && !change({ wait: 'any' }));
+      if (id === 'join') assert(change({ mode: 'all', completionOf: ['cli-docs', 'api-docs'] }) && !change({ mode: 'any' }));
       if (args.id) assert(!change({ id: args.id + '0' }), id);
-      if (call.name === 'job_watch') {
-        assert(!change({ enabled: !args.enabled }), id);
-        assert(!matches({ name: call.name, arguments: { id: args.id } }), id);
-        assert(!matches({ name: 'job_cancel', arguments: { id: args.id } }), id);
-      }
+      if (call.name === 'agent_run') assert(!change({ notify: args.notify === false }), id);
       if (call.name === 'job_run') {
-        assert(!change({ wakeOnExit: !args.wakeOnExit }), id);
+        assert(!change({ notify: !args.notify }), id);
+        assert(!change({ stdin: !args.stdin }), id);
         assert(!change({ timeoutSeconds: (args.timeoutSeconds ?? 0) + 1 }), id);
         assert(!change({ label: 'bad\nlabel' }), id);
         assert.equal(change({ label: 'build' }), !args.label, id);
-        if (id === 'quiet') assert(change({ wakeOnExit: false }));
+        if (id === 'quiet') assert(change({ notify: false }));
       }
-      if (call.name === 'job_read') {
-        assert(!change({ cursor: (args.cursor ?? 0) + 1 }), id);
-        assert(!change({ waitSeconds: (args.waitSeconds ?? 0) + 1 }), id);
-        assert.equal(change({ cursor: 0 }), !args.view && !args.cursor, id);
-        assert.equal(change({ view: 'status' }), args.view === 'status', id);
+      if (call.name === 'wait') {
+        assert(!change({ timeout_ms: (args.timeout_ms ?? 0) + 1 }), id);
+        assert(!change({ messageFrom: 'other' }), id);
+        assert(!change({ completionOf: 'other' }), id);
       }
-      if (id === 'saved') assert(!change({ agent_id: 'one' }));
+      if (id === 'saved') assert(!change({ id: 'one' }));
       if (id === 'terra') assert(!change({ model: 'example/astra' }));
     }
     for (const row of pairs) await checkPair(row);

@@ -48,7 +48,7 @@ export function project(settings: Record<string, unknown> = {}) {
 }
 
 export function agentCall(args: Parameters<typeof fauxToolCall>[1] & { prompt: string; description: string }) {
-  return fauxToolCall('agent', args.resume ? args : { subagent_type: 'general-purpose', ...args });
+  return fauxToolCall('agent_run', args.resume ? args : { subagent_type: 'general-purpose', ...args });
 }
 
 export function isSubagentContext(ctx: Context) {
@@ -65,21 +65,38 @@ export function tools(ctx: Context) {
   return getCurrentTools(ctx.messages).map(tool => tool.name);
 }
 
-export function toolResults(ctx: Context | AgentSession, name = 'agent'): string[] {
+export function toolResults(ctx: Context | AgentSession, name = 'agent_run'): string[] {
   return ctx.messages.flatMap(message => message.role === 'toolResult' && message.toolName === name
     ? [message.content.map(block => block.type === 'text' ? block.text : '').join('')]
     : []);
 }
 
-export function receiptId(receipt: string, nested = false) {
-  const pattern = nested ? /^Agent (\S+): / : /Agent ID: (\S+)/;
-  const id = pattern.exec(receipt)?.[1];
+export function receiptId(receipt: string): string {
+  const { id } = JSON.parse(receipt);
   if (!id) throw new Error(`Missing agent ID in: ${receipt}`);
   return id;
 }
 
-export function poll(receipt: string, nested = false) {
-  return fauxToolCall('agent_result', { agent_id: receiptId(receipt, nested), wait: true });
+export function poll(receipt: string) {
+  return fauxToolCall('wait', { completionOf: receiptId(receipt) });
+}
+
+export function relay(ctx: Context, launch: ReturnType<typeof agentCall>) {
+  const [receipt] = toolResults(ctx);
+  return receipt ? toolResults(ctx, 'wait')[0] ?? poll(receipt) : launch;
+}
+
+export async function collect(parent: AgentSession, id: string, timeout_ms?: number) {
+  const reply = await execute(parent, 'wait', { completionOf: id, timeout_ms }) as { results: any[] };
+  return reply.results[0];
+}
+
+export async function start(parent: AgentSession, args: object) {
+  return await execute(parent, 'agent_run', { notify: false, ...args }) as {id: string; invocation: number};
+}
+
+export async function runAgent(parent: AgentSession, args: object) {
+  return collect(parent, (await start(parent, args)).id);
 }
 
 type Reply = string | FauxContentBlock | FauxContentBlock[] | AssistantMessage;
@@ -87,7 +104,7 @@ export type Responder = (ctx: Context, options?: SimpleStreamOptions) => Reply |
 
 // The parent can only relay a marker if it actually appeared in the tool result.
 export function delegate(call: ReturnType<typeof agentCall>, child: Responder): Responder {
-  return (ctx, options) => isSubagentContext(ctx) ? child(ctx, options) : toolResults(ctx)[0] ?? call;
+  return (ctx, options) => isSubagentContext(ctx) ? child(ctx, options) : relay(ctx, call);
 }
 
 interface RunOptions {
@@ -151,7 +168,7 @@ export async function runPrintMode(options: RunOptions) {
       cwd, agentDir, eventBus: options.eventBus, noExtensions: true,
       extensionFactories: options.codemode ? [createCodemodeExtension()] : [],
       additionalExtensionPaths: [extension, ...(options.extensionPaths ?? [])],
-      systemPromptOverride: () => 'Delegate work with the agent tool and report the results.',
+      systemPromptOverride: () => 'Delegate work with the agent_run tool and report the results.',
       noPromptTemplates: true, noThemes: true, noContextFiles: true,
     });
     await resourceLoader.reload();
@@ -163,7 +180,7 @@ export async function runPrintMode(options: RunOptions) {
     });
     parent = session;
     await session.bindExtensions({});
-    if (!session.getToolDefinition('agent')) throw new Error(`Agents not loaded: ${JSON.stringify(resourceLoader.getExtensions().errors)}`);
+    if (!session.getToolDefinition('agent_run')) throw new Error(`Agents not loaded: ${JSON.stringify(resourceLoader.getExtensions().errors)}`);
 
     const timeout = new Promise<never>((_, reject) => {
       timer = setTimeout(() => reject(new Error(`print-mode runner timed out after ${timeoutMs}ms`)), timeoutMs);
@@ -172,7 +189,7 @@ export async function runPrintMode(options: RunOptions) {
     return {
       parentSession: session, dispose, modelCalls: faux.state.callCount,
       responseText: session.getLastAssistantText()?.trim() ?? '',
-      results: toolResults(session),
+      results: toolResults(session), waited: toolResults(session, 'wait'),
     };
   } catch (error) {
     void parent?.abort();

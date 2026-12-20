@@ -78,7 +78,7 @@ function launch({ ctx, models, customTools, bind, signal, pending = [], excludeT
     return createCodemodeExtension({ models })({ ...pi, registerTool(tool) {
       pi.registerTool({ ...tool, async execute(id, args, abort, update, context) {
         const script = Object.create(context, { modelRegistry: { value: registry } });
-        try { return await tool.execute(id, args, abort, update, script); }
+        try { return await tool.execute(id, args, abort, undefined, script); }
         finally { finish?.(); }
       } });
     } });
@@ -197,6 +197,7 @@ async function drive(session: AgentSession, { signal, code }: Options) {
   if (driver?.sourceInfo.path !== 'builtin:codemode' || !session.getActiveToolNames().includes('codemode'))
     throw Error('Code Mode is unavailable in this job.');
   await agent.prompt(prompt);
+  signal.throwIfAborted();
   if (failure) throw Error(failure);
   if (!result) throw Error(agent.state.errorMessage || 'Missing Code Mode result.');
   if (result.toolCallId !== id || result.toolName !== 'codemode') unexpected();

@@ -1,6 +1,6 @@
 {
   "name": "bitter-pi",
-  "version": "0.11.0",
+  "version": "1.0.0",
   "private": true,
   "description": "Independent extensions for the Pi coding agent: background jobs, subagents, searchable conversation history, context management and usage tracking. No third-party runtime dependencies.",
   "license": "MIT",
@@ -39,7 +39,7 @@
     "test:core": "node --test --test-concurrency=3 test/*/*.test.mjs",
     "test:agents": "vitest run",
     "test:jobs": "node --test test/jobs/*.test.mjs",
-    "e2e:jobs": "python3 test/jobs/rpc-e2e/run.py && python3 test/jobs/tui-e2e.py",
+    "e2e:jobs": "python3 test/jobs/rpc-e2e/run.py && python3 test/jobs/tui-e2e.py && python3 test/jobs/input-e2e.py",
     "bench": "node benchmarks/turns.mjs"
   },
   "peerDependencies": {

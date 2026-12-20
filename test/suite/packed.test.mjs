@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import test from 'node:test';
@@ -21,17 +21,17 @@ test('the bundled Pi CLI loads the packed suite without a build or node_modules'
   const cli = join(root, 'node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js');
   const probe = join(cwd, 'probe.ts');
   writeFileSync(probe, `import {writeFileSync} from 'node:fs';
-    export default pi => pi.on('session_start', () => {
+    export default pi => pi.on('session_shutdown', () => {
       writeFileSync('loaded.json', JSON.stringify(pi.getAllTools().map(t => [t.name,t.exposure])));
     });`);
-  const tools = ['agent', 'agent_result', 'agent_stop', 'agent_steer', 'agent_history',
-    'job_run', 'job_watch', 'job_list', 'job_read', 'job_cancel',
+  const tools = ['agent_run', 'job_run', 'processes', 'send', 'wait', 'stop',
     'history', 'archive', 'store_keys', 'session', 'compact'];
   for (const [extensions, expected] of [
     [undefined, tools],
-    [['extensions/agents.ts'], tools.slice(0, 5)],
-    [['extensions/jobs.ts'], tools.slice(5, 10)],
-    [['extensions/jobs.ts', 'extensions/agents.ts'], tools.slice(0, 10)],
+    [['extensions/agents.ts'], tools.slice(0, 7).filter(t => t !== 'job_run')],
+    [['extensions/jobs.ts'], tools.slice(1, 6)],
+    [['extensions/jobs.ts', 'extensions/agents.ts'], tools.slice(0, 7)],
+    [['extensions/history.ts', 'extensions/agents.ts'], tools.slice(0, 7).filter(t => t !== 'job_run')],
     [['extensions/history.ts'], ['history']],
     [['extensions/session.ts'], ['session', 'compact']],
   ]) {
@@ -50,6 +50,55 @@ test('the bundled Pi CLI loads the packed suite without a build or node_modules'
     }
     assert(!loaded.has('SubagentWorkflow'));
     if (!extensions) assert.equal(loaded.get('store_keys'), 'codemode');
+  }
+
+  // Explicit paths from three independent checkouts, not one shared module cache.
+  const copy = join(cwd,'second'), third = join(cwd,'third');
+  cpSync(source,copy,{recursive:true});
+  cpSync(source,third,{recursive:true});
+  const paths = [join(source,'extensions/agents.ts'),join(copy,'extensions/jobs.ts'),join(third,'extensions/history.ts')];
+  const cross = join(cwd,'cross.ts');
+  const script = `
+    const a=await tools.agent_run({subagent_type:'general-purpose',prompt:'format',description:'review',notify:false});
+    const j=await tools.job_run({command:'printf pipe'});
+    const {results}=await tools.wait({completionOf:[a.id,j.id]});
+    const snapshot=await tools.processes();
+    const parent=await tools.history(), child=await tools.history({id:a.id});
+    return [snapshot.count,parent.count>0,child.count>0,results[0].result,results[1].output];`;
+  writeFileSync(cross, `import { fauxProvider, fauxAssistantMessage as reply, fauxToolCall as call, contentText } from '@earendil-works/pi-ai';
+    export default pi => {
+      const faux = fauxProvider();
+      faux.setResponses([() => reply(call('codemode',{code:${JSON.stringify(script)}}),{stopReason:'toolUse'}),
+        () => reply('checked'), ({ messages }) => reply(contentText(messages.at(-1).content))]);
+      pi.registerProvider(faux.provider);
+    };`);
+  writeFileSync(join(cwd, 'settings.json'), JSON.stringify({ defaultTools: ['+codemode'] }));
+  for(const order of [paths,paths.toReversed()]) {
+    const answer=execFileSync(process.execPath,[cli,'--offline','--no-session','--no-extensions','-e','builtin:codemode',
+      ...order.flatMap(p=>['-e',p]),'-e',cross,'--provider','faux','--model','faux-1','--api-key','offline-test-only','-p','cross'], {
+      cwd, input:'',encoding:'utf8',timeout:20000,
+      env:{HOME:cwd,PATH:process.env.PATH,PI_CODING_AGENT_DIR:cwd,PI_OFFLINE:'1'},
+    });
+    assert.match(answer,/\[3,true,true,"checked","pipe"\]/);
+  }
+
+  // Registration at session_start must honor the CLI's allowlist and exclusions.
+  writeFileSync(join(cwd, 'settings.json'), JSON.stringify({ packages: [source] }));
+  for (const [args, expected] of [
+    [['--no-tools'], []],
+    [['--tools', 'read,processes,wait,job_run'], ['job_run', 'processes', 'wait']],
+    [['--exclude-tools', 'wait,history'], tools.filter(name => !['wait', 'history'].includes(name))],
+    [['--exclude-tools', 'agent,agent_result,job_read'], tools.filter(name => !['agent_run', 'wait', 'processes'].includes(name))],
+    [['--exclude-tools', 'job_*'], tools.filter(name => !['job_run', 'processes', 'wait', 'stop'].includes(name))],
+  ]) {
+    const result = join(cwd, 'loaded.json');
+    rmSync(result, { force: true });
+    execFileSync(process.execPath, [cli, '--offline', '--mode', 'rpc', '--no-session', '-e', probe, ...args], {
+      cwd, input: '', timeout: 25000, stdio: 'pipe',
+      env: { HOME: cwd, PATH: process.env.PATH, PI_CODING_AGENT_DIR: cwd, PI_OFFLINE: '1' },
+    });
+    const loaded = new Map(JSON.parse(readFileSync(result)));
+    assert.deepEqual(tools.filter(k => loaded.has(k)), expected, args.join(' '));
   }
 
   // Check both README columns against the prompts the packaged CLI actually sends.
@@ -94,10 +143,10 @@ test('the bundled Pi CLI loads the packed suite without a build or node_modules'
       if (replies.length) return replies;
     }`;
   const code = `const job = await tools.job_run({ code: ${JSON.stringify(body)}, timeoutSeconds: 10 });
-    const result = await tools.job_read({ ...job, waitSeconds: 12 });
-    const file = await tools.job_list({});
-    const row = JSON.parse(await tools.read({ path: file.path }));
-    if (file.count !== 1 || row.id !== job.id || row.outputFile !== result.outputFile) throw Error('job snapshot');
+    const [result] = (await tools.wait({ completionOf: job.id, timeout_ms: 12000 })).results;
+    const file = await tools.processes();
+    const row = (await tools.read({ path: file.path })).trim().split('\\n').map(JSON.parse).find(r=>r.id===job.id);
+    if (file.count !== 2 || row.id !== job.id || row.outputFile !== result.outputFile) throw Error('job snapshot');
     return result;`;
   writeFileSync(probe, `import { fauxProvider, fauxAssistantMessage as reply, fauxToolCall as call, contentText } from '@earendil-works/pi-ai';
     export default pi => {

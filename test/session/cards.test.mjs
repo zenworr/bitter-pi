@@ -2,18 +2,15 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { initTheme, ToolExecutionComponent } from '@earendil-works/pi-coding-agent';
 import { stripTerminalSequences, visibleWidth } from '@earendil-works/pi-tui';
-import { historyFiles } from '../../src/agents/history.ts';
-import history from '../../extensions/history.ts';
+import { registerHistory } from '../../src/shared/history-tool.ts';
 import archive from '../../extensions/archive.ts';
 import session from '../../extensions/session.ts';
 
 // Run through Pi's real call/result slots. In particular these lose structuredContent.
 const tools = new Map();
-const pi = { on() {}, registerCommand() {}, registerTool: t => tools.set(t.name, t) };
-for (const activate of [history, archive, session]) activate(pi);
-const files = historyFiles();
-pi.registerTool(files.parentTool({}));
-pi.registerTool(files.subagentTool(() => undefined));
+const pi = { events: { on() {}, emit() {} }, on() {}, registerCommand() {}, registerTool: t => tools.set(t.name, t) };
+for (const activate of [archive, session]) activate(pi);
+registerHistory(pi, {}, { current() {}, agent() {} });
 initTheme('dark');
 function view(name, args = {}) {
   const tool = tools.get(name);
@@ -91,15 +88,15 @@ test('session durations keep whole units on narrow cards and stop at minutes aft
 });
 
 test('transcript cards show a count and scope, never an opaque path or ID until expanded', () => {
-  for (const [name, title, args] of [['agent_history', 'Agent history', { agent_id: 'worker-4' }],
-    ['history', 'History'], ['parent_history', 'Parent history'], ['archive', 'Archive', { session: 'host:pi:secret' }]]) {
+  for (const [name, title, args] of [['history', 'History', { id: 'worker-4' }],
+    ['history', 'History'], ['archive', 'Archive', { session: 'host:pi:secret' }]]) {
     const { card, render, finish } = view(name, args);
     const rows = finish(JSON.stringify({ path: '/private/a  b/猫.jsonl', count: 32401 }));
     assert.equal(rows.length, 1);
     assert(rows[0].includes(title));
     assert.match(rows[0], /32,401 rows/);
     assert.doesNotMatch(rows[0], /private|secret/);
-    if (name === 'agent_history') assert.match(rows[0], /@worker-4/);
+    assert.doesNotMatch(rows[0], /worker-4/);
     card.setExpanded(true);
     assert.match(render().join(' '), /private\/a  b/);
     if (name === 'archive') assert.match(render().join(' '), /host:pi:secret/);

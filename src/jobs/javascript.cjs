@@ -1,8 +1,9 @@
 'use strict';
-const { claimWorker, loadProgram } = require('./host.cjs');
+const { claimWorker, loadProgram, launchTurns } = require('./host.cjs');
 const { later, cancel } = require('./timer.cjs');
 const { appendTail } = require('./output.cjs');
 const { clean } = require('./notices.cjs');
+const startProgram = launchTurns();
 /** @import { ExtensionAPI, ExtensionToolContext, ToolDefinition } from '@earendil-works/pi-coding-agent' */
 /** @import { ProgramAgents } from '../shared/children.ts' */
 /** @import { Job, Caller, OutputStream } from './types.ts' */
@@ -38,6 +39,7 @@ function runProgram(j, code, launch, root, manager, scope, customTools, usage, c
   const deadline = j.deadlineAt ? later(() => j.stop?.('timeout'), j.deadlineAt - Date.now()) : undefined;
   scope.program = { tools: launch.ctx.tools, pending: launch.pending, modelRegistry: launch.ctx.modelRegistry };
   function finish() {
+    j.line.box?.close();
     scope.line = undefined;
     // Close admission before child hooks or in-flight calls drain. Await the same cleanup below.
     void agents?.close().catch(() => {});
@@ -60,14 +62,16 @@ function runProgram(j, code, launch, root, manager, scope, customTools, usage, c
   async function execute() {
     try {
       const { program } = await loadProgram();
+      await startProgram();
       signal.throwIfAborted();
-      if (launch.ctx.tools.includes('agent')) root.events.emit('bitter-pi:agents:program', {
+      if (launch.ctx.tools.includes('agent_run')) root.events.emit('bitter-pi:agents:program', {
         root: manager, line: j.line, attach(/** @type {ProgramAgents} */ owner) { agents = owner; customTools.push(...owner.tools); },
       });
+      j.startedAt = Date.now();
       j.state = 'running';
       changed();
       await program({ ...launch, code, signal, customTools, usage, finish, excludeTools: j.line.excludeTools,
-        bind(api) { scope.pi = api; },
+        bind(api) { scope.pi = api; agents?.bind(api); },
         output(text, incomplete) {
           const bytes = Buffer.from(text);
           appendTail(j, bytes);

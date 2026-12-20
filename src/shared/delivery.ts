@@ -1,0 +1,203 @@
+import { randomUUID } from 'node:crypto';
+import { DEFAULT_MAX_BYTES, type ExtensionAPI, type ExtensionContext } from '@earendil-works/pi-coding-agent';
+import { renderMail } from './cards.ts';
+import type { Inbox, Letter } from './mail.ts';
+
+const mail = 'bitter-pi:mail';
+const withdrawn = 'Process notification withdrawn.';
+// Sender identity must survive Pi's conversion of custom messages to user text.
+// A single long explicit message is indivisible. Completion previews are bounded.
+function batch(box: Inbox) {
+  const items: Letter[] = [],
+    lines: string[] = [];
+  let left = DEFAULT_MAX_BYTES;
+  for (const item of box.queued) {
+    if (item.source.away) continue;
+    const text = JSON.stringify(item.message);
+    left -= Buffer.byteLength(text) + 1;
+    if (left < 0 && items.length) break;
+    lines.push(text);
+    items.push(item);
+  }
+  return { items, content: lines.join('\n') };
+}
+
+type Root = { ctx: ExtensionContext; moved(): boolean; drain?(): Promise<void> };
+// Keep Pi's queue policy. A single batch joins the next request, after all
+// tools (including callers of wait in Code Mode) have had first claim.
+export function delivery(pi: ExtensionAPI, inbox: () => Inbox | undefined, root?: Root) {
+  let busy = false,
+    paused = false,
+    cut = false,
+    failed = false;
+  let steering = 0,
+    dialogs = 0,
+    tools = 0;
+  let scheduled: NodeJS.Immediate | undefined;
+  const dispatch = 'bitter-process-idle';
+  let waiting = false;
+  let offEdit: (() => void) | undefined;
+  let draft: (ReturnType<typeof batch> & { key: string; before?: string | null }) | undefined;
+  function propose() {
+    const box = inbox();
+    if (!box || draft || paused || root?.moved() || !box.first()) return;
+    draft = { ...batch(box), key: randomUUID() };
+    return { customType: mail, content: draft.content, display: true, details: { key: draft.key } };
+  }
+  function send() {
+    const message = propose();
+    if (!message) return;
+    try {
+      // RPC abort can leave a steer in Pi's queue, even across a branch
+      // change. Queue only its key. Supply the text at delivery, not before.
+      if (busy) message.content = '';
+      pi.sendMessage(message, { triggerTurn: true, deliverAs: 'steer' });
+    } catch (error) {
+      draft = undefined;
+      paused = true;
+      root?.ctx.ui.notify(`Process messages pending: ${error}`, 'warning');
+    }
+  }
+  // message_end handlers run *before* persistence and may replace the message.
+  // Inspect only the just-committed suffix, never a full branch projection.
+  function confirm(ctx: ExtensionContext) {
+    if (draft?.before === undefined) return;
+    const sm = ctx.sessionManager;
+    for (let e = sm.getLeafEntry(); e && e.id !== draft.before; e = e.parentId ? sm.getEntry(e.parentId) : undefined) {
+      if (
+        e.type !== 'custom_message' ||
+        e.customType !== mail ||
+        e.content !== draft.content ||
+        (e.details as { key?: string })?.key !== draft.key
+      )
+        continue;
+      for (const item of draft.items) item.recipient.remove(item);
+      draft = undefined;
+      return;
+    }
+    draft = undefined;
+    paused = true;
+  }
+  function idle() {
+    scheduled = undefined;
+    if (!root || busy || paused || dialogs || draft || !inbox()?.first()) return;
+    const { ctx } = root;
+    if (!ctx.isIdle()) {
+      if (!waiting && pi.getCommands?.().some(c => c.source === 'extension' && c.name === dispatch)) {
+        waiting = true;
+        pi.sendUserMessage(`/${dispatch}`, { expandPromptTemplates: true });
+      }
+      return;
+    }
+    if (ctx.hasPendingMessages() || root.moved()) return;
+    if (ctx.ui?.getEditorText?.()) {
+      offEdit ??= ctx.ui.onTerminalInput?.(() => {
+        schedule();
+      });
+      return;
+    }
+    offEdit?.();
+    offEdit = undefined;
+    send();
+  }
+  function schedule() {
+    if (root && !busy && !paused && !scheduled && inbox()?.first()) scheduled = setImmediate(idle);
+  }
+  function reset() {
+    clearImmediate(scheduled);
+    scheduled = undefined;
+    waiting = false;
+    offEdit?.();
+    offEdit = undefined;
+    draft = undefined;
+  }
+  if (root) {
+    renderMail(pi, mail, (value, key) => value || (draft && draft.key === key ? draft.content : withdrawn));
+    const box = inbox()!;
+    box.steering = () => steering > 0 && root.ctx.hasPendingMessages();
+    box.wake = () => {
+      paused = false;
+      schedule();
+    };
+    pi.on('ui_prompt_start', () => {
+      dialogs++;
+    });
+    pi.on('ui_prompt_end', () => {
+      dialogs = Math.max(0, dialogs - 1);
+      schedule();
+    });
+    // A veto emits no session_tree. Pi exposes waitForIdle only to commands,
+    // which run before user input processing and add no conversation entry.
+    pi.registerCommand(dispatch, {
+      description: 'Internal: deliver pending process messages when Pi is idle.',
+      async handler(_, ctx) {
+        if (!waiting) return;
+        await ctx.waitForIdle();
+        if (waiting && ctx.isIdle()) schedule();
+        waiting = false;
+      },
+    });
+    pi.on('session_compact', schedule);
+    pi.on('session_compact_failed', schedule);
+    pi.on('input', (e, ctx) => {
+      if (e.source === 'extension' || e.streamingBehavior !== 'steer') return;
+      // input runs before Pi accepts steering. Follow-ups share the pending flag.
+      setImmediate(() => {
+        if (!busy || !ctx.hasPendingMessages()) return;
+        steering++;
+        for (const interrupt of box.bare) interrupt();
+      });
+    });
+  }
+  pi.on('before_agent_start', () => {
+    paused = false;
+    const message = propose();
+    if (message) return { message };
+  });
+  pi.on('agent_start', () => {
+    busy = true;
+    cut = failed = false;
+  });
+  pi.on('message_start', (_, ctx) => confirm(ctx));
+  pi.on('message_end', ({ message: m }, ctx) => {
+    if (m.role === 'custom' && m.customType === mail) {
+      if (!draft || (m.details as { key?: string })?.key !== draft.key)
+        return { message: { ...m, content: withdrawn, display: false } };
+      draft.before = ctx.sessionManager.getLeafId();
+      if (draft.items.some(item => !inbox()?.queued.has(item) || item.source.away)) {
+        const box = inbox();
+        Object.assign(draft, box ? batch(box) : { items: [], content: '' });
+      } else if (m.content !== '') return;
+      return { message: { ...m, content: draft.content || withdrawn } };
+    }
+    if (m.role === 'user' && steering) steering--;
+    if (m.role === 'assistant') {
+      failed = m.stopReason === 'error' || m.stopReason === 'aborted';
+      tools = m.content.filter(b => b.type === 'toolCall').length;
+      cut = false;
+      if (tools || failed) return;
+    } else if (m.role === 'toolResult') {
+      if (--tools > 0) return;
+      cut = m.toolName === 'compact' && !m.isError;
+    } else return;
+    // Never leave a draft behind queued human input. RPC abort can keep
+    // the rest of the steering queue for the next run.
+    if (!cut && !paused && !ctx.signal?.aborted && !ctx.hasPendingMessages()) send();
+  });
+  pi.on('agent_end', async (_, ctx) => {
+    confirm(ctx);
+    if (!root || cut || failed || paused || draft || ctx.signal?.aborted || ctx.hasPendingMessages()) return;
+    if (ctx.mode === 'print' || ctx.mode === 'json') await root.drain?.();
+    if (!ctx.signal?.aborted) send();
+  });
+  pi.on('agent_settled', (e, ctx) => {
+    confirm(ctx);
+    busy = false;
+    steering = 0;
+    if (e.aborted || draft || failed) paused = true;
+    draft = undefined;
+    schedule();
+  });
+  pi.on('session_shutdown', reset);
+  return { propose, schedule, reset };
+}

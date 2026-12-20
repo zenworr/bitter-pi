@@ -15,7 +15,7 @@ it.each([true, false])('applies an exact MCP veto through real stdio (denied: %s
   writeFileSync(join(workspace.agentDir, 'mcp.json'), JSON.stringify({
     mcpServers: { fixture: { command: process.execPath, args: [server], exposure: 'direct' } },
   }));
-  const call = agentCall({ subagent_type: 'mcp-test', description: 'mcp', prompt: 'Call tools.', run_in_background: false });
+  const call = agentCall({ subagent_type: 'mcp-test', description: 'mcp', prompt: 'Call tools.', notify: false });
   let declarations: string[] = [];
   const run = await runPrintMode({
     workspace,
@@ -30,7 +30,7 @@ it.each([true, false])('applies an exact MCP veto through real stdio (denied: %s
       return `SECRET=[${first}] ECHO=[${second}]`;
     }),
   });
-  const [report] = run.results;
+  const [report] = run.waited;
   expect(report).toContain('ECHO=[echo: hello]');
   expect(declarations).toContain(echo);
   expect(declarations.includes(secret)).toBe(!denied);

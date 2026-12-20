@@ -33,7 +33,7 @@ it('enforces disallowed_tools on turn one for model calls and ctx.executeTool, w
     }
   `);
   workspace.profile('veto', 'tools: []\ndisallowed_tools: [beta_tool]');
-  const call = agentCall({ subagent_type: 'veto', description: 'scope', prompt: 'Try both.', run_in_background: false });
+  const call = agentCall({ subagent_type: 'veto', description: 'scope', prompt: 'Try both.', notify: false });
   let declarations: string[] = [];
   const run = await runPrintMode({
     workspace,
@@ -45,9 +45,9 @@ it('enforces disallowed_tools on turn one for model calls and ctx.executeTool, w
       return ['alpha_read', 'beta_tool', 'relay'].map(name => fauxToolCall(name, {}));
     }),
   });
-  expect(run.results[0]).toContain('Status: completed');
-  expect(declarations.sort()).toEqual(['alpha_read', 'alpha_write', 'relay']);
-  const results = JSON.parse(run.responseText.split('\n').at(-1)!);
+  expect(run.waited[0]).toContain('"state":"completed"');
+  expect(declarations.sort()).toEqual(['alpha_read', 'alpha_write', 'processes', 'relay', 'send', 'stop', 'wait']);
+  const results = JSON.parse(JSON.parse(run.responseText).results[0].result);
   expect(results).toMatchObject([
     { name: 'alpha_read', error: false, text: 'alpha_read' },
     { name: 'beta_tool', error: true, text: 'Tool beta_tool not found' },

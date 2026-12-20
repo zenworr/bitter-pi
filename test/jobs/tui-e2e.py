@@ -1,4 +1,4 @@
-"""Drive the real Pi TUI with the packaged extension: direct inspector, retry and /reload.
+"""Drive the real Pi TUI with the packaged extension: activity, mail, inspector and /reload.
 
 No network or credentials required. Run: python3 test/jobs/tui-e2e.py
 Optional PI_CLI=/path/to/pi uses an installed Pi instead of the dev dependency.
@@ -21,19 +21,15 @@ def main():
 import { fauxProvider, fauxAssistantMessage as reply, fauxToolCall as call } from '@earendil-works/pi-ai';
 export default (pi) => {
   const provider = fauxProvider({ tokensPerSecond: 100000 });
-  let id, cursor = 0;
+  let id;
   pi.on('tool_execution_end', e => {
     if (e.toolName === 'job_run') id = JSON.parse(e.result.content[0].text).id;
-    if (e.toolName === 'job_read') cursor = JSON.parse(e.result.content[0].text).cursor ?? cursor;
   });
   provider.setResponses([
-    reply(call('job_run', {label: 'Format check', timeoutSeconds: 30,
+    reply(call('job_run', {label: 'Format check', notify: true, timeoutSeconds: 30,
       command: 'printf done; while ! test -f gate-more && ((SECONDS < 30)); do sleep .05; done; printf :live; while ! test -f gate && ((SECONDS < 30)); do sleep .05; done; exit 7'}), {stopReason: 'toolUse'}),
-    () => reply(call('job_watch', {id, enabled: true}), {stopReason: 'toolUse'}),
-    () => reply(call('job_read', {id, view: 'status', waitSeconds: 1}), {stopReason: 'toolUse'}),
-    () => reply(call('job_read', {id, cursor}), {stopReason: 'toolUse'}),
-    () => reply(call('job_read', {id, cursor}), {stopReason: 'toolUse'}),
-    reply(call('job_list', {}), {stopReason: 'toolUse'}),
+    () => reply(call('wait', {completionOf: id, timeout_ms: 1000}), {stopReason: 'toolUse'}),
+    reply(call('processes', {}), {stopReason: 'toolUse'}),
     reply('WAITING'), reply('RESUMED'),
   ]);
   pi.registerProvider(provider.provider);
@@ -82,70 +78,53 @@ export default (pi) => {
         ESC = "\x1b"
         try:
             until("TUI-READY")
-            # 1. Retry works before any inspector (or inspector-only imports).
-            m = command("/jobs retry")
-            until("No background results are waiting for delivery", m)
-            # 2. Bare /jobs takes one Enter, including on an empty branch.
+            # /jobs is usable before the first launch.
             m = command("/jobs")
             until("No activity on this branch", m)
             send(ESC, 0.4)
-            # 3. Unknown subcommand gives usage, not a crash.
-            m = command("/jobs nonsense")
-            until("Use /jobs or /jobs retry", m)
-            # 4. Returning to retry after closing the inspector still takes one Enter.
-            m = command("/jobs retry")
-            until("No background results are waiting for delivery", m)
-            # 5. /reload picks up changed package code (no stale ESM cache).
+            # /reload picks up changed package code (no stale ESM cache).
             src = home / "pkg/src/jobs/index.cjs"
-            src.write_text(src.read_text().replace('"Inspect jobs or retry undelivered results"', '"Jobs RELOADED-MARKER"'))
+            src.write_text(src.read_text().replace('Inspect job activity, view logs and stop work', 'Jobs RELOADED-MARKER'))
             m = command("/reload")
             until("TUI-READY:reload", m)
             m = len(seen)
             send("/job", 0.6)
             until("RELOADED-MARKER", m)
             send("\x15", 0.2)  # clear the editor line
-            # 6. After reload the inspector still works.
+            # After reload the inspector still works.
             m = command("/jobs")
             until("No activity on this branch", m)
             send(ESC, 0.4)
-            # 7. Both renderer slots together show one named row per tool, not raw arguments.
+            # Both renderer slots together show one named row per tool, not raw arguments.
             m = command("Run the gated formatter")
             until("↗ Format check", m)
-            until("◉ Format check · wake on exit", m)
-            until("4 B · +4 B", m)
-            until("4 B · no new output", m)
-            until("1 job", m)
+            until("↗ Format check · notify", m)
+            until("◷ Wait timed out · Format check · running", m)
+            until("Processes · 2 rows", m)
             until("TUI-IDLE", m)
             compact = screen_since(m)
-            assert re.search(r"▶ Format check · [^\r\n]*\d+s · 4 B", compact), compact[-1500:]
-            assert not any(s in compact for s in ("printf done", "job_", "enabled: true", "jobs.jsonl"))
+            assert re.search(r"▶ Format check\s+on exit\s+\d+s left\s+\d+s", compact), compact[-1500:]
+            assert not any(s in compact for s in ("printf done", "job_", "notify: true", "processes.jsonl"))
             m = len(seen)
-            send("\x0f")  # Ctrl+O: arguments, compact handles/status, and structured read previews
+            send("\x0f")  # Ctrl+O: command, receipt, timed wait and snapshot details
             until("command: printf done; while ! test -f gate", m)
-            until("id: job_", m)
-            until("enabled: true", m)
-            until('"wake":"enabled"', m)
-            until("cursor: 4", m)
-            until('"bytes":4', m)
-            until("outputFile: ", m)
-            until("JSONL: ", m)
-            until("jobs.jsonl", m)
-            until("(empty)", m)
-            expanded = screen_since(m)
-            assert re.search(r"Output\s*done", expanded), expanded[-2500:]
-            assert re.search(r"Output\s*\(empty\)", expanded), expanded[-2500:]
-            assert '"output":"done"' not in expanded
+            until("job_", m)
+            until("notify: true", m)
+            until("notice enabled · 4 B", m)
+            until(".log", m)
+            until("processes.jsonl", m)
+            until("done", m)
             m = len(seen)
             send("\x0f")
             until("↗ Format check", m)
             assert "printf done" not in screen_since(m)
-            # 8. One live job row; toggle its wake without stopping or leaving detail.
+            # Follow and pause live output.
             m = command("/jobs")
             until("› ▶ ◉ Format check", m)
             until("1 live · 0 finished", m)
             send("\r")
             until("Following", m)
-            until("w wake off", m)
+            until("f pause", m)
             # Output alone doesn't emit CHANGED: follow should still update without a keypress.
             m = len(seen)
             (home / "gate-more").touch()
@@ -155,29 +134,27 @@ export default (pi) => {
             until(".log", m)
             send(ESC, 0.3)
             send("x")
-            until("Stop job, descendants", m)
+            until("Stop job and descendants", m)
             send("n")
             m = len(seen)
-            send("w")
-            until("w wake on", m)
+            send("f")
+            until("f follow", m)
             m = len(seen)
-            send("w")
-            until("w wake off", m)
+            send("f")
+            until("f pause", m)
             send(ESC, 0.3)  # list
             send(ESC, 0.3)  # editor
-            # 9. An idle wake shows the actual job duration and resumes the model.
+            # A completion notice shows the outcome and resumes the model.
             m = len(seen)
             (home / "gate").touch()
             until("✗ Format check · ", m)
             until("RESUMED", m)
-            wake = screen_since(m)
-            assert re.search(r"✗ Format check · [1-9]\d*s", wake)
-            assert "Format check exit 7" not in wake
-            # 10. Inspect completed output after the wake, with no live actions.
+            until("✗ Format check · exit 7", m)
+            # Inspect completed output after the wake, with no live actions.
             m = command("/jobs")
             until("0 live · 1 finished", m)
             until("exit 7", m)
-            until("wake sent", m)
+            until("notice sent", m)
             until("› ✗ Format check", m)
             m = len(seen)
             send("\r")
@@ -185,7 +162,7 @@ export default (pi) => {
             assert "x stop" not in screen_since(m) and "w wake" not in screen_since(m)
             send(ESC, 0.3)
             send(ESC, 0.3)
-            print("tui-e2e: ok (10 scenarios)")
+            print("tui-e2e: activity, inspector, completion and reload passed")
         finally:
             os.killpg(proc.pid, signal.SIGKILL)
             proc.wait()

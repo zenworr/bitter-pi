@@ -61,7 +61,8 @@ async function open(maxConcurrent = 10) {
   }
   const launch = async args => (await tool('job_run', args)).id;
   async function finish(id, reason = 'exit') {
-    const j = await tool('job_read', { id, waitSeconds: 120 });
+    const j = cell.baseline ? await tool('job_read', { id, waitSeconds: 120 })
+      : (await tool('wait', { completionOf: id, timeout_ms: 120000 })).results[0];
     assert.equal(j.id, id);
     assert.equal(j.state, 'finished');
     assert.equal(j.reason, reason, JSON.stringify(j));
@@ -70,7 +71,7 @@ async function open(maxConcurrent = 10) {
     return j;
   }
   async function running(id) {
-    const j = await tool('job_read', { id, view: 'status' });
+    const j = (await tool('wait', { completionOf: id, timeout_ms: 0 })).results[0];
     assert.notEqual(j.state, 'finished', JSON.stringify(j));
   }
   return { session, close, tool, launch, finish, running };

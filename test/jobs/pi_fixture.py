@@ -19,10 +19,7 @@ def jobs_cli(home):
     (pkg / "package.json").write_text(json.dumps(manifest))
     shutil.copyfile(ROOT / entry, pkg / entry)
     shutil.copytree(ROOT / "src/jobs", pkg / "src/jobs")
-    (pkg / "src/shared").mkdir()
-    for file in ("activity.ts", "snapshots.cjs", "panel.cjs", "display.cjs", "settings.ts", "workers.ts", "children.ts", "usage.ts"):
-        shutil.copyfile(ROOT / "src/shared" / file, pkg / "src/shared" / file)
-
+    shutil.copytree(ROOT / "src/shared", pkg / "src/shared")
     cli = os.getenv("PI_CLI")
     if cli:
         cmd = [str(Path(shutil.which(cli) or cli).resolve())]

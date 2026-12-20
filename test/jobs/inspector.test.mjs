@@ -7,7 +7,7 @@ import { inspect } from "../../src/jobs/inspect.cjs";
 const job = (id, fields) => ({ id, label: id, startedAt: 1000, bytes: 0, state: "running", wake: "off", ...fields });
 const keys = { left: "tui.editor.cursorLeft", right: "tui.editor.cursorRight", enter: "tui.select.confirm", esc: "tui.select.cancel", home: "tui.editor.cursorLineStart", end: "tui.editor.cursorLineEnd" };
 async function fixture(...items) {
-  const terminal = { rows: 24 }, calls = { reads: [], stops: [], toggles: [], off: 0, paints: 0, done: 0 };
+  const terminal = { rows: 24 }, calls = { reads: [], stops: [], off: 0, paints: 0, done: 0 };
   let view, change;
   const theme = {
     fg: (color, s) => `\x1b[${({ accent: 36, success: 32, error: 31, warning: 33, dim: 2 })[color] ?? 39}m${s}\x1b[39m`,
@@ -27,14 +27,6 @@ async function fixture(...items) {
       calls.reads.push(p);
       return find(p.id);
     },
-    watch(p, owner) {
-      calls.toggles.push({ ...p, owner: owner === ctx });
-      const j = find(p.id);
-      j.wake = !p.enabled ? "off" : j.state === "finished" ? "pending" : "enabled";
-      delete j.deliveryError;
-      change();
-      return { id: p.id, changed: true, wake: j.wake };
-    },
     cancel: ({ id }) => calls.stops.push(id),
   }, { on(name, fn) {
     assert.equal(name, "bitter-pi:jobs:changed");
@@ -52,7 +44,7 @@ async function fixture(...items) {
   return { view, items, terminal, calls, change, draw, press };
 }
 
-test("one row per job, active first; toggle wake in place and confirm process stop separately", async t => {
+test("one row per job, active first; launch options are fixed and process stop requires confirmation", async t => {
   t.mock.method(Date, "now", () => 6000);
   const j = job("Compile", { wake: "enabled", output: "building…" });
   const f = await fixture(j, job("Past", { state: "finished", endedAt: 3000, exitCode: 0 }),
@@ -65,16 +57,13 @@ test("one row per job, active first; toggle wake in place and confirm process st
   assert.match(f.view.render(80)[1], /\x1b\[36m›/);
   assert.match(f.view.render(80).at(-1), /\x1b\[2m/);
   f.press("enter");
-  assert.match(f.draw(), /building…\n.*w wake off/);
-  assert.match(f.draw(20), /↑↓ f x w i Esc/);
-  f.press("x");
-  assert.match(f.draw(), /Stop job, descendants.*y \/ n/);
-  f.press("esc", "w");
-  assert.match(f.draw(), /▶ Compile .*running[\s\S]*building…\n.*w wake on/);
-  assert.doesNotMatch(f.draw(), /on exit|◉/);
-  f.press("w");
-  assert.match(f.draw(), /▶ ◉ Compile .*on exit[\s\S]*w wake off/);
-  assert.deepEqual(f.calls.toggles, [false, true].map(enabled => ({ id: j.id, enabled, owner: true })));
+  assert.match(f.draw(), /building…/);
+  assert.match(f.draw(20), /↑↓ f x i Esc/);
+  f.press('x');
+  assert.match(f.draw(), /Stop job and descendants.*y \/ n/);
+  f.press('esc', 'w');
+  assert.match(f.draw(), /▶ ◉ Compile .*running/);
+  assert.doesNotMatch(f.draw(), /w wake/);
   assert.deepEqual(f.calls.reads, [{ id: j.id }]);
   assert.deepEqual(f.calls.stops, []);
   f.press("x", "n", "x", "y");
@@ -93,7 +82,7 @@ test("follow decodes only on byte changes; pause, info, resize and final output 
   f.press("pageUp");
   assert.match(f.draw(), /Paused +9–19\/30/);
   f.press("w");
-  assert.match(f.draw(), /Paused +9–19\/30[\s\S]*w wake off/);
+  assert.match(f.draw(), /Paused +9–19\/30[\s\S]*f follow/);
   f.press("w", "i");
   f.draw();
   f.press("esc");
@@ -134,7 +123,6 @@ test("safe Unicode cells, scrollable complete paths, current output and no stale
   assert.match(f.draw(), /second/);
   assert.doesNotMatch(f.draw(), /hello|danger/);
   assert.deepEqual(f.calls.stops, []);
-  assert.deepEqual(f.calls.toggles, []);
 });
 
 test("process countdown uses existing redraws and wide output pans without re-reading", async t => {
@@ -155,44 +143,15 @@ test("process countdown uses existing redraws and wide output pans without re-re
   assert.equal(f.calls.reads.length, 1);
 });
 
-test("late wake tracks the same finished job across active/history reordering; pending can be disabled but sent is final", async t => {
-  t.mock.method(Date, "now", () => 60000);
-  const j = job("Smoke", { state: "finished", endedAt: 9000, reason: "exit", exitCode: 7, output: "first\nsecond", incomplete: true, truncated: true });
-  const f = await fixture(j, job("Live"));
-  f.press("down", "enter");
-  assert.match(f.draw(), /✗ Smoke +8s +exit 7\nOutput incomplete · Truncated · latest output[\s\S]*first\nsecond\n.*w wake on/);
-  f.press("w");
-  assert.match(f.draw(), /✗ ◉ Smoke +8s +wake pending +exit 7/);
-  f.press("esc");
-  assert.match(f.draw(), /2 live · 0 finished[\s\S]*› ✗ ◉ Smoke/);
-  f.press("enter", "w", "esc");
-  assert.match(f.draw(), /1 live · 1 finished[\s\S]*› ✗ Smoke/);
-  f.press("enter", "w");
-  j.proposed = true;
-  f.change();
+test('finished jobs expose output errors and notice status but no rearming action', async () => {
+  const f = await fixture(job('Build', { state:'finished', endedAt:5000, reason:'signal', signal:'SIGINT',
+    wake:'pending', fileError:'disk full', output:'failed' }));
+  assert.match(f.draw(), /0 live · 1 finished[\s\S]*Build .*notice pending +SIGINT/);
+  f.press('enter', 'w');
+  assert.match(f.draw(), /disk full[\s\S]*failed/);
+  f.press('i');
+  assert.match(f.draw(), /Notice: pending\nReason: signal\nSignal: SIGINT/);
   assert.doesNotMatch(f.draw(), /w wake|x stop/);
-  f.press("w");
-  Object.assign(j, { proposed: false, wake: "sent" });
-  f.change();
-  f.press("w", "x", "y");
-  assert.match(f.draw(), /✗ Smoke +8s +wake sent +exit 7/);
-  assert.doesNotMatch(f.draw(), /w wake|x stop/);
-  assert.deepEqual(f.calls.toggles, [true, false, true].map(enabled => ({ id: j.id, enabled, owner: true })));
-  assert.deepEqual(f.calls.stops, []);
-});
-
-test("failed delivery keeps the process result, retry hint, diagnostics and complete job info", async () => {
-  const f = await fixture(job("Build", { state: "finished", endedAt: 5000, deadlineAt: 3724000, reason: "signal", signal: "SIGINT",
-    wake: "pending", deliveryError: "not confirmed", fileError: "disk full", output: "failed" }));
-  assert.match(f.draw(), /1 live · 0 finished[\s\S]*✗ ! Build .*\/jobs retry +SIGINT/);
-  f.press("enter");
-  assert.match(f.draw(), /disk full\n\/jobs retry · not confirmed[\s\S]*failed\n.*w wake off/);
-  f.press("i", "w");
-  assert.match(f.draw(), /Time limit: 1h 2m 3s\nExit wake: pending\nReason: signal\nSignal: SIGINT/);
-  assert.deepEqual(f.calls.toggles, []);
-  f.press("esc", "w");
-  assert.doesNotMatch(f.draw(), /retry|not confirmed/);
-  assert.match(f.draw(), /SIGINT\ndisk full[\s\S]*failed\n.*w wake on/);
 });
 
 test("spinner and streaming redraws cannot increase output sampling, but completion is immediate", async t => {

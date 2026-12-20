@@ -116,6 +116,6 @@ it('fails closed on absent, denied or stale grants, even if a leaf id is reused'
   expect(inherited({ ...job, inheritContext: false })).toBe('');
   expect(inherited({ ...job, parentHistory: { ...anchor, session: 'different' } })).toBe('');
   expect(inherited({ ...job, parentHistory: { ...anchor, leaf: { ...anchor.leaf! } } })).toBe('');
-  job.profile.disallowedTools = ['parent_history'];
+  job.profile.disallowedTools = ['history'];
   expect(inherited(job)).toBe('');
 });

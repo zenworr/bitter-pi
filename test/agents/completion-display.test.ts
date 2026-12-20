@@ -2,23 +2,40 @@ import { type ExtensionAPI, type MessageRenderer, type MessageRenderOptions, The
 import { stripTerminalSequences, visibleWidth } from '@earendil-works/pi-tui';
 import { expect, it, vi } from 'vitest';
 import agents from '../../src/agents/index.ts';
-import { completion, noticeType } from '../../src/agents/records.ts';
+import { noticeType } from '../../src/agents/records.ts';
 import type { Job } from '../../src/agents/types.ts';
 
 const theme = new Theme(
-  { success: 2, error: 1, warning: 3, muted: 7, accent: 12, text: 15, dim: 8, thinkingXhigh: 13 } as ConstructorParameters<typeof Theme>[0],
-  { selectedBg: 0 } as ConstructorParameters<typeof Theme>[1], '256color',
+  { success: 2, error: 1, warning: 3, muted: 7, accent: 12, text: 15, dim: 8, thinkingXhigh: 13 } as ConstructorParameters<
+    typeof Theme
+  >[0],
+  { selectedBg: 0 } as ConstructorParameters<typeof Theme>[1],
+  '256color'
 );
 const registerMessageRenderer = vi.fn<(name: string, render: MessageRenderer) => void>();
 agents({ on: vi.fn(), registerCommand: vi.fn(), registerTool: vi.fn(), registerMessageRenderer } as unknown as ExtensionAPI);
 const render = registerMessageRenderer.mock.calls.find(([name]) => name === noticeType)![1];
 
 function notice(...statuses: Job['status'][]) {
-  const message = completion(statuses.map((status, i) => ({
-    id: `id-${i}`, handle: `worker-${i}`, status, description: 'Review', result: 'Preview', startedAt: 1, completedAt: 134001,
-    runTools: 24, runTokens: 68000,
-  } as Job)));
-  const receipt = { ...message, role: 'custom' as const, timestamp: 2 };
+  // Legacy completion entries must remain readable on session replay.
+  const [first, ...others] = statuses.map((status, i) => ({
+    id: `id-${i}`,
+    name: `worker-${i}`,
+    status,
+    description: 'Review',
+    resultPreview: 'Preview',
+    durationMs: 134000,
+    runTools: 24,
+    runTokens: 68000,
+  }));
+  const receipt = {
+    role: 'custom' as const,
+    customType: noticeType,
+    timestamp: 2,
+    display: true,
+    content: '',
+    details: { ...first, others },
+  };
   return (expanded: boolean, width = 100) => render(receipt, { expanded } as MessageRenderOptions, theme)!.render(width);
 }
 
@@ -36,14 +53,26 @@ it.each([
   const expanded = draw(true);
   expect(expanded[0].startsWith(theme.fg(color, symbol))).toBe(true);
   expect(expanded.map(s => stripTerminalSequences(s).trimEnd())).toEqual([
-    `${symbol} @worker-0`, `${status} · id-0`, 'Review', 'Preview',
+    `${symbol} @worker-0`,
+    `${status} · id-0`,
+    'Review',
+    'Preview',
   ]);
 });
 
 it('prefers run counters and keeps a clean, single row through resizes', () => {
-  const details = { name: 'scout', id: '01234567-1234-567', status: 'completed', resultPreview: 'private preview',
-    description: 'Investigate\n\x1b[31mreload\x1b[0m\tbehavior 🔎', durationMs: 134000,
-    runTools: 1, runTokens: 68000, toolUses: 42, totalTokens: 99000 };
+  const details = {
+    name: 'scout',
+    id: '01234567-1234-567',
+    status: 'completed',
+    resultPreview: 'private preview',
+    description: 'Investigate\n\x1b[31mreload\x1b[0m\tbehavior 🔎',
+    durationMs: 134000,
+    runTools: 1,
+    runTokens: 68000,
+    toolUses: 42,
+    totalTokens: 99000,
+  };
   const msg = { role: 'custom' as const, customType: noticeType, timestamp: 2, display: true, content: details.id, details };
   const row = render(msg, { expanded: false } as MessageRenderOptions, theme)!;
   for (let width = 0; width <= 90; width++) {
@@ -56,7 +85,9 @@ it('prefers run counters and keeps a clean, single row through resizes', () => {
     if (width) expect(plain.startsWith('✓')).toBe(true);
     if (width >= 8) expect(plain.startsWith('✓ @scout')).toBe(true);
   }
-  expect(stripTerminalSequences(row.render(80)[0])).toMatch(/^✓ @scout  Investigate reload behavior 🔎 +1 tool  68k tok  2m 14s$/);
+  expect(stripTerminalSequences(row.render(80)[0])).toMatch(
+    /^✓ @scout  Investigate reload behavior 🔎 +1 tool  68k tok  2m 14s$/
+  );
   const narrow = row.render(24);
   expect(stripTerminalSequences(narrow[0])).toBe('✓ @scout  Inves…  2m 14s');
   row.invalidate();
@@ -65,8 +96,14 @@ it('prefers run counters and keeps a clean, single row through resizes', () => {
 });
 
 it('marks interrupted work without hiding the recovery evidence', () => {
-  const msg = { role: 'custom' as const, customType: noticeType, timestamp: 2, display: true,
-    content: 'Interrupted: job-2. Resume with its ID.', details: { lostWork: true } };
+  const msg = {
+    role: 'custom' as const,
+    customType: noticeType,
+    timestamp: 2,
+    display: true,
+    content: 'Interrupted: job-2. Resume with its ID.',
+    details: { lostWork: true },
+  };
   const [line] = render(msg, { expanded: false } as MessageRenderOptions, theme)!.render(80);
   expect(stripTerminalSequences(line).trim()).toBe('○ ' + msg.content);
   const saved = { ...msg, content: '{"id":"01234567-1234-567"}', details: { lostWork: true, description: 'Review' } };
@@ -77,10 +114,14 @@ it('marks interrupted work without hiding the recovery evidence', () => {
 
 it('marks each agent, with non-successes first, and expands in agent order', () => {
   const draw = notice('completed', 'stopped', 'aborted', 'error', 'steered');
-  expect(stripTerminalSequences(draw(false)[0])).toContain('✗ @worker-3  ◷ @worker-2  ○ @worker-1  ✓ @worker-0  ✓ @worker-4');
-  expect(draw(true).map(s => stripTerminalSequences(s).trimEnd()).filter(s => s.includes('@'))).toEqual([
-    '✓ @worker-0', '○ @worker-1', '◷ @worker-2', '✗ @worker-3', '✓ @worker-4',
-  ]);
+  expect(stripTerminalSequences(draw(false)[0])).toContain(
+    '✗ @worker-3  ◷ @worker-2  ○ @worker-1  ✓ @worker-0  ✓ @worker-4'
+  );
+  expect(
+    draw(true)
+      .map(s => stripTerminalSequences(s).trimEnd())
+      .filter(s => s.includes('@'))
+  ).toEqual(['✓ @worker-0', '○ @worker-1', '◷ @worker-2', '✗ @worker-3', '✓ @worker-4']);
   const narrow = draw(false, 8);
   expect(narrow).toHaveLength(1);
   expect(visibleWidth(narrow[0])).toBeLessThanOrEqual(8);

@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { fauxToolCall } from '@earendil-works/pi-ai';
 import { SessionManager } from '@earendil-works/pi-coding-agent';
 import { expect, it, vi } from 'vitest';
-import { agentCall, execute, isSubagentContext, project, receiptId, runPrintMode } from '../helpers/print-mode-runner.ts';
+import { agentCall, collect, isSubagentContext, project, receiptId, runPrintMode } from '../helpers/print-mode-runner.ts';
 
 // Quit during an actual tool call. A normal headless prompt would wait for the child.
 async function interruptAudit() {
@@ -23,7 +23,7 @@ async function interruptAudit() {
       }
       if (ctx.messages.some(message => message.role === 'toolResult')) return 'started';
       return agentCall({
-        prompt: 'LOST-AGENT-MARKER audit the parser', description: 'Audit the parser', run_in_background: true,
+        prompt: 'LOST-AGENT-MARKER audit the parser', description: 'Audit the parser', notify: true,
       });
     },
     async duringTurn(_parent, shutdown) {
@@ -41,7 +41,7 @@ async function interruptAudit() {
   return { workspace, id, file, childDir };
 }
 
-it('notifies the reopened parent, resumes the same child history and returns its live result via agent_result', async () => {
+it('notifies the reopened parent, resumes the same child history and returns its live result via wait', async () => {
   const { workspace, id, file } = await interruptAudit();
   const parentContexts: string[] = [];
   const childContexts: string[] = [];
@@ -58,8 +58,9 @@ it('notifies the reopened parent, resumes the same child history and returns its
       parentContexts.push(ctx.messages.flatMap(m => m.role !== 'user' ? [] : typeof m.content === 'string'
         ? [m.content] : m.content.flatMap(b => b.type === 'text' ? [b.text] : [])).join('\n'));
       if (transcript.includes('RESUMED-REPORT')) return 'the audit is back on track';
+      if (parentContexts.length>1) return fauxToolCall('wait',{completionOf:id});
       return agentCall({
-        prompt: 'Status report, then continue.', description: 'Audit the parser', resume: id, run_in_background: false,
+        prompt: 'Status report, then continue.', description: 'Audit the parser', resume: id, notify: false,
       });
     },
   });
@@ -68,8 +69,8 @@ it('notifies the reopened parent, resumes the same child history and returns its
   expect(parentContexts[0]).toContain(`"id":"${id}"`);
   expect(childContexts.some(context => context.includes('LOST-AGENT-MARKER'))).toBe(true);
   expect(run.responseText).toBe('the audit is back on track');
-  const reply = await execute(run.parentSession, 'agent_result', { agent_id: id });
-  expect(reply).toMatchObject({ id, status: 'completed', result: 'RESUMED-REPORT' });
+  const reply = await collect(run.parentSession,id);
+  expect(reply).toMatchObject({ id, state: 'completed', result: 'RESUMED-REPORT' });
   expect(reply).not.toHaveProperty('saved');
 });
 
@@ -84,7 +85,7 @@ it('keeps the newer child JSONL under the parent ID, outside --continue and /res
   expect((await SessionManager.list(cwd, sessionDir)).map(session => session.path)).toEqual([file]);
 });
 
-it('returns the saved record from agent_result if nobody resumed the lost agent', async () => {
+it('returns the saved record from wait if nobody resumed the lost agent', async () => {
   const { workspace, id, file } = await interruptAudit();
   const run = await runPrintMode({
     workspace,
@@ -92,7 +93,7 @@ it('returns the saved record from agent_result if nobody resumed the lost agent'
     prompt: 'Hello again.',
     respond: () => 'noted',
   });
-  expect(await execute(run.parentSession, 'agent_result', { agent_id: id })).toMatchObject({
-    id, status: 'stopped', stopReason: 'session_end', saved: true,
+  expect(await collect(run.parentSession,id)).toMatchObject({
+    id, state: 'stopped', stopReason: 'session_end', saved: true,
   });
 });

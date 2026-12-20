@@ -1,14 +1,13 @@
 import { createReadStream } from "node:fs";
-import { writeFile } from "node:fs/promises";
+import { link, writeFile } from "node:fs/promises";
 import { snapshots } from "../shared/snapshots.cjs";
-import { transcriptCard } from "../shared/activity.ts";
-import { transcript, transcriptDescription } from "../shared/transcript.ts";
-import { defineTool, type ExtensionContext, type FileEntry, type SessionEntry, SessionManager, type ToolDefinition } from "@earendil-works/pi-coding-agent";
-import { Type } from "typebox";
+import { transcript } from "../shared/transcript.ts";
+import { type ExtensionContext, type FileEntry, type SessionEntry, SessionManager } from "@earendil-works/pi-coding-agent";
+import { setImmediate } from "node:timers/promises";
+import { walk } from "../shared/branch.ts";
 
 type Manager = ExtensionContext["sessionManager"];
 type Saved = { file: string; leafId: string; parent: Manager };
-type ResolveAgent = (id: string, ctx: ExtensionContext) => Manager | Saved | undefined;
 export type HistoryAnchor = { manager: Manager; leaf: SessionEntry | undefined; session: string };
 
 // Capture before queueing. A later /tree or another turn cannot expand this grant.
@@ -61,65 +60,89 @@ export async function readSaved({ file, leafId, parent }: Omit<Saved, 'leafId'> 
   throw new Error("Subagent history unavailable.");
 }
 
-export const outputSchema = Type.Object({ path: Type.String(), count: Type.Integer() });
-const format = `${transcriptDescription} The path expires when your run ends.`;
+// Trailing acceptance records, labels and charges don't add transcript rows.
+// Cache the preceding evidence position so fan-out doesn't walk the same suffix.
+const previous = new WeakMap<SessionEntry, SessionEntry | undefined>();
+function evidence({ manager, leaf }: HistoryAnchor) {
+  const skipped: SessionEntry[] = [];
+  while (leaf && !['message', 'context_edit', 'compaction', 'custom_message', 'branch_summary'].includes(leaf.type)) {
+    if (previous.has(leaf)) { leaf = previous.get(leaf); break; }
+    skipped.push(leaf);
+    leaf = leaf.parentId ? manager.getEntry(leaf.parentId) : undefined;
+  }
+  for (const e of skipped) previous.set(e, leaf);
+  return leaf;
+}
+function valid({ manager, leaf, session }: HistoryAnchor) {
+  if (session !== manager.getSessionId() || (leaf && manager.getEntry(leaf.id) !== leaf)) throw Error('History unavailable.');
+}
+async function write(path: string, source: HistoryAnchor, signal: AbortSignal) {
+  const edited = new Set<string>(), entries: SessionEntry[] = [];
+  let start = performance.now();
+  for (const e of walk(source.manager, source.leaf)) {
+    if (e.type === 'context_edit') edited.add(e.targetId);
+    else if (!edited.has(e.id) && ['message', 'compaction', 'custom_message'].includes(e.type)) entries.push(e);
+    if (performance.now() - start > 3) { await setImmediate(undefined, { signal }); start = performance.now(); }
+  }
+  const stats = { count: 0 };
+  await writeFile(path, transcript(entries.reverse(), stats, signal), { flag: 'wx', mode: 0o400, signal });
+  valid(source);
+  return stats.count;
+}
 
+// Identical immutable snapshots share one write. Each caller gets a private
+// hard link, so ending any one run cannot invalidate the others' paths.
+function share(source: HistoryAnchor) {
+  const files = snapshots('history');
+  return { files, readers: 0, build: files.create((path, signal) => write(path, source, signal)) };
+}
+const builds = new WeakMap<Manager, WeakMap<SessionEntry, ReturnType<typeof share>>>();
 export function historyFiles() {
   const files = snapshots('agents');
-
-  async function result(source: HistoryAnchor | Saved, signal?: AbortSignal, live = false) {
-    const structuredContent = await files.create(async (path, signal) => {
-      const { manager, leaf, session } = "file" in source ? await readSaved(source, signal) : source;
-      const valid = () => manager.getSessionId() === session && (!leaf || manager.getEntry(leaf.id) === leaf);
-      if (!valid()) throw new Error("History unavailable.");
-      const branch = leaf ? manager.getBranch(leaf.id) : [];
-      const edited = new Set<string>();
-      for (const entry of branch) if (entry.type === "context_edit") edited.add(entry.targetId);
-      const stats = { count: 0 };
-      function* visible() {
-        for (const entry of branch) if (!edited.has(entry.id)) yield entry;
-      }
-      await writeFile(path, transcript(visible(), stats, signal), { flag: "wx", mode: 0o400, signal });
-      signal.throwIfAborted();
-      if (!valid()) throw new Error("History unavailable.");
-      // Concurrent appends are fine, but not a branch switch or a new context edit.
-      if (live) {
-        let current = manager.getLeafEntry();
-        while (current !== leaf) {
-          if (!current || current.type === "context_edit") throw new Error("History changed. Retry.");
-          current = current.parentId ? manager.getEntry(current.parentId) : undefined;
-        }
-      }
-      return stats.count;
-    }, signal);
-    return { content: [{ type: "text" as const, text: JSON.stringify(structuredContent) }], details: {}, structuredContent };
-  }
-
+  const release = new Set<() => Promise<void>>();
   return {
-    write: files.write, reset: files.reset,
-    parentTool(anchor: HistoryAnchor): ToolDefinition {
-      return defineTool({
-        ...transcriptCard("Parent history"),
-        name: "parent_history", label: "Parent history",
-        description: `Snapshot of the parent conversation at the time of delegation. ${format}`,
-        parameters: Type.Object({}), outputSchema,
-        execute: (_call, _args, signal) => result(anchor, signal),
-      });
+    write: files.write,
+    async get(source: HistoryAnchor | Saved, signal?: AbortSignal, live = false) {
+      signal?.throwIfAborted();
+      return files.create(async (path, active) => {
+        active.throwIfAborted();
+        if ('file' in source) return write(path, await readSaved(source, active), active);
+        valid(source);
+        const { manager, leaf } = source;
+        const key = evidence(source);
+        if (!key) return write(path, source, active);
+        let cache = builds.get(manager);
+        if (!cache) builds.set(manager, cache = new WeakMap());
+        const shared = cache.get(key) ?? share(source);
+        cache.set(key, shared);
+        shared.readers++;
+        async function drop() {
+          if (!release.delete(drop) || --shared.readers) return;
+          cache!.delete(key!);
+          await shared.files.reset();
+        }
+        release.add(drop);
+        // A cancelled reader mustn't wait for everyone else's multi-GB write.
+        const cancelled = Promise.withResolvers<never>();
+        const abort = () => cancelled.reject(active.reason);
+        active.addEventListener('abort', abort, { once: true });
+        try {
+          const file = await Promise.race([shared.build, cancelled.promise]);
+          active.throwIfAborted();
+          await link(file.path, path);
+          valid(source);
+          if (live) {
+            let current = manager.getLeafEntry();
+            while (current !== leaf) {
+              if (!current || current.type === 'context_edit') throw Error('History changed. Retry.');
+              current = current.parentId ? manager.getEntry(current.parentId) : undefined;
+            }
+          }
+          return file.count;
+        } catch (error) { await drop(); throw error; }
+        finally { active.removeEventListener('abort', abort); }
+      }, signal);
     },
-    subagentTool(resolve: ResolveAgent, nested = false): ToolDefinition {
-      const ref = nested ? "ID" : "ID or handle";
-      return defineTool({
-        ...transcriptCard("Agent history"),
-        name: "agent_history", label: "Subagent history",
-        description: `Snapshot of a subagent’s conversation by ${ref}. ${format}`,
-        parameters: Type.Object({ agent_id: Type.String({ description: `Subagent ${ref}.` }) }), outputSchema,
-        async execute(_call, { agent_id }, signal, _update, ctx) {
-          signal?.throwIfAborted();
-          const manager = resolve(agent_id, ctx);
-          if (!manager) throw new Error("Subagent history unavailable.");
-          return result("getSessionId" in manager ? captureHistory(manager) : manager, signal, true);
-        },
-      });
-    },
+    async reset() { await Promise.all([...Array.from(release, drop => drop()), files.reset()]); },
   };
 }

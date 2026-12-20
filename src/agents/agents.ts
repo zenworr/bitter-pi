@@ -1,23 +1,21 @@
 import { randomUUID } from 'node:crypto';
-import { existsSync } from 'node:fs';
+import { setImmediate as tick } from 'node:timers/promises';
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { captureHistory, historyFiles } from './history.ts';
 import { profiles, settings, select, choose } from './profiles.ts';
 import { add } from '../shared/usage.ts';
-import { errorText, isLive, Records, resumable, type Charge } from './records.ts';
-import type { JobBridge, Lineage, ProgramAgents } from '../shared/children.ts';
-import { controls } from './controls.ts';
+import { errorText, isLive, preview, Records, resumable, summary, type Charge } from './records.ts';
+import { launchTurns, type Lineage, type ProgramAgents } from '../shared/children.ts';
+import { agentHistory, current, launch } from './controls.ts';
+import { attach, cancelTree, finish, Inbox } from '../shared/mail.ts';
+import { delivery } from '../shared/delivery.ts';
+import type { Processes } from '../shared/processes.ts';
+import type { Target } from '../shared/wait.ts';
 import type { Args, Context, Job, Owner, Profile, ProgramOwner, RecordData } from './types.ts';
 
-const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9_-]+/g, '-').slice(0, 64).replace(/^-+|-+$/g, '') || 'agent';
 const root = (j: Owner): Owner => j.program || !j.owner ? j : root(j.owner);
 // A live agent keeps its children across resumes. Programs have no resumable ID.
 const ownerKey = (owner?: Owner) => owner?.program ? owner : owner?.id;
-
-function cancelled(line?: Lineage) {
-  for (; line; line = line.parent) if (line.cancelled) return true;
-  return false;
-}
 
 // One loader per extension generation. No child runtime on sessions that never delegate.
 let runtime: Promise<typeof import('./runner.ts')> | undefined;
@@ -25,6 +23,9 @@ const runner = () => runtime ??= import('./runner.ts');
 
 export class Agents {
   ctx?: Context;
+  hub!: Processes;
+  private active = new Set<Job>();
+  private deadline?: NodeJS.Timeout;
   cwd = process.cwd();
   settings = settings(this.cwd, false);
   registry = profiles(this.cwd, false);
@@ -33,85 +34,113 @@ export class Agents {
   files = historyFiles();
   pending = new Set<Job>();
   private slots = 0;
+  private settling = 0;
+  private launchTurn = launchTurns();
   private queue = new Map<Job, () => void>();
   private closing = false;
   private discovered = false;
-  private released = new Set<string>();
   private cleanups = new Set<Promise<void>>();
   refresh = () => {};
-  watch = (_job: Job) => {};
-  notify = () => {};
+  watch = () => {};
   constructor(public pi: ExtensionAPI) { this.records = new Records(pi); }
 
   reload(ctx = this.ctx) {
     this.registry = profiles(this.cwd, !!ctx?.isProjectTrusted());
     return [...this.registry.values()];
   }
-  restore(ctx: Context) {
+  restore(ctx: Context, entries = ctx.sessionManager.getBranch(), path?: Set<string>) {
     this.ctx = ctx;
-    this.records.restore(ctx, this.jobs, this.pending);
+    this.records.restore(ctx, this.jobs, entries, path);
     this.refresh();
+    if (path) {
+      this.admit();
+      return this.files.reset();
+    }
+  }
+  // A preceding session_tree handler can free slots after Pi moved the leaf
+  // but before we know which queued acceptances survived.
+  private admit() {
+    if (this.closing || !this.queue.size || this.hub.moved()) return;
+    while (this.queue.size && this.slots < this.settings.maxConcurrent) this.queue.values().next().value!();
   }
   program(lineage: Lineage): ProgramAgents {
-    const owner: ProgramOwner = { program: true, lineage, files: historyFiles(), settled: false };
-    const allowed = lineage.allowedSubagents?.length && !lineage.excludeTools?.includes('agent') &&
+    const owner: ProgramOwner = { program: true, delegates: new Set(), lineage, files: historyFiles(), settled: false };
+    const allowed = lineage.allowedSubagents?.length && !lineage.excludeTools?.includes('agent_run') &&
       (lineage.depth === 0 || lineage.depth < this.settings.maxSubagentDepth);
     const close = async () => {
       owner.settled = true;
       owner.completedAt = Date.now();
-      const children = [...this.jobs.values()].filter(j => root(j) === owner);
+      const children = [...owner.delegates];
+      owner.delegates.clear();
       for (const j of children) this.stop(j, 'owner_end');
-      // Preserve inspection until eviction, but only a live program can resume its delegates.
+      // Program delegates have no controller or resumable grant after exit.
       await Promise.all([owner.files.reset(), ...children.map(j => j.done.then(() => this.shutdown(j)))]);
       // Parents finishing before a background child track its cleanup in `abandoned`.
       // Let that chain unwind without waiting indefinitely on an uncooperative tool.
+      for (const j of children) if (this.jobs.get(j.id) === j) this.jobs.delete(j.id);
       if (children.some(j => j.abandoned)) {
         await new Promise<void>(resolve => setImmediate(resolve));
         if (children.some(j => j.abandoned)) throw Error('Program agents are still settling after cancellation.');
       }
     };
     let cleanup: Promise<void> | undefined;
-    return { tools: allowed ? controls(this, owner) : [], close: () => cleanup ??= close() };
+    return { tools: allowed ? [launch(this, owner)] : [],
+      bind: pi => { if (allowed) pi.on('session_start', (_, ctx) => agentHistory(pi, ctx, this, owner)); },
+      close: () => cleanup ??= close() };
   }
-  list(owner?: Owner): Job[] {
-    return [...this.jobs.values()].filter(j => ownerKey(j.owner) === ownerKey(owner) && (owner || this.records.here(j)));
+  find(id: string, owner?: Owner): RecordData | undefined {
+    const live = this.jobs.get(id);
+    if (live && ownerKey(live.owner) === ownerKey(owner) && this.records.here(live)) return live;
+    if (!owner) return this.records.saved.get(id);
   }
-  discover(owner?: Owner): RecordData[] {
-    return owner ? this.list(owner) : this.records.withSaved(this.list());
+  private view(r: RecordData, who: Lineage): Target | undefined {
+    const j = isLive(r) ? r : undefined;
+    const line = j?.lineage ?? (r.notify ? who.box?.notice(r.id, r.invocation) : undefined);
+    const controlled = j?.owner ? (j.owner.program ? j.owner.lineage === who : j.owner.id === who.id) : who === this.hub.root;
+    if (!controlled && (!j || j.settled)) return;
+    return { controlled, line, view() {
+      const { id, description, status: state, createdAt, invokedAt, invocation, parentId, parentInvocation, startedAt, completedAt, thinking } = r;
+      const model = j?.model ? `${j.model.provider}/${j.model.id}` : r.modelId;
+      const peer = { id, name: r.handle ?? r.type, kind: 'agent', parentId, parentInvocation, description: description.slice(0, 512),
+        createdAt, invokedAt, invocation, startedAt, completedAt, state, model, thinking,
+        accepts: line?.box && !line.box.closed && !line.cancelled ? 'message' : false };
+      if (!controlled) return peer;
+      const { status, ...data } = summary(r);
+      return { ...peer, ...data, name: peer.name, notice: line?.notice ? 'pending' : j && !j.settled && r.notify ? 'enabled' : j?.notice };
+    } };
   }
-  find(name: string, owner?: Owner): RecordData | undefined {
-    const exact = this.jobs.get(name);
-    if (exact && ownerKey(exact.owner) === ownerKey(owner) && (owner || this.records.here(exact))) return exact;
-    if (owner) return;
-    const key = name.replace(/^@/, '').toLowerCase();
-    return this.records.saved.get(name) ?? this.list().find(j => j.handle?.toLowerCase() === key) ?? this.records.named(key);
+  target(id: string, who: Lineage) {
+    const j = this.jobs.get(id);
+    const r = j && this.records.here(j) ? j : this.records.saved.get(id);
+    if (r) return this.view(r, who);
   }
-  private handle(name: string, old?: RecordData) {
-    const base = old?.handle ?? slug(name);
-    const used = new Set<string>();
-    for (const r of [...this.records.saved.values(), ...this.list()]) {
-      used.add(r.id);
-      if (r.handle && r.id !== old?.id && !this.released.has(r.id)) used.add(r.handle.toLowerCase());
+  *rows(who: Lineage) {
+    for (const j of this.active) if (this.records.here(j)) {
+      const t = this.view(j, who);
+      if (t && !t.controlled) yield t.view(false);
     }
-    let handle = base;
-    for (let i = 2; used.has(handle); i++) handle = `${base}-${i}`;
-    return handle;
+    const owned = who === this.hub.root ? this.records.saved.keys() : who.agentIds;
+    for (const id of owned ?? []) {
+      const t = this.target(id, who);
+      if (t?.controlled) yield t.view(false);
+    }
   }
 
   spawn(caller: Context, a: Args, owner?: Owner, fromMenu = false) {
-    const parent = owner?.lineage;
-    if (this.closing || owner?.settled || (!owner?.program && owner?.controller.signal.aborted) || cancelled(parent))
+    const parent = this.hub.check(owner?.lineage ?? this.hub.root);
+    if (this.closing || owner?.settled || (!owner?.program && owner?.controller.signal.aborted))
       throw Error('Agent owner is no longer active.');
     // A program carries the creator's selected model, but its scripted prompt,
     // transcript and SDK session must never become the agent's parent context.
     const ctx = owner?.program ? this.ctx : caller;
-    if (!ctx || (owner?.program && !this.records.onBranch(owner.lineage.anchor))) throw Error('Agent owner is no longer active.');
+    if (!ctx) throw Error('Agent owner is no longer active.');
     const old = a.resume !== undefined ? this.find(a.resume, owner) : undefined;
     if (a.resume !== undefined && !old) throw Error(`Agent not found: ${a.resume}`);
     const live = old && isLive(old) ? old : undefined;
     if (live && (!live.settled || live.abandoned)) throw Error('Agent is still running or settling.');
     if (old && !resumable(old)) throw Error('No resumable agent session.');
-    if (old && this.jobs.has(old.id) && !live) throw Error('Agent is active on another branch.');
+    const other = old && !live && this.jobs.get(old.id);
+    if (other && (!other.settled || other.abandoned)) throw Error('Agent is active on another branch.');
     const opts = this.settings;
     if (!this.discovered) {
       this.reload();
@@ -124,13 +153,13 @@ export class Agents {
     const p = select(this.registry, type);
     if (old && p.name !== old.type) throw Error(`Saved agent profile unavailable: ${old.type}`);
     const depth = (parent?.depth ?? 0) + 1;
-    if (parent && ((depth > 1 && depth > opts.maxSubagentDepth) || !permitted || (permitted !== 'all' && !permitted.some(name => {
+    if (owner && ((depth > 1 && depth > opts.maxSubagentDepth) || !permitted || (permitted !== 'all' && !permitted.some(name => {
       try { return select(this.registry, name).name === p.name; } catch { return false; }
     }))))
       throw Error(`Nested agent not allowed: ${p.name}`);
     // A queued child can deadlock every slot behind its waiting parents.
     if (depth > 1 && this.slots >= opts.maxConcurrent) throw Error(`Concurrent subagent limit reached (${opts.maxConcurrent}).`);
-    if (live) {
+    if (live?.session) {
       const capabilities = ({ tools, disallowedTools, extensions, skills, allowedSubagents, isolated, inheritContext }: Profile) =>
         JSON.stringify([tools, disallowedTools, extensions, skills, allowedSubagents, isolated, inheritContext]);
       if (capabilities(live.profile) !== capabilities(p)) throw Error('Agent permissions changed. Start a new agent.');
@@ -142,23 +171,26 @@ export class Agents {
     if (model && old && p.model) choose(ctx, p, undefined, model);
     const inheritContext = live?.inheritContext ?? (!owner?.program && !old && (p.inheritContext ?? a.inherit_context ?? false));
     const isolated = old ? !!(old.isolated || p.isolated) : p.isolated ?? !!a.isolated;
-    const background = fromMenu || ((old ? a.run_in_background : p.runInBackground ?? a.run_in_background) ?? (!owner && opts.backgroundByDefault));
-    const done = Promise.withResolvers<void>(), started = Promise.withResolvers<void>();
+    const done = Promise.withResolvers<void>();
+    const id = old?.id ?? randomUUID().slice(0, 17);
+    const invocation = old ? (old.invocation ?? 1) + 1 : 1;
+    const invokedAt = Date.now();
     const j: Job = {
-      id: old?.id ?? randomUUID().slice(0, 17), type: p.name, profile: p, owner, interrupted: old?.interrupted,
-      handle: owner ? undefined : live?.handle ?? this.handle(a.name?.trim() || p.name, old),
-      status: 'queued', startedAt: Date.now(), description: a.description,
-      lineage: { parent, depth, allowedSubagents: p.allowedSubagents, excludeTools: p.disallowedTools,
-        anchor: parent ? parent.anchor : this.records.anchor(ctx) },
-      get anchor() { return this.lineage.anchor; }, isolated, background, inheritContext,
+      id, type: p.name, profile: p, owner, interrupted: old?.interrupted,
+      parentId: old ? old.parentId : parent.id, parentInvocation: old ? old.parentInvocation : parent.invocation, invocation, invokedAt,
+      createdAt: old ? old.createdAt : invokedAt, workDir: ctx.cwd, modelId: old?.modelId,
+      handle: a.name?.trim() || old?.handle || p.name, notice: 'off',
+      status: 'queued', description: a.description, notify: a.notify ?? true,
+      lineage: { id, invocation, parent, depth, agentIds: live?.lineage.agentIds, allowedSubagents: p.allowedSubagents, excludeTools: p.disallowedTools,
+        box: isolated ? undefined : new Inbox(), anchor: parent.anchor },
+      get anchor() { return this.lineage.anchor; }, isolated, inheritContext,
       parentHistory: live?.parentHistory ?? (!old && inheritContext ? captureHistory(ctx.sessionManager) : undefined),
-      model, thinking: live?.thinking ?? p.thinking ?? (!old ? a.thinking : undefined) ?? ctx.thinkingLevel ?? this.pi.getThinkingLevel(),
+      model, thinking: old?.thinking ?? p.thinking ?? (!old ? a.thinking : undefined) ?? ctx.thinkingLevel ?? this.pi.getThinkingLevel(),
       maxMinutes: a.max_minutes,
-      files: live?.files ?? historyFiles(), bridge: live?.bridge, session: live?.session, sessionFile: old?.sessionFile, sessionLeaf: old?.sessionLeaf,
+      files: live?.files ?? historyFiles(), delivery: live?.delivery, session: live?.session, sessionFile: old?.sessionFile, sessionLeaf: old?.sessionLeaf,
       turns: 0, runTools: 0, runTokens: 0, toolUses: old?.toolUses ?? 0,
       usage: old?.usage && add(undefined, old.usage), ownUsage: old?.ownUsage && add(undefined, old.ownUsage),
-      controller: new AbortController(), done: done.promise, started: started.promise,
-      settled: false, consumed: false, steering: [],
+      controller: new AbortController(), done: done.promise, settled: false, delegates: new Set(),
     };
     // Capture append policy at launch: a queued child may start after the parent run ends.
     let parentPrompt: string | undefined;
@@ -174,31 +206,42 @@ export class Agents {
       }
     }
     const queued = this.slots >= opts.maxConcurrent;
-    if (!owner && (queued || (background && (!old || live)))) {
+    if (!owner) {
       this.records.save(j);
-      j.lineage.anchor = this.records.anchor(ctx);
+      j.lineage.anchor = ctx.sessionManager.getLeafId();
+    } else {
+      (parent.agentIds ??= new Set()).add(id);
+      if (!owner.program) owner.delegates.add(j);
+      // A program also owns the parked conversations of its nested agents.
+      const top = root(owner);
+      if (top.program) {
+        if (live) top.delegates.delete(live);
+        top.delegates.add(j);
+      }
     }
-    if (owner?.program) this.records.track(j.anchor);
-    // A queued invocation belongs to the Jobs generation at dispatch, not at
-    // dequeue. A live resume keeps its installed tools but gets a fresh line.
-    this.pi.events.emit('bitter-pi:jobs:bind', {
-      root: this.ctx!.sessionManager, line: j.lineage,
-      attach(bridge: JobBridge) { if (!j.session) j.bridge = bridge; },
-    });
-    if (!owner || owner.program) this.watch(j);
-    // A resumed ID now identifies the new invocation, not the unread old answer.
-    if (live) this.pending.delete(live);
+    attach(j.lineage, () => { this.stop(j); });
+    if (other) this.shutdown(other);
     this.jobs.set(j.id, j);
+    this.active.add(j);
     const begin = () => {
       this.queue.delete(j);
-      if (cancelled(j.lineage.parent)) this.stop(j, 'owner_end');
+      if (j.lineage.away) this.stop(j, 'session_end');
       this.slots++;
-      void this.execute(j, ctx, a.prompt, old, queued, started.resolve, parentPrompt).catch(error => {
+      void this.execute(j, ctx, a.prompt, old, parentPrompt).catch(error => {
         j.error = errorText(error); j.status = 'error'; j.settled = true;
       }).finally(() => {
         this.slots--;
-        done.resolve(); started.resolve();
-        if (this.slots < this.settings.maxConcurrent) this.queue.values().next().value?.();
+        this.active.delete(j);
+        if (owner && !owner.program) owner.delegates.delete(j);
+        if (!this.closing) this.watch();
+        if (j.notify && !this.closing && !j.stoppedByCaller && !j.lineage.cancelled) {
+          this.pending.add(j);
+          finish(j.lineage, preview(j), sent => { j.notice = sent ? 'sent' : 'off'; this.pending.delete(j); if (!this.closing) this.watch(); });
+        } else finish(j.lineage);
+        parent.box?.changed?.();
+        this.hub.root.box?.changed?.();
+        done.resolve();
+        this.admit();
         this.refresh();
       });
     };
@@ -207,7 +250,7 @@ export class Agents {
     this.refresh();
     return j;
   }
-  private async execute(j: Job, ctx: Context, text: string, old: RecordData | undefined, queued: boolean, started: () => void, parentPrompt?: string) {
+  private async execute(j: Job, ctx: Context, text: string, old: RecordData | undefined, parentPrompt?: string) {
     const { signal } = j.controller;
     const reopen = !!old && !j.session;
     // Lifetime totals include earlier invocations and children. Only charge this run's own usage.
@@ -215,25 +258,29 @@ export class Agents {
     try {
       signal.throwIfAborted();
       j.status = 'running'; j.startedAt = Date.now();
+      // Pi refreshes its footer from the full session when the leaf changes.
+      // Admit a TUI burst in one turn so its startup records share a paint.
+      await (ctx.mode === 'tui' ? tick() : this.launchTurn());
+      signal.throwIfAborted();
       const { run } = await runner();
       signal.throwIfAborted();
-      const customTools = [];
-      if (!j.session && !j.isolated) {
-        if (j.profile.allowedSubagents && j.lineage.depth < this.settings.maxSubagentDepth) customTools.push(...controls(this, j));
-        if (j.parentHistory) customTools.push(j.files.parentTool(j.parentHistory));
-      }
+      const owner = () => current(this, j) as Job;
+      const line = () => owner().lineage;
+      const delegate = !!j.profile.allowedSubagents?.length && j.lineage.depth < this.settings.maxSubagentDepth;
+      const customTools = j.isolated ? [] : this.hub.tools(line, j.files);
+      if (!j.isolated && delegate) customTools.push(launch(this, j));
       const parent = j.owner?.program ? this.pi : j.owner?.session ?? this.pi;
       await run({ job: j, ctx, cwd: ctx.cwd, parentPrompt,
         resumeFile: reopen ? old?.sessionFile : undefined, settings: this.settings,
+        install: pi => {
+          j.delivery = delivery(pi, () => line().box);
+          if (j.profile.extensions !== false) this.hub.jobs?.install(pi, line);
+          if (delegate || j.parentHistory) pi.on('session_start', (_, ctx) => agentHistory(pi, ctx, this, j));
+        },
         parentTools: !j.session && j.profile.promptMode === 'append' ? parent.getAllTools() : undefined,
         customTools: customTools.filter(t => !j.profile.disallowedTools?.includes(t.name)), resetHistory: j.files.reset,
       }, text, {
-        ready: () => {
-          if (cancelled(j.lineage.parent)) this.stop(j, 'owner_end');
-          if (reopen) this.consume(old);
-          this.records.save(j); started(); this.refresh();
-        },
-        children: () => j.profile.allowedSubagents ? this.list(j) : [],
+        ready: () => { if (j.sessionFile) this.records.save(j); this.refresh(); },
         usage: (usage, provider, model) => {
           if (j.settled) return;
           j.ownUsage = add(j.ownUsage, usage);
@@ -246,8 +293,8 @@ export class Agents {
         },
       });
     } catch (error) { if (!signal.aborted) j.error = errorText(error); }
-    if (charges.size) this.records.report(j.anchor, charges.values());
-    const children = j.profile.allowedSubagents ? this.list(j) : [];
+    if (charges.size) this.records.report(j, charges.values());
+    const children = [...j.delegates];
     for (const k of children) if (!k.settled) this.stop(k, 'owner_end');
     if (children.some(k => !k.settled || k.abandoned)) {
       const rest = Promise.all(children.map(async k => { await k.done; await k.abandoned; }));
@@ -260,69 +307,59 @@ export class Agents {
     j.settled = true;
     // A tool that ignored cancellation can append its result after the bounded stop returned.
     if (j.abandoned) {
+      this.settling++;
       const leaf = j.session?.sessionManager.getLeafId();
       j.abandoned = j.abandoned.then(() => {
-        if (this.jobs.get(j.id) === j && j.sessionFile && leaf !== j.session?.sessionManager.getLeafId()) this.records.save(j);
-      }).catch(e => this.ctx?.ui.notify(errorText(e), 'warning')).finally(() => { j.abandoned = undefined; });
+        // Descendants can report final usage after their parent was stopped.
+        if (this.jobs.get(j.id) === j && (children.length || (j.sessionFile && leaf !== j.session?.sessionManager.getLeafId())))
+          this.records.save(j);
+      }).catch(e => this.ctx?.ui.notify(errorText(e), 'warning')).finally(() => { this.settling--; j.abandoned = undefined; if (!this.closing) this.watch(); });
     }
-    if (reopen && !j.session) {
-      this.jobs.delete(j.id); // preserve the original conversation, including its result
-      if (old?.sessionFile && !existsSync(old.sessionFile)) this.released.add(j.id);
-      // The queued checkpoint may be on a different branch than the active index.
-      if (queued && old) this.records.save(j, old);
-    } else this.records.save(j);
-    if (j.background && !j.owner && !this.closing && !j.consumed && !j.stoppedByCaller) this.pending.add(j);
-    this.notify();
+    this.records.save(j);
   }
-
   steer(j: Job | undefined, message: string) {
     if (!j || j.settled || j.controller.signal.aborted || !message.trim()) return false;
-    if (!j.session || j.status === 'queued') j.steering.push(message);
-    else void j.session.steer(message).catch(error => this.ctx?.ui.notify(errorText(error), 'warning'));
+    if (j.isolated && j.session) void j.session.steer(message).catch(error => this.ctx?.ui.notify(errorText(error), 'warning'));
+    else if (j.lineage.box && !j.lineage.box.closed) j.lineage.box.post(this.hub.root, { input: message });
+    else return false;
     return true;
   }
   stop(j?: Job, reason = 'caller') {
     if (!j || j.settled || j.controller.signal.aborted) return false;
+    if (reason === 'caller' && !j.lineage.cancelled) { cancelTree(j.lineage); return true; }
     j.stopReason = reason; j.stoppedByCaller = reason === 'caller'; j.status = 'stopped';
-    if (j.stoppedByCaller && !cancelled(j.lineage.parent)) {
-      j.lineage.cancelled = true;
-      this.pi.events.emit('bitter-pi:jobs:cancel', j.lineage);
-    }
     j.controller.abort();
-    for (const k of this.jobs.values()) if (k.owner === j) this.stop(k, reason);
-    this.queue.get(j)?.(); // Settle a cancelled waiter without waiting for the active run.
+    if (reason !== 'caller') for (const k of j.delegates) this.stop(k, reason);
+    this.queue.get(j)?.();
     return true;
-  }
-  consume(j: RecordData) {
-    if (!isLive(j)) {
-      this.records.read.add(j);
-      // A completion can outlive its live session while parked on another branch.
-      for (const prior of this.pending) {
-        if (prior.id === j.id && prior.startedAt === j.startedAt && this.records.here(prior)) this.pending.delete(prior);
-      }
-      return true;
-    }
-    if (!j.settled) return false;
-    j.consumed = true;
-    this.pending.delete(j);
-    const saved = this.records.saved.get(j.id);
-    if (saved && saved.startedAt === j.startedAt) this.records.read.add(saved);
-    return true;
-  }
-  detach() {
-    const jobs = this.list().filter(j => j.detached && !j.settled);
-    for (const j of jobs) j.detached?.();
-    return jobs.length > 0;
   }
   busy() {
-    for (const j of this.jobs.values()) if (!j.settled || j.abandoned) return true;
-    return false;
+    return !!(this.closing || this.settling || this.pending.size || this.active.size || this.hub?.root.box?.first());
   }
   running(scope: 'all' | 'headless' = 'all') {
-    return [...this.jobs.values()].filter(j => !j.settled && (scope === 'all' || !root(j).program));
+    return [...this.active].filter(j => scope === 'all' || !root(j).program);
   }
   async waitForAll(scope: 'all' | 'headless' = 'all') {
     while (this.running(scope).length) await Promise.all(this.running(scope).map(j => j.done));
+  }
+  settled() {
+    // A standalone compact settles a run before its continuation.
+    if (this.deadline && this.running('headless').length) return;
+    clearTimeout(this.deadline);
+    this.deadline = undefined;
+  }
+  async drain() {
+    const box = this.hub.root.box!;
+    const minutes = this.settings.headlessWaitMinutes;
+    while (!this.closing && !box.first() && this.running('headless').length) {
+      if (minutes) this.deadline ??= setTimeout(() => {
+        for (const j of this.running('headless')) this.stop(j, 'session_end');
+      }, minutes * 60_000);
+      const next = Promise.withResolvers<void>();
+      box.changed = next.resolve;
+      await next.promise;
+      box.changed = undefined;
+    }
   }
   private shutdown(j: Job) {
     if (!j.session) return;
@@ -332,16 +369,28 @@ export class Agents {
   }
   evict(all = false) {
     const cutoff = Date.now() - 600000;
+    let next = Infinity;
     for (const j of this.jobs.values()) {
       const first = root(j);
       const top = first.program ? first : this.jobs.get(first.id) ?? first;
-      if (!all && (!j.settled || j.abandoned || !top.settled || (top.completedAt ?? 0) > cutoff)) continue;
+      if (!all) {
+        if (this.pending.has(j) || !j.settled || j.abandoned || !top.settled) continue;
+        if (top.completedAt && top.completedAt > cutoff) {
+          next = Math.min(next, top.completedAt - cutoff);
+          continue;
+        }
+      }
       this.jobs.delete(j.id);
+      j.owner?.lineage.agentIds?.delete(j.id);
       this.shutdown(j);
     }
+    return next;
   }
   async close() {
+    if (this.closing) return;
     this.closing = true;
+    clearTimeout(this.deadline);
+    this.hub?.root.box?.changed?.();
     for (const j of this.running()) this.stop(j, 'session_end');
     await this.waitForAll();
     this.evict(true);

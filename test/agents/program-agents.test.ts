@@ -7,18 +7,18 @@ import { createEventBus, SessionManager, type AgentSession } from '@earendil-wor
 import { expect, it, onTestFinished, vi } from 'vitest';
 import type { Lineage, ProgramAgents } from '../../src/shared/children.ts';
 import {
-  execute, firstUserText, isSubagentContext, project, runPrintMode, toolResults, tools,
+  execute, runAgent, collect, listing, firstUserText, isSubagentContext, project, runPrintMode, toolResults, tools,
 } from './helpers/print-mode-runner.ts';
 
 const jobs = fileURLToPath(new URL('../../extensions/jobs.ts', import.meta.url));
 const task = { subagent_type: 'worker', prompt: 'review', description: 'review' };
 async function read(parent: AgentSession, id: string) {
-  const result = await execute(parent, 'job_read', { id, waitSeconds: 10 });
+  const result = await collect(parent,id,10000);
   expect(result, JSON.stringify(result)).toMatchObject({ state: 'finished', reason: 'completed' });
   return JSON.parse(result.output.split('Output:\n')[1]);
 }
 
-it('collects foreground and background answers without synthetic history, parent notifications or double charges', async () => {
+it('collects quiet and notifying answers without synthetic history, parent notifications or double charges', async () => {
   const workspace = project({ maxConcurrent: 2, maxSubagentDepth: 0 });
   workspace.profile('worker', 'inherit_context: true');
   const inputs: string[] = [], grants: string[][] = [];
@@ -33,33 +33,32 @@ it('collects foreground and background answers without synthetic history, parent
   });
   const { id } = await execute(parent, 'job_run', { code: `
     const task = ${JSON.stringify(task)};
-    const first = await tools.agent({ ...task, run_in_background: true });
-    const second = await tools.agent({ ...task, run_in_background: false, prompt: 'check' });
-    const result = await tools.agent_result({ agent_id: first.id, wait: true });
-    return [result, second];
+    const first = await tools.agent_run({ ...task, notify: true });
+    const second = await tools.agent_run({ ...task, notify: false, prompt: 'check' });
+    return (await tools.wait({completionOf:[first.id,second.id]})).results;
   ` });
   const results = await read(parent, id);
   expect(results).toMatchObject([
-    { status: 'completed', result: 'answer: review', inheritContext: false },
-    { status: 'completed', result: 'answer: check', inheritContext: false },
+    { state: 'completed', result: 'answer: review', inheritContext: false },
+    { state: 'completed', result: 'answer: check', inheritContext: false },
   ]);
   expect(inputs.sort()).toEqual(['check', 'review']);
   for (const names of grants) {
-    expect(names).not.toContain('parent_history');
-    expect(names).not.toContain('agent');
+    expect(names).not.toContain('history');
+    expect(names).not.toContain('agent_run');
   }
-  expect(await execute(parent, 'agent_result')).toMatchObject({ count: 0 });
+  expect(await execute(parent, 'processes').then(listing)).not.toContainEqual(expect.objectContaining({kind:'agent'}));
   const entries = parent.sessionManager.getBranch();
   expect(entries.filter(e => e.type === 'usage')).toMatchObject([{ kind: 'subagent' }, { kind: 'subagent' }]);
   expect(entries.filter(e => e.type === 'custom' && e.customType === 'subagents:record')).toHaveLength(0);
-  expect(parent.messages.some(m => m.role === 'custom' && m.customType === 'subagent-notification')).toBe(false);
+  expect(parent.messages.some(m => m.role === 'custom' && m.customType === 'bitter-pi:mail')).toBe(false);
   expect(parent.extensionRunner.hasHandlers('turn_end')).toBe(false);
 });
 
 it('keeps the settled creator’s delegation and depth through nested programs', async () => {
   const workspace = project({ maxSubagentDepth: 2 });
   writeFileSync(join(workspace.agentDir, 'settings.json'), JSON.stringify({ defaultTools: ['+codemode'] }));
-  workspace.profile('lead', 'model: faux/creator\nallowed_subagents: worker\ndisallowed_tools: [agent_stop, mcp__example__secret]');
+  workspace.profile('lead', 'model: faux/creator\nallowed_subagents: worker\ndisallowed_tools: [stop, mcp__example__secret]');
   workspace.profile('worker', 'allowed_subagents: all');
   workspace.profile('other');
   const eventBus = createEventBus();
@@ -69,9 +68,10 @@ it('keeps the settled creator’s delegation and depth through nested programs',
   const nested = `
     const task = ${JSON.stringify(task)};
     let denied;
-    try { denied = await tools.agent({ ...task, subagent_type: 'other' }); }
+    try { denied = await tools.agent_run({ ...task, subagent_type: 'other' }); }
     catch (e) { denied = String(e); }
-    return { denied, answer: await tools.agent({ ...task, run_in_background: false }) };
+    const worker=await tools.agent_run({...task,notify:false});
+    return {denied,answer:(await tools.wait({completionOf:worker.id})).results[0]};
   `;
   const { parentSession: parent } = await runPrintMode({
     workspace, eventBus, extensionPaths: [jobs], codemode: true,
@@ -90,23 +90,23 @@ it('keeps the settled creator’s delegation and depth through nested programs',
       return 'allowed worker';
     },
   });
-  const lead = await execute(parent, 'agent', { ...task, subagent_type: 'lead', prompt: 'launch', run_in_background: false });
-  expect(lead, JSON.stringify(lead)).toMatchObject({ status: 'completed' });
+  const lead = await runAgent(parent, { ...task, subagent_type: 'lead', prompt: 'launch', notify: false });
+  expect(lead, JSON.stringify(lead)).toMatchObject({ state: 'completed' });
   creatorDone = true;
   writeFileSync(join(workspace.cwd, 'release'), 'go');
   const child = await read(parent, JSON.parse(lead.result).id);
   const answer = await read(parent, child.id);
   expect(JSON.stringify(answer.denied)).toContain('Nested agent not allowed: other');
-  expect(answer.answer).toMatchObject({ status: 'completed', result: 'allowed worker', model: 'faux/creator' });
+  expect(answer.answer).toMatchObject({ state: 'completed', result: 'allowed worker', model: 'faux/creator' });
   expect(workerRanAfterExit).toBe(true);
   expect(granted).toContain('job_run');
-  expect(granted).not.toContain('agent');
+  expect(granted).not.toContain('agent_run');
   expect(lines).toHaveLength(2);
   expect(lines[1].parent).toBe(lines[0]);
-  expect(lines[0].parent).toMatchObject({ depth: 1, allowedSubagents: ['worker'], excludeTools: ['agent_stop', 'mcp__example__secret'] });
+  expect(lines[0].parent).toMatchObject({ depth: 1, allowedSubagents: ['worker'], excludeTools: ['stop', 'mcp__example__secret'] });
 });
 
-it.each(['return', 'throw', 'agent_stop', 'job_cancel', 'nested', 'late'])('%s: stops a program’s outstanding agent, propagating only explicit stops to its job', async end => {
+it.each(['return', 'throw', 'stop agent', 'stop job', 'nested', 'late'])('%s: stops a program’s outstanding agent, propagating only explicit stops to its job', async end => {
   const workspace = project({ maxConcurrent: 3 });
   writeFileSync(join(workspace.agentDir, 'settings.json'), JSON.stringify({ defaultTools: ['+codemode'] }));
   workspace.profile('worker', 'allowed_subagents: worker');
@@ -122,7 +122,7 @@ it.each(['return', 'throw', 'agent_stop', 'job_cancel', 'nested', 'late'])('%s: 
       }
       if ((end === 'nested' || end === 'late') && firstUserText(ctx) === 'review') {
         if (toolResults(ctx).length) return 'waiting';
-        return fauxToolCall('agent', { ...task, prompt: 'grandchild', run_in_background: end === 'late' });
+        return fauxToolCall('agent_run', { ...task, prompt: 'grandchild', notify: end === 'late' });
       }
       const [receipt] = toolResults(ctx, 'job_run');
       if (!receipt) return fauxToolCall('job_run', { timeoutSeconds: 15, code: `
@@ -138,31 +138,31 @@ it.each(['return', 'throw', 'agent_stop', 'job_cancel', 'nested', 'late'])('%s: 
     },
   });
   const { id } = await execute(parent, 'job_run', { timeoutSeconds: 15, code: `
-    const task = { ...${JSON.stringify(task)}, run_in_background: true };
-    const live = await tools.agent(task);
-    const next = await tools.agent({ ...task, prompt: 'collect' });
-    const answer = await tools.agent_result({ agent_id: next.id, wait: true });
+    const task = { ...${JSON.stringify(task)}, notify: true };
+    const live = await tools.agent_run(task);
+    const next = await tools.agent_run({ ...task, prompt: 'collect' });
+    const [answer]=(await tools.wait({completionOf:next.id})).results;
     if (answer.result !== 'collected') throw Error('missing sibling answer');
     ${end === 'throw' ? "throw Error('program rejected');" : ''}
-    ${end === 'agent_stop' ? 'return await tools.agent_stop({ agent_id: live.id });' : ''}
-    ${end === 'job_cancel' ? 'await tools.sleep({ seconds: 30 });' : ''}
-    return { answer: answer.result, status: (await tools.agent_result({ agent_id: live.id })).status };
+    ${end === 'stop agent' ? 'await tools.stop({id:live.id});return (await tools.wait({completionOf:live.id})).results[0];' : ''}
+    ${end === 'stop job' ? 'await tools.sleep({ seconds: 30 });' : ''}
+    return { answer: answer.result, status: (await tools.wait({completionOf:live.id,timeout_ms:0})).results[0].state };
   ` });
-  if (end === 'job_cancel') {
+  if (end === 'stop job') {
     await started.promise;
-    expect(await execute(parent, 'job_cancel', { id })).toMatchObject({ changed: true });
-    expect(await execute(parent, 'job_read', { id, waitSeconds: 10 })).toMatchObject({ state: 'finished', reason: 'cancelled' });
+    expect(await execute(parent, 'stop', { id })).toMatchObject({id});
+    expect(await collect(parent,id,10000)).toMatchObject({ state: 'finished', reason: 'cancelled' });
   } else if (end === 'throw') {
-    expect(await execute(parent, 'job_read', { id, waitSeconds: 10 })).toMatchObject({
+    expect(await collect(parent,id,10000)).toMatchObject({
       state: 'finished', reason: 'script_error', output: expect.stringContaining('program rejected'),
     });
   } else {
-    expect(await read(parent, id)).toMatchObject(end === 'agent_stop' ? { status: 'stopped' } : { answer: 'collected', status: 'running' });
+    expect(await read(parent, id)).toMatchObject(end === 'stop agent' ? { state:'stopped' } : { answer: 'collected', status: 'running' });
   }
   expect(aborted).toBe(true);
-  expect(await execute(parent, 'agent_result')).toMatchObject({ count: 0 });
-  if (end === 'job_cancel' || end === 'agent_stop') {
-    expect(await execute(parent, 'job_read', { id: descendant, waitSeconds: 10 })).toMatchObject({ state: 'finished', reason: 'cancelled' });
+  expect(await execute(parent, 'processes').then(listing)).not.toContainEqual(expect.objectContaining({kind:'agent'}));
+  if (end === 'stop job' || end === 'stop agent') {
+    expect(await collect(parent,descendant,10000)).toMatchObject({ state: 'finished', reason: 'cancelled' });
   } else {
     writeFileSync(join(workspace.cwd, 'release'), 'go');
     expect(await read(parent, descendant)).toEqual({ survived: true });
@@ -193,8 +193,8 @@ it.each(['return', 'throw'])('%s: closes the delegate queue before the job SDK s
   observeChildren(workspace, async event => {
     if (event !== 'shutdown:job') return;
     held.resolve('released');
-    // A foreground request behind the delegate proves the queue drained during shutdown.
-    await execute(parent, 'agent', { ...task, prompt: 'probe', run_in_background: false });
+    // An explicit wait for a request behind the delegate proves the queue drained during shutdown.
+    await runAgent(parent, { ...task, prompt: 'probe', notify: false });
   });
   const { parentSession: parent } = await runPrintMode({
     workspace, extensionPaths: [jobs], codemode: true,
@@ -205,14 +205,15 @@ it.each(['return', 'throw'])('%s: closes the delegate queue before the job SDK s
       return prompt === 'holder' ? held.promise : 'done';
     },
   });
-  const holder = execute(parent, 'agent', { ...task, prompt: 'holder', run_in_background: false });
+  const holder = runAgent(parent, { ...task, prompt: 'holder', notify: false });
   try {
     const { id } = await execute(parent, 'job_run', { code: `
-      const queued = await tools.agent({ ...${JSON.stringify(task)}, run_in_background: true });
-      if (queued.status !== 'queued') throw Error('Expected a queued child');
-      ${end === 'throw' ? "throw Error('queued then failed');" : 'return queued.status;'}
+      const queued = await tools.agent_run({ ...${JSON.stringify(task)}, notify: true });
+      const state=(await tools.wait({completionOf:queued.id,timeout_ms:0})).results[0].state;
+      if (state !== 'queued') throw Error('Expected a queued child');
+      ${end === 'throw' ? "throw Error('queued then failed');" : 'return state;'}
     ` });
-    expect(await execute(parent, 'job_read', { id, waitSeconds: 10 })).toMatchObject({
+    expect(await collect(parent,id,10000)).toMatchObject({
       state: 'finished', reason: end === 'throw' ? 'script_error' : 'completed',
       output: expect.stringContaining(end === 'throw' ? 'queued then failed' : 'queued'),
     });
@@ -230,15 +231,15 @@ it('shuts down and disposes completed delegates and their children at program ex
   const { parentSession: parent, dispose } = await runPrintMode({
     workspace, extensionPaths: [jobs], codemode: true,
     respond(ctx) {
-      if (firstUserText(ctx) === 'lead' && !toolResults(ctx).length) return fauxToolCall('agent', { ...task, run_in_background: false });
+      if (firstUserText(ctx) === 'lead' && !toolResults(ctx).length) return fauxToolCall('agent_run', { ...task, notify: false });
       return 'done';
     },
   });
-  await execute(parent, 'agent', { ...task, subagent_type: 'ordinary', run_in_background: false });
-  const { id } = await execute(parent, 'job_run', { code: `return await tools.agent({
-    ...${JSON.stringify(task)}, subagent_type: 'lead', prompt: 'lead', run_in_background: false
-  })` });
-  expect(await read(parent, id)).toMatchObject({ status: 'completed' });
+  await runAgent(parent, { ...task, subagent_type: 'ordinary', notify: false });
+  const { id } = await execute(parent, 'job_run', { code: `const job=await tools.agent_run({
+    ...${JSON.stringify(task)}, subagent_type: 'lead', prompt: 'lead', notify: false
+  });return (await tools.wait({completionOf:job.id})).results[0];` });
+  expect(await read(parent, id)).toMatchObject({ state: 'completed' });
   expect(events).toHaveLength(4);
   for (const name of ['subagent-lead', 'subagent-worker']) {
     expect(events.filter(e => e.endsWith(name))).toEqual([`shutdown:${name}`, `dispose:${name}`]);
@@ -262,20 +263,20 @@ it('disposes even a delegate that ignores cancellation and reports incomplete cl
     },
   });
   const { id } = await execute(parent, 'job_run', { code: `
-    await tools.agent({ ...${JSON.stringify(task)}, run_in_background: true });
+    await tools.agent_run({ ...${JSON.stringify(task)}, notify: true });
     await tools.sleep({ seconds: 30 });
   ` });
   try {
     await entered.promise;
-    await execute(parent, 'job_cancel', { id });
-    expect(await execute(parent, 'job_read', { id, waitSeconds: 10 })).toMatchObject({
+    await execute(parent, 'stop', { id });
+    expect(await collect(parent,id,10000)).toMatchObject({
       state: 'finished', reason: 'cleanup_error', error: expect.stringContaining('still settling'),
     });
     expect(events).toEqual(['shutdown:subagent-worker', 'dispose:subagent-worker']);
   } finally { release.resolve('discarded'); }
 });
 
-it('queues root launches at capacity, keeps sibling IDs private and drains queued work on program exit', async () => {
+it('queues root launches at capacity, keeps sibling results private and drains queued work on program exit', async () => {
   const workspace = project({ maxConcurrent: 1 });
   workspace.profile('worker');
   const started = Promise.withResolvers<void>();
@@ -293,8 +294,8 @@ it('queues root launches at capacity, keeps sibling IDs private and drains queue
     },
   });
   const { id } = await execute(parent, 'job_run', { timeoutSeconds: 15, code: `
-    const task = { ...${JSON.stringify(task)}, run_in_background: true };
-    const live = await tools.agent(task);
+    const task = { ...${JSON.stringify(task)}, notify: true };
+    const live = await tools.agent_run(task);
     await tools.write({ path: 'agent-id', content: live.id });
     await tools.sleep({ seconds: 30 });
   ` });
@@ -306,21 +307,21 @@ it('queues root launches at capacity, keeps sibling IDs private and drains queue
     return id;
   }, { timeout: 5000 });
   const other = await execute(parent, 'job_run', { code: `
-    const foreign = { agent_id: ${JSON.stringify(agent_id)} };
-    const queued = await tools.agent({ ...${JSON.stringify(task)}, prompt: 'queued', run_in_background: true });
-    const answer = { status: queued.status };
-    for (const name of ['agent_result', 'agent_stop']) {
-      try { answer[name] = await tools[name](foreign); } catch (e) { answer[name] = String(e); }
+    const id=${JSON.stringify(agent_id)};
+    const queued = await tools.agent_run({ ...${JSON.stringify(task)}, prompt: 'queued', notify: true });
+    const answer={status:(await tools.wait({completionOf:queued.id,timeout_ms:0})).results[0].state};
+    for (const name of ['wait','stop']) {
+      try { answer[name] = await tools[name](name==='wait'?{completionOf:id,timeout_ms:0}:{id}); } catch (e) { answer[name] = String(e); }
     }
     return answer;
   ` });
   const answer = await read(parent, other.id);
   expect(answer.status).toBe('queued');
-  for (const name of ['agent_result', 'agent_stop']) expect(JSON.stringify(answer[name])).toContain('not owned');
-  expect(await execute(parent, 'agent_result', { agent_id })).toMatchObject({ status: 'error' });
-  await execute(parent, 'job_cancel', { id });
-  expect(await execute(parent, 'job_read', { id, waitSeconds: 5 })).toMatchObject({ state: 'finished', reason: 'cancelled' });
-  expect(await execute(parent, 'agent', { ...task, prompt: 'after', run_in_background: false })).toMatchObject({ result: 'free slot' });
+  for (const name of ['wait','stop']) expect(JSON.stringify(answer[name])).toContain('uncontrolled');
+  await expect(collect(parent,agent_id,0)).rejects.toThrow('uncontrolled');
+  await execute(parent, 'stop', { id });
+  expect(await collect(parent,id,10000)).toMatchObject({ state: 'finished', reason: 'cancelled' });
+  expect(await runAgent(parent, { ...task, prompt: 'after', notify: false })).toMatchObject({ result: 'free slot' });
   expect(requests).toEqual(['review', 'after']);
 });
 
@@ -334,12 +335,12 @@ it('rejects nested program delegation immediately when its creator occupies the 
     respond(ctx) {
       if (!isSubagentContext(ctx)) return 'ready';
       const [receipt] = toolResults(ctx, 'job_run');
-      if (!receipt) return fauxToolCall('job_run', { code: `return await tools.agent(${JSON.stringify(task)})` });
-      const [read] = toolResults(ctx, 'job_read');
-      return read ?? fauxToolCall('job_read', { id: JSON.parse(receipt).id, waitSeconds: 5 });
+      if (!receipt) return fauxToolCall('job_run', { code: `return await tools.agent_run(${JSON.stringify(task)})` });
+      const [read] = toolResults(ctx, 'wait');
+      return read ?? fauxToolCall('wait', {completionOf:JSON.parse(receipt).id,timeout_ms:5000});
     },
   });
-  const lead = await execute(parent, 'agent', { ...task, subagent_type: 'lead', run_in_background: false });
+  const lead = await runAgent(parent, { ...task, subagent_type: 'lead', notify: false });
   expect(lead.result).toContain('Concurrent subagent limit reached (1)');
 });
 
@@ -368,21 +369,22 @@ it('cancels running and queued agents before an uncooperative program tool unwin
         return 'stopped';
       },
     });
-    await execute(parent, 'agent', { ...task, prompt: 'ordinary', run_in_background: false });
+    await runAgent(parent, { ...task, prompt: 'ordinary', notify: false });
     const { id } = await execute(parent, 'job_run', { timeoutSeconds: 10, code: `
-      const task = { ...${JSON.stringify(task)}, run_in_background: true };
-      await tools.agent(task);
-      const queued = await tools.agent({ ...task, prompt: 'queued' });
-      if (queued.status !== 'queued') throw Error('Expected a queued child');
+      const task = { ...${JSON.stringify(task)}, notify: true };
+      await tools.agent_run(task);
+      const queued = await tools.agent_run({ ...task, prompt: 'queued' });
+      const state=(await tools.wait({completionOf:queued.id,timeout_ms:0})).results[0].state;
+      if (state !== 'queued') throw Error('Expected a queued child');
       await tools.slow({});
     ` });
     const [signal] = await Promise.all([entered.promise, slow.promise]);
     await parent.prompt('Root settles with only program-owned agents active.');
     expect(parent.extensionRunner.hasHandlers('turn_end')).toBe(false);
-    expect(await execute(parent, 'job_cancel', { id })).toMatchObject({ changed: true });
+    expect(await execute(parent, 'stop', { id })).toMatchObject({id});
     expect(signal.aborted).toBe(true);
     release.resolve();
-    expect(await execute(parent, 'job_read', { id, waitSeconds: 5 })).toMatchObject({ reason: 'cancelled' });
+    expect(await collect(parent,id,10000)).toMatchObject({ reason: 'cancelled' });
     expect(requests).toEqual(['review']);
   } finally { release.resolve(); vi.unstubAllGlobals(); }
 });
@@ -401,8 +403,10 @@ it('only binds the matching root and rechecks cancelled ancestry before a queued
       return held.promise;
     },
   });
-  const ancestor: Lineage = { depth: 0, allowedSubagents: 'all', anchor: null };
-  const line = { ...ancestor, parent: ancestor };
+  const ancestor: Lineage = {id:'root',depth: 0, allowedSubagents: 'all', anchor: null };
+  const line = { ...ancestor,id:'program',parent:ancestor };
+  const {attach: link,cancelTree}=await import('../../src/shared/mail.ts');
+  link(line,()=>{});
   const attach = vi.fn<(controls: ProgramAgents) => void>();
   eventBus.emit('bitter-pi:agents:program', { root: SessionManager.inMemory(), line, attach });
   expect(attach).not.toHaveBeenCalled();
@@ -411,15 +415,15 @@ it('only binds the matching root and rechecks cancelled ancestry before a queued
   const [owner] = attach.mock.calls[0];
   const call = async (name: string, args: object) => (await owner.tools.find(t => t.name === name)!.execute(
     name, args, undefined, undefined, parent.extensionRunner.createToolContext(name))).structuredContent;
-  const first = execute(parent, 'agent', { ...task, prompt: 'first', run_in_background: false });
+  const first = runAgent(parent, { ...task, prompt: 'first', notify: false });
   try {
-    const queued = await call('agent', { ...task, run_in_background: true });
-    expect(queued).toMatchObject({ status: 'queued' });
+    const queued = await call('agent_run', { ...task, notify: true });
+    expect(queued).toMatchObject({invocation:1});
     // The ancestor is cancelled before the program's own shutdown reaches Agents.
-    ancestor.cancelled = true;
+    cancelTree(ancestor);
     held.resolve('released');
     await first;
-    expect(await call('agent_result', { agent_id: queued.id, wait: true })).toMatchObject({ status: 'stopped' });
+    await owner.close();
     expect(requests).toEqual(['first']);
   } finally { held.resolve('cleanup'); await owner.close(); }
 });
@@ -434,7 +438,10 @@ it('resolves pins, explicit selections and allowed models against the root regis
     respond: () => 'done',
   });
   const { id } = await execute(parent, 'job_run', { code: `
-    const run = (subagent_type, model) => tools.agent({ ...${JSON.stringify(task)}, subagent_type, model, run_in_background: false });
+    const run=async (subagent_type,model)=>{
+      const a=await tools.agent_run({...${JSON.stringify(task)},subagent_type,model,notify:false});
+      return (await tools.wait({completionOf:a.id})).results[0];
+    };
     const chosen = await run('worker', 'faux/creator');
     const pinned = await run('pinned', 'faux/faux-1');
     const allowed = await run('restricted', 'faux/creator');
@@ -444,7 +451,7 @@ it('resolves pins, explicit selections and allowed models against the root regis
   ` });
   const result = await read(parent, id);
   for (const key of ['chosen', 'pinned', 'allowed']) {
-    expect(result[key]).toMatchObject({ status: 'completed', model: 'faux/creator' });
+    expect(result[key]).toMatchObject({ state: 'completed', model: 'faux/creator' });
   }
   expect(JSON.stringify(result.denied)).toContain('Model not allowed');
 });

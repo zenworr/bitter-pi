@@ -2,17 +2,18 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { type FauxResponseFactory, contentText, fauxAssistantMessage as reply, fauxProvider, fauxToolCall } from '@earendil-works/pi-ai';
 import {
-  type AgentSession, createAgentSession, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager,
+  type AgentSession, createAgentSession, createEventBus, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager,
 } from '@earendil-works/pi-coding-agent';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import agents from '../../src/agents/index.ts';
 import type { RecordData } from '../../src/agents/types.ts';
-import { execute, project, toolResults } from './helpers/print-mode-runner.ts';
+import { collect, runAgent, execute, project, toolResults } from './helpers/print-mode-runner.ts';
 
 async function setup(extension?: string) {
   const { cwd, agentDir, sessionDir, profile, extensions } = project();
   if (extension) extensions(extension);
   const previous = process.cwd();
+  const eventBus = createEventBus();
   let parent: AgentSession;
   async function close() {
     try { await parent.extensionRunner.emit({ type: 'session_shutdown', reason: 'quit' }); }
@@ -34,7 +35,7 @@ async function setup(extension?: string) {
   async function open(sessionManager: SessionManager) {
     const settingsManager = SettingsManager.inMemory({ retry: { enabled: false } }, { projectTrusted: true });
     const resourceLoader = new DefaultResourceLoader({
-      cwd, agentDir, settingsManager, noExtensions: true, extensionFactories: [agents], noContextFiles: true, noSkills: true,
+      cwd, agentDir, settingsManager, eventBus, noExtensions: true, extensionFactories: [agents], noContextFiles: true, noSkills: true,
     });
     await resourceLoader.reload();
     ({ session: parent } = await createAgentSession({
@@ -54,18 +55,23 @@ async function setup(extension?: string) {
   }
   const call = (name: string, args: object) => execute(parent, name, args);
   async function start() {
-    const job = await call('agent', { subagent_type: 'audit', prompt: 'inspect', description: 'inspect', run_in_background: true });
-    expect(job).toMatchObject({ status: 'running', id: expect.any(String) });
+    const job = await call('agent_run', { subagent_type: 'audit', prompt: 'inspect', description: 'inspect', notify: false });
+    expect(job).toMatchObject({ invocation: 1, id: expect.any(String) });
     return (job as { id: string }).id;
   }
-  const resume = (id: string) => call('agent', { subagent_type: 'audit', prompt: 'translate', description: 'translate',
-    resume: id, run_in_background: false });
+  const resume = (id:string) => runAgent(parent, { subagent_type: 'audit', prompt: 'translate', description: 'translate',
+    resume:id });
   const charges = () => parent.sessionManager.getEntries().filter(e => e.type === 'usage');
-  return { faux, call, start, resume, restart, charges };
+  function busy() {
+    let value: boolean | undefined;
+    eventBus.emit('bitter-pi:agents:status', (r: { busy: boolean }) => { value = r.busy; });
+    return value;
+  }
+  return { faux, call, start, resume, restart, charges, busy, read:(id:string,ms?:number)=>collect(parent,id,ms) };
 }
 
 it('reopens a stopped child at the leaf written when its uncancellable tool finally returned', async () => {
-  const { faux, start, call, restart, resume, charges } = await setup(fileURLToPath(new URL('./fixtures/blocking-tool-ext.mjs', import.meta.url)));
+  const { faux, start, call, read, restart, resume, charges, busy } = await setup(fileURLToPath(new URL('./fixtures/blocking-tool-ext.mjs', import.meta.url)));
   const entered = Promise.withResolvers<AbortSignal>(), release = Promise.withResolvers<void>();
   vi.stubGlobal(Symbol.for('pi-subagents:test:blocking-tool'), {
     entered: entered.resolve, release: release.promise, completed() {},
@@ -77,24 +83,27 @@ it('reopens a stopped child at the leaf written when its uncancellable tool fina
   ]);
   const id = await start();
   const signal = await entered.promise;
-  const ref = { agent_id: id };
-  const { usage } = await call('agent_result', ref) as Pick<RecordData, 'usage'>;
+  const ref={id};
+  const { usage } = await read(id, 0) as Pick<RecordData, 'usage'>;
   try {
     expect(usage?.totalTokens).toBeGreaterThan(0);
     expect(charges()).toEqual([]);
     // Let the real five-second stop deadline expire while the tool still holds the turn open.
-    expect(await call('agent_stop', ref)).toMatchObject({ id, status: 'stopped', stopReason: 'caller', settling: true,
+    await call('stop', ref);
+    expect(await read(id)).toMatchObject({ id, state: 'stopped', stopReason: 'caller', settling: true,
       usage, ownUsage: usage });
     expect(charges()).toMatchObject([{ kind: 'subagent', usage }]);
     expect(signal.aborted).toBe(true);
+    expect(busy()).toBe(true);
   } finally { release.resolve(); }
   await vi.waitFor(async () => {
-    const job = await call('agent_result', ref);
-    expect(job).toMatchObject({ id, status: 'stopped' });
+    const job = await read(id, 0);
+    expect(job).toMatchObject({ id, state: 'stopped' });
     expect(job).not.toHaveProperty('settling');
+    expect(busy()).toBe(false);
   });
   async function history() {
-    const { path } = await call('agent_history', ref) as { path: string };
+    const { path } = await call('history', ref) as { path: string };
     return readFileSync(path, 'utf8').trim().split('\n').map(line => JSON.parse(line));
   }
   const visible = await history();
@@ -105,16 +114,16 @@ it('reopens a stopped child at the leaf written when its uncancellable tool fina
   const saved = await restart();
   // Reopen must work via a current checkpoint, not a relaxed branch check.
   expect.soft(saved.sessionLeaf).toBe(SessionManager.open(saved.sessionFile!).getLeafId());
-  expect(await call('agent_result', ref)).toMatchObject({ id, status: 'stopped', saved: true, stopReason: 'caller',
+  expect(await read(id, 0)).toMatchObject({ id, state: 'stopped', saved: true, stopReason: 'caller',
     usage, ownUsage: usage });
   expect(charges()).toMatchObject([{ kind: 'subagent', usage }]); // The late checkpoint must not charge again.
   await expect.soft(history()).resolves.toEqual(visible);
   const resumed = await resume(id) as { error?: string };
-  expect(resumed, resumed.error).toMatchObject({ id, status: 'completed', result: 'blocking tool completed' });
+  expect(resumed, resumed.error).toMatchObject({ id, state: 'completed', result: 'blocking tool completed' });
 }, 15_000);
 
 it('does not deliver pending steering from a stopped request on live resume', async () => {
-  const { faux, start, call, resume, charges } = await setup();
+  const { faux, start, call, read, resume, charges } = await setup();
   const entered = Promise.withResolvers<void>();
   const requests: string[][] = [];
   faux.setResponses([
@@ -130,14 +139,15 @@ it('does not deliver pending steering from a stopped request on live resume', as
   ]);
   const id = await start();
   await entered.promise;
-  expect(await call('agent_steer', { agent_id: id, message: 'audit the logs' })).toEqual({ id, status: 'sent' });
-  const stopped = await call('agent_stop', { agent_id: id }) as Pick<RecordData, 'ownUsage'>;
-  expect(stopped).toMatchObject({ id, status: 'stopped', stopReason: 'caller' });
+  expect(await call('send', { to: id, input: 'audit the logs' })).toEqual({id});
+  await call('stop',{id});
+  const stopped = await read(id) as Pick<RecordData, 'ownUsage'>;
+  expect(stopped).toMatchObject({ id, state: 'stopped', stopReason: 'caller' });
   // The faux provider reports usage even though its aborted reply is discarded.
   expect(stopped.ownUsage?.totalTokens).toBeGreaterThan(0);
   expect(charges()).toMatchObject([{ kind: 'subagent', usage: stopped.ownUsage }]);
   const resumed = await resume(id) as Pick<RecordData, 'ownUsage'>;
-  expect(resumed).toMatchObject({ id, status: 'completed', result: 'translated' });
+  expect(resumed).toMatchObject({ id, state: 'completed', result: 'translated' });
   expect(charges()).toHaveLength(2);
   expect(resumed.ownUsage?.totalTokens).toBe(charges().reduce((sum, e) => sum + e.usage.totalTokens, 0));
   expect(requests).toEqual([['inspect', 'translate']]);

@@ -97,13 +97,15 @@ if (!process.permission) {
       await gate.promise;
       return fauxAssistantMessage('ok:' + prompt);
     }));
-    const agent = session.getToolDefinition('agent');
+    const agent = session.getToolDefinition('agent_run');
     const before = sessionManager.getEntryCount(), start = now();
     const pending = prompts.map(prompt => agent.execute(prompt, { prompt, description: prompt,
-      subagent_type: 'general-purpose', run_in_background: false, resume: previous?.id },
+      subagent_type: 'general-purpose', notify: false, resume: previous?.id },
       undefined, undefined, runner.createToolContext(prompt, undefined)));
     const sync = now();
-    const results = await Promise.all(pending);
+    const launched = (await Promise.all(pending)).map(r => r.structuredContent.id);
+    const { structuredContent: { results } } = await session.getToolDefinition('wait').execute('join', { completionOf: launched },
+      undefined, undefined, runner.createToolContext('join'));
     const end = now(), ready = Math.max(...arrivals.values());
     clearTimeout(timeout);
     const entries = sessionManager.getEntries().slice(before);
@@ -111,9 +113,9 @@ if (!process.permission) {
     const row = { ms: end - start, sync: sync - start, firstFaux: Math.min(...arrivals.values()) - start,
       toFaux: ready - start, tail: end - ready, records, tokens: 0, resultTokens: 0 };
     if (kind) samples[kind].push(row);
-    const verified = results.map(({ structuredContent: d, isError }, i) => {
+    const verified = results.map((d, i) => {
       const prompt = prompts[i];
-      assert(!isError && d.status === 'completed', d.error);
+      assert.equal(d.state, 'completed', d.error);
       assert.equal(d.result, 'ok:' + prompt);
       assert(d.id && (previous ? previous.id === d.id : !ids.has(d.id)));
       ids.add(d.id);
@@ -141,17 +143,19 @@ if (!process.permission) {
     const answer = fauxAssistantMessage('done');
     faux.setResponses(Array.from({ length: turns }, (_, i) => i === turns - 1 ? answer
       : fauxAssistantMessage(fauxToolCall('read', { path: 'fixture.txt' }), { stopReason: 'toolUse' })));
-    const result = await session.getToolDefinition('agent').execute('meter', {
-      prompt: 'Read fixture', description: 'Read fixture', subagent_type: 'general-purpose', run_in_background: false,
+    const receipt = await session.getToolDefinition('agent_run').execute('meter', {
+      prompt: 'Read fixture', description: 'Read fixture', subagent_type: 'general-purpose', notify: false,
     }, undefined, undefined, runner.createToolContext('meter', undefined));
+    const { structuredContent: { results: [result] } } = await session.getToolDefinition('wait').execute('collect',
+      { completionOf: receipt.structuredContent.id }, undefined, undefined, runner.createToolContext('collect'));
     const entries = sessionManager.getEntries().slice(before);
     const charges = entries.filter(isCharge);
-    assert(!result.isError && result.structuredContent.result === 'done');
-    const { messages, tokens } = transcript(entries, result.structuredContent);
+    assert(result.state === 'completed' && result.result === 'done');
+    const { messages, tokens } = transcript(entries, result);
     assert.equal(messages.length, turns);
     assert.equal(charges.length, 1);
     assert.equal(charges[0].usage.totalTokens, tokens);
-    assert.equal(result.structuredContent.usage.totalTokens, tokens);
+    assert.equal(result.usage.totalTokens, tokens);
     metering.push({ turns, charges: charges.length, entries: entries.length,
       parentBytes: entries.reduce((n, e) => n + Buffer.byteLength(JSON.stringify(e)) + 1, 0) });
   }

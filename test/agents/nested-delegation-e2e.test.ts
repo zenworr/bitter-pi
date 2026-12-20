@@ -3,7 +3,7 @@ import { agentCall, firstUserText, poll, project, runPrintMode, toolResults, too
 
 const marker = 'WORKER-REACHED-THE-TOP';
 
-it.each([false, true])('delegates through an opted-in child (nested background: %s)', async background => {
+it.each([false, true])('delegates through an opted-in child (nested notify: %s)', async notify => {
   const workspace = project();
   const restricted = 'tools: read\nextensions: false';
   workspace.profile('orchestrator', restricted + '\nallowed_subagents: worker', 'Delegate to worker.');
@@ -20,22 +20,21 @@ it.each([false, true])('delegates through an opted-in child (nested background: 
         if (!spawned) {
           return agentCall({
             subagent_type: 'worker', prompt: 'leaf', description: 'leaf work',
-            run_in_background: background,
+            notify: notify,
           });
         }
-        if (!background) return 'orchestrator saw: ' + spawned;
-        const [result] = toolResults(ctx, 'agent_result');
-        return result ? 'orchestrator polled: ' + result : poll(spawned, true);
+        const [result] = toolResults(ctx, 'wait');
+        return result ? 'orchestrator polled: ' + result : poll(spawned);
       }
-      if (spawned) return 'parent saw: ' + spawned;
-      return agentCall({ subagent_type: 'orchestrator', description: 'delegate', prompt: 'delegate', run_in_background: false });
+      if (spawned) return toolResults(ctx, 'wait')[0] ?? poll(spawned);
+      return agentCall({ subagent_type: 'orchestrator', description: 'delegate', prompt: 'delegate', notify: false });
     },
   });
 
-  expect(observed.get('delegate')).toEqual(expect.arrayContaining(['agent', 'agent_result', 'agent_steer']));
+  expect(observed.get('delegate')).toEqual(expect.arrayContaining(['agent_run', 'wait', 'send']));
   expect(observed.get('leaf')).toBeDefined();
-  expect(observed.get('leaf')).not.toContain('agent');
-  expect(run.results[0]).toContain(background ? 'orchestrator polled' : 'orchestrator saw');
-  expect(run.results[0]).toContain(marker);
+  expect(observed.get('leaf')).not.toContain('agent_run');
+  expect(run.waited[0]).toContain('orchestrator polled');
+  expect(run.waited[0]).toContain(marker);
   expect(run.responseText).toContain(marker);
 });

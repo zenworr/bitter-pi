@@ -1,3 +1,4 @@
+import { exclusions } from '../shared/exclusions.ts';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { getAgentDir, parseFrontmatter } from '@earendil-works/pi-coding-agent';
@@ -35,6 +36,7 @@ function parse(name: string, path: string, fm: Record<string, unknown>, body: st
         (t !== lower && (builtins.includes(lower) || lower === 'powershell')) ||
         (t.startsWith('mcp__') && !t.slice(5).includes('__'))) throw Error(`Expected exact disallowed tool name: ${t}`);
   }
+  bool('run_in_background'); // Accepted in existing profile files; launches are asynchronous.
   const model = fm.model;
   if (model !== undefined && !exact(model) && !(Array.isArray(model) && model.length && model.every(exact)))
     throw Error('Expected a provider/model ID or non-empty list of IDs');
@@ -44,11 +46,11 @@ function parse(name: string, path: string, fm: Record<string, unknown>, body: st
   return {
     name, path, prompt: body.trim(), enabled: bool('enabled') ?? true,
     description: typeof fm.description === 'string' ? fm.description : name, promptMode: fm.prompt_mode ?? 'replace',
-    tools, disallowedTools: denied, extensions: bool('extensions') ?? true, skills: bool('skills') ?? true,
+    tools, disallowedTools: denied && exclusions(denied), extensions: bool('extensions') ?? true, skills: bool('skills') ?? true,
     allowedSubagents: fm.allowed_subagents === 'all' ? 'all' : list('allowed_subagents'),
     model: Array.isArray(model) ? [...new Set(model)] : model, thinking: fm.thinking as Profile['thinking'],
     persistSession: bool('persist_session'), inheritContext: bool('inherit_context'),
-    runInBackground: bool('run_in_background'), isolated: bool('isolated'),
+    isolated: bool('isolated'),
   };
 }
 
@@ -122,7 +124,7 @@ export function roster(profiles: Profile[]): string {
     if (p.isolated || p.extensions === false) parts.push('extensions: off');
     if (Array.isArray(p.model)) parts.push(`exact models (default first): ${p.model.join(' | ')}`);
     const pins = Object.entries({ model: typeof p.model === 'string' ? p.model : undefined, thinking: p.thinking,
-      inherit_context: p.inheritContext, run_in_background: p.runInBackground, isolated: p.isolated })
+      inherit_context: p.inheritContext, isolated: p.isolated })
       .filter(([, value]) => value !== undefined).map(([key, value]) => `${key}=${value}`);
     if (pins.length) parts.push(`pinned: ${pins.join(', ')}`);
     return `- ${p.name}: ${p.description} (${parts.join('; ')})`;

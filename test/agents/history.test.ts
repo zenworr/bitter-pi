@@ -1,23 +1,20 @@
 import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { type ExtensionToolContext, SessionManager, type ToolDefinition } from "@earendil-works/pi-coding-agent";
+import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
+import * as transcripts from "../../src/shared/transcript.ts";
 import { captureHistory, historyFiles, matchesSavedLeaf, readSaved } from "../../src/agents/history.ts";
 
 const files = historyFiles();
-const ctx = {} as ExtensionToolContext;
 afterEach(() => files.reset());
 
 function user(sm: SessionManager, content: string) {
   return sm.appendMessage({ role: "user", timestamp: 1, content });
 }
 
-async function run(tool: ToolDefinition, args = {}, signal?: AbortSignal) {
-  const result = await tool.execute("call", args, signal, undefined, ctx);
-  const view = result.structuredContent as { path: string; count: number };
-  expect(tool.outputSchema).toMatchObject({ required: ["path", "count"] });
-  expect(result.content).toEqual([{ type: "text", text: JSON.stringify(view) }]);
+async function run(source: Parameters<typeof files.get>[0], signal?: AbortSignal, live = false) {
+  const view = await files.get(source, signal, live);
   const raw = await readFile(view.path, "utf8");
   const rows = raw ? raw.trimEnd().split("\n").map(line => JSON.parse(line)) : [];
   expect(view.count).toBe(rows.length);
@@ -29,7 +26,7 @@ it("pins the dispatch branch in constant work, even across a queued start and /t
   const read = vi.spyOn(sm, "getBranch");
   const root = user(sm, "root");
   user(sm, "task");
-  const tool = files.parentTool(captureHistory(sm));
+  const tool = captureHistory(sm);
   expect(read).not.toHaveBeenCalled();
   user(sm, "later");
   sm.branch(root);
@@ -41,7 +38,7 @@ it("pins the dispatch branch in constant work, even across a queued start and /t
 
 it("does not reinterpret an empty dispatch branch as the current branch", async () => {
   const sm = SessionManager.inMemory();
-  const tool = files.parentTool(captureHistory(sm));
+  const tool = captureHistory(sm);
   user(sm, "later");
   expect((await run(tool)).count).toBe(0);
 });
@@ -72,7 +69,7 @@ it("keeps chronological public blocks, arguments, errors and compacted history o
     sm.appendMessage({ role: "bashExecution", command: "pwd", timestamp: 1, output: excludeFromContext ? "hidden" : "cwd",
       excludeFromContext, cancelled: false, truncated: false, exitCode: 0 });
   }
-  const { rows, raw } = await run(files.parentTool(captureHistory(sm)));
+  const { rows, raw } = await run(captureHistory(sm));
   expect(raw).not.toContain("hidden");
   expect(rows).toMatchObject([
     { role: "user", id, text: "question", timestamp: sm.getEntry(id)?.timestamp },
@@ -88,17 +85,11 @@ it("keeps chronological public blocks, arguments, errors and compacted history o
 
 it("resolves on demand in the caller's scope and takes independent live snapshots", async () => {
   const sm = SessionManager.inMemory();
-  const resolve = vi.fn((id: string) => id === "@worker" ? sm : undefined);
-  const tool = files.subagentTool(resolve);
-  expect(resolve).not.toHaveBeenCalled();
-  await expect(run(tool, { agent_id: "/not/an/agent" })).rejects.toThrow("unavailable");
   const long = "漢字\n".repeat(80000);
   user(sm, long);
-  const args = { agent_id: "@worker" };
-  const first = run(tool, args);
+  const first = run(captureHistory(sm), undefined, true);
   user(sm, "new");
-  const [a, b] = await Promise.all([first, run(tool, args)]);
-  expect(resolve).toHaveBeenLastCalledWith("@worker", ctx);
+  const [a,b]=await Promise.all([first, run(captureHistory(sm), undefined, true)]);
   expect(a.rows.map(r => r.text)).toEqual([long]);
   expect(b.rows.map(r => r.text)).toEqual([long, "new"]);
   expect(dirname(a.path)).not.toBe(dirname(b.path));
@@ -119,7 +110,7 @@ async function savedChild() {
   const file = join(dir, "child.jsonl");
   const child = SessionManager.inMemory(), parent = SessionManager.inMemory();
   const jsonl = () => [child.getHeader(), ...child.getEntries()].map(entry => JSON.stringify(entry)).join("\n");
-  const history = (leafId: string) => run(files.subagentTool(() => ({ file, leafId, parent })));
+  const history = (leafId: string) => run({file,leafId,parent});
   return { file, child, parent, jsonl, history };
 }
 
@@ -163,29 +154,74 @@ it("accepts only idle cache warm usage descending from the saved leaf and retain
 it("rejects stale live snapshots on branch change and edits", async () => {
   const sm = SessionManager.inMemory();
   const root = user(sm, "root");
-  const tool = files.subagentTool(() => sm);
+  const live = () => run(captureHistory(sm), undefined, true);
   user(sm, "task");
-  const switched = run(tool);
+  const switched = live();
   sm.branch(root);
   await expect(switched).rejects.toThrow("changed");
-  const edited = run(tool);
+  const edited = live();
   sm.appendContextEdit(root, null);
   await expect(edited).rejects.toThrow("changed");
-  expect((await run(tool)).count).toBe(0);
+  expect((await live()).count).toBe(0);
 });
 
 it("aborts before lookup, during export and at reset without invalidating the next run", async () => {
   const sm = SessionManager.inMemory();
-  const resolve = vi.fn(() => sm);
-  const tool = files.subagentTool(resolve);
-  await expect(run(tool, {}, AbortSignal.abort())).rejects.toMatchObject({ name: "AbortError" });
-  expect(resolve).not.toHaveBeenCalled();
-  user(sm, "task");
+  await expect(run(captureHistory(sm),AbortSignal.abort())).rejects.toMatchObject({name:'AbortError'});
+  user(sm,'task');
+  const tool=captureHistory(sm);
   const controller = new AbortController();
-  const cancelled = run(tool, {}, controller.signal);
+  const cancelled = run(tool, controller.signal);
   controller.abort();
   await expect(cancelled).rejects.toMatchObject({ name: "AbortError" });
   const closing = expect(run(tool)).rejects.toMatchObject({ name: "AbortError" });
   await Promise.all([closing, files.reset()]);
   expect((await run(tool)).count).toBe(1);
+});
+
+it('shares a single export across neighboring acceptance records without sharing lifetimes or grants', async () => {
+  const sm=SessionManager.inMemory();
+  user(sm,'before');
+  const first=captureHistory(sm);
+  const readers=Array.from({length:32}, () => historyFiles());
+  try {
+    const paths=await Promise.all(readers.map(async r=>{
+      sm.appendCustomEntry('subagents:record',{id:Math.random()});
+      return (await r.get(captureHistory(sm))).path;
+    }));
+    const original=await run(first);
+    const stats=await Promise.all(paths.map(p=>stat(p)));
+    expect(new Set(stats.map(s=>s.ino)).size).toBe(1);
+    expect(new Set(paths).size).toBe(readers.length);
+    await readers[0].reset();
+    await expect(stat(paths[0])).rejects.toMatchObject({code:'ENOENT'});
+    user(sm,'after');
+    expect(await readFile(paths[1],'utf8')).toBe(original.raw);
+    expect((await run(captureHistory(sm))).count).toBe(2);
+  } finally { await Promise.all(readers.map(r=>r.reset())); }
+});
+
+it('releases a cancelled reader without waiting for a shared export to finish', async () => {
+  const sm = SessionManager.inMemory();
+  user(sm, 'evidence');
+  const pending = historyFiles();
+  const writing = Promise.withResolvers<void>(), finish = Promise.withResolvers<void>();
+  const transcript = transcripts.transcript;
+  const spy = vi.spyOn(transcripts, 'transcript').mockImplementationOnce(async function* (...args) {
+    writing.resolve();
+    await finish.promise;
+    yield* transcript(...args);
+  });
+  const source = captureHistory(sm);
+  const survivor = run(source);
+  const cancelled = expect(pending.get(source)).rejects.toMatchObject({name:'AbortError'});
+  try {
+    await writing.promise;
+    await Promise.all([pending.reset(), cancelled]);
+    expect(spy).toHaveBeenCalledTimes(1);
+  } finally {
+    finish.resolve();
+    spy.mockRestore();
+  }
+  expect((await survivor).rows.map(r => r.text)).toEqual(['evidence']);
 });

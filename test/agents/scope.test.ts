@@ -5,7 +5,7 @@ import { fauxAssistantMessage, fauxProvider, fauxToolCall } from '@earendil-work
 import { createAgentSession, ModelRuntime, SessionManager, type AgentSession, type ToolDefinition } from '@earendil-works/pi-coding-agent';
 import { Type } from 'typebox';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { inChild, type JobBridge } from '../../src/shared/children.ts';
+import { inChild } from '../../src/shared/children.ts';
 import { scope } from '../../src/agents/scope.ts';
 import type { ChildOptions, Profile } from '../../src/agents/types.ts';
 
@@ -53,17 +53,17 @@ const registration = `function add(name, extra = {}) {
 const plugin = (name: string, code: string) => file(join(cwd, '.pi/extensions', `${name}.js`),
   `export default function(pi) { ${registration}\n${code}\n }`);
 const custom: ToolDefinition = {
-  name: 'agent', label: 'child', description: 'own children', parameters: Type.Object({}),
+  name: 'agent_run', label: 'child', description: 'own children', parameters: Type.Object({}),
   async execute() { return { content: [], details: {} }; },
 };
 
-async function open(profile: Partial<Profile> = {}, options: { trusted?: boolean; inject?: boolean; bridge?: JobBridge } = {}) {
+async function open(profile: Partial<Profile> = {}, options: { trusted?: boolean; inject?: boolean; install?: ChildOptions['install'] } = {}) {
   const resetHistory = vi.fn(async () => {});
   const customTools = options.inject ? [custom] : [];
   const o = {
     ctx: { cwd, isProjectTrusted: () => options.trusted ?? true },
-    job: { profile: { name: 'tester', ...profile }, isolated: profile.isolated ?? false, bridge: options.bridge },
-    cwd, customTools, resetHistory,
+    job: { profile: { name: 'tester', ...profile }, isolated: profile.isolated ?? false },
+    cwd, customTools, resetHistory, install: options.install,
   } as unknown as ChildOptions;
   const { bind, narrow, ...config } = await inChild(() => scope(o, 'only child'));
   const faux = fauxProvider({ models: [{ id: 'test', contextWindow: 200_000 }] });
@@ -73,7 +73,7 @@ async function open(profile: Partial<Profile> = {}, options: { trusted?: boolean
   const { session } = await createAgentSession({ ...config, modelRuntime, model: faux.getModel(), customTools,
     cwd, sessionManager: SessionManager.inMemory(cwd) });
   sessions.push(session);
-  const bridge = bind(session);
+  bind(session);
   const errors: string[] = [];
   await session.bindExtensions({ onError: e => errors.push(e.error) });
   narrow(session);
@@ -85,22 +85,22 @@ async function open(profile: Partial<Profile> = {}, options: { trusted?: boolean
     if (result?.role !== 'toolResult' || result.toolName !== name) throw Error(`Missing result for ${name}`);
     return { error: result.isError, text: result.content.map(part => part.type === 'text' ? part.text : '').join('') };
   }
-  return { session, bridge, resetHistory, call, loader: config.resourceLoader, settings: config.settingsManager,
+  return { session, resetHistory, call, loader: config.resourceLoader, settings: config.settingsManager,
     active: () => session.getActiveToolNames().sort(), callable: () => session.getCallableToolNames().sort() };
 }
 
 it('separates omitted, empty, explicit and denied built-ins, including PowerShell and orchestration', async () => {
   file(join(agent, 'settings.json'), { defaultTools: ['+powershell'] });
-  plugin('override', `add('agent'); add('parent_history'); add('agent_steer'); add('other');`);
+  plugin('override', `add('agent_run'); add('processes'); add('send'); add('other');`);
   expect((await open({ extensions: false })).active()).toEqual(['bash', 'edit', 'find', 'grep', 'ls', 'read', 'write']);
   expect((await open({ tools: [] })).active()).toEqual(['other']);
   expect((await open({ tools: [], extensions: false })).active()).toEqual([]);
   const child = await open({ tools: ['read', 'edit', 'powershell'], disallowedTools: ['other', 'edit'] }, { inject: true });
-  expect(child.active()).toEqual(['agent', 'powershell', 'read']);
-  expect(child.session.getAllTools().find(t => t.name === 'agent')?.sourceInfo.source).toBe('sdk');
+  expect(child.active()).toEqual(['agent_run', 'powershell', 'read']);
+  expect(child.session.getAllTools().find(t => t.name === 'agent_run')?.sourceInfo.source).toBe('sdk');
   const disabled = await open({ tools: [], extensions: false }, { inject: true });
-  expect(disabled.active()).toEqual(['agent']);
-  await disabled.call('agent');
+  expect(disabled.active()).toEqual(['agent_run']);
+  await disabled.call('agent_run');
   expect(disabled.resetHistory).toHaveBeenCalledOnce();
 });
 
@@ -116,7 +116,6 @@ it('keeps isolated sessions free of extensions, skills, prompts, and context fil
   expect(child.loader.getPrompts().prompts).toEqual([]);
   expect(child.session.systemPrompt).toContain('only child');
   expect(child.session.systemPrompt).not.toContain('NOT IN PROMPT');
-  expect(child.bridge).toBeUndefined();
 });
 
 it('uses parent trust for project settings, extension and skill discovery', async () => {
@@ -143,37 +142,34 @@ it('does not repopulate disabled skills at resources_discover', async () => {
   expect((await open({ skills: false })).loader.getSkills().skills).toHaveLength(0);
 });
 
-it('installs only the root bridge before session_start and expires history on lifecycle boundaries', async () => {
+it('installs only the supplied launch tool before session_start and expires history on lifecycle boundaries', async () => {
   file(join(agent, 'settings.json'), { extensions: [extension('jobs')] });
   expect((await open({ tools: [] })).active()).toEqual([]);
   const events: string[] = [];
-  const bridge: JobBridge = {
-    install(pi) {
+  const install: ChildOptions['install'] = pi => {
       events.push('install');
-      pi.registerTool({ ...custom, name: 'job_list' });
+      pi.registerTool({ ...custom, name: 'probe' });
       pi.registerTool({ ...custom, name: 'job_run' });
       pi.on('session_start', () => { events.push('start'); });
-    },
-    open() {}, close() {},
   };
-  const child = await open({ tools: [], disallowedTools: ['job_run'] }, { bridge });
-  expect(child.active()).toEqual(['job_list']);
-  expect(child.bridge).toBe(bridge);
+  const child = await open({ tools: [], disallowedTools: ['job_run'] }, { install });
+  expect(child.active()).toEqual(['probe']);
   expect(events).toEqual(['install', 'start']);
-  expect((await child.call('job_list')).error).toBe(false);
+  expect((await child.call('probe')).error).toBe(false);
   await child.session.extensionRunner.emit({ type: 'session_tree', newLeafId: null, oldLeafId: null });
   await child.session.extensionRunner.emit({ type: 'session_shutdown', reason: 'quit' });
   sessions.pop()!.dispose();
   expect(child.resetHistory).toHaveBeenCalledTimes(3);
 });
 
-it('never installs or opens a supplied bridge without extension access', async () => {
-  const bridge = { install: vi.fn(), open: vi.fn(), close: vi.fn() };
-  expect((await open({ isolated: true }, { bridge })).bridge).toBeUndefined();
-  expect((await open({ extensions: false }, { bridge })).bridge).toBeUndefined();
+it('installs the process operations without discovery, but not under isolation', async () => {
+  const install = vi.fn();
+  await open({ isolated:true }, {install});
+  expect(install).not.toHaveBeenCalled();
+  await open({ extensions:false }, {install});
   process.argv.push('--no-extensions');
-  expect((await open({}, { bridge })).bridge).toBeUndefined();
-  expect(bridge.install).not.toHaveBeenCalled();
+  await open({}, {install});
+  expect(install).toHaveBeenCalledTimes(2);
 });
 
 it('unbinds cleanup after direct SDK disposal, with no cross-session reset', async () => {
@@ -191,9 +187,8 @@ it('disables discovery before factory effects and keeps built-in replacements ot
   file(join(agent, 'settings.json'), { extensions: [extension('jobs')] });
   plugin('override', `add('codemode');`);
   const child = await open({ extensions: false });
-  expect(child.bridge).toBeUndefined();
   expect(child.session.getToolDefinition('codemode')).toBeUndefined();
-  expect(child.session.getToolDefinition('job_list')).toBeUndefined();
+  expect(child.session.getToolDefinition('probe')).toBeUndefined();
   file(join(cwd, '.pi/settings.json'), { extensions: ['-./extensions/override.js'] });
   const normal = await open();
   expect(normal.session.getAllTools().find(tool => tool.name === 'codemode')?.sourceInfo.path).toBe('builtin:codemode');

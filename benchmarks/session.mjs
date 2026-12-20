@@ -2,7 +2,8 @@ import { createReadStream } from 'node:fs';
 import { createInterface } from 'node:readline';
 
 const known = new Set(['read', 'bash', 'edit', 'write', 'grep', 'find', 'ls', 'codemode', 'tool_search',
-  'web_search', 'web_fetch', 'history', 'archive', 'session', 'compact', 'store_keys', 'agent',
+  'web_search', 'web_fetch', 'history', 'archive', 'session', 'compact', 'store_keys',
+  'agent_run', 'processes', 'send', 'wait', 'stop', 'agent',
   'agent_history', 'parent_history', 'agent_result', 'agent_steer', 'agent_stop',
   'job_run', 'job_watch', 'job_read', 'job_list', 'job_cancel']);
 const safeName = name => known.has(name) ? name : 'other';

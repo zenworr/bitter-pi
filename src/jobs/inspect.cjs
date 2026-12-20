@@ -6,7 +6,7 @@ const { CHANGED } = require("./status.cjs");
 
 /** @import { EventBus, ExtensionContext, Theme } from "@earendil-works/pi-coding-agent" */
 /** @import { Job } from "./types.ts" */
-/** @typedef {Pick<ReturnType<typeof import('./controller.cjs').controller>, 'inspectAll' | 'inspectItem' | 'read' | 'watch' | 'cancel'>} Inspector */
+/** @typedef {Pick<ReturnType<typeof import('./controller.cjs').controller>, 'inspectAll' | 'inspectItem' | 'read' | 'cancel'>} Inspector */
 
 /** @param {string} s */
 const printable = s => s.replace(/[\x00-\x09\x0b-\x1f\x7f-\x9f\p{Bidi_Control}\p{Cs}\u2028\u2029]/gu, " ");
@@ -16,19 +16,17 @@ const line = s => printable(stripTerminalSequences(s.slice(0, 512))).replace(/\s
 const live = x => x.state !== "finished";
 /** @param {Job} x */
 const stoppable = x => x.state === "starting" || x.state === "running";
-/** @param {Job} x */
-const canToggle = x => x.wake !== "sent" && !x.proposed;
-
-// A finished job remains active for delivery, but its process clock is frozen.
+// Keep pending notices easy to find without counting a finished job as live.
 /** @param {Job[]} items */
 function group(items) {
   /** @type {Job[]} */ const active = [];
+  /** @type {Job[]} */ const pending = [];
   /** @type {Job[]} */ const history = [];
   for (let i = items.length - 1; i >= 0; i--) {
     const x = items[i];
-    (live(x) || x.wake === "pending" ? active : history).push(x);
+    (live(x) ? active : x.wake === "pending" ? pending : history).push(x);
   }
-  return { rows: active.concat(history), count: active.length };
+  return { rows: active.concat(pending, history), count: active.length };
 }
 
 /** @param {Job} x @param {Theme} theme */
@@ -47,13 +45,16 @@ function status(x, theme) {
 /** @param {Job} x @param {number} width */
 function info(x, width) {
   const fields = [x.id];
-  if (x.deadlineAt) fields.push(`Time limit: ${elapsed(x.deadlineAt - x.startedAt)}`);
-  fields.push("Exit wake: " + x.wake);
+  if (x.kind) fields.push("Type: " + (x.kind === "bash" ? "Bash" : "JavaScript"));
+  const parent = x.line?.parent;
+  if (parent) fields.push("Parent: " + parent.id + (parent.invocation ? ` · run ${parent.invocation}` : ""));
+  if (x.deadlineAt) fields.push(`Time limit: ${elapsed(x.deadlineAt - (x.createdAt ?? x.startedAt ?? 0))}`);
+  fields.push("Notice: " + x.wake);
   if (x.file) fields.push("Output file", x.file);
   if (x.reason) fields.push("Reason: " + x.reason);
   if (x.exitCode != null) fields.push("Exit code: " + x.exitCode);
   if (x.signal) fields.push("Signal: " + x.signal);
-  for (const error of [x.error, x.fileError, x.deliveryError]) if (error) fields.push(line(error));
+  for (const error of [x.error, x.fileError]) if (error) fields.push(line(error));
   const rows = [], segments = new Intl.Segmenter(undefined, { granularity: "grapheme" });
   for (const field of fields) {
     let row = "", used = 0;
@@ -124,7 +125,7 @@ async function inspect(ctx, c, events) {
       render(w) {
         const h = tui.terminal?.rows ?? 24, item = detail ? current() : undefined;
         // The existing activity widget already requests frames for live work.
-        // Bytes advance even for a split UTF-8 character; cursor need not.
+        // Bytes can advance even for a split UTF-8 character.
         const version = item?.bytes;
         const now = count && (item ? live(item) : index < count + page) ? Date.now() : 0;
         // Bound decoding during streaming redraws, except on open/resume or completion.
@@ -151,13 +152,12 @@ async function inspect(ctx, c, events) {
           const label = line(x.label || "") || shortId(x.id) || "Job";
           const prefix = detail ? "" : selected ? theme.fg("accent", "› ") : "  ";
           const name = theme.fg(selected ? "accent" : "text", label);
-          const badge = x.deliveryError ? theme.fg("warning", " !")
-            : x.wake === "enabled" || x.wake === "pending" ? theme.fg("thinkingHigh", " ◉") : "";
+          const badge = x.wake === "enabled" || x.wake === "pending" ? theme.fg("thinkingHigh", " ◉") : "";
           const stats = [];
           if (w >= 64 && x.bytes) stats.push(bytes(x.bytes));
-          if (w >= 48 && (x.endedAt != null || now)) stats.push(elapsed((x.endedAt ?? now) - x.startedAt));
+          if (w >= 48 && (x.endedAt != null || now)) stats.push(elapsed((x.endedAt ?? now) - (x.startedAt ?? x.createdAt)));
           if (w >= 36 && x.deadlineAt && stoppable(x)) stats.push(elapsed(x.deadlineAt - now + 999) + " left");
-          if (w >= 36 && x.wake !== "off") stats.push(x.deliveryError ? "/jobs retry" : x.wake === "enabled" ? "on exit" : "wake " + x.wake);
+          if (w >= 50 && x.wake !== "off") stats.push(x.wake === "enabled" ? "on exit" : "notice " + x.wake);
           stats.push(state);
           return pair(prefix + mark + badge + " " + (detail ? theme.bold(name) : name), stats.join("  "));
         }
@@ -194,7 +194,7 @@ async function inspect(ctx, c, events) {
             if (body.at(-1) === "") body.pop();
           }
           if (!showInfo) {
-            const errors = [item.error, item.fileError, item.deliveryError && "/jobs retry · " + item.deliveryError];
+            const errors = [item.error, item.fileError];
             for (const error of errors) if (error) rows.push(clip(theme.fg("error", line(error))));
           }
           if (!showInfo && (truncated || item.incomplete)) {
@@ -217,14 +217,13 @@ async function inspect(ctx, c, events) {
           }
           const stop = stoppable(item) ? "  x stop" : "";
           const toggle = live(item) ? follow ? "  f pause" : "  f follow" : "";
-          const wake = canToggle(item) ? "  w wake" + (item.wake === "off" ? " on" : " off") : "";
-          const controls = (w >= 68 ? "  ←→ pan" : "") + toggle + stop + wake + (item.file ? "  i path" : "  i info");
-          const short = "↑↓" + (toggle ? " f" : "") + (stop ? " x" : "") + (wake ? " w" : "") + " i Esc";
+          const controls = (w >= 68 ? "  ←→ pan" : "") + toggle + stop + "  i info";
+          const short = "↑↓" + (toggle ? " f" : "") + (stop ? " x" : "") + " i Esc";
           help = showInfo ? "↑↓ scroll  Esc back" : w >= controls.length + 20 ? "↑↓ scroll" + controls + "  Esc back"
             : w >= controls.length + 7 ? "↑↓" + controls + "  Esc" : short;
         }
         if (confirm && item) {
-          const prompt = w < 24 ? "Stop? y/n" : w < 42 ? "Stop job + wake? y/n" : "Stop job, descendants and wake? y / n";
+          const prompt = w < 24 ? "Stop? y/n" : w < 42 ? "Stop job tree? y/n" : "Stop job and descendants? y / n";
           rows.push(clip(theme.fg("warning", prompt)));
         } else rows.push(clip(theme.fg("dim", hint(help))));
         return lines = rows;
@@ -251,10 +250,7 @@ async function inspect(ctx, c, events) {
             if (keys.matches(data, "tui.editor.cursorLeft")) column = Math.max(0, column - step);
             else if (body.slice(scroll, scroll + page).some(s => visibleWidth(printable(s)) > column + width)) column += step;
           } else if (!detail && keys.matches(data, "tui.select.confirm")) open(item.id);
-          else if (detail && !showInfo && data === "w" && canToggle(item)) {
-            try { c.watch({ id: item.id, enabled: item.wake === "off" }, ctx); }
-            catch { ctx.ui.notify("Could not change the exit wake", "error"); }
-          } else if (detail && data === "i") {
+          else if (detail && data === "i") {
             if (!showInfo) saved = scroll;
             showInfo = !showInfo;
             scroll = showInfo ? 0 : saved;

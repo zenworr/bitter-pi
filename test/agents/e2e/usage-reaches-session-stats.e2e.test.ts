@@ -8,8 +8,9 @@ import {
   type AgentSession, createAgentSession, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager,
 } from '@earendil-works/pi-coding-agent';
 import { expect, it, onTestFinished, vi } from 'vitest';
+import { Agents } from '../../../src/agents/agents.ts';
 import agents from '../../../extensions/agents.ts';
-import { listing, agentCall, execute, project, runPrintMode, toolResults, type Responder } from '../helpers/print-mode-runner.ts';
+import { listing, agentCall, execute, start, collect, runAgent, poll, project, runPrintMode, toolResults, type Responder } from '../helpers/print-mode-runner.ts';
 
 // Distinct components and exactly representable costs make even small duplicate charges visible.
 function usage(n: number): Usage {
@@ -21,7 +22,7 @@ function usage(n: number): Usage {
 const charge = (n: number, note = 'meter', provider = 'metered', model = 'reader') =>
   ({ kind: 'subagent', provider, model, note, usage: usage(n) });
 const read = () => fauxToolCall('read', { path: '.pi/subagents.json' });
-const task = { subagent_type: 'meter', description: 'inspect', prompt: 'Inspect the project.', run_in_background: false };
+const task = { subagent_type: 'meter', description: 'inspect', prompt: 'Inspect the project.', notify: false };
 
 type Stats = ReturnType<AgentSession['getSessionStats']>;
 function expectDelta(before: Stats, after: Stats, n: number, reply = usage(0)) {
@@ -80,11 +81,21 @@ async function metered(turns: Turn[], options: {
       parent.modelRuntime.registerProvider(model.provider, {
         api: model.api, apiKey: 'offline', baseUrl: model.baseUrl, models: [model],
         streamSimple(_, _ctx, request) {
+          // A lead that delegated waits for its result before doing the rest of its work.
+          const last = _ctx.messages.at(-1);
+          if (last?.role === 'toolResult' && last.toolName === 'agent_run') {
+            const stream = createAssistantMessageEventStream();
+            const message = { ...fauxAssistantMessage(poll(toolResults(_ctx)[0]), {stopReason: 'toolUse'}), usage: usage(0) };
+            stream.push({type: 'start', partial: message});
+            stream.push({type: 'done', reason: 'toolUse', message});
+            stream.end();
+            return stream;
+          }
           requests.push({ retention: request?.cacheRetention, maxTokens: request?.maxTokens });
           const turn = turns[snapshots.length];
           snapshots.push(parent.getSessionStats());
           if (!turn) throw Error('Unexpected extra child inference');
-          if (turn.measure) live.push(execute(parent, 'agent_result').then(listing));
+          if (turn.measure) live.push(execute(parent,'processes').then(listing).then(rows=>rows.filter(r=>r.kind==='agent'&&r.parentId===sessionManager.getSessionId())));
           const reason = turn.reason ?? (turn.tool ? 'toolUse' : 'stop');
           const billed = usage(turn.units);
           if (turn.cost) billed.cost = turn.cost;
@@ -114,9 +125,10 @@ async function metered(turns: Turn[], options: {
   });
   const parent = run.parentSession;
   const call = (name: string, args: object, signal?: AbortSignal) => execute(parent, name, args, signal);
-  const launch = (args = {}, signal?: AbortSignal) => call('agent', { ...task, ...args }, signal);
+  const launch = (args={})=>runAgent(parent,{...task,...args});
+  const dispatch = (args={})=>start(parent,{...task,...args});
   const entries = () => sessionManager.getEntries().filter(e => e.type === 'usage');
-  return { parent, sessionManager, snapshots, live, call, launch, entries, requests };
+  return { parent, sessionManager, snapshots, live,call,launch,dispatch,entries,requests };
 }
 
 it.each([
@@ -126,21 +138,25 @@ it.each([
   { name: 'project opt-in', settings: { reportUsage: true }, globalReport: false, expected: 3 },
 ])('reports once at completion, outside the parent transcript and context ($name)', async ({ settings, globalReport, expected }) => {
   const { parent, snapshots, live, entries, call } = await metered([{ units: 1, tool: read() }, { units: 2, measure: true }], {
-    settings, globalReport, respond: ctx => toolResults(ctx)[0] ?? agentCall(task),
+    settings, globalReport, respond(ctx) {
+      const [receipt]=toolResults(ctx), [answer]=toolResults(ctx,'wait');
+      if(!receipt)return agentCall(task);
+      return answer ? JSON.parse(answer).results[0].result : poll(receipt);
+    },
   });
   expect(snapshots).toHaveLength(2);
   const [before, between] = snapshots;
   expect(before.contextUsage?.percent).toBeGreaterThan(0);
   expect(between).toEqual(before);
-  expect(await Promise.all(live)).toMatchObject([[{ status: 'running', ownUsage: usage(1), usage: usage(1) }]]);
-  expect(await call('agent_result', { agent_id: 'meter' })).toMatchObject({ ownUsage: usage(3), usage: usage(3) });
+  expect(await Promise.all(live)).toMatchObject([[{ state: 'running', ownUsage: usage(1), usage: usage(1) }]]);
+  expect(await collect(parent, JSON.parse(toolResults(parent)[0]).id)).toMatchObject({ ownUsage: usage(3), usage: usage(3) });
   expect(entries()).toMatchObject(expected ? [charge(expected)] : []);
   const tool = parent.messages.find(m => m.role === 'toolResult');
-  expect(tool).toMatchObject({ toolName: 'agent', isError: false });
+  expect(tool).toMatchObject({ toolName: 'agent_run', isError: false });
   expect(tool?.usage).toBeUndefined();
   const last = parent.messages.at(-1);
   if (last?.role !== 'assistant') throw Error('Missing final parent reply');
-  // The parent echoes exactly what the provider saw in the tool result.
+  // The parent echoes the answer rather than accounting metadata.
   expect(parent.getLastAssistantText()).toContain('metered answer');
   expect(parent.getLastAssistantText()).not.toMatch(/usage|cacheRead|totalTokens|cost|\d+ tokens/i);
   const after = parent.getSessionStats();
@@ -150,17 +166,17 @@ it.each([
 
 it.each([true, false])('tracks nested live totals but bills only each invocation’s own work (reportUsage: %s)', async reportUsage => {
   const { parent, launch, entries, live, snapshots } = await metered([
-    { units: 1, tool: agentCall(task) }, { units: 2, measure: true }, { units: 4, measure: true },
+    {units:1,tool:agentCall(task)}, {units:2,measure:true}, {units:4,measure:true},
   ], { settings: { reportUsage } });
   const before = parent.getSessionStats();
   await expect(launch({ subagent_type: 'lead' })).resolves.toMatchObject({
-    type: 'lead', status: 'completed', ownUsage: usage(5), usage: usage(7),
+    type: 'lead', state: 'completed', ownUsage: usage(5), usage: usage(7),
   });
   expect(await Promise.all(live)).toMatchObject([
-    [{ type: 'lead', status: 'running', ownUsage: usage(1), usage: usage(1) }],
-    [{ type: 'lead', status: 'running', ownUsage: usage(1), usage: usage(3) }],
+    [{ type: 'lead', state: 'running', ownUsage: usage(1), usage: usage(1) }],
+    [{ type: 'lead', state: 'running', ownUsage: usage(1), usage: usage(3) }],
   ]);
-  // The grandchild has finished before the lead's last request, but the lead has not.
+  // Only the quiet grandchild has settled at the start of the lead’s last request.
   expectDelta(before, snapshots[2], reportUsage ? 2 : 0);
   expect(entries()).toMatchObject(reportUsage ? [charge(2), charge(5, 'lead')] : []);
   const after = parent.getSessionStats();
@@ -175,15 +191,15 @@ it('persists one delta per invocation, not per turn, lifetime total, or result r
   ], { settings: { rememberAgents: true } });
   const before = parent.getSessionStats();
   const start = sessionManager.getEntries().length;
-  await expect(launch()).resolves.toMatchObject({ status: 'completed' });
+  const {id}=await launch();
   expect(entries()).toMatchObject([charge(12)]);
   const afterLong = sessionManager.getEntries().length;
-  await expect(launch()).resolves.toMatchObject({ status: 'completed' });
+  await expect(launch()).resolves.toMatchObject({ state: 'completed' });
   // Eleven turns and one turn must grow the parent by the same number of entries, including custom records.
   expect(sessionManager.getEntries().length - afterLong).toBe(afterLong - start);
-  await expect(launch({ resume: 'meter' })).resolves.toMatchObject({ status: 'completed' });
+  await expect(launch({resume:id})).resolves.toMatchObject({ state: 'completed' });
   for (let i = 0; i < 2; i++) {
-    await expect(call('agent_result', { agent_id: 'meter' })).resolves.toMatchObject({ status: 'completed' });
+    await expect(collect(parent,id)).resolves.toMatchObject({ state: 'completed' });
   }
   expect(snapshots).toHaveLength(13);
   expectDelta(before, snapshots[11], 12);
@@ -198,7 +214,7 @@ it('groups nonconsecutive responses by actual provider and model, not the select
     { units: 1, provider: 'routed', tool: read() }, { units: 2, provider: 'routed', model: 'writer', tool: read() },
     { units: 4, tool: read() }, { units: 8, provider: 'routed' },
   ]);
-  await expect(launch()).resolves.toMatchObject({ status: 'completed' });
+  await expect(launch()).resolves.toMatchObject({ state: 'completed' });
   expect(entries()).toHaveLength(3);
   for (const expected of [charge(9, 'meter', 'routed'), charge(2, 'meter', 'routed', 'writer'), charge(4)]) {
     expect(entries()).toContainEqual(expect.objectContaining(expected));
@@ -210,7 +226,7 @@ it('prefers responseModel when a single requested model routes to different resp
     { units: 1, responseModel: 'reader-a', tool: read() }, { units: 2, responseModel: 'reader-b', tool: read() },
     { units: 4, responseModel: 'reader-a' },
   ]);
-  await expect(launch()).resolves.toMatchObject({ status: 'completed' });
+  await expect(launch()).resolves.toMatchObject({ state: 'completed' });
   expect(entries()).toHaveLength(2);
   expect(entries()).toContainEqual(expect.objectContaining(charge(5, 'meter', 'metered', 'reader-a')));
   expect(entries()).toContainEqual(expect.objectContaining(charge(2, 'meter', 'metered', 'reader-b')));
@@ -218,7 +234,7 @@ it('prefers responseModel when a single requested model routes to different resp
 
 it.each(['error', 'length', 'aborted'] as const)('includes the terminal %s response and earlier work once', async reason => {
   const { launch, entries } = await metered([{ units: 1, tool: read() }, { units: 2, reason }]);
-  await expect(launch()).resolves.toMatchObject({ status: 'error', modelStopReason: reason });
+  await expect(launch()).resolves.toMatchObject({ state: 'error', modelStopReason: reason });
   expect(entries()).toMatchObject([charge(3)]);
 });
 
@@ -235,7 +251,7 @@ it.each(['missing', 0] as const)('counts positive token components at zero cost 
   const cost = usage(0).cost;
   const { parent, launch, entries } = await metered([{ units: 1, totalTokens, cost }]);
   const before = parent.getSessionStats();
-  await expect(launch()).resolves.toMatchObject({ status: 'completed' });
+  await expect(launch()).resolves.toMatchObject({ state: 'completed' });
   const { input, output, cacheRead, cacheWrite } = usage(1);
   expect(entries()).toMatchObject([{ kind: 'subagent', usage: { input, output, cacheRead, cacheWrite, cost } }]);
   const after = parent.getSessionStats();
@@ -245,7 +261,7 @@ it.each(['missing', 0] as const)('counts positive token components at zero cost 
 
 it('does not invent a charge for an unmetered failure', async () => {
   const { launch, entries } = await metered([{ units: 0, reason: 'error' }]);
-  await expect(launch()).resolves.toMatchObject({ status: 'error', modelStopReason: 'error' });
+  await expect(launch()).resolves.toMatchObject({ state: 'error', modelStopReason: 'error' });
   expect(entries()).toEqual([]);
 });
 
@@ -270,11 +286,11 @@ function pause() {
 it('counts distinct tool, standalone and branch summary usage even off the final child branch', async () => {
   const stream = pause();
   let child!: SessionManager;
-  const { launch, entries, call } = await metered([{ units: 1, wait: stream.wait }], {
+  const {dispatch,entries,parent} = await metered([{ units: 1, wait: stream.wait }], {
     onChild(session) { child = session; },
   });
   try {
-    const { id } = await launch({ run_in_background: true }) as { id: string };
+    const {id}=await dispatch() as { id: string };
     await stream.entered();
     // These are separate SDK records, even when two have identical token counts.
     const fork = child.getLeafId();
@@ -283,8 +299,8 @@ it('counts distinct tool, standalone and branch summary usage even off the final
     child.appendUsage('native-compaction', 'external', 'writer', usage(2));
     child.branchWithSummary(fork, 'Summary', undefined, true, usage(4));
     stream.release();
-    expect(await call('agent_result', { agent_id: id, wait: true })).toMatchObject({
-      status: 'completed', ownUsage: usage(9), usage: usage(9),
+    expect(await collect(parent,id)).toMatchObject({
+      state: 'completed', ownUsage: usage(9), usage: usage(9),
     });
     expect(entries()).toMatchObject([charge(7), charge(2, 'meter', 'external', 'writer')]);
   } finally { stream.release(); }
@@ -308,7 +324,7 @@ it.each([
     if (active) expect(requests[2].maxTokens).toBe(1);
     stream.release();
     const total = usage(active ? 103 : 101);
-    await expect(result).resolves.toMatchObject({ status: 'completed', ownUsage: total, usage: total });
+    await expect(result).resolves.toMatchObject({ state: 'completed', ownUsage: total, usage: total });
     // Even when Pi is configured for idle warming, a settled child must never keep spending.
     await vi.advanceTimersByTimeAsync(2000);
     expect(requests).toHaveLength(active ? 3 : 2);
@@ -319,29 +335,29 @@ it.each([
 });
 
 it('cold resumes past a historical cache warm without billing it or accepting other suffixes', async () => {
-  const { launch, call, entries, sessionManager } = await metered([{ units: 1 }, { units: 2 }], {
+  const {launch,parent,entries,sessionManager} = await metered([{ units: 1 }, { units: 2 }], {
     settings: { rememberAgents: true },
   });
-  vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
+  vi.useFakeTimers({ toFake: ['Date','setTimeout','clearTimeout'] });
   try {
     const { id } = await launch() as { id: string };
     const saved = sessionManager.getEntries().findLast(e => e.type === 'custom' && e.customType === 'subagents:record');
     if (saved?.type !== 'custom') throw Error('Missing child checkpoint');
     const file = (saved.data as { sessionFile: string }).sessionFile;
     await vi.advanceTimersByTimeAsync(660_000);
-    expect(await call('agent_result', { agent_id: id })).toMatchObject({ id, saved: true, ownUsage: usage(1) });
+    expect(await collect(parent,id)).toMatchObject({ id, saved: true, ownUsage: usage(1) });
     SessionManager.open(file).appendUsage('cache_warm', 'metered', 'reader', usage(8));
-    await expect(launch({ resume: id })).resolves.toMatchObject({ status: 'completed', ownUsage: usage(3) });
+    await expect(launch({ resume: id })).resolves.toMatchObject({ state: 'completed', ownUsage: usage(3) });
     await vi.advanceTimersByTimeAsync(660_000);
     SessionManager.open(file).appendUsage('other', 'metered', 'reader', usage(16));
-    await expect(launch({ resume: id })).resolves.toMatchObject({ status: 'error', error: 'Saved child branch changed.' });
+    await expect(launch({ resume: id })).resolves.toMatchObject({ state: 'error', error: 'Saved child branch changed.' });
     expect(entries()).toMatchObject([charge(1), charge(2)]);
   } finally { vi.useRealTimers(); }
 });
 
 it.each(['caller', 'stop', 'timeout', 'shutdown'])('includes usage reported while cooperatively aborting on %s', async mode => {
   const stream = pause();
-  const { parent, launch, call, entries } = await metered([
+  const {parent,dispatch,call,entries} = await metered([
     { units: 1, tool: read() }, { units: 2, reason: 'aborted', wait: stream.wait },
   ]);
   const before = parent.getSessionStats();
@@ -349,11 +365,17 @@ it.each(['caller', 'stop', 'timeout', 'shutdown'])('includes usage reported whil
   // Advance only the time limit and its one-minute grace period, not the SDK's I/O.
   if (mode === 'timeout') vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   try {
-    const result = launch(mode === 'timeout' ? { max_minutes: 1 } : {}, caller.signal);
+    const {id}=await dispatch(mode==='timeout'?{max_minutes:1}:{});
+    const result=collect(parent,id);
+    const interrupted=mode==='caller'?execute(parent,'wait',{completionOf:id},caller.signal):undefined;
     const signal = await stream.entered();
     expect(entries()).toEqual([]);
-    if (mode === 'caller') caller.abort();
-    if (mode === 'stop') await call('agent_stop', { agent_id: 'meter' });
+    if(interrupted){
+      caller.abort();
+      await expect(interrupted).rejects.toMatchObject({name:'AbortError'});
+      expect(signal.aborted).toBe(false);
+    }
+    if(mode==='caller'||mode==='stop') await call('stop',{id});
     if (mode === 'shutdown') await parent.extensionRunner.emit({ type: 'session_shutdown', reason: 'quit' });
     if (mode === 'timeout') {
       await vi.advanceTimersByTimeAsync(60_000);
@@ -363,7 +385,7 @@ it.each(['caller', 'stop', 'timeout', 'shutdown'])('includes usage reported whil
     }
     expect(signal.aborted).toBe(true);
     await expect(result).resolves.toMatchObject({
-      status: mode === 'timeout' ? 'aborted' : 'stopped',
+      state: mode === 'timeout' ? 'aborted' : 'stopped',
       stopReason: mode === 'timeout' ? 'time' : mode === 'shutdown' ? 'session_end' : 'caller',
     });
     expect(entries()).toMatchObject([charge(3)]);
@@ -382,24 +404,24 @@ it('isolates overlapping invocations of the same profile that finish in reverse 
   try {
     const first = launch();
     await stream.entered();
-    await expect(launch()).resolves.toMatchObject({ status: 'completed' });
+    await expect(launch()).resolves.toMatchObject({ state: 'completed' });
     expect(entries()).toMatchObject([charge(4)]);
     stream.release();
-    await expect(first).resolves.toMatchObject({ status: 'completed' });
+    await expect(first).resolves.toMatchObject({ state: 'completed' });
     expect(entries()).toMatchObject([charge(4), charge(3)]);
   } finally { stream.release(); }
 });
 
 it('attributes the complete invocation to the input in effect when the child finishes', async () => {
   const stream = pause();
-  const { parent, launch, sessionManager, entries } = await metered([
+  const {parent,dispatch,sessionManager,entries} = await metered([
     { units: 1, tool: read() }, { units: 2, wait: stream.wait },
   ], { respond(ctx) {
     if (ctx.messages.filter(m => m.role === 'user').length > 1) stream.release();
     return 'Ready.';
   } });
   try {
-    await launch({ run_in_background: true });
+    await dispatch();
     await stream.entered();
     expect(entries()).toEqual([]);
     await parent.prompt('A new input while the child is working.');
@@ -411,7 +433,7 @@ it('attributes the complete invocation to the input in effect when the child fin
   } finally { stream.release(); }
 });
 
-it.each([false, true])('parks a completion while an earlier session_tree handler holds the new leaf (background: %s)', async background => {
+it.each([false, true])('parks a completion while an earlier session_tree handler holds the new leaf (notify: %s)', async notify => {
   // The print-mode helper loads Agents first. Use ordered SDK factories to expose the navigation race.
   const { cwd, agentDir, profile } = project({ rememberAgents: false });
   profile('meter', 'extensions: false');
@@ -440,8 +462,8 @@ it.each([false, true])('parks a completion while an earlier session_tree handler
         if (event.newLeafId !== sibling) return;
         pausedAt = tree.getLeafId();
         stream.release();
-        await result; // Agents has not received session_tree yet, but Pi already changed branches.
-        if (background) await new Promise(resolve => setTimeout(resolve, 400)); // Let the idle wake run here.
+        await completion; // Agents has not received session_tree yet, but Pi already changed branches.
+        if (notify) await new Promise(resolve => setTimeout(resolve, 400)); // Let the idle wake run here.
       });
     }, agents],
   });
@@ -455,18 +477,21 @@ it.each([false, true])('parks a completion while an earlier session_tree handler
     finally { session.dispose(); }
   });
   await session.bindExtensions({});
-  const result = session.getToolDefinition('agent')!.execute('test', { ...task, run_in_background: background }, undefined, undefined,
+  const spawn = vi.spyOn(Agents.prototype, 'spawn');
+  onTestFinished(() => spawn.mockRestore());
+  const result = session.getToolDefinition('agent_run')!.execute('test', { ...task, notify }, undefined, undefined,
     session.extensionRunner.createToolContext('test', undefined));
   await stream.entered();
+  const completion = spawn.mock.results[0].value.done;
   const dispatch = tree.getLeafId()!;
   await session.navigateTree(sibling);
   expect(pausedAt).toBe(sibling);
-  await expect(result).resolves.toMatchObject({ structuredContent: { status: background ? 'running' : 'completed' } });
-  const notices = () => tree.getBranch().filter(e => e.type === 'custom_message' && e.customType === 'subagent-notification');
+  await expect(result).resolves.toMatchObject({ structuredContent:{invocation:1} });
+  const notices = () => tree.getBranch().filter(e => e.type === 'custom_message' && e.customType === 'bitter-pi:mail');
   expect(notices()).toEqual([]);
   expect.soft(tree.getBranch().filter(e => e.type === 'usage')).toEqual([]);
   await session.navigateTree(dispatch);
-  if (background) {
+  if (notify) {
     await vi.waitFor(() => expect(notices()).toHaveLength(1), { timeout: 3000 });
     await session.waitForIdle();
   }
@@ -478,22 +503,22 @@ it.each([false, true])('parks a completion while an earlier session_tree handler
 
 it('parks nested charges off branch and flushes once only on return to the dispatch branch', async () => {
   const stream = pause();
-  const { parent, launch, sessionManager: tree, entries } = await metered([
-    { units: 1, tool: agentCall(task) }, { units: 2, wait: stream.wait }, { units: 4 },
+  const {parent,dispatch,sessionManager:tree,entries} = await metered([
+    {units:1,tool:agentCall(task)}, {units:2,wait:stream.wait}, {units:4},
   ]);
   const branchCharges = () => tree.getBranch().filter(e => e.type === 'usage');
   const root = tree.getBranch()[0].id;
   try {
-    const result = launch({ subagent_type: 'lead' });
+    const {id}=await dispatch({subagent_type:'lead'});
     await stream.entered();
-    const dispatch = tree.getLeafId()!;
+    const position = tree.getLeafId()!;
     await parent.navigateTree(root);
     stream.release();
-    await expect(result).resolves.toMatchObject({ status: 'completed' });
     await parent.prompt('Work on another branch.');
     const sibling = tree.getLeafId()!;
     expect(entries()).toEqual([]);
-    await parent.navigateTree(dispatch);
+    await parent.navigateTree(position);
+    expect(await collect(parent,id)).toMatchObject({state:'completed'});
     const charged = tree.getLeafId()!;
     expect(branchCharges()).toMatchObject([charge(2), charge(5, 'lead')]);
     await parent.navigateTree(sibling);

@@ -105,15 +105,15 @@ test('snapshot keeps callable and delegated tools, never SDK defaults, hidden, m
     pi.on('session_start', () => { add('indirect', 'codemode'); add('extra', 'direct'); });
     pi.on('tool_result', e => e.toolName === 'indirect' ? { content:[{type:'text', text:'edited'}] } : undefined);
   `);
-  ctx.tools = ['job_run', 'agent', 'deferred', 'indirect', 'hidden', 'solo'];
-  const customTools = [tool('job_run', async () => result('nested')), tool('agent', async () => result('delegated')),
-    tool('agent_result', async () => assert.fail('not supplied by caller'))];
+  ctx.tools = ['job_run', 'agent_run', 'deferred', 'indirect', 'hidden', 'solo'];
+  const customTools = [tool('job_run', async () => result('nested')), tool('agent_run', async () => result('delegated')),
+    tool('stop', async () => assert.fail('not supplied by caller'))];
   const pending = run(`text(await tools.deferred({})); text(await tools.indirect({}));
-    text(await tools.job_run({})); text(await tools.agent({})); return ALL_TOOLS.map(t => t.name).sort();`, { customTools });
+    text(await tools.job_run({})); text(await tools.agent_run({})); return ALL_TOOLS.map(t => t.name).sort();`, { customTools });
   ctx.tools.push('extra', 'bash');
   await pending;
   assert.match(output[0][0], /deferred[\s\S]+edited[\s\S]+nested[\s\S]+delegated/);
-  assert.doesNotMatch(output[0][0], /extra|hidden|solo|bash|agent_result|read/);
+  assert.doesNotMatch(output[0][0], /extra|hidden|solo|bash|stop|read/);
   ctx.trusted = false;
   await assert.rejects(run('return await tools.indirect({})'), /indirect/);
 });
@@ -410,7 +410,8 @@ test('worker admission timeout and cancellation do not retry scripts', async t =
     const customTools = [tool('probe', async () => { runs++; return result('bad'); })];
     await assert.rejects(run('// @options: {"timeout_ms": 50}\nreturn await tools.probe({})', {customTools}), /waiting for a free codemode worker/);
     const waiting = run('return await tools.probe({})', { customTools, bind(pi) {
-      pi.on('tool_execution_update', e => { if (e.toolName === 'codemode') queued.resolve(); });
+      pi.on('tool_execution_start', e => { if (e.toolName === 'codemode') queued.resolve(); });
+      pi.on('tool_execution_update', () => assert.fail('private script progress was published'));
     } });
     await queued.promise;
     controller.abort();

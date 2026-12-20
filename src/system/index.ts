@@ -67,11 +67,16 @@ function capabilities(pi: ExtensionAPI, options: Options, child: boolean) {
       : 'You can run Bash commands in the background and receive a notification when a command finishes.');
   }
   // Agents injects the delegation tool through the SDK in children allowed to delegate.
-  const nested = child && active.includes('agent') && tools.get('agent')?.sourceInfo.source === 'sdk';
-  if (nested || has('agent', 'agents')) parts.push('You can delegate work to subagents. Each has its own context and can work independently while you continue.');
+  const nested = child && active.includes('agent_run') && tools.get('agent_run')?.sourceInfo.source === 'sdk';
+  if (nested || has('agent_run', 'agents')) parts.push('You can delegate work to subagents. Each has its own context and can work independently while you continue.');
+  if (has('processes', 'agents') || has('processes', 'jobs') || (child && active.includes('processes') && tools.get('processes')?.sourceInfo.source === 'sdk')) {
+    parts.push(active.includes('send') && active.includes('wait')
+      ? 'The processes tool lists peers and results. The send and wait tools let you exchange messages. You can also wait for work to finish.'
+      : 'You can find peers and results with processes.');
+  }
   if (has('session', 'session')) parts.push('The session tool shows how much context you have used and how much remains. It also reports the automatic compaction threshold, elapsed time, token usage and estimated costs.');
   if (has('compact', 'session')) parts.push('You can request compaction to reduce the size of your working context and continue where you left off. The compact tool must be called on its own.');
-  if (has('history', 'history')) parts.push('The history tool gives you access to the full conversation on this branch, including messages, tool calls and results from before compaction.');
+  if ((has('history', 'history') || has('history', 'agents') || (child && active.includes('history'))) && tools.get('history')?.description.startsWith('Transcript of the current branch.')) parts.push('The history tool gives you access to the full conversation on this branch, including messages, tool calls and results from before compaction.');
   if (has('archive', 'archive')) parts.push('The archive tool lets you search other sessions across projects on this machine.');
 
   const rules = new Set<string>();

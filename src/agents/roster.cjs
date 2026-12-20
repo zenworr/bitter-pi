@@ -7,16 +7,15 @@ module.exports = function agentView(tui, display) {
   const { Text, stripTerminalSequences, truncateToWidth, visibleWidth } = tui;
   const { cell, elapsed, short } = display;
   /** @param {Job} job */
-  const label = (job) => job.owner ? job.type : `@${job.handle ?? job.type}`;
+  const label = (job) => job.handle ?? job.type;
   /** @param {string} text */
   const line = (text) => stripTerminalSequences(text).replace(/[\s\p{Cc}\p{Bidi_Control}]+/gu, ' ');
 
   // Snapshot labels on fleet changes. Read only scalar statistics on the shared clock.
-  /** @param {Job} job @param {Settings['widgetMode']} mode */
-  function entry(job, mode) {
-    const detail = mode === 'all' || (mode === 'background' && !!job.background);
-    return { job, detail, name: line(label(job)), title: detail ? line(job.description.slice(0, 512)) : '',
-      start: job.startedAt, queued: job.status === 'queued' };
+  /** @param {Job} job */
+  function entry(job) {
+    return { job, name: line(label(job).slice(0, 512)), title: line(job.description.slice(0, 512)),
+      start: job.startedAt ?? job.invokedAt, queued: job.status === 'queued' };
   }
   /** @typedef {ReturnType<typeof entry>} Entry */
 
@@ -47,19 +46,18 @@ module.exports = function agentView(tui, display) {
   /** @param {Entry[]} rows @param {number} width @param {number} limit @param {number} now @param {Settings} settings @param {Theme} theme */
   function roster(rows, width, limit, now, settings, theme) {
     const shown = rows.slice(0, limit);
-    const clocks = shown.map(row => row.detail && !row.queued ? elapsed(now - row.start) : '');
+    const clocks = shown.map(row => !row.queued ? elapsed(now - row.start) : '');
     const base = width >= 38 ? 6 : 4;
     const clockWidth = Math.max(base, ...clocks.map(s => s.length));
     const available = width - (clockWidth - base);
-    const right = shown.map((row, i) => row.detail ? stats(row, available, clocks[i].padStart(clockWidth), theme) : '');
+    const right = shown.map((row, i) => stats(row, available, clocks[i].padStart(clockWidth), theme));
     const gap = width >= 52 ? 2 : 1;
     const space = Math.max(1, width - 2 - gap - Math.max(0, ...right.map(visibleWidth)));
     const titles = width >= 52 && space >= 18;
-    const names = Math.min(titles ? space - 10 : space, 22, Math.max(8, ...shown.map(r => visibleWidth(r.name))));
-    const lines = shown.map(({ job, detail, name, title, queued }, i) => {
+    const names = Math.min(titles ? space - 10 : space, 22, Math.max(8, ...shown.map(r => visibleWidth(r.name) + (r.job.owner ? 2 : 0))));
+    const lines = shown.map(({ job, name, title, queued }, i) => {
       const dot = queued ? theme.fg('dim', '○ ') : theme.fg('success', '● ');
       const prefix = job.owner && width >= 55 ? theme.fg('dim', '↳ ') : '';
-      if (!detail) return truncateToWidth(dot + prefix + theme.bold(theme.fg('accent', name)), width);
       const size = width - 2 - visibleWidth(right[i]);
       const nameSize = titles ? names : Math.max(1, size - gap);
       let left = prefix + theme.bold(theme.fg('accent', cell(name, nameSize - (prefix ? 2 : 0))));

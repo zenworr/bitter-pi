@@ -18,17 +18,13 @@ function fresh(path: string) {
 const common: typeof import('./display.cjs') = fresh('./display.cjs');
 const display = common(tui);
 export type Display = typeof display;
-export const { maxRows, elapsed, short, cell, money, transcriptCard, hints } = display;
+export const { maxRows, elapsed, short, cell, money, single, plain, clean, transcriptCard, hints } = display;
 
 const panel: typeof import('./panel.cjs') = fresh('./panel.cjs');
 export const activity = panel(tui, maxRows);
 
 export function agentView() {
   const make: typeof import('../agents/roster.cjs') = fresh('../agents/roster.cjs');
-  return make(tui, display);
-}
-export function agentCards() {
-  const make: typeof import('../agents/cards.cjs') = fresh('../agents/cards.cjs');
   return make(tui, display);
 }
 let session: ReturnType<typeof import('../session/cards.cjs')> | undefined;

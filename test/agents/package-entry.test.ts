@@ -9,9 +9,8 @@ import { expect, it } from 'vitest';
 
 const source = fileURLToPath(new URL('../../', import.meta.url));
 const inventory: Record<string, string[]> = {
-  agents: ['agent', 'agent_result', 'agent_steer', 'agent_stop', 'agent_history'],
-  jobs: ['job_run', 'job_read', 'job_list', 'job_watch', 'job_cancel'],
-  checkpoints: [], history: ['history'], archive: ['archive'], store: ['store_keys'], session: ['session', 'compact'], system: [],
+  agents: ['agent_run'], jobs: ['job_run'],
+  checkpoints: [], history: [], archive: ['archive'], store: ['store_keys'], session: ['session', 'compact'], system: [],
 };
 const entries = Object.keys(inventory);
 const entry = (name: string) => `extensions/${name}.ts`;
@@ -32,16 +31,16 @@ it('loads, reloads and filters the package without a dispatcher', async () => {
         expect(extensions.map(ext => ext.path).sort()).toEqual(names.map(name => join(source, entry(name))).sort());
         const has = (name: string) => names.includes(name);
         const tools = new Map(extensions.flatMap(ext => [...ext.tools]));
-        // Compare registrations before the Map can hide duplicate names or extra aliases.
+        // Shared tools register at session_start. Compare factory registrations before the Map can hide duplicate names or extra aliases.
         expect(extensions.flatMap(ext => [...ext.tools.keys()]).sort()).toEqual(names.flatMap(name => inventory[name]).sort());
         expect(extensions.some(ext => ext.handlers.has('cache_warming_decision'))).toBe(false);
         if (names === entries) {
-          const agent = tools.get('agent')!.definition;
-          for (const [key, value] of [['isolation', 'worktree'], ['max_turns', 3]] as const) {
-            expect(() => validateToolArguments(agent, { type: 'toolCall', id: 'legacy', name: 'agent',
+          const agent = tools.get('agent_run')!.definition;
+          for (const [key, value] of [['isolation', 'worktree'], ['max_turns', 3], ['run_in_background', true]] as const) {
+            expect(() => validateToolArguments(agent, { type: 'toolCall', id: 'legacy', name: 'agent_run',
               arguments: { prompt: 'task', description: 'task', subagent_type: 'general-purpose', [key]: value } })).toThrow(/validation failed/i);
           }
-          const render = extensions.find(ext => ext.tools.has('agent'))!.messageRenderers.get('subagent-notification')!;
+          const render = extensions.find(ext => ext.tools.has('agent_run'))!.messageRenderers.get('subagent-notification')!;
           const details = { name: 'review', id: 'opaque-id', description: 'Inspect the report', status: 'completed', resultPreview: 'Verified.' };
           const theme = { fg: (_: string, value: string) => value } as Theme;
           const receipt = (expanded: boolean, others: typeof details[] = []) => render({ role: 'custom', timestamp: 0, customType: 'subagent-notification',

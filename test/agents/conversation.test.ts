@@ -66,7 +66,6 @@ it('pins the saved leaf, resolves the last branch-local edit and keeps pre-compa
   expect(body).toMatch(/Assistant[\s\S]*answer[\s\S]*read\(path="example"\)[\s\S]*Tool result[\s\S]*public output/);
   expect(body).not.toContain('SECRET');
   expect(view.editor).not.toHaveBeenCalled();
-  expect(view.job.consumed).toBeFalsy();
   for (const leaf of [undefined, 'missing']) {
     const stale = await open({ sessionFile, sessionLeaf: leaf, result: 'cached answer' });
     expect(stale.text()).toContain('cached answer');
