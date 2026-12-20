@@ -11,13 +11,13 @@ In the editing test, one exchange consists of a user message, an assistant tool 
 | [Opening Pi in a terminal](#typing-in-pi), two runs | 1.0.0 | 672 / 657 ms | 1,425 / 1,427 ms |
 | [Editing and verifying a change](#editing-and-verifying-a-change) after 1,000 exchanges, median | 1.0.0 | 85 ms | 98 ms |
 | The same edit after 100,000 exchanges, median | 1.0.0 | 2.42 s | 2.60 s |
-| [First input JSON](#request-size-and-shared-prefixes), estimated tokens | Current | 1,825 | 3,722 |
+| [First input JSON](#request-size-and-shared-prefixes), estimated tokens | 1.1.1 | 1,825 | 3,722 |
 
 Median time to echo a six-character marker was under 2 ms with and without Bitter Pi 1.0.0. In the [5.86 GB stress test](#a-586-gb-session-with-470-live-tasks), one edit took 2.30 seconds as 220 agents and 250 jobs finished.
 
 The [timings and scale tests](results/1.0.0.jsonl) cover Bitter Pi 1.0.0 with the original eight extensions unless noted. We ran those benchmarks separately on December 20, 2026, on Linux with Node.js 24.22.3, Pi 1.10.0, an Intel Core i7-9700T, 8 virtual CPUs and 12 GiB of RAM.
 
-The [request size test](#request-size-and-shared-prefixes) covers the current set of nine extensions. The [Browser test](#browser) measures Browser with Pi’s Code Mode. The separate SDK startup comparison uses 1.1.0.
+The [request size test](#request-size-and-shared-prefixes) covers all nine extensions in 1.1.1. The [Browser test](#browser) measures Browser with Pi’s Code Mode on Linux. The separate SDK startup comparison uses 1.1.0.
 
 Paired times show the first and second passes unless the table specifies a different comparison. At least 95% of samples took no longer than the 95th percentile (p95).
 

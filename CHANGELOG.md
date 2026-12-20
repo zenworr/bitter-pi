@@ -1,12 +1,12 @@
 # Changelog
 
-## Unreleased
+## [1.1.1]
 
-- [Browser](docs/browser.md#installing-bitter-browser) supports macOS on Apple Silicon and Intel.
+- [Browser](docs/browser.md#installing-bitter-browser) now supports macOS (Apple Silicon and Intel) as well as Linux.
 - On macOS, cancelling a Bash job stops the process group before killing it to prevent the shell from starting another command during cancellation.
 - A small green or red dot shows browser access on the toolbar. The popup and README share the Bitter Pi wordmark.
 - Browser respects Pi’s tool selection, including read-only configurations. Cancelling a run closes its browser connection immediately, even if another tool is still running.
-- Browser uses less CPU when recording large event streams. The Linux helper releases large replies sooner and handles JavaScript strings containing unpaired surrogates.
+- Browser uses less CPU when recording large event streams. The browser helper releases large replies sooner and handles JavaScript strings containing unpaired surrogates.
 - Bitter Browser reports failed debugger detachments and warns if the browser can’t save the **Off** setting.
 - Stopped and timed-out JavaScript jobs retain output already returned by Code Mode, including paths to saved images.
 - In `/agents`, **Start agent** launches a profile and **Message** contacts an existing agent. In `/jobs`, the controls make clear that pausing output doesn’t pause the job.

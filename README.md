@@ -26,7 +26,7 @@ pi install git:github.com/zenworr/bitter-pi
 
 This installs all nine extensions. Use `pi config` to choose which ones to load. Start Pi or run `/reload` to apply changes. **Reloading stops running subagents and jobs and clears job logs.**
 
-Browser access requires a [separate setup](docs/browser.md#installing-bitter-browser) with a Chromium-based browser on macOS or Linux and Python 3.9 or later.
+Browser access is available on **macOS (Apple Silicon and Intel)** and **Linux**. [Set up Bitter Browser](docs/browser.md#installing-bitter-browser) separately with a Chromium-based browser and Python 3.9 or later.
 
 ### Enabling Code Mode
 

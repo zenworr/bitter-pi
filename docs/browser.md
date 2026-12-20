@@ -2,6 +2,8 @@
 
 **Browser** lets Pi inspect pages, run JavaScript and capture screenshots in your existing tabs. The **Bitter Browser** extension adds an access switch to Chromium’s toolbar. A small helper connects Pi and other local programs to the extension.
 
+**Supported systems:** macOS (Apple Silicon and Intel) and Linux. The helper runs on the same computer as the browser. Windows browsers aren’t supported, even if Pi runs in WSL.
+
 ## Access and privacy
 
 **While access is on, any program running under your operating system account can control the browser.** It can read private pages and act on sites where you’re signed in. Access covers the whole browser profile, not just the current tab. Incognito windows are excluded. Page content and screenshots that Pi sends to the model go to your model provider.
@@ -14,9 +16,10 @@ Bitter Browser uses three Chromium permissions: `debugger` to control tabs, `nat
 
 ## Installing Bitter Browser
 
-On macOS or Linux, you need Python 3.9 or later at `/usr/bin/python3` and a Chromium-based browser with native messaging and [`chrome.debugger`](https://developer.chrome.com/docs/extensions/reference/api/debugger) support.
+Use a Chromium-based browser that supports native messaging and [`chrome.debugger`](https://developer.chrome.com/docs/extensions/reference/api/debugger). The helper requires Python 3.9 or later. Run `/usr/bin/python3 --version` to check.
 
-On macOS, run `/usr/bin/python3 --version` in Terminal first. If prompted, install Apple’s Command Line Tools.
+- **macOS:** If prompted, install Apple’s Command Line Tools.
+- **Linux:** If `/usr/bin/python3` is missing, install Python 3 with your distribution’s package manager.
 
 If you [installed Bitter Pi](../README.md#installation), run `pi list` and change to the directory shown under `bitter-pi`. Otherwise, download `bitter-browser-<version>.tar.gz` from the [latest release](https://github.com/zenworr/bitter-pi/releases/latest), extract it and change to the extracted directory.
 
@@ -27,15 +30,19 @@ mkdir -p ~/.local/share/bitter-browser
 cp -R src/browser/bitter-browser src/browser/extension ~/.local/share/bitter-browser/
 ```
 
-Register the helper with your browser. Use the **user data directory** for your browser. To find yours, open `chrome://version` and use the parent directory of **Profile Path**. For a path ending in `chromium/Default`, use the `chromium` directory.
+Register the helper in your browser’s **user data directory**. Open `chrome://version` and look for **Profile Path**. Use its parent directory, leaving off the last component (usually `Default` or `Profile 1`).
 
-For Chromium’s default profile, run the command for your system:
+For Chromium’s default location, run the command for your system. For other browsers, substitute the directory you found above.
+
+**macOS**
 
 ```sh
-# macOS
 ~/.local/share/bitter-browser/bitter-browser register "$HOME/Library/Application Support/Chromium"
+```
 
-# Linux
+**Linux**
+
+```sh
 ~/.local/share/bitter-browser/bitter-browser register ~/.config/chromium
 ```
 
