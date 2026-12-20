@@ -1,0 +1,69 @@
+const $ = (id) => document.getElementById(id);
+const access = $('access'),
+  duration = $('duration'),
+  hours = $('hours'),
+  state = $('state'),
+  remaining = $('remaining');
+duration.onchange = () => {
+  $('custom').hidden = duration.value !== 'custom';
+  if (!$('custom').hidden) hours.focus();
+};
+let timer;
+function countdown(until) {
+  const ms = until - Date.now();
+  if (ms <= 0) return update();
+  const s = Math.ceil(ms / 1000);
+  const h = Math.floor(s / 3600);
+  const m = Math.floor(s / 60) % 60;
+  const parts = [h && `${h}h`, m && `${m}m`, `${s % 60}s`];
+  remaining.textContent = ` · ${parts.filter(Boolean).join(' ')} left`;
+  timer = setTimeout(() => countdown(until), ms % 1000 || 1000);
+}
+function render({ status, until }) {
+  access.checked = !!until;
+  access.disabled = false;
+  access.hidden = false;
+  $('options').hidden = !!until;
+  remaining.textContent = '';
+  if (status === 'connecting') {
+    state.textContent = 'Connecting…';
+    timer = setTimeout(update, 350);
+  } else if (status === 'error') state.textContent = 'Disconnected. Turn on to retry.';
+  else if (!until) state.textContent = 'Off';
+  else if (until === -1) state.textContent = 'On until you turn it off';
+  else {
+    state.textContent = 'On';
+    countdown(until);
+  }
+}
+let latest = 0;
+async function update(action = 'get', ms) {
+  clearTimeout(timer);
+  const id = ++latest;
+  try {
+    const data = await chrome.runtime.sendMessage({ action, ms });
+    if (!Number.isSafeInteger(data?.until)) throw Error('Missing access state');
+    if (id === latest) render(data);
+  } catch {
+    if (id !== latest) return;
+    access.disabled = true;
+    access.hidden = true;
+    $('options').hidden = true;
+    remaining.textContent = '';
+    state.textContent = 'Access unknown. Reopen this menu.';
+  }
+}
+access.onchange = () => {
+  if (!access.checked) return update('off');
+  const value = duration.value;
+  if (value === 'custom' && !hours.reportValidity()) {
+    access.checked = false;
+    return;
+  }
+  const minutes = value === 'custom' ? hours.valueAsNumber * 60 : Number(value);
+  update('on', minutes === -1 ? -1 : Math.round(minutes * 60000));
+};
+chrome.storage.onChanged.addListener((changes) => {
+  if (changes.debugUntil?.newValue === 0) update();
+});
+update();

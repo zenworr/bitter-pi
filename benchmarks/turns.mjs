@@ -184,7 +184,9 @@ function checkIdle(core, candidate) {
   for (const name of ['agent_run', 'job_run', 'processes', 'send', 'wait', 'stop', 'history', 'archive', 'session', 'compact']) {
     assert(candidate.declared.includes(name), `missing declaration: ${name}`);
   }
-  assert(candidate.indirect.includes('store_keys'), 'expected Code Mode-only store_keys');
+  for (const name of ['store_keys', 'browser']) {
+    assert(candidate.indirect.includes(name), `expected Code Mode-only ${name}`);
+  }
   // Compare the declaration delta, not the SDK's own evolving tool surface.
   const extraBytes = candidate.bytes - core.bytes;
   candidate.extraDeclarationBytes = extraBytes;

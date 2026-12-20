@@ -90,7 +90,7 @@ async function measure(paths) {
     model, modelRuntime, sessionManager: SessionManager.create(cwd, agentDir) });
   try {
     await session.bindExtensions({ mode: 'rpc', onError: e => failures.push(e.error) });
-    assert.equal(session.getCallableToolNames().includes('store_keys'), all);
+    for (const name of ['store_keys', 'browser']) assert.equal(session.getCallableToolNames().includes(name), all);
     for (const round of all ? [1, 2] : [1]) {
       script = files.map(name => [`read-${name}`, { type: 'function_call', name: 'read',
         arguments: JSON.stringify({ path: name, offset: null, limit: null }),
@@ -199,7 +199,7 @@ if (process.permission) {
   for (const [i, row] of candidate.entries()) {
     const base = baseline[i];
     console.log(JSON.stringify({ model: `openai-codex/${modelId}`, round: i < 4 ? 1 : 2, step: all[i].step,
-      stock: base, all7: without[i], all8: row, extraJsonBytes: base && row.jsonBytes - base.jsonBytes,
+      stock: base, withoutSystem: without[i], all: row, extraJsonBytes: base && row.jsonBytes - base.jsonBytes,
       extraInputBytes: base && row.inputBytes - base.inputBytes,
       extraInputJsonO200k: base && python && row.inputJsonO200k - base.inputJsonO200k }));
   }

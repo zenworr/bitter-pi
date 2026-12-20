@@ -9,11 +9,15 @@ These benchmarks compare stock Pi with Bitter Pi. They measure startup, request 
 | [Opening Pi in a terminal](#typing-in-pi), two runs | 672 / 657 ms | 1,425 / 1,427 ms |
 | [Editing and verifying a change](#editing-and-verifying-a-change) after 1,000 exchanges, median | 85 ms | 98 ms |
 | The same edit after 100,000 exchanges, median | 2.42 s | 2.60 s |
-| [First request to the model](#request-size-and-cache-reuse), estimated tokens | 1,824 | 3,730 |
+| [First input JSON](#request-size-and-cache-reuse), estimated tokens | 1,824 | 3,726 |
 
 Median latency per keystroke was under 2 ms in both configurations. In the [5.86 GB stress test](#a-586-gb-session-with-470-live-tasks), the longest delay reached 2.30 seconds as 220 agents and 250 jobs finished together.
 
-The [request sizes](results/prompt.jsonl) reflect the prompts and tools in this checkout. The [timings and scale tests](results/1.0.0.jsonl) cover Bitter Pi 1.0.0. We ran each benchmark separately on December 20, 2026. The host ran Linux, Node.js 24.22.3 and Pi 1.10.0 on an Intel Core i7-9700T with 8 virtual CPUs and 12 GiB of RAM. Unless noted, Bitter Pi means all eight extensions. Paired times show the first and second passes unless the table specifies a different comparison. The 95th percentile (p95) shows how long all but the slowest 5% of samples took.
+The [timings and scale tests](results/1.0.0.jsonl) cover Bitter Pi 1.0.0 with the original eight extensions unless noted. We ran those benchmarks separately on December 20, 2026, on Linux with Node.js 24.22.3, Pi 1.10.0, an Intel Core i7-9700T, 8 virtual CPUs and 12 GiB of RAM.
+
+The [request size test](#request-size-and-cache-reuse) uses the current suite of nine extensions, including Browser. The separate [Browser test](#browser) loads only Browser alongside Pi’s Code Mode. Neither test updates the release baselines.
+
+Paired times show the first and second passes unless the table specifies a different comparison. The 95th percentile (p95) shows how long all but the slowest 5% of samples took.
 
 - [Everyday use](#active-sessions): editing, background activity and model requests
 - [Terminal responsiveness](#terminal-responsiveness): typing, rendering and large bursts of work
@@ -86,19 +90,38 @@ The main agent’s time excludes the wait for each round to be ready. The timer 
 
 ### Request size and cache reuse
 
-[This test](prefix.mjs) captures the Codex requests Pi prepares for two file reads and a final answer. All configurations use Code Mode. The last two have identical tools and messages. Only the [system prompt](../docs/system.md#comparing-the-prompts) differs.
+[This test](prefix.mjs) captures the Codex requests Pi prepares for two file reads and a final answer. All configurations use Code Mode. The two Bitter Pi configurations include Browser and differ only in the [system prompt](../docs/system.md#comparing-the-prompts). `browser` and `store_keys` are callable inside Code Mode, not separate tool declarations.
 
-| First request | Tools | System prompt, bytes | System prompt, tokens | Full input JSON, tokens |
+| First request | Declared tools | System prompt, bytes | System prompt, tokens | Full input JSON, tokens |
 | --- | ---: | ---: | ---: | ---: |
 | Pi alone | 5 | 2,606 | 603 | 1,824 |
-| Bitter Pi without System | 15 | 2,831 | 655 | 3,788 |
-| All eight extensions | 15 | 2,675 | 592 | 3,730 |
+| Bitter Pi without System | 15 | 2,840 | 657 | 3,790 |
+| All nine extensions | 15 | 2,652 | 588 | 3,726 |
 
-With the same 15 tools, System saved 63 tokens in the prompt and 58 in the full input. The full input includes tool definitions, message formatting and the user request. We counted the prompt as plain text and the input as JSON with `o200k_base`. Paths and JSON escaping affect the estimates. These aren’t billing data.
+With the same 15 declarations, System saved 69 tokens in the prompt and 64 in the first input. We used `o200k_base` to count the prompt as plain text and the request’s `input` array as JSON, including tool definitions and the user message. Paths and JSON escaping affect these estimates. They aren’t billing data.
 
-Compared with Pi alone, the full suite used 11 fewer tokens for the prompt but 1,906 more for the first input. The [SDK measurements](results/prompt.jsonl) put the extra tool definitions at 8,442 bytes. On the wire, each of the first three inputs was 8,849 bytes larger than Pi’s.
+Compared with Pi alone, all nine extensions used 15 fewer prompt tokens but 1,902 more first-input tokens. Each of the [three matched requests](results/prompt.jsonl) added 8,826 bytes before compression. The first request body grew from 3,301 to 6,059 bytes after zstd compression.
 
-Providers may reuse earlier input if the beginning of each request stays the same. We compared requests through two native compactions. Between checkpoints, both Bitter Pi configurations kept all preceding input items in order, with the same cache key and request settings. At the second compaction all 11 items matched, including the History reminder. Only the provider can confirm an actual cache hit.
+Both Bitter Pi configurations ran two rounds, each ending in native compaction. Within each round, every request preserved all preceding input items. Replaying the first checkpoint retained only the first three items as a common prefix. The second compaction request matched all 11 preceding items, including the History reminder. The cache key and request settings stayed fixed within each session. Only the provider can confirm a cache hit.
+
+### Browser
+
+The [Browser test](browser.mjs) runs Pi and Code Mode against a scripted Unix socket, not a live browser. Each prompt uses one connection. The tabs script finds the active tab with `tabs.query`, then calls `tabs.get` for its status and `Runtime.evaluate` for `document.title` concurrently. The fixture answers the two concurrent calls in reverse order. Both tabs methods return only the tab ID and status. The other scripts each fetch the same 8,193-node accessibility tree.
+
+| Code Mode script | Browser calls | Result bytes | Tool text bytes | Median to result, ms |
+| --- | ---: | ---: | ---: | ---: |
+| Return the tab status and page title | 3 | 103 | 68 | 57.99 |
+| Return the raw tree | 1 | 1,548,056 | 40,587 | 236.98 |
+| Return node and button counts and the last button’s name | 1 | 1,548,056 | 83 | 147.06 |
+| Save the tree with `file: true` and return its path | 1 | 1,548,056 | 117–118 | 73.94 |
+
+Result bytes count the fixture’s JSON values without the socket envelopes. Tool text counts UTF-8 bytes sent back to the provider, including the Code Mode header. For the raw tree, Code Mode sent a truncated preview and saved the full output. The test verifies both full files and checks that Browser removes its temporary file when the prompt settles.
+
+[Timings](results/browser.jsonl) run from `session.prompt()` until the scripted provider receives the tool result, before file verification and the final reply. Each script ran once to warm up and ten more times in alternating order.
+
+Separately, [five rounds](results/browser-startup.jsonl) of [SDK startup](turns.mjs) used a fresh Node process and empty transform cache per configuration. Median startup was 849.10 ms for the current suite without Browser and 863.72 ms with all nine extensions. The medians differed by 14.62 ms; the median absolute gap within rounds was 34.10 ms. Five rounds don’t establish a consistent slowdown. Both suites declared 15 tools (13,322 bytes).
+
+Browser also loaded without any other Bitter Pi extension. Median startup was 246.22 ms, including a cold TypeScript loading phase with a median of 236.33 ms. Pi alone took 21.68 ms (the control from the nine-extension runs). Both enabled Code Mode and declared five tools (4,880 bytes).
 
 ### Comparing versions
 
@@ -382,7 +405,7 @@ Opening a third session configured for 1,024 agents raised the limit to 1,027 wi
 
 ## Run the benchmarks
 
-Use Node.js 24 and run `npm ci --ignore-scripts` in the checkout. The commands below run offline. Use an otherwise idle machine and run one command at a time. The full set needs Linux, Bash, Python 3, `tar`, `rg` and the local Git tag `v0.11.0` for comparisons. CI runs the idle turn, request size and delegation tests. It checks the results without imposing time limits on individual turns.
+Use Node.js 24 and run `npm ci --ignore-scripts` in the checkout. The commands below run offline. Use an otherwise idle machine and run one command at a time. The full set needs Linux, Bash, Python 3, `tar`, `rg` and the local Git tag `v0.11.0` for comparisons. CI runs the idle turn, request size and delegation tests and a Browser smoke test. It checks the results without imposing time limits on individual turns.
 
 ### Editing, rendering and tool use
 
@@ -390,6 +413,7 @@ Use Node.js 24 and run `npm ci --ignore-scripts` in the checkout. The commands b
 node benchmarks/work.mjs
 node benchmarks/render.mjs
 node benchmarks/parallel.mjs
+node benchmarks/browser.mjs
 node benchmarks/prefix.mjs
 node benchmarks/turns.mjs
 node benchmarks/delegate.mjs
@@ -399,7 +423,7 @@ node benchmarks/history.mjs
 node benchmarks/history.mjs 24000 4096 3 mixed
 ```
 
-The first three accept `--smoke` for a quick check. For a full editing run allow at least 1 GB of temporary space and 2 GiB of available RAM. To estimate request tokens, run `node benchmarks/prefix.mjs --tiktoken /path/to/python` with `tiktoken` installed and `o200k_base` cached under `/tmp/data-gym-cache`. Without it the test reports bytes. Neither mode downloads anything.
+The first four accept `--smoke` for a quick check. For a full editing run allow at least 1 GB of temporary space and 2 GiB of available RAM. To estimate request tokens, run `node benchmarks/prefix.mjs --tiktoken /path/to/python` with `tiktoken` installed and `o200k_base` cached under `/tmp/data-gym-cache`. Without it the test reports bytes. Neither mode downloads anything.
 
 ### Background work and large sessions
 

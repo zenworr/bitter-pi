@@ -4,7 +4,7 @@ import { lstat, open, rename, rm, type FileHandle } from 'node:fs/promises';
 import { privateDir } from '../shared/disk.cjs';
 import { join, dirname } from 'node:path';
 import { setImmediate } from 'node:timers/promises';
-import { registerSessionResourceCleanup } from '@earendil-works/pi-ai';
+import { onSessionClose } from '../shared/session-close.ts';
 import type { ExtensionAPI, ExtensionContext, SessionEntry } from '@earendil-works/pi-coding-agent';
 import { registerHistory } from '../shared/history-tool.ts';
 
@@ -185,26 +185,14 @@ export default function history(pi: ExtensionAPI) {
     }
   });
   pi.on('context_with_system', ({ messages }) => { addHistoryNote(pi, messages); });
-  let release: (() => void) | undefined;
+  onSessionClose(pi, files.reset);
   pi.on('session_start', (_, ctx) => {
-    release?.();
     registerHistory(pi, ctx, {
       current(call, context, signal) {
         const owner = call.slice(0, Math.max(0, call.lastIndexOf('/')));
         return files.get(owner, context.sessionManager, signal);
       },
     });
-    const id = ctx.sessionManager.getSessionId();
-    release = registerSessionResourceCleanup((session) => {
-      if (!session || session === id) {
-        release?.();
-        void files.reset().catch(console.error);
-      }
-    });
-  });
-  pi.on('session_shutdown', () => {
-    release?.();
-    return files.reset();
   });
   pi.on('session_tree', files.reset);
   pi.on('agent_end', () => files.close(''));

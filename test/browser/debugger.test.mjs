@@ -1,0 +1,217 @@
+import { strict as assert } from 'node:assert';
+import { test } from 'node:test';
+
+const tab = { tabId: 7 };
+const page = { targetId: 'page' };
+const subscribe = { ...tab, method: 'debugger.events' };
+const targets = [{ ...tab, id: 'page', url: 'https://example.org/' }];
+
+async function fixture(t) {
+  const attached = [];
+  const detached = [];
+  const api = {
+    onEvent: { addListener: (fn) => (api.event = fn) },
+    onDetach: { addListener: (fn) => (api.onDetached = fn) },
+    getTargets: async () => targets,
+    attach: async (target) => attached.push(target),
+    detach: async (target) => detached.push(target),
+    sendCommand: async (...args) => args,
+  };
+  t.after(() => delete global.chrome);
+  global.chrome = {
+    runtime: { getURL: (path) => `chrome-extension://fixture/${path}` },
+    tabs: { move: async (...args) => args },
+    debugger: api,
+  };
+  const { run, disconnect } = await import(`../../src/browser/extension/debugger.js?${encodeURIComponent(t.name)}`);
+  function client() {
+    const events = [];
+    let active = true;
+    const channel = { active: () => active, post: (event) => events.push(event) };
+    return {
+      events,
+      send: (request) => run(request, channel),
+      close() {
+        active = false;
+        disconnect(channel);
+      },
+    };
+  }
+  return { ...client(), client, disconnect, api, attached, detached };
+}
+
+test('arbitrary debugger commands preserve child sessions and nested parameters', async (t) => {
+  const { send, attached } = await fixture(t);
+  const target = { targetId: 'page', sessionId: 'child' };
+  const method = 'Fixture.newCommand';
+  const params = { args: [{ value: { method: 'inner', params: [false, 0, null] } }] };
+  assert.deepEqual(await send({ ...target, method, params }), [target, method, params]);
+  assert.deepEqual(attached, [{ targetId: 'page' }]);
+});
+
+test('a tab and its target ID address the same debugger', async (t) => {
+  const { send, attached, detached } = await fixture(t);
+  const use = (target) => send({ ...target, method: 'Runtime.enable' });
+  const [a, b] = await Promise.all([use(tab), use(page)]);
+  assert.deepEqual(a, b);
+  assert.equal(attached.length, 1);
+  await send({ ...page, method: 'debugger.detach' });
+  assert.deepEqual(detached, attached);
+  await use(tab);
+  assert.equal(attached.length, 2);
+});
+
+test('target discovery and positional tabs calls need no attachment', async (t) => {
+  const { send, attached } = await fixture(t);
+  assert.deepEqual(await send({ method: 'debugger.getTargets' }), targets);
+  const params = [[7, 8], { index: -1 }];
+  assert.deepEqual(await send({ method: 'tabs.move', params }), params);
+  await assert.rejects(send({ method: 'tabs.move', params: {} }), /array/);
+  assert.deepEqual(attached, []);
+});
+
+test('concurrent commands share an attachment without blocking resume', async (t) => {
+  const { send, api, attached, detached } = await fixture(t);
+  const paused = Promise.withResolvers();
+  api.sendCommand = async (_, method) => {
+    if (method === 'Runtime.evaluate') return paused.promise;
+    if (method === 'Debugger.resume') paused.resolve(42);
+  };
+  const result = send({ ...tab, method: 'Runtime.evaluate' });
+  await send({ ...tab, method: 'Debugger.resume' });
+  assert.equal(await result, 42);
+  await send({ ...tab, method: 'Runtime.enable' });
+  assert.deepEqual(attached, [tab]);
+  assert.deepEqual(detached, []);
+});
+
+test('events stream live without replay, truncation or a count limit', async (t) => {
+  const { send, events, api } = await fixture(t);
+  await send({ ...tab, method: 'Runtime.enable' });
+  const source = { ...page, sessionId: 'child' };
+  const emit = (i) => api.event(source, 'Fixture.tick', { i });
+  emit(-1);
+  assert.deepEqual(await send(subscribe), tab);
+  assert.deepEqual(events, []);
+  const params = { data: 'x'.repeat(5 * 1024 * 1024) };
+  api.event(source, 'Fixture.large', params);
+  assert.deepEqual(events.shift(), { ...source, method: 'Fixture.large', params });
+  for (let i = 0; i < 5000; i++) {
+    emit(i);
+    assert.deepEqual(events[i], { ...source, method: 'Fixture.tick', params: { i } });
+  }
+  assert.equal(events.length, 5000);
+});
+
+test('aliased subscribers share an attachment but disconnect independently', async (t) => {
+  const { send, close, events, client, api, attached, detached } = await fixture(t);
+  const other = client();
+  assert.deepEqual(await send(subscribe), tab);
+  const alias = { ...page, method: 'debugger.events' };
+  assert.deepEqual(await send(alias), tab);
+  assert.deepEqual(await other.send(alias), tab);
+  api.event({ tabId: 8 }, 'Fixture.unrelated', {});
+  api.event(tab, 'Debugger.paused', {});
+  assert.deepEqual(events, [{ ...tab, method: 'Debugger.paused', params: {} }]);
+  assert.deepEqual(other.events, events);
+  close();
+  api.event(page, 'Debugger.resumed', {});
+  await other.send({ ...page, method: 'debugger.detach' });
+  assert.equal(events.length, 1);
+  assert.deepEqual(other.events.slice(1), [
+    { ...page, method: 'Debugger.resumed', params: {} },
+    { ...tab, method: 'debugger.onDetach', params: { reason: 'detached' } },
+  ]);
+  assert.deepEqual(attached, [tab]);
+  assert.deepEqual(detached, [tab]);
+});
+
+test('Chrome onDetach notifies listeners and clears both aliases and subscriptions', async (t) => {
+  const { send, events, api, attached } = await fixture(t);
+  await send({ ...page, method: 'debugger.events' });
+  api.onDetached(tab, 'canceled_by_user');
+  await send({ ...page, method: 'Runtime.enable' });
+  await send({ ...tab, method: 'Debugger.enable' });
+  api.event(tab, 'Debugger.paused', {});
+  assert.deepEqual(attached, [page, page]);
+  assert.deepEqual(events, [{ ...page, method: 'debugger.onDetach', params: { reason: 'canceled_by_user' } }]);
+});
+
+test('closing during discovery prevents a late attachment', async (t) => {
+  const { send, close, api, attached } = await fixture(t);
+  const discovery = Promise.withResolvers();
+  api.getTargets = () => discovery.promise;
+  const pending = send(subscribe);
+  close();
+  discovery.resolve(targets);
+  await pending;
+  assert.deepEqual(attached, []);
+});
+
+test('closing during attach cancels only the closed client’s command and subscription', async (t) => {
+  const { send, close, events, client, api, detached } = await fixture(t);
+  const other = client();
+  const attaching = Promise.withResolvers();
+  const finish = Promise.withResolvers();
+  api.attach = () => {
+    attaching.resolve();
+    return finish.promise;
+  };
+  api.sendCommand = t.mock.fn();
+  const pending = send(subscribe);
+  await attaching.promise;
+  const command = send({ ...page, method: 'Runtime.enable' });
+  const live = other.send(subscribe);
+  close();
+  finish.resolve();
+  await Promise.all([pending, command, live]);
+  api.event(tab, 'Debugger.paused', {});
+  assert.deepEqual(events, []);
+  assert.equal(other.events.length, 1);
+  assert.equal(api.sendCommand.mock.callCount(), 0);
+  assert.deepEqual(detached, []);
+});
+
+test('a command-only client keeps the debugger until the last user disconnects', async (t) => {
+  const { send, close, client, detached } = await fixture(t);
+  const other = client();
+  await send(subscribe);
+  await other.send({ ...page, method: 'Runtime.enable' });
+  close();
+  assert.deepEqual(detached, []);
+  other.close();
+  await new Promise(setImmediate);
+  assert.deepEqual(detached, [tab]);
+});
+
+test('detach during discovery cancels pending dispatch through either ID', async (t) => {
+  const { send, api, detached } = await fixture(t);
+  const discovery = Promise.withResolvers();
+  api.getTargets = () => discovery.promise;
+  api.sendCommand = t.mock.fn();
+  const pending = send({ ...tab, method: 'Runtime.enable' });
+  const closing = send({ ...page, method: 'debugger.detach' });
+  discovery.resolve(targets);
+  await assert.rejects(pending, /detach/i);
+  await closing;
+  assert.equal(api.sendCommand.mock.callCount(), 0);
+  assert.deepEqual(detached, [tab]);
+});
+
+test('switching off during attach releases the late attachment without sending', async (t) => {
+  const { send, api, disconnect, detached } = await fixture(t);
+  const attaching = Promise.withResolvers();
+  const finish = Promise.withResolvers();
+  api.attach = () => {
+    attaching.resolve();
+    return finish.promise;
+  };
+  api.sendCommand = t.mock.fn();
+  const pending = send({ ...tab, method: 'Runtime.enable' });
+  await attaching.promise;
+  disconnect();
+  finish.resolve();
+  await assert.rejects(pending, /detach/i);
+  assert.equal(api.sendCommand.mock.callCount(), 0);
+  assert.deepEqual(detached, [tab]);
+});

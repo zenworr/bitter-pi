@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.1.0]
+
+The new [Browser](docs/browser.md) extension is experimental. It connects Pi to a Chromium-based browser you already use. It accepts Chrome DevTools Protocol commands, returns screenshots and can write full results and live events to local files. The browser extension and native host work without Pi.
+
+Installing Bitter Pi doesn’t grant access. The **Bitter Browser** toolbar switch controls when programs running as your user can debug your signed-in browser. [Setup and permissions](docs/browser.md#access-and-privacy) explain what that allows.
+
+If you use the standalone Bitter Browser Pi package, [switch to the bundled extension](docs/browser.md#upgrading-from-the-standalone-pi-package) before reloading. Loading both registers the same tool twice.
+
+With Code Mode enabled, Pi lists `browser` by name and loads its description on request. The [first input](benchmarks/README.md#request-size-and-cache-reuse) still has 15 tool declarations. System now describes how scripts can filter results before returning them. The [Browser benchmark](benchmarks/README.md#browser) compares raw results, summaries and files.
+
 ## [1.0.3]
 
 While an agent or job is set to notify the idle main session, [prompt cache warming](docs/coordination.md#prompt-cache-warming) uses Pi’s active-turn savings estimate. Pi’s model eligibility rules, cache settings and idle time limit still apply.

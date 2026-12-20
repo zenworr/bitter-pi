@@ -9,7 +9,7 @@ import { expect, it } from 'vitest';
 
 const source = fileURLToPath(new URL('../../', import.meta.url));
 const inventory: Record<string, string[]> = {
-  agents: ['agent_run'], jobs: ['job_run'],
+  agents: ['agent_run'], jobs: ['job_run'], browser: ['browser'],
   checkpoints: [], history: [], archive: ['archive'], store: ['store_keys'], session: ['session', 'compact'], system: [],
 };
 const entries = Object.keys(inventory);

@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Bitter Browser</title>
+<style>
+  :root { color-scheme: light dark; font: 14px/1.45 system-ui; --accent: light-dark(#00674f, #6de1be); }
+  body { width: 292px; margin: 18px; }
+  header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+  label { display: block; font-weight: 600; }
+  header label { font-size: 17px; }
+  #state, #remaining { color: var(--accent); font-variant-numeric: tabular-nums; }
+  p { margin: 14px 0 0; }
+  #options { margin-top: 16px; }
+  #custom { margin-top: 10px; }
+  select, input[type=number] {
+    display: block; box-sizing: border-box; width: 100%; margin-top: 5px; padding: 8px;
+    font: 400 14px system-ui; border: 1px solid #888; border-radius: 6px;
+  }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+  #access { flex: none; width: 44px; height: 26px; margin: 0; cursor: pointer; }
+  @media (forced-colors: none) {
+    #access { appearance: none; padding: 3px; border-radius: 20px; background: #767676; }
+    #access:checked { background: #008568; }
+    #access::before { content: ''; display: block; border-radius: 50%; width: 20px; height: 20px; background: white; }
+    #access:checked::before { transform: translateX(18px); }
+  }
+  [hidden] { display: none; }
+</style>
+<header>
+  <div>
+    <label for="access">Bitter Browser</label>
+    <span id="state" role="status">Checking access…</span><span id="remaining" role="timer"></span>
+  </div>
+  <input id="access" type="checkbox" role="switch" aria-label="Bitter Browser access" aria-describedby="notice" hidden disabled>
+</header>
+<p id="notice">While on, any program running as you can debug your browser, run JavaScript in tabs and act as you on signed-in sites.</p>
+<section id="options" hidden>
+  <label for="duration">Allow access for</label>
+  <select id="duration">
+    <option value="5">5 minutes</option>
+    <option value="15" selected>15 minutes</option>
+    <option value="60">1 hour</option>
+    <option value="240">4 hours</option>
+    <option value="960">16 hours</option>
+    <option value="-1">Indefinitely</option>
+    <option value="custom">Custom hours</option>
+  </select>
+  <label id="custom" hidden>Hours
+    <input id="hours" type="number" min="0.001" max="87600" step="any" required placeholder="e.g. 1.5">
+  </label>
+</section>
+<script src="popup.js"></script>
+</html>

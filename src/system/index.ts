@@ -62,7 +62,7 @@ function capabilities(pi: ExtensionAPI, options: Options, child: boolean) {
   const has = (name: string, extension: string) => active.includes(name) && owns(tools.get(name)?.sourceInfo.path, extension);
   const parts: string[] = [];
   const code = active.includes('codemode') && tools.get('codemode')?.description.startsWith('Run JavaScript in a sandbox');
-  if (code) parts.push('Code Mode runs JavaScript in a sandbox with access to your tools. Scripts can run tool calls concurrently, process their results and store values across calls on the same conversation branch.');
+  if (code) parts.push('Code Mode runs JavaScript in a sandbox. Scripts can call tools concurrently, filter results before returning them and store values across calls on this branch.');
   const jobs = has('job_run', 'jobs') || (child && active.includes('job_run') && tools.get('job_run')?.sourceInfo.path === '<inline:child-scope>');
   if (jobs) {
     const work = code ? 'Bash commands or JavaScript programs' : 'Bash commands';

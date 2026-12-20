@@ -26,7 +26,9 @@ jobs:
       - run: npm ci --ignore-scripts
       - name: Check locked Pi
         run: npm run check
+      - run: python3 -W error test/browser/host.py
       - run: npm run bench
+      - run: node benchmarks/browser.mjs --smoke
       - run: node benchmarks/prefix.mjs
       - run: node benchmarks/delegate.mjs
       - name: Check latest Pi

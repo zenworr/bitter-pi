@@ -1,0 +1,194 @@
+import json
+import select
+import socket
+import struct
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+HOST = Path(__file__).resolve().parents[2] / "src/browser/bitter-browser"
+
+
+class Registration(unittest.TestCase):
+    def test_registration_is_exclusive_and_matches_the_unpacked_extension(self):
+        with tempfile.TemporaryDirectory() as profile:
+            register = [HOST, "register", profile]
+            proc = subprocess.run(register, capture_output=True, check=True, text=True)
+            target = Path(profile) / "NativeMessagingHosts/org.bitter_browser.host.json"
+            manifest = json.loads(target.read_text())
+            self.assertEqual(manifest["path"], str(HOST))
+            (origin,) = manifest["allowed_origins"]
+            self.assertRegex(origin, r"^chrome-extension://[a-p]{32}/$")
+            self.assertIn(proc.stdout.split()[-1], origin)
+            target.write_text("existing")
+            self.assertNotEqual(subprocess.run(register, capture_output=True, check=False).returncode, 0)
+            self.assertEqual(target.read_text(), "existing")
+
+
+class Host(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.path = Path(temp.name) / "bitter-browser/control.sock"
+        self.host = subprocess.Popen(
+            [HOST, "chrome-extension://fixture/"],
+            env={"XDG_RUNTIME_DIR": temp.name},
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            bufsize=0,
+        )
+        self.addCleanup(self.shutdown)
+        self.assertEqual(self.message(), {"ready": 4})
+
+    def shutdown(self):
+        self.host.stdin.close()
+        self.host.wait(3)
+        self.host.stdout.close()
+        self.assertEqual(self.host.returncode, 0)
+        self.assertFalse(self.path.exists())
+
+    def message(self):
+        self.assertTrue(select.select([self.host.stdout], [], [], 2)[0])
+        (n,) = struct.unpack("=I", self.host.stdout.read(4))
+        data = bytearray()
+        while len(data) < n:
+            part = self.host.stdout.read(n - len(data))
+            self.assertTrue(part)
+            data.extend(part)
+        return json.loads(data)
+
+    def deliver(self, channel, packet):
+        payload = json.dumps([channel, packet], ensure_ascii=False).encode()
+        chunk = memoryview(struct.pack("=I", len(payload)) + payload)
+        while chunk:
+            chunk = chunk[self.host.stdin.write(chunk):]
+
+    def connect(self):
+        with socket.socket(socket.AF_UNIX) as sock:
+            sock.settimeout(2)
+            sock.connect(str(self.path))
+            client = sock.makefile("rwb")
+        self.addCleanup(client.close)
+        return client
+
+    def call(self, client, **request):
+        client.write(json.dumps(request, ensure_ascii=False).encode() + b"\n")
+        client.flush()
+        channel, forwarded = self.message()
+        self.assertEqual(forwarded, request)
+        return channel
+
+    def expect(self, client, packet):
+        self.assertEqual(json.loads(client.readline()), packet)
+
+    def test_resume_before_evaluation_returns(self):
+        client = self.connect()
+        channel = self.call(client, id=1, method="Runtime.evaluate", tabId=1, params={"expression": "42"})
+        self.assertEqual(self.call(client, id=2, method="Debugger.resume", tabId=1), channel)
+        packets = [
+            {"method": "Debugger.resumed", "tabId": 1, "params": {}},
+            {"id": 2, "result": {}},
+            {"id": 1, "error": {"message": "Evaluation failed"}},
+        ]
+        for packet in packets:
+            self.deliver(channel, packet)
+        for packet in packets:
+            self.expect(client, packet)
+
+    def test_channels_isolate_reused_ids_and_late_replies(self):
+        self.assertEqual(self.path.stat().st_mode & 0o777, 0o700)
+        first, second = self.connect(), self.connect()
+        a = self.call(first, id=1, method="debugger.events", tabId=1)
+        b = self.call(second, id=1, method="ping", channel=a, ready=True)
+        self.assertNotEqual(a, b)
+        event = {"method": "Debugger.paused", "tabId": 1, "params": {"reason": "other"}}
+        self.deliver(a, event)
+        self.expect(first, event)
+        first.close()
+        self.assertEqual(self.message(), [a])
+        self.deliver(a, {"id": 1, "result": "late"})
+        self.deliver(b, {"id": 1, "result": "connected"})
+        self.expect(second, {"id": 1, "result": "connected"})
+
+    def test_large_nested_unicode_values(self):
+        text = '雪🌐,[]"\n' * 40000
+        client = self.connect()
+        channel = self.call(
+            client, id=1, method="Runtime.callFunctionOn", targetId="target", sessionId="child",
+            params={"arguments": [{"value": {"items": [None, False, text]}}]},
+        )
+        packet = {"id": 1, "result": {"value": [text, text, text]}}
+        self.deliver(channel, packet)
+        self.expect(client, packet)
+
+    def test_invalid_requests_only_send_disconnect(self):
+        other = self.connect()
+        channel = self.call(other, id=1, method="ping")
+        # A valid line that doesn't fit the native envelope fails only its own call.
+        large = b'{"id":2,"method":"ping","params":"'.ljust(1024 * 1024 - 3, b"x") + b'"}\n'
+        other.write(large)
+        other.flush()
+        failed = json.loads(other.readline())
+        self.assertEqual(failed["id"], 2)
+        self.assertIn("1 MiB", failed["error"]["message"])
+        for bad in (
+            b"{", b"null", b"\xff", b'{"method":"ping"}', b'{"id":1}', b'{"id":1,"method":7}',
+            b'{"id":true,"method":"ping"}', b'{"id":"1","method":"ping"}',
+            b'{"id":1,"method":"ping","params":NaN}',
+            b'{"id":9007199254740992,"method":"ping"}',
+        ):
+            with self.subTest(payload=bad[:50]):
+                client = self.connect()
+                client.write(bad + b"\n")
+                client.flush()
+                error = json.loads(client.readline())["error"]
+                self.assertTrue(error)
+                self.assertEqual(client.read(1), b"")
+                closed = self.message()
+                self.assertEqual(len(closed), 1)
+                self.assertNotEqual(closed[0], channel)
+        self.deliver(channel, {"id": 1, "result": "connected"})
+        self.expect(other, {"id": 1, "result": "connected"})
+        self.assertEqual(self.call(other, id=2, method="ping"), channel)
+
+    def test_client_eof_discards_unterminated_request(self):
+        client = self.connect()
+        channel = self.call(client, id=1, method="ping")
+        client.write(b'{"id":2,"method":"ping"}')
+        client.close()
+        self.assertEqual(self.message(), [channel])
+
+    def test_large_batch_does_not_block_control_commands(self):
+        client = self.connect()
+        ids = range(1, 65)
+        channels = {self.call(client, id=i, method="Runtime.evaluate", tabId=1) for i in ids}
+        self.assertEqual(len(channels), 1)
+        other = self.connect()
+        control = self.call(other, id=1, method="Debugger.resume", tabId=1)
+        self.deliver(control, {"id": 1, "result": {}})
+        self.expect(other, {"id": 1, "result": {}})
+        channel = channels.pop()
+        for i in reversed(ids):
+            self.deliver(channel, {"id": i, "result": i})
+        for i in reversed(ids):
+            self.expect(client, {"id": i, "result": i})
+
+    def test_blocked_reader_does_not_hold_the_tab(self):
+        stalled = self.connect()
+        channel = self.call(stalled, id=1, method="Page.captureScreenshot", tabId=1)
+        self.deliver(channel, {"id": 1, "result": {"data": "a" * 1800000}})
+        other = self.connect()
+        channel = self.call(other, id=1, method="Page.getFrameTree", tabId=1)
+        self.deliver(channel, {"id": 1, "result": {}})
+        self.expect(other, {"id": 1, "result": {}})
+
+    def test_native_eof_closes_pending_client(self):
+        client = self.connect()
+        self.call(client, id=1, method="tabs.query", params=[{}])
+        self.host.stdin.close()
+        self.assertEqual(client.read(1), b"")
+
+
+if __name__ == "__main__":
+    unittest.main()

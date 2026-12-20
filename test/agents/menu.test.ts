@@ -101,6 +101,8 @@ describe('/agents', () => {
   });
 
   it('bounds viewport work, supports paging, resizes and sanitizes every view without walking a session', async () => {
+    // The frame cache expires on each whole second, even when the visible rows are unchanged.
+    vi.useFakeTimers({ toFake: ['Date'], now: 59000 });
     const jobs = Array.from({ length: 300 }, (_, i) => job('worker-' + i));
     const poison = '\x1b]8;;https://invalid\x07\x1b[31m測試🦊\n\u202eBAD\x1b[0m\x01';
     Object.assign(jobs[0], { handle: poison, description: poison.repeat(2000), lastTool: poison,

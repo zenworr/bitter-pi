@@ -1,0 +1,102 @@
+import { run, disconnect } from './debugger.js';
+let port, timer;
+let revision = 0;
+const badge = (text) => chrome.action.setBadgeText({ text });
+// A native messaging port keeps the worker alive. Recheck the absolute
+// deadline on every request and after startup, even if a timer was suspended.
+let until = 0;
+let status = 'off';
+const valid = (t) => t === -1 || (Number.isSafeInteger(t) && t > Date.now());
+const allowed = (p) => p === port && !!p && valid(until);
+function stop(error = false) {
+  revision++;
+  clearTimeout(timer);
+  const old = port;
+  port = null;
+  until = 0;
+  disconnect();
+  old?.disconnect();
+  status = error ? 'error' : 'off';
+  badge(error ? 'ERR' : 'OFF');
+  return chrome.storage.local.set({ debugUntil: 0 });
+}
+function schedule() {
+  clearTimeout(timer);
+  if (!valid(until)) return stop();
+  if (until !== -1) timer = setTimeout(schedule, Math.min(60000, until - Date.now()));
+}
+function connect(deadline) {
+  if (!valid(deadline)) return stop();
+  until = deadline;
+  schedule();
+  if (port) return;
+  status = 'connecting';
+  badge('…');
+  const p = (port = chrome.runtime.connectNative('org.bitter_browser.host'));
+  p.onDisconnect.addListener(() => {
+    void chrome.runtime.lastError;
+    if (port === p) stop(true);
+  });
+  const clients = new Map();
+  p.onMessage.addListener(async (m) => {
+    if (p !== port) return;
+    if (!allowed(p)) return stop();
+    if (m.ready === 4) {
+      status = 'on';
+      return badge('ON');
+    }
+    if (status !== 'on' || !Array.isArray(m)) return stop(true);
+    const [channel, request] = m;
+    let client = clients.get(channel);
+    if (!request) {
+      if (client) disconnect(client);
+      clients.delete(channel);
+      return;
+    }
+    if (!client) {
+      const active = () => allowed(p) && clients.has(channel);
+      const post = (packet) => {
+        if (active()) p.postMessage([channel, packet]);
+      };
+      client = { active, post };
+      clients.set(channel, client);
+    }
+    const { id } = request;
+    try {
+      const result = await run(request, client);
+      client.post({ id, result: result ?? null });
+    } catch (e) {
+      client.post({ id, error: { message: String(e.message || e) } });
+    }
+  });
+}
+// A previous web-only grant never authorizes debugging.
+const ready = chrome.storage.local.get(['webUntil', 'debugUntil']).then(async ({ webUntil, debugUntil }) => {
+  if (webUntil !== undefined) await chrome.storage.local.remove('webUntil');
+  return connect(debugUntil);
+});
+chrome.runtime.onStartup.addListener(() => ready);
+chrome.runtime.onInstalled.addListener(() => ready);
+chrome.runtime.onMessage.addListener((m, s, respond) => {
+  if (s.tab || s.id !== chrome.runtime.id || s.url !== chrome.runtime.getURL('popup.html')) return;
+  ready
+    .then(async () => {
+      if (m.action === 'off') await stop();
+      if (m.action === 'on') {
+        const ms = m.ms;
+        if (ms !== -1 && (!Number.isSafeInteger(ms) || ms < 1000 || ms > 315360000000))
+          throw Error('Invalid duration');
+        const deadline = ms === -1 ? -1 : Date.now() + ms;
+        const current = ++revision;
+        await chrome.storage.local.set({ debugUntil: deadline });
+        if (revision === current) connect(deadline);
+      }
+      if (port && !valid(until)) await stop();
+      respond({ status, until });
+    })
+    .catch(() => {
+      stop(true);
+      respond({ status: 'error', until: 0 });
+    });
+  return true;
+});

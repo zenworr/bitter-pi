@@ -1,8 +1,8 @@
 {
   "name": "bitter-pi",
-  "version": "1.0.3",
+  "version": "1.1.0",
   "private": true,
-  "description": "Independent extensions for the Pi coding agent: background jobs, subagents, searchable conversation history, context management and usage tracking. No third-party runtime dependencies.",
+  "description": "Independent Pi extensions for subagents, background jobs, browser access, searchable history and context management. No third-party runtime dependencies.",
   "license": "MIT",
   "type": "module",
   "repository": "github:zenworr/bitter-pi",
@@ -21,6 +21,7 @@
       "./extensions/archive.ts",
       "./extensions/store.ts",
       "./extensions/session.ts",
+      "./extensions/browser.ts",
       "./extensions/system.ts"
     ]
   },

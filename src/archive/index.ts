@@ -3,7 +3,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { Worker } from 'node:worker_threads';
 import { once } from 'node:events';
-import { registerSessionResourceCleanup } from '@earendil-works/pi-ai';
+import { onSessionClose } from '../shared/session-close.ts';
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { Type } from 'typebox';
 import { transcriptCard } from '../shared/activity.ts';
@@ -18,21 +18,7 @@ export default function archive(pi: ExtensionAPI) {
     active.clear();
     await Promise.all(paths.map(remove));
   };
-  let release: (() => void) | undefined;
-  pi.on('session_start', (_, ctx) => {
-    const owner = ctx.sessionManager.getSessionId();
-    release?.();
-    release = registerSessionResourceCleanup((id) => {
-      if (!id || id === owner) {
-        release?.();
-        void reset().catch(console.error);
-      }
-    });
-  });
-  pi.on('session_shutdown', () => {
-    release?.();
-    return reset();
-  });
+  onSessionClose(pi, reset);
   pi.on('session_tree', reset);
   pi.on('agent_end', reset);
   pi.registerTool({

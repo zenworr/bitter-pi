@@ -12,7 +12,7 @@ import system from '../../extensions/system.ts';
 initTheme('dark');
 
 // Capture what reaches the model, not the SDK's idle base prompt.
-async function fixture(t, { suite = false, link = false, mode, before, after, custom, customTools } = {}) {
+async function fixture(t, { suite = false, link = false, mode, before, after, custom, customTools, excludeTools } = {}) {
   const cwd = mkdtempSync(join(tmpdir(), 'bitter-prompt-'));
   t.after(() => rmSync(cwd, { force: true, recursive: true }));
   if (custom) writeFileSync(join(cwd, 'SYSTEM.md'), custom);
@@ -31,7 +31,7 @@ async function fixture(t, { suite = false, link = false, mode, before, after, cu
   const modelRuntime = await ModelRuntime.create({ credentials: new InMemoryCredentialStore(), modelsPath: null, refreshOnCreate: false });
   const faux = fauxProvider({ tokensPerSecond: 100000 });
   modelRuntime.registerNativeProvider(faux.provider);
-  const { session } = await createAgentSession({ cwd, agentDir: cwd, settingsManager, resourceLoader, customTools,
+  const { session } = await createAgentSession({ cwd, agentDir: cwd, settingsManager, resourceLoader, customTools, excludeTools,
     modelRuntime, model: faux.getModel(), sessionManager: SessionManager.inMemory(cwd) });
   const errors = [];
   t.after(async () => {
@@ -70,7 +70,7 @@ test('standalone System keeps Pi context, documentation and edit constraints, wi
   assert.deepEqual(tools, ['read', 'bash', 'edit', 'write']);
   for (const s of [getReadmePath(), getDocsPath(), getExamplesPath(), 'docs/extensions.md', 'examples/extensions/',
     'Project policy.', 'Appended policy.', 'Local section.', '/review/SKILL.md', '<model>', '<cwd>', 'match exactly once', 'must not overlap']) assert(text.includes(s), s);
-  assert.doesNotMatch(text, /Use read|Use edit|Use write|Code Mode|[Ss]ubagents|[Bb]ackground|compaction|across projects/);
+  assert.doesNotMatch(text, /Use read|Use edit|Use write|Code Mode|Subagents|Background|compaction|across projects|browser/i);
 });
 
 test('the full package tracks tool selection across runs without patching unchanged prompts', async t => {
@@ -88,6 +88,29 @@ test('the full package tracks tool selection across runs without patching unchan
   assert.doesNotMatch(reduced.text, /Code Mode|Subagents|Background|compact your|transcript|across projects|expire|oldText|store_keys/);
   assert.deepEqual(reduced.tools.sort(), ['read', 'session']);
   assert.equal((await prompt(first.tools)).text, first.text);
+});
+
+test('Browser discovery follows Code Mode without repeating the tool in System', async t => {
+  const suite = ['system', 'browser'];
+  const prompt = await fixture(t, { suite, mode: 'on' });
+  const nested = await prompt();
+  assert(!nested.tools.includes('browser'));
+  assert.match(nested.text, /<codemode>[^<]*\bbrowser\b/);
+  assert.doesNotMatch(nested.text.match(/<bitter_pi>([^]*?)<\/bitter_pi>/)[1], /browser/i);
+
+  const direct = await prompt(nested.tools.filter(name => name !== 'codemode'));
+  const browser = direct.declarations.find(tool => tool.name === 'browser');
+  assert.match(browser.description, /Chrome DevTools Protocol/);
+  assert.deepEqual(browser.parameters.required, ['method']);
+  assert.doesNotMatch(direct.text, /browser|<codemode>/i);
+  assert.equal((await prompt(nested.tools)).text, nested.text);
+
+  const excluded = await fixture(t, { suite, mode: 'on', excludeTools: ['browser'] });
+  for (const names of [undefined, ['read']]) {
+    const { text, tools } = await excluded(names);
+    assert(!tools.includes('browser'));
+    assert.doesNotMatch(text, /browser/i);
+  }
 });
 
 test('shared controls describe only visible operations, independently of launch tools', async t => {
@@ -148,7 +171,8 @@ test('Code Mode only keeps hidden tools out of the direct instructions', async t
   assert.match(text, /Code Mode runs/);
   assert.match(text, /compact your working context/);
   assert.match(text, /<codemode>[^]*history[^]*script end/);
-  assert.doesNotMatch(text.match(/<bitter_pi>([^]*?)<\/bitter_pi>/)[1], /transcript|context usage|oldText|archive|Background jobs|Subagents|Processes/);
+  assert.match(text, /<codemode>[^]*?\bbrowser\b/);
+  assert.doesNotMatch(text.match(/<bitter_pi>([^]*?)<\/bitter_pi>/)[1], /transcript|context usage|oldText|archive|Background jobs|Subagents|Processes|browser/);
 });
 
 test('preserves third-party snippets, guidelines and sections, even from later handlers and namesakes', async t => {

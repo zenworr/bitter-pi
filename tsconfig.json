@@ -11,5 +11,6 @@
     "skipLibCheck": true,
     "types": ["node"]
   },
-  "include": ["extensions", "src"]
+  "include": ["extensions", "src"],
+  "exclude": ["src/browser/extension", "src/browser/reference"]
 }

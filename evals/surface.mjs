@@ -1,6 +1,7 @@
 // Run only in the disposable, empty environment created by run.mjs.
 import assert from 'node:assert/strict';
 import { mkdirSync, writeFileSync } from 'node:fs';
+import { Socket } from 'node:net';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { fauxProvider, fauxAssistantMessage, getCurrentSystemPrompt, getCurrentTools } from '@earendil-works/pi-ai';
@@ -12,7 +13,7 @@ import pkg from '../package.json' with { type: 'json' };
 
 const cwd = process.cwd(), agentDir = getAgentDir();
 assert(process.env.PI_OFFLINE && process.env.HOME === cwd && agentDir === join(cwd, 'agent'));
-globalThis.fetch = () => { throw Error('Offline probe'); };
+globalThis.fetch = Socket.prototype.connect = () => { throw Error('Offline probe'); };
 mkdirSync(join(agentDir, 'agents'), { recursive: true });
 for (const [name, description, models] of [
   ['worker', 'Complete assigned tasks.', ['example/astra', 'example/terra']],
@@ -31,13 +32,16 @@ ${description}
 const modelRuntime = await ModelRuntime.create({ modelsPath: null, refreshOnCreate: false });
 const faux = fauxProvider({ tokensPerSecond: 100000 });
 modelRuntime.registerNativeProvider(faux.provider);
-writeFileSync(join(agentDir, 'agents', 'reader.md'), '---\ndescription: Check evidence.\ntools: read\nextensions: false\n---\nReview.');
-async function probe() {
-  const settingsManager = SettingsManager.inMemory({ defaultTools: ['+codemode'], retry: { enabled: false } });
+writeFileSync(join(agentDir, 'agents', 'reader.md'), '---\ndescription: Check evidence.\ntools: read\nextensions: false\nskills: false\n---\nReview.');
+async function probe({ browserOnly = false } = {}) {
+  const paths = browserOnly ? ['./extensions/browser.ts'] : pkg.pi.extensions;
+  const settingsManager = SettingsManager.inMemory({
+    defaultTools: browserOnly ? undefined : ['+codemode'], retry: { enabled: false },
+  });
   const resourceLoader = new DefaultResourceLoader({
     cwd, agentDir, settingsManager, noSkills: true, noContextFiles: true, noPromptTemplates: true,
-    noThemes: true, noExtensions: true, extensionFactories: [createCodemodeExtension({ mode: 'on' })],
-    additionalExtensionPaths: pkg.pi.extensions.map(p => fileURLToPath(new URL('../' + p, import.meta.url))),
+    noThemes: true, noExtensions: true, extensionFactories: browserOnly ? [] : [createCodemodeExtension({ mode: 'on' })],
+    additionalExtensionPaths: paths.map(p => fileURLToPath(new URL('../' + p, import.meta.url))),
   });
   await resourceLoader.reload();
   assert.deepEqual(resourceLoader.getExtensions().errors, []);
@@ -57,6 +61,12 @@ async function probe() {
     faux.setResponses([capture, capture]);
     await session.prompt('fixture');
     const main = surface;
+    if (browserOnly) {
+      assert(main.tools.some(t => t.name === 'browser' && t.parameters.required?.includes('method')));
+      assert(!main.tools.some(t => t.name === 'codemode'));
+      assert.deepEqual(errors, []);
+      return;
+    }
     const invoke = async (name, args) => (await session.getToolDefinition(name).execute('probe', args,
       undefined, undefined, session.extensionRunner.createToolContext('probe'))).structuredContent;
     const { id } = await invoke('agent_run', { subagent_type: 'reader', description: 'Read', prompt: 'Check the file.',
@@ -75,6 +85,7 @@ async function probe() {
 }
 
 const { main, delegated } = await probe();
+await probe({ browserOnly: true });
 const data = JSON.stringify({ main, delegated }, (_, value) => typeof value === 'string'
   ? value.replaceAll(getPackageDir(), '/opt/pi').replaceAll(cwd, '/project') : value);
 assert(!data.includes(cwd) && !data.includes(fileURLToPath(new URL('../', import.meta.url))));

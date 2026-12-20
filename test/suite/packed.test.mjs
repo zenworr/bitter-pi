@@ -18,6 +18,19 @@ test('the bundled Pi CLI loads the packed suite without a build or node_modules'
   assert.deepEqual(pkg.dependencies ?? {}, {});
   assert(!existsSync(join(source, 'node_modules')));
   assert(existsSync(join(source, 'src/archive/export.mjs')));
+  const browser = join(source, 'src/browser');
+  for (const file of ['bitter-browser', 'extension/manifest.json', 'extension/switch.js', 'extension/debugger.js',
+    'extension/popup.html', 'extension/popup.js']) assert(existsSync(join(browser, file)), file);
+  const manifest = JSON.parse(readFileSync(join(browser, 'extension/manifest.json')));
+  assert.equal(manifest.version, pkg.version);
+  for (const icons of [manifest.icons, manifest.action.default_icon]) {
+    for (const [size, file] of Object.entries(icons)) {
+      const png = readFileSync(join(browser, 'extension', file));
+      assert.equal(png.readUInt32BE(16), Number(size));
+      assert.equal(png.readUInt32BE(20), Number(size));
+    }
+  }
+  assert(existsSync(join(source, 'docs/assets/bitter-pi.svg')));
   const cli = join(root, 'node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js');
   const probe = join(cwd, 'probe.ts');
   writeFileSync(probe, `import {writeFileSync} from 'node:fs';
@@ -25,9 +38,10 @@ test('the bundled Pi CLI loads the packed suite without a build or node_modules'
       writeFileSync('loaded.json', JSON.stringify(pi.getAllTools().map(t => [t.name,t.exposure])));
     });`);
   const tools = ['agent_run', 'job_run', 'processes', 'send', 'wait', 'stop',
-    'history', 'archive', 'store_keys', 'session', 'compact'];
+    'history', 'archive', 'store_keys', 'session', 'compact', 'browser'];
   for (const [extensions, expected] of [
     [undefined, tools],
+    [['extensions/browser.ts'], ['browser']],
     [['extensions/agents.ts'], tools.slice(0, 7).filter(t => t !== 'job_run')],
     [['extensions/jobs.ts'], tools.slice(1, 6)],
     [['extensions/jobs.ts', 'extensions/agents.ts'], tools.slice(0, 7)],
@@ -44,6 +58,7 @@ test('the bundled Pi CLI loads the packed suite without a build or node_modules'
     });
     const loaded = new Map(JSON.parse(readFileSync(result)));
     assert.deepEqual(tools.filter(k => loaded.has(k)), expected);
+    if (expected.includes('browser')) assert.equal(loaded.get('browser'), 'codemode');
     if (expected.includes('session')) {
       assert.equal(loaded.get('session'), 'direct');
       assert.equal(loaded.get('compact'), 'model-only');
@@ -86,6 +101,8 @@ test('the bundled Pi CLI loads the packed suite without a build or node_modules'
   writeFileSync(join(cwd, 'settings.json'), JSON.stringify({ packages: [source] }));
   for (const [args, expected] of [
     [['--no-tools'], []],
+    [['--tools', 'browser'], ['browser']],
+    [['--exclude-tools', 'browser'], tools.filter(name => name !== 'browser')],
     [['--tools', 'read,processes,wait,job_run'], ['job_run', 'processes', 'wait']],
     [['--exclude-tools', 'wait,history'], tools.filter(name => !['wait', 'history'].includes(name))],
     [['--exclude-tools', 'agent,agent_result,job_read'], tools.filter(name => !['agent_run', 'wait', 'processes'].includes(name))],
@@ -129,6 +146,41 @@ test('the bundled Pi CLI loads the packed suite without a build or node_modules'
     });
   }
 
+  function runJob(body, extensions, mode = 'on') {
+    const code = `const job = await tools.job_run({ code: ${JSON.stringify(body)}, timeoutSeconds: 10 });
+      const [result] = (await tools.wait({ completionOf: job.id, timeout_ms: 12000 })).results;
+      const file = await tools.processes();
+      const row = (await tools.read({ path: file.path })).trim().split('\\n').map(JSON.parse).find(r=>r.id===job.id);
+      if (file.count !== 2 || row.id !== job.id || row.outputFile !== result.outputFile) throw Error('job snapshot');
+      return result;`;
+    writeFileSync(probe, `import { fauxProvider, fauxAssistantMessage as reply, fauxToolCall as call, contentText } from '@earendil-works/pi-ai';
+      export default pi => {
+        const faux = fauxProvider();
+        faux.setResponses([() => reply(call('codemode', {code: ${JSON.stringify(code)}}), {stopReason:'toolUse'}),
+          ({messages}) => reply(contentText(messages.findLast(m => m.role === 'toolResult').content))]);
+        pi.registerProvider(faux.provider);
+      };`);
+    writeFileSync(join(cwd, 'settings.json'), JSON.stringify({ packages: [{ source, extensions }],
+      defaultTools: ['+codemode'], codemode: { mode } }));
+    return execFileSync(process.execPath, [cli, '--offline', '--no-session', '-nc', '-e', probe,
+      '--provider', 'faux', '--model', 'faux-1', '--api-key', 'offline-test-only', '-p', 'probe'], {
+      cwd, input: '', encoding: 'utf8', timeout: 20000,
+      env: { HOME: cwd, PATH: process.env.PATH, PI_CODING_AGENT_DIR: cwd, PI_OFFLINE: '1' },
+    });
+  }
+
+  // Resolve the packed references inside a job without connecting to a browser.
+  const answer = runJob("return await tools.browser({ method: 'schema' });", ['extensions/jobs.ts', 'extensions/browser.ts']);
+  const parseOutput = text => JSON.parse(text.slice(text.indexOf('{')));
+  const result = parseOutput(answer);
+  assert.equal(result.reason, 'completed', answer);
+  const schema = parseOutput(result.output);
+  const references = { browser: 'browser_protocol.json', javascript: 'js_protocol.json', extensions: 'chrome.d.ts' };
+  for (const [key, file] of Object.entries(references)) {
+    assert.equal(schema[key], join(browser, 'reference', file));
+    assert(existsSync(schema[key]), file);
+  }
+
   // Cross the model -> Code Mode -> Jobs -> Code Mode boundary with a real
   // late stdio MCP registration. No development dependencies in the package.
   const log = join(cwd, 'reads.jsonl');
@@ -142,28 +194,9 @@ test('the bundled Pi CLI loads the packed suite without a build or node_modules'
       const replies = (await read()).messages.filter(m => !seen.has(m.id));
       if (replies.length) return replies;
     }`;
-  const code = `const job = await tools.job_run({ code: ${JSON.stringify(body)}, timeoutSeconds: 10 });
-    const [result] = (await tools.wait({ completionOf: job.id, timeout_ms: 12000 })).results;
-    const file = await tools.processes();
-    const row = (await tools.read({ path: file.path })).trim().split('\\n').map(JSON.parse).find(r=>r.id===job.id);
-    if (file.count !== 2 || row.id !== job.id || row.outputFile !== result.outputFile) throw Error('job snapshot');
-    return result;`;
-  writeFileSync(probe, `import { fauxProvider, fauxAssistantMessage as reply, fauxToolCall as call, contentText } from '@earendil-works/pi-ai';
-    export default pi => {
-      const faux = fauxProvider();
-      faux.setResponses([() => reply(call('codemode', {code: ${JSON.stringify(code)}}), {stopReason:'toolUse'}),
-        ({messages}) => reply(contentText(messages.findLast(m => m.role === 'toolResult').content))]);
-      pi.registerProvider(faux.provider);
-    };`);
   for (const [mode, extensions] of [['on', ['extensions/jobs.ts']], ['only', undefined]]) {
     rmSync(log, { force: true });
-    writeFileSync(join(cwd, 'settings.json'), JSON.stringify({ packages: [{ source, extensions }],
-      defaultTools: ['+codemode'], codemode: { mode } }));
-    const answer = execFileSync(process.execPath, [cli, '--offline', '--no-session', '-nc', '-e', probe,
-      '--provider', 'faux', '--model', 'faux-1', '--api-key', 'offline-test-only', '-p', 'probe'], {
-      cwd, input: '', encoding: 'utf8', timeout: 20000,
-      env: { HOME: cwd, PATH: process.env.PATH, PI_CODING_AGENT_DIR: cwd, PI_OFFLINE: '1' },
-    });
+    const answer = runJob(body, extensions, mode);
     assert.match(answer, /"reason":"completed"/);
     assert.match(answer, /new:ticket!/);
     assert.doesNotMatch(answer, /earlier/);

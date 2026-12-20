@@ -1,0 +1,90 @@
+// Share each attachment until the last connection using it leaves.
+const sessions = new Map();
+const key = (target) => target.tabId ?? target.targetId;
+function emit(s, packet) {
+  for (const [client, listening] of s.clients) if (listening) client.post(packet);
+}
+function forget(s, reason) {
+  for (const id of s.ids) if (sessions.get(id) === s) sessions.delete(id);
+  emit(s, { ...s.target, method: 'debugger.onDetach', params: { reason } });
+  s.clients.clear();
+}
+function detach(s) {
+  return (s.closing ??= s.ready
+    .then(() => {
+      if (sessions.get(key(s.target)) === s) return chrome.debugger.detach(s.target);
+    })
+    .catch(() => {})
+    .finally(() => forget(s, 'detached')));
+}
+export function disconnect(client) {
+  for (const s of sessions.values()) {
+    if (!client || (s.clients.delete(client) && !s.clients.size)) detach(s);
+  }
+}
+chrome.debugger.onDetach.addListener((target, reason) => {
+  const s = sessions.get(key(target));
+  if (s) forget(s, reason);
+});
+chrome.debugger.onEvent.addListener((source, method, params) => {
+  const s = sessions.get(key(source));
+  if (s && !s.closing) emit(s, { ...source, method, params });
+});
+
+let discovery;
+function attach(target, targets) {
+  const info = targets.find((t) => (target.tabId != null ? t.tabId === target.tabId : t.id === target.targetId));
+  if (!info || info.url.startsWith(chrome.runtime.getURL(''))) throw Error('Target unavailable');
+  // Chrome exposes two IDs for a tab, but allows only one attachment.
+  const ids = [info.id, info.tabId].filter((id) => id != null);
+  const s = { target, ids, clients: new Map() };
+  s.ready = chrome.debugger.attach(target, '1.3').catch((err) => {
+    forget(s);
+    throw err;
+  });
+  for (const id of ids) sessions.set(id, s);
+  return s;
+}
+
+export async function run({ method, params, tabId, targetId, sessionId }, client) {
+  if (method === 'ping') return 'connected';
+  if (method === 'debugger.getTargets') return chrome.debugger.getTargets();
+  if (method.startsWith('tabs.')) {
+    const name = method.slice(5);
+    if (!Object.hasOwn(chrome.tabs, name) || typeof chrome.tabs[name] !== 'function')
+      throw Error('Unknown tabs method');
+    if (params !== undefined && !Array.isArray(params)) throw Error('tabs.* takes a positional params array');
+    return chrome.tabs[name](...(params ?? []));
+  }
+  if (
+    (tabId == null) === (targetId == null) ||
+    (tabId != null ? !Number.isInteger(tabId) : typeof targetId !== 'string')
+  )
+    throw Error('Supply tabId or targetId');
+  const target = tabId != null ? { tabId } : { targetId };
+  const id = key(target);
+  let s = sessions.get(id);
+  if (s?.closing) {
+    await s.closing;
+    if (!client.active() || method === 'debugger.detach') return;
+    s = sessions.get(id);
+  }
+  if (!s) {
+    // A detach racing the first command must see its pending attachment.
+    if (!discovery && method === 'debugger.detach') return;
+    discovery ??= chrome.debugger.getTargets().finally(() => (discovery = undefined));
+    const targets = await discovery;
+    if (!client.active()) return;
+    s = sessions.get(id);
+    if (!s && method !== 'debugger.detach') s = attach(target, targets);
+  }
+  if (method === 'debugger.detach') return s && detach(s);
+  const subscribe = method === 'debugger.events';
+  if (subscribe || !s.clients.has(client)) s.clients.set(client, subscribe);
+  // Don't queue behind a pending reply: a paused evaluation may need a resume.
+  await s.ready;
+  if (!client.active()) return;
+  if (sessions.get(id) !== s || s.closing) throw Error('Debugger detached');
+  if (subscribe) return s.target;
+  return chrome.debugger.sendCommand(sessionId ? { ...s.target, sessionId } : s.target, method, params ?? {});
+}

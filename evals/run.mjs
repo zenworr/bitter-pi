@@ -15,8 +15,11 @@ function surfaces() {
       cwd, timeout: 30000, env: { HOME: cwd, TMPDIR: cwd, PI_CODING_AGENT_DIR: join(cwd, 'agent'), PI_OFFLINE: '1' },
     }));
     assert(main.tools.some(t => t.name === 'codemode'));
-    assert(!main.tools.some(t => ['store_keys', 'parent_history'].includes(t.name)));
-    assert.match(main.systemPrompt, /<codemode>[^]*store_keys/);
+    assert(!main.tools.some(t => ['store_keys', 'browser', 'parent_history'].includes(t.name)));
+    const code = main.systemPrompt.match(/<codemode>([^]*?)<\/codemode>/)?.[1];
+    assert.match(code, /\bstore_keys\b/);
+    assert.match(code, /\bbrowser\b/);
+    assert.doesNotMatch(JSON.stringify(delegated), /\bbrowser\b/i);
     const roster = main.tools.find(t => t.name === 'agent_run').description;
     assert.match(roster, /worker:.*example\/astra.*example\/terra/);
     assert.match(roster, /explorer:.*example\/terra.*example\/astra/);
