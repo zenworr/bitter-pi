@@ -102,6 +102,32 @@ posix('a requested wake does not hold a child open and falls back to the root ex
   expect(existsSync(evidence.outputFile)).toBe(false);
 });
 
+posix('a job counts toward main-session warming only once its caller has left', async () => {
+  const started = Promise.withResolvers<string>();
+  const finish = Promise.withResolvers<string>();
+  const { parentSession: parent } = await runPrintMode({
+    extensionPaths: [jobs],
+    respond(ctx) {
+      if (!isSubagentContext(ctx)) return 'ready';
+      const [receipt] = toolResults(ctx, 'job_run');
+      if (!receipt) return fauxToolCall('job_run', { command: 'exec sleep 30', notify: true });
+      started.resolve(JSON.parse(receipt).id);
+      return finish.promise;
+    },
+  });
+  const decision = () => parent.extensionRunner.emitCacheWarmingDecision({
+    type: 'cache_warming_decision', continuationProbability: 0.15, missCost: 0.1, warmCost: 0.01, action: 'stop',
+  });
+  const child = await start(parent, launch().arguments);
+  const job = await started.promise;
+  try { expect(await decision()).toBe('stop'); }
+  finally { finish.resolve('done'); }
+  await collect(parent, child.id);
+  expect(await decision()).toBe('warm');
+  await execute(parent, 'stop', { id: job });
+  expect(await decision()).toBe('stop');
+});
+
 posix('stops only jobs of the explicitly cancelled invocation, not its previous run under the same ID', async () => {
   const workspace = project();
   const started = Promise.withResolvers<void>();

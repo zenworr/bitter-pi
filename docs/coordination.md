@@ -82,6 +82,12 @@ Esc interrupts a wait without stopping the tasks. Steering the main conversation
 
 If a job outlives its caller, the notice goes to the nearest running agent in the chain, ultimately the main session. Direct messages go only to the named recipient. Resuming an agent creates a new inbox.
 
+### Prompt cache warming
+
+With Pi’s `cacheWarming` set to `"idle"`, a running agent or job can keep the main session’s prompt cache warm if its completion notice will go to that session. Pi estimates the savings as it would during an active turn. Silent tasks and notices for other recipients don’t count.
+
+Pi 1.10.0 requires a known cache lifetime and at least $0.05 in estimated savings per refresh. Refreshes count toward usage. The idle limit is 30 minutes from the last regular model request.
+
 ## `stop`
 
 `stop({ id })` cancels an active task and its descendants, including queued launches and Bash process groups. Only callers that control a task can stop it or collect its result.

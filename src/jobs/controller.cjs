@@ -215,6 +215,12 @@ function controller(pi, programTools, install) {
     // final usage still belongs to the selected path.
     pi.on('session_shutdown', () => { offDispose?.(); return shutdown(); });
     hub.jobs = {
+      expectsNotice() {
+        for (const j of active) {
+          if (j.wake === 'enabled' && !j.line.away && mail.recipient(j.line) === hub.root.box) return true;
+        }
+        return false;
+      },
       install(api, who) { install(api, { pi: api, get line() { return who(); } }); },
       target(id, who) { const j = records.get(id); return j && target(j, who); },
       *rows(who) {

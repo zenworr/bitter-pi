@@ -115,9 +115,22 @@ test("a short log over Pi's line limit retains the full private output file", as
   assert.equal((await stat(r.outputFile)).mode & 0o777, 0o600);
 });
 
+test('only active jobs notifying the main session can justify a cache refresh', async t => {
+  const p = await setup(t, { isIdle: () => true });
+  const id = await p.start('exec sleep 60', { notify: true });
+  assert.deepEqual(await p.warm(), { action: 'warm' });
+  assert.equal(await p.warm({ missCost: 0.06 }), undefined);
+  assert.equal(await p.warm({ action: 'warm' }), undefined);
+  assert.equal(await p.warm({ continuationProbability: 1 }), undefined);
+  await p.cancel(id);
+  assert.equal(await p.warm(), undefined);
+  await p.end(id);
+  assert.equal(await p.warm(), undefined);
+});
+
 test("cancel signals the group; silent jobs leave warming to Pi", async (t) => {
   const p = await setup(t);
-  assert.equal(p.warm(), undefined);
+  assert.equal(await p.warm(), undefined);
   const id = await p.start("sleep 60 & printf '%s\\n' $!; wait");
   const sibling = await p.start("exec sleep 60");
   const { output } = await until(
@@ -125,13 +138,13 @@ test("cancel signals the group; silent jobs leave warming to Pi", async (t) => {
     (r) => /^\d+\n$/.test(r.output),
   );
   const child = Number(output);
-  assert.equal(p.warm(), undefined);
+  assert.equal(await p.warm(), undefined);
   assert.deepEqual(await p.cancel(id), { id });
   assert.equal((await p.end(id)).signal, "SIGKILL");
-  assert.equal(p.warm(), undefined);
+  assert.equal(await p.warm(), undefined);
   await p.cancel(sibling);
   await p.end(sibling);
-  assert.equal(p.warm(), undefined);
+  assert.equal(await p.warm(), undefined);
   if (process.platform === "linux") {
     await until(
       async () => {
@@ -173,7 +186,7 @@ test("a descendant in another group cannot hold the handle open", async (t) => {
   assert.equal(result.exitCode, 7);
   assert.equal(result.outputIncomplete, true);
   process.kill(pid, 0);
-  assert.equal(p.warm(), undefined);
+  assert.equal(await p.warm(), undefined);
 });
 
 test("exit drains a final burst before returning the terminal status", async (t) => {
@@ -200,7 +213,7 @@ test("failed launch becomes a terminal result", async (t) => {
   const r = await p.end(id);
   assert.equal(r.reason, "start_error");
   assert.match(r.error, /ENOENT/);
-  assert.equal(p.warm(), undefined);
+  assert.equal(await p.warm(), undefined);
 });
 
 test('abandoning a launch and shutting down both release waiters and logs', async t => {
@@ -210,10 +223,12 @@ test('abandoning a launch and shutting down both release waiters and logs', asyn
     p.manager.appendCustomEntry('here', {});
     const id = await p.start('printf live; exec sleep 60', { notify: true });
     const r = await until(() => p.read(id), r => r.output === 'live');
+    assert.deepEqual(await p.warm(), { action: 'warm' });
     const { signal } = new AbortController();
     const waiting = assert.rejects(p.read(id, 5000, signal), /branch|disconnected/);
     if (event === 'session_tree') p.manager.branch(first);
     await p.emit(event);
+    assert.equal(await p.warm(), undefined);
     await waiting;
     assert.equal(getEventListeners(signal, 'abort').length, 0);
     await assert.rejects(stat(r.outputFile), { code: 'ENOENT' });

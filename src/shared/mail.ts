@@ -114,7 +114,7 @@ export class Inbox {
   }
 }
 
-function recipient(line: Lineage): Inbox | undefined {
+export function recipient(line: Lineage): Inbox | undefined {
   for (let p = line.parent; p; p = p.parent) {
     if (p.box && !p.box.closed && (p === line.parent || p.invocation || !p.parent)) return p.box;
     if (line.invocation) break;

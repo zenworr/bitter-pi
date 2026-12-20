@@ -333,6 +333,12 @@ export class Agents {
     this.queue.get(j)?.();
     return true;
   }
+  expectsNotice() {
+    for (const j of this.active) {
+      if (!j.owner && j.notify && !j.settled && !j.lineage.cancelled && !j.lineage.away) return true;
+    }
+    return false;
+  }
   busy() {
     return !!(this.closing || this.settling || this.pending.size || this.active.size || this.hub?.root.box?.first());
   }

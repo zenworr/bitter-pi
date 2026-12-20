@@ -116,6 +116,37 @@ async function setup(settings = {}, withSystem = false) {
   return { direct, script, faux, sessionManager, runner: session.extensionRunner, session };
 }
 
+it.each([true, false])('applies active cache economics to the idle caller only until completion (notify: %s)', async notify => {
+  const { direct, faux, session, sessionManager } = await setup();
+  session.model!.promptCache = { short: 11, long: 11 }; // Pi checks after one second.
+  session.model!.cost = { input: 10, output: 10, cacheRead: 0.1, cacheWrite: 10 };
+  const entered = Promise.withResolvers<void>();
+  const gate = Promise.withResolvers<void>();
+  const caps: (number | undefined)[] = [];
+  faux.setResponses([
+    reply('idle'),
+    async () => { entered.resolve(); await gate.promise; return reply('finished'); },
+    (_, opts) => { caps.push(opts?.maxTokens); return reply('x'); },
+  ]);
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+  try {
+    await session.prompt('a'.repeat(40_000));
+    expect(session.cacheWarmingStatus?.decision).toMatchObject({ phase: 'idle', action: 'stop' });
+    const { id } = (await direct('agent_run', { ...task, notify })).structuredContent as { id: string };
+    await entered.promise;
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(caps).toEqual(notify ? [1] : []);
+    const entries = sessionManager.getBranch().filter(e => e.type === 'usage' && e.kind === 'cache_warm');
+    expect(entries).toHaveLength(notify ? 1 : 0);
+    const collected = direct('wait', { completionOf: id });
+    gate.resolve();
+    await collected;
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(session.cacheWarmingStatus?.state).toBe('inactive');
+    expect(faux.state.callCount).toBe(notify ? 3 : 2);
+  } finally { gate.resolve(); vi.useRealTimers(); }
+});
+
 it.each([true, false])('keeps generated tool guidance aligned with the actual grant (isolated: %s)', async isolated => {
   const { direct, faux, session } = await setup();
   let content = '',

@@ -71,6 +71,8 @@ export async function setup(t, overrides = {}) {
       });
       return value;
     },
-    warm: () => handlers.get('cache_warming_decision'),
+    warm: overrides => emit('cache_warming_decision', {
+      action: 'stop', continuationProbability: 0.15, missCost: 0.125, warmCost: 0.025, ...overrides,
+    }),
   };
 }

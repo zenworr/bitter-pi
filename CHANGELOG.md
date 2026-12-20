@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.0.3]
+
+While an agent or job is set to notify the idle main session, [prompt cache warming](docs/coordination.md#prompt-cache-warming) uses Pi’s active-turn savings estimate. Pi’s model eligibility rules, cache settings and idle time limit still apply.
+
 ## [1.0.2]
 
 Pi describes the tools available to each agent, including when you install extensions separately or restrict a subagent’s tools. An agent with a shared conversation snapshot can tell it has access. An agent without one no longer sees that option.
