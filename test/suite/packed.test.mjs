@@ -101,7 +101,7 @@ test('the bundled Pi CLI loads the packed suite without a build or node_modules'
     assert.deepEqual(tools.filter(k => loaded.has(k)), expected, args.join(' '));
   }
 
-  // Check both README columns against the prompts the packaged CLI actually sends.
+  // Check both columns of the prompt comparison against the prompts the packaged CLI actually sends.
   writeFileSync(probe, `import { fauxProvider, fauxAssistantMessage, getCurrentSystemPrompt } from '@earendil-works/pi-ai';
     export default pi => {
       const faux = fauxProvider();
@@ -116,7 +116,7 @@ test('the bundled Pi CLI loads the packed suite without a build or node_modules'
       env: { HOME: cwd, PATH: process.env.PATH, PI_CODING_AGENT_DIR: cwd, PI_OFFLINE: '1' },
     });
   });
-  const section = readFileSync(join(root, 'README.md'), 'utf8').split('## System\n')[1].split('\n## ')[0];
+  const section = readFileSync(join(source, 'docs/system.md'), 'utf8').split('## Comparing the prompts\n')[1].split('\n## ')[0];
   const rows = section.split('\n').filter(line => line.startsWith('| ')).slice(2);
   assert(rows.length > 0);
   for (const row of rows) {

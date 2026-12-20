@@ -1,106 +1,86 @@
-# Long conversations in Pi
+# Context and usage
 
-The model can see only a limited amount of text at once. That’s its *context window*. As the window fills, Pi usually replaces older messages with a summary. This is called *compaction*. Pi keeps the original messages and tool results in the session file.
+Pi stores the conversation in a session file. The model sees only the messages in its current context window. When the window fills, Pi condenses earlier messages to make room. This is called *compaction*.
+
+[History](#history) exposes the full transcript. [Session](#session) reports usage and lets the model request compaction. [Checkpoints](#checkpoints) adds provider-native compaction. [Store](#store) lists saved Code Mode values.
 
 ## History
 
-> Did the login test fail with the same error before we changed the cookie settings? Compare the two runs.
+`history()` returns a searchable transcript of the current branch, including messages, tool calls and results from before compaction. It follows the branch selected in `/tree`. Use [Archive](archive.md) to search across sessions.
 
-Even if the summary says only “login test failed,” Pi can use `history()` to find the test commands and compare their output. History follows the current branch of the conversation. If you went back with `/tree` and tried a different fix, it won’t mix in results from the branch you left.
+With [Agents](agents.md#results-and-transcripts), `history({ id })` retrieves a subagent’s transcript or a parent snapshot shared at launch.
 
-For a different conversation, use [Archive](archive.md). To check a [subagent’s work](agents.md#results-and-evidence), use `history({ id })` with its ID. A subagent with access to the parent conversation can also pass the parent’s ID to read the snapshot shared at launch.
-
-### Searching a transcript
-
-History returns `{ path, count }`. The path points to a read-only file with one JSON object per line, oldest first. `count` is the number of rows. The file lasts until the end of the run. In Code Mode, read it in the same script that requested it.
-
-For example, this script finds the first three mentions of a ticket:
+Both calls return `{ path, count }`. `path` points to a read-only JSONL file in chronological order. `count` is the number of rows. The path expires when the run ends. In Code Mode, read the current branch transcript in the same script that requested it.
 
 ```js
 const { path } = await tools.history()
 return await tools.bash({ command: 'grep -m 3 -F BUG-482 ' + JSON.stringify(path) })
 ```
 
-A tool call and its result share a `callId`. Match by that ID, since two commands can finish in a different order than they started. A row with `role: "compaction"` marks a cut in the conversation. It records the timestamp, method (`native` or `text`) and `tokensBefore`, without copying the summary or the provider’s checkpoint into the transcript.
+Each row has an `id`, `timestamp` and `role`. Match `toolCall` and `toolResult` rows by `callId`, since calls can finish out of order. A `compaction` row records the method (`native` or `text`) and `tokensBefore`, without the summary or checkpoint contents.
 
 ## Session
 
-Ask Pi how much room is left in the conversation. The `session()` tool reports the active model, reasoning effort, elapsed time, token usage and the threshold for automatic compaction. Just after compaction, Pi might not have a fresh estimate yet.
-
-### Reading the usage totals
-
-Expand the Session result in the terminal to see token counts and estimated costs. The rows cover different periods:
-
-| Row | What it counts |
-| --- | --- |
-| Last reply | The latest model response on the current branch. |
-| Since input | Work on this branch since the last message with the user role, which can also come from an extension. |
-| Session | The whole session file, including branches you’ve left. |
-
-**Direct** includes the main agent’s calls, tool results, summaries and compactions. Explicit model or tool usage reported by [JavaScript jobs](jobs.md#javascript-and-mcp) also counts here. Pi records a provider and model when it can identify them. A combined tool result may have neither.
-
-**Agents** covers subagents, including those started by jobs. By default a subagent reports its own new charges when its run ends, including on cancellation, timeout or failure. For example, if a reviewer uses 1,000 tokens and another 200 on resume, the second run adds 200. Its lifetime total is 1,200. Any agents it started report their own work separately.
-
-Pi dates each charge at completion. A review that started before your latest message can therefore appear in full under **Since input**. If you switch branches, charges for the original branch wait in memory until you return. Reloading or closing Pi first loses those charges. An abrupt exit can also lose charges for unfinished work.
-
-A dash means Pi doesn’t have a value. A cost of zero means Pi recorded zero. Your provider’s bill can differ from either display. For the reporting setting and the difference between `usage` and `ownUsage`, see [Agents](agents.md#usage-and-cost).
-
-<details>
-<summary>Fields returned by session()</summary>
+`session()` reports the active model, elapsed time, context usage, compactions and estimated costs. Expand the result in Pi’s terminal to see usage by period.
 
 | Field | Contents |
 | --- | --- |
 | `model` | `provider`, `id`, `thinking` |
 | `time` | `utc`, `local` with offset, `timezone`, `sessionStartedAt`, `sessionDurationSeconds`, `lastUserInputAt`, `sinceUserInputSeconds` |
 | `context` | `used`, `window`, `remaining`, `autoCompaction`, `threshold`, `reserve` |
-| `compactions` | Branch `count` and `last`, with `timestamp` and `tokensBefore` when available |
+| `compactions` | Current branch `count` and `last`, with `timestamp` and `tokensBefore` when available |
 | `usage` | `lastInference`, `sinceInput`, `session` |
 
-Unavailable values are `null`. The last two usage rows distinguish `direct` from `subagents` when recorded. Counts include `input`, `output`, `cacheRead`, `cacheWrite` and `costUsd`. Session reads the recorded usage even if the extension that reported it is no longer installed.
+Unavailable values are `null`. Pi may not have a fresh context estimate immediately after compaction.
 
-</details>
+### Usage and cost
 
-### Requesting compaction
+| Period | Scope |
+| --- | --- |
+| Last reply | Latest model response on the current branch. |
+| Since input | Work on this branch since the last message with the user role, including user-role messages from extensions. |
+| Session | The entire session file, including other branches. |
 
-You can let Pi compact automatically, ask it to compact at a natural break in the task or type `/compact` yourself. By default Pi uses the context window minus a reserve to decide when to compact automatically. With automatic compaction off, `threshold` is `null`.
+Totals include input, output, cache reads, cache writes and estimated cost in USD. **Since input** and **Session** separate direct usage from subagent usage when recorded.
 
-To tell Pi what to keep, give your instructions after the command:
+- **Direct** includes the main agent’s calls, reported tool usage, summaries and compactions. Explicit model and tool usage from [JavaScript jobs](jobs.md#javascript-and-mcp) also counts here. Combined charges may lack a provider or model ID.
+- **Agents** includes subagents launched directly or from jobs. Each subagent reports its own usage at the end of each run, including failed, cancelled and timed-out runs. Resumes add only new usage. See [agent usage settings](agents.md#usage-and-cost).
+
+Pi dates charges at completion. Charges for inactive branches stay in memory until you return to the branch. Closing or reloading Pi first discards those pending charges. An abrupt exit can also lose charges for unfinished work.
+
+A dash indicates missing data. Zero means Pi recorded no cost. Estimates may differ from the provider’s bill.
+
+### Compaction
+
+Automatic compaction normally starts when context usage reaches the window size minus the reserve. With automatic compaction disabled, `context.threshold` is `null`.
+
+Use `/compact` to compact manually. Only the user can supply summary instructions:
 
 ```text
-/compact Keep the failing command, its output and the two fixes we ruled out.
+/compact Preserve the build commands and unresolved errors.
 ```
 
-The model can request compaction with `compact()` but only you can supply summary instructions. Pi needs the current turn to end before it can compact, so the model must call `compact()` alone, outside Code Mode. Pi then lets the model continue once, even if compaction failed. Cancellation, new input or a session or branch change can supersede that continuation.
+The model can request compaction with `compact()`. It must call the tool alone, outside Code Mode. Pi compacts at the end of the turn and lets the model continue once, even if compaction failed. Cancellation, new input or a session or branch change can supersede the continuation.
 
 ## Checkpoints
 
-The Checkpoints extension lets Pi use the model provider’s native compaction format when available. This applies to automatic compaction, `/compact` and the model’s `compact()` tool. Adding instructions to `/compact` always requests a text summary.
+The Checkpoints extension uses the provider’s native compaction format when available. It applies to automatic compaction, `/compact` and `compact()`. Custom instructions on `/compact` always request a text summary.
 
 | Provider | API key | Subscription |
 | --- | --- | --- |
-| OpenAI | Responses API (`openai`) | Sign in with ChatGPT (`openai`) or use Codex (`openai-codex`). |
-| Anthropic | Messages API (`anthropic`) | Use Claude through a Claude Code provider (`claude-code`). |
+| OpenAI | Responses API (`openai`) | ChatGPT sign-in (`openai`) or Codex (`openai-codex`). |
+| Anthropic | Messages API (`anthropic`) | Claude Code provider (`claude-code`) with signed compaction support, such as [pi-claude-code](https://github.com/zenworr/pi-claude-code). |
 
-For a Claude subscription, install a provider that supports signed compaction, such as [pi-claude-code](https://github.com/zenworr/pi-claude-code). Without that support Pi uses text summaries. Anthropic API keys work directly in Pi.
+Without signed compaction support, Claude subscriptions use text summaries.
 
 ### Switching models
 
-An encrypted OpenAI checkpoint may be unreadable by the next model. Pi can ask the original model for a text summary, so keep access to the original provider, API, base URL and model until the switch succeeds.
+An encrypted OpenAI checkpoint may be unreadable by the next model. Pi can ask the original model for a text summary. Keep access to the original provider, API, base URL and model until the switch succeeds.
 
-If a provider rejects a checkpoint, Pi can retry once with saved text. If there’s no readable summary, Pi stops. You can resume from before the compaction.
+If a provider rejects a checkpoint, Pi can retry once with saved text. Without a readable summary, Pi stops. You can resume from before the compaction.
 
 ## Store
 
-Pi’s Code Mode lets the model save values for other JavaScript calls on the same branch. For example, a script can save a list of failing tests. Later the model can call `await tools.store_keys()` to check what’s available before loading it. Store lists the names and sizes in characters without putting the saved values into the conversation.
+Pi’s Code Mode saves values across scripts on the same branch with `store(key, value)` and retrieves them with `load(key)`. Values survive compaction and resume.
 
-## System
-
-The [system prompt](../README.md#system) contains the instructions Pi gives the model. System replaces Pi’s default instructions with a description of the tools the model can use. Your project instructions, skills, working directory, model name and instructions from other extensions stay in the prompt.
-
-Pi updates tool definitions immediately when the available tools change. System refreshes its description at the start of the next run. In Code Mode’s `only` mode, Pi lists tools available to scripts in its own Code Mode section.
-
-To customize the prompt:
-
-- Use `SYSTEM.md` or `--system-prompt` for your own prompt. It takes precedence over System.
-- Use `APPEND_SYSTEM.md` or `--append-system-prompt` to add instructions to the current prompt.
-- To keep Pi’s default instructions, disable `extensions/system.ts` in `pi config` and run `/reload`, or omit that path when [installing individual extensions](../README.md#installing-individual-extensions).
+The Store extension adds `await tools.store_keys()` inside Code Mode. It returns an array of `{ key, chars }` without loading the values into context. `chars` counts the key and its JSON-encoded value. The listing excludes changes made in the current script.
