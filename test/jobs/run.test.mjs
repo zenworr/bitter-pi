@@ -59,7 +59,8 @@ test("overlapping sessions share one exit hook across reloads and forget finishe
   const kill = t.mock.method(process, "kill", () => true);
   try {
     hooks[0]();
-    assert.equal(kill.mock.callCount(), 1);
+    assert.deepEqual(kill.mock.calls.map(c => c.arguments[1]),
+      process.platform === "darwin" ? ["SIGSTOP", "SIGKILL"] : ["SIGKILL"]);
   } finally {
     kill.mock.restore();
   }

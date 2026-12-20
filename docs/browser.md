@@ -1,6 +1,6 @@
 # Browser
 
-**Browser** lets Pi inspect pages, run JavaScript and capture screenshots in your existing tabs. The **Bitter Browser** extension adds an access switch to Chromium’s toolbar. A small Linux helper connects Pi and other local programs to the extension.
+**Browser** lets Pi inspect pages, run JavaScript and capture screenshots in your existing tabs. The **Bitter Browser** extension adds an access switch to Chromium’s toolbar. A small helper connects Pi and other local programs to the extension.
 
 ## Access and privacy
 
@@ -10,9 +10,13 @@ Choose a duration or **Indefinitely**. Access stays on across browser restarts u
 
 Bitter Browser uses three Chromium permissions: `debugger` to control tabs, `nativeMessaging` to communicate with the helper and `storage` to remember when access expires.
 
-## Installing Bitter Browser on Linux
+<a id="installing-bitter-browser-on-linux"></a>
 
-You need Python 3.9 or later and a Chromium-based browser with native messaging and [`chrome.debugger`](https://developer.chrome.com/docs/extensions/reference/api/debugger) support.
+## Installing Bitter Browser
+
+On macOS or Linux, you need Python 3.9 or later at `/usr/bin/python3` and a Chromium-based browser with native messaging and [`chrome.debugger`](https://developer.chrome.com/docs/extensions/reference/api/debugger) support.
+
+On macOS, run `/usr/bin/python3 --version` in Terminal first. If prompted, install Apple’s Command Line Tools.
 
 If you [installed Bitter Pi](../README.md#installation), run `pi list` and change to the directory shown under `bitter-pi`. Otherwise, download `bitter-browser-<version>.tar.gz` from the [latest release](https://github.com/zenworr/bitter-pi/releases/latest), extract it and change to the extracted directory.
 
@@ -23,16 +27,22 @@ mkdir -p ~/.local/share/bitter-browser
 cp -R src/browser/bitter-browser src/browser/extension ~/.local/share/bitter-browser/
 ```
 
-Register the helper with your browser. The command below uses Chromium’s default user data directory. To find yours, open `chrome://version` and use the parent directory of **Profile Path**. For a path ending in `chromium/Default`, use the `chromium` directory.
+Register the helper with your browser. Use the **user data directory** for your browser. To find yours, open `chrome://version` and use the parent directory of **Profile Path**. For a path ending in `chromium/Default`, use the `chromium` directory.
+
+For Chromium’s default profile, run the command for your system:
 
 ```sh
+# macOS
+~/.local/share/bitter-browser/bitter-browser register "$HOME/Library/Application Support/Chromium"
+
+# Linux
 ~/.local/share/bitter-browser/bitter-browser register ~/.config/chromium
 ```
 
 Registration tells Chromium where the helper is and which extension can launch it. Both paths matter: keep the `extension` directory next to the helper. If a registration already exists, the command prints its location and leaves it unchanged.
 
 1. Open `chrome://extensions` and enable **Developer mode**.
-2. Select **Load unpacked** and choose `~/.local/share/bitter-browser/extension`.
+2. Select **Load unpacked** and choose `~/.local/share/bitter-browser/extension`. On macOS, press Shift+Command+G to enter the path.
 3. Open **Bitter Browser** from the extensions menu, choose a duration and turn access on. You can pin Bitter Browser to the toolbar. A green dot means access is on. A red dot means it’s off.
 
 To check the local connection without reading any tabs, run:
@@ -94,7 +104,10 @@ The default reply timeout is 30 seconds. Set `timeoutMs` to change it or use `0`
 
 ## Unix socket
 
-Programs can use Bitter Browser without Pi. The helper listens on `$XDG_RUNTIME_DIR/bitter-browser/control.sock`, using `/run/user/<uid>` if `XDG_RUNTIME_DIR` is unset or empty. It doesn’t open a network port.
+Programs can use Bitter Browser without Pi. The helper listens on a local socket, not a network port.
+
+- **macOS:** `~/Library/Caches/bitter-browser/control.sock`
+- **Linux:** `$XDG_RUNTIME_DIR/bitter-browser/control.sock`, using `/run/user/<uid>` if `XDG_RUNTIME_DIR` is unset or empty.
 
 If you forward the socket to a computer running Pi, set `BITTER_BROWSER_SOCKET` there to the forwarded path. Anyone who can use that socket has the same browser access as a local client.
 
@@ -108,6 +121,6 @@ Keep each request line within 1 MiB. Native messages, including routing metadata
 
 ## Updating and removing
 
-To update, repeat the [file copy](#installing-bitter-browser-on-linux) with the new files, then click **Reload** for Bitter Browser in `chrome://extensions`. Keep the same directory: Chromium uses its path to identify the extension. You don’t need to register it again. If you also updated Bitter Pi, [reload Pi](../README.md#installation) after active jobs and agents finish.
+To update, repeat the [file copy](#installing-bitter-browser) with the new files, then click **Reload** for Bitter Browser in `chrome://extensions`. Keep the same directory: Chromium uses its path to identify the extension. You don’t need to register it again. If you also updated Bitter Pi, [reload Pi](../README.md#installation) after active jobs and agents finish.
 
 To uninstall Bitter Browser, remove it from `chrome://extensions` and delete `NativeMessagingHosts/org.bitter_browser.host.json` from the user data directory you registered. You can then delete `~/.local/share/bitter-browser`. To disable the tool in Pi as well, use `pi config`.

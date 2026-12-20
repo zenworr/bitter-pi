@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import test from 'node:test';
@@ -9,7 +9,7 @@ import pkg from '../../package.json' with { type: 'json' };
 // A development checkout can hide undeclared imports, broken extension filters and missing files.
 test('the bundled Pi CLI loads the packed suite without a build or node_modules', { timeout: 60000 }, t => {
   const root = resolve(import.meta.dirname, '../..');
-  const cwd = mkdtempSync(join(tmpdir(), 'bitter-pack-'));
+  const cwd = realpathSync(mkdtempSync(join(tmpdir(), 'bitter-pack-')));
   t.after(() => rmSync(cwd, { force: true, recursive: true }));
   const tarball = execFileSync('npm', ['pack', '--silent', '--ignore-scripts', '--pack-destination', cwd],
     { cwd: root, encoding: 'utf8' }).trim();
@@ -176,6 +176,7 @@ test('the bundled Pi CLI loads the packed suite without a build or node_modules'
   const result = parseOutput(answer);
   assert.equal(result.reason, 'completed', answer);
   const schema = parseOutput(result.output);
+  if (process.platform === 'darwin') assert.equal(schema.socket, join(cwd, 'Library/Caches/bitter-browser/control.sock'));
   const references = { browser: 'browser_protocol.json', javascript: 'js_protocol.json', extensions: 'chrome.d.ts' };
   for (const [key, file] of Object.entries(references)) {
     assert.equal(schema[key], join(browser, 'reference', file));

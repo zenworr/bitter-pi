@@ -1,5 +1,6 @@
 import { closeSync, openSync, rmSync, writeFileSync } from 'node:fs';
 import { createConnection, type Socket } from 'node:net';
+import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { onSessionClose } from '../shared/session-close.ts';
@@ -7,7 +8,9 @@ import { DEFAULT_MAX_BYTES, type ExtensionAPI } from '@earendil-works/pi-coding-
 import { Type } from 'typebox';
 import { privateDir } from '../shared/disk.cjs';
 
-const runtime = process.env.XDG_RUNTIME_DIR || `/run/user/${process.getuid?.()}`;
+const runtime = process.platform === 'darwin'
+  ? join(homedir(), 'Library/Caches')
+  : process.env.XDG_RUNTIME_DIR || `/run/user/${process.getuid?.()}`;
 const reference = fileURLToPath(new URL('./reference/', import.meta.url));
 const schema = {
   browser: join(reference, 'browser_protocol.json'),

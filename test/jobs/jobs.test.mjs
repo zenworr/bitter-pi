@@ -140,7 +140,9 @@ test("cancel signals the group; silent jobs leave warming to Pi", async (t) => {
   const child = Number(output);
   assert.equal(await p.warm(), undefined);
   assert.deepEqual(await p.cancel(id), { id });
-  assert.equal((await p.end(id)).signal, "SIGKILL");
+  const result = await p.end(id);
+  assert.equal(result.signal, "SIGKILL");
+  assert.equal(result.reason, "cancelled");
   assert.equal(await p.warm(), undefined);
   await p.cancel(sibling);
   await p.end(sibling);

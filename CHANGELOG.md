@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- [Browser](docs/browser.md#installing-bitter-browser) supports macOS on Apple Silicon and Intel.
+- On macOS, cancelling a Bash job stops the process group before killing it to prevent the shell from starting another command during cancellation.
 - A small green or red dot shows browser access on the toolbar. The popup and README share the Bitter Pi wordmark.
 - Browser respects Pi’s tool selection, including read-only configurations. Cancelling a run closes its browser connection immediately, even if another tool is still running.
 - Browser uses less CPU when recording large event streams. The Linux helper releases large replies sooner and handles JavaScript strings containing unpaired surrogates.
@@ -13,7 +15,7 @@
 
 [Browser](docs/browser.md) lets Pi control a Chromium-based browser through the Chrome DevTools Protocol. It can return screenshots, save complete results to local files and stream events. With Code Mode on, the model can call `tools.browser()` without an extra tool declaration.
 
-[Set up Bitter Browser on Linux](docs/browser.md#installing-bitter-browser-on-linux) to control access from the browser toolbar. Installing Bitter Pi alone doesn’t grant access.
+[Set up Bitter Browser](docs/browser.md#installing-bitter-browser) to control access from the browser toolbar. Installing Bitter Pi alone doesn’t grant access.
 
 The [Browser benchmark](benchmarks/README.md#browser) compares how much text reaches the model for a preview, a summary and a file path.
 

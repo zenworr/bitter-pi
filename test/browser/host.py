@@ -2,6 +2,7 @@ import json
 import select
 import socket
 import struct
+import sys
 import subprocess
 import tempfile
 import unittest
@@ -38,12 +39,15 @@ class Registration(unittest.TestCase):
 
 class Host(unittest.TestCase):
     def setUp(self):
-        temp = tempfile.TemporaryDirectory()
+        temp = tempfile.TemporaryDirectory(dir="/tmp" if sys.platform == "darwin" else None)
         self.addCleanup(temp.cleanup)
-        self.path = Path(temp.name) / "bitter-browser/control.sock"
+        runtime = Path(temp.name)
+        if sys.platform == "darwin":
+            runtime /= "Library/Caches"
+        self.path = runtime / "bitter-browser/control.sock"
         self.host = subprocess.Popen(
             [HOST, "chrome-extension://fixture/"],
-            env={"XDG_RUNTIME_DIR": temp.name},
+            env={"HOME": temp.name, "XDG_RUNTIME_DIR": temp.name},
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             bufsize=0,

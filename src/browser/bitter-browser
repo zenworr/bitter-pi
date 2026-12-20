@@ -34,7 +34,9 @@ if len(sys.argv) == 3 and sys.argv[1] == "register":
     print(f"Registered {target} for {extension_id}")
     sys.exit()
 
-root = Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}") / "bitter-browser"
+runtime = (Path.home() / "Library/Caches" if sys.platform == "darwin"
+           else Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"))
+root = runtime / "bitter-browser"
 path = root / "control.sock"
 if sys.argv[1:] == ["test"]:
     with socket.socket(socket.AF_UNIX) as s:
@@ -128,7 +130,7 @@ async def main():
 
 
 os.umask(0o077)
-root.mkdir(mode=0o700, exist_ok=True)
+root.mkdir(mode=0o700, parents=True, exist_ok=True)
 lock = (root / "lock").open("w")
 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
 path.unlink(missing_ok=True)

@@ -40,8 +40,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # macos-latest (Arm64) repeatedly timed out before a runner was assigned.
-        os: [ubuntu-latest, macos-26-intel, windows-latest]
+        os: [ubuntu-latest, macos-26, macos-26-intel, windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     # POSIX job control is not available on native Windows.
@@ -54,6 +53,26 @@ jobs:
         with:
           node-version: 24
       - run: npm ci --ignore-scripts
+      - name: Browser with Chrome for Testing
+        if: runner.os == 'macOS'
+        run: |
+          if [ "$(uname -m)" = arm64 ]; then
+            platform=mac-arm64
+            sha=5e17989f49537c43cc79c976d395f59fdae24d3e5c819922fd7ead662d9ad743
+          else
+            platform=mac-x64
+            sha=01d22a50096e9d46979845ec0b71ae54c2bc13334a474575ef7c7bd3f6c3a2dd
+          fi
+          archive="$RUNNER_TEMP/chrome.zip"
+          curl --retry 3 -fsSL "https://storage.googleapis.com/chrome-for-testing-public/159.0.8154.112/$platform/chrome-$platform.zip" -o "$archive"
+          echo "$sha  $archive" | shasum -a 256 -c -
+          unzip -q "$archive" -d "$RUNNER_TEMP"
+          node test/browser/live.mjs "$RUNNER_TEMP/chrome-$platform/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"
+      - name: Check all extensions on macOS
+        if: runner.os == 'macOS'
+        run: |
+          python3 -W error test/browser/host.py
+          npm run check
       - name: Jobs RPC and TUI with the bundled Pi CLI
         if: runner.os != 'Windows'
         run: PI_CLI="$PWD/node_modules/.bin/pi" npm run e2e:jobs

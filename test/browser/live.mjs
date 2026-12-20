@@ -1,0 +1,101 @@
+// Run with Chrome for Testing. Only the disposable browser's debugger pipe is exposed.
+import assert from 'node:assert/strict';
+import { execFileSync, spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { copyFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { setTimeout as sleep } from 'node:timers/promises';
+import test from 'node:test';
+
+// The pipe drives the toolbar. All page commands go through the Pi extension.
+function debuggerPipe(child) {
+  const chunks = child.stdio[4].setEncoding('utf8')[Symbol.asyncIterator]();
+  let input = '', id = 0;
+  return async (method, params, sessionId) => {
+    child.stdio[3].write(JSON.stringify({ id: ++id, method, params, sessionId }) + '\0');
+    for (;;) {
+      while (!input.includes('\0')) {
+        const chunk = await chunks.next();
+        if (chunk.done) throw Error(`Chrome closed during ${method}`);
+        input += chunk.value;
+      }
+      const end = input.indexOf('\0'), msg = JSON.parse(input.slice(0, end));
+      input = input.slice(end + 1);
+      if (msg.id !== id) continue; // Ignore events.
+      if (msg.error) throw Error(`${method}: ${msg.error.message}`);
+      return msg.result;
+    }
+  };
+}
+
+async function until(label, check) {
+  for (let i = 0; i < 200; i++) {
+    const value = await check();
+    if (value) return value;
+    await sleep(50);
+  }
+  throw Error(`Timed out waiting for ${label}`);
+}
+
+test('Bitter Browser: toolbar → native helper → Pi → page', { timeout: 60000 }, async t => {
+  const root = realpathSync(mkdtempSync('/tmp/bitter-'));
+  const host = `${root}/bitter-browser-host`, extension = `${root}/extension`, profile = `${root}/profile`;
+  Object.assign(process.env, { HOME: root, XDG_RUNTIME_DIR: root, XDG_CACHE_HOME: root, XDG_CONFIG_HOME: root });
+  delete process.env.BITTER_BROWSER_SOCKET;
+  let child, cleanup, tool;
+  t.after(async () => {
+    cleanup?.();
+    if (child?.pid && child.exitCode === null && !child.signalCode) {
+      child.kill('SIGKILL');
+      await once(child, 'exit');
+    }
+    rmSync(root, { recursive: true, force: true, maxRetries: 3 });
+  });
+  // Resolve the socket from this temporary home, not an existing browser session.
+  const { default: browser } = await import('../../src/browser/index.ts');
+  browser({ on(name, fn) { if (name === 'agent_settled') cleanup = fn; }, registerTool(def) { tool = def; } });
+  const call = async (method, args) => (await tool.execute('test', { method, ...args })).structuredContent;
+  mkdirSync(profile);
+  cpSync('src/browser/extension', extension, { recursive: true });
+  copyFileSync('src/browser/bitter-browser', host);
+  execFileSync(host, ['register', profile]);
+  const [origin] = JSON.parse(readFileSync(`${profile}/NativeMessagingHosts/org.bitter_browser.host.json`)).allowed_origins;
+  child = spawn(process.argv[2], [
+    '--headless=new', '--remote-debugging-pipe', `--user-data-dir=${profile}`, `--load-extension=${extension}`,
+    `--disable-extensions-except=${extension}`, '--no-first-run', '--no-default-browser-check', '--use-mock-keychain',
+    '--disable-sync', '--disable-background-networking', '--disable-component-update', '--disable-default-apps',
+    '--host-resolver-rules=MAP * ~NOTFOUND', '--proxy-server=http://127.0.0.1:0', 'about:blank',
+  ], { stdio: ['ignore', 'ignore', 'inherit', 'pipe', 'pipe'] });
+  await once(child, 'spawn');
+  const cdp = debuggerPipe(child);
+  async function attach(file) {
+    const { targetId } = await until(file, async () =>
+      (await cdp('Target.getTargets')).targetInfos.find(t => t.url === origin + file));
+    const { sessionId } = await cdp('Target.attachToTarget', { targetId, flatten: true });
+    return async expression => {
+      const r = await cdp('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true }, sessionId);
+      if (r.exceptionDetails) throw Error(r.result.description);
+      return r.result.value;
+    };
+  }
+  const worker = await attach('switch.js');
+  await until('extension startup', () => worker('!!globalThis.chrome?.action'));
+  await worker('chrome.action.openPopup()');
+  const ui = await attach('popup.html');
+  const state = label => until(label, async () =>
+    await ui(`globalThis.document?.getElementById('state')?.textContent`) === label &&
+    await worker('chrome.action.getTitle({})') === `Bitter Browser: ${label}`);
+  await state('Off');
+  await ui(`document.getElementById('access').click()`);
+  await state('On');
+  assert.equal(await worker('chrome.action.getBadgeText({})'), '');
+  assert.equal(await call('ping'), 'connected');
+  const { id: tabId } = await call('tabs.create', { params: [{ url: 'data:text/html,<title>Bitter</title>', active: false }] });
+  await until('page title', async () =>
+    (await call('Runtime.evaluate', { tabId, params: { expression: 'document.title' } })).result.value === 'Bitter');
+  await ui(`document.getElementById('access').click()`);
+  await state('Off');
+  await assert.rejects(call('ping'), /disconnected|connect|ECONNRESET|EPIPE/i);
+  const stopped = once(child, 'exit');
+  await cdp('Browser.close');
+  assert.equal((await stopped)[0], 0);
+});

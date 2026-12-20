@@ -90,6 +90,10 @@ function run(j, command, cwd, timeout, onChange, onDone, out, input = false) {
   let killed = false;
   function kill() {
     if (!child.pid) return;
+    // On macOS a dying child can wake Bash before the group kill reaches it.
+    if (process.platform === 'darwin') {
+      try { process.kill(-child.pid, 'SIGSTOP'); } catch { /* Still attempt SIGKILL. */ }
+    }
     try {
       process.kill(-child.pid, 'SIGKILL');
     } catch (e) {
@@ -136,7 +140,8 @@ function run(j, command, cwd, timeout, onChange, onDone, out, input = false) {
     child.stdin?.destroy();
     untrack?.(); // Don't retain a reusable group ID while output drains.
     cancel(deadline);
-    kill();
+    // Darwin can return EPERM for a group of zombies after a successful stop.
+    if (!killed || cleanupError || process.platform !== 'darwin') kill();
     j.state = 'draining';
     onChange();
     drain = setTimeout(() => {
