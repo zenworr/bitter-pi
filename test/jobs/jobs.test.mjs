@@ -346,17 +346,51 @@ test('process substitutions finish writing after Bash exits, including nonzero e
   assert.equal(r.outputIncomplete, false);
 });
 
-test('each late write restarts the quiet period, but an open stream cut short is incomplete', async t => {
+test('late writes refresh the quiet period but not the absolute bound', async t => {
   const p = await setup(t);
-  const write = 'sleep .03; printf x';
-  const burst = await p.end(await p.start('(for i in {1..5}; do ' + write + '; done) &'));
-  assert.equal(burst.output, 'xxxxx');
-  assert.equal(burst.outputIncomplete, false);
-  for (const command of ['(while :; do ' + write + '; done) &', '(sleep 1; echo late) &']) {
-    const r = await p.end(await p.start(command));
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  // Node 24's mock Timeout.refresh() is a no-op. Reschedule on the same clock.
+  const schedule = setTimeout, cancel = clearTimeout;
+  t.mock.method(globalThis, 'setTimeout', (...args) => ({
+    timer: schedule(...args), unref() { return this; },
+    refresh() { cancel(this.timer); this.timer = schedule(...args); },
+  }));
+  t.mock.method(globalThis, 'clearTimeout', handle => cancel(handle?.timer));
+
+  for (const end of ['eof', 'bound']) {
+    // Release each write only after the previous one reached the log.
+    const id = await p.start(`(for i in {1..5}; do until test -f ${end}-$i; do sleep .01; done; printf x; done
+      ${end === 'bound' ? 'sleep 30' : ''}) &`);
+    await until(() => p.read(id), r => r.state === 'draining');
+    for (let i = 1; i <= 5; i++) {
+      t.mock.timers.tick(90);
+      await writeFile(join(p.cwd, end + '-' + i), '');
+      const r = await until(() => p.read(id), r => r.bytes === i || r.state === 'finished');
+      assert.equal(r.output, 'x'.repeat(i));
+    }
+    if (end === 'bound') {
+      t.mock.timers.tick(49);
+      assert.equal((await p.read(id)).outputIncomplete, false);
+      t.mock.timers.tick(1);
+      assert.equal((await p.read(id)).outputIncomplete, true);
+    }
+    const r = await p.end(id);
     assert.equal(r.state, 'finished');
-    assert.equal(r.outputIncomplete, true);
+    assert.equal(r.output, 'xxxxx');
+    assert.equal(r.outputIncomplete, end === 'bound');
   }
+});
+
+test('an open pipe is cut off after the quiet period', async t => {
+  const p = await setup(t);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const id = await p.start('sleep 30 &');
+  await until(() => p.read(id), r => r.state === 'draining');
+  t.mock.timers.tick(99);
+  assert.equal((await p.read(id)).outputIncomplete, false);
+  t.mock.timers.tick(1);
+  assert.equal((await p.read(id)).outputIncomplete, true);
+  assert.equal((await p.end(id)).state, 'finished');
 });
 
 test('the log keeps stdout and stderr in write order for inline and sourced commands', async t => {
@@ -369,21 +403,30 @@ test('the log keeps stdout and stderr in write order for inline and sourced comm
 
 test('a deadline during draining stops the writer and reports timeout in the notice and result', async t => {
   const p = await setup(t);
-  const id = await p.start('sleep .8; (for i in {1..9}; do printf x; sleep .04; done; touch beyond; printf BEYOND) &',
-    { notify: true, timeoutSeconds: 1 });
-  const { message } = await p.call('wait', { messageFrom: id, timeout_ms: 5000 });
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const id = await p.start('read; (printf x; sleep 30; touch beyond; printf BEYOND) &',
+    { stdin: true, notify: true, timeoutSeconds: 1 });
+  // Hold Bash until the deadline falls inside the 100 ms quiet window.
+  t.mock.timers.tick(950);
+  await p.send(id, null);
+  await until(() => p.read(id), r => r.state === 'draining' && r.output === 'x');
+  const notice = p.call('wait', { messageFrom: id, timeout_ms: 5000 });
+  t.mock.timers.tick(50);
+  assert.equal((await p.read(id)).outputIncomplete, true);
+  const { message } = await notice;
   for (const r of [message.completion, await p.end(id)]) {
     assert.equal(r.reason, 'timeout');
     assert.equal(r.exitCode, null);
     assert.equal(r.outputIncomplete, true);
-    assert.match(r.output, /^x+$/);
+    assert.equal(r.output, 'x');
   }
   await assert.rejects(stat(join(p.cwd, 'beyond')), { code: 'ENOENT' });
 });
 
 test('an explicit stop during draining reports cancellation without a notice', async t => {
   const p = await setup(t);
-  const id = await p.start('(while :; do printf x; sleep .03; done) &', { notify: true });
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const id = await p.start('sleep 30 &', { notify: true });
   await until(() => p.read(id), r => r.state === 'draining');
   await p.cancel(id);
   const r = await p.end(id);
