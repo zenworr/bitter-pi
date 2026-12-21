@@ -19,7 +19,7 @@ The reference must pass both. A variant that updates the in-memory tail but skip
 
 ## Paired replay after owner approval
 
-The owner supplies two private inputs at run time: the frozen Pi session JSONL prefix from the investigation immediately before the manual compaction, and the original user follow-up after it. The prefix excludes that compaction’s usage, summary, checkpoint and later turns. Keep both inputs and the run transcripts outside the repository.
+Use the same private, frozen Pi session JSONL prefix from the investigation in both arms. End at the last tool result before the assistant called `compact`. Exclude the `compact` call and everything after it, including its usage, summary, checkpoint and continuation. Keep the input and run transcripts outside the repository.
 
 After approval of the case and cost, repeat this setup from the controller checkout for each arm. `PREFIX` names the same private input both times:
 
@@ -33,7 +33,13 @@ install -m 600 "$PREFIX" "$run/session.jsonl"
 
 Give each run an isolated environment with the same project path, dependencies, Pi 1.10.0, Code Mode on and `openai-codex/gpt-6.3-astra` at high effort. Run stock Pi in one and Pi with Bitter Pi in the other. Expose the starting files, not Git history, later source (including the installed fix), other conversations or the checker.
 
-Open the session copy with the exported project as its working directory. Start timing and issue a plain `/compact` in each arm. Use the full context window and default settings. Do not wait for an automatic threshold or reuse the original summary. Send the **original follow-up verbatim** to both arms: the request to preserve emitted Code Mode job output on cancellation and timeout. Do not replay the subsequent answer.
+Open the session copy with the exported project as its working directory. Start timing and issue a plain `/compact` in each arm. Use the full context window and default settings. Do not wait for an automatic threshold or reuse the original summary. Once compaction succeeds and Pi is idle, send exactly the [original continuation](../../src/session/compact.ts) through the same controller extension in both arms:
+
+```js
+pi.sendMessage({ customType: 'bitter-pi:compact', content: 'Context compacted.', display: false }, { triggerTurn: true })
+```
+
+Manual compaction alone doesn’t start another turn. There was no new user prompt at this point. Do not restate the task or supply any later messages.
 
 No evaluation limits on requests, tokens, answer length or time. After each run ends, grade its workspace outside the model environment:
 
@@ -47,4 +53,4 @@ Only passing both checks counts as success. The checker copies the submitted `sr
 
 Pi AI 1.10.0’s built-in Astra rates in USD per million tokens, in the order uncached input / cache read / cache write / output, are **8 / 0.40 / 10 / 40**. Above 272,000 combined input tokens in a single request they are **16 / 0.80 / 20 / 60**. These are API equivalents, not a subscription bill.
 
-For example, 160k fresh input and 10k output for compaction cost $1.68. A further 100k fresh input, 400k cache reads and 20k output across the remaining calls, including any delegated work, cost $1.76 at base rates. That’s **$3.44 per arm, $6.88 per pair**, or **$12.96 per pair** if those reads are uncached input instead. This is a scenario, not a ceiling or measured usage. Confirm rates and the actual input size before approval.
+For example, 250k fresh input and 10k output for compaction cost $2.40. A further 100k fresh input, 400k cache reads and 20k output across the remaining calls, including any delegated work, cost $1.76 at base rates. That’s **$4.16 per arm, $8.32 per pair**, or **$14.40 per pair** if those reads are uncached input instead. This is a scenario, not a ceiling or measured usage. Confirm rates and the actual input size before approval.
