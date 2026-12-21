@@ -84,7 +84,7 @@ Bash can run a process in the background. It can’t, on its own, wake an idle P
 
 ## Performance
 
-We tested Pi with 760 subagents and 240 jobs running together in a 4.12 GB conversation with 1,800 compactions. We measured the longest wait for a screen update in each of three runs per version. The median fell from 1,006 ms in 1.1.2 to 576 ms. At this scale the terminal can still pause for over half a second.
+We tested Pi with 760 subagents and 240 jobs running together in a 4.12 GB conversation with 1,800 compactions. Opening it with all nine extensions took 7.32 seconds on repeat launches, compared with 7.28 seconds for Pi alone. When all 760 agents replied at once, the longest wait for a screen update was 1.15 seconds (median of three runs).
 
 The test uses Pi’s real terminal, local files and processes, and scripted model replies. [See the workload, timings and memory use](benchmarks/README.md#terminal-responsiveness).
 
