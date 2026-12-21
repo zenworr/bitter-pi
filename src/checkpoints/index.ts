@@ -339,20 +339,28 @@ export default function checkpoints(pi: ExtensionAPI) {
         ctx.ui.notify('Provider rejected the encrypted checkpoint. No saved text summary is available. Use /tree to resume before this compaction.', 'error');
         return ctx.abort();
       }
-      // A boundary preview is expensive. Subscribe only for this failed request.
-      offRetry = pi.on('agent_before_settle', (event, ctx) => {
+      // Pi drains steering before settlement. Commit the text fallback at the
+      // failed turn boundary, before any queued message starts another request.
+      offRetry = pi.on('turn_end', (event, ctx) => {
         clearRetry();
         const last = event.context.contextEntries.findLast((e) => e.messages.length)?.sourceEntry;
         const saved = current(ctx);
-        if (event.outcome !== 'error' || last?.type !== 'message' || last.message !== message ||
+        if (event.message !== message || last?.id !== event.messageEntryId ||
             !ctx.model || route(ctx.model) !== turnRoute || !saved || saved.id !== id) return;
         ctx.ui.notify('Provider rejected the checkpoint. Retrying once with text.', 'warning');
+        // A queued turn clears this hook at turn_start. Otherwise Pi needs an
+        // explicit continuation because it ends the agent loop on errors.
+        offRetry = pi.on('agent_before_settle', (event, ctx) => {
+          clearRetry();
+          const saved = current(ctx);
+          if (event.outcome === 'error' && ctx.model && route(ctx.model) === turnRoute &&
+              saved && saved.id === id && saved.disabled) return { continue: true };
+        });
         return {
           entries: [...event.entries,
             { type: 'custom', customType: rejectedType, data: { id } },
             { type: 'context_edit', targetId: last.id, replacement: null },
           ],
-          continue: true,
         };
       });
     }

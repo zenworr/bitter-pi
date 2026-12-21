@@ -1101,9 +1101,63 @@ for (const mode of ['cached handoff', 'second rejection', 'above threshold']) {
   });
 }
 
+const lostBlock = 'Claude Code request lost a compaction block in user message 0';
+for (const mode of ['one steer', 'three steers', 'deadline warning', 'late steer']) {
+  test(`signed checkpoint rejection with ${mode} retries in text on the first queued turn`, async t => {
+    const queued = mode === 'three steers' ? ['first steer', 'second steer', 'third steer'] : [mode];
+    const f = await fixture(t, claude, {
+      answer(m, request, n) {
+        if (n === 1 && mode === 'deadline warning') {
+          void next.sendCustomMessage({ customType: 'deadline', content: mode, display: true }, { triggerTurn: true });
+        } else if (n === 1 && mode !== 'late steer') {
+          for (const prompt of queued) void next.steer(prompt);
+        }
+        return JSON.stringify(request).includes('signed-test') ? failure(m, lostBlock) : assistant(m, 'Recovered');
+      },
+    });
+    await f.session.compact();
+    const next = await f.reopen(claude);
+    if (mode === 'late steer') next.subscribe(e => {
+      if (e.type === 'agent_end' && f.sent.length === 1) void next.steer(mode);
+    });
+    await next.prompt('Resume signed turn.');
+    assert.match(JSON.stringify(f.sent[0]), /signed-test/);
+    assert.equal(f.sent.length, queued.length + 1);
+    for (const [i, request] of f.sent.slice(1).entries()) {
+      assert.doesNotMatch(JSON.stringify(request), /signed-test/);
+      assert.match(JSON.stringify(request), /portable handoff.*Retained answer.*Resume signed turn/);
+      assert.equal(request.frames.at(-1).message.content[0].text, queued[i]);
+    }
+    assert(!next.messages.some(m => m.stopReason === 'error'));
+    assert.equal(next.messages.at(-1).stopReason, 'stop');
+    assert(!next.extensionRunner.hasHandlers('turn_end'));
+    assert(!next.extensionRunner.hasHandlers('agent_before_settle'));
+  });
+}
+
+test('a failed text retry with a steer does not trigger another checkpoint retry', async t => {
+  const f = await fixture(t, claude, {
+    answer(m, _, n) {
+      if (n === 1) void next.steer('Queued note');
+      return n <= 2 ? failure(m, lostBlock) : assistant(m, 'Later reply');
+    },
+  });
+  await f.session.compact();
+  const next = await f.reopen(claude);
+  await next.prompt('Resume.');
+  assert.equal(f.sent.length, 2);
+  assert.match(JSON.stringify(f.sent[1]), /portable handoff.*Queued note/);
+  assert.doesNotMatch(JSON.stringify(f.sent[1]), /signed-test/);
+  assert.equal(next.messages.at(-1).stopReason, 'error');
+  assert.equal(next.messages.filter(m => m.stopReason === 'error').length, 1);
+  await next.prompt('New request.');
+  assert.equal(f.sent.length, 3);
+  assert.doesNotMatch(JSON.stringify(f.sent[2]), /signed-test/);
+});
+
 const invalidSignature = '400 Invalid compaction signature';
 for (const [model, reason] of [
-  [claude, 'Claude Code request lost a compaction block in user message 0'],
+  [claude, lostBlock],
   [claude, 'tool_changes: tool_reference_unresolved'],
   [claude, invalidSignature],
   [anthropic, invalidSignature],
