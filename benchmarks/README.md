@@ -26,7 +26,7 @@ The scripted provider releases all 760 initial replies at once after the foregro
 | Idle Bitter Pi 1.1.2 | 7.78 s | 7.37 s | 4,662 MiB |
 | Idle release candidate | 7.69 s | 7.32 s | 4,619 MiB |
 
-**Running 1,000 tasks.** The longest wait for a screen update fell during agent launch, from 2,147 to 487 ms. It stayed at 1,153 ms during the synchronized replies. The whole workload took about 3% longer. These are medians of three runs, except for peak memory, which is the highest reading.
+**Running 1,000 tasks.** Before the agents replied, the longest wait for a screen update fell from 2,147 to 487 ms. That interval includes starting agents and jobs, reading Archive and Browser results, and editing a file. During the synchronized replies the longest wait stayed at 1,153 ms. The whole workload took about 3% longer. These are medians of three runs, except for peak memory, which is the highest reading.
 
 | Measurement | 1.1.2 | Release candidate |
 | --- | ---: | ---: |
