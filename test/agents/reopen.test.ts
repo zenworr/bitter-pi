@@ -122,6 +122,51 @@ it.each(['revised', 'blank', 'error'])('keeps earlier complete answers separate 
   expect(await t.agent('next', r.id)).not.toHaveProperty('earlierAnswers');
 });
 
+it('does not promote a complete answer when cancelled during compaction before the next turn', async () => {
+  const t = await setup(), current = trackJobs();
+  t.faux.setResponses([async () => {
+    const child = current().session!;
+    vi.spyOn(child.settingsManager, 'getCompactionSettings').mockReturnValue({
+      enabled: true, reserveTokens: child.model!.contextWindow, keepRecentTokens: 1,
+    });
+    await t.call('send', { to: current().id, input: 'revise' });
+    return fauxAssistantMessage('earlier report');
+  }, async () => {
+    await t.call('stop', { id: current().id });
+    return fauxAssistantMessage('unused');
+  }]);
+  const r = await runAgent(t.parent, { subagent_type: 'audit', description: 'review', prompt: 'first' });
+  expect(r).toMatchObject({ state: 'stopped', earlierAnswers: ['earlier report'] });
+  expect(r.result).toBeUndefined();
+});
+
+it('drops a queued time warning when the last delegate finishes during grace', async () => {
+  const t = await setup();
+  t.profile('audit', 'extensions: false\nallowed_subagents: leaf');
+  t.profile('leaf', 'extensions: false');
+  const gate = Promise.withResolvers<void>();
+  const current = trackJobs();
+  t.faux.setResponses([
+    () => {
+      current().session!.subscribe(e => { if (e.type === 'agent_settled') gate.resolve(); });
+      return fauxAssistantMessage(fauxToolCall('agent_run', { subagent_type: 'leaf', description: 'nested', prompt: 'nested', notify: false }), { stopReason: 'toolUse' });
+    },
+    fauxAssistantMessage('parent'),
+    async () => {
+      await gate.promise;
+      await vi.advanceTimersByTimeAsync(60_000);
+      return fauxAssistantMessage('child');
+    },
+    ctx => fauxAssistantMessage(JSON.stringify(ctx.messages).includes('time limit has been reached') ? 'leaked' : 'fresh'),
+  ]);
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    const r = await runAgent(t.parent, { subagent_type: 'audit', description: 'review', prompt: 'first', max_minutes: 1 });
+    expect(r).toMatchObject({ state: 'completed', limit: 'time' });
+    expect(await t.agent('no deadline', r.id)).toMatchObject({ result: 'fresh' });
+  } finally { gate.resolve(); vi.useRealTimers(); }
+});
+
 it('keeps the only copy of a memory-only child past ten minutes without saving it', async () => {
   const t = await setup({ rememberAgents: false }), current = trackJobs();
   vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
@@ -356,6 +401,13 @@ it('discovers the latest visible root per ID across eviction, without widening c
   expect(await t.rows()).toHaveLength(2);
   expect((await t.rows()).find(j=>j.id===second.id)).toMatchObject({result:'parent'});
   expect([...app.rows(parent.lineage)]).toMatchObject([{result:'child'}]);
+  parent.completedAt = Date.now() - 660_000;
+  app.evict();
+  t.faux.setResponses([fauxAssistantMessage('resumed')]);
+  expect(await t.agent('resume', second.id)).toMatchObject({ result: 'resumed' });
+  const resumed = app.jobs.get(second.id)!;
+  expect([...app.rows(resumed.lineage)]).toMatchObject([{result:'child'}]);
+  expect(resumed.session).toBe(parent.session);
   await t.parent.navigateTree(checkpoint);
   expect(await t.rows()).toMatchObject([{ id: first.id, result: 'answer two' }]);
 });

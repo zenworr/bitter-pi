@@ -2,7 +2,7 @@ import { DEFAULT_MAX_BYTES } from '@earendil-works/pi-coding-agent';
 import { expect, it } from 'vitest';
 import { delivery } from '../../src/shared/delivery.ts';
 import { Inbox } from '../../src/shared/mail.ts';
-import { preview } from '../../src/agents/records.ts';
+import { preview, Records } from '../../src/agents/records.ts';
 import type { Job } from '../../src/agents/types.ts';
 
 const job = (extra: Partial<Job> = {}) =>
@@ -42,4 +42,11 @@ it('bounds large batches and pathological labels without clipping JSON', () => {
   for (const [i, row] of rows.entries())
     expect(row).toMatchObject({ from: String(i), invocation: 1, completion: { truncated: true } });
   expect(box.queued.size).toBe(1024);
+});
+
+it('marks omitted answers in an interrupted-work notice', () => {
+  const records = new Records({} as never);
+  const data = job({ notify: true, startedAt: 1, status: 'stopped', stopReason: 'session_end', earlierAnswers: ['earlier'] });
+  records.restore({} as never, new Map(), [{ type: 'custom', customType: 'subagents:record', data } as never]);
+  expect(JSON.parse(records.lostMessage()!.message.content)).toMatchObject({ state: 'stopped', truncated: true });
 });

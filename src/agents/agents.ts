@@ -385,13 +385,18 @@ export class Agents {
     return task;
   }
   evict(all = false) {
+    // A memory-only conversation needs its owners for discovery and resume.
+    const keep = new Set<string>();
+    if (!all) for (const j of this.jobs.values()) if (j.session && !j.sessionFile) {
+      for (let p: Owner | undefined = j; p && !p.program; p = p.owner) keep.add(p.id);
+    }
     const cutoff = Date.now() - 600000;
     let next = Infinity;
     for (const j of this.jobs.values()) {
       const first = root(j);
       const top = first.program ? first : this.jobs.get(first.id) ?? first;
       if (!all) {
-        if ((j.session && !j.sessionFile) || this.pending.has(j) || !j.settled || j.abandoned || !top.settled) continue;
+        if (keep.has(j.id) || this.pending.has(j) || !j.settled || j.abandoned || !top.settled) continue;
         if (top.completedAt && top.completedAt > cutoff) {
           next = Math.min(next, top.completedAt - cutoff);
           continue;

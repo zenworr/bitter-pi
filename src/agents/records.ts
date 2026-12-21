@@ -144,6 +144,7 @@ export class Records {
     const records = [...this.lost].map(id => this.saved.get(id)!);
     const content = records.map(r => JSON.stringify({
       agent: r.handle ?? r.type, id: r.id, state: r.status, stopReason: 'session_end',
+      truncated: r.result || r.earlierAnswers?.length ? true : undefined,
       resumable: !!r.sessionFile && resumable(r) && existsSync(r.sessionFile),
     })).join('\n');
     const [first, ...others] = records.map(({ id, type, description, status }) => ({ id, type, description, status, lostWork: true }));

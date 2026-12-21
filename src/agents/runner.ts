@@ -322,6 +322,8 @@ async function drive(o: ChildOptions, task: string, hooks: Hooks) {
     if (e.type === 'turn_start') {
       if (answer) {
         (job.earlierAnswers ??= []).push(answer);
+        // Cancellation during compaction may have captured this answer as partial.
+        job.result = undefined;
         progress = '';
       }
       answer = undefined;
@@ -398,7 +400,7 @@ async function drive(o: ChildOptions, task: string, hooks: Hooks) {
       meter();
       if (!job.result) partial();
     }
-    if (signal.aborted || job.error) session.clearQueue();
+    if (signal.aborted || job.error || job.limit) session.clearQueue();
     signal.removeEventListener('abort', onAbort);
     job.lineage.box?.close();
     await restore();
