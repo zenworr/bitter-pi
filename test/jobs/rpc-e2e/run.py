@@ -100,7 +100,8 @@ class Pi:
                     notices = [r["completion"] for r in letters]
                     for n in notices:
                         assert {"id", "reason", "exitCode", "signal", "output"} <= set(n), n
-                        assert set(n) <= {"id", "label", "reason", "exitCode", "signal", "error", "output",
+                        assert n["state"] == "finished", n
+                        assert set(n) <= {"id", "state", "label", "reason", "exitCode", "signal", "error", "output",
                                           "truncated", "outputFile", "outputFileError", "outputIncomplete"}, n
                     return notices
         raise AssertionError("No notice in the provider request")
