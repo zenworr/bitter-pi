@@ -108,6 +108,7 @@ try {
   message(reply('discarded-branch-marker'), 'discarded-branch');
   parentId = fork;
   add({ type: 'context_edit', targetId: '1', replacement: null }, 'context-edit');
+  add({ type: 'session_info', name: 'Sample review' });
   message({ role: 'user', content: 'Inspect the report' }, 'scroll-user');
   message(reply(Array.from({ length: 105 }, (_, i) => `- REPORT-LINE-${String(i).padStart(3, '0')}`).join('\n')), 'scroll-rows');
   writeFileSync(fd, chunk);

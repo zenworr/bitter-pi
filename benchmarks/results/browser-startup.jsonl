@@ -1,4 +1,0 @@
-{"benchmark":"browser-startup","profile":"core","size":"fresh","startupMs":[21.681,21.961,21.244,21.705,21.536],"loadMs":[10.715,10.89,10.607,11.06,10.738],"declaredTools":5,"declarationBytes":4880,"indirect":[]}
-{"benchmark":"browser-startup","profile":"browser","size":"fresh","startupMs":[246.397,244.595,245.482,246.219,252.353],"loadMs":[236.447,235.043,235.969,236.331,242.533],"declaredTools":5,"declarationBytes":4880,"indirect":["browser"]}
-{"benchmark":"browser-startup","profile":"eight","size":"fresh","startupMs":[867.967,861.171,829.62,832.276,849.1],"loadMs":[847.016,839.367,808.859,812.205,827.689],"declaredTools":15,"declarationBytes":13322,"indirect":["store_keys"]}
-{"benchmark":"browser-startup","profile":"nine","size":"fresh","startupMs":[912.55,858.795,863.719,883.031,856.842],"loadMs":[889.751,838.247,842.652,861.376,836.417],"declaredTools":15,"declarationBytes":13322,"indirect":["store_keys","browser"]}

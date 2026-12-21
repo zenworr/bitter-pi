@@ -57,6 +57,7 @@ export default function probe(pi) {
   });
   pi.on('session_start', async (_, ctx) => {
     if (count) await new Promise(resolve => bridge.listen(process.env.BITTER_BROWSER_SOCKET, resolve));
+    check(ctx.sessionManager.getSessionName() === 'Sample review', 'missing session name');
     root = ctx.sessionManager.getSessionId();
     ctx.ui.setWidget('bench', tui => ({ render: () => [`TERMINAL-READY:${tui.terminal.columns}`], invalidate() {} }));
     emit('start', usage());
@@ -115,6 +116,7 @@ export default function probe(pi) {
             .at(-1);
           check(i >= 0 && i < count, 'unexpected task ID');
           if (last.role === 'user') {
+            check(getCurrentTools(messages).some(t => t.name === 'archive'), 'reader extensions disabled');
             if (++started === count) {
               emit('children', usage());
               ready.resolve();

@@ -4,37 +4,36 @@ The main benchmark opens a saved conversation in Pi’s terminal and keeps typin
 
 ## Terminal responsiveness
 
-**1,000 tasks in a 4.12 GB session.** The [fixture](processes/fixture.mjs) contains 475,464 entries, including 1,800 compactions and 8,000 saved subagent results. It mixes large and small tool results, provider metadata, store writes, errors, a branch and a context edit. Pi has to load the entire file even though only a small part is in the model’s current context.
+**Stress workload: 1,000 tasks in a 4.12 GB session.** The named [fixture](processes/fixture.mjs) contains 475,465 entries, including 1,800 compactions and 8,000 saved subagent results. It mixes large and small tool results, provider metadata, store writes, errors, a branch and a context edit. Pi has to load the entire file even though only a small part is in the model’s current context.
 
 1. Start Pi in a pseudoterminal. Type, correct text, scroll up through a report and resize the terminal.
-2. Start 760 subagents, 239 Bash jobs with open input pipes and one JavaScript job. Check the process list, pipes, compaction count and saved Code Mode values while all 1,000 tasks are active.
+2. Start 760 subagents with extensions enabled, 239 Bash jobs with open input pipes and one JavaScript job. Check the process list, pipes, compaction count and saved Code Mode values while all 1,000 tasks are active.
 3. While they wait, compare a saved report with a page. Archive reads the saved conversations and Browser writes the full page text to a file. Edit a project file and check it with Bash.
 4. Give 740 subagents separate paths to the same read-only transcript. Two scan the entire file. The rest read its first row. Another 20 inspect their peers. Check branch visibility, row counts and permissions.
 5. Collect and answer all 760 questions, cancel one job, finish the others and verify every result. Repeat the terminal checks and look for leftover files, workers and open descriptors.
 
-These are overlapping tasks, not 1,000 simultaneous model requests. The Bash jobs wait for input rather than saturating every CPU. The compactions are saved records, not 1,800 new summarization requests.
+The scripted provider releases all 760 initial replies at once after the foreground edit. The worst stall in this test reflects a synchronized burst, not the delay to expect from replies arriving separately. The Bash jobs wait for input rather than saturating every CPU. The compactions are saved records, not 1,800 new summarization requests.
 
-### Results
+### Smoke results
 
-[Recorded runs](results/terminal.jsonl) on Linux with Node.js 24.22.3, Pi 1.10.0, an Intel Core i7-13700K and 32 GiB of RAM. Both versions loaded all nine extensions and Code Mode.
+[Recorded runs](results/terminal.jsonl) use the same harness on Linux with Node.js 24.8.0, Pi 1.10.0, an Intel Core i7-13700K and 32 GiB of RAM. The reference is v1.1.2 (`ebd0322`); the candidate is 1.1.3 (`3d6d3b6`). Each run opens a 6.62 MB session with 844 entries, four compactions and 16 saved results. These are individual observations, not estimates for the stress workload.
+
+**Opening the session.** Stock Pi and both idle Bitter Pi configurations run Code Mode and read the same file once. Idle means all nine Bitter Pi extensions are loaded but no agents or jobs run. Each configuration starts with its own empty TypeScript transform cache and reuses it on the repeat launch.
+
+| Configuration | First launch | Repeat launch | Pi peak RSS, first / repeat |
+| --- | ---: | ---: | ---: |
+| Stock Pi | 384 ms | 313 ms | 206 / 200 MiB |
+| Idle Bitter Pi 1.1.2 | 736 ms | 353 ms | 341 / 206 MiB |
+| Idle Bitter Pi 1.1.3 | 761 ms | 348 ms | 338 / 209 MiB |
+
+**Running 14 tasks.** Six agents, seven Bash jobs and one JavaScript job run together. Each pair shows the first run and the repeat.
 
 | Measurement | 1.1.2 | 1.1.3 |
 | --- | ---: | ---: |
-| First launch | 7.84 s | 7.88 s |
-| Repeat launch | 7.48 s | 7.48 s |
-| Work and recovery | 13.56 s | 13.90 s |
-| CPU time | 26.00 s | 26.40 s |
-| Pi peak RSS | 4,970 MiB | 5,045 MiB |
-| Pi and child RSS at full concurrency | 5,278 MiB | 5,264 MiB |
-| Slowest idle action by median paint time | 7.6 ms | 8.0 ms |
-| Idle resize | 18.6 ms | 18.4 ms |
-| Longest paint delay during work | 1,006 ms | 576 ms |
-| Longest event-loop stall | 886 ms | 486 ms |
-| 95th percentile deadline delay | 765 ms | 601 ms |
-| Archive export | 2.82 s | 2.80 s |
-| Browser file delivery | 33.7 ms | 15.6 ms |
-
-Starting agents in batches shortened the longest pauses. It didn’t eliminate them. Pi 1.10 recalculates context and footer statistics over long histories when entries change. In a separate control, Pi without Bitter Pi took 7.41 s to open the same history and peaked at 4,590 MiB. That control ran a single file read, not the 1,000 tasks.
+| Work and recovery | 338 / 316 ms | 344 / 319 ms |
+| CPU time | 1,671 / 1,020 ms | 1,681 / 1,010 ms |
+| Pi peak RSS | 390 / 274 MiB | 388 / 274 MiB |
+| Longest event-loop stall | 52 / 32 ms | 56 / 31 ms |
 
 ### What CI checks
 
@@ -44,7 +43,7 @@ Starting agents in batches shortened the longest pauses. It didn’t eliminate t
 - **Paint delay** measures time from sending input to matching terminal output, not pixels on a physical screen. Each typed probe has a unique ID. Resizes must show the new width. The driver schedules probes every 100 ms and counts missed opportunities through recovery. **Deadline delay** includes every missed slot, so a one-second freeze doesn’t count as one slow keystroke. A separate 5 ms timer measures event-loop stalls during the turn.
 - **Peak RSS** is Pi’s own high-water mark, including worker threads. A second reading sums Pi and its direct children while the pipes are open. That snapshot can count shared pages more than once. It isn’t peak physical memory.
 
-The [limits](processes/terminal.py) apply to the median of three runs unless noted otherwise. They compare the first launch separately from repeat launches and take the largest peak RSS. The test allows 25% more time for startup or work, 18% more CPU and 12% more memory. It also checks idle edits, resizing, busy paints, event-loop stalls, missed deadlines and the two foreground exports. Small timings have noise floors. Hard ceilings still apply on slow hosts. On the full workload, the longest paint delay during work and the longest event-loop stall must each improve on 1.1.2 by 15% unless the noise floor applies. The test prints the measured value, reference and limit for each check.
+The [limits](processes/terminal.py) apply to the median of three runs unless noted otherwise. They compare the first launch separately from repeat launches and take the largest peak RSS. The test allows 25% more time for startup or work, 18% more CPU and 12% more memory. It also checks idle edits, resizing, busy paints, event-loop stalls, missed deadlines and the two foreground exports. Small timings have noise floors. Hard ceilings still apply on slow hosts. The relative limits for the longest busy paint delay and event-loop stall are 1.45 and 1.4 times the reference, respectively. The test prints the measured value, reference and limit for each check.
 
 ### Run the benchmarks
 
@@ -56,12 +55,13 @@ npm run bench:terminal -- ci     # 256 tasks
 
 # Compare against the release used by CI. Use an unused worktree path.
 git worktree add --detach ../bitter-pi-reference v1.1.2
+npm run --silent bench:terminal -- smoke --stock --reference ../bitter-pi-reference
 ulimit -Sn 16384
-npm run --silent bench:terminal -- stress --stock --reference ../bitter-pi-reference --check
+npm run --silent bench:terminal -- stress --reference ../bitter-pi-reference --check
 git worktree remove ../bitter-pi-reference
 ```
 
-`--stock` adds a control run without Bitter Pi. `--check` requires a reference and either `ci` or `stress`. Without it, each selected configuration runs once. The driver writes one JSON object per run to standard output and budget comparisons to standard error. Run only trusted checkouts: the extensions and tools execute locally.
+By default each configuration runs once. `--stock` adds stock Pi and an idle control for each package, then repeats all configurations in reverse order. `--check` runs each configuration three times and applies budgets only to the active workload. It requires a reference and either `ci` or `stress`. The driver writes one JSON object per run to standard output and budget comparisons to standard error. Run only trusted checkouts: the extensions and tools execute locally.
 
 ### Pi compatibility
 

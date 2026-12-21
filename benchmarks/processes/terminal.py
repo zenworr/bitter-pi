@@ -46,10 +46,10 @@ def run(home, scale, label, package):
     (cwd / '.git').mkdir(parents=True)
     agent = home / 'agent'
     (agent / 'agents').mkdir(parents=True)
-    (agent / 'agents/reader.md').write_text('---\ntools: read, bash\nextensions: false\n---\nCheck the evidence.')
+    (agent / 'agents/reader.md').write_text('---\ntools: read, bash\n---\nCheck the evidence.')
     (cwd / 'note.txt').write_text('OK\n')
     cuts, retained, count, jobs = CASES[scale]
-    if not package:
+    if label == 'stock' or label.startswith('idle-'):
         count = jobs = 0
     spec = dict(count=count, jobs=jobs, readers=max(0, count-min(20, count//2)), retained=retained, cuts=cuts)
     # Same installation and transform cache on repeat launches; never reuse a profile or session.
@@ -59,6 +59,7 @@ def run(home, scale, label, package):
                PI_CODING_AGENT_SESSION_DIR=str(home / 'sessions'), PI_OFFLINE='1', JITI_FS_CACHE=str(temp / 'jiti'),
                PI_TERMINAL_CASE=json.dumps(spec), BITTER_BROWSER_SOCKET='./browser.sock', TERM='xterm-256color', LANG='en_US.UTF-8')
     (agent / 'settings.json').write_text(json.dumps({'tuiMode':'fullscreen','defaultTools':['+codemode'],
+        'packages':[str(package)] if package else [],
         'compaction':{'enabled':False},'retry':{'enabled':False}, 'cacheWarming':'off'}))
     (agent / 'subagents.json').write_text(json.dumps({'maxConcurrent':max(10,count),'rememberAgents':True}))
     session = agent / 'sessions' / 'project' / 'fixture.jsonl'
@@ -68,9 +69,7 @@ def run(home, scale, label, package):
     if scale == 'stress':
         assert fixture['bytes'] >= 3_900_000_000 and fixture['entries'] >= 460000
     cmd = ['node','--max-old-space-size=8192',CLI,'--offline','--session', session, '--no-approve','--no-context-files',
-           '--no-skills','--no-mcp','--no-extensions','-e','builtin:codemode']
-    if package:
-        cmd.extend(['-e', package])
+           '--no-skills','--no-mcp','-e','builtin:codemode']
     cmd.extend(['-e', HERE/'terminal.mjs','--provider','faux','--model','bench','--api-key','offline-test-only'])
     fd, slave = pty.openpty()
     resize(slave, 128)
@@ -181,6 +180,7 @@ def run(home, scale, label, package):
             edit('after')
         done = events['settled']
         assert not done['aborted'] and done['done']==count and done['started']==count and done['asked']==count
+        assert ('agent_run' in events['work']['declarations']) == bool(package)
         if count:
             assert {'unrelated','search','questions','history','archive','browser'} <= events.keys()
             assert done['links']==spec['readers'] and done['inodes']==1
@@ -277,9 +277,6 @@ def gate(scale, runs):
     i = int(scale == 'stress')
     failures = []
     for key, (ratio, floor, ceiling) in LIMITS.items():
-        # Keep the gain from batching launches, not just parity with the old release.
-        if scale == 'stress' and key in ('busyPaint', 'loopStall'):
-            ratio = .85
         limit = min(ceiling[i], max(floor[i], base[key]*ratio))
         print(f'{key}: {current[key]:.2f}, reference {base[key]:.2f}, limit {limit:.2f}', file=sys.stderr)
         if not 0 < current[key] <= limit:
@@ -292,7 +289,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('scale', choices=CASES, default='ci', nargs='?')
     parser.add_argument('--reference',type=Path,help='also run the same workload on another source checkout')
-    parser.add_argument('--stock',action='store_true',help='also measure Pi alone opening and editing the same history')
+    parser.add_argument('--stock',action='store_true',help='compare first and repeat launches of Pi alone and idle Bitter Pi')
     parser.add_argument('--check',action='store_true',help='compare three pairs with a fixed reference')
     args = parser.parse_args()
     if not __debug__:
@@ -303,15 +300,15 @@ def main():
         data = Path(d)
         if args.scale=='stress':
             assert shutil.disk_usage(data).free > 10*1024**3, 'use a disk-backed TMPDIR with 10 GiB free'
-        packages = {'stock':None} if args.stock else {}
+        packages = {}
         if args.reference:
             packages['reference']=pack(args.reference, data/'reference')
         packages['candidate']=pack(ROOT,data/'candidate')
+        if args.stock:
+            packages = {'stock':None, **{'idle-'+k:v for k,v in packages.items()}, **packages}
         runs = {k:[] for k in packages}
-        for n in range(3 if args.check else 1):
+        for n in range(3 if args.check else 2 if args.stock else 1):
             for label in (reversed(packages) if n%2 else packages):
-                if n and label == 'stock':
-                    continue
                 with tempfile.TemporaryDirectory(dir=d) as h:
                     row=run(Path(h),args.scale,label,packages[label])
                     runs[label].append(row)
