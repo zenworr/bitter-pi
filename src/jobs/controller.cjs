@@ -21,6 +21,7 @@ const empty = Buffer.alloc(0);
  * @param {(api: ExtensionAPI, caller: Caller) => void} install */
 function controller(pi, programTools, install) {
   /** @type {Map<string, Job>} */ const records = new Map();
+  /** @type {Map<string, Set<Job>>} */ const byOwner = new Map();
   /** @type {Set<Job>} */ const active = new Set();
   // Branch changes hide work immediately, but shutdown must still drain it.
   /** @type {Set<Job>} */ const detached = new Set();
@@ -32,6 +33,19 @@ function controller(pi, programTools, install) {
   const spawnTurn = launchTurns();
   /** @type {(() => void) | undefined} */ let drained;
   let scheduled = false, closing = false, uncertain = false;
+
+  // The root owns all records. Index other owners by ID across invocations;
+  // cancellation and delivery still follow the original lineage.
+  /** @param {Job} j @param {boolean} add */
+  function index(j, add) {
+    for (let p = j.line.parent; p?.parent; p = p.parent) {
+      const jobs = byOwner.get(p.id);
+      if (add) {
+        if (jobs) jobs.add(j);
+        else byOwner.set(p.id, new Set([j]));
+      } else if (jobs?.delete(j) && !jobs.size) byOwner.delete(p.id);
+    }
+  }
 
   /** @returns {Status} */
   function snapshot() {
@@ -101,6 +115,7 @@ function controller(pi, programTools, install) {
       state: 'starting', tail: empty, bytes: 0, incomplete: false, wake: p.notify ? 'enabled' : 'off' };
     if (p.timeoutSeconds) j.deadlineAt = createdAt + p.timeoutSeconds * 1000;
     records.set(id, j);
+    index(j, true);
     active.add(j);
     mail.attach(line, () => { j.wake = 'off'; j.stop?.('cancelled'); });
     changed();
@@ -142,7 +157,7 @@ function controller(pi, programTools, install) {
   }
   /** @param {Job} j @param {Lineage} who */
   function target(j, who) {
-    const controlled = who === hub.root || mail.below(j.line.parent, who);
+    const controlled = who === hub.root || !!byOwner.get(who.id)?.has(j);
     return { line: j.line, controlled, write: j.write,
       /** @param {boolean} output */
       view(output) {
@@ -170,6 +185,7 @@ function controller(pi, programTools, install) {
     for (const j of records.values()) {
       if (!j.line.anchor || path.has(j.line.anchor)) continue;
       records.delete(j.id);
+      index(j, false);
       if (active.delete(j)) detached.add(j);
       j.line.away = true;
       mail.cancelTree(j.line);
@@ -194,6 +210,7 @@ function controller(pi, programTools, install) {
     releasePanel();
     for (const j of [...active, ...detached, ...pending]) mail.cancelTree(j.line);
     records.clear();
+    byOwner.clear();
     if (active.size || detached.size) {
       // Admission is closed. Only the last completion needs to wake shutdown.
       /** @type {PromiseWithResolvers<void>} */ const end = Promise.withResolvers();
@@ -230,10 +247,12 @@ function controller(pi, programTools, install) {
       install(api, who) { install(api, { pi: api, get line() { return who(); } }); },
       target(id, who) { const j = records.get(id); return j && target(j, who); },
       *rows(who) {
-        for (const j of records.values()) {
-          const t = target(j, who);
-          if (t.controlled || active.has(j)) yield t.view(false);
+        if (who === hub.root) {
+          for (const j of records.values()) yield target(j, who).view(false);
+          return;
         }
+        for (const j of active) yield target(j, who).view(false);
+        for (const j of byOwner.get(who.id) ?? []) if (!active.has(j)) yield target(j, who).view(false);
       }, navigate,
     };
     offDispose?.();
