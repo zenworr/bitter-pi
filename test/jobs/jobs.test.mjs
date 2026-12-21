@@ -366,3 +366,29 @@ test('the log keeps stdout and stderr in write order for inline and sourced comm
     assert.equal(await readFile(r.outputFile, 'utf8'), 'AB'.repeat(100));
   }
 });
+
+test('a deadline during draining stops the writer and reports timeout in the notice and result', async t => {
+  const p = await setup(t);
+  const id = await p.start('sleep .8; (for i in {1..9}; do printf x; sleep .04; done; touch beyond; printf BEYOND) &',
+    { notify: true, timeoutSeconds: 1 });
+  const { message } = await p.call('wait', { messageFrom: id, timeout_ms: 5000 });
+  for (const r of [message.completion, await p.end(id)]) {
+    assert.equal(r.reason, 'timeout');
+    assert.equal(r.exitCode, null);
+    assert.equal(r.outputIncomplete, true);
+    assert.match(r.output, /^x+$/);
+  }
+  await assert.rejects(stat(join(p.cwd, 'beyond')), { code: 'ENOENT' });
+});
+
+test('an explicit stop during draining reports cancellation without a notice', async t => {
+  const p = await setup(t);
+  const id = await p.start('(while :; do printf x; sleep .03; done) &', { notify: true });
+  await until(() => p.read(id), r => r.state === 'draining');
+  await p.cancel(id);
+  const r = await p.end(id);
+  assert.equal(r.reason, 'cancelled');
+  assert.equal(r.exitCode, null);
+  assert.equal(r.outputIncomplete, true);
+  assert.equal(r.notice, 'off');
+});

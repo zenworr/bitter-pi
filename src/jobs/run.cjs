@@ -105,6 +105,8 @@ function run(j, command, cwd, timeout, onChange, onDone, out, input = false, env
   // The host can exit before the asynchronous 'spawn' event.
   const untrack = child.pid ? track(kill) : undefined;
   function finishGroup() {
+    cancel(deadline);
+    j.stop = undefined;
     clearTimeout(quiet);
     quiet = undefined;
     untrack?.();
@@ -116,7 +118,7 @@ function run(j, command, cwd, timeout, onChange, onDone, out, input = false, env
     finishGroup();
   }
   j.stop = why => {
-    if (quiet) { cutOff(); return true; }
+    if (quiet) { reason = why; cutOff(); return true; }
     if (killed || child.exitCode !== null || child.signalCode !== null || j.state === 'draining') return false;
     killed = true;
     child.stdin?.destroy();
@@ -152,7 +154,6 @@ function run(j, command, cwd, timeout, onChange, onDone, out, input = false, env
   child.once('exit', () => {
     j.write = undefined;
     child.stdin?.destroy();
-    cancel(deadline);
     // Bash can exit before a process substitution finishes writing. Wait for
     // EOF or 100 ms of quiet, within the existing 500 ms drain window.
     if (killed || child.signalCode) finishGroup();
@@ -173,7 +174,8 @@ function run(j, command, cwd, timeout, onChange, onDone, out, input = false, env
     clearTimeout(drain);
     await out.close();
     j.state = 'finished';
-    j.exitCode = reason === 'start_error' ? null : (child.exitCode ?? code);
+    // A stopped writer can outlive a successful shell. The job did not exit normally.
+    j.exitCode = reason ? null : (child.exitCode ?? code);
     j.signal = child.signalCode ?? signal;
     j.reason = cleanupError ? 'cleanup_error' : (reason ?? (signal ? 'signal' : 'exit'));
     j.endedAt = Date.now();

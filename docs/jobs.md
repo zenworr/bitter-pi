@@ -53,7 +53,7 @@ return { event, result: results[0] }
 | --- | --- |
 | `output` | End of the combined Bash output and error streams, or the formatted JavaScript output and return value. |
 | `outputFile` | Path to the captured log, if available. Code Mode may shorten large values before logging. |
-| `exitCode`, `signal` | Bash exit status or termination signal. Both are `null` for JavaScript. |
+| `exitCode`, `signal` | Bash exit status or termination signal. A stop or timeout during draining sets `exitCode` to `null`, even if Bash exited successfully. Both are `null` for JavaScript. |
 | `reason` | How the job ended. A JavaScript program normally reports `completed` or `script_error`. |
 | `truncated` | The `output` preview omits part of the log. |
 | `outputIncomplete` | The log itself may be missing data. |

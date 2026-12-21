@@ -15,7 +15,7 @@ const line = s => printable(stripTerminalSequences(s.slice(0, 512))).replace(/\s
 /** @param {Job} x */
 const live = x => x.state !== "finished";
 /** @param {Job} x */
-const stoppable = x => x.state === "starting" || x.state === "running";
+const stoppable = x => x.state === "starting" || x.state === "running" || (x.state === "draining" && !!x.stop);
 // Keep pending notices easy to find without counting a finished job as live.
 /** @param {Job[]} items */
 function group(items) {

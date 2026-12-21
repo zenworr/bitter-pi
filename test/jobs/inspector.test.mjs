@@ -244,3 +244,19 @@ test('an empty inspector selects the first arrival even during a burst', async (
   f.change();
   assert.match(f.draw(), /2\/2[\s\S]*› ▶ first/);
 });
+
+test('the stop confirmation survives the transition into draining and can also open there', async () => {
+  const j = job('Writer', { stop: () => true });
+  const f = await fixture(j);
+  f.press('enter', 'x');
+  j.state = 'draining';
+  f.change();
+  assert.match(f.draw(), /Stop job and descendants/);
+  f.press('n');
+  assert.match(f.draw(), /x stop/);
+  f.press('x', 'y');
+  assert.deepEqual(f.calls.stops, [j.id]);
+  j.stop = undefined;
+  f.change();
+  assert.doesNotMatch(f.draw(), /x stop/);
+});
