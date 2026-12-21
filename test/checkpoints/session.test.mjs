@@ -207,6 +207,7 @@ async function fixture(t, model, options = {}) {
         ...(options.codeOnly ? [createCodemodeExtension({ models: false })] : []),
         (pi) => {
           if (options.context) pi.on('context', options.context);
+          if (options.messageEnd) pi.on('message_end', options.messageEnd);
           if (options.lookup) pi.registerTool({ ...lookup, label: 'Lookup', execute: async () => assert.fail() });
         },
       ],
@@ -1154,6 +1155,49 @@ test('a failed text retry with a steer does not trigger another checkpoint retry
   assert.equal(f.sent.length, 3);
   assert.doesNotMatch(JSON.stringify(f.sent[2]), /signed-test/);
 });
+
+test('a later message_end handler can replace the rejection with a successful answer', async t => {
+  const f = await fixture(t, claude, {
+    answer: m => failure(m, lostBlock),
+    messageEnd: ({ message }) => message.errorMessage === lostBlock
+      ? { message: assistant(claude, 'Replacement answer') } : undefined,
+  });
+  await f.session.compact();
+  const next = await f.reopen(claude);
+  await next.prompt('Resume signed turn.');
+  assert.equal(f.sent.length, 1);
+  const reopened = await f.reopen(claude);
+  assert.deepEqual(reopened.messages.at(-1).content, text('Replacement answer'));
+  assert(!reopened.sessionManager.getBranch().some(e => e.customType === 'native-compaction:rejected'));
+});
+
+for (const [cancel, reason] of [
+  [true, '500 Internal Server Error: invalid compaction signature'],
+  [true, '503 compaction service unavailable'],
+  [false, '500 Internal Server Error: invalid compaction signature'],
+]) {
+  test(`Pi owns the retry for ${reason} (cancel: ${cancel})`, async t => {
+    const f = await fixture(t, claude, {
+      answer: (m, _, n) => n === 1 ? failure(m, reason) : assistant(m, 'Recovered'),
+    });
+    await f.session.compact();
+    const next = await f.reopen(claude);
+    const retries = [];
+    next.subscribe(e => {
+      if (cancel && e.type === 'auto_retry_start') queueMicrotask(() => next.abortRetry());
+      if (e.type === 'auto_retry_end') retries.push(e.finalError ?? e.success);
+    });
+    await next.prompt('Resume signed turn.');
+    assert.deepEqual(retries, [cancel ? 'Retry cancelled' : true]);
+    assert.equal(f.sent.length, cancel ? 1 : 2);
+    assert.match(JSON.stringify(f.sent[0]), /signed-test/);
+    if (!cancel) {
+      assert.match(JSON.stringify(f.sent[1]), /portable handoff.*Resume signed turn/);
+      assert.doesNotMatch(JSON.stringify(f.sent[1]), /signed-test/);
+    }
+    assert.equal(next.sessionManager.getBranch().filter(e => e.type === 'context_edit').length, 1);
+  });
+}
 
 const invalidSignature = '400 Invalid compaction signature';
 for (const [model, reason] of [

@@ -1,4 +1,4 @@
-import { getCurrentTools, registerSessionResourceCleanup, toToolDeclaration } from '@earendil-works/pi-ai';
+import { getCurrentTools, isRetryableAssistantError, registerSessionResourceCleanup, toToolDeclaration } from '@earendil-works/pi-ai';
 import {
   buildSessionProjection,
   estimateTokens,
@@ -345,8 +345,11 @@ export default function checkpoints(pi: ExtensionAPI) {
         clearRetry();
         const last = event.context.contextEntries.findLast((e) => e.messages.length)?.sourceEntry;
         const saved = current(ctx);
-        if (event.message !== message || last?.id !== event.messageEntryId ||
+        if (event.outcome !== 'error' || event.message !== message || last?.id !== event.messageEntryId ||
             !ctx.model || route(ctx.model) !== turnRoute || !saved || saved.id !== id) return;
+        const disable = { type: 'custom' as const, customType: rejectedType, data: { id } };
+        // Pi owns transient retries, including the context edit and cancellation.
+        if (isRetryableAssistantError(message)) return { entries: [...event.entries, disable] };
         ctx.ui.notify('Provider rejected the checkpoint. Retrying once with text.', 'warning');
         // A queued turn clears this hook at turn_start. Otherwise Pi needs an
         // explicit continuation because it ends the agent loop on errors.
@@ -356,12 +359,7 @@ export default function checkpoints(pi: ExtensionAPI) {
           if (event.outcome === 'error' && ctx.model && route(ctx.model) === turnRoute &&
               saved && saved.id === id && saved.disabled) return { continue: true };
         });
-        return {
-          entries: [...event.entries,
-            { type: 'custom', customType: rejectedType, data: { id } },
-            { type: 'context_edit', targetId: last.id, replacement: null },
-          ],
-        };
+        return { entries: [...event.entries, disable, { type: 'context_edit', targetId: last.id, replacement: null }] };
       });
     }
   });
