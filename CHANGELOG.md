@@ -3,7 +3,7 @@
 ## [1.2.0]
 
 - A message that arrives as a subagent finishes no longer hides its report. `result` holds the final answer. `earlierAnswers` holds previous complete answers from that invocation, even if the last turn failed. Completion notices use `state` instead of `status` and include up to 4 KiB. Finishing after a time warning reports `completed` with `limit: "time"` instead of `steered`.
-- Agents see their time limit when they start. Profile descriptions identify which agents inherit project instructions. Memory-only conversations remain available until the main session ends. Resumed agents can find and collect jobs from earlier runs.
+- Agents see their time limit when they start. Profile descriptions identify which agents inherit project instructions. Memory-only conversations remain available until you reload extensions or end the main session. Resumed agents can find and collect jobs from earlier runs.
 - Checkpoints retries a rejected signed compaction block once with its saved text. OpenAI checkpoints retain recent user prompts without adding notices, mail or summaries to that list. Failed handoffs show the provider’s reason when available.
 - Bash jobs receive the caller’s Pi session variables, keep standard output and errors in order, and allow process substitutions to finish writing after Bash exits. The result flags incomplete output if the wait ends with pipes still open.
 - Archive accepts the local `host:source:id` value in `exclude.json` and skips malformed Pi session lines. Process cards follow theme changes. Bitter Browser handles simultaneous requests on Python 3.9 and reports when a command may still be running after a timeout.
