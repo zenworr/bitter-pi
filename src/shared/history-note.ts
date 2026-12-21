@@ -16,5 +16,4 @@ export function addHistoryNote(pi: ExtensionAPI, messages: ContextWithSystemEven
     timestamp: messages[cut].timestamp,
     content: note,
   });
-  return note;
 }

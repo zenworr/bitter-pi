@@ -1,7 +1,6 @@
 import { getCurrentTools, registerSessionResourceCleanup, toToolDeclaration } from '@earendil-works/pi-ai';
 import {
   buildSessionProjection,
-  convertToLlm,
   estimateTokens,
   type CompactionEntry,
   type ContextWithSystemEvent,
@@ -160,12 +159,15 @@ function nativePrefix(
     projectTools(registry, prefix, all, active);
   }
   // Agents can provide history(id) without access to the current branch.
-  const note = summary && registry.some(t => t.name === 'history' && t.description.startsWith(branchHistory))
-    ? addHistoryNote(pi, prefix) : undefined;
-  return { messages: convertToLlm(prefix), note, firstKeptEntryId: entries[cut].sourceEntry.id };
+  if (summary && registry.some(t => t.name === 'history' && t.description.startsWith(branchHistory)))
+    addHistoryNote(pi, prefix);
+  return { messages: prefix, firstKeptEntryId: entries[cut].sourceEntry.id };
 }
 
-const unavailable = 'Native checkpoint unavailable. Restore access to the original model or use /tree to resume before this compaction.';
+function unavailable(error?: Error) {
+  const reason = error ? `: ${error.message}\n` : '. ';
+  return `Native checkpoint unavailable${reason}Restore access to the original model or use /tree to resume before this compaction.`;
+}
 
 export default function checkpoints(pi: ExtensionAPI) {
   // Pi applies loadout visibility (e.g. Code Mode only) after context hooks,
@@ -221,7 +223,7 @@ export default function checkpoints(pi: ExtensionAPI) {
   }
 
   // Share work only between readers of the same branch snapshot.
-  const pending = new WeakMap<Checkpoint, { signal: AbortSignal; task: Promise<string | undefined> }>();
+  const pending = new WeakMap<Checkpoint, { signal: AbortSignal; task: Promise<string | Error | undefined> }>();
   async function portable(ctx: ExtensionContext, saved: Checkpoint, signal?: AbortSignal) {
     if (signal?.aborted) return;
     if (readable(saved.summary)) return saved.summary;
@@ -244,14 +246,16 @@ export default function checkpoints(pi: ExtensionAPI) {
     try {
       const summary = await handoff(pi, ctx, saved, signal);
       if (signal.aborted || !ctx.model || route(ctx.model) !== target || current(ctx) !== saved) return;
-      if (summary === false) pi.appendEntry(rejectedType, { id: saved.id });
       if (!summary) return;
+      if (typeof summary !== 'string') {
+        pi.appendEntry(rejectedType, { id: saved.id });
+        return new Error(summary.rejected);
+      }
       pi.appendEntry(handoffType, { id: saved.id, summary });
       active = undefined;
       return summary;
-    } catch {
-      // The caller must stop both chat and direct compaction on an incomplete handoff.
-      return;
+    } catch (error) {
+      return error instanceof Error ? error : new Error(String(error));
     }
   }
 
@@ -284,15 +288,15 @@ export default function checkpoints(pi: ExtensionAPI) {
     if (refresh) projectTools(pi.getAllTools(), messages);
     const saved = current(ctx);
     if (saved === false || !matches(saved, message?.summary) || (saved && !ctx.model)) {
-      ctx.ui.notify(unavailable, 'error');
+      ctx.ui.notify(unavailable(), 'error');
       return ctx.abort();
     }
     if (!saved || !message || !ctx.model || (ctx.signal && routeChanged(ctx))) return;
     if (!('item' in saved.window)) return;
     if (saved.disabled || saved.native !== route(ctx.model)) {
       const summary = await portable(ctx, saved, ctx.signal);
-      if (!summary) {
-        if (!ctx.signal?.aborted) ctx.ui.notify(unavailable, 'error');
+      if (typeof summary !== 'string') {
+        if (!ctx.signal?.aborted) ctx.ui.notify(unavailable(summary), 'error');
         return ctx.abort();
       }
       message.summary = summary;
@@ -307,7 +311,7 @@ export default function checkpoints(pi: ExtensionAPI) {
     if (!ctx.model || ctx.signal?.aborted || branchChanged(ctx)) return;
     const saved = current(ctx);
     if (saved === false) {
-      ctx.ui.notify(unavailable, 'error');
+      ctx.ui.notify(unavailable(), 'error');
       return ctx.abort();
     }
     if (!saved || routeChanged(ctx)) return;
@@ -359,8 +363,8 @@ export default function checkpoints(pi: ExtensionAPI) {
     // Pi checks the threshold before it allows the failed turn to settle.
     if (reason === 'threshold' && offRetry) return { cancel: true };
     if (signal.aborted) return { cancel: true };
-    function stop() {
-      if (!signal.aborted) ctx.ui.notify(unavailable, 'error');
+    function stop(error?: Error) {
+      if (!signal.aborted) ctx.ui.notify(unavailable(error), 'error');
       // Cancelling just pre-prompt compaction lets the same prompt request a second handoff.
       if (reason !== 'manual') ctx.abort();
       return { cancel: true };
@@ -376,13 +380,15 @@ export default function checkpoints(pi: ExtensionAPI) {
     async function prepareText() {
       if (!saved || preparation.previousSummary !== deferred) return;
       const summary = await portable(ctx, saved, op.signal);
-      if (!summary || !valid()) return stop();
+      if (typeof summary !== 'string') return stop(summary);
+      if (!valid()) return stop();
       preparation.previousSummary = summary;
     }
     try {
       if (!valid()) return stop();
       if (willRetry || customInstructions || !model) return await prepareText();
-      if (saved && (saved.disabled || saved.native !== route(model))) {
+      const replay = saved && !saved.disabled && saved.native === route(model) ? saved : null;
+      if (saved && !replay) {
         const failure = await prepareText();
         if (failure) return failure;
         if (!valid() || !ctx.model || route(ctx.model) !== route(model)) return { cancel: true };
@@ -390,7 +396,7 @@ export default function checkpoints(pi: ExtensionAPI) {
       const keep = preparation.settings.keepRecentTokens;
       const prefix = nativePrefix(pi, event.branchEntries, keep, preparation.previousSummary, hidden);
       if (!prefix) return await prepareText();
-      const value = await compact(pi, ctx, model, prefix.messages, saved, keep, op.signal, prefix.note);
+      const value = await compact(pi, ctx, model, prefix.messages, replay, keep, op.signal);
       if (!valid() || !ctx.model || route(ctx.model) !== route(model) || value?.cancel) return { cancel: true };
       if (!value || 'rejected' in value) {
         if (value?.rejected && saved) {

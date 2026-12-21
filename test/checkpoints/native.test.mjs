@@ -4,7 +4,7 @@ import { calculateCost } from '@earendil-works/pi-ai';
 import { getBuiltinModel } from '@earendil-works/pi-ai/providers/all';
 import { SessionManager } from '@earendil-works/pi-coding-agent';
 import checkpoints from '../../src/checkpoints/index.ts';
-import { checkpoint, compact, deferred, route } from '../../src/checkpoints/native.ts';
+import { checkpoint, compact, deferred, rejected, route } from '../../src/checkpoints/native.ts';
 
 const anthropic = getBuiltinModel('anthropic', 'claude-opus-5-5');
 const shell = {
@@ -14,6 +14,19 @@ const shell = {
 const start = { type: 'content_block_start', index: 0, content_block: shell };
 const delta = (content, index = 0) => ({
   type: 'content_block_delta', index, delta: { type: 'compaction_delta', content, encrypted_content: 'opaque' },
+});
+
+test('a compaction complaint must be an empty failure from the signed block’s route', () => {
+  const saved = { native: route(anthropic), window: { block: shell } };
+  const reply = {
+    provider: anthropic.provider, api: anthropic.api, model: anthropic.id,
+    stopReason: 'error', content: [], errorMessage: "Input tag 'compaction' does not match",
+  };
+  assert(rejected(reply, saved));
+  for (const change of [
+    { provider: 'other' }, { api: 'other' }, { model: 'other' }, { stopReason: 'stop' },
+    { content: [{ type: 'text', text: 'Partial' }] }, { rawStopReason: 'compaction' },
+  ]) assert.equal(rejected({ ...reply, ...change }, saved), false);
 });
 
 // Feed raw events alongside the top-level usage Pi exposes on its final message.

@@ -8,6 +8,8 @@ Pi stores the conversation in a session file. The model sees only the messages i
 
 `history()` exports the branch selected in `/tree`, including messages, tool calls and results from before compaction. It omits entries explicitly discarded or replaced by a context edit on that branch. Use [Archive](archive.md) to search across sessions.
 
+For saved sessions, `PI_SESSION_FILE` in Pi’s Bash tool points to the raw session file. Unlike the transcript, it includes all branches and checkpoint data.
+
 With [Agents](agents.md#results-and-transcripts), `history({ id })` retrieves a subagent’s transcript or a parent snapshot shared at launch.
 
 Both calls return `{ path, count }`. `path` points to a read-only JSONL file in chronological order. `count` is the number of rows. The path expires when the run ends. In Code Mode, read the current branch transcript in the same script that requested it.
@@ -75,13 +77,15 @@ The Checkpoints extension uses the provider’s native compaction format when av
 | OpenAI | Responses API (`openai`) | ChatGPT sign-in (`openai`) or Codex (`openai-codex`). |
 | Anthropic | Messages API (`anthropic`) | Claude Code provider (`claude-code`) with signed compaction support, such as [pi-claude-code](https://github.com/zenworr/pi-claude-code). |
 
+An OpenAI checkpoint contains encrypted conversation state. The extension also keeps recent user prompts from the compacted portion as plain text. Pi summaries, notices and agent mail go into the compaction request but are not saved as prompts.
+
 The installed Claude Code provider handles signing. If it lacks signed compaction support, Pi uses text summaries.
 
 ### Switching models
 
 Keep Checkpoints enabled when reopening a session that uses an encrypted OpenAI checkpoint. Without the extension, Pi may see only a placeholder instead of the earlier conversation.
 
-If the next model can’t read the checkpoint and no text summary is available, Pi makes a separate request to the original model for one. That request requires access to the original provider, API, base URL and model.
+If the next model can’t read the checkpoint and no text summary is available, Pi makes a separate request to the original model for one. That request requires access to the original provider, API, base URL and model. If it fails, Pi stops the chat or compaction and shows the provider’s error when available.
 
 If a provider rejects a checkpoint, Pi can retry the failed request once with a saved text summary. Without a readable summary, Pi stops the request. Use `/tree` to resume from a point before the compaction.
 

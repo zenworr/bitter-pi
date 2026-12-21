@@ -508,6 +508,28 @@ for (const provider of ['openai', 'openai-codex']) {
   });
 }
 
+test('Codex retains only Pi user prompts across cuts, not summaries, notices or mail', async t => {
+  const f = await fixture(t, codex, {
+    enabled: false,
+    extraInput: [{ type: 'reasoning', encrypted_content: 'retained' }],
+  });
+  f.sm.appendCompaction('Old text summary', f.old, 100);
+  f.sm.appendCustomMessageEntry('subagent-notification', 'Agent completed', true);
+  f.sm.appendCustomMessageEntry('bitter-pi:mail', 'Incoming mail', true);
+  f.sm.appendMessage(user([...text('First part'), ...text('Second part')]));
+  f.sm.appendMessage(assistant(codex, 'Retained answer. '.repeat(24)));
+  const first = await f.session.compact();
+  assert.match(JSON.stringify(f.native[0].request), /Old text summary.*Agent completed.*Incoming mail/);
+  const prompts = ['Old evidence A820', 'Next task', 'First part', 'Second part'];
+  const texts = cut => cut.details.window.users.flatMap(u => u.content.map(p => p.text));
+  assert.deepEqual(texts(first), prompts);
+  f.sm.appendMessage(user('Follow-up'));
+  f.sm.appendMessage(assistant(codex, 'More work. '.repeat(24)));
+  const second = await f.session.compact();
+  assert.deepEqual(texts(second), [...prompts, 'Follow-up']);
+  assert.doesNotMatch(JSON.stringify(f.native[1].request), /Old text summary|Agent completed|Incoming mail/);
+});
+
 for (const enabled of [true, false]) {
   test(`Codex: only the injected reminder is excluded from prompt replay (history ${enabled})`, async t => {
     const reminder = 'The history tool includes messages and tool results from before compaction.';
@@ -540,6 +562,16 @@ test('a transcript tool requiring an agent ID does not imply access to pre-compa
   }
   assert.equal(f.native.length, 2);
   assert.doesNotMatch(JSON.stringify(f.native[1].request), /The history tool includes/);
+});
+
+test('prompt replay stops at an image, keeping only newer text', async t => {
+  const f = await fixture(t, codex, { enabled: false });
+  await f.session.compact();
+  f.sm.appendMessage(user([...text('Picture'), { type: 'image', mimeType: 'image/png', data: 'image-data' }]));
+  f.sm.appendMessage(user('After image'));
+  f.sm.appendMessage(assistant(codex, 'Retained answer. '.repeat(24)));
+  const { details } = await f.session.compact();
+  assert.deepEqual(details.window.users, [{ role: 'user', content: [{ type: 'input_text', text: 'After image' }] }]);
 });
 
 test('prompt replay respects zero, short tails, small windows and the default budget', async (t) => {
@@ -717,7 +749,8 @@ test('anthropic: a repeated cut summarizes the signed block outside message thre
   await f.session.compact();
   f.sm.appendMessage(user('Earlier note'));
   f.sm.appendMessage(assistant(anthropic, 'Another answer. '.repeat(24)));
-  await f.session.compact();
+  const second = await f.session.compact();
+  assert.deepEqual(second.details.window.block, block);
   assert.equal(f.native.length, 2);
   assert.deepEqual(f.native[1].request.messages[0].content[0], block);
   for (const n of f.native) assert.deepEqual(n.request.betas, ['base', 'compact-2026-09-04']);
@@ -952,6 +985,27 @@ test('a cached handoff works without access to the source model', async t => {
   assert.doesNotMatch(JSON.stringify(f.sent[0]), /encrypted-test|native checkpoint/);
 });
 
+test('a usage limit on the source model explains why chat and manual compaction stop', async t => {
+  const notices = [];
+  const reason = 'You have hit your ChatGPT usage limit.';
+  const f = await fixture(t, codex, {
+    enabled: false,
+    ui: { setWorkingMessage() {}, notify: (message, level) => notices.push({ message, level }) },
+    handoff: m => failure(m, reason),
+  });
+  await f.session.compact();
+  const next = await f.reopen(claude);
+  await next.prompt('Switch.');
+  await assert.rejects(next.compact('only files'), /cancelled/i);
+  assert.equal(f.handoffs.length, 2);
+  assert.equal(f.sent.length, 0);
+  assert.equal(notices.length, 2);
+  for (const { message, level } of notices) {
+    assert.equal(level, 'error');
+    assert(message.includes(reason), message);
+  }
+});
+
 for (const mode of ['missing', 'unconfigured', 'rejected', 'authentication failed', 'wrong response route', 'wrong responder', 'placeholder']) {
   test(`source handoff: ${mode} stops before the destination request`, async (t) => {
     const notices = [];
@@ -975,6 +1029,8 @@ for (const mode of ['missing', 'unconfigured', 'rejected', 'authentication faile
     assert.equal(f.sent.length, 0);
     assert.equal(notices.at(-1).level, 'error');
     assert.match(notices.at(-1).message, /checkpoint unavailable/i);
+    if (mode === 'authentication failed') assert.match(notices.at(-1).message, /401 Unauthorized/);
+    if (mode === 'rejected') assert.match(notices.at(-1).message, /invalid_encrypted_content/);
     assert(!next.sessionManager.getBranch().some(e => e.customType === 'native-compaction:handoff'));
     const original = await f.reopen(codex);
     await original.prompt('Return.');
@@ -1046,10 +1102,15 @@ for (const mode of ['cached handoff', 'second rejection', 'above threshold']) {
 }
 
 const invalidSignature = '400 Invalid compaction signature';
-for (const model of [claude, anthropic]) {
-  test(`${model.provider}: rejected signed chat resumes once with the saved text`, async (t) => {
+for (const [model, reason] of [
+  [claude, 'Claude Code request lost a compaction block in user message 0'],
+  [claude, 'tool_changes: tool_reference_unresolved'],
+  [claude, invalidSignature],
+  [anthropic, invalidSignature],
+]) {
+  test(`${model.provider}: signed chat resumes once with saved text after ${reason}`, async (t) => {
     const f = await fixture(t, model, {
-      answer: (m, _, n) => n === 1 ? failure(m, invalidSignature) : assistant(m, 'Recovered'),
+      answer: (m, _, n) => n === 1 ? failure(m, reason) : assistant(m, 'Recovered'),
     });
     await f.session.compact();
     const next = await f.reopen(model);
@@ -1237,13 +1298,17 @@ for (const mode of ['missing metadata', 'empty item', 'missing summary', 'differ
   });
 }
 
-test('an absent tail boundary cannot make an archived edit look safe', async (t) => {
-  const f = await fixture(t, codex);
+test('an absent tail boundary stops chat and explains the unavailable checkpoint', async (t) => {
+  const notices = [];
+  const f = await fixture(t, codex, { ui: { notify: (message, level) => notices.push({ message, level }) } });
   const { details } = await f.session.compact();
   f.sm.appendCompaction(deferred, 'missing-id', 100, details);
   f.sm.appendContextEdit(f.old, null);
   const next = await f.reopen(codex);
   await next.prompt('continue');
+  assert.equal(notices.length, 1);
+  assert.equal(notices.at(-1).level, 'error');
+  assert.match(notices.at(-1).message, /checkpoint unavailable/i);
   assert.equal(f.sent.length + f.handoffs.length, 0);
 });
 

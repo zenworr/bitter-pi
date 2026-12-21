@@ -12,6 +12,7 @@ import {
   DEFAULT_COMPACTION_SETTINGS,
   sessionEntryToContextMessages,
   type CompactionEntry,
+  type ContextWithSystemEvent,
   type ExtensionAPI,
   type ExtensionContext,
 } from '@earendil-works/pi-coding-agent';
@@ -112,12 +113,12 @@ export function readable(text: unknown): text is string {
 
 // Only attribute a provider validation error to a checkpoint actually sent.
 export function rejected(message: AssistantMessage, saved: Details) {
-  if (message.stopReason !== 'error' || message.content.length) return false;
+  if (message.stopReason !== 'error' || message.rawStopReason === 'compaction' || message.content.length) return false;
   const [provider, api, , model] = JSON.parse(saved.native);
   if (message.provider !== provider || message.api !== api || message.model !== model) return false;
   const error = message.errorMessage ?? '';
   if ('item' in saved.window) return /\binvalid_encrypted_content\b|encrypted content.{0,80}could not be verified/i.test(error);
-  return /tool_changes\b.*tool_reference_unresolved|\b(?:invalid|expired) compaction (?:block|signature)\b|compaction.{0,40}invalid signature/i.test(error);
+  return /tool_changes\b.*tool_reference_unresolved|\bcompaction\b/i.test(error);
 }
 
 // Match Pi's summary, not a user message another extension may have prepended.
@@ -150,10 +151,12 @@ export function restore(pi: ExtensionAPI, payload: unknown, model: Model<Api>, s
   }
 }
 
+type Messages = ContextWithSystemEvent['messages'];
+
 // Direct registry requests bypass Pi's image filter.
-function withoutImages(message: Message): Message {
-  if ((message.role !== 'user' && message.role !== 'toolResult') || typeof message.content === 'string')
-    return message;
+function withoutImages(message: Messages[number]): Messages[number] {
+  if (message.role !== 'user' && message.role !== 'toolResult' && message.role !== 'custom') return message;
+  if (typeof message.content === 'string') return message;
   if (!message.content.some((c) => c.type === 'image')) return message;
   const content = message.content.map((c) =>
     c.type === 'image' ? { type: 'text' as const, text: 'Image reading is disabled.' } : c,
@@ -161,16 +164,26 @@ function withoutImages(message: Message): Message {
   return { ...message, content };
 }
 
-// Walk only as far as the retention budget allows, including on repeated cuts.
-function recentUsers(input: Input, budget: number, note?: User) {
+// Pi also sends summaries, notices and mail as user messages on the wire.
+// Walk the unconverted prefix first, then the previous window, newest first.
+function recentUsers(messages: Messages, previous: User[], budget: number) {
   const users: User[] = [];
-  for (let i = input.length - 1; i >= 0; i--) {
-    const user = input[i];
-    if (!isUser(user) || user === note) continue;
-    if (user.content.some((p) => p.type !== 'input_text')) break;
+  function keep(user: User) {
     budget -= Math.ceil(user.content.reduce((n, p) => n + (p.text?.length ?? 0), 0) / 4);
-    if (budget < 0) break;
+    if (budget < 0) return false;
     users.push(user);
+    return true;
+  }
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i];
+    if (m.role !== 'user') continue;
+    const parts = typeof m.content === 'string' ? [{ type: 'text' as const, text: m.content }] : m.content;
+    if (!parts.every(p => p.type === 'text')) return users.reverse();
+    const content = parts.map(p => ({ type: 'input_text', text: p.text.toWellFormed() }));
+    if (content.length && !keep({ role: 'user', content })) return users.reverse();
+  }
+  for (let i = previous.length - 1; i >= 0; i--) {
+    if (!keep(previous[i])) break;
   }
   return users.reverse();
 }
@@ -280,10 +293,10 @@ export async function handoff(
       },
     },
   );
-  if (rejected(result, { native, window })) return false;
+  if (rejected(result, { native, window })) return { rejected: result.errorMessage };
   const summary = contentText(result.content, '').trim();
   if (result.stopReason !== 'stop' || !readable(summary) || result.content.some((c) => c.type === 'toolCall'))
-    throw new Error('Incomplete handoff');
+    throw new Error(result.errorMessage || 'Incomplete handoff');
   return summary;
 }
 
@@ -291,42 +304,32 @@ export async function compact(
   pi: ExtensionAPI,
   ctx: ExtensionContext,
   model: Model<Api>,
-  messages: Message[],
+  messages: Messages,
   previous: ReturnType<typeof checkpoint>,
   keep: number,
   signal: AbortSignal,
-  historyNote?: string,
 ) {
   let item: Item | undefined;
   let block: Block | undefined;
   let blockIndex: number | undefined;
-  let users: User[] = [];
   let inserted: ReturnType<typeof restore> = undefined;
   const prefix = pi.getSettings().images?.blockImages ? messages.map(withoutImages) : messages;
-  const result = await request(pi, ctx, model, prefix, {
+  const earlier = previous && 'item' in previous.window ? previous.window.users : [];
+  // Allow one extra tail of prompts across cuts without inflating the default replay budget.
+  const allowance = Math.min(2 * keep, DEFAULT_COMPACTION_SETTINGS.keepRecentTokens, Math.floor(model.contextWindow / 10));
+  const users = keep > 0 && (model.provider === 'openai' || model.provider === 'openai-codex')
+    ? recentUsers(prefix, earlier, Math.max(keep, allowance)) : [];
+  const result = await request(pi, ctx, model, convertToLlm(prefix), {
     signal,
     reasoning: ctx.thinkingLevel === 'off' ? undefined : ctx.thinkingLevel,
     sessionId: ctx.sessionManager.getSessionId(),
     onPayload(payload) {
       const body = payload as Request;
-      // The note follows the summary, before any user prompts. Identify it before
-      // restore inserts older prompts: identical text from a user must still replay.
-      const note = historyNote ? body.input?.find((x): x is User =>
-        isUser(x) && x.content.length === 1 && x.content[0].text === historyNote) : undefined;
       inserted = restore(pi, payload, model, previous);
       if (inserted === false) throw new Error('Missing checkpoint position');
       if (body.messages) addCompactionBeta(body);
       if (body.frames || body.messages) return { ...body, compaction: { type: 'summarize' } };
       if (!body.input) throw new Error('Missing Responses input');
-      // Allow one extra tail of prompts across cuts without inflating the default replay budget.
-      if (keep > 0) {
-        const allowance = Math.min(
-          2 * keep,
-          DEFAULT_COMPACTION_SETTINGS.keepRecentTokens,
-          Math.floor(model.contextWindow / 10),
-        );
-        users = recentUsers(body.input, Math.max(keep, allowance), note);
-      }
       return { ...body, input: [...body.input, { type: 'compaction_trigger' }] };
     },
     onProviderStreamEvent(data) {
