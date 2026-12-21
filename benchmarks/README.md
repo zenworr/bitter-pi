@@ -1,6 +1,6 @@
 # Performance benchmarks
 
-The main benchmark opens a saved conversation in Pi’s terminal and keeps typing while subagents and jobs run. It uses the packed extensions, the Pi CLI, real files and real processes. A scripted model and a simulated browser keep network and inference time out of the results. For tool selection and task accuracy, see [Model evaluations](../evals/README.md).
+The main benchmark opens a saved conversation in Pi’s terminal and keeps typing while subagents and jobs run. It uses the packed extensions, the Pi CLI, real files and real processes. A scripted model and a simulated browser keep network and inference time out of the results. For task accuracy, see [Model evaluations](../evals/README.md).
 
 ## Terminal responsiveness
 
@@ -14,26 +14,27 @@ The main benchmark opens a saved conversation in Pi’s terminal and keeps typin
 
 The scripted provider releases all 760 initial replies at once after the foreground edit. The worst stall in this test reflects a synchronized burst, not the delay to expect from replies arriving separately. The Bash jobs wait for input rather than saturating every CPU. The compactions are saved records, not 1,800 new summarization requests.
 
-### Smoke results
+### Stress results
 
-[Recorded runs](results/terminal.jsonl) use the same harness on Linux with Node.js 24.8.0, Pi 1.10.0, an Intel Core i7-13700K and 32 GiB of RAM. The reference is v1.1.2 (`ebd0322`); the candidate is 1.1.3 (`3d6d3b6`). Each run opens a 6.62 MB session with 844 entries, four compactions and 16 saved results. These are individual observations, not estimates for the stress workload.
+[Recorded runs](results/terminal.jsonl) compare 1.1.2 (`ebd0322`) with the 1.2.0 release candidate (`d9969fb`) on Linux with Node.js 24.22.3, Pi 1.10.0, an Intel Core i7-13700K and 32 GiB of RAM. Both versions use the same named 4.12 GB fixture and benchmark code.
 
-**Opening the session.** Stock Pi and both idle Bitter Pi configurations run Code Mode and read the same file once. Idle means all nine Bitter Pi extensions are loaded but no agents or jobs run. Each configuration starts with its own empty TypeScript transform cache and reuses it on the repeat launch.
+**Opening the session.** Stock Pi and both idle configurations run Code Mode and read the same file. Idle means all nine extensions are loaded but no agents or jobs run. Each configuration starts with an empty TypeScript transform cache. Repeat times are the median of two more launches, each in a fresh process.
 
-| Configuration | First launch | Repeat launch | Pi peak RSS, first / repeat |
+| Configuration | First launch | Repeat launch | Peak RSS |
 | --- | ---: | ---: | ---: |
-| Stock Pi | 384 ms | 313 ms | 206 / 200 MiB |
-| Idle Bitter Pi 1.1.2 | 736 ms | 353 ms | 341 / 206 MiB |
-| Idle Bitter Pi 1.1.3 | 761 ms | 348 ms | 338 / 209 MiB |
+| Stock Pi | 7.35 s | 7.28 s | 4,579 MiB |
+| Idle Bitter Pi 1.1.2 | 7.78 s | 7.37 s | 4,662 MiB |
+| Idle release candidate | 7.69 s | 7.32 s | 4,619 MiB |
 
-**Running 14 tasks.** Six agents, seven Bash jobs and one JavaScript job run together. Each pair shows the first run and the repeat.
+**Running 1,000 tasks.** The terminal responded sooner during the burst, though the whole workload took about 3% longer. These are medians of three runs, except for peak memory, which is the highest reading.
 
-| Measurement | 1.1.2 | 1.1.3 |
+| Measurement | 1.1.2 | Release candidate |
 | --- | ---: | ---: |
-| Work and recovery | 338 / 316 ms | 344 / 319 ms |
-| CPU time | 1,671 / 1,020 ms | 1,681 / 1,010 ms |
-| Pi peak RSS | 390 / 274 MiB | 388 / 274 MiB |
-| Longest event-loop stall | 52 / 32 ms | 56 / 31 ms |
+| Work and recovery | 13.37 s | 13.71 s |
+| CPU time | 24.73 s | 25.19 s |
+| Pi peak RSS | 5,165 MiB | 5,159 MiB |
+| Longest wait for a screen update during work | 2,147 ms | 1,153 ms |
+| Longest event-loop stall | 2,310 ms | 887 ms |
 
 ### What CI checks
 
