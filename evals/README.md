@@ -1,6 +1,6 @@
 # Model evaluations
 
-The suite measures [tool selection](#tool-selection), [retrieval after compaction](#retrieval-after-compaction) and [task continuity across models](#model-switching). For runtime performance, see the [benchmarks](../benchmarks/README.md).
+The suites measure [retrieval after compaction](#retrieval-after-compaction) and [task continuity across models](#model-switching). For runtime performance, see the [benchmarks](../benchmarks/README.md).
 
 ## Offline checks
 
@@ -15,23 +15,17 @@ npm run eval
 
 After two compactions, the [evidence test](evidence.mjs) uses [History](../docs/context.md#history) to identify a failing suite, its exit code and the first successful retry, if any. The script must handle out-of-order results and ignore abandoned branches. The test asserts that serialized messages sent to the simulated provider stay within 24 KiB. That’s not a History output limit.
 
+The [continuation case](continue/) tests a real code change after compaction. Its offline check needs Git history and runs separately:
+
+```sh
+bash evals/continue/check.sh
+```
+
 ## Live evaluations
 
 **Live runs can incur charges.** Replace `PROVIDER/MODEL` with a built-in Pi model ID. The runners use Pi’s usual provider credentials. They print one JSON record per case and a final aggregate record, without saving model replies.
 
-Append case IDs to select a subset or omit them to run the full group. For tool selection and model switching, [design](design/) contains development cases and [holdout](holdout/) contains separate cases for comparison. Both sets, including their answer keys, are public. The case files list the IDs.
-
-### Tool selection
-
-Each case asks for one direct tool call. The runner supplies Pi’s tool definitions but never executes the proposal. An equivalent Code Mode program fails the check.
-
-```sh
-node evals/run.mjs tools design --live PROVIDER/MODEL branch
-```
-
-`branch` expects `history()` for the current branch. In `handoff`, a delegated agent already has access to a parent snapshot. In `dispatch`, the model must launch a new agent with `inherit_context: true`.
-
-`rightTool` means the model proposed exactly one call with the expected name. `exact` also requires a `toolUse` or `stop` finish, valid arguments and a match after [normalization](score.mjs). For example, `wait` accepts `completionOf` IDs in any order.
+Append case IDs to select a subset or omit them to run the full group. For model switching, [design](design/) contains development cases and [holdout](holdout/) contains separate cases for comparison. Both sets, including their answer keys, are public. The case files list the IDs.
 
 ### Retrieval after compaction
 
@@ -50,7 +44,7 @@ The runner serves a virtual transcript and, in some cases, a ticket. It never op
 The source model creates one native checkpoint and writes two handoff summaries from it, one with the [Checkpoints prompt](../src/checkpoints/native.ts) (`current`) and one with a [comparison prompt](continuation.mjs) (`baseline`). The reader answers the same question separately from each summary. The baseline goes first for odd-numbered case IDs, the current prompt for even ones.
 
 ```sh
-node evals/run.mjs continuation holdout --live openai-codex/MODEL --reader PROVIDER/MODEL h01
+node evals/run.mjs holdout --live openai-codex/MODEL --reader PROVIDER/MODEL h01
 ```
 
 The source must be an `openai` or `openai-codex` Responses model with native compaction. Omit `--reader` to use the source for both roles. The [long cases](long/continuation.json) add simulated logs **and** use a shorter baseline prompt, so comparisons with the other sets don’t isolate conversation length.
@@ -61,7 +55,6 @@ The summary that yields more correct fields wins. For `correct`, the scorer conv
 
 | Evaluation | Requests per case | Timeout per request | Output token limit per request |
 | --- | ---: | ---: | ---: |
-| Tool selection | 1 | 60 s | 4,096 |
 | Retrieval | Up to 5 with the reminder and 5 without | 45 s | 1,024 |
 | Model switching | 5 | 60 s | 20,000 for compaction, 4,096 otherwise |
 

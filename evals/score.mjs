@@ -1,41 +1,4 @@
 import { isDeepStrictEqual } from 'node:util';
-import { Check } from 'typebox/value';
-
-function normalize(name, args) {
-  if (name === 'agent_run') {
-    delete args.description; // UI only; required by the schema
-    if (args.resume) {
-      delete args.subagent_type; // ignored on resume
-    } else args.subagent_type = args.subagent_type?.toLowerCase();
-    if (args.isolated === false) delete args.isolated;
-    if (args.inherit_context === false) delete args.inherit_context;
-    if (args.notify === true) delete args.notify;
-  }
-  if (name === 'wait' && args.completionOf) {
-    if (args.mode === 'all') delete args.mode;
-    args.completionOf = [args.completionOf].flat().sort();
-  }
-  if (name === 'job_run') {
-    if (args.notify === false) delete args.notify;
-    if (args.stdin === false) delete args.stdin;
-  }
-  return args;
-}
-
-export function choice({ id, call }, calls, tools) {
-  if (calls.length !== 1 || calls[0]?.name !== call.name) return false;
-  const tool = tools.find(t => t.name === call.name);
-  const args = structuredClone(calls[0].arguments);
-  if (!tool || !Check(tool.parameters, args)) return false;
-  const gold = structuredClone(call.arguments);
-  if (call.name === 'job_run') {
-    if (args.label && /[\x00-\x1f\x7f-\x9f]/.test(args.label)) return false;
-    if (gold.label === undefined) delete args.label;
-  }
-  if (id === 'dispatch' && ['example/terra', 'example/astra'].includes(args.model)) delete args.model;
-  if (args.name && ['terra', 'astra'].includes(id) && /^[a-zA-Z0-9_-]+$/.test(args.name)) delete args.name;
-  return isDeepStrictEqual(normalize(call.name, args), normalize(call.name, gold));
-}
 
 export function grade(expected, text) {
   let value;

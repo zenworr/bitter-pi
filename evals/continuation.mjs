@@ -5,7 +5,7 @@ import { grade } from './score.mjs';
 
 const minimal = 'Write a concise handoff so another agent can continue without the original conversation. Do not execute tasks.';
 const baseline = 'Write a concise handoff to continue this session. Preserve requests, constraints, decisions, files, progress and remaining work. Quote exact identifiers with their sources, including unverified reports. Do not execute tasks.';
-export const user = content => ({ role: 'user', content, timestamp: Date.now() });
+const user = content => ({ role: 'user', content, timestamp: Date.now() });
 
 // Reproduce unrelated comparison logs without checking in 120 KB of repetition.
 export function expand(row) {

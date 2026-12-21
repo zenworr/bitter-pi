@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { fauxAssistantMessage } from '@earendil-works/pi-ai';
 import { pair } from './continuation.mjs';
-import { choice, grade } from './score.mjs';
+import { grade } from './score.mjs';
 
 // Exercise native.ts down to the Responses payload hooks, without any provider.
 async function checkPair(row) {
@@ -46,7 +46,7 @@ async function checkPair(row) {
   assert.equal(Object.values(scores).filter(s => s.malformed).length, 1);
 }
 
-export async function check(load, surface) {
+export async function check(load) {
   const partial = grade({ count: '2', action: 'report' }, '{"count":2,"action":"retry"}');
   assert.equal(partial.correct, 1);
   assert.deepEqual(partial.missed, ['action']);
@@ -55,56 +55,15 @@ export async function check(load, surface) {
   assert.deepEqual(decision.unknown, ['sent']);
   assert.deepEqual(decision.contradicted, ['ready']);
   const ids = new Set();
-  const long = load('continuation', 'long');
-  assert.equal(long.length, 6);
-  for (const row of long) {
-    assert(JSON.stringify(row.turns).length >= 20_000 && !ids.has(row.id));
-    ids.add(row.id);
-    await checkPair(row);
-  }
-  console.log('long: checked ' + long.length + ' continuation pairs offline');
-  for (const split of ['design', 'holdout']) {
-    const tools = load('tools', split), pairs = load('continuation', split);
-    assert.deepEqual([tools.length, pairs.length], split === 'design' ? [16, 6] : [15, 4]);
-    for (const { id } of [...tools, ...pairs]) {
-      assert(id && !ids.has(id), id);
-      ids.add(id);
+  for (const [split, count] of [['design', 6], ['holdout', 4], ['long', 6]]) {
+    const pairs = load(split);
+    assert.equal(pairs.length, count);
+    for (const row of pairs) {
+      assert(row.id && !ids.has(row.id), row.id);
+      ids.add(row.id);
+      if (split === 'long') assert(JSON.stringify(row.turns).length >= 20_000);
+      await checkPair(row);
     }
-    for (const row of tools) {
-      const { id, call } = row, args = call.arguments;
-      const matches = (...calls) => choice(row, calls, surface(id).tools);
-      const change = patch => matches({ ...call, arguments: { ...args, ...patch } });
-      assert(matches(call), id);
-      for (const key of ['id', 'after', 'label', 'session', 'command', 'prompt', 'messageFrom', 'input', 'to', 'resume']) {
-        if (args[key]) assert(row.prompt.includes(args[key]), id + ':' + key);
-      }
-      assert(!matches() && !matches(call, call) && !matches({ ...call, name: 'codemode' }), id);
-      assert(!change({ unexpected: true }), id);
-      for (const key of Object.keys(args)) assert(!change({ [key]: args[key] === null ? '' : null }), id + ':' + key);
-      if (call.name === 'agent_run') {
-        const { subagent_type, ...withoutProfile } = args;
-        assert.equal(matches({ ...call, arguments: withoutProfile }), !!args.resume);
-      }
-      if (id === 'join') assert(change({ mode: 'all', completionOf: ['cli-docs', 'api-docs'] }) && !change({ mode: 'any' }));
-      if (args.id) assert(!change({ id: args.id + '0' }), id);
-      if (call.name === 'agent_run') assert(!change({ notify: args.notify === false }), id);
-      if (call.name === 'job_run') {
-        assert(!change({ notify: !args.notify }), id);
-        assert(!change({ stdin: !args.stdin }), id);
-        assert(!change({ timeoutSeconds: (args.timeoutSeconds ?? 0) + 1 }), id);
-        assert(!change({ label: 'bad\nlabel' }), id);
-        assert.equal(change({ label: 'build' }), !args.label, id);
-        if (id === 'quiet') assert(change({ notify: false }));
-      }
-      if (call.name === 'wait') {
-        assert(!change({ timeout_ms: (args.timeout_ms ?? 0) + 1 }), id);
-        assert(!change({ messageFrom: 'other' }), id);
-        assert(!change({ completionOf: 'other' }), id);
-      }
-      if (id === 'saved') assert(!change({ id: 'one' }));
-      if (id === 'terra') assert(!change({ model: 'example/astra' }));
-    }
-    for (const row of pairs) await checkPair(row);
-    console.log(split + ': checked ' + tools.length + ' choices and ' + pairs.length + ' continuation pairs offline');
+    console.log(split + ': checked ' + pairs.length + ' continuation pairs offline');
   }
 }
