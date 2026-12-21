@@ -1,4 +1,4 @@
-import { getCurrentTools, isRetryableAssistantError, registerSessionResourceCleanup, toToolDeclaration } from '@earendil-works/pi-ai';
+import { getCurrentTools, registerSessionResourceCleanup, toToolDeclaration } from '@earendil-works/pi-ai';
 import {
   buildSessionProjection,
   estimateTokens,
@@ -184,10 +184,10 @@ export default function checkpoints(pi: ExtensionAPI) {
   function cancel() {
     lifetime.abort();
     lifetime = new AbortController();
+    inserted = undefined;
     clearRetry();
   }
   function clearRetry() {
-    inserted = undefined;
     offRetry?.();
     offRetry = undefined;
   }
@@ -302,8 +302,9 @@ export default function checkpoints(pi: ExtensionAPI) {
       message.summary = summary;
     }
   });
+  pi.on('agent_settled', clearRetry);
   pi.on('turn_start', (_, ctx) => {
-    clearRetry();
+    inserted = undefined;
     preparedLeaf = ctx.sessionManager.getLeafId();
     turnRoute = ctx.model && route(ctx.model);
   });
@@ -347,19 +348,22 @@ export default function checkpoints(pi: ExtensionAPI) {
         const saved = current(ctx);
         if (event.outcome !== 'error' || event.message !== message || last?.id !== event.messageEntryId ||
             !ctx.model || route(ctx.model) !== turnRoute || !saved || saved.id !== id) return;
-        const disable = { type: 'custom' as const, customType: rejectedType, data: { id } };
-        // Pi owns transient retries, including the context edit and cancellation.
-        if (isRetryableAssistantError(message)) return { entries: [...event.entries, disable] };
-        ctx.ui.notify('Provider rejected the checkpoint. Retrying once with text.', 'warning');
-        // A queued turn clears this hook at turn_start. Otherwise Pi needs an
-        // explicit continuation because it ends the agent loop on errors.
+        // Pi omits its own retry attempts, including cancelled ones. Only edit
+        // a failure still in context; a queued turn may already have used text.
         offRetry = pi.on('agent_before_settle', (event, ctx) => {
           clearRetry();
           const saved = current(ctx);
-          if (event.outcome === 'error' && ctx.model && route(ctx.model) === turnRoute &&
-              saved && saved.id === id && saved.disabled) return { continue: true };
+          if (!ctx.model || route(ctx.model) !== turnRoute || !saved || saved.id !== id || !saved.disabled) return;
+          const failed = event.context.contextEntries.findLast(e => e.sourceEntry.id === last.id);
+          if (failed?.messages[0] !== message) return;
+          const retry = event.outcome === 'error' && inserted?.id === id;
+          if (retry) ctx.ui.notify('Provider rejected the checkpoint. Retrying once with text.', 'warning');
+          return {
+            entries: [...event.entries, { type: 'context_edit', targetId: last.id, replacement: null }],
+            continue: retry || event.continue,
+          };
         });
-        return { entries: [...event.entries, disable, { type: 'context_edit', targetId: last.id, replacement: null }] };
+        return { entries: [...event.entries, { type: 'custom', customType: rejectedType, data: { id } }] };
       });
     }
   });
@@ -367,7 +371,7 @@ export default function checkpoints(pi: ExtensionAPI) {
   pi.on('session_before_compact', async (event, ctx) => {
     const { preparation, signal, customInstructions, willRetry, reason } = event;
     // Pi checks the threshold before it allows the failed turn to settle.
-    if (reason === 'threshold' && offRetry) return { cancel: true };
+    if (reason === 'threshold' && offRetry && inserted) return { cancel: true };
     if (signal.aborted) return { cancel: true };
     function stop(error?: Error) {
       if (!signal.aborted) ctx.ui.notify(unavailable(error), 'error');

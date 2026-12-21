@@ -1199,6 +1199,33 @@ for (const [cancel, reason] of [
   });
 }
 
+for (const steer of [false, true]) {
+  test(`signed rejection after Pi exhausts retries recovers once (steer: ${steer})`, async t => {
+    const f = await fixture(t, claude, {
+      answer(m, _, n) {
+        if (n === 1) return failure(m, '503 Service Unavailable');
+        if (n === 2) {
+          if (steer) void next.steer('Queued note');
+          return failure(m, '500 Internal Server Error: invalid compaction signature');
+        }
+        return assistant(m, 'Recovered');
+      },
+    });
+    await f.session.compact();
+    const next = await f.reopen(claude);
+    await next.prompt('Resume signed turn.');
+    assert.deepEqual(f.sent.map(r => JSON.stringify(r).includes('signed-test')), [true, true, false]);
+    assert.match(JSON.stringify(f.sent[2]), /portable handoff.*Resume signed turn/);
+    if (steer) assert.equal(f.sent[2].frames.at(-1).message.content[0].text, 'Queued note');
+    const reopened = await f.reopen(claude);
+    assert(!reopened.messages.some(m => m.stopReason === 'error'));
+    assert.deepEqual(reopened.messages.at(-1).content, text('Recovered'));
+    const edits = reopened.sessionManager.getBranch().filter(e => e.type === 'context_edit');
+    assert.equal(edits.length, 2);
+    assert.notEqual(edits[0].targetId, edits[1].targetId);
+  });
+}
+
 const invalidSignature = '400 Invalid compaction signature';
 for (const [model, reason] of [
   [claude, lostBlock],
