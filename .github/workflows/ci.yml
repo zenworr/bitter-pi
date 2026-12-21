@@ -29,6 +29,10 @@ jobs:
       - name: Check locked Pi
         run: npm run check
       - run: python3 -W error test/browser/host.py
+        timeout-minutes: 2
+      - name: Browser helper on Python 3.9.6
+        timeout-minutes: 2
+        run: docker run --rm -v "$PWD:/repo:ro" -w /repo python:3.9.6-slim python -W error test/browser/host.py
       - run: npm run bench
       - run: node benchmarks/work.mjs --smoke
       - run: node benchmarks/browser.mjs --smoke
@@ -51,7 +55,8 @@ jobs:
           npm install --ignore-scripts --no-save @earendil-works/pi-{agent-core,ai,coding-agent,tui}@latest
           node --input-type=module -e "import { VERSION } from '@earendil-works/pi-coding-agent'; console.log('Testing Pi', VERSION)"
           npm run check
-          npm run e2e:jobs
+      - run: npm run e2e:jobs
+        timeout-minutes: 6
 
   performance:
     runs-on: ubuntu-latest
@@ -113,6 +118,7 @@ jobs:
           node-version: 24
       - run: npm ci --ignore-scripts
       - name: Browser with Chrome for Testing
+        timeout-minutes: 6
         if: runner.os == 'macOS'
         run: |
           if [ "$(uname -m)" = arm64 ]; then
@@ -127,12 +133,15 @@ jobs:
           echo "$sha  $archive" | shasum -a 256 -c -
           unzip -q "$archive" -d "$RUNNER_TEMP"
           node test/browser/live.mjs "$RUNNER_TEMP/chrome-$platform/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"
+      - name: Browser helper on macOS
+        if: runner.os == 'macOS'
+        timeout-minutes: 2
+        run: /usr/bin/python3 -W error test/browser/host.py
       - name: Check all extensions on macOS
         if: runner.os == 'macOS'
-        run: |
-          python3 -W error test/browser/host.py
-          npm run check
+        run: npm run check
       - name: Jobs RPC and TUI with the bundled Pi CLI
+        timeout-minutes: 6
         if: runner.os != 'Windows'
         run: PI_CLI="$PWD/node_modules/.bin/pi" npm run e2e:jobs
       - if: runner.os == 'Windows'

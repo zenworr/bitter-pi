@@ -5,6 +5,7 @@ import struct
 import sys
 import subprocess
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -14,7 +15,7 @@ HOST = Path(__file__).resolve().parents[2] / "src/browser/bitter-browser"
 class Registration(unittest.TestCase):
     def test_registration_is_exclusive_and_matches_the_unpacked_extension(self):
         with tempfile.TemporaryDirectory() as profile:
-            register = [HOST, "register", profile]
+            register = [sys.executable, HOST, "register", profile]
             proc = subprocess.run(register, capture_output=True, check=True, text=True)
             target = Path(profile) / "NativeMessagingHosts/org.bitter_browser.host.json"
             manifest = json.loads(target.read_text())
@@ -31,7 +32,7 @@ class Registration(unittest.TestCase):
     def test_missing_data_directory(self):
         with tempfile.TemporaryDirectory() as root:
             missing = Path(root).resolve() / "missing"
-            proc = subprocess.run([HOST, "register", missing], capture_output=True, text=True)
+            proc = subprocess.run([sys.executable, HOST, "register", missing], capture_output=True, text=True)
             self.assertNotEqual(proc.returncode, 0)
             self.assertEqual(proc.stderr.strip(), f"Browser data directory not found: {missing}")
             self.assertFalse(missing.exists())
@@ -46,7 +47,7 @@ class Host(unittest.TestCase):
             runtime /= "Library/Caches"
         self.path = runtime / "bitter-browser/control.sock"
         self.host = subprocess.Popen(
-            [HOST, "chrome-extension://fixture/"],
+            [sys.executable, HOST, "chrome-extension://fixture/"],
             env={"HOME": temp.name, "XDG_RUNTIME_DIR": temp.name},
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
@@ -124,6 +125,22 @@ class Host(unittest.TestCase):
         self.deliver(a, {"id": 1, "result": "late"})
         self.deliver(b, {"id": 1, "result": "connected"})
         self.expect(second, {"id": 1, "result": "connected"})
+
+    def test_two_clients_while_browser_stops_reading(self):
+        clients = [self.connect(), self.connect()]
+        expression = "x" * 300000
+        for rid, client in enumerate(clients):
+            request = {"id": rid, "method": "Runtime.evaluate", "params": {"expression": expression}}
+            client.write(json.dumps(request).encode() + b"\n")
+            client.flush()
+        # Leave stdout full so both clients reach drain(). Neither should disconnect.
+        time.sleep(0.2)
+        for _ in clients:
+            channel, request = self.message()
+            self.assertEqual(request["params"]["expression"], expression)
+            self.deliver(channel, {"id": request["id"], "result": True})
+        for rid, client in enumerate(clients):
+            self.expect(client, {"id": rid, "result": True})
 
     def test_large_nested_unicode_values(self):
         text = '雪🌐,[]"\n' * 40000

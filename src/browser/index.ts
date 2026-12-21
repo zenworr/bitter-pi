@@ -141,7 +141,7 @@ export default function browser(pi: ExtensionAPI) {
         signal?.throwIfAborted();
         const reply = Promise.withResolvers<string | Buffer>();
         const timer = timeoutMs ? setTimeout(() => {
-          reply.reject(new DOMException('The operation was aborted due to timeout', 'TimeoutError'));
+          reply.reject(new DOMException(`No reply within ${timeoutMs} ms. The command may still be running.`, 'TimeoutError'));
         }, timeoutMs).unref() : undefined;
         const abort = signal && addAbortListener(signal, () => reply.reject(signal.reason));
         pending.set(id, reply);

@@ -82,7 +82,9 @@ async def client(reader, writer):
                 raise ValueError("Expected a safe integer id and a method string")
             try:
                 send([channel, msg])
-                await output.drain()
+                # Python 3.9 allows only one waiter on a paused writer.
+                async with drain_lock:
+                    await output.drain()
             except OverflowError as e:
                 error = {"id": rid, "error": {"message": str(e)}}
                 writer.write(json.dumps(error).encode() + b"\n")
@@ -99,7 +101,8 @@ async def client(reader, writer):
 
 
 async def main():
-    global output
+    global output, drain_lock
+    drain_lock = asyncio.Lock()
     loop = asyncio.get_running_loop()
     transport, protocol = await loop.connect_write_pipe(asyncio.streams.FlowControlMixin, sys.stdout.buffer)
     output = asyncio.StreamWriter(transport, protocol, None, loop)

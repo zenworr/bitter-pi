@@ -140,7 +140,9 @@ for (const [mode, flags, change] of [
     assert(!JSON.stringify(messages).includes('intermediate'));
     if (mode === 'nested') {
       assert.deepEqual(requests[3].params, [{ active: false }]);
-      assert.match(results[0].content.at(-1).text, /true,7,5000,42.*time.*out.*No such tab/i);
+      assert.deepEqual(JSON.parse(results[0].content.at(-1).text), [
+        true, 7, 5000, 42, 'No reply within 50 ms. The command may still be running.', 'No such tab',
+      ]);
     } else {
       const schema = JSON.parse(results[0].content[0].text);
       const reference = resolve(root, 'src/browser/reference');
@@ -258,7 +260,7 @@ test('late and incomplete file replies never create storage', async (t) => {
   const { cwd, socket, call } = await transport(t, 'Runtime.enable');
   const waiting = call('Debugger.resume', { timeoutMs: 0 });
   await assert.rejects(call('Runtime.evaluate', { timeoutMs: 5, file: true }), {
-    name: 'TimeoutError', message: 'The operation was aborted due to timeout',
+    name: 'TimeoutError', message: 'No reply within 5 ms. The command may still be running.',
   });
   const incomplete = call('Page.captureScreenshot', { file: true });
   socket.write('{"tabId":7,"method":"Fixture.unsolicited"}\n');
