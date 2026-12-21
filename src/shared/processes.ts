@@ -30,6 +30,19 @@ type Jobs = {
 const id = Type.String({ minLength: 1 });
 const strict = { additionalProperties: false };
 const ok = Type.Object({ id });
+const outcome = {
+  state: Type.String(),
+  result: Type.Optional(Type.String()),
+  earlierAnswers: Type.Optional(Type.Array(Type.String())),
+  limit: Type.Optional(Type.Literal('time')),
+  error: Type.Optional(Type.String()),
+  reason: Type.Optional(Type.String()),
+  output: Type.Optional(Type.String()),
+  outputFile: Type.Optional(Type.String()),
+  exitCode: Type.Optional(Type.Union([Type.Integer(), Type.Null()])),
+  truncated: Type.Optional(Type.Boolean()),
+  outputIncomplete: Type.Optional(Type.Boolean()),
+};
 function result<T extends object>(structuredContent: T) {
   const text = JSON.stringify(structuredContent);
   return { content: [{ type: 'text' as const, text }], details: {}, structuredContent: JSON.parse(text) };
@@ -276,7 +289,7 @@ export class Processes {
           signal?.throwIfAborted();
           const who = caller(),
             target = hub.lookup(to, who);
-          if (!target) throw Error(`Unknown process: ${to}`);
+          if (!target) throw Error(`No live process with this ID on this branch: ${to}`);
           const { line } = target;
           if (!line || line.done || line.away || line.cancelled) throw Error(`Process closed: ${to}`);
           if (target.write) await target.write(input, signal);
@@ -292,9 +305,11 @@ export class Processes {
         label: 'Wait',
         description:
           'Receive a message or completion notice (any sender by default), or collect results for work you control. Does not wait for user input. ' +
-          'Messages are consumed once. Notices may omit results. Results remain available after collection, which withdraws pending notices. ' +
+          'Messages are consumed once. Agents receive uncollected messages and notices automatically as JSON in the conversation. ' +
+          'Notices may omit results. Results remain available after collection, which withdraws pending notices. ' +
           'Returns event "ready", "timeout" or "closed" (no further reply), with message or results. Ready does not imply success. ' +
-          'Results include state and, where applicable, result, error, reason, exitCode, output (tail) and outputFile (log path). Large batches may display only states or a count.',
+          'Results include state and, where applicable, result (final answer), earlierAnswers (oldest first), error, reason, exitCode, ' +
+          'output (tail) and outputFile (log path). Large batches may display only states or a count.',
         parameters: Type.Object(
           {
             messageFrom: Type.Optional(
@@ -330,24 +345,16 @@ export class Processes {
               from: id,
               invocation: Type.Optional(Type.Integer()),
               input: Type.Optional(Type.String()),
-              completion: Type.Optional(Type.Object({})),
+              completion: Type.Optional(Type.Object(outcome)),
             })
           ),
           results: Type.Optional(
             Type.Array(
               Type.Object({
                 id,
-                state: Type.String(),
+                ...outcome,
                 kind: Type.String(),
                 invocation: Type.Optional(Type.Integer()),
-                result: Type.Optional(Type.String()),
-                error: Type.Optional(Type.String()),
-                reason: Type.Optional(Type.String()),
-                output: Type.Optional(Type.String()),
-                outputFile: Type.Optional(Type.String()),
-                exitCode: Type.Optional(Type.Union([Type.Integer(), Type.Null()])),
-                truncated: Type.Optional(Type.Boolean()),
-                outputIncomplete: Type.Optional(Type.Boolean()),
               })
             )
           ),

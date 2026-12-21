@@ -31,6 +31,37 @@ it('distinguishes launch, resume and stop without echoing the task or message', 
   expect(draw('stop', { id: 'id' }, { id: 'id' }).collapsed).toBe('✓ Stop · id');
   expect(draw('agent_run', task, 'SECRET failed validation', true).collapsed).toBe('✗ Agent failed');
 });
+
+it('recolours cached cards when Pi changes the palette behind the same theme object', () => {
+  const tool = processCard('job_run');
+  let accent = '\x1b[35m';
+  const palette = { fg: (key: string, text: string) => (key === 'accent' ? accent + text + '\x1b[39m' : text) };
+  const ctx = { state: {}, args: { label: 'Build' } };
+  const content = [{ type: 'text', text: '{"id":"job"}' }];
+  const render = () =>
+    tool.renderResult!({ content } as never, { expanded: false } as never, palette as never, ctx as never);
+  const card = render();
+  Object.assign(ctx, { lastComponent: card });
+  expect(card.render(80)[0]).toContain(accent);
+  accent = '\x1b[32m';
+  card.invalidate();
+  expect(render().render(80)[0]).toContain(accent);
+});
+
+it('shows earlier answers separately on expanded results and notices, even after a failure', () => {
+  const earlierAnswers = ['First draft', 'Second draft'];
+  const completed = { state: 'completed', earlierAnswers, result: 'Final draft' };
+  const failed = { state: 'error', earlierAnswers, error: 'Empty final turn' };
+  for (const completion of [completed, failed]) {
+    for (const value of [{ results: [{ id: 'a', ...completion }] }, { message: { from: 'a', completion } }]) {
+      const card = draw('wait', {}, { event: 'ready', ...value });
+      expect(card.collapsed).not.toContain('draft');
+      expect(card.expanded).toMatch(/Earlier answer 1: First draft[\s\S]*Earlier answer 2: Second draft/);
+      expect(card.expanded).toContain('result' in completion ? completion.result : completion.error);
+    }
+  }
+});
+
 it('keeps large selections, hostile labels and answers bounded across widths', () => {
   const results = [
     {
@@ -62,9 +93,9 @@ it('separates the outcome of a wait from the outcome of the work', () => {
   expect(any.collapsed).toBe('✗ 1/2 finished · 1 failed');
   expect(any.expanded).toMatch(/Format · exit 7[\s\S]*bad field/);
   expect(draw('wait', {}, { event: 'ready', results: [{ ...failed, reason: 'cancelled' }] }).collapsed).toMatch(/^○ Format/);
-  expect(
-    draw('wait', {}, { event: 'ready', message: { from: 'a', completion: { name: 'Parser', status: 'steered' } } }).collapsed
-  ).toBe('✓ Parser · steered');
+  const completion = { name: 'Parser', state: 'completed', limit: 'time' };
+  const notice = { event: 'ready', message: { from: 'a', completion } };
+  expect(draw('wait', {}, notice).collapsed).toBe('✓ Parser · completed');
   expect(draw('send', { input: null }, { id: 'a' }).collapsed).toBe('✓ Closed stdin · a');
 });
 
@@ -76,8 +107,21 @@ it('distinguishes successful wrap-up and failed work in a batch of process notic
     'mail',
     text => text
   );
-  const parser = { from: 'a', invocation: 2, completion: { name: 'Parser', status: 'steered', result: 'Zero is valid.' } };
-  const check = { from: 'b', completion: { label: 'Format', reason: 'exit', exitCode: 7, output: 'A\n\x1b[31mB\u202e' } };
+  const parser = {
+    from: 'a',
+    invocation: 2,
+    completion: {
+      name: 'Parser',
+      state: 'completed',
+      limit: 'time',
+      result: 'Zero is valid.',
+      earlierAnswers: ['Initial report'],
+    },
+  };
+  const check = {
+    from: 'b',
+    completion: { label: 'Format', state: 'finished', reason: 'exit', exitCode: 7, output: 'A\n\x1b[31mB\u202e' },
+  };
   const show = (rows: object[], expanded = false) => {
     const content = rows.map(o => JSON.stringify(o)).join('\n');
     return draw({ content } as never, { expanded } as never, theme as never)!
@@ -85,7 +129,9 @@ it('distinguishes successful wrap-up and failed work in a batch of process notic
       .map(s => stripTerminalSequences(s).trim())
       .join('\n');
   };
-  expect(show([parser])).toBe('✓ Parser · steered');
+  expect(show([parser])).toBe('✓ Parser · completed');
   expect(show([parser, check])).toBe('✗ 2 process messages · 1 failed');
-  expect(show([parser, check], true)).toMatch(/a · run 2\nZero is valid\.\n\n✗ Format · exit 7\nb\nA\nB/);
+  expect(show([parser, check], true)).toContain(
+    'a · run 2\nZero is valid.\nEarlier answer 1: Initial report\n\n✗ Format · exit 7\nb\nA\nB'
+  );
 });

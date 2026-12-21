@@ -39,7 +39,9 @@ To find the caller’s parent, match `id` to `self` and read `parentId`.
 | JavaScript job | The program reads messages explicitly with `wait`. |
 | Bash job with `stdin: true` | Writes [literal text](jobs.md#bash-input) without adding a newline. Send `null` to close the pipe. |
 
-A message can wake the idle main session and start a billable turn. A draft or open dialog can delay delivery. If you interrupt Pi’s response with Esc, pending messages wait for another turn or a new message. To contact a finished subagent, [resume it](agents.md#agent_run).
+A message can wake the idle main session and start a billable turn. A draft or open dialog can delay delivery. If you interrupt Pi’s response with Esc, pending messages wait for another turn or a new message.
+
+`No live process with this ID on this branch` can mean a peer has finished, even if the ID was valid earlier. A finished subagent can receive messages again after it [resumes](agents.md#agent_run).
 
 ## `wait`
 
@@ -66,9 +68,11 @@ Messages are consumed once. Results remain available after collection. A complet
 | `timeout` | The wait expired. The work continues. Omit `timeout_ms` to wait indefinitely. |
 | `closed` | The sender selected by `messageFrom` is unknown, unavailable on this branch or finished with no pending messages. |
 
-A `message` contains `from`, an agent’s `invocation` when applicable, and either `input` or `completion`. Messages that arrive before `wait` remain available until received or delivered to the agent.
+A `message` contains `from`, an agent’s `invocation` when applicable, and either `input` or `completion`. Pi automatically delivers uncollected messages and notices to agents as JSON in the conversation. JavaScript jobs receive them only through `wait`.
 
 A `completionOf` wait returns `results` in request order for every selected ID, including unfinished tasks on timeout or in `"any"` mode. For large batches, Pi may shorten the displayed results to states or a count. Code Mode receives the complete structured results.
+
+For a subagent, `result` is the final answer. If the same run produced other complete answers, `earlierAnswers` lists them oldest first, even if the final turn failed. An empty final turn is an error, not a repeat of an earlier answer.
 
 **`ready` doesn’t mean success.** Failed and cancelled tasks count as finished. For example, `wait` can return `event: "ready"` for a Bash job with `exitCode: 1`.
 
@@ -77,6 +81,8 @@ Esc interrupts a wait without stopping the tasks. Sending another instruction wh
 ### Completion notices
 
 `notify` defaults to `true` for agents and `false` for jobs. Collecting a finished result withdraws its pending notice for that caller, even when polling with `timeout_ms: 0`. Listing results with `processes()` doesn’t affect delivery.
+
+Notices and results both report `state`. A subagent that finishes successfully after its time warning reports `state: "completed"` and `limit: "time"`. A notice that omits any answer text has `truncated: true`.
 
 A job’s notice goes to its caller, which can be a running JavaScript job. If the caller has finished, the nearest running parent agent or the main session receives it instead. Direct messages aren’t forwarded and don’t carry over when an agent resumes.
 

@@ -12,7 +12,7 @@ const header = (theme: Theme, icon: Icon, text: string) => theme.fg(colors[icon]
 
 // The same completion can arrive in a wait result or an automatic notification.
 function mark(r: Row): Icon {
-  const state = r.reason ?? r.status ?? r.state;
+  const state = r.reason ?? r.state;
   if (state === 'timeout' || state === 'aborted') return '◷';
   if (state === 'cancelled' || state === 'stopped') return '○';
   if (r.error || r.exitCode || r.signal || state === 'signal' || state === 'error' || String(state).endsWith('_error'))
@@ -20,7 +20,7 @@ function mark(r: Row): Icon {
   return '✓';
 }
 function outcome(r: Row) {
-  const state = r.reason === 'exit' ? `exit ${r.exitCode}` : r.signal || r.reason || r.status || r.state;
+  const state = r.reason === 'exit' ? `exit ${r.exitCode}` : r.signal || r.reason || r.state;
   return [
     label(r.name || r.label || r.kind || r.id),
     label(state).replaceAll('_', ' '),
@@ -40,6 +40,10 @@ function details(r: Row) {
     .filter(Boolean)
     .join(' · ');
 }
+function earlier(r?: Row) {
+  const answers = r?.earlierAnswers as string[] | undefined;
+  return answers?.map((text, i) => `Earlier answer ${i + 1}: ${text}`).join('\n');
+}
 function message(m: Row, expanded: boolean, theme: Theme) {
   const r = m.completion as Row | undefined;
   const from = label(m.from);
@@ -50,6 +54,7 @@ function message(m: Row, expanded: boolean, theme: Theme) {
     theme.fg('dim', details({ id: from, invocation: m.invocation })),
     plain(m.input ?? r?.result ?? r?.output),
     plain(r?.error),
+    plain(earlier(r)),
   ]
     .filter(Boolean)
     .join('\n');
@@ -113,7 +118,7 @@ function collected(value: Row, poll: boolean, expanded: boolean, theme: Theme) {
   for (const r of rows) {
     body +=
       '\n' +
-      [rows.length > 1 && outcome(r), details(r), r.error, r.outputFileError, r.outputFile, r.result, r.output]
+      [rows.length > 1 && outcome(r), details(r), r.error, r.outputFileError, r.outputFile, r.result, r.output, earlier(r)]
         .filter(Boolean)
         .join('\n');
     if (body.length > 4096) break;
@@ -147,11 +152,13 @@ export function processCard(name: 'agent_run' | 'job_run' | 'wait' | 'send' | 's
       const text = block?.type === 'text' ? block.text : '';
       const args = (ctx.args ?? {}) as Row;
       const state = ctx.state;
+      // Pi keeps the same theme proxy when the palette changes.
+      const accent = theme.fg('accent', '');
       if (
         ctx.lastComponent &&
         state?.component === ctx.lastComponent &&
         state.text === text &&
-        state.theme === theme &&
+        state.accent === accent &&
         state.expanded === expanded
       )
         return ctx.lastComponent;
@@ -176,7 +183,7 @@ export function processCard(name: 'agent_run' | 'job_run' | 'wait' | 'send' | 's
         return single(header(theme, '○', 'Wait interrupted'));
       summary ??= header(theme, '✗', title + ' failed') + (expanded ? '\n' + preview(text) : '');
       const component = expanded ? new Text(summary, 0, 0) : single(summary);
-      if (state) Object.assign(state, { component, text, theme, expanded });
+      if (state) Object.assign(state, { component, text, accent, expanded });
       return component;
     },
   };

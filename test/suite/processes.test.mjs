@@ -148,6 +148,34 @@ async function fixture(t, { mode = 'rpc', setup, auto = false, retry = false, ag
   return { runtime, session: runtime.session, sm, cwd, hooks, base, before, run, get, rows, cuts, requests, respond };
 }
 
+test('send explains why a finished sibling is no longer reachable on this branch', async t => {
+  const f = await fixture(t);
+  const { id } = await f.run('agent_run', ask);
+  assert.equal((await f.get(id)).state, 'completed');
+  f.respond(messages => {
+    const last = lastResult(messages);
+    if (!last) return call('send', { to: id, input: 'One more question' });
+    assert(last.isError);
+    return reply(contentText(last.content));
+  });
+  const sibling = await f.run('agent_run', ask);
+  assert.equal((await f.get(sibling.id)).result, `No live process with this ID on this branch: ${id}`);
+});
+
+test('wait describes automatic delivery and separate answers in results and notices', async t => {
+  const f = await fixture(t);
+  const wait = f.session.getToolDefinition('wait');
+  const { results, message } = wait.outputSchema.properties;
+  for (const row of [results.items, message.properties.completion]) {
+    assert(row.required.includes('state'));
+    assert.equal(row.properties.state.type, 'string');
+    assert.equal(row.properties.earlierAnswers.type, 'array');
+    assert.equal(row.properties.earlierAnswers.items.type, 'string');
+    assert(!row.required.includes('earlierAnswers'));
+  }
+  assert.match(wait.description, /messages and notices automatically/i);
+});
+
 for (const mode of ['print', 'json', 'rpc'])
   test(`${mode}: a reader can ask its parent during standalone compaction`, async t => {
     const f = await fixture(t, { mode });
