@@ -233,7 +233,13 @@ for (const kind of ['manual', 'automatic', 'retry'])
   test(`mail waits for ${kind} without a competing run`, async t => {
     const f = await fixture(t, { auto: kind === 'automatic', retry: kind === 'retry' });
     await f.session.prompt(task);
-    const { id } = await f.run('job_run', { command: 'cat', stdin: true, notify: true });
+    const { id } = await f.run('job_run', {
+      command: 'cat',
+      stdin: true,
+      notify: true,
+      // A long notice can cross keepRecentTokens even with a short temporary path.
+      label: 'Verify the format of the delivered completion notice',
+    });
     let posted = 0;
     const complete = async () => {
       const n = f.requests.length;
@@ -258,7 +264,11 @@ for (const kind of ['manual', 'automatic', 'retry'])
       await f.session.prompt('Another request.');
       await release;
     } else {
-      f.hooks.cut = complete;
+      // Pi can compact again after delivering the notice. Only the first cut finishes the job.
+      f.hooks.cut = () => {
+        f.hooks.cut = undefined;
+        return complete();
+      };
       if (kind === 'manual') await f.session.compact('Retain the format decision.');
       else await f.session.prompt('Large request ' + 'data '.repeat(106000));
       assert(f.cuts.length);
