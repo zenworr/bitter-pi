@@ -42,7 +42,7 @@ function details(r: Row) {
 }
 function earlier(r?: Row) {
   const answers = r?.earlierAnswers as string[] | undefined;
-  return answers?.map((text, i) => `Earlier answer ${i + 1}: ${text}`).join('\n');
+  return answers?.map((text, i) => `Earlier answer ${i + 1}: ${preview(text)}`).join('\n');
 }
 function message(m: Row, expanded: boolean, theme: Theme) {
   const r = m.completion as Row | undefined;
@@ -54,7 +54,7 @@ function message(m: Row, expanded: boolean, theme: Theme) {
     theme.fg('dim', details({ id: from, invocation: m.invocation })),
     plain(m.input ?? r?.result ?? r?.output),
     plain(r?.error),
-    plain(earlier(r)),
+    earlier(r),
   ]
     .filter(Boolean)
     .join('\n');
@@ -114,16 +114,17 @@ function collected(value: Row, poll: boolean, expanded: boolean, theme: Theme) {
   if (value.truncated) parts.push('summary only');
   const title = header(theme, icon, parts.join(' · ') || 'No message yet');
   if (!expanded) return title;
-  let body = '';
+  let body = '', answers = '';
   for (const r of rows) {
+    if (r.earlierAnswers) answers += '\n' + (rows.length > 1 ? details(r) + '\n' : '') + earlier(r);
+    if (body.length > 4096) continue;
     body +=
       '\n' +
-      [rows.length > 1 && outcome(r), details(r), r.error, r.outputFileError, r.outputFile, r.result, r.output, earlier(r)]
+      [rows.length > 1 && outcome(r), details(r), r.error, r.outputFileError, r.outputFile, r.result, r.output]
         .filter(Boolean)
         .join('\n');
-    if (body.length > 4096) break;
   }
-  return title + preview(body || (value.details ? '\n' + value.details : ''));
+  return title + preview(body || (value.details ? '\n' + value.details : '')) + answers;
 }
 
 // Pi scrollback and replay carry text, not structuredContent. Decode once per
@@ -153,12 +154,12 @@ export function processCard(name: 'agent_run' | 'job_run' | 'wait' | 'send' | 's
       const args = (ctx.args ?? {}) as Row;
       const state = ctx.state;
       // Pi keeps the same theme proxy when the palette changes.
-      const accent = theme.fg('accent', '');
+      const palette = theme.colors;
       if (
         ctx.lastComponent &&
         state?.component === ctx.lastComponent &&
         state.text === text &&
-        state.accent === accent &&
+        state.palette === palette &&
         state.expanded === expanded
       )
         return ctx.lastComponent;
@@ -183,7 +184,7 @@ export function processCard(name: 'agent_run' | 'job_run' | 'wait' | 'send' | 's
         return single(header(theme, '○', 'Wait interrupted'));
       summary ??= header(theme, '✗', title + ' failed') + (expanded ? '\n' + preview(text) : '');
       const component = expanded ? new Text(summary, 0, 0) : single(summary);
-      if (state) Object.assign(state, { component, text, accent, expanded });
+      if (state) Object.assign(state, { component, text, palette, expanded });
       return component;
     },
   };

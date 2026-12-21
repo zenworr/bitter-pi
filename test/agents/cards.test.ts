@@ -1,3 +1,4 @@
+import { Theme } from '@earendil-works/pi-coding-agent';
 import { stripTerminalSequences, visibleWidth } from '@earendil-works/pi-tui';
 import { expect, it } from 'vitest';
 import { processCard } from '../../src/shared/cards.ts';
@@ -32,20 +33,45 @@ it('distinguishes launch, resume and stop without echoing the task or message', 
   expect(draw('agent_run', task, 'SECRET failed validation', true).collapsed).toBe('✗ Agent failed');
 });
 
-it('recolours cached cards when Pi changes the palette behind the same theme object', () => {
-  const tool = processCard('job_run');
-  let accent = '\x1b[35m';
-  const palette = { fg: (key: string, text: string) => (key === 'accent' ? accent + text + '\x1b[39m' : text) };
-  const ctx = { state: {}, args: { label: 'Build' } };
-  const content = [{ type: 'text', text: '{"id":"job"}' }];
-  const render = () =>
-    tool.renderResult!({ content } as never, { expanded: false } as never, palette as never, ctx as never);
+it('recolours cached cards when Pi changes the palette but keeps the same accent', () => {
+  const palette = (error: number, muted: number) =>
+    new Theme(
+      { accent: 140, error, muted, text: 15, dim: 8, thinkingXhigh: 13 } as ConstructorParameters<typeof Theme>[0],
+      { selectedBg: 0 } as ConstructorParameters<typeof Theme>[1],
+      '256color'
+    );
+  let current = palette(174, 145);
+  const proxy = new Proxy(current, { get: (_, key) => Reflect.get(current, key) });
+  const tool = processCard('send');
+  const ctx = { state: {}, isError: true };
+  const content = [{ type: 'text', text: 'Process closed' }];
+  const render = () => tool.renderResult!({ content } as never, { expanded: false } as never, proxy, ctx as never);
   const card = render();
   Object.assign(ctx, { lastComponent: card });
-  expect(card.render(80)[0]).toContain(accent);
-  accent = '\x1b[32m';
+  expect(render()).toBe(card);
+  expect(card.render(80)[0]).toContain(current.fg('error', '✗ '));
+  current = palette(204, 109);
   card.invalidate();
-  expect(render().render(80)[0]).toContain(accent);
+  expect(render().render(80)[0]).toBe(current.fg('error', '✗ ') + current.fg('muted', 'Send failed'));
+});
+
+it.each([3824, 4096])('previews each earlier answer independently of a %i-character final answer', length => {
+  const earlierAnswers = ['A'.repeat(5612), 'B'.repeat(5051)];
+  const results = [{ id: 'a', state: 'completed', result: 'C'.repeat(length), earlierAnswers }];
+  const { expanded } = draw('wait', {}, { event: 'ready', results });
+  const text = expanded.replace(/\s/g, '');
+  expect(text).toContain('C'.repeat(3800));
+  expect(text).toContain('Earlieranswer1:' + 'A'.repeat(4096) + '…');
+  expect(text).toContain('Earlieranswer2:' + 'B'.repeat(4096) + '…');
+});
+
+it('identifies earlier answers from later rows after a long job log', () => {
+  const results = [
+    { id: 'log', state: 'finished', output: 'X'.repeat(5000) },
+    { id: 'review', state: 'error', earlierAnswers: ['Initial report'] },
+  ];
+  const { expanded } = draw('wait', {}, { event: 'ready', results });
+  expect(expanded).toMatch(/review\s+Earlier answer 1: Initial report/);
 });
 
 it('shows earlier answers separately on expanded results and notices, even after a failure', () => {
