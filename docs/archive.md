@@ -38,12 +38,12 @@ Find the current Pi session ID with `/session`. For older sessions or other appl
 
 ```json
 {
-  "sessions": ["pi:SESSION_ID", "codex:SESSION_ID"],
+  "sessions": ["laptop:pi:abc", "codex:SESSION_ID"],
   "labels": ["private"]
 }
 ```
 
-- `sessions` uses `source:id` **without the host**: `laptop:pi:abc` becomes `pi:abc`. Valid sources are `pi`, `codex`, `claude` and `opencode`.
+- For `sessions`, copy the full `session` field from a local export (`host:source:id`) or enter `source:id`. A host name must match this machine. Valid sources are `pi`, `codex`, `claude` and `opencode`.
 - `labels` matches a whole Pi session name or OpenCode title, ignoring case and surrounding whitespace. Use IDs for untitled sessions or sessions you might rename.
 
 Archive skips recognized subagents. For example, it skips Pi child sessions named `subagent-…` or `name#` followed by eight hexadecimal digits, and OpenCode child sessions with titles ending in `(@name subagent)`. Renamed or unrecognized sessions may appear in exports. Review them before sharing.

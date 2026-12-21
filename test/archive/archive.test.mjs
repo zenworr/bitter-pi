@@ -171,11 +171,11 @@ test('stale indexes invalidate unchanged sources; peer replacement never enters 
   writeFileSync(file, lines(header, user, system));
   const before = view();
   const inode = statSync(local).ino;
-  // Invalidate the version but leave valid stamps and byte ranges.
+  // Version 9 ignored host-qualified exclusions. Its stamps and byte ranges can still match.
   for (const name of ['local', 'global']) {
     const path = join(roots.cache, name + '.jsonl.meta');
     const meta = JSON.parse(readFileSync(path, 'utf8'));
-    writeFileSync(path, JSON.stringify({ ...meta, version: -1 }));
+    writeFileSync(path, JSON.stringify({ ...meta, version: 9 }));
   }
   const after = view();
   assert.notEqual(statSync(local).ino, inode);
@@ -425,6 +425,25 @@ test('changing exclusions invalidates cached prose and blocks direct expansion',
   assert.throws(() => view(session), /excluded|disabled|not found/i);
   rmSync(roots.exclude);
   assert.deepEqual(view().texts, ['first']);
+});
+
+test('a pasted session field excludes only this host’s session from both views', (t) => {
+  const { roots, view } = fixture(t);
+  const peer = { session: 'remote:pi:one', source: 'pi', role: 'user', text: 'peer' };
+  writeFileSync(join(roots.cache, 'peer.jsonl'), lines(peer));
+  writeFileSync(roots.exclude, JSON.stringify({ sessions: [peer.session] }));
+  const { rows } = view();
+  assert.deepEqual(rows.map((r) => r.session), ['local:pi:one', peer.session]);
+  const { session } = rows[0];
+  writeFileSync(roots.exclude, JSON.stringify({ sessions: [session] }));
+  assert.deepEqual(view().rows, [peer]);
+  assert.throws(() => view(session), /not found/i);
+});
+
+test('malformed exclusion JSON names the file without quoting private rules', (t) => {
+  const { roots, view } = fixture(t);
+  writeFileSync(roots.exclude, '{"labels":[private]}');
+  assert.throws(view, { name: 'Error', message: 'Invalid JSON in exclude.json.' });
 });
 
 test('normalized whole labels exclude cached prose and direct expansion', (t) => {

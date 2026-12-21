@@ -107,8 +107,8 @@ function* lines(buffer, file, offset = 0) {
   }
 }
 
-/** @param {string} path @returns {{excluded: ExcludeRow; policy?: string}} */
-function exclusions(path) {
+/** @param {Roots} roots @returns {{excluded: ExcludeRow; policy?: string}} */
+function exclusions({ exclude: path, host }) {
   const before = path && stamp(path);
   if (!before) return { excluded: () => false };
   const fd = openSync(path, 'r');
@@ -121,6 +121,9 @@ function exclusions(path) {
     // An in-place policy edit can preserve both size and modification time.
     policy = hash('sha256', data);
     rules = JSON.parse(data);
+  } catch (error) {
+    if (error instanceof SyntaxError) throw Error('Invalid JSON in exclude.json.');
+    throw error;
   } finally {
     closeSync(fd);
   }
@@ -131,7 +134,8 @@ function exclusions(path) {
   const names = new Set(labels.map(normalize));
   /** @type {ExcludeRow} */
   const excluded = (source, id, title) =>
-    ids.has(source + ':' + id) || (typeof title === 'string' && names.has(normalize(title)));
+    ids.has(`${source}:${id}`) || ids.has(`${host}:${source}:${id}`) ||
+    (typeof title === 'string' && names.has(normalize(title)));
   excluded.labels = names.size;
   return { excluded, policy };
 }
@@ -396,7 +400,7 @@ function render(input, host, out, buffer, batch, excluded, target, saved, prior)
   return { size, count };
 }
 
-const cacheVersion = 9;
+const cacheVersion = 10;
 
 // The index holds source metadata, edit IDs and byte ranges. Never reuse offsets from
 // an interrupted/concurrent refresh against a different output inode.
@@ -425,7 +429,7 @@ function local(roots, work) {
   const path = join(roots.cache, 'local.jsonl'),
     temp = join(work, 'local.jsonl');
   const list = inputs(roots);
-  const { excluded, policy } = exclusions(roots.exclude);
+  const { excluded, policy } = exclusions(roots);
   const cached = readIndex(path);
   const index = cached && 'inputs' in cached && cached.policy === policy ? cached : undefined;
   /** @param {Input} x */
@@ -504,7 +508,7 @@ export function materialize(roots, work, session) {
   const id = parts.join(':');
   if (!id || (source !== 'opencode' && !Object.hasOwn(adapters, source))) throw Error('Session not found.');
   if (host !== roots.host) throw Error('Tool details are available on the session’s original host only.');
-  const { excluded } = exclusions(roots.exclude);
+  const { excluded } = exclusions(roots);
   const path = join(work, 'session.jsonl'),
     out = openSync(path, 'wx', 0o400);
   try {
