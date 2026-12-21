@@ -13,19 +13,30 @@ export function session(header, path = '') {
 /** @param {string | undefined} name */
 export const isAgentName = (name) => /^(?:subagent-|[a-z][a-z0-9_-]*#[0-9a-f]{8}$)/i.test(name ?? '');
 
+// Like Pi, ignore broken JSON. A null placeholder preserves line-based IDs.
+/** @param {Buffer} line @param {BufferEncoding} encoding @returns {Entry | null} */
+export function decode(line, encoding = 'utf8') {
+  try {
+    return JSON.parse(line.toString(encoding));
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+    return null;
+  }
+}
+
 // JSON syntax and Pi discriminators are ASCII. Parse the entire record as
 // bytes first, including discarded payloads. Decode retained non-ASCII
 // records from the original UTF-8 before using any IDs, titles or text.
 /** @param {Buffer} line @returns {Entry | null} */
 export function prose(line) {
-  /** @type {Entry} */
-  const e = JSON.parse(line.toString('latin1'));
+  const e = decode(line, 'latin1');
+  if (!e) return null;
   if (e.type === 'message') {
     const m = e.message;
     if (m?.role !== 'assistant' && m?.role !== 'user') return null;
     if (Array.isArray(m.content) && !m.content.some((b) => b?.type === 'text')) return null;
   } else if (e.type !== 'session_info' && e.type !== 'context_edit') return null;
-  return isAscii(line) ? e : JSON.parse(line.toString());
+  return isAscii(line) ? e : decode(line);
 }
 
 // A rename or edit can come last, and edits apply to all blocks of an entry.

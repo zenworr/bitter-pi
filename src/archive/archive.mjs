@@ -201,17 +201,9 @@ function inspect(first, stream, parse, budget) {
     }
     // Candidate filter only: the second pass parses every record. An
     // escaped ASCII discriminator must contain \u00XX.
-    if ((line.includes('_info"') && line.includes('"session_info"')) ||
-        (line.includes('\\') && line.lastIndexOf('\\u00') >= 0)) return decode(line);
-    if (!line.includes('_edit"')) return null;
-    try {
-      return decode(line);
-    } catch (error) {
-      if (!(error instanceof SyntaxError)) throw error;
-      // A child fork historically validates only candidate title records.
-      // All other sessions will reject malformed edits during projection.
-      return null;
-    }
+    if (line.includes('_edit"') || (line.includes('_info"') && line.includes('"session_info"')) ||
+        (line.includes('\\') && line.lastIndexOf('\\u00') >= 0)) return parse(line);
+    return null;
   }));
   return { ...info, pending: budget > 0 ? pending : undefined,
     rows: budget > 0 && parse === pi.prose ? visible(prose, info.edited) : undefined };
@@ -240,22 +232,33 @@ function* documents(input, buffer, target, excluded, saved) {
     else {
       file.crc = 0;
       const stream = lines(buffer, file);
-      const line = stream.next().value;
-      if (!line) return;
-      const first = decode(line);
+      let first, skipped = false;
+      for (;;) {
+        const line = stream.next().value;
+        if (!line) return;
+        if (source !== 'pi') {
+          first = decode(line);
+          break;
+        }
+        first = pi.decode(line);
+        if (first) break;
+        skipped = true;
+      }
       const id = adapters[source].session(first, path);
       if (!id || (target && id !== target)) return;
       input.id = id;
       if (excluded(source, id)) return;
       const cwd = first.cwd ?? first.payload?.cwd;
-      const parse = target || !pinned ? decode : source === 'pi' ? pi.prose : claudeProse;
+      const parse = source === 'pi'
+        ? (target ? pi.decode : pi.prose)
+        : (pinned && !target ? claudeProse : decode);
       /** @type {Iterable<Entry | null>} */
       let entries;
       let title = first.type === 'session_info' ? first.name : undefined;
       let edited, projected, hidden = false;
       if (pinned) {
         const fork = source === 'pi' && first.parentSession && !target;
-        const replay = fork || (target && file.size > buffer.length);
+        const replay = skipped || fork || (target && file.size > buffer.length);
         const budget = parse === pi.prose ? allowance(file.size) : buffer.length;
         const info = inspect(first, stream, parse, replay ? 0 : budget);
         projected = info.rows;
@@ -270,8 +273,9 @@ function* documents(input, buffer, target, excluded, saved) {
           expected = file.crc;
           file.crc = 0;
           const again = lines(buffer, file);
-          again.next(); // Header already parsed above.
-          entries = records(first, again, parse);
+          // Replay leading damage too so line IDs keep their original positions.
+          if (!skipped) again.next();
+          entries = records(skipped ? undefined : first, again, parse);
         }
         hidden = (source === 'pi' && info.child) || excluded(source, id, title);
       } else entries = records(first, stream, parse);
@@ -352,7 +356,8 @@ function appended(input, old, buffer, file) {
   /** @type {Prose} */
   const prose = [];
   for (const line of lines(buffer, file, offset)) {
-    const e = decode(line);
+    const e = pi.decode(line);
+    if (!e) continue;
     if (e.type === 'context_edit' || e.type === 'session_info' || !e.id) return;
     if (budget > 0) budget = collect(prose, e, 0, budget); // Every appended entry has an ID.
   }

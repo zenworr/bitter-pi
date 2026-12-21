@@ -218,7 +218,7 @@ test('edited sessions reuse the prefix without resurrecting a redacted ID', (t) 
   assert.deepEqual(view().texts, ['first']);
   const parse = t.mock.method(JSON, 'parse');
   for (const id of ['b', 'c']) {
-    appendFileSync(file, lines(message(id, id), message('π', 'still redacted')));
+    appendFileSync(file, 'broken\n' + lines(message(id, id), message('π', 'still redacted')));
     assert.equal(view().texts.at(-1), id);
   }
   assert.equal(parse.mock.calls.some((c) => String(c.arguments[0]).includes('old payload')), false);
@@ -282,9 +282,10 @@ test('Pi consumes complete JSON even for discarded tool results and repeated key
   const start = '{"type":"message","message":{"role":"toolResult","content":"' + '中'.repeat(4096);
   writeFileSync(file, lines(header) + start + '","role":"user","content":"kept"}}\n');
   assert.deepEqual(view().texts, ['kept']);
-  writeFileSync(file, lines(header) + start + '","details":bad}}\n');
-  assert.throws(() => view(), /session/i);
-  assert.throws(() => view('local:pi:one'), SyntaxError);
+  writeFileSync(file, lines(header) + start + '","details":bad}}\n' + lines(message(undefined, 'after')));
+  for (const session of [undefined, 'local:pi:one']) {
+    assert.deepEqual(view(session).rows.map((r) => [r.id, r.text]), [['line:3', 'after']]);
+  }
 });
 
 // Change the input immediately after its first read; no polling or timing assumptions.
@@ -405,17 +406,41 @@ test('a complete final record does not require a newline', (t) => {
   assert.deepEqual(view().texts, ['first', 'final']);
 });
 
-test('malformed complete records fail without publishing partial output', (t) => {
+test('a damaged Pi append keeps the cached prefix and later rows through refresh and rebuild', (t) => {
   const { roots, file, view } = fixture(t);
+  writeFileSync(join(roots.pi, 'two.jsonl'), lines({ ...header, id: 'two' }, message('t', 'other')));
   view();
-  const cache = join(roots.cache, 'local.jsonl');
-  const before = readFileSync(cache);
-  appendFileSync(file, 'invalid record\n');
-  assert.throws(() => view(), /session|record|JSON/i);
-  assert.deepEqual(readFileSync(cache), before);
-  writeFileSync(file, lines(header, message('v', 'repaired')));
-  assert.deepEqual(view().texts, ['repaired']);
+  appendFileSync(file, '{"type":"message",\n' + lines(message('v', 'second')));
+  const updated = view();
+  assert.deepEqual(updated.texts.sort(), ['first', 'other', 'second']);
+  assert.deepEqual(view().stamp, updated.stamp);
+  appendFileSync(file, lines({ type: 'context_edit', id: 'cut', targetId: 'u' }));
+  assert.deepEqual(view().texts.sort(), ['other', 'second']);
+  assert.deepEqual(view('local:pi:one').texts, ['second']);
 });
+
+test('Pi uses the first parseable record as the header and skips files without one', (t) => {
+  const { roots, file, view } = fixture(t);
+  writeFileSync(join(roots.pi, 'broken.jsonl'), 'broken\n' + lines(message('u', 'orphan')));
+  writeFileSync(file, 'broken\n' + lines(header, message(undefined, 'first')));
+  for (const session of [undefined, 'local:pi:one']) {
+    assert.deepEqual(view(session).rows.map((r) => [r.id, r.text]), [['line:3', 'first']]);
+  }
+});
+
+for (const source of ['claude', 'codex']) {
+  test(`malformed complete ${source} records fail without publishing partial output`, (t) => {
+    const { roots, view } = fixture(t);
+    view();
+    const cache = join(roots.cache, 'local.jsonl');
+    const before = readFileSync(cache);
+    mkdirSync(roots[source], { recursive: true });
+    writeFileSync(join(roots[source], 'bad.jsonl'), '{}\ninvalid record\n');
+    assert.throws(() => view(), /SyntaxError/);
+    assert.throws(() => view(`local:${source}:bad`), SyntaxError);
+    assert.deepEqual(readFileSync(cache), before);
+  });
+}
 
 test('changing exclusions invalidates cached prose and blocks direct expansion', (t) => {
   const { roots, view } = fixture(t);
@@ -474,8 +499,12 @@ test('large Pi projections respect a final escaped edit, line IDs and mixed UTF-
     assert.equal(result.rows.at(-1).id, 'line:63');
   }
   appendFileSync(file, '\n{"type":"message","message":{"role":"toolResult","content":bad}}\n');
-  assert.throws(() => view(), /session/i);
-  assert.throws(() => view('local:pi:one'), SyntaxError);
+  appendFileSync(file, '{"type":"session_info","name":bad}\n' + lines(message(undefined, 'after')));
+  for (const session of [undefined, 'local:pi:one']) {
+    const result = view(session);
+    assert.deepEqual(result.texts, [...expected, 'after']);
+    assert.equal(result.rows.at(-1).id, 'line:67');
+  }
 });
 
 test('large appended ranges retain prior edits and restart on a late edit or missing ID', (t) => {
@@ -483,12 +512,12 @@ test('large appended ranges retain prior edits and restart on a late edit or mis
   appendFileSync(file, lines({ type: 'context_edit', id: 'e', targetId: 'old' }));
   assert.deepEqual(view().texts, ['first']);
   const tool = { type: 'message', id: 't', message: { role: 'toolResult', content: 'x'.repeat(600000) } };
-  appendFileSync(file, lines(tool, message('old', 'hidden'.repeat(100000)), message('v', 'second')));
+  appendFileSync(file, lines(tool, message('old', 'hidden'.repeat(100000))) + 'broken\n' + lines(message('v', 'second')));
   assert.deepEqual(view().texts, ['first', 'second']);
   appendFileSync(file, lines(tool, { type: 'context_edit', id: 'cut', targetId: 'u' }));
   assert.deepEqual(view().texts, ['second']);
   appendFileSync(file, lines(tool, message(undefined, 'third')));
-  assert.deepEqual(view().rows.map((r) => r.id), ['v', 'line:10']);
+  assert.deepEqual(view().rows.map((r) => r.id), ['v', 'line:11']);
 });
 
 test('large Claude transcripts use the last normalized label in prose and detail', (t) => {
