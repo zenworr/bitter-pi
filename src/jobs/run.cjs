@@ -3,7 +3,6 @@ const { spawn } = require('node:child_process');
 const { mkdtempSync, writeFileSync, rmSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
-const host = require('./host.cjs');
 const { appendTail } = require('./output.cjs');
 const { later, cancel } = require('./timer.cjs');
 /** @import { JobProcess, JobReason, OutputStream } from './types.ts' */
@@ -36,15 +35,16 @@ function track(kill) {
 /**
  * @param {JobProcess} j @param {string} command @param {string} cwd
  * @param {number | undefined} timeout @param {() => void} onChange
- * @param {() => void} onDone @param {OutputStream} out @param {boolean} [input]
+ * @param {() => void} onDone @param {OutputStream} out @param {boolean} [input] @param {NodeJS.ProcessEnv} [env]
  */
-function run(j, command, cwd, timeout, onChange, onDone, out, input = false) {
+function run(j, command, cwd, timeout, onChange, onDone, out, input = false, env) {
   /** @type {string | undefined} */ let dir;
   function removeScript() {
     if (dir) rmSync(dir, { recursive: true, force: true });
     dir = undefined;
   }
   function start() {
+    command = 'exec 2>&1; ' + command;
     let args = ['-c', command];
     // Avoid Linux's argument limit. Sourcing preserves bash -c's $0 and empty positional args.
     if (Buffer.byteLength(command) > 65536) {
@@ -53,7 +53,7 @@ function run(j, command, cwd, timeout, onChange, onDone, out, input = false) {
       writeFileSync(script, 'unset __pi_background_script\n' + command, { mode: 0o600 });
       args = ['-c', '__pi_background_script=$1; set --; . "$__pi_background_script"', 'bash', script];
     }
-    return spawn('bash', args, { cwd, env: host.bashEnv?.(), detached: true, stdio: [input ? 'pipe' : 'ignore', 'pipe', 'pipe'] });
+    return spawn('bash', args, { cwd, env, detached: true, stdio: [input ? 'pipe' : 'ignore', 'pipe', 'pipe'] });
   }
   /** @type {ReturnType<typeof start>} */ let child;
   try {
@@ -65,6 +65,7 @@ function run(j, command, cwd, timeout, onChange, onDone, out, input = false) {
   }
 
   /** @type {NodeJS.Timeout | undefined} */ let drain;
+  /** @type {NodeJS.Timeout | undefined} */ let quiet;
   /** @type {JobReason | undefined} */ let reason;
   /** @type {string | undefined} */ let cleanupError;
   if (child.stdin) {
@@ -103,7 +104,19 @@ function run(j, command, cwd, timeout, onChange, onDone, out, input = false) {
   }
   // The host can exit before the asynchronous 'spawn' event.
   const untrack = child.pid ? track(kill) : undefined;
+  function finishGroup() {
+    clearTimeout(quiet);
+    quiet = undefined;
+    untrack?.();
+    // Darwin can return EPERM for a group of zombies after a successful stop.
+    if (!killed || cleanupError || process.platform !== 'darwin') kill();
+  }
+  function cutOff() {
+    j.incomplete = true;
+    finishGroup();
+  }
   j.stop = why => {
+    if (quiet) { cutOff(); return true; }
     if (killed || child.exitCode !== null || child.signalCode !== null || j.state === 'draining') return false;
     killed = true;
     child.stdin?.destroy();
@@ -123,6 +136,7 @@ function run(j, command, cwd, timeout, onChange, onDone, out, input = false) {
   for (const pipe of [child.stdout, child.stderr]) {
     if (!pipe) continue;
     pipe.on('data', (/** @type {Buffer} */ chunk) => {
+      quiet?.refresh();
       appendTail(j, chunk);
       if (!out.write(chunk)) {
         pipe.pause();
@@ -138,20 +152,22 @@ function run(j, command, cwd, timeout, onChange, onDone, out, input = false) {
   child.once('exit', () => {
     j.write = undefined;
     child.stdin?.destroy();
-    untrack?.(); // Don't retain a reusable group ID while output drains.
     cancel(deadline);
-    // Darwin can return EPERM for a group of zombies after a successful stop.
-    if (!killed || cleanupError || process.platform !== 'darwin') kill();
+    // Bash can exit before a process substitution finishes writing. Wait for
+    // EOF or 100 ms of quiet, within the existing 500 ms drain window.
+    if (killed || child.signalCode) finishGroup();
+    else quiet = setTimeout(cutOff, 100).unref();
     j.state = 'draining';
     onChange();
     drain = setTimeout(() => {
       j.incomplete = true;
+      if (quiet) finishGroup();
       child.stdout?.destroy();
       child.stderr?.destroy();
     }, 500).unref();
   });
   child.once('close', async (code, signal) => {
-    untrack?.();
+    if (quiet) finishGroup();
     removeScript();
     cancel(deadline);
     clearTimeout(drain);

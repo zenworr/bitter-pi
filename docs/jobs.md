@@ -47,7 +47,7 @@ return { event, result: results[0] }
 
 ### Output and exit status
 
-`wait({ completionOf: id })` returns the job’s result in `results[0]`. Add `timeout_ms: 0` for an immediate status check. Failed and cancelled jobs also count as finished. For Bash, check `exitCode: 0` for success. `reason: "exit"` also covers nonzero exits.
+`wait({ completionOf: id })` returns the job’s result in `results[0]`. Add `timeout_ms: 0` for an immediate status check. Completion notices and finished results both report `state: "finished"`, even on failure. Cancelling a job suppresses its notice. For Bash, check `exitCode: 0` for success. `reason: "exit"` also covers nonzero exits.
 
 | Result field | Description |
 | --- | --- |
@@ -73,9 +73,11 @@ The listing expires at the end of the caller’s run. Job logs stay in `$XDG_CAC
 
 ## Bash input
 
-Each Bash job runs without a terminal in its own process group. Starting a child with `&` doesn’t detach it: Pi stops the group when the shell exits.
+Each Bash job runs without a terminal in its own process group. Stopping a Bash job or reaching its timeout kills the group immediately. Shell traps don’t run.
 
-Bash jobs inherit Pi’s environment except for the [calculated worker limit](#code-mode-workers). Pi’s interactive Bash settings and command prefix don’t apply.
+Starting a child with `&` doesn’t detach it. After Bash exits normally, Pi lets the group finish writing until the output pipes close, 100 ms pass without output or 500 ms pass in total. Pi then kills the remaining group members. If the pipes are still open at either cutoff, the result reports `outputIncomplete: true`.
+
+Bash jobs inherit Pi’s environment except for the [calculated worker limit](#code-mode-workers). As in Pi’s Bash tool, `PATH` includes Pi’s `bin` directory. `PI_SESSION_ID`, `PI_SESSION_FILE`, `PI_PROVIDER`, `PI_MODEL` and `PI_REASONING_LEVEL` describe the caller’s session. Unavailable values are unset. Pi’s interactive Bash settings and command prefix don’t apply.
 
 Set `stdin: true` to accept input from any peer that can see the job on the current branch. `send` writes UTF-8 text without adding a newline. Send `null` to close the pipe after pending writes finish. An empty string leaves it open.
 
@@ -90,7 +92,7 @@ Await each write. If the pipe fills, Pi can reject another write while the previ
 
 ## JavaScript and MCP
 
-A JavaScript job runs in a temporary Pi session with its own Code Mode store. It can’t read variables from the script that launched it. `job_run` returns `{ id }` immediately. The program’s formatted return value appears in `results[0].output` when you collect it with `wait`.
+A JavaScript job runs in a temporary Pi session with its own Code Mode store. Its transcript is separate from the caller’s conversation. It can’t read variables from the script that launched it. `job_run` returns `{ id }` immediately. The program’s formatted return value appears in `results[0].output` when you collect it with `wait`.
 
 `tools.sleep({ seconds })` suspends the program without losing its local state. It accepts positive whole or fractional seconds up to 2,147,483.647. Stopping the job interrupts sleep.
 
@@ -138,6 +140,7 @@ With [Agents](agents.md#tools-and-delegation) installed, a program inherits its 
 
 A job can outlive the agent or program that launched it. Its [completion notice](coordination.md#completion-notices) can still reach the main conversation. Explicitly [stopping](coordination.md#stop) a running task cancels its descendants too.
 
+- A resumed agent can list, collect and stop jobs from its earlier runs. Stopping the resumed run leaves those earlier jobs alone.
 - Compaction leaves jobs running.
 - A `/tree` move keeps a job and its log only if the launch remains on the new branch. Otherwise Pi stops the job and removes the log. Returning to the original branch doesn’t restart the job.
 - If you branch from before the launch of a subagent or program, Pi also removes its jobs and their logs.

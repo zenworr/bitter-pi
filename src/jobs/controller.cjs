@@ -1,6 +1,6 @@
 'use strict';
 const { randomUUID } = require('node:crypto');
-const { registerSessionResourceCleanup, launchTurns, loadActivity, processes, mail } = require('./host.cjs');
+const { bashEnv, registerSessionResourceCleanup, launchTurns, loadActivity, processes, mail } = require('./host.cjs');
 const { CHANGED, REQUEST } = require('./status.cjs');
 const { roster } = require('./roster.cjs');
 const { render } = require('./notices.cjs');
@@ -101,9 +101,6 @@ function controller(pi, programTools, install) {
       state: 'starting', tail: empty, bytes: 0, incomplete: false, wake: p.notify ? 'enabled' : 'off' };
     if (p.timeoutSeconds) j.deadlineAt = createdAt + p.timeoutSeconds * 1000;
     records.set(id, j);
-    for (let p = parent; p.parent; p = p.parent) {
-      if (!p.done && p.box) (p.jobIds ??= new Set()).add(id);
-    }
     active.add(j);
     mail.attach(line, () => { j.wake = 'off'; j.stop?.('cancelled'); });
     changed();
@@ -128,7 +125,7 @@ function controller(pi, programTools, install) {
         const tools = [...programTools(scope), ...hub.tools(() => /** @type {Lineage} */ (scope.line), lists)];
         require('./javascript.cjs').runProgram(j, p.code, script, pi, hub.ctx.sessionManager, scope, tools, meter(j),
           changed, done, out);
-      } else run(j, p.command ?? '', ctx.cwd, p.timeoutSeconds, changed, done, out, p.stdin);
+      } else run(j, p.command ?? '', ctx.cwd, p.timeoutSeconds, changed, done, out, p.stdin, bashEnv(ctx));
     } catch (e) {
       j.state = 'finished'; j.reason = 'start_error';
       j.error = e && typeof e === 'object' && 'code' in e && typeof e.code === 'string' ? e.code : 'spawn failed';
@@ -233,14 +230,9 @@ function controller(pi, programTools, install) {
       install(api, who) { install(api, { pi: api, get line() { return who(); } }); },
       target(id, who) { const j = records.get(id); return j && target(j, who); },
       *rows(who) {
-        if (who === hub.root) {
-          for (const j of records.values()) yield target(j, who).view(false);
-          return;
-        }
-        for (const j of active) if (!who.jobIds?.has(j.id)) yield target(j, who).view(false);
-        for (const id of who.jobIds ?? []) {
-          const j = records.get(id);
-          if (j) yield target(j, who).view(false);
+        for (const j of records.values()) {
+          const t = target(j, who);
+          if (t.controlled || active.has(j)) yield t.view(false);
         }
       }, navigate,
     };

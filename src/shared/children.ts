@@ -29,9 +29,8 @@ export interface Lineage {
   invocation?: number;
   parent?: Lineage;
   children?: Set<Lineage>;
-  // Non-root discovery visits live peers and owned IDs, not other callers’ archives.
+  // Agent discovery visits live peers and owned agent IDs, not other callers’ archives.
   agentIds?: Set<string>;
-  jobIds?: Set<string>;
   box?: Inbox;
   notice?: Letter;
   stop?: () => void;

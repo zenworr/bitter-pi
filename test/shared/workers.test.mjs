@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { cleanupSessionResources, InMemoryCredentialStore } from '@earendil-works/pi-ai';
-import { createAgentSession, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager } from '@earendil-works/pi-coding-agent';
+import { createAgentSession, createBashToolDefinition, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager } from '@earendil-works/pi-coding-agent';
 import { bashEnv, claimWorker, registerWorkers } from '../../src/shared/workers.ts';
 import * as other from '../../src/shared/workers.ts?reload';
 
@@ -84,19 +84,20 @@ test('rebind replaces the old claim and reads only valid, trusted project limits
 test('an explicit environment wins on startup, during a job, across reloads and on final release', t => {
   const { root } = fixture(t);
   const first = root(), next = root(other.registerWorkers);
+  const ctx = { sessionManager: SessionManager.inMemory() };
   process.env[variable] = '11'; // Even if identical to the computed ceiling.
   first.start('main');
   const release = claimWorker();
   t.after(release);
   first.stop();
   next.start('main');
-  assert.equal(other.bashEnv()[variable], '11');
+  assert.equal(other.bashEnv(ctx)[variable], '11');
   delete process.env[variable];
   release();
   assert.equal(process.env[variable], '11');
-  assert.equal(bashEnv()[variable], undefined);
+  assert.equal(bashEnv(ctx)[variable], undefined);
   process.env[variable] = '7';
-  assert.equal(bashEnv()[variable], '7');
+  assert.equal(bashEnv(ctx)[variable], '7');
   process.env[variable] = '11'; // No longer ours after observing a different host value.
   next.stop();
   assert.equal(process.env[variable], '11');
@@ -154,4 +155,27 @@ test('Bash inherits unrelated variables and explicit overrides but not the manag
     await session.extensionRunner.emit({ type: 'session_shutdown', reason: 'quit' });
   } finally { session.dispose(); }
   assert.equal(process.env[variable], '4');
+});
+
+test('Bash jobs match Pi Bash PATH and session variables, replacing stale outer values', async t => {
+  const { setup } = await import('../jobs/harness.mjs');
+  const keys = ['PI_SESSION_ID', 'PI_SESSION_FILE', 'PI_PROVIDER', 'PI_MODEL', 'PI_REASONING_LEVEL'];
+  const command = 'printf "%s\n" "$PATH" ' + keys.map(k => '"${' + k + '-unset}"').join(' ');
+  const original = process.env;
+  t.after(() => { process.env = original; });
+  process.env = { ...original, ...Object.fromEntries(keys.map(k => [k, 'outer'])) };
+  const { agentDir } = fixture(t);
+  const p = await setup(t);
+  const bash = createBashToolDefinition(p.cwd);
+  for (const saved of [false, true]) {
+    if (saved) {
+      process.env.PATH += ':' + join(agentDir, 'bin');
+      p.ctx.model = { provider: 'provider', id: 'model' };
+      p.ctx.thinkingLevel = 'high';
+      p.manager.getSessionFile = () => join(p.cwd, 'saved.jsonl');
+    }
+    const expected = await bash.execute('bash', { command }, undefined, undefined, p.ctx);
+    const r = await p.end(await p.start(command));
+    assert.equal(r.output, expected.structuredContent.output);
+  }
 });

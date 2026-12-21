@@ -15,8 +15,9 @@ function release(line: Lineage) {
     line = line.parent;
   }
 }
+// Ownership survives an agent resume. Cancellation and notice routing follow the original invocation.
 export function below(line: Lineage | undefined, ancestor: Lineage) {
-  for (; line; line = line.parent) if (line === ancestor) return true;
+  for (; line; line = line.parent) if (line.id === ancestor.id) return true;
   return false;
 }
 export function withdraw(line: Lineage) {
@@ -153,7 +154,6 @@ export function recipient(line: Lineage): Inbox | undefined {
 }
 export function finish(line: Lineage, completion?: object, receipt?: Letter['receipt']) {
   line.stop = undefined;
-  line.jobIds = undefined;
   if (!line.invocation) line.agentIds = undefined;
   line.box?.close();
   line.box = undefined;

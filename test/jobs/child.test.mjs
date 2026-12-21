@@ -65,7 +65,7 @@ test('concurrent collection never steals an already claimed message or strands a
   const {create,root,read}=fixture();
   const a=create('a',root,1);
   const waits=[read({messageFrom:'a'}),read({completionOf:'a'}),read({messageFrom:'a'})];
-  const sent=[];finish(a,{status:'completed'},v=>sent.push(v));
+  const sent=[];finish(a,{state:'completed'},v=>sent.push(v));
   assert.deepEqual((await Promise.all(waits)).map(x=>x.event),['ready','ready','closed']);
   assert.deepEqual(sent,[true]);
   assert.equal(root.box.first(),undefined);
@@ -105,4 +105,31 @@ test('a grandchild notice skips intermediate programs on its way to a surviving 
   assert.equal(outer.box.first(),undefined);
   assert.equal((await read({},undefined,agent)).message.from,'early');
   assert.equal((await read({},undefined,agent)).message.from,'late');
+});
+
+test('a resumed agent discovers and collects earlier jobs without claiming the root notice', async t => {
+  const { setup } = await import('./harness.mjs');
+  const p = await setup(t);
+  let hub;
+  p.events.emit('bitter-pi:processes', { manager: p.manager, accept: value => { hub = value; } });
+  const agent = { id: 'a', invocation: 1, parent: hub.root, box: new Inbox() };
+  const resumed = { ...agent, invocation: 2, box: new Inbox() };
+  const peer = { ...agent, id: 'peer', box: new Inbox() };
+  let run;
+  hub.jobs.install({ registerTool(tool) { run = tool; }, on() {} }, () => agent);
+  const ctx = { ...p.ctx, sessionManager: { getSessionId: () => 'child', getSessionFile: () => undefined } };
+  const { id } = (await run.execute('launch', { command: 'cat; printf "$PI_SESSION_ID"', stdin: true, notify: true },
+    undefined, undefined, ctx)).structuredContent;
+  finish(agent);
+  const row = who => [...hub.rows(who)].find(r => r.id === id);
+  assert.equal(row(peer).cwd, undefined);
+  assert.equal(row(resumed).cwd, p.cwd);
+  const collect = who => wait(who, { completionOf: id }, key => hub.lookup(key, who), hub.moves);
+  await assert.rejects(collect(peer), /uncontrolled/);
+  await p.send(id, null);
+  const { results } = await collect(resumed);
+  assert.equal(row(peer), undefined);
+  assert.equal(row(resumed).parentInvocation, 1);
+  assert.equal(results[0].output, 'child');
+  assert.equal((await p.call('wait', { messageFrom: id })).message.completion.id, id);
 });

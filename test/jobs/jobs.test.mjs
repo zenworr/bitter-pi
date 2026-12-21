@@ -48,6 +48,7 @@ test('timeouts leave work and notice settings alone; invalid selections never pa
     await assert.rejects(p.call('wait', args));
   const { message } = await p.call('wait', { messageFrom: done });
   assert.equal(message.completion.output, 'done');
+  assert.equal(message.completion.state, 'finished');
   assert.equal((await p.end(done)).notice, 'sent');
   assert.equal((await p.call('wait', { messageFrom: done })).event, 'closed');
 });
@@ -334,4 +335,34 @@ test('synchronous spawn failures close the log and leave usable records', async 
   assert.equal(failed.reason,'start_error');
   assert.equal(failed.startedAt,undefined);
   assert.equal((await stat(failed.outputFile)).size,0);
+});
+
+test('process substitutions finish writing after Bash exits, including nonzero exits', async t => {
+  const p = await setup(t);
+  const r = await p.end(await p.start('exec > >(tee log) 2>&1; echo one; echo two; echo LAST; exit 7'));
+  assert.equal(r.exitCode, 7);
+  assert.equal(r.output, 'one\ntwo\nLAST\n');
+  assert.equal(await readFile(join(p.cwd, 'log'), 'utf8'), r.output);
+  assert.equal(r.outputIncomplete, false);
+});
+
+test('each late write restarts the quiet period, but an open stream cut short is incomplete', async t => {
+  const p = await setup(t);
+  const write = 'sleep .03; printf x';
+  const burst = await p.end(await p.start('(for i in {1..5}; do ' + write + '; done) &'));
+  assert.equal(burst.output, 'xxxxx');
+  assert.equal(burst.outputIncomplete, false);
+  for (const command of ['(while :; do ' + write + '; done) &', '(sleep 1; echo late) &']) {
+    const r = await p.end(await p.start(command));
+    assert.equal(r.state, 'finished');
+    assert.equal(r.outputIncomplete, true);
+  }
+});
+
+test('the log keeps stdout and stderr in write order for inline and sourced commands', async t => {
+  const p = await setup(t);
+  for (const prefix of ['', '#'.repeat(70000) + '\n']) {
+    const r = await p.end(await p.start(prefix + 'for i in {1..100}; do printf A; printf B >&2; done'));
+    assert.equal(await readFile(r.outputFile, 'utf8'), 'AB'.repeat(100));
+  }
 });

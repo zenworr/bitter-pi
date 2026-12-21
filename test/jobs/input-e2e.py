@@ -158,7 +158,7 @@ def run(mode, d):
                     if when == 'before':
                         (d / ('begin-' + key)).touch()
                         expect('begin', key)
-                    if kind != 'bare':
+                    if kind not in ('bare', 'timed'):
                         time.sleep(.08)
                         assert not any(e[:2] == ['wait', key] for e in events()), events()[-10:]
                         (d / ('go-' + key)).touch()

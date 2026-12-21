@@ -30,15 +30,20 @@ test("failed spawn has no exit code or exit listener", async () => {
   assert.deepEqual(process.listeners("exit"), before);
 });
 
-test("the hook covers immediate host exit but is gone when the job starts draining", async () => {
+test("the exit hook protects the group through draining; cancellation still kills immediately", async () => {
   const before = process.listeners("exit");
-  let draining;
-  const { done } = start("true", process.cwd(), job => {
-    if (job.state === "draining") draining = process.listeners("exit");
+  let draining, stopped;
+  const { done } = start("sleep 10 &", process.cwd(), job => {
+    if (job.state === "draining") {
+      draining = process.listenerCount("exit");
+      job.stop("cancelled");
+      stopped = process.listeners("exit");
+    }
   });
   assert.equal(process.listenerCount("exit"), before.length + 1);
   await done;
-  assert.deepEqual(draining, before);
+  assert.equal(draining, before.length + 1);
+  assert.deepEqual(stopped, before);
 });
 
 test("overlapping sessions share one exit hook across reloads and forget finished jobs", async (t) => {

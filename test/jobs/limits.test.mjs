@@ -7,7 +7,7 @@ import { delivery } from '../../src/shared/delivery.ts';
 import { Inbox } from '../../src/shared/mail.ts';
 
 function pending(id, output) {
-  const job = { id: `job_${id}`, reason: 'exit', exitCode: 0, signal: null, bytes: 0, tail: Buffer.alloc(0), incomplete: false };
+  const job = { id: `job_${id}`, state: 'finished', reason: 'exit', exitCode: 0, signal: null, bytes: 0, tail: Buffer.alloc(0), incomplete: false };
   appendTail(job, Buffer.from(output));
   return job;
 }
@@ -40,6 +40,7 @@ test('long escaped tails retain metadata, UTF-8 boundaries and order across batc
   assert.deepEqual(rows.flat().map(j=>j.id), jobs.map(j=>j.id));
   for (const [i,row] of rows.flat().entries()) {
     assert.equal(row.outputFile, jobs[i].file);
+    assert.equal(row.state, 'finished');
     assert.equal(row.exitCode, 7);
     assert.equal(row.truncated, true);
     assert.ok(row.output.endsWith(`end ${i}`));

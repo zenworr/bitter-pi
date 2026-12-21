@@ -1,5 +1,6 @@
+import { delimiter, join } from 'node:path';
 import { registerSessionResourceCleanup } from '@earendil-works/pi-ai';
-import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
+import { getAgentDir, type ExtensionAPI, type ExtensionToolContext } from '@earendil-works/pi-coding-agent';
 import { defaultMaxConcurrent, settings } from './settings.ts';
 
 // Jiti can load separate copies for Agents, Jobs and their replacements on reload.
@@ -59,8 +60,19 @@ export function claimWorker(): () => void {
   return () => { if (policy.jobs.delete(job)) update(); };
 }
 
-export function bashEnv(): NodeJS.ProcessEnv {
-  const env = { ...process.env };
+export function bashEnv(ctx: ExtensionToolContext): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    PI_SESSION_ID: ctx.sessionManager.getSessionId(),
+    PI_SESSION_FILE: ctx.sessionManager.getSessionFile(),
+    PI_PROVIDER: ctx.model?.provider,
+    PI_MODEL: ctx.model?.id,
+    PI_REASONING_LEVEL: ctx.thinkingLevel,
+  };
+  const bin = join(getAgentDir(), 'bin');
+  const key = Object.keys(env).find(k => k.toLowerCase() === 'path') ?? 'PATH';
+  const path = env[key];
+  if (!path?.split(delimiter).includes(bin)) env[key] = path ? bin + delimiter + path : bin;
   if (ownsValue()) delete env[variable];
   return env;
 }
