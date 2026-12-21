@@ -41,7 +41,6 @@ function notice(...statuses: Job['status'][]) {
 
 it.each([
   ['completed', '✓', 'success'],
-  ['steered', '✓', 'success'],
   ['error', '✗', 'error'],
   ['aborted', '◷', 'warning'],
   ['stopped', '○', 'muted'],
@@ -113,7 +112,7 @@ it('marks interrupted work without hiding the recovery evidence', () => {
 });
 
 it('marks each agent, with non-successes first, and expands in agent order', () => {
-  const draw = notice('completed', 'stopped', 'aborted', 'error', 'steered');
+  const draw = notice('completed', 'stopped', 'aborted', 'error', 'completed');
   expect(stripTerminalSequences(draw(false)[0])).toContain(
     '✗ @worker-3  ◷ @worker-2  ○ @worker-1  ✓ @worker-0  ✓ @worker-4'
   );

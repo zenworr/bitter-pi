@@ -30,7 +30,7 @@ export default function agents(pi: ExtensionAPI) {
   let tool = launch(app);
   if (!legacyExcludes.has(tool.name)) pi.registerTool(tool);
   registerNotices(pi, noticeType);
-  // Parked sessions expire after ten minutes. No timer for a running fleet.
+  // Parked, file-backed sessions expire after ten minutes. No timer for a running fleet.
   function expire() {
     cleanup = undefined;
     const size = app.jobs.size;

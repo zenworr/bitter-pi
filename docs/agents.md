@@ -47,11 +47,15 @@ Starts or resumes a subagent and returns `{ id, invocation }` immediately, even 
 | `inherit_context` | Share a snapshot of the caller’s conversation. Default: `false`. |
 | `isolated` | Use built-in tools only, without extensions, skills, delegation or peer messaging. Default: `false`. |
 | `notify` | Send a completion notice. Default: `true`. |
-| `max_minutes` | Warn the agent after this many minutes. Stop it one minute later if still running. No deadline by default. |
+| `max_minutes` | Include the limit in the task and queue a warning after this many minutes. The warning arrives after the current response or tool call. Pi stops the run one minute after queuing the warning, even if the agent hasn’t seen it yet. No deadline by default. |
 
 The first run has `invocation: 1`. Resuming increments `invocation` and keeps the same ID. Pending messages from the previous run don’t carry over.
 
 ### Results and transcripts
+
+`result` is the final answer. If a message starts another turn after the agent has answered, `earlierAnswers` contains the preceding complete answers from this invocation, oldest first. They remain available even if the last turn fails. An empty final answer is an error. On interruption, `partial: true` marks any unfinished output.
+
+Notices and results use `state`. An agent that finishes during the warning minute has `state: "completed"` and `limit: "time"`. Notices over 4 KiB omit the answer text and set `truncated: true`.
 
 This [Code Mode](../README.md#enabling-code-mode) example uses the built-in profile. If you have custom profiles, substitute one of their names.
 
@@ -100,7 +104,7 @@ An unknown field disables the profile. Set `enabled: false` to disable one expli
 
 ### Instructions and conversation access
 
-The profile body replaces the parent’s instructions by default. Set `prompt_mode: append` to keep them and append the body.
+The profile body replaces the parent’s instructions, including project instructions such as `AGENTS.md`, by default. Profiles with `prompt_mode: append` keep those instructions and append the body. `agent_run` marks these profiles with `inherits instructions`.
 
 With `inherit_context: true` and `history` allowed, a subagent can read a snapshot of the parent’s conversation at launch. JavaScript jobs have no conversation to share.
 

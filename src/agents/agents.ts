@@ -161,7 +161,7 @@ export class Agents {
     }))))
       throw Error(`Nested agent not allowed: ${p.name}`);
     // A queued child can deadlock every slot behind its waiting parents.
-    if (depth > 1 && this.slots >= opts.maxConcurrent) throw Error(`Concurrent subagent limit reached (${opts.maxConcurrent}).`);
+    if (depth > 1 && this.slots >= opts.maxConcurrent) throw Error(`Concurrent subagent limit reached (${opts.maxConcurrent}). Nested launches do not queue.`);
     if (live?.session) {
       const capabilities = ({ tools, disallowedTools, extensions, skills, allowedSubagents, isolated, inheritContext }: Profile) =>
         JSON.stringify([tools, disallowedTools, extensions, skills, allowedSubagents, isolated, inheritContext]);
@@ -305,7 +305,7 @@ export class Agents {
     }
     j.completedAt = Date.now();
     j.status = signal.aborted ? j.limit && !j.stoppedByCaller ? 'aborted' : 'stopped'
-      : j.error ? 'error' : j.limit ? 'steered' : 'completed';
+      : j.error ? 'error' : 'completed';
     if (signal.aborted) { j.partial = true; j.stopReason ??= j.limit ?? 'caller'; }
     j.settled = true;
     // A tool that ignored cancellation can append its result after the bounded stop returned.
@@ -391,7 +391,7 @@ export class Agents {
       const first = root(j);
       const top = first.program ? first : this.jobs.get(first.id) ?? first;
       if (!all) {
-        if (this.pending.has(j) || !j.settled || j.abandoned || !top.settled) continue;
+        if ((j.session && !j.sessionFile) || this.pending.has(j) || !j.settled || j.abandoned || !top.settled) continue;
         if (top.completedAt && top.completedAt > cutoff) {
           next = Math.min(next, top.completedAt - cutoff);
           continue;

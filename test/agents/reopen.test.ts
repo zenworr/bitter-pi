@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { contentText, createAssistantMessageEventStream, fauxAssistantMessage, fauxProvider, fauxToolCall } from '@earendil-works/pi-ai';
+import { type Context, contentText, createAssistantMessageEventStream, fauxAssistantMessage, fauxProvider, fauxToolCall } from '@earendil-works/pi-ai';
 import {
   type AgentSession, type ExtensionAPI, createAgentSession, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager,
 } from '@earendil-works/pi-coding-agent';
@@ -83,6 +83,79 @@ function trackJobs() {
   onTestFinished(() => spawn.mockRestore());
   return () => spawn.mock.results.at(-1)!.value as Job;
 }
+
+it.each(['revised', 'blank', 'error'])('keeps earlier complete answers separate after /agents mail: %s', async final => {
+  const t = await setup();
+  const spawn = vi.spyOn(Agents.prototype, 'spawn');
+  onTestFinished(() => spawn.mockRestore());
+  const send = (input: string) => {
+    const app = spawn.mock.contexts[0] as Agents;
+    expect(app.steer(spawn.mock.results[0].value, input)).toBe(true);
+  };
+  const first = '{"revision":1}', second = '{"revision":2}';
+  t.faux.setResponses([
+    () => { send('revise'); return fauxAssistantMessage(first); },
+    ctx => {
+      expect(JSON.stringify(ctx.messages.at(-1))).toContain('revise');
+      send('finalize');
+      return fauxAssistantMessage(second);
+    },
+    ctx => {
+      expect(JSON.stringify(ctx.messages.at(-1))).toContain('finalize');
+      return final === 'error' ? fauxAssistantMessage([], { stopReason: 'error', errorMessage: 'invalid request' })
+        : fauxAssistantMessage(final === 'blank' ? [] : '{"revision":3}');
+    },
+    fauxAssistantMessage('fresh'),
+  ]);
+  const r = await runAgent(t.parent, { subagent_type: 'audit', description: 'review', prompt: 'first' });
+  expect(r.earlierAnswers).toEqual([first, second]);
+  if (final === 'revised') {
+    expect(r.state).toBe('completed');
+    expect(JSON.parse(r.result)).toEqual({ revision: 3 });
+  } else {
+    expect(r.state).toBe('error');
+    expect(r.error).toMatch(final === 'blank' ? /without a final answer/ : /invalid request/);
+    expect(r.result).toBeUndefined();
+  }
+  await t.restart();
+  expect(await t.result(r.id)).toMatchObject({ earlierAnswers: [first, second], state: r.state, saved: true });
+  expect(await t.agent('next', r.id)).not.toHaveProperty('earlierAnswers');
+});
+
+it('keeps the only copy of a memory-only child past ten minutes without saving it', async () => {
+  const t = await setup({ rememberAgents: false }), current = trackJobs();
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+  try {
+    const { id } = await t.agent();
+    const child = current().session;
+    expect(child!.sessionFile).toBeUndefined();
+    expect(t.saved().sessionFile).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(660_000);
+    expect(await t.agent('resume', id)).toMatchObject({ state: 'completed', result: 'answer two' });
+    expect(current().session).toBe(child);
+  } finally { vi.useRealTimers(); }
+});
+
+it('states the limit on the initial and resumed task and reports completion during grace', async () => {
+  const t = await setup();
+  const seen: string[] = [];
+  const readTask = (ctx: Context) => {
+    seen.push(JSON.stringify(ctx.messages.at(-1)));
+    return fauxAssistantMessage('ok');
+  };
+  t.faux.setResponses([readTask, async ctx => {
+    const answer = readTask(ctx);
+    await vi.advanceTimersByTimeAsync(120_000);
+    return answer;
+  }, fauxAssistantMessage('done')]);
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    const { id } = await runAgent(t.parent, { subagent_type: 'audit', description: 'start', prompt: 'first', max_minutes: 3 });
+    const next = await runAgent(t.parent, { resume: id, description: 'resume', prompt: 'second', max_minutes: 2 });
+    expect(next).toMatchObject({ state: 'completed', limit: 'time' });
+    expect(seen).toEqual([expect.stringContaining('3 min'), expect.stringContaining('2 min')]);
+  } finally { vi.useRealTimers(); }
+});
 
 it.each([false, true])('refreshes once after queue promotion, before preflight finishes (final save throws: %s)', async fail => {
   const t = await setup({ maxConcurrent: 1 });

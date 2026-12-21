@@ -53,6 +53,7 @@ it.each(['append', 'replace'] as const)('uses the child cwd and role in %s mode'
   const o = options({ promptMode });
   const text = prompt(o);
   expect(text.startsWith('Parent policy.')).toBe(promptMode === 'append');
+  expect(text).toContain('Your final answer is returned to the agent or program that started you.');
   expect(text).toContain(`<active_agent name="review"/>`);
   expect(text).toContain(`Working directory: ${o.cwd}\nPlatform: ${process.platform}`);
   expect(text.endsWith(promptMode === 'append' ? '<agent_instructions>\nRole text.\n</agent_instructions>' : 'Role text.')).toBe(true);

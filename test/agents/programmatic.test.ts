@@ -335,7 +335,7 @@ it('sends during a request, cancels queued work before inference and lists witho
     expect(JSON.stringify(list)).not.toContain('revised');
   });
   const one = await direct('wait', { completionOf: a, mode: 'any' });
-  expect(one.structuredContent).toMatchObject({ results: [{ state: 'completed', result: 'revised' }] });
+  expect(one.structuredContent).toMatchObject({ results: [{ state: 'completed', result: 'revised', earlierAnswers: ['initial'] }] });
   expect(faux.state.callCount).toBe(2);
 });
 

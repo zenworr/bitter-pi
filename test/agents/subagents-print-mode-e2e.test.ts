@@ -44,7 +44,7 @@ it.each([0, 1])('keeps the parent open for a late background report (headlessWai
   expect(JSON.parse(run.results[0])).toEqual({id:expect.any(String), invocation:1});
   const notices = run.parentSession.messages.flatMap(m => m.role === 'custom' && m.customType === 'bitter-pi:mail'
     ? [JSON.parse(String(m.content))] : []);
-  expect(notices).toMatchObject([{ from: receiptId(run.results[0]), invocation:1, completion: {status:'completed',result:'CHILD_BG_RAN'} }]);
+  expect(notices).toMatchObject([{ from: receiptId(run.results[0]), invocation:1, completion: {state:'completed',result:'CHILD_BG_RAN'} }]);
   expect(run.modelCalls).toBeGreaterThanOrEqual(4);
   expect(run.responseText).toContain('Parent relays: CHILD_BG_RAN');
 });

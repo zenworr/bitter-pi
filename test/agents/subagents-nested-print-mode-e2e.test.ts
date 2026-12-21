@@ -187,7 +187,7 @@ it('delivers only the unread nested result, in one drain turn', async () => {
   });
   expect(fetched).toContain('READ_RESULT_5');
   expect(run.responseText).toContain('COLLECTOR_FINAL');
-  expect(drains).toMatchObject([{ from: unreadId, completion:{status:'completed',result:'UNREAD_RESULT_9'} }]);
+  expect(drains).toMatchObject([{ from: unreadId, completion:{state:'completed',result:'UNREAD_RESULT_9'} }]);
   expect(JSON.stringify(drains)).not.toContain('READ_RESULT_5');
 });
 
@@ -222,7 +222,7 @@ it('delivers an oversized nested completion once and leaves its full result unre
   expect(branch.filter(e => e.type === 'message' && e.message.role === 'user')).toHaveLength(1);
   const notices = branch.flatMap(e => e.type === 'custom_message' && e.customType === 'bitter-pi:mail'
     ? [JSON.parse(String(e.content))] : []);
-  expect(notices).toEqual([{from:id,invocation:1,completion:{name:'worker',status:'completed',truncated:true}}]);
+  expect(notices).toEqual([{from:id,invocation:1,completion:{name:'worker',state:'completed',truncated:true}}]);
 });
 
 it('allows mail but denies collection by a sibling while the nested agent and its owner are still running', async () => {

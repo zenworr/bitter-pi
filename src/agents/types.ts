@@ -23,12 +23,12 @@ export interface Settings {
   rememberAgents: boolean; reportUsage: boolean;
   widgetMode: 'all' | 'off'; showModel: boolean; showCost: boolean;
 }
-export type State = 'queued' | 'running' | 'completed' | 'stopped' | 'steered' | 'aborted' | 'error';
+export type State = 'queued' | 'running' | 'completed' | 'stopped' | 'aborted' | 'error';
 export interface RecordData {
   id: string; handle?: string; type: string; description: string; status: State;
   createdAt?: number; invokedAt?: number; invocation?: number; parentId?: string; parentInvocation?: number;
   workDir?: string; modelId?: string; thinking?: ThinkingLevel; notify?: boolean;
-  startedAt?: number; completedAt?: number; result?: string; error?: string; partial?: boolean;
+  startedAt?: number; completedAt?: number; result?: string; earlierAnswers?: string[]; error?: string; partial?: boolean;
   stopReason?: string; modelStopReason?: string; limit?: 'time'; stoppedByCaller?: boolean;
   sessionFile?: string; sessionLeaf?: string; background?: boolean;
   usage?: Usage; ownUsage?: Usage; toolUses?: number;

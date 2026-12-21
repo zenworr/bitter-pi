@@ -320,6 +320,10 @@ async function drive(o: ChildOptions, task: string, hooks: Hooks) {
       job.toolUses++; job.runTools = (job.runTools ?? 0) + 1; job.lastTool = e.toolName;
     }
     if (e.type === 'turn_start') {
+      if (answer) {
+        (job.earlierAnswers ??= []).push(answer);
+        progress = '';
+      }
       answer = undefined;
       job.lastTool = undefined;
     }
@@ -367,7 +371,8 @@ async function drive(o: ChildOptions, task: string, hooks: Hooks) {
     hooks.ready();
     signal.throwIfAborted();
     const prefix = fresh && job.isolated && job.parentHistory ? inherited(job) : '';
-    await session.prompt(prefix + task, { expandPromptTemplates: false });
+    const limit = job.maxMinutes ? `Time limit: ${job.maxMinutes} min before a warning, then one minute to finish.\n\n` : '';
+    await session.prompt(prefix + limit + task, { expandPromptTemplates: false });
     // An agent remains an address while its delegates settle. Mail, including
     // a question from a child, can resume the conversation before they finish.
     const box = job.lineage.box;

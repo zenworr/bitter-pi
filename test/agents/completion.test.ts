@@ -17,10 +17,13 @@ const job = (extra: Partial<Job> = {}) =>
 
 it('sends short answers intact and preserves errors without promoting long partial text', () => {
   const result = 'π\n<test>🌱';
-  expect(preview(job({ result }))).toEqual({ name: 'worker', status: 'completed', result });
-  expect(preview(job({ status: 'error', partial: true, result: '🌱'.repeat(300), error: 'interrupted' }))).toEqual({
+  expect(preview(job({ result }))).toEqual({ name: 'worker', state: 'completed', result });
+  const earlierAnswers = ['x'.repeat(3000)];
+  expect(preview(job({ result, earlierAnswers, limit: 'time' }))).toMatchObject({ result, earlierAnswers, limit: 'time' });
+  expect(preview(job({ result, earlierAnswers: ['界'.repeat(1500)] }))).toMatchObject({ truncated: true });
+  expect(preview(job({ status: 'error', partial: true, result: '🌱'.repeat(1200), error: 'interrupted' }))).toEqual({
     name: 'worker',
-    status: 'error',
+    state: 'error',
     partial: true,
     error: 'interrupted',
     truncated: true,

@@ -16,7 +16,8 @@ function description(app: Agents, owner?: Owner) {
   const profiles = [...app.registry.values()].filter(
     p => !allowed || allowed === 'all' || allowed.some(n => n.toLowerCase() === p.name.toLowerCase())
   );
-  return `Start or resume a subagent. Returns { id, invocation } immediately, even when queued. Resumes keep the ID and increment invocation. Pinned profile settings take precedence.${owner?.program ? ' Queued and running subagents stop when this program ends.' : ''}\n${roster(profiles)}`;
+  const slots = owner?.lineage.depth ? 'or fails when all slots are full' : 'even when queued';
+  return `Start or resume a subagent. Returns { id, invocation } immediately, ${slots}. Resumes keep the ID and increment invocation. Pinned profile settings take precedence. Only profiles marked "inherits instructions" receive your project instructions.${owner?.program ? ' Queued and running subagents stop when this program ends.' : ''}\n${roster(profiles)}`;
 }
 
 // A child keeps its tool definitions across live resumes, not its old inbox.
@@ -71,10 +72,10 @@ export function launch(app: Agents, initial?: Owner): ToolDefinition {
         max_minutes: Type.Optional(
           Type.Number({
             exclusiveMinimum: 0,
-            description: 'Minutes before a warning, then one minute to finish. No deadline by default.',
+            description: 'Minutes before a warning is queued, then one minute to finish. No deadline by default.',
           })
         ),
-        notify: bool('Notify the caller on completion (default true). Notices use status; results use state.'),
+        notify: bool('Notify the caller on completion (default true).'),
         resume: Type.Optional(
           field(
             'ID of a finished agent. Preserves its conversation, profile, model and reasoning effort. Reopening from disk does not restore parent history access.'

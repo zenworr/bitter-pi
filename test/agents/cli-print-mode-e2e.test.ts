@@ -74,7 +74,7 @@ it('JSON: streams the parent’s initial reply and its follow-up after backgroun
   const notices = events.filter(e => e.type === 'message_end' && e.message.role === 'custom'
     && e.message.customType === 'bitter-pi:mail');
   expect(notices.map(e => JSON.parse(e.message.content))).toMatchObject([
-    {from:receipt.result.structuredContent.id, invocation:1, completion:{status:'completed',result:'JSON_TOKEN_84'}},
+    {from:receipt.result.structuredContent.id, invocation:1, completion:{state:'completed',result:'JSON_TOKEN_84'}},
   ]);
   const replies = events.filter(e => e.type === 'message_end' && e.message.role === 'assistant');
   expect(replies.map(e => e.message.content[0])).toMatchObject([

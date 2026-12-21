@@ -121,6 +121,7 @@ export function roster(profiles: Profile[]): string {
     const tools = (p.tools ?? builtins).filter(t => !p.disallowedTools?.includes(t));
     const names = builtins.every(t => tools.includes(t)) && !tools.includes('powershell') ? '*' : tools.join(',') || 'none';
     const parts = [`built-ins: ${names}`];
+    if (p.promptMode === 'append') parts.push('inherits instructions');
     if (p.isolated || p.extensions === false) parts.push('extensions: off');
     if (Array.isArray(p.model)) parts.push(`exact models (default first): ${p.model.join(' | ')}`);
     const pins = Object.entries({ model: typeof p.model === 'string' ? p.model : undefined, thinking: p.thinking,

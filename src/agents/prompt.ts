@@ -34,7 +34,8 @@ export function prompt({ ctx, job: { profile }, cwd, parentPrompt }: ChildOption
   const { prompt: role, name } = profile;
   const append = profile.promptMode === 'append';
   const parts = [append && (parent(ctx, parentPrompt) || 'You are a general-purpose coding agent.'), `<active_agent name="${name}"/>`,
-    !append && 'You are a subagent running inside Pi.', `# Environment\nWorking directory: ${cwd}\nPlatform: ${process.platform}`];
+    'You are a subagent running inside Pi. Your final answer is returned to the agent or program that started you.',
+    `# Environment\nWorking directory: ${cwd}\nPlatform: ${process.platform}`];
   if (role.trim()) parts.push(append ? `<agent_instructions>\n${role}\n</agent_instructions>` : role);
   return parts.filter(Boolean).join('\n\n');
 }

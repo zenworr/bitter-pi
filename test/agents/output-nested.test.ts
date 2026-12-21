@@ -2,7 +2,7 @@ import { contentText } from '@earendil-works/pi-ai';
 import { expect, it } from 'vitest';
 import { agentCall, poll, receiptId, firstUserText, project, runPrintMode, toolResults } from './helpers/print-mode-runner.ts';
 
-it('does not return a pre-notice answer or redeliver the unread notice on live resume', async () => {
+it('keeps a pre-notice answer separate and does not redeliver the notice on live resume', async () => {
   const workspace = project();
   workspace.profile('owner', 'allowed_subagents: worker');
   workspace.profile('worker');
@@ -28,7 +28,10 @@ it('does not return a pre-notice answer or redeliver the unread notice on live r
     },
   });
   expect(run.waited[0]).toMatch(/without a final answer/i);
-  expect(run.waited[0]).not.toMatch(/WAITING_FOR_LEAF|partial output/i);
+  const [failed] = JSON.parse(run.waited[0]).results;
+  expect(failed).toMatchObject({ state: 'error', earlierAnswers: ['WAITING_FOR_LEAF'] });
+  expect(failed.result).toBeUndefined();
+  expect(run.waited[1]).not.toContain('WAITING_FOR_LEAF');
   expect(run.waited[1]).toContain('RESUMED');
   expect(turns).toBe(4);
 });

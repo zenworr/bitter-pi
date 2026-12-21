@@ -46,18 +46,18 @@ function ordered(jobs: RecordData[]) {
   for (const j of sorted) if (!nested.has(j)) add(j);
   return out;
 }
-export const statusLabel = (job: RecordData) => job.status === 'steered' ? 'completed after time warning' : job.status;
+export const statusLabel = (job: RecordData) => job.status === 'completed' && job.limit ? 'completed after time warning' : job.status;
 const mark = {
-  running: ['success', '●'], queued: ['dim', '○'], completed: ['success', '✓'], steered: ['success', '✓'],
+  running: ['success', '●'], queued: ['dim', '○'], completed: ['success', '✓'],
   stopped: ['muted', '○'], aborted: ['warning', '◷'], error: ['error', '✗'],
 } as const;
 
 // Deliberately exclude the live session, provider data and transcript. Only
 // serialize a snapshot on request, never while rendering the fleet.
 export function snapshot(job: RecordData) {
-  const { sessionFile, result, error } = job;
+  const { sessionFile, result, earlierAnswers, error } = job;
   const run = isLive(job) ? { turns: job.turns, runTokens: job.runTokens, runTools: job.runTools } : undefined;
-  return JSON.stringify({ ...summary(job, false), ...run, sessionFile, error, result },
+  return JSON.stringify({ ...summary(job, false), ...run, sessionFile, error, result, earlierAnswers },
     (_, v) => typeof v === 'string' && v.length > 4096 ? v.slice(0, 4096) + '…' : v, 2);
 }
 
@@ -103,7 +103,7 @@ function details(ctx: Context, item: Item | undefined, settings: Settings, width
     field('Invocation', j.invocation);
     if (isLive(j)) field('Parent', j.owner && label(j.owner));
     field('Error', j.error);
-    if (j.status !== 'steered') field('Stopped', j.stopReason ?? j.limit);
+    if (j.status !== 'completed') field('Stopped', j.stopReason ?? j.limit);
     if (isLive(j)) {
       if (j.maxMinutes) field('Time limit', elapsed(j.maxMinutes * 60000) + ' + ' + elapsed(60000) + ' wrap-up');
       field('Last tool', j.lastTool);

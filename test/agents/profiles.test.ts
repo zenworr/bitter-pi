@@ -101,6 +101,7 @@ describe('profile discovery and dispatch', () => {
     const registry = load();
     expect([...registry.keys()]).toEqual(['general-purpose']);
     const general = select(registry, ' GENERAL-PURPOSE ');
+    expect(roster([general])).toContain('inherits instructions');
     expect(general).toMatchObject({ name: 'general-purpose', allowedSubagents: 'all', promptMode: 'append' });
     expect(general.tools).toBeUndefined();
     expect(general.model).toBeUndefined();

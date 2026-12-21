@@ -24,7 +24,7 @@ export function summary(r: RecordData, result = true) {
     usage: r.usage && add(undefined, r.usage), ownUsage: r.ownUsage && add(undefined, r.ownUsage), toolUses: r.toolUses,
     ...(isLive(r) ? { inheritContext: r.inheritContext, maxMinutes: r.maxMinutes,
       settling: !!r.abandoned || (!r.settled && !active(r)) || undefined } : { saved: true }),
-    ...(result && (!isLive(r) || r.settled) ? { result: r.result, error: r.error } : {}),
+    ...(result && (!isLive(r) || r.settled) ? { result: r.result, earlierAnswers: r.earlierAnswers, error: r.error } : {}),
   };
 }
 
@@ -36,9 +36,9 @@ export function resumable(r: RecordData) {
 }
 
 export function snapshot(j: Job): RecordData {
-  const { id, type, status, description, handle, startedAt, completedAt, limit, error, result, partial,
+  const { id, type, status, description, handle, startedAt, completedAt, limit, error, result, earlierAnswers, partial,
     stoppedByCaller, stopReason, modelStopReason, sessionFile } = j;
-  return { id, type, status, description, handle, startedAt, completedAt, limit, error, result, partial,
+  return { id, type, status, description, handle, startedAt, completedAt, limit, error, result, earlierAnswers, partial,
     invocation: j.invocation, invokedAt: j.invokedAt, createdAt: j.createdAt, notify: j.notify,
     parentId: j.parentId, parentInvocation: j.parentInvocation, workDir: j.workDir,
     modelId: j.model ? `${j.model.provider}/${j.model.id}` : j.modelId, thinking: j.thinking,
@@ -48,10 +48,11 @@ export function snapshot(j: Job): RecordData {
 }
 
 export function preview(j: Job) {
-  const { status, handle, type, partial, result, error } = j;
-  const base = { status, name: (handle ?? type).slice(0, 100), partial };
-  const row = { ...base, result, error };
-  if ((result?.length ?? 0) + (error?.length ?? 0) <= 1024 && Buffer.byteLength(JSON.stringify(row)) <= 1024) return row;
+  const { status: state, handle, type, limit, partial, result, earlierAnswers, error } = j;
+  const base = { state, name: (handle ?? type).slice(0, 100), limit, partial };
+  const row = { ...base, result, earlierAnswers, error };
+  const length = (result?.length ?? 0) + (error?.length ?? 0) + (earlierAnswers?.reduce((n, s) => n + s.length, 0) ?? 0);
+  if (length <= 4096 && Buffer.byteLength(JSON.stringify(row)) <= 4096) return row;
   return { ...base, error: error?.slice(0, 200), truncated: true };
 }
 
@@ -142,7 +143,7 @@ export class Records {
     if (!this.lost.size) return;
     const records = [...this.lost].map(id => this.saved.get(id)!);
     const content = records.map(r => JSON.stringify({
-      agent: r.handle ?? r.type, id: r.id, status: r.status, stopReason: 'session_end',
+      agent: r.handle ?? r.type, id: r.id, state: r.status, stopReason: 'session_end',
       resumable: !!r.sessionFile && resumable(r) && existsSync(r.sessionFile),
     })).join('\n');
     const [first, ...others] = records.map(({ id, type, description, status }) => ({ id, type, description, status, lostWork: true }));

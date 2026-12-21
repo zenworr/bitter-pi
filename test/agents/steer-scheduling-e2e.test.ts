@@ -71,7 +71,7 @@ it.each([1, 2])('delivers %i completion(s) together after the blocking tool batc
     expect(rows).toHaveLength(count);
     expect(new Set(rows.map(r => r.from)).size).toBe(count);
     for (const { id } of jobs) expect(rows).toContainEqual(expect.objectContaining({
-      from:id, invocation:1, completion:expect.objectContaining({result:marker,status:'completed'}),
+      from:id, invocation:1, completion:expect.objectContaining({result:marker,state:'completed'}),
     }));
   } finally {
     unblock();

@@ -118,10 +118,9 @@ module.exports = function agentView(tui, display) {
       const all = [first, ...(first.others ?? [])];
       /** @param {Receipt} r */
       const label = (r) => line(r.name ? `@${r.name}` : r.description ?? '');
-      // A steered wrap-up succeeded; aborted means the time limit cut it short.
       /** @param {Receipt} receipt */
-      const mark = ({ status }) => status === 'completed' || status === 'steered' ? '✓'
-        : status === 'aborted' ? '◷' : status === 'stopped' ? '○' : '✗';
+      const mark = ({ status }) => status === 'completed' ? '✓'
+        : status === 'aborted' ? '◷' : status === 'error' ? '✗' : '○';
       const colors = /** @type {const} */ ({ '✗': 'error', '◷': 'warning', '○': 'muted', '✓': 'success' });
       /** @param {keyof typeof colors} symbol */
       const icon = (symbol) => theme.fg(colors[symbol], symbol);
