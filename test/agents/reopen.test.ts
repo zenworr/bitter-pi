@@ -183,6 +183,13 @@ it('keeps the only copy of a memory-only child past ten minutes without saving i
 
 it('states the limit on the initial and resumed task and reports completion during grace', async () => {
   const t = await setup();
+  const file = join(t.cwd, 'input.ts');
+  writeFileSync(file, `export default pi => pi.on('input', async () => {
+    await new Promise(resolve => setImmediate(resolve));
+    return { action: 'continue' };
+  });`);
+  t.configure('reviewer', file);
+  const current = trackJobs();
   const seen: string[] = [];
   const readTask = (ctx: Context) => {
     seen.push(JSON.stringify(ctx.messages.at(-1)));
@@ -199,6 +206,8 @@ it('states the limit on the initial and resumed task and reports completion duri
     const next = await runAgent(t.parent, { resume: id, description: 'resume', prompt: 'second', max_minutes: 2 });
     expect(next).toMatchObject({ state: 'completed', limit: 'time' });
     expect(seen).toEqual([expect.stringContaining('3 min'), expect.stringContaining('2 min')]);
+    const warning = current().session!.messages.find(m => (m.role === 'user' || m.role === 'custom') && contentText(m.content).includes('time limit has been reached'));
+    expect(warning?.role).toBe('custom');
   } finally { vi.useRealTimers(); }
 });
 

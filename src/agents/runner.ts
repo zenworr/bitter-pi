@@ -283,7 +283,8 @@ async function drive(o: ChildOptions, task: string, hooks: Hooks) {
   if (job.maxMinutes) clock = setTimeout(() => {
     if (signal.aborted) return;
     job.limit = 'time';
-    void session.steer('Your time limit has been reached. This run will stop in one minute.').catch(() => {});
+    session.agent.steer({ role: 'custom', customType: 'subagent-time-limit', display: true, timestamp: Date.now(),
+      content: 'Your time limit has been reached. This run will stop in one minute.' });
     grace = setTimeout(() => job.controller.abort(), 60_000).unref();
   }, Math.min(job.maxMinutes * 60_000, 2 ** 31 - 1)).unref();
   let selected = session.model, physical = selected;
