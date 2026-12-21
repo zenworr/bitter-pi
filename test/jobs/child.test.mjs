@@ -144,8 +144,12 @@ test('a resumed agent discovers and collects earlier jobs without claiming the r
   assert.equal(row(resumed).cwd, p.cwd);
   const collect = who => wait(who, { completionOf: id }, key => hub.lookup(key, who), hub.moves);
   await assert.rejects(collect(peer), /uncontrolled/);
+  // Snapshot writes can pause the iterator while the job finishes.
+  const listing = hub.jobs.rows(resumed);
+  assert.equal(listing.next().value.id, id);
   await p.send(id, null);
   const { results } = await collect(resumed);
+  assert.equal(listing.next().done, true);
   assert.equal(row(peer), undefined);
   assert.equal(row(resumed).parentInvocation, 1);
   assert.equal(results[0].output, 'child');

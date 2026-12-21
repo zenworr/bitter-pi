@@ -251,8 +251,9 @@ function controller(pi, programTools, install) {
           for (const j of records.values()) yield target(j, who).view(false);
           return;
         }
-        for (const j of active) yield target(j, who).view(false);
-        for (const j of byOwner.get(who.id) ?? []) if (!active.has(j)) yield target(j, who).view(false);
+        const owned = byOwner.get(who.id);
+        for (const j of active) if (!owned?.has(j)) yield target(j, who).view(false);
+        if (owned) for (const j of owned) yield target(j, who).view(false);
       }, navigate,
     };
     offDispose?.();
