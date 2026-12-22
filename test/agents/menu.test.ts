@@ -1,10 +1,13 @@
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { type ExtensionAPI, Theme } from '@earendil-works/pi-coding-agent';
+import { setImmediate as tick } from 'node:timers/promises';
+import { fauxAssistantMessage } from '@earendil-works/pi-ai';
+import { type ExtensionAPI, SessionManager, Theme } from '@earendil-works/pi-coding-agent';
 import { getKeybindings, stripTerminalSequences, visibleWidth, type Component } from '@earendil-works/pi-tui';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { menu } from '../../src/agents/menu.ts';
+import { Agents } from '../../src/agents/agents.ts';
 import { Records } from '../../src/agents/records.ts';
 import { ui as panel } from '../../src/agents/ui.ts';
 import { settings } from '../../src/agents/profiles.ts';
@@ -41,7 +44,7 @@ function setup(jobs: Job[], profiles: Profile[] = [], ticking = true, saved: Rec
     editor: vi.fn<Context['ui']['editor']>(), select: vi.fn<Context['ui']['select']>(),
     input: vi.fn<Context['ui']['input']>(), confirm: vi.fn(async () => true), notify: vi.fn(),
   };
-  const ctx = { cwd, mode: 'tui', hasUI: true, isProjectTrusted: () => false, ui } as unknown as Context;
+  const ctx = { cwd, sessionManager: SessionManager.inMemory(), mode: 'tui', hasUI: true, isProjectTrusted: () => false, ui } as unknown as Context;
   const records = new Records({} as ExtensionAPI);
   for (const r of saved) records.saved.set(r.id, r);
   const app = { ticking: () => ticking, settings: settings(cwd, false), profiles: vi.fn(() => profiles), list: vi.fn(() => jobs),
@@ -98,6 +101,18 @@ describe('/agents', () => {
     tui.requestRender.mockClear();
     refresh();
     expect(tui.requestRender).not.toHaveBeenCalled();
+  });
+
+  it('shows the sanitized failure before the other counters on the selected row', async () => {
+    const run = job('reviewer');
+    const { refresh, key, text, done } = setup([run]);
+    expect(text()).not.toContain('Provider');
+    Object.assign(run, { status: 'error', error: 'Provider\noverloaded: \x1b[31m529\x1b[0m\u202e', settled: true });
+    refresh();
+    expect(text()).toMatch(/error · Provider overloaded: 529 +· 2 turns/);
+    expect(text()).not.toContain('\u202e');
+    key(esc);
+    await done;
   });
 
   it('bounds viewport work, supports paging, resizes and sanitizes every view without walking a session', async () => {
@@ -290,25 +305,100 @@ describe('/agents', () => {
     const two = setup([live]);
     two.ui.confirm.mockImplementation(async () => { two.refresh([job('same')]); return true; });
     two.key(enter, right, right, enter);
+    await tick();
+    expect(two.view()).toBeDefined();
+    two.key(esc);
     await two.done;
     expect(two.ui.confirm).toHaveBeenCalledOnce();
     expect(two.app.stop).not.toHaveBeenCalled();
     expect(two.ui.notify).toHaveBeenCalledWith('Agent no longer running');
   });
 
-  it('routes controls to the selected run, requiring confirmation for stop and preserving cancel', async () => {
+  it('returns to the selected run after Message and Stop, including cancel and a change of order', async () => {
     const live = job('live');
-    const steer = setup([live]);
-    steer.ui.editor.mockResolvedValue('  next  ');
-    steer.key(enter, right, enter);
-    await steer.done;
-    expect(steer.app.steer).toHaveBeenCalledWith('live', 'next');
-    const stop = setup([live]);
-    stop.ui.confirm.mockResolvedValue(false);
-    stop.key(enter, right, right, enter);
-    await stop.done;
-    expect(stop.ui.confirm).toHaveBeenCalledOnce();
-    expect(stop.app.stop).not.toHaveBeenCalled();
+    const { app, ui, key, text, view, done } = setup([job('other'), live, job('last')]);
+    ui.editor.mockResolvedValue('  next  ');
+    key(down, enter, right, enter);
+    await tick();
+    expect(app.steer).toHaveBeenCalledWith('live', 'next');
+    expect(view()).toBeDefined();
+    expect(text()).toContain('› ● live');
+    ui.confirm.mockResolvedValueOnce(false);
+    key(enter, right, right, enter);
+    await tick();
+    expect(ui.confirm).toHaveBeenCalledOnce();
+    expect(app.stop).not.toHaveBeenCalled();
+    expect(text()).toContain('› ● live');
+    app.stop.mockImplementationOnce(() => { live.status = 'stopped'; return true; });
+    key(enter, right, right, enter);
+    await tick();
+    expect(app.stop).toHaveBeenCalledWith('live');
+    expect(text()).toMatch(/● last.*\nFinished  1\n› ○ live/);
+    key(esc);
+    await done;
+  });
+
+  it('reselects the saved invocation after eviction during Message and opens its recorded leaf', async () => {
+    const live = job('evicted', { invocation: 1, lineage: {} as Job['lineage'] });
+    const others = [job('other'), job('last')];
+    const { app, ui, ctx, key, text, view, done, refresh } = setup([others[0], live, others[1]]);
+    const fleet = new Agents({ appendEntry: vi.fn() } as unknown as ExtensionAPI);
+    for (const j of app.list()) fleet.jobs.set(j.id, j);
+    app.withSaved.mockImplementation(jobs => fleet.records.withSaved(jobs));
+    const sm = SessionManager.create(ctx.cwd, ctx.cwd);
+    const dispose = vi.fn();
+    live.session = { sessionManager: sm, dispose, extensionRunner: { emit: vi.fn() } } as unknown as Job['session'];
+    ui.editor.mockImplementationOnce(async () => {
+      sm.appendMessage({ role: 'user', content: 'recorded question', timestamp: 1 });
+      sm.appendMessage(fauxAssistantMessage('recorded answer'));
+      Object.assign(live, { status: 'completed', settled: true, sessionFile: sm.getSessionFile(), completedAt: Date.now() - 600001 });
+      fleet.records.save(live);
+      fleet.evict();
+      expect(fleet.jobs.has(live.id)).toBe(false);
+      refresh([...fleet.jobs.values()]);
+      sm.appendMessage({ role: 'user', content: 'later branch', timestamp: 2 });
+      expect(readFileSync(live.sessionFile!, 'utf8')).toContain('later branch');
+      return 'too late';
+    });
+    key(down, enter, right, enter);
+    await tick();
+    expect(app.steer).not.toHaveBeenCalled();
+    expect(view()).toBeDefined();
+    expect(text()).toContain('› ✓ evicted');
+    key(enter);
+    expect(text()).toMatch(/Conversation +Resume/);
+    key(enter);
+    await vi.waitFor(() => expect(text()).toContain('recorded question'));
+    expect(text()).toContain('recorded answer');
+    expect(text()).not.toContain('later branch');
+    await vi.waitFor(() => expect(dispose).toHaveBeenCalledOnce());
+    key(esc);
+    await tick();
+    expect(text()).toContain('Details & usage');
+    key(esc, esc);
+    await done;
+  });
+
+  it('redraws an open conversation when a session attaches with the panel disabled', async () => {
+    const run = job('starting');
+    const { tui, key, text, refresh, done } = setup([run], [], false);
+    key(enter, enter);
+    await tick();
+    expect(text()).toContain('No visible messages');
+    tui.requestRender.mockClear();
+    const sm = SessionManager.inMemory();
+    sm.appendMessage({ role: 'user', content: 'started', timestamp: 1 });
+    run.session = { sessionManager: sm } as Job['session'];
+    refresh();
+    expect(tui.requestRender).toHaveBeenCalledOnce();
+    expect(text()).toContain('started');
+    key(esc);
+    await tick();
+    key(esc, esc);
+    await done;
+  });
+
+  it('closes after resuming an existing run', async () => {
     const saved = job('saved', { sessionFile: 'unread', status: 'completed' });
     const resume = setup([saved]);
     resume.ui.editor.mockResolvedValue('continue');

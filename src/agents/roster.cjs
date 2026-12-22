@@ -26,7 +26,7 @@ module.exports = function agentView(tui, display) {
     if (width < 11) return '';
     const time = theme.fg('dim', clock);
     if (width < 22) return time;
-    const wide = width >= 74;
+    const wide = width >= 104;
     const pct = job.contextPercent;
     const context = pct === undefined ? '—' : Math.round(pct) + '%';
     const color = pct === undefined ? 'dim' : pct >= 90 ? 'error' : pct >= 75 ? 'warning' : 'accent';
@@ -46,7 +46,8 @@ module.exports = function agentView(tui, display) {
   /** @param {Entry[]} rows @param {number} width @param {number} limit @param {number} now @param {Settings} settings @param {Theme} theme */
   function roster(rows, width, limit, now, settings, theme) {
     const shown = rows.slice(0, limit);
-    const clocks = shown.map(row => !row.queued ? elapsed(now - row.start) : '');
+    const clocks = shown.map(({ queued, start, job }) => queued ? ''
+      : elapsed(now - start) + (width >= 52 && job.maxMinutes ? ` / ${job.maxMinutes}m` : ''));
     const base = width >= 38 ? 6 : 4;
     const clockWidth = Math.max(base, ...clocks.map(s => s.length));
     const available = width - (clockWidth - base);

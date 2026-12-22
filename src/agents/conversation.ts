@@ -6,10 +6,11 @@ import { isKeyRelease, matchesKey, stripTerminalSequences, truncateToWidth, wrap
 import { hints } from '../shared/activity.ts';
 import { walk } from '../shared/branch.ts';
 import { readSaved } from './history.ts';
+import { active } from './records.ts';
 import { label, line } from './ui.ts';
 import type { Context, Job, RecordData } from './types.ts';
 
-type Run = RecordData & Pick<Job, 'session'>;
+type Run = RecordData & Partial<Pick<Job, 'session' | 'settled'>>;
 type Message = ReturnType<typeof sessionEntryToContextMessages>[number];
 type Item = Message | { role: 'error'; content: string } | { role: 'result'; content: string };
 
@@ -39,14 +40,7 @@ function visible(m: Message) {
   return Array.isArray(m.content) && m.content.some(b => b?.type === 'text' && b.text || b?.type === 'toolCall' && m.role === 'assistant');
 }
 
-async function snapshot(ctx: Context, job: Run) {
-  const { session, sessionFile, sessionLeaf, result, error } = job;
-  let manager: Context['sessionManager'] | undefined = session?.sessionManager;
-  if (!manager && sessionFile && sessionLeaf) {
-    // A resumed child can have a newer tip, even on a different branch.
-    manager = (await readSaved({ file: sessionFile, parent: ctx.sessionManager }, new AbortController().signal)).manager;
-  }
-  const leaf = session ? manager?.getLeafEntry() : sessionLeaf && manager?.getEntry(sessionLeaf);
+function snapshot({ session, result, error }: Run, manager?: Context['sessionManager'], leaf?: SessionEntry) {
   const fallback = !manager && session ? session.messages.slice().reverse() : [];
   const messages = leaf && manager ? branch(manager, leaf) : fallback;
   function* items(): Generator<Item> {
@@ -80,8 +74,18 @@ function format(m: Item) {
 
 export async function conversation(ctx: Context, job: Run): Promise<void> {
   const name = line(label(job).slice(0, 128).toWellFormed());
-  if (ctx.mode === 'tui' && !job.session && job.sessionFile && job.sessionLeaf) ctx.ui.notify?.('Loading ' + name + '…', 'info');
-  const source = await snapshot(ctx, job);
+  const running = () => active(job) || job.settled === false;
+  let live = running();
+  const { sessionFile, sessionLeaf } = job;
+  let manager: Context['sessionManager'] | undefined = job.session?.sessionManager;
+  let leaf = manager?.getLeafEntry();
+  if (!manager && sessionFile && sessionLeaf) {
+    if (ctx.mode === 'tui') ctx.ui.notify?.('Loading ' + name + '…', 'info');
+    // A resumed child can have a newer tip, even on a different branch.
+    manager = (await readSaved({ file: sessionFile, parent: ctx.sessionManager }, new AbortController().signal)).manager;
+    leaf = manager.getEntry(sessionLeaf);
+  }
+  let source = snapshot(job, manager, leaf);
   if (ctx.mode !== 'tui' || !ctx.ui.custom) {
     const parts: string[] = [];
     let size = 0;
@@ -97,6 +101,8 @@ export async function conversation(ctx: Context, job: Run): Promise<void> {
 
   await ctx.ui.custom<void>((tui, theme, keys, done) => {
     const hint = hints(keys);
+    let following = true, newest = leaf, error = job.error, result = job.result;
+    let off: (() => void) | undefined;
     const items: Item[] = [];
     const cache = new Map<number, { role: string; text: string; rows: string[] }>();
     let index = 0, scroll = 0, width = 0, height = 0, page = 1, last = 0;
@@ -127,7 +133,7 @@ export async function conversation(ctx: Context, job: Run): Promise<void> {
     async function copy() {
       if (copying || !at(index)) return;
       copying = true;
-      const selected = index;
+      const selected = items[index];
       try {
         const { text } = block(index);
         await copyToClipboard(text);
@@ -135,14 +141,38 @@ export async function conversation(ctx: Context, job: Run): Promise<void> {
       }
       catch { notice = 'Copy unavailable'; }
       copying = false;
-      if (selected !== index) notice = '';
+      if (selected !== items[index]) notice = '';
       if (!disposed) paint();
     }
     return {
-      dispose() { disposed = true; },
+      dispose() { disposed = true; off?.(); },
       invalidate() { frame = undefined; },
       render(w) {
         const h = Math.min(38, tui.terminal.rows || 24);
+        // Capture the final tip even when paused. A warm resume reuses the same session.
+        if (live) {
+          live = running();
+          if (job.session?.sessionManager) {
+            manager = job.session.sessionManager;
+            newest = manager.getLeafEntry();
+            // There need not be a widget clock. Redraw on completed messages, not token deltas.
+            if (live) off ??= job.session.subscribe?.(event => {
+              if (following && (event.type === 'message_end' || event.type === 'entry_appended' || event.type === 'compaction_end'))
+                tui.requestRender();
+            });
+          }
+          if (!live) { off?.(); off = undefined; }
+        }
+        const changed = leaf !== newest || error !== job.error || result !== job.result;
+        if (following && changed) {
+          leaf = newest; error = job.error; result = job.result;
+          source = snapshot(job, manager, leaf);
+          items.length = last = 0;
+          if (scroll !== Infinity) scroll = 0; // End targets the bottom of the new preview.
+          notice = '';
+          cache.clear();
+          frame = undefined;
+        }
         if (frame && width === w && height === h) return frame;
         if (width !== w) cache.clear();
         width = w;
@@ -165,8 +195,8 @@ export async function conversation(ctx: Context, job: Run): Promise<void> {
             ...rows.slice(start, start + room).map(row => '  ' + theme.fg(selected ? 'text' : 'muted', row)));
         }
         if (!body.length) body.push(theme.fg('muted', 'No visible messages'));
-        const position = index ? `${index} back` : 'latest';
-        const title = theme.bold(theme.fg('accent', name)) + theme.fg('muted', ' · Conversation snapshot')
+        const position = index ? `${index} back` : !following && (live || changed) ? 'paused' : 'latest';
+        const title = theme.bold(theme.fg('accent', name)) + theme.fg('muted', live ? ' · Conversation' : ' · Conversation snapshot')
           + (items.length ? theme.fg('dim', `  ${position}`) : '');
         const help = w >= 64 ? '↑↓ scroll  ←→ message  PgUp/Dn page  Home/End  c copy  Esc close'
           : w >= 37 ? '↑↓ scroll  ←→ message  c copy  Esc' : '↑↓  ←→  c copy  Esc';
@@ -185,10 +215,12 @@ export async function conversation(ctx: Context, job: Run): Promise<void> {
         if (matchesKey(data, 'home')) {
           while (at(index + 1)) index++;
           scroll = 0;
+          following = false;
         } else if (matchesKey(data, 'end')) {
-          index = 0; scroll = Infinity;
+          index = 0; scroll = Infinity; following = true;
         } else if (delta && (delta < 0 ? scroll > 0 : scroll < last)) {
           scroll = Math.max(0, Math.min(last, scroll + delta));
+          following = false;
         } else {
           const step = delta < 0 || keys.matches(data, 'tui.editor.cursorLeft') ? 1 : delta > 0 || keys.matches(data, 'tui.editor.cursorRight') ? -1 : 0;
           if (!step || !at(index + step)) return;
@@ -201,6 +233,7 @@ export async function conversation(ctx: Context, job: Run): Promise<void> {
             }
           }
           scroll = delta < 0 ? Infinity : 0;
+          following = index === 0;
         }
         notice = '';
         paint();

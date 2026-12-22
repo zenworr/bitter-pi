@@ -19,7 +19,7 @@ module.exports = function panelFactory({ truncateToWidth }, maxRows) {
     for (const [i, p] of parts.entries()) {
       if (sizes[i]) lines.push(...p.render(width, sizes[i], now, theme));
       const n = p.count - sizes[i];
-      if (n) extra.push('+' + n + ' ' + p.name + (n === 1 ? '' : 's'));
+      if (n) extra.push(p.overflow?.(sizes[i]) ?? '+' + n + ' ' + p.name + (n === 1 ? '' : 's'));
     }
     if (extra.length) {
       const text = '  ' + extra.join(' · ');

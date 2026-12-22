@@ -104,7 +104,7 @@ describe('Pi input and UI modes', () => {
     expect(screen.onTerminalInput).not.toHaveBeenCalled();
     expect(screen.addAutocompleteProvider).not.toHaveBeenCalled();
     expect(app.launch).not.toHaveBeenCalled();
-    expect(widgets.get('subagents')).toEqual(['explore 0s']);
+    expect(widgets.get('subagents')).toEqual(['explore']);
     expect(screen.setWidget).toHaveBeenCalledOnce();
     expect(screen.setWidget.mock.calls.every(([, value]) => Array.isArray(value))).toBe(true);
     expect(screen.setStatus).toHaveBeenCalledWith('subagents', '1 active · /agents');
@@ -113,6 +113,12 @@ describe('Pi input and UI modes', () => {
     screen.editor.mockResolvedValueOnce('new goal');
     await menu('1.', 'Message');
     expect(app.steer).toHaveBeenCalledWith('job-1', 'new goal');
+  });
+
+  it('includes the failure in the RPC run list without terminal escapes', async () => {
+    const { screen, dialogs } = setup([job({ status: 'error', error: 'Provider\noverloaded: \x1b[31m529\x1b[0m' })], 'rpc');
+    await dialogs();
+    expect(screen.select.mock.calls[0][1][0]).toContain('error Provider overloaded: 529');
   });
 
   it.each(['print', 'json'] as const)('leaves %s input and UI alone', async mode => {
@@ -142,14 +148,16 @@ describe('fleet', () => {
     expect(screen.setStatus).not.toHaveBeenCalled();
     expect(key('\x02')).toBeUndefined();
     tui.getFocusedComponent.mockReturnValueOnce({});
-    expect(key('\x02')).toBeUndefined();
+    expect(key('\x1b[B')).toBeUndefined();
     screen.getEditorText.mockReturnValueOnce('editing');
+    expect(key('\x1b[B')).toBeUndefined();
     expect(key('\x1b[D')).toBeUndefined();
     expect(key('\x1b[B')).toEqual({ consume: true });
-    expect(key('\x1b[D')).toBeUndefined(); // Don't steal input while the menu opens.
+    expect(key('\x1b[B')).toBeUndefined(); // Don't steal input while the menu opens.
     await vi.waitFor(() => expect(screen.custom).toHaveBeenCalledOnce());
     expect(screen.frames[0][0]).toContain('Runs');
-    expect(key('\x1b[D')).toEqual({ consume: true });
+    expect(key('\x1b[D')).toBeUndefined();
+    expect(key('\x1b[B')).toEqual({ consume: true });
     await vi.waitFor(() => expect(screen.custom).toHaveBeenCalledTimes(2));
     expect(screen.select).not.toHaveBeenCalled();
     app.list.mockReturnValue([]);
@@ -240,9 +248,10 @@ describe('fleet', () => {
     expect(draw(20)[0]).toMatch(/● scout +4m 1s$/);
     expect(draw(40)[0]).toMatch(/^● scout +2↻ +24⚙ +68k +32% +4m 1s$/);
     expect(draw(60)[0]).toMatch(/scout +Very long.*2↻ +24⚙ +68k +32% +4m 1s$/);
-    expect(draw(80)[0]).toMatch(/scout +Very long.*2 turns +24 tools +68k tok +32% ctx +4m 1s$/);
-    expect(draw(80).slice(0, 3).map(l => l.indexOf('turns'))).toEqual(Array(3).fill(draw(80)[0].indexOf('turns')));
-    expect(draw(160).at(-1)).toBe('  +4 agents');
+    expect(draw(80)[0]).toMatch(/scout +Very long task Very long.*2↻ +24⚙ +68k +32% +4m 1s$/);
+    expect(draw(130)[0]).toMatch(/scout +Very long.*2 turns +24 tools +68k tok +▰+·+ +32% ctx +4m 1s$/);
+    expect(draw(80).slice(0, 3).map(l => l.indexOf('↻'))).toEqual(Array(3).fill(draw(80)[0].indexOf('↻')));
+    expect(draw(160).at(-1)).toBe('  +4 running');
     for (let width = 0; width <= 180; width++) {
       const lines = roster().render(width);
       expect(lines).toHaveLength(4);
@@ -251,9 +260,37 @@ describe('fleet', () => {
     }
     tui.terminal.rows = 13;
     expect(draw(80)).toHaveLength(2);
-    expect(draw(80).at(-1)).toBe('  +6 agents');
+    expect(draw(80).at(-1)).toBe('  +6 running');
     tui.terminal.rows = 42;
     expect(draw(80)).toHaveLength(7);
+  });
+
+  it('shows the time limit and counts only hidden running and queued agents as slots change', () => {
+    vi.spyOn(Date, 'now').mockReturnValue(734_000);
+    const jobs = Array.from({ length: 300 }, (_, i) => job({ startedAt: 0, handle: 'auth-review',
+      description: 'Review authentication changes and session cookies', turns: 14, runTools: 37,
+      runTokens: 612000, contextPercent: 78, maxMinutes: 15, status: i < 10 ? 'running' : 'queued' }));
+    const { refresh, roster, tui } = setup(jobs);
+    tui.terminal.rows = 42;
+    refresh();
+    const draw = (width: number) => roster().render(width).map(stripTerminalSequences);
+    for (const width of [80, 100]) {
+      expect(draw(width)[0]).toMatch(/Review authentica.*14↻ +37⚙ +612k +78% +12m 14s \/ 15m$/);
+      expect(draw(width).at(-1)).toBe('  +3 running · 290 queued');
+    }
+    expect(draw(16)[0]).toMatch(/12m 14s$/);
+    expect(draw(130)[0]).toMatch(/14 turns +37 tools .*12m 14s \/ 15m$/);
+    jobs[10].status = 'running'; // hidden, with no change to the overall count
+    refresh();
+    expect(draw(80).at(-1)).toBe('  +4 running · 289 queued');
+    jobs[1].status = 'queued';
+    refresh();
+    expect(draw(80)[1]).toMatch(/queued$/);
+    expect(draw(80).at(-1)).toBe('  +4 running · 289 queued');
+    for (const j of jobs) j.status = 'queued';
+    refresh();
+    expect(draw(80).at(-1)).toBe('  +293 queued');
+    expect(draw(10).at(-1)).toBe('+293 more');
   });
 
   it('uses theme colors, handles wide and untrusted text, including child labels', () => {
@@ -301,7 +338,7 @@ describe('fleet', () => {
     Object.assign(work, { turns: 8, runTools: 17, runTokens: 12000, contextPercent: 48.3 });
     clock.mockReturnValue(60_000);
     const minute = component.render(80);
-    expect(stripTerminalSequences(minute[0])).toMatch(/8 turns +17 tools +12k tok +48% ctx +1m 0s$/);
+    expect(stripTerminalSequences(minute[0])).toMatch(/8↻ +17⚙ +12k +48% +1m 0s$/);
     for (const tool of ['grep', 'read', undefined, 'wait', undefined]) {
       work.lastTool = tool;
       refresh();
@@ -374,10 +411,10 @@ describe('fleet', () => {
   it('keeps rows compact in RPC and removes them entirely in off mode', () => {
     const { app, refresh, widgets } = setup([job(), job({ handle: 'helper', status: 'queued' })], 'rpc');
     refresh();
-    expect(widgets.get('subagents')).toEqual(['explore 0s', 'helper queued']);
+    expect(widgets.get('subagents')).toEqual(['explore', 'helper queued']);
     app.settings.widgetMode = 'all';
     refresh();
-    expect(widgets.get('subagents')).toEqual(['explore 0s', 'helper queued']);
+    expect(widgets.get('subagents')).toEqual(['explore', 'helper queued']);
     app.settings.widgetMode = 'off';
     refresh();
     expect(widgets.get('subagents')).toBeUndefined();
@@ -393,10 +430,13 @@ describe('fleet', () => {
     work.lastTool = 'grep';
     refresh();
     expect(screen.setWidget).toHaveBeenCalledOnce();
-    expect(screen.setWidget).toHaveBeenLastCalledWith('subagents', ['explore 0s']);
+    expect(screen.setWidget).toHaveBeenLastCalledWith('subagents', ['explore']);
     clock.mockReturnValue(work.startedAt + 1000);
     refresh();
-    expect(screen.setWidget).toHaveBeenLastCalledWith('subagents', ['explore 1s']);
+    expect(screen.setWidget).toHaveBeenCalledOnce();
+    work.handle = 'renamed';
+    refresh();
+    expect(screen.setWidget).toHaveBeenLastCalledWith('subagents', ['renamed']);
     dispose();
     dispose();
     expect(screen.setWidget).toHaveBeenCalledTimes(3);

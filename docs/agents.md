@@ -10,17 +10,21 @@ The main conversation stays available while subagents run. By default, Pi receiv
 
 ### Managing subagents
 
-Open `/agents` to browse active and saved runs on the current branch. Tab switches between **Runs**, **Profiles** and **Settings**. Press Enter to open a run, select an action with ← or → and press Enter again to execute it. Esc goes back. For nested runs, you can only browse the conversation and view details.
+Open `/agents` to browse active and saved runs on the current branch. When the activity panel shows an agent and the prompt is empty, press Down (↓) to open the same menu.
+
+Tab switches between **Runs**, **Profiles** and **Settings**. Press Enter to open a run, select an action with ← or → and press Enter again to execute it. **Message** and **Stop** return to the run list. Esc goes back. For nested runs, you can only browse the conversation and view details.
 
 | Action | Description |
 | --- | --- |
 | **Message** | Send instructions to a running agent. |
 | **Stop** | Cancel the run and its descendants. |
 | **Resume** | Continue a finished conversation with the same profile, model and reasoning effort. |
-| `c` | Browse the conversation. Use ← and → to select a message, ↑ and ↓ to scroll and `c` to copy the preview. |
+| **Conversation** or `c` | Browse the conversation. Use ← and → to select a message, ↑ and ↓ to scroll and `c` to copy the preview. |
 | `v` | View a JSON snapshot. Pi shortens strings longer than 4,096 characters. |
 
-The activity panel shows running (●) and queued (○) agents. Time, turns, tool calls and tokens count from the most recent start or resume. The run details include lifetime totals. Message previews and copies are limited to 16,384 characters and may omit parts of tool results.
+In the terminal, **Conversation** follows new messages as they finish. Scrolling or selecting an earlier message pauses updates. Press End or return to the newest message to follow again. Previews and copies are limited to 16,384 characters and may omit parts of tool results.
+
+The activity panel shows running (●) and queued (○) agents. On compact rows, ↻ counts turns, ⚙ counts tool calls and the percentage shows context use. `12m 14s / 15m` means 12 minutes and 14 seconds have elapsed and the warning is due at 15 minutes. Time, turns, tool calls and tokens count from the most recent start or resume. The run details include lifetime totals.
 
 ### Sessions and branches
 

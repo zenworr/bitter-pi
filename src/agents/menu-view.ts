@@ -21,12 +21,12 @@ export function duration(j: RecordData, now: number) {
 // A refresh can be a no-op; don't re-sort saved history or
 // invalidate the frame then. Only in-flight jobs have changing counters.
 function observe(j: Job) {
-  const { status, startedAt, completedAt, turns, runTokens, runTools, lastTool, contextPercent, model } = j;
+  const { status, startedAt, completedAt, turns, runTokens, runTools, lastTool, contextPercent, model, session } = j;
   const cost = j.ownUsage?.cost?.total, total = j.usage?.totalTokens, settled = j.settled;
   return () => j.status !== status || j.startedAt !== startedAt || j.completedAt !== completedAt
     || j.turns !== turns
     || j.runTokens !== runTokens || j.runTools !== runTools || j.lastTool !== lastTool || j.contextPercent !== contextPercent
-    || j.settled !== settled || j.model !== model || j.ownUsage?.cost?.total !== cost || j.usage?.totalTokens !== total;
+    || j.session !== session || j.settled !== settled || j.model !== model || j.ownUsage?.cost?.total !== cost || j.usage?.totalTokens !== total;
 }
 const clean = (s: string) => line(s.slice(0, 512).toWellFormed()) + (s.length > 512 ? '…' : '');
 const countOf = (n: number, unit: string, value = String(n)) => `${value} ${unit}${n === 1 ? '' : 's'}`;
@@ -146,7 +146,7 @@ function runRow(j: RecordData, selected: boolean, width: number, theme: Theme, n
 }
 
 export function pick(ctx: Context, app: API, actions: (item: Item) => string[],
-  conversation: (ctx: Context, job: RecordData) => Promise<void>, watch?: Watch) {
+  conversation: (ctx: Context, job: RecordData) => Promise<void>, watch?: Watch, previous?: Pick<RecordData, 'id' | 'invocation'>) {
   return ctx.ui.custom<Choice | undefined>((tui, theme, keys, done) => {
     const hint = hints(keys);
     const accent = (s: string) => theme.bold(theme.fg('accent', s));
@@ -171,7 +171,7 @@ export function pick(ctx: Context, app: API, actions: (item: Item) => string[],
     function paint() { frame = undefined; tui.requestRender(); }
     function fleet(jobs: RecordData[]) {
       if (source.length === jobs.length && source.every((j, i) => j === jobs[i]) && !changes.some(changed => changed())) return false;
-      const selected = runs[cursor[0]];
+      const selected = runs[cursor[0]] ?? previous;
       cache.clear();
       source = jobs;
       counts = [0, 0, 0];
@@ -181,7 +181,8 @@ export function pick(ctx: Context, app: API, actions: (item: Item) => string[],
         if (isLive(j) && (active(j) || j.settled === false)) changes.push(observe(j));
       }
       runs = ordered(jobs);
-      const index = runs.indexOf(selected);
+      // A parked run can become a saved record while the dialog is open.
+      const index = selected ? runs.findIndex(j => j.id === selected.id && j.invocation === selected.invocation) : -1;
       cursor[0] = index < 0 ? clamp(cursor[0], runs.length - 1) : index;
       if (item && 'status' in item) {
         missing = !runs.includes(item);
@@ -224,7 +225,7 @@ export function pick(ctx: Context, app: API, actions: (item: Item) => string[],
         const j = runs[pos], cost = (j.ownUsage ?? j.usage)?.cost?.total;
         const live = isLive(j) ? j : undefined;
         const tools = j.toolUses;
-        rows.push(theme.fg('muted', '  ' + [statusLabel(j), live?.owner && label(live.owner), live?.lastTool,
+        rows.push(theme.fg('muted', '  ' + [statusLabel(j), j.error, live?.owner && label(live.owner), live?.lastTool,
           app.settings.showModel && live?.model && `${live.model.id}:${live.thinking ?? 'off'}`,
           live && countOf(live.turns, 'turn'), tools != null && countOf(tools, 'lifetime tool'),
           live?.contextPercent != null && Math.round(live.contextPercent) + '% ctx',

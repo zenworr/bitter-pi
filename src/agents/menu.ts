@@ -10,7 +10,7 @@ function summary(job: RecordData, settings: Settings) {
   const usage = job.ownUsage ?? job.usage;
   const live = isLive(job) ? job : undefined;
   return line([
-    live?.owner && `${label(live.owner)} →`, label(job), statusLabel(job), duration(job, Date.now()), live?.lastTool,
+    live?.owner && `${label(live.owner)} →`, label(job), statusLabel(job), job.error?.slice(0, 512), duration(job, Date.now()), live?.lastTool,
     settings.showModel && live?.model && `${live.model.id}:${live.thinking ?? 'off'}`,
     usage && `${short(usage.totalTokens)} tokens`,
     settings.showCost && usage?.cost?.total && `~$${usage.cost.total.toFixed(4)}`, job.description.slice(0, 512),
@@ -44,7 +44,7 @@ async function inspect(ctx: Context, app: API, job: RecordData, action: string) 
   } else {
     const message = (await ctx.ui.editor(`${action} ${name}`))?.trim();
     if (!message) return;
-    if (!current() || !actions(job).includes(action)) return ctx.ui.notify('Agent changed. Nothing was sent. Reopen /agents.');
+    if (!current() || !actions(job).includes(action)) return ctx.ui.notify('Agent changed. Nothing was sent.');
     if (action === 'Resume') launch(ctx, app, job, message);
     else ctx.ui.notify(app.steer(job.id, message) ? 'Message sent' : 'Agent no longer running');
   }
@@ -78,10 +78,18 @@ async function dialogs(ctx: Context, app: API): Promise<Choice | undefined> {
 }
 
 export async function menu(ctx: Context, app: API, watch?: Watch) {
-  const choice = ctx.mode === 'tui' ? await pick(ctx, app, actions, conversation, watch) : await dialogs(ctx, app);
-  if (!choice) return;
-  const { action, item } = choice;
-  if ('status' in item) return inspect(ctx, app, item, action);
-  const message = (await ctx.ui.editor(`Task for ${line(item.name)}`))?.trim();
-  if (message) launch(ctx, app, item, message);
+  let selected: Pick<RecordData, 'id' | 'invocation'> | undefined;
+  for (;;) {
+    const choice = ctx.mode === 'tui' ? await pick(ctx, app, actions, conversation, watch, selected) : await dialogs(ctx, app);
+    if (!choice) return;
+    const { action, item } = choice;
+    if (!('status' in item)) {
+      const message = (await ctx.ui.editor(`Task for ${line(item.name)}`))?.trim();
+      if (message) launch(ctx, app, item, message);
+      return;
+    }
+    await inspect(ctx, app, item, action);
+    if (ctx.mode !== 'tui' || (action !== 'Message' && action !== 'Stop')) return;
+    selected = { id: item.id, invocation: item.invocation };
+  }
 }

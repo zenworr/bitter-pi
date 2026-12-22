@@ -1,7 +1,7 @@
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { isKeyRelease, matchesKey } from '@earendil-works/pi-tui';
 import { active, isLive } from './records.ts';
-import { activity, agentView, elapsed, maxRows } from '../shared/activity.ts';
+import { activity, agentView, maxRows } from '../shared/activity.ts';
 import type { Context, Job, Owner, Profile, RecordData, Settings } from './types.ts';
 
 export type API = {
@@ -29,7 +29,7 @@ export function ui(pi: ExtensionAPI, app: API) {
   let terminal = false, opening = false;
   let updateMenu: ((jobs: RecordData[]) => void) | undefined;
   let lastStatus = '', lastText = '';
-  let rows: Entry[] = [], total = 0;
+  let rows: Entry[] = [], total = 0, queued = 0;
   let options = '';
 
   function render(jobs: Job[]) {
@@ -43,7 +43,7 @@ export function ui(pi: ExtensionAPI, app: API) {
     }
     const next = visible.slice(0, maxRows).map(entry);
     if (!terminal) {
-      const text = next.map(r => r.name + (r.queued ? ' queued' : ' ' + elapsed(Date.now() - r.start)));
+      const text = next.map(r => r.name + (r.queued ? ' queued' : ''));
       if (visible.length > next.length) text.push('+' + (visible.length - next.length) + ' more · /agents');
       const key = text.join('\n');
       if (key !== lastText) screen.setWidget('subagents', text.length ? text : undefined);
@@ -51,14 +51,23 @@ export function ui(pi: ExtensionAPI, app: API) {
       return;
     }
     const key = [widgetMode, showCost, showModel].join(':');
-    const unchanged = options === key && total === visible.length && rows.every((r, i) => r.job === next[i].job
+    const waiting = visible.reduce((n, j) => n + Number(j.status === 'queued'), 0);
+    const unchanged = queued === waiting && options === key && total === visible.length && rows.every((r, i) => r.job === next[i].job
       && r.name === next[i].name && r.title === next[i].title && r.start === next[i].start && r.queued === next[i].queued);
     if (unchanged) return;
     options = key;
     total = visible.length;
+    queued = waiting;
     rows = next;
+    // The shared layout chooses how many rows fit on each draw.
+    const queuedAfter = [queued];
+    for (const row of rows) queuedAfter.push(queuedAfter.at(-1)! - Number(row.queued));
     view?.update('agents', !total ? [] : [{
       name: 'agent', count: total, timed: rows.some(r => !r.queued),
+      overflow(shown) {
+        const pending = queuedAfter[shown], running = total - shown - pending;
+        return '+' + [running && `${running} running`, pending && `${pending} queued`].filter(Boolean).join(' · ');
+      },
       render: (width, limit, now, theme) => roster(rows, width, limit, now, app.settings, theme),
     }]);
   }
@@ -70,11 +79,9 @@ export function ui(pi: ExtensionAPI, app: API) {
     if (!terminal) return;
     view = activity(pi, screen);
     unsubscribe = screen.onTerminalInput?.(data => {
-      if (opening || (!total && !lastStatus) || isKeyRelease(data) || !view?.focused()) return;
-      if (total && (matchesKey(data, 'down') || matchesKey(data, 'left')) && !ctx.ui.getEditorText()) {
-        void open(ctx);
-        return { consume: true };
-      }
+      if (opening || !total || isKeyRelease(data) || !matchesKey(data, 'down') || !view?.focused() || ctx.ui.getEditorText()) return;
+      void open(ctx);
+      return { consume: true };
     });
   });
 

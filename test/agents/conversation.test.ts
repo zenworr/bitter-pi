@@ -19,7 +19,7 @@ const user = (sm: SessionManager, content: string) => sm.appendMessage({ role: '
 const live = (sm: SessionManager) => ({ sessionManager: sm }) as Job['session'];
 
 async function open(fields: Partial<Job>, mode: Context['mode'] = 'tui') {
-  const job = { type: 'worker', ...fields } as Job;
+  const job = { type: 'worker', status: fields.session ? 'running' : 'completed', ...fields } as Job;
   const tui = { terminal: { rows: 40 }, requestRender: vi.fn() };
   let component: Component & { dispose?(): void };
   const done = vi.fn(), editor = vi.fn();
@@ -81,10 +81,14 @@ it('opens at the live tip lazily, reuses unchanged frames and jumps without seri
   for (let i = 0; i < 5000; i++) user(sm, `turn ${i}`);
   const whole = vi.spyOn(sm, 'getBranch'), lookup = vi.spyOn(sm, 'getEntry');
   const view = await open({ session: live(sm) });
+  const original = view.frame();
+  expect(lookup.mock.calls.length).toBeLessThan(25);
+  lookup.mockClear();
   user(sm, 'late append');
   const frame = view.frame();
+  expect(frame).not.toBe(original);
   expect(view.text()).toContain('turn 4999');
-  expect(view.text()).not.toContain('late append');
+  expect(view.text()).toContain('late append');
   expect(view.frame()).toBe(frame);
   expect(lookup.mock.calls.length).toBeLessThan(25);
   expect(view.tui.requestRender).not.toHaveBeenCalled();
@@ -107,6 +111,115 @@ it('opens at the live tip lazily, reuses unchanged frames and jumps without seri
   expect(view.done).toHaveBeenCalledOnce();
 });
 
+it('follows new leaves and edits, pins the selected preview while reading and catches up on End', async () => {
+  const sm = SessionManager.inMemory();
+  user(sm, 'first');
+  const id = user(sm, 'second');
+  const view = await open({ session: live(sm) });
+  expect(view.text()).toContain('Conversation  latest');
+  sm.appendContextEdit(id, { content: 'revised' });
+  expect(view.text()).toContain('revised');
+  expect(view.text()).not.toContain('second');
+  view.key('\x1b[D');
+  const pinned = view.frame();
+  user(sm, 'third');
+  expect(view.frame()).toBe(pinned);
+  expect(view.text(80)).not.toContain('third');
+  view.key('c');
+  expect(copyToClipboard).toHaveBeenLastCalledWith('first');
+  view.key('\x1b[C');
+  expect(view.text()).toContain('third');
+  user(sm, 'long message\n' + 'line\n'.repeat(60));
+  expect(view.text()).toContain('long message');
+  view.key('\x1b[B');
+  const scrolled = view.frame();
+  user(sm, 'fourth');
+  expect(view.frame()).toBe(scrolled);
+  expect(view.text()).not.toMatch(/fourth|latest/);
+  view.key('\x1b[A'); // Scrolling to the top of a long preview is not a request to follow.
+  expect(view.text()).toContain('long message');
+  expect(view.text()).not.toContain('fourth');
+  view.key('\x1b[F');
+  expect(view.text()).toContain('fourth');
+  user(sm, 'fifth');
+  expect(view.text()).toContain('fifth');
+  user(sm, 'long message\n' + 'line\n'.repeat(60));
+  view.frame();
+  view.key('\x1b[B');
+  user(sm, 'line\n'.repeat(60) + 'last line');
+  view.job.status = 'completed';
+  expect(view.text(80)).toContain('paused');
+  view.key('\x1b[F');
+  expect(view.text(80)).toContain('last line');
+});
+
+it('sees a queued session start, requests redraws without a panel clock, and stops on close', async () => {
+  const sm = SessionManager.inMemory(), off = vi.fn();
+  const subscribe = vi.fn((_listener: (event: { type: string }) => void) => off);
+  const view = await open({ status: 'queued' });
+  expect(view.text()).toContain('No visible messages');
+  Object.assign(view.job, { status: 'running', session: { sessionManager: sm, subscribe } });
+  user(sm, 'new task');
+  expect(view.text()).toContain('new task');
+  expect(subscribe).toHaveBeenCalledOnce();
+  const event = subscribe.mock.calls[0][0];
+  event({ type: 'message_update' });
+  expect(view.tui.requestRender).not.toHaveBeenCalled();
+  event({ type: 'message_end' });
+  sm.appendMessage(fauxAssistantMessage('new answer'));
+  expect(view.tui.requestRender).toHaveBeenCalledOnce();
+  expect(view.text()).toContain('new answer');
+  view.key('\x1b[D');
+  view.tui.requestRender.mockClear();
+  event({ type: 'message_end' });
+  expect(view.tui.requestRender).not.toHaveBeenCalled();
+  view.component.dispose!();
+  expect(off).toHaveBeenCalledOnce();
+});
+
+it('follows a stopping run until it settles, without attaching a late copy notice to the next message', async () => {
+  const sm = SessionManager.inMemory();
+  user(sm, 'working');
+  const view = await open({ session: live(sm), settled: false });
+  view.frame();
+  view.key('c');
+  view.job.status = 'stopped';
+  view.frame();
+  sm.appendMessage(fauxAssistantMessage('last output'));
+  view.job.settled = true;
+  expect(view.text()).toContain('last output');
+  await Promise.resolve();
+  expect(view.text()).not.toContain('Copied preview');
+});
+
+it('keeps the final leaf and error even if the session is reused while scrolled back', async () => {
+  const sm = SessionManager.inMemory();
+  user(sm, 'question');
+  user(sm, 'working');
+  const view = await open({ session: live(sm) });
+  view.text();
+  view.key('\x1b[D');
+  const pinned = view.frame();
+  user(sm, 'last message');
+  Object.assign(view.job, { status: 'error', error: 'provider error' });
+  expect(view.frame()).toBe(pinned);
+  user(sm, 'next invocation');
+  view.key('\x1b[F');
+  expect(view.text()).toMatch(/last message[\s\S]*provider error/);
+  expect(view.text()).not.toContain('next invocation');
+});
+
+it('shows late failures without a new leaf and keeps managerless previews readable', async () => {
+  const sm = SessionManager.inMemory();
+  user(sm, 'first');
+  const view = await open({ session: live(sm) });
+  view.frame();
+  Object.assign(view.job, { status: 'error', error: 'stopped before reply' });
+  expect(view.text()).toContain('stopped before reply');
+  const fallback = await open({ session: { messages: [fauxAssistantMessage('available')] } as Job['session'] });
+  expect(fallback.text()).toContain('available');
+});
+
 it('scrolls a bounded cell-safe viewport and copies only sanitized, unwrapped, truncated content', async () => {
   const sm = SessionManager.inMemory();
   user(sm, 'older');
@@ -122,11 +235,11 @@ it('scrolls a bounded cell-safe viewport and copies only sanitized, unwrapped, t
   view.key('\x1b[6~');
   expect(view.text(32)).not.toContain('開始');
   view.key('\x1b[5~');
-  expect(view.text(32)).toBe(initial);
+  expect(view.text(32)).toBe(initial.replace('latest', 'paused'));
   view.key('\x1b[B');
   expect(view.text(32)).not.toContain('開始');
   view.key('\x1b[A');
-  expect(view.text(32)).toBe(initial);
+  expect(view.text(32)).toBe(initial.replace('latest', 'paused'));
   view.key('c');
   await Promise.resolve();
   expect(view.text(32)).toContain('Copied (truncated)');
