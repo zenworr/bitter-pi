@@ -119,13 +119,22 @@ test("pan measures expanded tabs and shows the same columns as the initial view"
   assert.match(f.draw(48), /col 25.*\n猫{12}TAIL\n/);
 });
 
-test("tall output uses 38 rows and follows the newest line across resizes", async () => {
+test("fullscreen stop confirmation stays visible with the activity panel above long output", async () => {
   const f = await fixture(job("Build", { output: Array.from({ length: 60 }, (_, i) => `line ${i + 1}`).join("\n") }));
-  f.terminal.rows = 60;
   f.press("enter");
-  const tall = f.draw();
-  assert.equal(tall.split("\n").length, 38);
-  assert.match(tall, /Following +26–60\/60\nline 26\n/);
+  // Pi 1.11 with seven active agents and a job at 80×42; at 80×29 also include status and footer text.
+  for (const [rows, visible] of [[42, 32], [29, 19]]) {
+    f.terminal.rows = rows;
+    f.draw();
+    f.press("x");
+    const screen = f.draw().split("\n").slice(0, visible).join("\n");
+    assert.match(screen, /Stop job and descendants\? y \/ n/);
+    assert.match(screen, /▶ Build/);
+    f.press("n");
+  }
+  assert.deepEqual(f.calls.stops, []);
+  f.terminal.rows = 42;
+  assert.match(f.draw(), /Following +44–60\/60\nline 44\n/);
   f.terminal.rows = 24;
   assert.match(f.draw(), /Following +49–60\/60\nline 49\n/);
   assert.equal(f.calls.reads.length, 1);

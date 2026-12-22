@@ -157,7 +157,7 @@ async function inspect(ctx, c, events) {
         }
         width = w; height = h;
         const rows = [], compact = w < 48;
-        const budget = Math.min(item ? 38 : 20, Math.max(5, h - 9));
+        const budget = Math.min(20, Math.max(5, h - 9));
         /** @param {string} left @param {string} right */
         function pair(left, right) {
           const space = w - visibleWidth(right) - 1;
@@ -246,7 +246,8 @@ async function inspect(ctx, c, events) {
         }
         if (confirm && item) {
           const prompt = w < 24 ? "Stop? y/n" : w < 42 ? "Stop job tree? y/n" : "Stop job and descendants? y / n";
-          rows.push(clip(theme.fg("warning", prompt)));
+          // Fullscreen widgets can clip the bottom of the editor.
+          rows.unshift(clip(theme.fg("warning", prompt)));
         } else rows.push(clip(theme.fg("dim", hint(help))));
         return lines = rows;
       },
