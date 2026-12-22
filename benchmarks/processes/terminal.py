@@ -265,7 +265,7 @@ def pack(root, dest):
 # Metric: ratio, fixed overhead, ceiling. Times are in milliseconds.
 OVERHEAD = {
     'startup': (1.25, 1000, 35000), 'repeat': (1.25, 250, 35000),
-    'reply': (1.5, 100, 2500), 'change': (1.5, 150, 4000),
+    'reply': (1.5, 100, 2500), 'change': (1.20, 150, 6000),
     'idlePaint': (1.6, 20, 120), 'resize': (1.6, 80, 400),
     'cpu': (1.18, 350, 45000), 'peakMiB': (1.12, 210, 7200),
 }
