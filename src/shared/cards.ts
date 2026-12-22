@@ -142,13 +142,12 @@ function collected(value: Row, poll: boolean, expanded: boolean, theme: Theme, s
   return title + preview(body || (value.details ? '\n' + value.details : '')) + answers;
 }
 
-// Pi validation errors append all arguments. Generic rejections can echo the
-// submitted value on the first line; tool diagnostics stand on their own.
+// A rejection can echo a multiline prompt before the validation marker.
+// Recognize it before taking a bounded preview of an ordinary diagnostic.
 function failure(text: string) {
-  const line = text.slice(0, 256).split(/[\r\n]/, 1)[0];
-  if (/^(Validation failed for tool |Invalid arguments for tool )/.test(line)) return 'Invalid arguments';
-  if (/^(Rejected\b|Failed:)/.test(line) || line.endsWith(' failed validation')) return '';
-  return label(line);
+  if (/^(Validation failed for tool |Invalid arguments for tool )/.test(text)) return 'Invalid arguments';
+  if (/^(Rejected\b|Failed:)/.test(text) || / failed validation$/m.test(text)) return '';
+  return label(text.slice(0, 256).split(/[\r\n]/, 1)[0]);
 }
 
 // Clip the title first so the clock stays visible. Reuse unchanged Pi scrollback rows.

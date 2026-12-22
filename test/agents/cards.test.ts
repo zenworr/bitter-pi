@@ -30,9 +30,17 @@ it('distinguishes launch, resume and stop without echoing the task or message', 
   expect(draw('agent_run', { ...task, resume: 'id' }, { id: 'id', invocation: 2 }).collapsed).toMatch(/Audit · run 2/);
   expect(draw('send', { to: 'id', input: 'SECRET' }, { id: 'id' }).collapsed).toBe('✓ Send · id');
   expect(draw('stop', { id: 'id' }, { id: 'id' }).collapsed).toBe('✓ Stop · id');
-  for (const reason of ['SECRET failed validation', 'SECRET failed validation\nReceived arguments: SECRET'])
-    expect(draw('agent_run', task, reason, true).collapsed).toBe('✗ Agent failed');
 });
+
+it.each(['SECRET', 'SECRET'.padEnd(238, 'a'), 'SECRET'.padEnd(239, 'a'), 'SECRET\n' + 'more text\n'.repeat(1000)])(
+  'recognizes rejected prompts before taking a first-line preview (case %#)',
+  prompt => {
+    for (const tail of ['', '\nReceived arguments: SECRET', '\n\nReceived arguments:\n' + JSON.stringify({ prompt })]) {
+      const reason = `${prompt} failed validation${tail}`;
+      expect(draw('agent_run', { prompt }, reason, true).collapsed).toBe('✗ Agent failed');
+    }
+  }
+);
 
 it('shows launch limits and ordinary failures but never dumps rejected arguments', () => {
   expect(draw('agent_run', { description: 'Audit', max_minutes: 1.5 }, { id: 'a' }).collapsed).toBe(
