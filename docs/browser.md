@@ -32,32 +32,35 @@ mkdir -p ~/.local/share/bitter-browser
 cp -R src/browser/bitter-browser src/browser/extension ~/.local/share/bitter-browser/
 ```
 
-Register the helper in your browser’s **user data directory**. These are the default locations for stable releases:
+The `register` command puts a file in `NativeMessagingHosts` under the directory you specify. These are the default registration directories for stable releases:
 
 | Browser | macOS, under `~/Library/Application Support/` | Linux, under `~/.config/` |
 | --- | --- | --- |
 | Google Chrome | `Google/Chrome` | `google-chrome` |
 | Chromium | `Chromium` | `chromium` |
-| Brave | `BraveSoftware/Brave-Browser` | `BraveSoftware/Brave-Browser` |
+| Brave | `Google/Chrome` | `BraveSoftware/Brave-Browser` |
 | Microsoft Edge | `Microsoft Edge` | `microsoft-edge` |
 
-To check the directory, open `chrome://version` (`brave://version` in Brave or `edge://version` in Edge). Use the parent of **Profile Path**, leaving off the last component (usually `Default` or `Profile 1`).
+For Chrome, Chromium and Edge, check `chrome://version` (`edge://version` in Edge). Use the parent of **Profile Path**, leaving off the last component (usually `Default` or `Profile 1`).
 
-Run the command for your system, substituting your directory for the Google Chrome example.
+**Brave** uses the default registration directory even with a custom profile path. On macOS, Brave shares Google Chrome’s registration even if Chrome isn’t installed. The `mkdir` command below creates the directory if needed.
 
-**macOS**
+Run the commands for your system, substituting your registration directory for the one shown.
+
+**macOS (Chrome and Brave)**
 
 ```sh
+mkdir -p "$HOME/Library/Application Support/Google/Chrome"
 ~/.local/share/bitter-browser/bitter-browser register "$HOME/Library/Application Support/Google/Chrome"
 ```
 
-**Linux**
+**Linux (Chrome)**
 
 ```sh
 ~/.local/share/bitter-browser/bitter-browser register ~/.config/google-chrome
 ```
 
-Registration tells the browser where the helper is and which extension can launch it. Keep the `extension` directory next to the helper. If the registration points to an old copy, run `register` from the new copy with the same user data directory. It replaces only a matching Bitter Browser registration. If it reports `Registration already exists`, it leaves the file at the printed path untouched.
+Registration tells the browser where the helper is and which extension can launch it. Keep the `extension` directory next to the helper. If the registration points to an old copy, run `register` from the new copy with the same registration directory. It replaces only a matching Bitter Browser registration. If it reports `Registration already exists`, it leaves the file at the printed path untouched.
 
 1. Open `chrome://extensions` (`brave://extensions` or `edge://extensions`) and enable **Developer mode**.
 2. Select **Load unpacked** and choose `~/.local/share/bitter-browser/extension`. On macOS, press Shift+Command+G to enter the path.
@@ -69,7 +72,7 @@ To check the local connection without reading any tabs, run:
 ~/.local/share/bitter-browser/bitter-browser test
 ```
 
-`Connected` means the helper can reach the extension. Only one browser profile per operating system account can use the default socket at a time. If the switch won’t stay on, check the registration directory and turn off Bitter Browser in any other profile using it.
+`Connected` means the helper can reach the extension. Only one browser profile per operating system account can use the default socket at a time. If the switch won’t stay on, turn off Bitter Browser in any other profile using it. Check for `NativeMessagingHosts/org.bitter_browser.host.json` in the registration directory. For Brave on macOS, look under `Google/Chrome`, not `BraveSoftware/Brave-Browser`.
 
 ## Using Browser in Pi
 
@@ -142,4 +145,6 @@ Keep each request line within 1 MiB. Native messages, including routing metadata
 
 To update, repeat the [file copy](#installing-bitter-browser) with the new files, then click **Reload** for Bitter Browser in `chrome://extensions`. Keep the same directory: Chromium uses its path to identify the extension. You don’t need to register it again. If you also updated Bitter Pi, [reload Pi](../README.md#installation) after active jobs and agents finish.
 
-To uninstall Bitter Browser, remove it from `chrome://extensions` and delete `NativeMessagingHosts/org.bitter_browser.host.json` from the user data directory you registered. You can then delete `~/.local/share/bitter-browser`. To disable the tool in Pi as well, use `pi config`.
+To uninstall Bitter Browser, remove it from `chrome://extensions`. Delete `NativeMessagingHosts/org.bitter_browser.host.json` from the [registration directory](#installing-bitter-browser) when no other profile uses it. On macOS, keep the file under `Google/Chrome` if you still use Bitter Browser in Chrome or Brave.
+
+When no browser uses the helper, delete `~/.local/share/bitter-browser`. To disable the tool in Pi as well, use `pi config`.
