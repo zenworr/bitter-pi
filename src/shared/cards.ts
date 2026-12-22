@@ -142,15 +142,13 @@ function collected(value: Row, poll: boolean, expanded: boolean, theme: Theme, s
   return title + preview(body || (value.details ? '\n' + value.details : '')) + answers;
 }
 
-// Pi validation errors append all arguments, including prompts and messages.
-function failure(text: string, args: Row) {
-  if (/^(Validation failed for tool |Invalid arguments for tool )/.test(text)) return 'Invalid arguments';
-  for (const value of [args.prompt, args.input, args.command, args.code]) {
-    const input = typeof value === 'string' && value.trim();
-    if (!input) continue;
-    if (/^\w+$/.test(input) ? text.split(/\b/).includes(input) : text.includes(input)) return '';
-  }
-  return label(text.slice(0, 256).split('\n')[0]);
+// Pi validation errors append all arguments. Generic rejections can echo the
+// submitted value on the first line; tool diagnostics stand on their own.
+function failure(text: string) {
+  const line = text.slice(0, 256).split(/[\r\n]/, 1)[0];
+  if (/^(Validation failed for tool |Invalid arguments for tool )/.test(line)) return 'Invalid arguments';
+  if (/^(Rejected\b|Failed:)/.test(line) || line.endsWith(' failed validation')) return '';
+  return label(line);
 }
 
 // Clip the title first so the clock stays visible. Reuse unchanged Pi scrollback rows.
@@ -250,7 +248,7 @@ export function processCard(
       if (name === 'wait' && ctx.isError && text === 'Wait interrupted by user steering.')
         return single(header(theme, '○', 'Wait interrupted'));
       if (!summary) {
-        const reason = ctx.isError && !expanded && failure(text, args);
+        const reason = ctx.isError && !expanded && failure(text);
         summary = header(theme, '✗', [title + ' failed', reason].filter(Boolean).join(' · '));
         if (expanded) summary += '\n' + preview(text);
       }

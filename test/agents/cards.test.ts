@@ -30,7 +30,8 @@ it('distinguishes launch, resume and stop without echoing the task or message', 
   expect(draw('agent_run', { ...task, resume: 'id' }, { id: 'id', invocation: 2 }).collapsed).toMatch(/Audit · run 2/);
   expect(draw('send', { to: 'id', input: 'SECRET' }, { id: 'id' }).collapsed).toBe('✓ Send · id');
   expect(draw('stop', { id: 'id' }, { id: 'id' }).collapsed).toBe('✓ Stop · id');
-  expect(draw('agent_run', task, 'SECRET failed validation', true).collapsed).toBe('✗ Agent failed');
+  for (const reason of ['SECRET failed validation', 'SECRET failed validation\nReceived arguments: SECRET'])
+    expect(draw('agent_run', task, reason, true).collapsed).toBe('✗ Agent failed');
 });
 
 it('shows launch limits and ordinary failures but never dumps rejected arguments', () => {
@@ -54,9 +55,18 @@ it('shows launch limits and ordinary failures but never dumps rejected arguments
   expect(draw('job_run', { code: 'SECRET' }, 'Failed: SECRET', true).collapsed).not.toContain('SECRET');
 });
 
-it.each(['n', 'is', 'nothing'])('keeps failure reasons when input %j only occurs inside a word', input => {
+it.each(['n', 'is', 'nothing', 'No\n', 'No', 'process', 'this ID'])('keeps send diagnostics independent of input %j', input => {
   const reason = 'No live process with this ID on this branch: missing-process';
   expect(draw('send', { input }, reason, true).collapsed).toBe(`✗ Send failed · ${reason}`);
+});
+
+it('shows the bounded first diagnostic line, not subsequent argument text', () => {
+  const reason = 'No resumable agent session.';
+  const text = `${reason}\nReceived arguments:\n{"prompt":"agent"}`;
+  expect(draw('agent_run', { prompt: 'agent' }, text, true).collapsed).toBe(`✗ Agent failed · ${reason}`);
+  expect(draw('job_run', { command: 'stdin' }, 'invalid: stdin requires a Bash command', true).collapsed).toContain(
+    'invalid: stdin requires a Bash command'
+  );
 });
 
 it('shows validation reasons for whitespace commands but hides quoted input', () => {
