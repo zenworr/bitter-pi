@@ -2,7 +2,7 @@
 
 ## [1.3.0]
 
-- Returning to an earlier branch after a restart lets you resume its saved subagents without changing the later branch. A cold resume, such as after a restart or eviction from memory, saves one extra copy of the conversation. A warm resume still appends to the open conversation.
+- A cold resume, such as after a restart or eviction from memory, saves a copy of the subagent conversation. Another branch can still resume from the original position. A warm resume appends to the open file. Restarting later can’t restore a position already passed in that file.
 - `--exclude-tools 'job_*'` now excludes `job_run` without hiding the shared `processes`, `send`, `wait` or `stop` tools. Retired tool names no longer map to current ones. A retired name in `disallowed_tools` or the retired `run_in_background` field disables the profile.
 - Install Agents, Jobs and History from the same Bitter Pi version. The extensions still work independently.
 
