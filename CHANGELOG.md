@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.5.2]
+
+- Checkpoints no longer warns “Model changed during request preparation” when Pi warms the prompt cache after a reload. These requests also left out the native checkpoint, so they could pay to cache a prompt the next turn wouldn’t use.
+
 ## [1.5.1]
 
 - Stopping a Bash job now signals the process group before closing standard input. Previously, a command waiting for input could see end-of-file and run more code during cancellation.
