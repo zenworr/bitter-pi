@@ -94,12 +94,26 @@ test('Bitter Browser: toolbar → native helper → Pi → page', { timeout: 180
   assert.equal(await worker('chrome.action.getBadgeText({})'), '');
   assert.equal(await call('ping'), 'connected');
   console.log('Checking page title through Pi');
-  const { id: tabId } = await call('tabs.create', { params: [{ url: 'data:text/html,<title>Bitter</title>', active: false }] });
+  const url = 'data:text/html,%3Ctitle%3EBitter%3C/title%3E';
+  const { id: tabId, windowId } = await call('tabs.create', { params: [{ url, active: false }] });
   await until('page title', async () =>
     (await call('Runtime.evaluate', { tabId, params: { expression: 'document.title' } })).result.value === 'Bitter');
+  console.log('Checking tab metadata and window through Pi');
+  const [tab] = await call('tabs.query', { params: [{ title: 'Bitter' }] });
+  assert.equal(tab?.id, tabId);
+  assert.equal(tab.title, 'Bitter');
+  assert.equal(tab.url, url);
+  const window = await call('windows.get', { params: [windowId, { populate: true }] });
+  assert.equal(window.tabs.find(t => t.id === tabId).url, url);
+  const blank = window.tabs.find(t => t.url === 'about:blank');
+  await call('debugger.events', { tabId: blank.id });
+  const attached = () => worker(`chrome.debugger.getTargets().then(ts =>
+    ts.filter(t => [${tabId}, ${blank.id}].includes(t.tabId) && t.attached).length)`);
+  assert.equal(await attached(), 2);
   console.log('Disabling access');
   await ui(`document.getElementById('access').click()`);
   await state('Off');
+  await until('debugger detach', async () => (await attached()) === 0);
   await assert.rejects(call('ping'), /disconnected|connect|ECONNRESET|EPIPE/i);
   console.log('Closing Chrome');
   const stopped = once(child, 'exit');

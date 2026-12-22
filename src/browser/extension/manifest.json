@@ -4,7 +4,7 @@
   "name": "Bitter Browser",
   "version": "1.3.0",
   "description": "Control how long local programs can debug your browser.",
-  "permissions": ["debugger", "storage", "nativeMessaging"],
+  "permissions": ["debugger", "tabs", "storage", "nativeMessaging"],
   "icons": {"16": "icons/16.png", "24": "icons/24.png", "32": "icons/32.png", "48": "icons/48.png", "128": "icons/128.png"},
   "action": {
     "default_icon": {"16": "icons/off-16.png", "24": "icons/off-24.png", "32": "icons/off-32.png", "48": "icons/off-48.png"},

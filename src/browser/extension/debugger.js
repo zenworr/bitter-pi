@@ -54,12 +54,12 @@ function attach(target, targets) {
 export async function run({ method, params, tabId, targetId, sessionId }, client) {
   if (method === 'ping') return 'connected';
   if (method === 'debugger.getTargets') return chrome.debugger.getTargets();
-  if (method.startsWith('tabs.')) {
-    const name = method.slice(5);
-    if (!Object.hasOwn(chrome.tabs, name) || typeof chrome.tabs[name] !== 'function')
-      throw Error('Unknown tabs method');
-    if (params !== undefined && !Array.isArray(params)) throw Error('tabs.* takes a positional params array');
-    return chrome.tabs[name](...(params ?? []));
+  const [, space, name] = /^(tabs|windows)\.(.*)$/.exec(method) ?? [];
+  if (space) {
+    const api = chrome[space];
+    if (!Object.hasOwn(api, name) || typeof api[name] !== 'function') throw Error(`Unknown ${space} method`);
+    if (params !== undefined && !Array.isArray(params)) throw Error(`${space}.* takes a positional params array`);
+    return api[name](...(params ?? []));
   }
   if (
     (tabId == null) === (targetId == null) ||

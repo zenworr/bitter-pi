@@ -21,6 +21,7 @@ async function fixture(t) {
   global.chrome = {
     runtime: { getURL: (path) => `chrome-extension://fixture/${path}` },
     tabs: { move: async (...args) => args },
+    windows: { get: async (...args) => args, getAll: async () => [] },
     debugger: api,
   };
   const { run, disconnect } = await import(`../../src/browser/extension/debugger.js?${encodeURIComponent(t.name)}`);
@@ -61,12 +62,26 @@ test('a tab and its target ID address the same debugger', async (t) => {
   assert.equal(attached.length, 2);
 });
 
-test('target discovery and positional tabs calls need no attachment', async (t) => {
+test('target discovery and positional tabs and windows calls need no attachment', async (t) => {
   const { send, attached } = await fixture(t);
   assert.deepEqual(await send({ method: 'debugger.getTargets' }), targets);
   const params = [[7, 8], { index: -1 }];
   assert.deepEqual(await send({ method: 'tabs.move', params }), params);
   await assert.rejects(send({ method: 'tabs.move', params: {} }), /array/);
+  const window = [3, { populate: true }];
+  assert.deepEqual(await send({ method: 'windows.get', params: window }), window);
+  assert.deepEqual(await send({ method: 'windows.getAll' }), []);
+  await assert.rejects(send({ method: 'windows.get', params: {} }), /array/);
+  for (const method of ['tabs.constructor', 'windows.toString', 'windows.get.extra']) {
+    await assert.rejects(send({ method }), /Unknown/);
+  }
+  assert.deepEqual(attached, []);
+});
+
+test('raw Chrome calls cannot bypass debugger tracking', async (t) => {
+  const { send, attached } = await fixture(t);
+  await assert.rejects(send({ method: 'debugger.attach', params: [tab, '1.3'] }));
+  await assert.rejects(send({ method: 'runtime.getURL', params: ['popup.html'] }));
   assert.deepEqual(attached, []);
 });
 

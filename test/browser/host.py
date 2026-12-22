@@ -1,5 +1,6 @@
 import json
 import select
+import shutil
 import socket
 import struct
 import sys
@@ -13,29 +14,60 @@ HOST = Path(__file__).resolve().parents[2] / "src/browser/bitter-browser"
 
 
 class Registration(unittest.TestCase):
-    def test_registration_is_exclusive_and_matches_the_unpacked_extension(self):
-        with tempfile.TemporaryDirectory() as profile:
-            register = [sys.executable, HOST, "register", profile]
-            proc = subprocess.run(register, capture_output=True, check=True, text=True)
-            target = Path(profile) / "NativeMessagingHosts/org.bitter_browser.host.json"
-            manifest = json.loads(target.read_text())
-            self.assertEqual(manifest["path"], str(HOST))
-            (origin,) = manifest["allowed_origins"]
-            self.assertRegex(origin, r"^chrome-extension://[a-p]{32}/$")
-            self.assertIn(proc.stdout.split()[-1], origin)
-            target.write_text("existing")
-            duplicate = subprocess.run(register, capture_output=True, text=True)
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.profile = Path(temp.name).resolve()
+        self.target = self.profile / "NativeMessagingHosts/org.bitter_browser.host.json"
+        self.register = [sys.executable, HOST, "register", self.profile]
+
+    def test_registration_matches_the_unpacked_extension(self):
+        proc = subprocess.run(self.register, capture_output=True, check=True, text=True)
+        manifest = json.loads(self.target.read_text())
+        self.assertEqual(manifest["path"], str(HOST))
+        (origin,) = manifest["allowed_origins"]
+        self.assertRegex(origin, r"^chrome-extension://[a-p]{32}/$")
+        self.assertIn(proc.stdout.split()[-1], origin)
+
+    def test_register_again_after_moving_the_helper(self):
+        copy = self.profile / HOST.name
+        shutil.copyfile(HOST, copy)
+        subprocess.run([sys.executable, copy, "register", self.profile], capture_output=True, check=True)
+        first = json.loads(self.target.read_text())
+        copy.unlink()
+        subprocess.run(self.register, capture_output=True, check=True)
+        second = json.loads(self.target.read_text())
+        self.assertEqual(second["path"], str(HOST))
+        self.assertNotEqual(first["allowed_origins"], second["allowed_origins"])
+
+    def test_does_not_replace_foreign_registrations(self):
+        subprocess.run(self.register, capture_output=True, check=True)
+        manifest = json.loads(self.target.read_text())
+        for contents in (
+            "existing",
+            json.dumps({**manifest, "name": "another.host"}),
+            json.dumps({**manifest, "path": str(HOST.with_name("other-host"))}),
+            json.dumps({**manifest, "allowed_origins": []}),
+        ):
+            self.target.write_text(contents)
+            duplicate = subprocess.run(self.register, capture_output=True, text=True)
             self.assertNotEqual(duplicate.returncode, 0)
-            self.assertEqual(duplicate.stderr.strip(), f"Registration already exists: {target.resolve()}")
-            self.assertEqual(target.read_text(), "existing")
+            self.assertEqual(duplicate.stderr.strip(), f"Registration already exists: {self.target}")
+            self.assertEqual(self.target.read_text(), contents)
+
+    def test_does_not_replace_linked_registration(self):
+        subprocess.run(self.register, capture_output=True, check=True)
+        source = self.target.rename(self.profile / "original.json")
+        self.target.symlink_to(source)
+        self.assertNotEqual(subprocess.run(self.register, capture_output=True).returncode, 0)
+        self.assertTrue(self.target.is_symlink())
 
     def test_missing_data_directory(self):
-        with tempfile.TemporaryDirectory() as root:
-            missing = Path(root).resolve() / "missing"
-            proc = subprocess.run([sys.executable, HOST, "register", missing], capture_output=True, text=True)
-            self.assertNotEqual(proc.returncode, 0)
-            self.assertEqual(proc.stderr.strip(), f"Browser data directory not found: {missing}")
-            self.assertFalse(missing.exists())
+        missing = self.profile / "missing"
+        proc = subprocess.run([sys.executable, HOST, "register", missing], capture_output=True, text=True)
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertEqual(proc.stderr.strip(), f"Browser data directory not found: {missing}")
+        self.assertFalse(missing.exists())
 
 
 class Host(unittest.TestCase):

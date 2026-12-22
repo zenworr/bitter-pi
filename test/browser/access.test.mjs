@@ -15,7 +15,7 @@ let generation = 0;
 async function worker(t) {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 10000 });
   t.after(() => delete global.chrome);
-  const stored = { until: -1, webUntil: -1 };
+  const stored = {};
   const ports = [];
   const attached = [],
     detached = [];
@@ -90,11 +90,10 @@ test('the toolbar shows green only after the handshake, with a text alternative'
   await check('Off', 'off');
 });
 
-test('upgrade discards unlimited web access once; deadlines survive restarts and sleep', async (t) => {
+test('deadlines survive restarts and sleep', async (t) => {
   const { stored, ports, runtime, send, start } = await worker(t);
   assert.deepEqual(await send('get'), off);
   assert.equal(ports.length, 0);
-  assert.equal(Object.hasOwn(stored, 'webUntil'), false);
   assert.equal(stored.debugUntil, 0);
   assert.deepEqual(await send('on', 5000), { status: 'connecting', until: 15000 });
   await ports[0].onMessage.fire({ ready: 4 });

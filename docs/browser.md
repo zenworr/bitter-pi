@@ -6,11 +6,11 @@
 
 ## Access and privacy
 
-**While access is on, any program running under your operating system account can control the browser.** It can read private pages and act on sites where you’re signed in. Access covers the whole browser profile, not just the current tab. Incognito windows are excluded. Page content and screenshots that Pi sends to the model go to your model provider.
+**While access is on, any program running under your operating system account can control the browser.** It can see tab titles and URLs, open or close tabs and windows, read private pages and act on sites where you’re signed in. Access covers the whole browser profile, not just the current tab. Incognito windows are excluded. Tab details, page content and screenshots that Pi sends to the model go to your model provider.
 
 Choose a duration or **Indefinitely**. Access stays on across browser restarts until the deadline or until you switch it off. Turning it off disconnects clients and detaches the debugger. It can’t undo commands or stop JavaScript already running on a page.
 
-Bitter Browser uses three Chromium permissions: `debugger` to control tabs, `nativeMessaging` to communicate with the helper and `storage` to remember when access expires.
+Bitter Browser uses four Chromium permissions: `tabs` to read tab details such as titles and URLs, `debugger` to inspect and control pages, `nativeMessaging` to communicate with the helper and `storage` to remember when access expires. Chrome’s [permission warning](https://developer.chrome.com/docs/extensions/reference/permissions-list) for `tabs` reads “Read your browsing history.” Bitter Browser doesn’t request the `history` permission.
 
 <a id="installing-bitter-browser-on-linux"></a>
 
@@ -30,25 +30,34 @@ mkdir -p ~/.local/share/bitter-browser
 cp -R src/browser/bitter-browser src/browser/extension ~/.local/share/bitter-browser/
 ```
 
-Register the helper in your browser’s **user data directory**. Open `chrome://version` and look for **Profile Path**. Use its parent directory, leaving off the last component (usually `Default` or `Profile 1`).
+Register the helper in your browser’s **user data directory**. These are the default locations for stable releases:
 
-For Chromium’s default location, run the command for your system. For other browsers, substitute the directory you found above.
+| Browser | macOS, under `~/Library/Application Support/` | Linux, under `~/.config/` |
+| --- | --- | --- |
+| Google Chrome | `Google/Chrome` | `google-chrome` |
+| Chromium | `Chromium` | `chromium` |
+| Brave | `BraveSoftware/Brave-Browser` | `BraveSoftware/Brave-Browser` |
+| Microsoft Edge | `Microsoft Edge` | `microsoft-edge` |
+
+To check the directory, open `chrome://version` (`brave://version` in Brave or `edge://version` in Edge). Use the parent of **Profile Path**, leaving off the last component (usually `Default` or `Profile 1`).
+
+Run the command for your system, substituting your directory for the Google Chrome example.
 
 **macOS**
 
 ```sh
-~/.local/share/bitter-browser/bitter-browser register "$HOME/Library/Application Support/Chromium"
+~/.local/share/bitter-browser/bitter-browser register "$HOME/Library/Application Support/Google/Chrome"
 ```
 
 **Linux**
 
 ```sh
-~/.local/share/bitter-browser/bitter-browser register ~/.config/chromium
+~/.local/share/bitter-browser/bitter-browser register ~/.config/google-chrome
 ```
 
-Registration tells Chromium where the helper is and which extension can launch it. Both paths matter: keep the `extension` directory next to the helper. If a registration already exists, the command prints its location and leaves it unchanged.
+Registration tells the browser where the helper is and which extension can launch it. Keep the `extension` directory next to the helper. If the registration points to an old copy, run `register` from the new copy with the same user data directory. It replaces only a matching Bitter Browser registration. If it reports `Registration already exists`, it leaves the file at the printed path untouched.
 
-1. Open `chrome://extensions` and enable **Developer mode**.
+1. Open `chrome://extensions` (`brave://extensions` or `edge://extensions`) and enable **Developer mode**.
 2. Select **Load unpacked** and choose `~/.local/share/bitter-browser/extension`. On macOS, press Shift+Command+G to enter the path.
 3. Open **Bitter Browser** from the extensions menu, choose a duration and turn access on. You can pin Bitter Browser to the toolbar. A green dot means access is on. A red dot means it’s off.
 
@@ -84,14 +93,15 @@ These files describe the APIs, not which commands your browser permits.
 
 `debugger.getTargets` lists targets. Each `id` is a `targetId`. Tabs also have a `tabId`.
 
-[Chrome tabs methods](https://developer.chrome.com/docs/extensions/reference/api/tabs) take a positional array in `params`. [Chrome DevTools Protocol](https://chromedevtools.github.io/devtools-protocol/) (CDP) commands take either `tabId` or `targetId`, an optional `params` object and, for a CDP child session, a `sessionId`.
+Chrome [tabs](https://developer.chrome.com/docs/extensions/reference/api/tabs) and [windows](https://developer.chrome.com/docs/extensions/reference/api/windows) methods take a positional array in `params`. `tabs.query` returns tab details including titles and URLs. [Chrome DevTools Protocol](https://chromedevtools.github.io/devtools-protocol/) (CDP) commands take either `tabId` or `targetId`, an optional `params` object and, for a CDP child session, a `sessionId`.
 
 ```js
-await tools.browser({ method: 'tabs.get', params: [7] })
+await tools.browser({ method: 'windows.getAll', params: [{ populate: true }] })
+await tools.browser({ method: 'tabs.query', params: [{ active: true }] })
 await tools.browser({ method: 'Runtime.evaluate', tabId: 7, params: { expression: 'document.title' } })
 ```
 
-The first CDP command attaches the debugger. Commands can run concurrently on the same tab. Clients share the attachment, so enabling a domain or detaching affects everyone using that target. Chromium determines which [domains and targets](https://developer.chrome.com/docs/extensions/reference/api/debugger#restricted_domains) are available and may omit the URL and title from `tabs.*` results.
+The first CDP command attaches the debugger. Commands can run concurrently on the same tab. Clients share the attachment, so enabling a domain or detaching affects everyone using that target. Chromium determines which [domains and targets](https://developer.chrome.com/docs/extensions/reference/api/debugger#restricted_domains) are available.
 
 - `debugger.events` attaches if needed and subscribes to events from the target and its child sessions. Subscribing doesn’t enable CDP domains. Network events, for instance, require `Network.enable`.
 - `debugger.detach` detaches all clients from the target and ends their subscriptions. Otherwise, Bitter Browser releases the debugger when the last connection using that target closes.
@@ -116,7 +126,7 @@ Programs can use Bitter Browser without Pi. The helper listens on a local socket
 - **macOS:** `~/Library/Caches/bitter-browser/control.sock`
 - **Linux:** `$XDG_RUNTIME_DIR/bitter-browser/control.sock`, using `/run/user/<uid>` if `XDG_RUNTIME_DIR` is unset or empty.
 
-If you forward the socket to a computer running Pi, set `BITTER_BROWSER_SOCKET` there to the forwarded path. Anyone who can use that socket has the same browser access as a local client.
+If you forward the socket to a computer running Pi, set `BITTER_BROWSER_SOCKET` there to the forwarded path. Anyone who can use that socket has the same browser access as a local client. Paths in browser commands refer to the browser’s computer. Pi writes result and event files on the computer running Pi.
 
 Send and receive one JSON object per line. Include a unique JavaScript-safe integer `id` with each [command](#commands). For example, `{"id":1,"method":"ping"}` returns `{"id":1,"result":"connected"}`.
 

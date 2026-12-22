@@ -17,15 +17,29 @@ if len(sys.argv) == 3 and sys.argv[1] == "register":
     if not folder.parent.is_dir():
         sys.exit(f"Browser data directory not found: {folder.parent}")
     folder.mkdir(exist_ok=True)
-    # Chromium derives the ID of an unsigned unpacked extension from its path.
-    digest = hashlib.sha256(bytes(host.parent / "extension")).hexdigest()[:32]
-    extension_id = digest.translate(str.maketrans("0123456789abcdef", "abcdefghijklmnop"))
     name = "org.bitter_browser.host"
-    manifest = {
-        "name": name, "description": "Bitter Browser", "type": "stdio", "path": str(host),
-        "allowed_origins": [f"chrome-extension://{extension_id}/"],
-    }
     target = folder / f"{name}.json"
+
+    def registration(helper):
+        # Chromium derives the ID of an unsigned unpacked extension from its path.
+        digest = hashlib.sha256(bytes(helper.parent / "extension")).hexdigest()[:32]
+        extension_id = digest.translate(str.maketrans("0123456789abcdef", "abcdefghijklmnop"))
+        return {
+            "name": name, "description": "Bitter Browser", "type": "stdio", "path": str(helper),
+            "allowed_origins": [f"chrome-extension://{extension_id}/"],
+        }, extension_id
+
+    # The old helper may have moved. Match its entire registration, including the origin.
+    if target.is_file() and not target.is_symlink():
+        try:
+            old = json.loads(target.read_text())
+            previous = Path(old["path"])
+        except (ValueError, KeyError, TypeError):
+            pass
+        else:
+            if previous.is_absolute() and previous.name == host.name and old == registration(previous)[0]:
+                target.unlink()
+    manifest, extension_id = registration(host)
     try:
         with target.open("x") as out:
             json.dump(manifest, out, indent=2)

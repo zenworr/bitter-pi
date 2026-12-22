@@ -92,11 +92,7 @@ function connect(deadline) {
     }
   });
 }
-// A previous web-only grant never authorizes debugging.
-const ready = chrome.storage.local.get(['webUntil', 'debugUntil']).then(async ({ webUntil, debugUntil }) => {
-  if (webUntil !== undefined) await chrome.storage.local.remove('webUntil');
-  return connect(debugUntil);
-});
+const ready = chrome.storage.local.get('debugUntil').then(({ debugUntil }) => connect(debugUntil));
 chrome.runtime.onStartup.addListener(() => ready);
 chrome.runtime.onInstalled.addListener(() => ready);
 chrome.runtime.onMessage.addListener((m, s, respond) => {
