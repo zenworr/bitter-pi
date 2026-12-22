@@ -10,8 +10,11 @@ export const builtins = ['read', 'bash', 'edit', 'write', 'grep', 'find', 'ls'];
 const exact = (id: unknown): id is string => typeof id === 'string' && /^[^/\s*?,]+(?:\/[^/\s*?,]+)+$/.test(id);
 const fields = new Set(['name', 'description', 'enabled', 'model', 'thinking', 'tools', 'disallowed_tools', 'extensions',
   'skills', 'allowed_subagents', 'prompt_mode', 'persist_session', 'inherit_context', 'isolated']);
-const retired = new Set(['glob', 'multiedit', 'recall', 'memory_search', 'agent', 'agent_history', 'parent_history',
-  'agent_result', 'agent_steer', 'agent_stop', 'job_cancel', 'job_list', 'job_read', 'job_watch']);
+const retired = new Set([
+  'Agent', 'get_subagent_result', 'stop_subagent', 'steer_subagent', 'subagent_history_file', 'parent_history_file',
+  'background_run', 'background_watch', 'background_list', 'background_read', 'background_cancel', 'history_file', 'global_history_file',
+  'agent', 'agent_history', 'parent_history', 'agent_result', 'agent_steer', 'agent_stop', 'job_cancel', 'job_list', 'job_read', 'job_watch',
+]);
 
 function parse(name: string, path: string, fm: Record<string, unknown>, body: string): Profile {
   // Never ignore a misspelled or retired permission field and grant the defaults instead.
@@ -33,7 +36,7 @@ function parse(name: string, path: string, fm: Record<string, unknown>, body: st
   // A retired shorthand in a denylist must not become an ineffective literal.
   for (const t of denied ?? []) {
     const lower = t.toLowerCase();
-    if (!/^[\w.-]+$/.test(t) || retired.has(lower) ||
+    if (!/^[\w.-]+$/.test(t) || retired.has(t) || ['glob', 'multiedit', 'recall', 'memory_search'].includes(lower) ||
         (t !== lower && (builtins.includes(lower) || lower === 'powershell')) ||
         (t.startsWith('mcp__') && !t.slice(5).includes('__'))) throw Error(`Expected exact disallowed tool name: ${t}`);
   }

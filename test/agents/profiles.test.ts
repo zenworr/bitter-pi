@@ -165,9 +165,17 @@ isolated: false`);
     expect(load().get('review')).toMatchObject({ prompt: 'No YAML', promptMode: 'replace', skills: true, extensions: true });
   });
 
+  it('keeps current and similarly named extension denials exact', () => {
+    const names = ['history', 'store_keys', 'background_export', 'parent_history_file_v2', 'Agent_history'];
+    agent('disallowed_tools: ' + names.join(', '));
+    expect(select(load(), 'review').disallowedTools).toEqual(names);
+  });
+
   it.each([
     'run_in_background: false', 'disallowed_tools: [read, "job_*"]',
-    ...['agent', 'agent_steer', 'agent_stop', 'agent_result', 'agent_history', 'parent_history',
+    ...['Agent', 'get_subagent_result', 'stop_subagent', 'steer_subagent', 'subagent_history_file', 'parent_history_file',
+      'background_run', 'background_watch', 'background_list', 'background_read', 'background_cancel', 'history_file',
+      'global_history_file', 'agent', 'agent_steer', 'agent_stop', 'agent_result', 'agent_history', 'parent_history',
       'job_cancel', 'job_read', 'job_list', 'job_watch'].map(name => 'disallowed_tools: [read, ' + name + ']'),
     'description: [', 'name: bad:name', 'tools: [read, null]', 'tools: [read, unknown]', 'tools: [Glob]',
     'tools: [ext:git]', 'tools: ["*"]', 'disallowed_tools: [read, "git_*"]', 'disallowed_tools: [null]',
