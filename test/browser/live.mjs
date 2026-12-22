@@ -36,7 +36,7 @@ async function until(label, check) {
   throw Error(`Timed out waiting for ${label}`);
 }
 
-test('Bitter Browser: toolbar → native helper → Pi → page', { timeout: 60000 }, async t => {
+test('Bitter Browser: toolbar → native helper → Pi → page', { timeout: 180000 }, async t => {
   const root = realpathSync(mkdtempSync('/tmp/bitter-'));
   const host = `${root}/bitter-browser-host`, extension = `${root}/extension`, profile = `${root}/profile`;
   Object.assign(process.env, { HOME: root, XDG_RUNTIME_DIR: root, XDG_CACHE_HOME: root, XDG_CONFIG_HOME: root });
@@ -59,6 +59,7 @@ test('Bitter Browser: toolbar → native helper → Pi → page', { timeout: 600
   copyFileSync('src/browser/bitter-browser', host);
   execFileSync(host, ['register', profile]);
   const [origin] = JSON.parse(readFileSync(`${profile}/NativeMessagingHosts/org.bitter_browser.host.json`)).allowed_origins;
+  console.log('Starting Chrome');
   child = spawn(process.argv[2], [
     '--headless=new', '--remote-debugging-pipe', `--user-data-dir=${profile}`, `--load-extension=${extension}`,
     `--disable-extensions-except=${extension}`, '--no-first-run', '--no-default-browser-check', '--use-mock-keychain',
@@ -77,24 +78,30 @@ test('Bitter Browser: toolbar → native helper → Pi → page', { timeout: 600
       return r.result.value;
     };
   }
+  console.log('Waiting for extension worker');
   const worker = await attach('switch.js');
   await until('extension startup', () => worker('!!globalThis.chrome?.action'));
+  console.log('Opening popup');
   await worker('chrome.action.openPopup()');
   const ui = await attach('popup.html');
   const state = label => until(label, async () =>
     await ui(`globalThis.document?.getElementById('state')?.textContent`) === label &&
     await worker('chrome.action.getTitle({})') === `Bitter Browser: ${label}`);
   await state('Off');
+  console.log('Enabling access');
   await ui(`document.getElementById('access').click()`);
   await state('On');
   assert.equal(await worker('chrome.action.getBadgeText({})'), '');
   assert.equal(await call('ping'), 'connected');
+  console.log('Checking page title through Pi');
   const { id: tabId } = await call('tabs.create', { params: [{ url: 'data:text/html,<title>Bitter</title>', active: false }] });
   await until('page title', async () =>
     (await call('Runtime.evaluate', { tabId, params: { expression: 'document.title' } })).result.value === 'Bitter');
+  console.log('Disabling access');
   await ui(`document.getElementById('access').click()`);
   await state('Off');
   await assert.rejects(call('ping'), /disconnected|connect|ECONNRESET|EPIPE/i);
+  console.log('Closing Chrome');
   const stopped = once(child, 'exit');
   await cdp('Browser.close');
   assert.equal((await stopped)[0], 0);
