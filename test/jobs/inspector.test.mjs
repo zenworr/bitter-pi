@@ -102,6 +102,46 @@ test("follow decodes only on byte changes; pause, info, resize and final output 
   assert.equal(f.calls.reads.length, 3);
 });
 
+test("output shows the last progress update per line, preserving CRLF and tab indentation", async () => {
+  const output = "setup\r\n\tif ok {\n\t\treturn\n" + "[ ] 0%\r".repeat(20) + "\x1b[2K[#] 98%\r\n0%\r99%\r";
+  const f = await fixture(job("Download", { output }));
+  f.press("enter");
+  assert.match(f.draw(), /\nsetup\n   if ok \{\n      return\n\[#\] 98%\n99%\n/);
+  f.press("right");
+  assert.doesNotMatch(f.draw(), /col |0%/);
+});
+
+test("pan measures expanded tabs and shows the same columns as the initial view", async () => {
+  const f = await fixture(job("Trace", { output: "\t".repeat(8) + "猫".repeat(12) + "TAIL" }));
+  f.press("enter");
+  assert.doesNotMatch(f.draw(48), /TAIL/);
+  f.press("right");
+  assert.match(f.draw(48), /col 25.*\n猫{12}TAIL\n/);
+});
+
+test("tall output uses 38 rows and follows the newest line across resizes", async () => {
+  const f = await fixture(job("Build", { output: Array.from({ length: 60 }, (_, i) => `line ${i + 1}`).join("\n") }));
+  f.terminal.rows = 60;
+  f.press("enter");
+  const tall = f.draw();
+  assert.equal(tall.split("\n").length, 38);
+  assert.match(tall, /Following +26–60\/60\nline 26\n/);
+  f.terminal.rows = 24;
+  assert.match(f.draw(), /Following +49–60\/60\nline 49\n/);
+  assert.equal(f.calls.reads.length, 1);
+});
+
+test("a JavaScript job explains when output appears, even if it finishes without writing", async () => {
+  const j = job("Program", { kind: "javascript" });
+  const f = await fixture(j);
+  f.press("enter");
+  assert.match(f.draw(), /Output appears when the program finishes/);
+  Object.assign(j, { state: "finished", reason: "completed", endedAt: 2000 });
+  f.change();
+  assert.match(f.draw(), /\(no output\)/);
+  assert.equal(f.calls.reads.length, 1);
+});
+
 test("safe Unicode cells, scrollable complete paths, current output and no stale selection on expiry", async () => {
   const file = "/tmp/a b/" + "👩‍💻猫".repeat(16) + "/output.log";
   const j = job("Check", { label: "a\x1b[31m\n\u202e" + "猫".repeat(5000) });
@@ -195,6 +235,18 @@ test("navigation formats only visible changed rows and never schedules another t
   assert.equal(f.calls.paints, paints);
   assert.equal(f.view.render(80), f.view.render(80));
   assert.equal(interval.mock.callCount(), 0);
+});
+
+test("the Jobs paging hint appears only when the list spans pages and the hint fits", async () => {
+  const f = await fixture(job("one"));
+  assert.doesNotMatch(f.draw(), /PgUp/);
+  f.items.push(job("two"), job("three"), job("four"));
+  f.change();
+  f.terminal.rows = 14;
+  assert.match(f.draw(), /PgUp\/Dn page$/);
+  assert.match(f.draw(48), /Esc close$/);
+  f.terminal.rows = 15;
+  assert.doesNotMatch(f.draw(), /PgUp/);
 });
 
 test("height-aware paging preserves identity, ignores foreign events and closes idempotently", async () => {

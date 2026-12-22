@@ -10,6 +10,13 @@ const { CHANGED } = require("./status.cjs");
 
 /** @param {string} s */
 const printable = s => s.replace(/[\x00-\x09\x0b-\x1f\x7f-\x9f\p{Bidi_Control}\p{Cs}\u2028\u2029]/gu, " ");
+// A trailing CR (including CRLF) moves the cursor without overwriting the line.
+/** @param {string} s */
+function outputLine(s) {
+  let end = s.length;
+  while (s[end - 1] === "\r") end--;
+  return printable(s.slice(s.lastIndexOf("\r", end - 1) + 1, end).replaceAll("\t", "   "));
+}
 /** @param {string} s */
 const line = s => printable(stripTerminalSequences(s.slice(0, 512))).replace(/\s+/gu, " ").trim();
 /** @param {Job} x */
@@ -150,7 +157,7 @@ async function inspect(ctx, c, events) {
         }
         width = w; height = h;
         const rows = [], compact = w < 48;
-        const budget = Math.min(20, Math.max(5, h - 9));
+        const budget = Math.min(item ? 38 : 20, Math.max(5, h - 9));
         /** @param {string} left @param {string} right */
         function pair(left, right) {
           const space = w - visibleWidth(right) - 1;
@@ -190,7 +197,11 @@ async function inspect(ctx, c, events) {
             rows.push(text);
           }
           if (!items.length) rows.push(clip(theme.fg("muted", "No activity on this branch")));
-          help = !items.length ? "Esc close" : compact ? "↑↓  Enter inspect  Esc close" : "↑↓ select  Enter inspect  Esc close  PgUp/Dn page";
+          help = !items.length ? "Esc close" : compact ? "↑↓  Enter inspect  Esc close" : "↑↓ select  Enter inspect  Esc close";
+          if (!compact && items.length > page) {
+            const paged = help + "  PgUp/Dn page";
+            if (visibleWidth(hint(paged)) <= w) help = paged;
+          }
         } else {
           rows.push(row(item, true));
           if (changed) {
@@ -200,7 +211,7 @@ async function inspect(ctx, c, events) {
             truncated = !!result.truncated;
             // Escape sequences can span lines. Strip those first, but process
             // Unicode controls only for rows that actually reach the viewport.
-            body = (stripTerminalSequences(result.output || "") || "(no output)").split("\n");
+            body = stripTerminalSequences(result.output || "").split("\n");
             if (body.at(-1) === "") body.pop();
           }
           if (!showInfo) {
@@ -214,7 +225,8 @@ async function inspect(ctx, c, events) {
             rows.push(clip(theme.fg("warning", issues.join(" · "))));
           }
           page = Math.max(1, budget - rows.length - 2);
-          const content = showInfo ? (infoRows ??= info(item, w)) : body;
+          const content = showInfo ? (infoRows ??= info(item, w)) : body.length ? body
+            : [live(item) && item.kind === "javascript" ? "Output appears when the program finishes" : "(no output)"];
           length = content.length;
           const end = Math.max(0, length - page);
           scroll = follow && !showInfo ? end : Math.min(scroll, end);
@@ -222,7 +234,7 @@ async function inspect(ctx, c, events) {
           const pan = column && !showInfo ? " · col " + (column + 1) : "";
           rows.push(pair(theme.fg("muted", mode + pan), `${scroll + 1}–${Math.min(length, scroll + page)}/${length}`));
           for (let i = scroll; i < Math.min(length, scroll + page); i++) {
-            const value = printable(content[i]);
+            const value = outputLine(content[i]);
             rows.push(theme.fg("text", clip(pan ? sliceByColumn(value, column, w, true) : value)));
           }
           const stop = stoppable(item) ? "  x stop" : "";
@@ -259,7 +271,7 @@ async function inspect(ctx, c, events) {
           } else if (detail && !showInfo && (keys.matches(data, "tui.editor.cursorRight") || keys.matches(data, "tui.editor.cursorLeft"))) {
             const step = Math.max(1, width >> 1);
             if (keys.matches(data, "tui.editor.cursorLeft")) column = Math.max(0, column - step);
-            else if (body.slice(scroll, scroll + page).some(s => visibleWidth(printable(s)) > column + width)) column += step;
+            else if (body.slice(scroll, scroll + page).some(s => visibleWidth(outputLine(s)) > column + width)) column += step;
           } else if (!detail && keys.matches(data, "tui.select.confirm")) open(item.id);
           else if (detail && data === "i") {
             if (!showInfo) saved = scroll;
