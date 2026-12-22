@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.5.0]
+
+- On Unix, each main Pi session running Agents or Jobs has a private [session socket](docs/coordination.md#session-socket). Its path appears in the session row of `processes()`. A local program running under your account can send a message to the current branch and wake an idle session. This can start a billable model turn.
+
 ## [1.4.0]
 
 - Process cards show names, failure reasons, time limits and time left on a wait. Incoming messages identify named senders.
