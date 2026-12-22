@@ -547,6 +547,38 @@ it('cold resumes two branches from the same saved answer without crossing their 
   expect(read(left)).not.toContain('answer three');
 });
 
+it('waits for the previous branch to dispose the same Pi session ID, not for unrelated agents', async () => {
+  const t = await setup(), job = trackJobs();
+  const { id } = await t.agent();
+  const base = t.parent.sessionManager.getLeafId()!;
+  await t.restart();
+  await t.agent('left', id);
+  const left = job().session!, disposed = vi.spyOn(left, 'dispose');
+  await t.parent.navigateTree(base);
+  const closing = Promise.withResolvers<void>(), finish = Promise.withResolvers<void>();
+  vi.spyOn(left.extensionRunner, 'emit').mockImplementationOnce(async () => {
+    closing.resolve();
+    await finish.promise;
+  });
+  const order: string[] = [];
+  const reply = (ctx: Context) => {
+    const task = contentText(ctx.messages.findLast(m => m.role === 'user')!.content);
+    order.push(task);
+    if (task === 'right') expect(disposed).toHaveBeenCalledOnce();
+    return fauxAssistantMessage(task);
+  };
+  t.faux.setResponses([reply, reply]);
+  await start(t.parent, { resume: id, description: 'right', prompt: 'right' });
+  await closing.promise;
+  try {
+    await t.agent('unrelated');
+    await new Promise(resolve => setTimeout(resolve, 200));
+    expect(order).toEqual(['unrelated']);
+  } finally { finish.resolve(); }
+  expect(await t.result(id)).toMatchObject({ result: 'right' });
+  expect(order).toEqual(['unrelated', 'right']);
+});
+
 it('reopens the saved selection even if the new list default is unavailable', async () => {
   const t = await setup();
   const { id } = await t.agent();

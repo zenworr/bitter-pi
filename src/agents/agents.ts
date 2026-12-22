@@ -38,7 +38,7 @@ export class Agents {
   private queue = new Map<Job, () => void>();
   private closing = false;
   private discovered = false;
-  private cleanups = new Set<Promise<void>>();
+  private cleanups = new Map<string, Promise<void>>();
   refresh = () => {};
   watch = () => {};
   constructor(public pi: ExtensionAPI) { this.records = new Records(pi); }
@@ -266,6 +266,9 @@ export class Agents {
       await this.launchTurn(ctx.mode === 'tui' ? 128 : 1);
       signal.throwIfAborted();
       const { run } = await runner();
+      // A cold copy keeps the Pi session ID. Disposing its previous instance
+      // would close the new instance's provider connections and transcripts.
+      if (reopen) await this.cleanups.get(j.id);
       signal.throwIfAborted();
       const owner = () => current(this, j) as Job;
       const line = () => owner().lineage;
@@ -380,8 +383,8 @@ export class Agents {
   }
   private shutdown(j: Job) {
     if (!j.session) return;
-    const task = runner().then(r => r.shutdown(j.session)).finally(() => this.cleanups.delete(task));
-    this.cleanups.add(task);
+    const task = runner().then(r => r.shutdown(j.session)).finally(() => this.cleanups.delete(j.id));
+    this.cleanups.set(j.id, task);
     return task;
   }
   evict(all = false) {
@@ -416,7 +419,7 @@ export class Agents {
     for (const j of this.running()) this.stop(j, 'session_end');
     await this.waitForAll();
     this.evict(true);
-    await Promise.all([...this.cleanups, this.files.reset()]);
+    await Promise.all([...this.cleanups.values(), this.files.reset()]);
     this.pending.clear();
   }
 }
