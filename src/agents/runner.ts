@@ -64,10 +64,9 @@ async function sessions({ ctx, job, settings, resumeFile, cwd }: ChildOptions) {
       throw Error(`Could not restore model ${selected.provider}/${selected.id}.`);
   }
   if (!location) return { manager: old };
-  // Pi's forkFrom would name the old child as parent. The main session owns
-  // the copy; keep the child ID unless the parent itself was forked.
-  const id = owner === parentSession ? old.getSessionId() : undefined;
-  return { manager: SessionManager.create(old.getCwd(), location, { id, parentSession }), source: old };
+  // Keep the agent ID, not the Pi session ID: disposal of the old session
+  // must not close providers or transcripts belonging to the copy.
+  return { manager: SessionManager.create(old.getCwd(), location, { parentSession }), source: old };
 }
 
 function* rows(manager: SessionManager, source: SessionManager) {

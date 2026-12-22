@@ -53,7 +53,8 @@ it('SDK child rejects damaged headers before dispatch without disturbing a runni
   const latest = parent.sessionManager.getBranch().flatMap(e => e.type === 'custom' && e.customType === 'subagents:record'
     ? [(e.data as RecordData).sessionFile] : []).at(-1)!;
   const upgraded = SessionManager.open(latest);
-  expect(upgraded.getHeader()).toMatchObject({ id: header.id, version: CURRENT_SESSION_VERSION });
+  expect(upgraded.getHeader()?.version).toBe(CURRENT_SESSION_VERSION);
+  expect(upgraded.getSessionId()).not.toBe(header.id);
   expect(upgraded.getEntry('legacy')).toMatchObject({ message: { role: 'custom', content: 'legacy note' } });
   expect(upgraded.getBranch().filter(e => e.type === 'message' && e.message.role === 'assistant')).toHaveLength(2);
 });
@@ -81,7 +82,7 @@ it('SDK child shares a runtime-only router and its state across isolated cold re
   expect(routes).toEqual([['user', undefined], ['user', 'saved']]);
 });
 
-it('SDK child binds extensions to a private copy and preserves ID and captured readers', async () => {
+it('SDK child binds extensions to a private copy with its own session ID and stable readers', async () => {
   const workspace = project();
   const { cwd, sessionDir } = workspace;
   const manager = SessionManager.create(cwd, sessionDir);
@@ -122,7 +123,7 @@ it('SDK child binds extensions to a private copy and preserves ID and captured r
   expect(readFileSync(file, 'utf8')).toBe(original);
   expect(retry.saved.sessionFile).not.toBe(file);
   const child = SessionManager.open(retry.saved.sessionFile!);
-  expect(child.getSessionId()).toBe(SessionManager.open(file).getSessionId());
+  expect(child.getSessionId()).not.toBe(SessionManager.open(file).getSessionId());
   expect(child.getBranch().filter(e => e.type === 'custom' && e.customType === 'setup'))
     .toMatchObject([{ data: [retry.saved.sessionFile, child.getSessionId()] }]);
   const end = child.getBranch().find(e => e.type === 'custom' && e.customType === 'end');
