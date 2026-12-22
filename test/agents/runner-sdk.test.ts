@@ -1,15 +1,9 @@
-import fs, { appendFileSync, readFileSync, renameSync, statSync, writeFileSync, writeSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { CURRENT_SESSION_VERSION, SessionManager } from '@earendil-works/pi-coding-agent';
-import { expect, it, vi } from 'vitest';
+import { expect, it } from 'vitest';
 import { collect, project, runAgent, runPrintMode, start } from './helpers/print-mode-runner.ts';
-import { stage } from '../../src/agents/runner.ts';
 import type { RecordData } from '../../src/agents/types.ts';
-
-vi.mock('node:fs', async original => {
-  const fs = await original<typeof import('node:fs')>();
-  return { ...fs, writeSync: vi.fn(fs.writeSync) };
-});
 
 it('SDK child rejects damaged headers before dispatch without disturbing a running sibling', async () => {
   const workspace = project({ maxConcurrent: 2 });
@@ -24,7 +18,7 @@ it('SDK child rejects damaged headers before dispatch without disturbing a runni
   const original = readFileSync(file, 'utf8');
   const tail = original.slice(original.indexOf('\n'));
   const header = JSON.parse(original.slice(0, original.indexOf('\n')));
-  expect(header.version, 'Review child journal compatibility before accepting a new Pi file format').toBe(3);
+  expect(header.version).toBe(CURRENT_SESSION_VERSION);
   const entered = Promise.withResolvers<void>(), finish = Promise.withResolvers<string>();
   let requests = 0;
   const { parentSession: parent } = await runPrintMode({ workspace, sessionManager: SessionManager.open(manager.getSessionFile()!),
@@ -46,8 +40,7 @@ it('SDK child rejects damaged headers before dispatch without disturbing a runni
   } finally { finish.resolve('sibling finished'); }
   expect(await collect(parent, sibling.id)).toMatchObject({ state: 'completed', result: 'sibling finished' });
 
-  // Pi v2 already had stable IDs. Leave migration of the original bytes to
-  // Pi's own file opener; the existing rows and the continuation must survive.
+  // Pi upgrades the entries in memory, leaving the v2 source untouched.
   const rows = tail.trim().split('\n').map(row => JSON.parse(row));
   const user = rows.findIndex(e => e.message?.role === 'user');
   rows.splice(user, 0, { type: 'message', timestamp: rows[user].timestamp, id: 'legacy', parentId: rows[user].parentId,
@@ -56,8 +49,10 @@ it('SDK child rejects damaged headers before dispatch without disturbing a runni
   const v2 = [{ ...header, version: 2 }, ...rows].map(row => JSON.stringify(row)).join('\n') + '\n';
   writeFileSync(file, v2);
   expect(await runAgent(parent, { ...args, resume: id })).toMatchObject({ state: 'completed', result: 'ok' });
-  expect(readFileSync(file, 'utf8').startsWith(v2)).toBe(true);
-  const upgraded = SessionManager.open(file);
+  expect(readFileSync(file, 'utf8')).toBe(v2);
+  const latest = parent.sessionManager.getBranch().flatMap(e => e.type === 'custom' && e.customType === 'subagents:record'
+    ? [(e.data as RecordData).sessionFile] : []).at(-1)!;
+  const upgraded = SessionManager.open(latest);
   expect(upgraded.getHeader()).toMatchObject({ id: header.id, version: CURRENT_SESSION_VERSION });
   expect(upgraded.getEntry('legacy')).toMatchObject({ message: { role: 'custom', content: 'legacy note' } });
   expect(upgraded.getBranch().filter(e => e.type === 'message' && e.message.role === 'assistant')).toHaveLength(2);
@@ -86,7 +81,7 @@ it('SDK child shares a runtime-only router and its state across isolated cold re
   expect(routes).toEqual([['user', undefined], ['user', 'saved']]);
 });
 
-it('SDK child stages extension rows until authorized and preserves path, ID and captured readers', async () => {
+it('SDK child binds extensions to a private copy and preserves ID and captured readers', async () => {
   const workspace = project();
   const { cwd, sessionDir } = workspace;
   const manager = SessionManager.create(cwd, sessionDir);
@@ -119,23 +114,17 @@ it('SDK child stages extension rows until authorized and preserves path, ID and 
   writeFileSync(extension, bind + `await pi.setModel({ ...ctx.model, id: 'invalid' }); });`);
   expect((await launch(id)).result.state).toBe('error');
   expect(readFileSync(file, 'utf8')).toBe(original);
-  const concurrent = join(cwd, 'concurrent.ts');
-  writeFileSync(concurrent, `import { appendFileSync } from 'node:fs';
-${bind}
-    appendFileSync(sm.getSessionFile(), '\\n'); });`);
-  workspace.extensions(concurrent);
-  expect((await launch(id)).result.error).toContain('changed during reopen');
-  expect(readFileSync(file, 'utf8')).toBe(original + '\n');
-  writeFileSync(file, original);
   const good = join(cwd, 'authorized.ts');
   writeFileSync(good, bind + `});`);
   workspace.extensions(good);
   const retry = await launch(id);
   expect(retry.result, retry.result.error).toMatchObject({ state: 'completed', result: 'ok' });
-  expect(retry.saved.sessionFile).toBe(file);
-  const child = SessionManager.open(file);
+  expect(readFileSync(file, 'utf8')).toBe(original);
+  expect(retry.saved.sessionFile).not.toBe(file);
+  const child = SessionManager.open(retry.saved.sessionFile!);
+  expect(child.getSessionId()).toBe(SessionManager.open(file).getSessionId());
   expect(child.getBranch().filter(e => e.type === 'custom' && e.customType === 'setup'))
-    .toMatchObject([{ data: [file, child.getSessionId()] }]);
+    .toMatchObject([{ data: [retry.saved.sessionFile, child.getSessionId()] }]);
   const end = child.getBranch().find(e => e.type === 'custom' && e.customType === 'end');
   expect(end).toMatchObject({ data: { leaf: end?.parentId, stable: true } });
   expect(child.getLeafId()).toBe(retry.saved.sessionLeaf);
@@ -144,11 +133,11 @@ ${bind}
   const charge = { type: 'usage', kind: 'cache_warm', id: 'later', parentId: child.getLeafId(), timestamp: new Date().toISOString(),
     provider: 'faux', model: 'faux-1', usage };
   writeFileSync(late, `import { appendFileSync } from 'node:fs';
-    export default pi => pi.on('session_start', () => appendFileSync(${JSON.stringify(file)}, ${JSON.stringify(JSON.stringify(charge) + '\n')}));`);
+    export default pi => pi.on('session_start', () => appendFileSync(${JSON.stringify(retry.saved.sessionFile)}, ${JSON.stringify(JSON.stringify(charge) + '\n')}));`);
   workspace.extensions(late);
   const fork = await launch(id, true);
   expect(fork.result, fork.result.error).toMatchObject({ state: 'completed' });
-  expect(SessionManager.open(file).getLeafId()).toBe('later');
+  expect(SessionManager.open(retry.saved.sessionFile!).getLeafId()).toBe('later');
   expect(SessionManager.open(fork.saved.sessionFile!).getEntry('later')).toBeUndefined();
 });
 
@@ -170,60 +159,3 @@ it('SDK child fails closed when the host cannot supply its configured runtime', 
 
 const usage = { input: 1, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 1,
   cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
-
-it('SDK child journals each Pi append exactly once, including branch changes, and rolls back failed writes', () => {
-  const { cwd, sessionDir } = project();
-  const disk = SessionManager.create(cwd, sessionDir);
-  const file = disk.getSessionFile()!;
-  const user = { role: 'user' as const, content: 'first', timestamp: 1 };
-  const root = disk.appendMessage(user);
-  const memory = SessionManager.inMemory(cwd, undefined, [disk.getHeader()!, ...disk.getEntries()]);
-  const { manager: m, activate } = stage(memory, disk, file, false);
-  const get = m.getEntry, saved = get(root), captured = m.appendMessage;
-  activate(statSync(file));
-  const calls = {
-    appendMessage: () => captured({ ...user, content: 'second' }),
-    appendThinkingLevelChange: () => m.appendThinkingLevelChange('low'),
-    appendModelChange: () => m.appendModelChange('faux', 'one'),
-    appendUsage: () => m.appendUsage('test', 'faux', 'one', usage),
-    appendCompaction: () => m.appendCompaction('summary', root, 3),
-    appendCustomEntry: () => m.appendCustomEntry('note', { n: 1 }),
-    appendCustomMessageEntry: () => m.appendCustomMessageEntry('message', 'hi', true),
-    appendSessionInfo: () => m.appendSessionInfo('name'),
-    appendContextEdit: () => m.appendContextEdit(root, { content: 'edit' }),
-    appendLabelChange: () => m.appendLabelChange(root, 'saved'),
-    branchWithSummary: () => m.branchWithSummary(root, 'back'),
-  } satisfies Record<Extract<keyof SessionManager, `append${string}` | 'branchWithSummary'>, () => unknown>;
-  const mutations = Object.getOwnPropertyNames(SessionManager.prototype)
-    .filter(name => !/^(?:_|get|build|is|uses|constructor)/.test(name));
-  expect(mutations.sort()).toEqual([...Object.keys(calls), 'branch', 'resetLeaf', 'createBranchedSession', 'newSession', 'setSessionFile'].sort());
-  for (const call of Object.values(calls)) call();
-  const before = m.getEntries(), tip = m.getLeafEntry();
-  expect(before).toHaveLength(1 + Object.keys(calls).length);
-  expect(SessionManager.open(file).getEntries()).toEqual(before);
-  renameSync(file, file + '.away');
-  expect(() => m.appendLabelChange(root, 'lost')).toThrow();
-  const replacement = 'x'.repeat(statSync(file + '.away').size);
-  writeFileSync(file, replacement);
-  expect(() => captured(user)).toThrow('changed during execution');
-  expect(readFileSync(file, 'utf8')).toBe(replacement);
-  renameSync(file + '.away', file);
-  expect(m.getLabel(root)).toBe('saved');
-  expect(get(root)).toBe(saved);
-  expect(m.getLeafEntry()).toBe(tip);
-  expect(m.getEntries()).toEqual(before);
-  captured(user);
-  expect(SessionManager.open(file).getEntries()).toEqual(m.getEntries());
-
-  const bytes = readFileSync(file, 'utf8'), leaf = m.getLeafEntry();
-  vi.mocked(writeSync).mockImplementationOnce((fd, data) => {
-    if (!Buffer.isBuffer(data)) throw Error('Expected encoded session entry');
-    return fs.writeSync(fd, data.subarray(0, 7));
-  });
-  expect(() => captured(user)).toThrow('Incomplete child session write');
-  expect(m.getLeafEntry()).toBe(leaf);
-  expect(readFileSync(file, 'utf8')).toBe(bytes + '{"type"');
-  appendFileSync(file, 'other writer');
-  expect(() => captured(user)).toThrow('changed during execution');
-  expect(readFileSync(file, 'utf8')).toBe(bytes + '{"type"other writer');
-});

@@ -341,15 +341,17 @@ it('cold resumes past a historical cache warm without billing it or accepting ot
   vi.useFakeTimers({ toFake: ['Date','setTimeout','clearTimeout'] });
   try {
     const { id } = await launch() as { id: string };
-    const saved = sessionManager.getEntries().findLast(e => e.type === 'custom' && e.customType === 'subagents:record');
-    if (saved?.type !== 'custom') throw Error('Missing child checkpoint');
-    const file = (saved.data as { sessionFile: string }).sessionFile;
+    const file = () => {
+      const saved = sessionManager.getEntries().findLast(e => e.type === 'custom' && e.customType === 'subagents:record');
+      if (saved?.type !== 'custom') throw Error('Missing child checkpoint');
+      return (saved.data as { sessionFile: string }).sessionFile;
+    };
     await vi.advanceTimersByTimeAsync(660_000);
     expect(await collect(parent,id)).toMatchObject({ id, saved: true, ownUsage: usage(1) });
-    SessionManager.open(file).appendUsage('cache_warm', 'metered', 'reader', usage(8));
+    SessionManager.open(file()).appendUsage('cache_warm', 'metered', 'reader', usage(8));
     await expect(launch({ resume: id })).resolves.toMatchObject({ state: 'completed', ownUsage: usage(3) });
     await vi.advanceTimersByTimeAsync(660_000);
-    SessionManager.open(file).appendUsage('other', 'metered', 'reader', usage(16));
+    SessionManager.open(file()).appendUsage('other', 'metered', 'reader', usage(16));
     await expect(launch({ resume: id })).resolves.toMatchObject({ state: 'error', error: 'Saved child branch changed.' });
     expect(entries()).toMatchObject([charge(1), charge(2)]);
   } finally { vi.useRealTimers(); }

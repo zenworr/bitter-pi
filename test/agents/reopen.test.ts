@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { type Context, contentText, createAssistantMessageEventStream, fauxAssistantMessage, fauxProvider, fauxToolCall } from '@earendil-works/pi-ai';
 import {
@@ -529,6 +529,24 @@ it('returns the earlier branch result by ID, never the later live continuation',
   }
 });
 
+it('cold resumes two branches from the same saved answer without crossing their histories', async () => {
+  const t = await setup();
+  const { id } = await t.agent();
+  const source = t.saved().sessionFile!, original = read(source);
+  const base = t.parent.sessionManager.getLeafId()!;
+  await t.restart();
+  expect(await t.agent('left', id)).toMatchObject({ id, result: 'answer two' });
+  const left = t.saved().sessionFile!;
+  await t.restart();
+  await t.parent.navigateTree(base);
+  expect(texts(await t.history(id))).toEqual(['first task', 'answer one']);
+  expect(await t.agent('right', id)).toMatchObject({ id, result: 'answer three' });
+  expect(texts(await t.history(id))).toEqual(['first task', 'answer one', 'right', 'answer three']);
+  expect(new Set([source, left, t.saved().sessionFile]).size).toBe(3);
+  expect(read(source)).toBe(original);
+  expect(read(left)).not.toContain('answer three');
+});
+
 it('reopens the saved selection even if the new list default is unavailable', async () => {
   const t = await setup();
   const { id } = await t.agent();
@@ -558,7 +576,7 @@ it('does not strand the fleet, hold a slot or issue a request when its first che
   expect(await t.agent('retry')).toMatchObject({ result: 'answer one' });
 });
 
-it('forks the child once for a cloned parent, retaining its leaf, model, thinking and conversation', async () => {
+it('copies a child for a cloned parent, retaining its leaf, model, thinking and conversation', async () => {
   const t = await setup();
   const { id } = await t.agent();
   const source = t.saved().sessionFile!;
@@ -587,7 +605,8 @@ it('forks the child once for a cloned parent, retaining its leaf, model, thinkin
   expect(t.saved().sessionLeaf).toBe(copy.getLeafId());
   await t.restart();
   expect(await t.agent('more', id)).toMatchObject({ id, result: 'last answer' });
-  expect(t.saved().sessionFile).toBe(file);
+  expect(t.saved().sessionFile).not.toBe(file);
+  expect(SessionManager.open(t.saved().sessionFile!).getSessionId()).toBe(copy.getSessionId());
   expect(read(source)).toBe(original);
 });
 
@@ -683,17 +702,6 @@ it('restores a queued cold resume rejected after navigation on its own branch', 
   } finally { release.resolve(); }
 });
 
-it.each([{ worktreeLost: true }, { cwd: '/old/checkout' }, { disallowedTools: ['bash'] }])(
-  'will not resume a saved run with retired environment requirements %j in the parent directory', async legacy => {
-    const t = await setup();
-    const { id } = await t.agent();
-    t.parent.sessionManager.appendCustomEntry('subagents:record', { ...t.saved(), ...legacy });
-    await t.restart();
-    await expect(t.agent('unsafe',id)).rejects.toThrow('No resumable');
-    expect(await t.result(id)).toMatchObject({ id, result: 'answer one', saved: true });
-    expect(t.faux.state.callCount).toBe(1);
-  });
-
 it.each(['running', 'completed'])('never exports a legacy %s record lacking a leaf', async status => {
   const t = await setup();
   const { id } = await t.agent();
@@ -769,6 +777,7 @@ it.each(['missing profile', 'different case', 'unavailable model', 'disallowed m
     const { id } = await t.agent();
     await t.restart();
     const before = t.records();
+    const dir = dirname(t.saved().sessionFile!), files = readdirSync(dir);
     if (reason === 'missing profile') rmSync(join(t.cwd, '.pi/agents/audit.md'));
     if (reason === 'different case') t.profile('audit', 'name: Audit\nmodel: [faux/reviewer]\ntools: read,write\nextensions: false');
     if (reason === 'unavailable model') t.configure('missing');
@@ -789,12 +798,42 @@ it.each(['missing profile', 'different case', 'unavailable model', 'disallowed m
       expect(await t.result(id)).not.toHaveProperty('result');
       expect(t.saved().sessionLeaf).toBe(before.at(-1)?.sessionLeaf);
     }
+    expect(readdirSync(dir)).toEqual(files);
     expect(t.faux.state.callCount).toBe(1);
     t.configure();
     const retry = await t.agent('retry', id);
     expect(retry, retry.error).toMatchObject({ id, result: 'answer two', model: 'faux/reviewer' });
     expect(texts(await t.history(id))).toEqual(['first task', 'answer one', 'retry', 'answer two']);
   });
+
+it('checks the saved model before creating a copy even without a pinned profile', async () => {
+  const t = await setup();
+  const { id } = await t.agent();
+  const file = t.saved().sessionFile!;
+  writeFileSync(file, read(file).replaceAll('"reviewer"', '"retired"'));
+  t.parent.sessionManager.appendCustomEntry('subagents:record', { ...t.saved(), modelId: 'faux/retired' });
+  t.profile('audit', 'extensions: false');
+  await t.restart();
+  const create = vi.spyOn(SessionManager, 'create');
+  try {
+    expect(await t.agent('cannot restore', id)).toMatchObject({ state: 'error' });
+    expect(create).not.toHaveBeenCalled();
+  } finally { create.mockRestore(); }
+});
+
+it('discards the copy if Pi cannot open it; the original stays resumable', async () => {
+  const t = await setup();
+  const { id } = await t.agent();
+  const file = t.saved().sessionFile!, dir = dirname(file), files = readdirSync(dir);
+  await t.restart();
+  const open = vi.spyOn(SessionManager.prototype, 'setSessionFile').mockImplementationOnce(() => { throw Error('cannot open copy'); });
+  try {
+    expect(await t.agent('refused', id)).toMatchObject({ state: 'error', error: 'cannot open copy' });
+    expect(t.saved().sessionFile).toBe(file);
+    expect(readdirSync(dir)).toEqual(files);
+  } finally { open.mockRestore(); }
+  expect(await t.agent('retry', id)).toMatchObject({ result: 'answer two' });
+});
 
 it('separates failed sibling invocation 2 from a successful invocation 2 and retains the original conversation', async () => {
   const t = await setup();
@@ -817,7 +856,7 @@ it('separates failed sibling invocation 2 from a successful invocation 2 and ret
   const right = t.parent.sessionManager.getLeafId()!;
   await t.parent.navigateTree(left);
   expect(await t.result(id)).toMatchObject({state:'error',invocation:2,error:failed.error});
-  await expect(t.history(id)).rejects.toThrow('unavailable');
+  expect(texts(await t.history(id))).toEqual(['first task', 'answer one']);
   await t.parent.navigateTree(right);
   expect(await t.result(id)).toMatchObject({state:'completed',invocation:2,result:'answer two'});
   expect(t.faux.state.callCount).toBe(2);
