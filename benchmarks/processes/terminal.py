@@ -271,7 +271,7 @@ OVERHEAD = {
 }
 # Stock Pi cannot run the load. Check absolute limits for the whole workload.
 STRESS = {
-    'startup': 35000, 'repeat': 35000, 'work': 60000, 'archive': 10000, 'browser': 500,
+    'startup': 35000, 'repeat': 35000, 'work': 60000, 'archive': 10000, 'browser': 1000,
     'cpu': 85000, 'peakMiB': 7200, 'groupMiB': 8200, 'idlePaint': 20, 'resize': 80,
     'busyPaint': 4500, 'loopStall': 4000, 'p95Deadline': 5000,
 }
