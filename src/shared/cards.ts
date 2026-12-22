@@ -1,6 +1,6 @@
 import type { ExtensionAPI, Theme, ToolRenderers } from '@earendil-works/pi-coding-agent';
-import { Text } from '@earendil-works/pi-tui';
-import { clean, plain, single } from './activity.ts';
+import { Text, truncateToWidth } from '@earendil-works/pi-tui';
+import { clean, elapsed, plain, single } from './activity.ts';
 
 const empty = { invalidate() {}, render: () => [] };
 const label = (v: unknown) => (typeof v === 'string' ? clean(v.slice(0, 256)) : '');
@@ -44,10 +44,10 @@ function earlier(r?: Row) {
   const answers = r?.earlierAnswers as string[] | undefined;
   return answers?.map((text, i) => `Earlier answer ${i + 1}: ${preview(text)}`).join('\n');
 }
-function message(m: Row, expanded: boolean, theme: Theme) {
+function message(m: Row, expanded: boolean, theme: Theme, sender?: string) {
   const r = m.completion as Row | undefined;
   const from = label(m.from);
-  const title = r ? header(theme, mark(r), outcome(r)) : header(theme, '↳', `Message from ${from}`);
+  const title = r ? header(theme, mark(r), outcome(r)) : header(theme, '↳', `Message from ${label(sender) || from}`);
   if (!expanded) return title;
   return [
     title,
@@ -59,29 +59,44 @@ function message(m: Row, expanded: boolean, theme: Theme) {
     .filter(Boolean)
     .join('\n');
 }
-export function renderMail(pi: ExtensionAPI, type: string, content: (value: string, key?: string) => string) {
-  pi.registerMessageRenderer?.(type, (m, { expanded }, theme) => {
-    const raw = content(String(m.content), (m.details as { key?: string })?.key);
-    try {
-      const lines = raw.split('\n');
-      if (expanded) return new Text(lines.map(line => message(JSON.parse(line), true, theme)).join('\n\n'), 0, 0);
-      if (lines.length === 1) {
-        const m = JSON.parse(raw);
-        return single(m.completion ? message(m, false, theme) : header(theme, '↳', `${label(m.from)}: ${label(m.input)}`));
-      }
-      let failures = 0;
-      for (const line of lines) if (mark(JSON.parse(line).completion ?? {}) === '✗') failures++;
-      return single(
-        header(theme, failures ? '✗' : '↳', `${lines.length} process messages` + (failures ? ` · ${failures} failed` : ''))
-      );
-    } catch {
-      return single(theme.fg('dim', label(raw)));
+type Mail = { content: string; names?: (string | undefined)[] };
+function mailCard({ content, names }: Mail, expanded: boolean, theme: Theme) {
+  try {
+    const rows = content.split('\n').map(line => JSON.parse(line));
+    if (expanded) return new Text(rows.map((row, i) => message(row, true, theme, names?.[i])).join('\n\n'), 0, 0);
+    if (rows.length === 1) {
+      const [row] = rows;
+      if (row.completion) return single(message(row, false, theme));
+      return single(header(theme, '↳', `${label(names?.[0]) || label(row.from)}: ${label(row.input)}`));
     }
+    const failures = rows.filter(row => mark(row.completion ?? {}) === '✗').length;
+    const senders = names && [...new Set(names.map(label).filter(Boolean))].join(', ');
+    const title = [`${rows.length} process messages`, failures && `${failures} failed`, senders].filter(Boolean).join(' · ');
+    return single(header(theme, failures ? '✗' : '↳', title));
+  } catch {
+    return single(theme.fg('dim', label(content)));
+  }
+}
+export function renderMail(pi: ExtensionAPI, type: string, pending: (key?: string) => Mail) {
+  pi.registerMessageRenderer?.(type, (m, { expanded }, theme) => {
+    // Pi creates this row at message_start, then replaces rebuilt mail in place at message_end.
+    let content: typeof m.content, card: ReturnType<typeof mailCard>;
+    return {
+      invalidate() { card?.invalidate(); },
+      render(width) {
+        if (content !== m.content) {
+          content = m.content;
+          const data = m.details as { key?: string; names?: Mail['names'] } | undefined;
+          card = mailCard(content ? { content: String(content), names: data?.names } : pending(data?.key), expanded, theme);
+        }
+        return card.render(width);
+      },
+    };
   });
 }
 
-function collected(value: Row, poll: boolean, expanded: boolean, theme: Theme) {
-  if (value.message) return message(value.message as Row, expanded, theme);
+function collected(value: Row, poll: boolean, expanded: boolean, theme: Theme, sender?: string) {
+  if (value.message) return message(value.message as Row, expanded, theme, sender);
   if (value.event === 'closed') return header(theme, '○', 'Sender closed');
   const rows = (value.results ?? []) as Row[];
   const timeout = value.event === 'timeout';
@@ -127,16 +142,27 @@ function collected(value: Row, poll: boolean, expanded: boolean, theme: Theme) {
   return title + preview(body || (value.details ? '\n' + value.details : '')) + answers;
 }
 
+// Pi validation errors append all arguments, including prompts and messages.
+function failure(text: string, args: Row) {
+  if (/^(Validation failed for tool |Invalid arguments for tool )/.test(text)) return 'Invalid arguments';
+  for (const v of [args.prompt, args.input, args.command, args.code])
+    if (typeof v === 'string' && v && text.includes(v)) return '';
+  return label(text.slice(0, 256).split('\n')[0]);
+}
+
 // Pi scrollback and replay carry text, not structuredContent. Decode once per
 // result, and never repaint a long answer or a task prompt in a collapsed row.
-export function processCard(name: 'agent_run' | 'job_run' | 'wait' | 'send' | 'stop'): ToolRenderers {
+export function processCard(
+  name: 'agent_run' | 'job_run' | 'wait' | 'send' | 'stop',
+  resolve?: (id: string) => string | undefined
+): ToolRenderers {
   const title = { agent_run: 'Agent', job_run: 'Job', wait: 'Wait', send: 'Send', stop: 'Stop' }[name];
   return {
     renderShell: 'self',
     renderCall(input, theme, ctx) {
       const args = (input ?? {}) as Row;
-      if (ctx.expanded)
-        return new Text(
+      const expanded = ctx.expanded &&
+        new Text(
           [
             theme.fg('toolTitle', name),
             ...Object.entries(args).map(([k, v]) => theme.fg('dim', label(k) + ': ') + preview(String(v))),
@@ -144,6 +170,25 @@ export function processCard(name: 'agent_run' | 'job_run' | 'wait' | 'send' | 's
           0,
           0
         );
+      if (name === 'wait' && ctx.isPartial && ctx.executionStarted) {
+        // Pi repaints the component for its spinner. Resolve once, not on each frame or replay.
+        const state = ctx.state;
+        state.targets ??= [args.completionOf ?? args.messageFrom].flat()
+          .map(id => typeof id === 'string' && (label(resolve?.(id)) || label(id)))
+          .filter(Boolean).join(', ');
+        const prefix = single(theme.fg('dim', '… ') + [title, state.targets].filter(Boolean).join(' · '));
+        if (typeof args.timeout_ms === 'number' && args.timeout_ms > 0) state.deadline ??= Date.now() + args.timeout_ms;
+        if (!state.deadline && !expanded) return prefix;
+        return {
+          invalidate() { if (expanded) expanded.invalidate(); },
+          render(width) {
+            const left = state.deadline ? ` · ${elapsed(Math.ceil((state.deadline - Date.now()) / 1000) * 1000)} left` : '';
+            const line = prefix.render(width - left.length)[0] + truncateToWidth(left, width, '…');
+            return expanded ? [line, ...expanded.render(width)] : [line];
+          },
+        };
+      }
+      if (expanded) return expanded;
       if (!ctx.isPartial) return empty;
       return single(theme.fg('dim', '… ') + (label(args.label ?? args.description) || title));
     },
@@ -167,14 +212,17 @@ export function processCard(name: 'agent_run' | 'job_run' | 'wait' | 'send' | 's
       if (!ctx.isError)
         try {
           const value = JSON.parse(text);
-          if (name === 'wait') summary = collected(value, args.timeout_ms === 0, expanded, theme);
+          const target = result.details?.name;
+          if (name === 'wait') summary = collected(value, args.timeout_ms === 0, expanded, theme, target);
           else {
             const launch = name === 'agent_run' || name === 'job_run';
             const task = label(args.label ?? args.description) || title;
             const note = name === 'agent_run' ? args.notify === false && 'quiet' : args.notify && 'notify';
+            const limit = name === 'agent_run' ? Number(args.max_minutes) * 60000 : Number(args.timeoutSeconds) * 1000;
             const line = launch
-              ? [task, note, args.stdin && 'stdin', args.resume && `run ${value.invocation}`].filter(Boolean).join(' · ')
-              : `${name === 'send' && args.input === null ? 'Closed stdin' : title} · ${label(value.id)}`;
+              ? [task, note, args.stdin && 'stdin', args.resume && `run ${value.invocation}`, limit && `${elapsed(limit)} limit`]
+                  .filter(Boolean).join(' · ')
+              : `${name === 'send' && args.input === null ? 'Closed stdin' : title} · ${label(target) || label(value.id)}`;
             summary = header(theme, launch ? '↗' : '✓', line) + (expanded ? '\n' + details(value) : '');
           }
         } catch {
@@ -182,7 +230,11 @@ export function processCard(name: 'agent_run' | 'job_run' | 'wait' | 'send' | 's
         }
       if (name === 'wait' && ctx.isError && text === 'Wait interrupted by user steering.')
         return single(header(theme, '○', 'Wait interrupted'));
-      summary ??= header(theme, '✗', title + ' failed') + (expanded ? '\n' + preview(text) : '');
+      if (!summary) {
+        const reason = ctx.isError && !expanded && failure(text, args);
+        summary = header(theme, '✗', [title + ' failed', reason].filter(Boolean).join(' · '));
+        if (expanded) summary += '\n' + preview(text);
+      }
       const component = expanded ? new Text(summary, 0, 0) : single(summary);
       if (state) Object.assign(state, { component, text, palette, expanded });
       return component;

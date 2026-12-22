@@ -439,7 +439,7 @@ test('a message waiter takes the notice once even when a completion waiter is al
 test('unrelated mail waits for the script; early replies stay in FIFO order and do not wake the parent twice', async t => {
   const f = await fixture(t);
   const code = `
-    const child=await tools.job_run({code:\`
+    const child=await tools.job_run({label:'Format check',code:\`
       const {message}=await tools.wait();
       for(const input of ['one','two']) await tools.send({to:message.from,input});
       return 'finished';
@@ -455,6 +455,11 @@ test('unrelated mail waits for the script; early replies stay in FIFO order and 
     return results[0].reason;
   `;
   f.respond(messages => (lastResult(messages) ? reply('Done.') : call('codemode', { code })));
+  const render = m => f.session.extensionRunner.getMessageRenderer(m.customType)(m, {}, { fg: (_, s) => s }).render(80)[0];
+  let pending;
+  f.session.subscribe(e => {
+    if (e.type === 'message_start' && e.message.customType === 'bitter-pi:mail') pending = render(e.message);
+  });
   await f.session.prompt('Read replies.');
   const result = lastResult(f.requests.at(-1).messages);
   assert.equal(result.isError, false, contentText(result.content));
@@ -464,6 +469,8 @@ test('unrelated mail waits for the script; early replies stay in FIFO order and 
   assert.equal(letters.length, 1);
   const child = (await f.rows()).find(r => r.kind === 'javascript');
   assert.deepEqual(JSON.parse(letters[0].content), { from: child.id, input: 'two' });
+  assert.equal(pending, '↳ Format check: two');
+  assert.equal(render(letters[0]), pending);
 });
 
 test('resuming a delegate keeps its creator, not the invocation which asked it to continue', async t => {
@@ -825,4 +832,75 @@ test('a headless question and a subsequent compact share one deadline', async t 
   assert.equal((await f.get(id)).result, 'Checked both');
   assert.equal(deadlines().length, 1);
   assert(cleared.mock.calls.some(c => c.arguments[0] === deadlines()[0]));
+});
+
+test('process cards resolve agent and job names without putting them in tool content or structured output', async t => {
+  const f = await fixture(t);
+  const theme = { fg: (_, s) => s };
+  const { id } = await f.run('job_run', { command: 'cat', stdin: true, label: 'Integration tests' });
+  const agent = await f.run('agent_run', { ...ask, name: 'auth-review' });
+  await f.get(agent.id);
+  const tool = name => f.session.getToolDefinition(name);
+  const pending = args =>
+    tool('wait').renderCall(args, theme, { state: {}, isPartial: true, executionStarted: true }).render(100)[0];
+  assert.equal(pending({ completionOf: [id, agent.id] }), '… Wait · Integration tests, auth-review');
+  assert.equal(pending({ messageFrom: id }), '… Wait · Integration tests');
+  for (const [name, args, expected] of [
+    ['send', { to: id, input: 'secret' }, '✓ Send · Integration tests'],
+    ['stop', { id }, '✓ Stop · Integration tests'],
+    ['stop', { id: agent.id }, '✓ Stop · auth-review'],
+  ]) {
+    const context = f.session.extensionRunner.createToolContext('sdk');
+    const result = await tool(name).execute('sdk', args, undefined, undefined, context);
+    assert.deepEqual(result.structuredContent, { id: args.to ?? args.id });
+    assert.equal(contentText(result.content), JSON.stringify(result.structuredContent));
+    const replay = JSON.parse(JSON.stringify(result));
+    assert.equal(tool(name).renderResult(replay, {}, theme, { args, state: {} }).render(80)[0], expected);
+    const expanded = tool(name).renderResult(replay, { expanded: true }, theme, { args, state: {} });
+    assert(expanded.render(80).join('\n').includes(args.to ?? args.id));
+  }
+});
+
+test('mail keeps the sending invocation’s name through resume, claim and batch rebuild', async t => {
+  const f = await fixture(t);
+  const runner = f.session.extensionRunner;
+  await runner.emit({ type: 'ui_prompt_start' });
+  const to = f.sm.getSessionId();
+  let turns = 0;
+  f.respond(() => ++turns % 2 ? call('send', { to, input: `Question ${turns}` }) : reply('Done.'));
+  const { id } = await f.run('agent_run', { ...ask, name: 'auth-review' });
+  await f.get(id);
+  await f.run('agent_run', { ...ask, name: 'docs', resume: id });
+  await f.get(id);
+  const first = { from: id, invocation: 1, input: 'Question 1' };
+  const second = { from: id, invocation: 2, input: 'Question 3' };
+  const args = { messageFrom: id, timeout_ms: 0 };
+  const wait = f.session.getToolDefinition('wait');
+  const theme = { fg: (_, s) => s };
+  const card = (m, expanded = false) => runner.getMessageRenderer(m.customType)(m, { expanded }, theme);
+  const render = view => view.render(100).map(s => s.trim()).join('\n');
+  let live, draft, claim;
+  f.session.subscribe(e => {
+    if (e.type !== 'message_start' || e.message.customType !== 'bitter-pi:mail') return;
+    live = card(e.message);
+    draft = { content: e.message.content, frame: render(live) };
+    claim = wait.execute('sdk', args, undefined, undefined, runner.createToolContext('sdk'));
+  });
+  f.respond(() => reply('Read.'));
+  await f.session.prompt('Check.');
+  assert.equal(draft.content, [first, second].map(row => JSON.stringify(row)).join('\n'));
+  assert.equal(draft.frame, '↳ 2 process messages · auth-review, docs');
+  const result = await claim;
+  assert.deepEqual(result.structuredContent, { event: 'ready', message: first });
+  assert.equal(contentText(result.content), JSON.stringify(result.structuredContent));
+  assert.equal(render(wait.renderResult(result, {}, theme, { args, state: {} })), '↳ Message from auth-review');
+  const [rebuilt] = f.sm.getBranch().filter(mail);
+  assert.equal(rebuilt.content, JSON.stringify(second));
+  assert.equal(render(card(rebuilt)), '↳ docs: Question 3');
+  assert.match(render(card(rebuilt, true)), new RegExp(`Message from docs\\n${id} · run 2\\nQuestion 3`));
+  assert(!JSON.stringify(rebuilt.details).includes('auth-review'));
+  const delivered = f.requests.at(-1).messages.findLast(m => m.role === 'user');
+  assert.equal(contentText(delivered.content), rebuilt.content);
+  assert(!JSON.stringify(delivered).includes('docs'));
+  assert.equal(render(live), '↳ docs: Question 3');
 });

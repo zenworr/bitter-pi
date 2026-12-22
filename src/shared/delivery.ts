@@ -7,7 +7,7 @@ const mail = 'bitter-pi:mail';
 const withdrawn = 'Process notification withdrawn.';
 // Sender identity must survive Pi's conversion of custom messages to user text.
 // A single long explicit message is indivisible. Completion previews are bounded.
-function batch(box: Inbox) {
+function batch(box: Inbox, senders?: Root['senders']) {
   const items: Letter[] = [],
     lines: string[] = [];
   let left = DEFAULT_MAX_BYTES;
@@ -19,10 +19,12 @@ function batch(box: Inbox) {
     lines.push(text);
     items.push(item);
   }
-  return { items, content: lines.join('\n') };
+  // Index by row: one batch can span several invocations of the same ID.
+  const names = senders && items.map(item => item.message.completion ? undefined : senders.get(item.source));
+  return { items, content: lines.join('\n'), names: names?.some(Boolean) ? names : undefined };
 }
 
-type Root = { ctx: ExtensionContext; moved(): boolean; drain?(): Promise<void> };
+type Root = { ctx: ExtensionContext; senders: WeakMap<Letter['source'], string>; moved(): boolean; drain?(): Promise<void> };
 // Keep Pi's queue policy. A single batch joins the next request, after all
 // tools (including callers of wait in Code Mode) have had first claim.
 export function delivery(pi: ExtensionAPI, inbox: () => Inbox | undefined, root?: Root) {
@@ -41,8 +43,8 @@ export function delivery(pi: ExtensionAPI, inbox: () => Inbox | undefined, root?
   function propose() {
     const box = inbox();
     if (!box || draft || paused || root?.moved() || !box.first()) return;
-    draft = { ...batch(box), key: randomUUID() };
-    return { customType: mail, content: draft.content, display: true, details: { key: draft.key } };
+    draft = { ...batch(box, root?.senders), key: randomUUID() };
+    return { customType: mail, content: draft.content, display: true, details: { key: draft.key, names: draft.names } };
   }
   function send() {
     const message = propose();
@@ -50,7 +52,10 @@ export function delivery(pi: ExtensionAPI, inbox: () => Inbox | undefined, root?
     try {
       // RPC abort can leave a steer in Pi's queue, even across a branch
       // change. Queue only its key. Supply the text at delivery, not before.
-      if (busy) message.content = '';
+      if (busy) {
+        message.content = '';
+        message.details.names = undefined;
+      }
       pi.sendMessage(message, { triggerTurn: true, deliverAs: 'steer' });
     } catch (error) {
       draft = undefined;
@@ -112,7 +117,7 @@ export function delivery(pi: ExtensionAPI, inbox: () => Inbox | undefined, root?
     draft = undefined;
   }
   if (root) {
-    renderMail(pi, mail, (value, key) => value || (draft && draft.key === key ? draft.content : withdrawn));
+    renderMail(pi, mail, key => draft && draft.key === key ? draft : { content: withdrawn });
     const box = inbox()!;
     box.steering = () => steering > 0 && root.ctx.hasPendingMessages();
     box.wake = () => {
@@ -166,9 +171,9 @@ export function delivery(pi: ExtensionAPI, inbox: () => Inbox | undefined, root?
       draft.before = ctx.sessionManager.getLeafId();
       if (draft.items.some(item => !inbox()?.queued.has(item) || item.source.away)) {
         const box = inbox();
-        Object.assign(draft, box ? batch(box) : { items: [], content: '' });
+        Object.assign(draft, box ? batch(box, root?.senders) : { items: [], content: '', names: undefined });
       } else if (m.content !== '') return;
-      return { message: { ...m, content: draft.content || withdrawn } };
+      return { message: { ...m, content: draft.content || withdrawn, details: { key: draft.key, names: draft.names } } };
     }
     if (m.role === 'user' && steering) steering--;
     if (m.role === 'assistant') {

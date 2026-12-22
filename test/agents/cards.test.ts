@@ -1,6 +1,6 @@
-import { Theme } from '@earendil-works/pi-coding-agent';
+import { initTheme, Theme, ToolExecutionComponent } from '@earendil-works/pi-coding-agent';
 import { stripTerminalSequences, visibleWidth } from '@earendil-works/pi-tui';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { processCard } from '../../src/shared/cards.ts';
 
 const theme = { fg: (_: string, s: string) => s };
@@ -33,6 +33,59 @@ it('distinguishes launch, resume and stop without echoing the task or message', 
   expect(draw('agent_run', task, 'SECRET failed validation', true).collapsed).toBe('✗ Agent failed');
 });
 
+it('shows launch limits and ordinary failures but never dumps rejected arguments', () => {
+  expect(draw('agent_run', { description: 'Audit', max_minutes: 1.5 }, { id: 'a' }).collapsed).toBe(
+    '↗ Audit · 1m 30s limit'
+  );
+  expect(draw('job_run', { label: 'Integration tests', notify: true, timeoutSeconds: 600 }, { id: 'j' }).collapsed).toBe(
+    '↗ Integration tests · notify · 10m 0s limit'
+  );
+  expect(draw('send', { input: 'SECRET' }, 'Process closed: j', true).collapsed).toBe('✗ Send failed · Process closed: j');
+  expect(draw('wait', {}, 'Choose completionOf or messageFrom.', true).collapsed).toContain('Choose completionOf');
+  expect(draw('stop', {}, 'Unknown or uncontrolled process: j', true).collapsed).toContain('Unknown or uncontrolled');
+  expect(draw('agent_run', { prompt: 'SECRET' }, 'No resumable agent session.', true).collapsed).toContain('No resumable');
+  expect(draw('job_run', { command: 'SECRET' }, 'invalid: stdin requires a Bash command', true).collapsed).toContain('stdin requires');
+  for (const text of [
+    'Validation failed for tool "send":\nReceived arguments:\n{"input":"SECRET"}',
+    'Invalid arguments for tool "send": SECRET',
+  ])
+    expect(draw('send', {}, text, true).collapsed).toBe('✗ Send failed · Invalid arguments');
+  expect(draw('send', { input: 'SECRET' }, 'Rejected SECRET', true).collapsed).not.toContain('SECRET');
+  expect(draw('job_run', { code: 'SECRET' }, 'Failed: SECRET', true).collapsed).not.toContain('SECRET');
+});
+
+it('counts from execution on natural Pi redraws, including expansion and invalidation', () => {
+  initTheme('dark', false);
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(0);
+  try {
+    const names = vi.fn((id: string) => id === 'j' ? 'Integration tests' : 'Parser');
+    const args = { completionOf: ['j', 'a'], timeout_ms: 5000 };
+    const ui = { requestRender() {} } as never;
+    const card = new ToolExecutionComponent('wait', 'test', args, {}, processCard('wait', names), ui, '.');
+    const frame = (width = 80) => card.render(width).map(s => stripTerminalSequences(s).trim()).join('\n');
+    expect(frame()).not.toContain('left');
+    clock.mockReturnValue(9000);
+    card.markExecutionStarted();
+    expect(frame()).toContain('… Wait · Integration tests, Parser · 5s left');
+    clock.mockReturnValue(10100);
+    expect(frame()).toContain('4s left');
+    expect(frame(26)).toContain('4s left');
+    for (const width of [1, 3, 10, 52]) expect(visibleWidth(frame(width))).toBeLessThanOrEqual(width);
+    card.setExpanded(true);
+    clock.mockReturnValue(13000);
+    card.invalidate();
+    expect(frame()).toContain('1s left');
+    card.setExpanded(false);
+    clock.mockReturnValue(15000);
+    expect(frame()).toContain('0s left');
+    expect(names).toHaveBeenCalledTimes(2);
+    card.updateResult({ content: [{ type: 'text', text: '{"event":"timeout"}' }], isError: false });
+    expect(frame()).not.toContain('left');
+  } finally {
+    clock.mockRestore();
+  }
+});
+
 it('recolours cached cards when Pi changes the palette but keeps the same accent', () => {
   const palette = (error: number, muted: number) =>
     new Theme(
@@ -52,7 +105,7 @@ it('recolours cached cards when Pi changes the palette but keeps the same accent
   expect(card.render(80)[0]).toContain(current.fg('error', '✗ '));
   current = palette(204, 109);
   card.invalidate();
-  expect(render().render(80)[0]).toBe(current.fg('error', '✗ ') + current.fg('muted', 'Send failed'));
+  expect(render().render(80)[0]).toBe(current.fg('error', '✗ ') + current.fg('muted', 'Send failed · Process closed'));
 });
 
 it.each([3824, 4096])('previews each earlier answer independently of a %i-character final answer', length => {
@@ -131,7 +184,7 @@ it('distinguishes successful wrap-up and failed work in a batch of process notic
   renderMail(
     { registerMessageRenderer: (_: string, render: typeof draw) => (draw = render) } as never,
     'mail',
-    text => text
+    () => ({ content: '' })
   );
   const parser = {
     from: 'a',

@@ -42,9 +42,12 @@ const outcome = {
   truncated: Type.Optional(Type.Boolean()),
   outputIncomplete: Type.Optional(Type.Boolean()),
 };
-function result<T extends object>(structuredContent: T) {
+function nameOf(target?: Target) {
+  return (target?.view(false) as { name?: string } | undefined)?.name;
+}
+function result<T extends object>(structuredContent: T, name?: string) {
   const text = JSON.stringify(structuredContent);
-  return { content: [{ type: 'text' as const, text }], details: {}, structuredContent: JSON.parse(text) };
+  return { content: [{ type: 'text' as const, text }], details: name ? { name } : {}, structuredContent: JSON.parse(text) };
 }
 // Views contain optional fields and nested usage records. Keep JSON's
 // normalization and isolation without copying immutable log/result strings.
@@ -96,6 +99,8 @@ export class Processes {
   readonly delivery: ReturnType<typeof delivery>;
   agents?: Agents;
   jobs?: Jobs;
+  // Mail can outlive the sender or a resume under a different name.
+  private readonly senders = new WeakMap<Lineage, string>();
   private starting?: string | null;
   private checked?: { leaf: string | null; moved: boolean };
   private outer?: { entry: string; calls: Set<string> };
@@ -113,6 +118,7 @@ export class Processes {
     if (time) this.createdAt = Date.parse(time);
     this.delivery = delivery(pi, () => this.root.box, {
       ctx,
+      senders: this.senders,
       moved: () => this.moved(),
       drain: () => this.agents?.drain() ?? Promise.resolve(),
     });
@@ -290,13 +296,18 @@ export class Processes {
           if (!line || line.done || line.away || line.cancelled) throw Error(`Process closed: ${to}`);
           if (target.write) await target.write(input, signal);
           else if (input === null) throw Error('EOF requires an open Bash input pipe.');
-          else if (line.box) line.box.post(who, { input });
-          else throw Error(`Process does not accept messages: ${to}`);
-          return result({ id: to });
+          else if (line.box) {
+            if (line === hub.root && !hub.senders.has(who)) {
+              const sender = nameOf(hub.lookup(who.id, line));
+              if (sender) hub.senders.set(who, sender);
+            }
+            line.box.post(who, { input });
+          } else throw Error(`Process does not accept messages: ${to}`);
+          return result({ id: to }, who === hub.root ? nameOf(target) : undefined);
         },
       }),
       defineTool({
-        ...processCard('wait'),
+        ...processCard('wait', id => nameOf(hub.lookup(id, current()))),
         name: 'wait',
         label: 'Wait',
         description:
@@ -357,7 +368,13 @@ export class Processes {
         }),
         async execute(_, args, signal) {
           const who = caller();
-          return reply(await wait(who, args, id => hub.lookup(id, who), hub.moves, signal));
+          const pending = who === hub.root && !args.completionOf && who.box?.first(args.messageFrom);
+          const received = await wait(who, args, id => hub.lookup(id, who), hub.moves, signal);
+          if (received.message?.input !== undefined && who === hub.root) {
+            const sender = pending ? hub.senders.get(pending.source) : nameOf(hub.lookup(received.message.from, who));
+            return result(received, sender);
+          }
+          return reply(received);
         },
       }),
       defineTool({
@@ -370,10 +387,11 @@ export class Processes {
         outputSchema: ok,
         async execute(_, { id }, signal) {
           signal?.throwIfAborted();
-          const target = hub.lookup(id, caller());
+          const who = caller();
+          const target = hub.lookup(id, who);
           if (!target?.controlled) throw Error(`Unknown or uncontrolled process: ${id}`);
           if (target.line) cancelTree(target.line);
-          return result({ id });
+          return result({ id }, who === hub.root ? nameOf(target) : undefined);
         },
       }),
     ];
