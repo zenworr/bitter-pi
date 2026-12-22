@@ -46,6 +46,8 @@ With all nine extensions and [Code Mode](#enabling-code-mode) on, the extra tool
 
 Subagents make their own model requests. A background command can run without further model calls, but a completion notice can start a billable turn.
 
+On Unix, Agents and Jobs expose a private [session socket](docs/coordination.md#session-socket). A program running under your account can send a message to the current branch and start a billable turn, even when Pi is idle.
+
 ### Updating and removing
 
 **Removing Bitter Pi or disabling Checkpoints affects sessions with [encrypted OpenAI checkpoints](docs/context.md#switching-models).** If you reopen one without Checkpoints, Pi sees only a placeholder for the earlier history stored in the checkpoint. This also applies to sessions saved during a trial.
