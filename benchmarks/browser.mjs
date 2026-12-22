@@ -38,7 +38,7 @@ async function measure(home, agentDir, path) {
     await import('@earendil-works/pi-ai');
   const { createAgentSession, createCodemodeExtension, DefaultResourceLoader, initTheme, ModelRuntime,
     SessionManager, SettingsManager, VERSION } = await import('@earendil-works/pi-coding-agent');
-  assert.equal(VERSION, '1.10.0');
+  assert.equal(VERSION, '1.11.0');
   initTheme('dark');
   const cwd = process.cwd();
   const modelRuntime = await ModelRuntime.create({ credentials: new InMemoryCredentialStore(),
