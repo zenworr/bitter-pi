@@ -14,7 +14,9 @@ export async function setup(t, overrides = {}) {
     tools = new Map(),
     sent = [];
   const manager = SessionManager.inMemory(cwd);
-  const ctx = { cwd, sessionManager: manager, isIdle: () => false, hasPendingMessages: () => false, ...overrides };
+  const notices = [], targets = [];
+  const ctx = { cwd, sessionManager: manager, isIdle: () => false, hasPendingMessages: () => false, ...overrides,
+    ui: { notify: message => notices.push(message), ...overrides.ui } };
   const events = createEventBus();
   const pi = {
     events,
@@ -37,12 +39,24 @@ export async function setup(t, overrides = {}) {
     return r;
   };
   await emit('session_start');
+  let hub;
+  events.emit('bitter-pi:processes', { manager, accept: value => { hub = value; } });
   t.after(async () => {
-    await emit('session_shutdown');
-    await rm(cwd, { force: true, recursive: true });
+    try { await emit('session_shutdown'); }
+    finally { await rm(cwd, { force: true, recursive: true }); }
+    if (notices.length) {
+      const details = targets.map(target => target.view(false))
+        .filter(job => job.state !== 'finished' || job.reason === 'cleanup_error')
+        .map(({ id, state, reason, error, signal, exitCode }) => ({ id, state, reason, error, signal, exitCode }));
+      throw Error(`${notices.join('\n')} ${JSON.stringify(details)}`);
+    }
   });
-  const call = async (name, args, dir = cwd, signal) =>
-    (await tools.get(name).execute('test', args, signal, undefined, { ...ctx, cwd: dir })).structuredContent;
+  const call = async (name, args, dir = cwd, signal) => {
+    const result = await tools.get(name).execute('test', args, signal, undefined, { ...ctx, cwd: dir });
+    // Shutdown clears discovery before reporting a cleanup failure.
+    if (name === 'job_run') targets.push(hub.jobs.target(result.structuredContent.id, hub.root));
+    return result.structuredContent;
+  };
   const read = async (id, timeout_ms = 0, signal) =>
     (await call('wait', { completionOf: id, timeout_ms }, cwd, signal)).results[0];
   return {
@@ -54,6 +68,7 @@ export async function setup(t, overrides = {}) {
     ctx,
     events,
     manager,
+    hub,
     sent,
     handlers,
     end: id => read(id, 5000),

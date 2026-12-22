@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { getEventListeners } from 'node:events';
 import { attach, cancelTree, finish, Inbox } from '../../src/shared/mail.ts';
 import { wait } from '../../src/shared/wait.ts';
+import { setup } from './harness.mjs';
 
 function fixture() {
   const nodes = new Map(), moves = new Set(), stopped = [];
@@ -107,16 +108,9 @@ test('a grandchild notice skips intermediate programs on its way to a surviving 
   assert.equal((await read({},undefined,agent)).message.from,'late');
 });
 
-async function jobsHub(t) {
-  const { setup } = await import('./harness.mjs');
-  const p = await setup(t);
-  let hub;
-  p.events.emit('bitter-pi:processes', { manager: p.manager, accept: value => { hub = value; } });
-  return { p, hub };
-}
-
 test('peer discovery lists live jobs without iterating unrelated finished records', async t => {
-  const { p, hub } = await jobsHub(t);
+  const p = await setup(t);
+  const { hub } = p;
   const peer = { id: 'peer', parent: hub.root };
   const finished = await p.start('true');
   await p.end(finished);
@@ -129,7 +123,8 @@ test('peer discovery lists live jobs without iterating unrelated finished record
 });
 
 test('a resumed agent discovers and collects earlier jobs without claiming the root notice', async t => {
-  const { p, hub } = await jobsHub(t);
+  const p = await setup(t);
+  const { hub } = p;
   const agent = { id: 'a', invocation: 1, parent: hub.root, box: new Inbox(), anchor: 'launch' };
   const resumed = { ...agent, invocation: 2, box: new Inbox() };
   const peer = { ...agent, id: 'peer', box: new Inbox() };
