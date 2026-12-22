@@ -2,12 +2,16 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai';
-import { copyToClipboard, SessionManager, Theme } from '@earendil-works/pi-coding-agent';
+import { copyToClipboard, type ExtensionAPI, SessionManager, Theme } from '@earendil-works/pi-coding-agent';
 import { type Component, getKeybindings, stripTerminalSequences, visibleWidth } from '@earendil-works/pi-tui';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
+import { Agents } from '../../src/agents/agents.ts';
+import { run } from '../../src/agents/runner.ts';
+import { project } from './helpers/print-mode-runner.ts';
 import { conversation } from '../../src/agents/conversation.ts';
 import type { Context, Job } from '../../src/agents/types.ts';
 
+vi.mock('../../src/agents/runner.ts', () => ({ run: vi.fn() }));
 vi.mock(import('@earendil-works/pi-coding-agent'), async original => ({
   ...await original(), copyToClipboard: vi.fn(async () => {}),
 }));
@@ -19,7 +23,7 @@ const user = (sm: SessionManager, content: string) => sm.appendMessage({ role: '
 const live = (sm: SessionManager) => ({ sessionManager: sm }) as Job['session'];
 
 async function open(fields: Partial<Job>, mode: Context['mode'] = 'tui') {
-  const job = { type: 'worker', status: fields.session ? 'running' : 'completed', ...fields } as Job;
+  const job = ('done' in fields ? fields : { type: 'worker', status: fields.session ? 'running' : 'completed', ...fields }) as Job;
   const tui = { terminal: { rows: 40 }, requestRender: vi.fn() };
   let component: Component & { dispose?(): void };
   const done = vi.fn(), editor = vi.fn();
@@ -192,21 +196,89 @@ it('follows a stopping run until it settles, without attaching a late copy notic
   expect(view.text()).not.toContain('Copied preview');
 });
 
-it('keeps the final leaf and error even if the session is reused while scrolled back', async () => {
-  const sm = SessionManager.inMemory();
-  user(sm, 'question');
-  user(sm, 'working');
-  const view = await open({ session: live(sm) });
+// Drive real settlement and warm reuse, replacing only the runner's model/tool work.
+async function running() {
+  const { cwd, profile } = project();
+  profile('reader');
+  const app = new Agents({ appendEntry() {} } as unknown as ExtensionAPI);
+  app.cwd = cwd;
+  const ctx = { cwd, mode: 'tui', thinkingLevel: 'off', sessionManager: SessionManager.inMemory(cwd),
+    isProjectTrusted: () => true } as unknown as Context;
+  app.ctx = ctx;
+  const root = { id: 'main', depth: 0, anchor: null };
+  app.hub = { root, check: () => root, tools: () => [] } as unknown as Agents['hub'];
+  const sm = SessionManager.inMemory(cwd), off = vi.fn();
+  const subscribe = vi.fn((_listener: (event: { type: string }) => void) => off);
+  const entered = Promise.withResolvers<void>(), finish = Promise.withResolvers<void>();
+  vi.mocked(run).mockImplementationOnce(async ({ job }, task) => {
+    job.session = { sessionManager: sm, subscribe } as unknown as Job['session'];
+    user(sm, task);
+    sm.appendMessage(fauxAssistantMessage('working'));
+    entered.resolve();
+    await finish.promise;
+  });
+  const task = { subagent_type: 'reader', description: 'read', prompt: 'question', notify: false };
+  const job = app.spawn(ctx, task);
+  await entered.promise;
+  async function resume() {
+    vi.mocked(run).mockImplementationOnce(async (_, prompt) => { user(sm, prompt); });
+    const next = app.spawn(ctx, { ...task, resume: job.id, prompt: 'next invocation' });
+    await next.done;
+    expect(next.session).toBe(job.session);
+    expect(sm.getLeafEntry()).toMatchObject({ message: { content: 'next invocation' } });
+  }
+  return { app, job, sm, finish: finish.resolve, resume, off, subscribe };
+}
+
+it('pins the final leaf and error at settlement with no frame before warm resume', async () => {
+  const { job, sm, finish, resume } = await running();
+  const view = await open(job);
   view.text();
   view.key('\x1b[D');
   const pinned = view.frame();
-  user(sm, 'last message');
-  Object.assign(view.job, { status: 'error', error: 'provider error' });
+  sm.appendMessage(fauxAssistantMessage('last message'));
+  job.error = 'provider error';
+  finish();
+  await job.done;
+  expect(job.status).toBe('error');
+  await resume();
   expect(view.frame()).toBe(pinned);
-  user(sm, 'next invocation');
   view.key('\x1b[F');
   expect(view.text()).toMatch(/last message[\s\S]*provider error/);
   expect(view.text()).not.toContain('next invocation');
+});
+
+it('keeps watching a stopped run through late tool results, then pins it before warm reuse', async () => {
+  const { app, job, sm, finish, resume, off, subscribe } = await running();
+  const view = await open(job);
+  view.frame();
+  const release = Promise.withResolvers<void>();
+  app.stop(job);
+  job.abandoned = release.promise;
+  finish();
+  await job.done;
+  expect(job).toMatchObject({ status: 'stopped', settled: true });
+  expect(job.abandoned).toBeDefined();
+  view.frame();
+  expect(off).not.toHaveBeenCalled();
+  const during = await open(job);
+  during.frame();
+  expect(subscribe).toHaveBeenCalledTimes(2);
+  subscribe.mock.calls[0][0]({ type: 'message_end' });
+  sm.appendMessage({ role: 'toolResult', timestamp: 2, toolName: 'read', toolCallId: 'tool', isError: false,
+    content: [{ type: 'text', text: 'late tool result' }] });
+  expect(view.tui.requestRender).toHaveBeenCalledOnce();
+  expect(view.text()).toContain('late tool result');
+  release.resolve();
+  await job.abandoned;
+  await resume();
+  for (const v of [view, during]) {
+    v.key('\x1b[F');
+    expect(v.text()).toContain('late tool result');
+    expect(v.text()).not.toContain('next invocation');
+    v.component.dispose!();
+  }
+  expect(off).toHaveBeenCalledTimes(2);
 });
 
 it('shows late failures without a new leaf and keeps managerless previews readable', async () => {

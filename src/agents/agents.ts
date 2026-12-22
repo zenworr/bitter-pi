@@ -308,13 +308,16 @@ export class Agents {
       : j.error ? 'error' : 'completed';
     if (signal.aborted) { j.partial = true; j.stopReason ??= j.limit ?? 'caller'; }
     j.settled = true;
+    // The next warm invocation can append before an open viewer paints again.
+    j.sessionLeaf = j.session?.sessionManager.getLeafId() ?? j.sessionLeaf;
     // A tool that ignored cancellation can append its result after the bounded stop returned.
     if (j.abandoned) {
       this.settling++;
-      const leaf = j.session?.sessionManager.getLeafId();
       j.abandoned = j.abandoned.then(() => {
+        const leaf = j.sessionLeaf;
+        j.sessionLeaf = j.session?.sessionManager.getLeafId() ?? leaf;
         // Descendants can report final usage after their parent was stopped.
-        if (this.jobs.get(j.id) === j && (children.length || (j.sessionFile && leaf !== j.session?.sessionManager.getLeafId())))
+        if (this.jobs.get(j.id) === j && (children.length || (j.sessionFile && leaf !== j.sessionLeaf)))
           this.records.save(j);
       }).catch(e => this.ctx?.ui.notify(errorText(e), 'warning')).finally(() => { this.settling--; j.abandoned = undefined; if (!this.closing) this.watch(); });
     }

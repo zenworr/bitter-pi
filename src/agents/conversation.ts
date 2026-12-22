@@ -10,7 +10,7 @@ import { active } from './records.ts';
 import { label, line } from './ui.ts';
 import type { Context, Job, RecordData } from './types.ts';
 
-type Run = RecordData & Partial<Pick<Job, 'session' | 'settled'>>;
+type Run = RecordData & Partial<Pick<Job, 'session' | 'settled' | 'abandoned'>>;
 type Message = ReturnType<typeof sessionEntryToContextMessages>[number];
 type Item = Message | { role: 'error'; content: string } | { role: 'result'; content: string };
 
@@ -74,11 +74,12 @@ function format(m: Item) {
 
 export async function conversation(ctx: Context, job: Run): Promise<void> {
   const name = line(label(job).slice(0, 128).toWellFormed());
-  const running = () => active(job) || job.settled === false;
+  const running = () => active(job) || job.settled === false || !!job.abandoned;
   let live = running();
   const { sessionFile, sessionLeaf } = job;
   let manager: Context['sessionManager'] | undefined = job.session?.sessionManager;
-  let leaf = manager?.getLeafEntry();
+  const tip = () => !live && job.sessionLeaf ? manager?.getEntry(job.sessionLeaf) : manager?.getLeafEntry();
+  let leaf = tip();
   if (!manager && sessionFile && sessionLeaf) {
     if (ctx.mode === 'tui') ctx.ui.notify?.('Loading ' + name + '…', 'info');
     // A resumed child can have a newer tip, even on a different branch.
@@ -149,12 +150,11 @@ export async function conversation(ctx: Context, job: Run): Promise<void> {
       invalidate() { frame = undefined; },
       render(w) {
         const h = Math.min(38, tui.terminal.rows || 24);
-        // Capture the final tip even when paused. A warm resume reuses the same session.
         if (live) {
           live = running();
           if (job.session?.sessionManager) {
             manager = job.session.sessionManager;
-            newest = manager.getLeafEntry();
+            newest = tip();
             // There need not be a widget clock. Redraw on completed messages, not token deltas.
             if (live) off ??= job.session.subscribe?.(event => {
               if (following && (event.type === 'message_end' || event.type === 'entry_appended' || event.type === 'compaction_end'))
