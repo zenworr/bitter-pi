@@ -6,7 +6,9 @@
 
 ## Access and privacy
 
-**While access is on, any program running under your operating system account can control the browser.** It can see tab titles and URLs, open or close tabs and windows, read private pages and act on sites where you’re signed in. Access covers the whole browser profile, not just the current tab. Incognito windows are excluded. Tab details, page content and screenshots that Pi sends to the model go to your model provider.
+**While access is on, any program running under your operating system account can control the browser.** It can see tab titles and URLs, open or close tabs and windows, read private pages and act on sites where you’re signed in. Access covers the whole browser profile, not just the current tab. Tab details, page content and screenshots that Pi sends to the model go to your model provider.
+
+Bitter Browser doesn’t run in incognito windows. Chrome can still open one at a requested URL without returning the window’s details to the extension.
 
 Choose a duration or **Indefinitely**. Access stays on across browser restarts until the deadline or until you switch it off. Turning it off disconnects clients and detaches the debugger. It can’t undo commands or stop JavaScript already running on a page.
 
