@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { Server, Socket } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import pkg from '../package.json' with { type: 'json' };
 
 const root = resolve(import.meta.dirname, '..');
@@ -37,6 +37,13 @@ if (process.permission) {
   const { HOME, PI_CODING_AGENT_DIR } = process.env;
   assert(process.env.PI_OFFLINE === '1' && process.cwd() === join(HOME, 'project') && PI_CODING_AGENT_DIR === join(HOME, 'agent'));
   let blocked = 0;
-  globalThis.fetch = Socket.prototype.connect = Server.prototype.listen = () => { blocked++; throw Error('offline benchmark'); };
+  const deny = globalThis.fetch = Socket.prototype.connect = () => { blocked++; throw Error('offline benchmark'); };
+  // Only the session inbox in a fresh directory directly inside this cell.
+  const listen = Server.prototype.listen;
+  Server.prototype.listen = function (path) {
+    if (typeof path !== 'string' || !path.startsWith(HOME + '/') || !/^bp-[a-zA-Z0-9]{6}\/in$/.test(path.slice(HOME.length + 1)) ||
+      realpathSync(dirname(path)) !== dirname(path)) deny();
+    return listen.call(this, path);
+  };
   process.on('exit', () => assert.equal(blocked, 0));
 }

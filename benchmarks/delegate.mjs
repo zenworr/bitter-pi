@@ -35,7 +35,14 @@ if (!process.permission) {
   const { HOME: home, PI_CODING_AGENT_DIR: agentDir, ENTRY: entry } = process.env;
   assert(entry && cwd === join(home, 'project') && process.env.PI_OFFLINE === '1');
   let blocked = 0;
-  globalThis.fetch = Socket.prototype.connect = Server.prototype.listen = () => { blocked++; throw Error('offline'); };
+  const deny = globalThis.fetch = Socket.prototype.connect = () => { blocked++; throw Error('offline'); };
+  // Only the session inbox in a fresh directory directly inside this cell.
+  const listen = Server.prototype.listen;
+  Server.prototype.listen = function (path) {
+    if (typeof path !== 'string' || !path.startsWith(home + '/') || !/^bp-[a-zA-Z0-9]{6}\/in$/.test(path.slice(home.length + 1)) ||
+      realpathSync(dirname(path)) !== dirname(path)) deny();
+    return listen.call(this, path);
+  };
   const { contentText, fauxProvider, fauxAssistantMessage, fauxToolCall, InMemoryCredentialStore } = await import('@earendil-works/pi-ai');
   const { createAgentSession, DefaultResourceLoader, initTheme, ModelRuntime,
     SessionManager, SettingsManager, VERSION } = await import('@earendil-works/pi-coding-agent');

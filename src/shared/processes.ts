@@ -8,6 +8,7 @@ import {
   type ToolDefinition,
 } from '@earendil-works/pi-coding-agent';
 import { Type } from 'typebox';
+import { address } from './address.ts';
 import { ancestors } from './branch.ts';
 import { snapshots } from './snapshots.cjs';
 import { Inbox, cancelTree, subtree } from './mail.ts';
@@ -107,6 +108,7 @@ export class Processes {
   private sessionName?: string;
   private createdAt?: number;
   private closed = false;
+  private readonly socket?: string;
 
   constructor(pi: ExtensionAPI, ctx: ExtensionContext) {
     this.ctx = ctx;
@@ -122,6 +124,10 @@ export class Processes {
       moved: () => this.moved(),
       drain: () => this.agents?.drain() ?? Promise.resolve(),
     });
+    const listener = address(id, (from, input) => {
+      this.root.box!.post({ id: from, depth: 0, anchor: sm.getLeafId() }, { input });
+    }, error => ctx.ui.notify(`Session socket: ${error}`, 'warning'));
+    this.socket = listener?.path;
     for (const tool of this.tools(() => this.root, this.files)) pi.registerTool(tool);
     // A completion addressed to the idle main session can start its next turn.
     // Use Pi's active-run savings test only when its idle policy would stop.
@@ -178,12 +184,18 @@ export class Processes {
       return this.files.reset();
     });
     const release = registerSessionResourceCleanup(owner => {
-      if (owner === undefined || owner === id) void close().catch(console.error);
+      if (owner !== undefined && owner !== id) return;
+      // SDK cleanup broadcasts by ID. Only the disposed session's context is stale.
+      if (owner === id && listener?.duplicate) {
+        try { void ctx.sessionManager; return; } catch { /* disposed */ }
+      }
+      void close().catch(console.error);
     });
     const close = async () => {
       if (this.closed) return;
       this.closed = true;
       release();
+      listener?.close();
       this.delivery.reset();
       this.root.box?.close();
       for (const check of this.moves) check();
@@ -238,6 +250,7 @@ export class Processes {
       parentId: null,
       name: this.sessionName,
       kind: 'session',
+      socket: this.socket,
       createdAt: this.createdAt,
       state: ctx.isIdle?.() ? 'idle' : 'working',
       accepts: 'message',
@@ -264,7 +277,9 @@ export class Processes {
         name: 'processes',
         label: 'Processes',
         description:
-          'List live peers and work you control on this branch. Returns your ID (self), a read-only JSONL path and row count. Each row, including yours, has id, parentId, state and accepts ("message", "stdin" or false). Controlled work includes results, log paths and usage where available. ownUsage excludes delegates; usage includes them. File expires at run end.',
+          'List live peers and work you control on this branch. Returns your ID (self), a read-only JSONL path and row count. Each row, including yours, has id, parentId, state and accepts ("message", "stdin" or false). ' +
+          (this.socket ? 'The session row includes a Unix socket path (socket) accepting one JSON line {from, input} per connection. ' : '') +
+          'Controlled work includes results, log paths and usage where available. ownUsage excludes delegates; usage includes them. File expires at run end.',
         parameters: Type.Object({}, strict),
         outputSchema: Type.Object({ self: id, path: id, count: Type.Integer() }),
         annotations: { readOnlyHint: true },

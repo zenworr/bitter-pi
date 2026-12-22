@@ -22,12 +22,28 @@ The listing shows live **peers** on this branch (the main session, agents and jo
 | Field | Meaning |
 | --- | --- |
 | `accepts` | `"message"`, `"stdin"` or `false`. Isolated agents don’t accept messages. |
+| `socket` | Path to the main session’s [Unix socket](#session-socket), when available. |
 | `id`, `parentId` | Task ID and creator’s ID. The main session has no parent. |
 | `invocation`, `parentInvocation` | Agent run number and, if the creator was a subagent, the run that launched this agent or job. |
 | `createdAt`, `invokedAt` | First launch and most recent agent invocation, in Unix milliseconds. |
 | `startedAt`, `completedAt` | Start and finish times in Unix milliseconds, when available. |
 
 To find the caller’s parent, match `id` to `self` and read `parentId`.
+
+### Session socket
+
+On Unix, a program running under your account can message the live main session and **start a billable turn**. Ask Pi for the `socket` value in the `kind: "session"` row of `processes()`. Each main session has its own private socket. Pi replaces the socket on reload and removes it on normal exit.
+
+With that path in the shell variable `socket`:
+
+```sh
+printf '%s\n' '{"from":"build","input":"Tests passed"}' | \
+  node -e 'process.stdin.pipe(require("node:net").connect(process.argv[1]))' "$socket"
+```
+
+Each connection takes one newline-terminated UTF-8 JSON object. `from` is a nonempty sender label, not a verified identity or a return address. `input` is a string. The socket ignores malformed messages and sends no reply.
+
+The message goes to the main session’s inbox on the current branch. `wait()` can receive it; otherwise Pi delivers it automatically, just like a [message from a subagent](#send). The socket doesn’t register the sender as a process. `send` can’t address another session.
 
 ## `send`
 
