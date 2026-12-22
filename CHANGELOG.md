@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.4.0]
+
+- Process cards show names, failure reasons, time limits and time left on a wait. Incoming messages identify named senders.
+- `/agents` follows new messages while you’re at the end of a conversation. Scrolling back keeps your place. The list shows why a run failed, and the activity panel leaves more room for task descriptions on narrow terminals.
+- `/jobs` shows the latest progress update and preserves indentation without changing the saved log. Running JavaScript jobs explain when output will appear.
+- Bitter Browser requests the `tabs` permission so tab queries can return titles and URLs. Browser also accepts `windows.*` methods. Reload the unpacked extension after updating. Running `register` again can repair a registration that points to a previous copy of the helper.
+
 ## [1.3.0]
 
 - A cold resume, such as after a restart or eviction from memory, saves a copy of the subagent conversation. Another branch can still resume from the original position. A warm resume appends to the open file. Restarting later can’t restore a position already passed in that file.
