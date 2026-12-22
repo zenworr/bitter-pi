@@ -806,19 +806,68 @@ it.each(['missing profile', 'different case', 'unavailable model', 'disallowed m
     expect(texts(await t.history(id))).toEqual(['first task', 'answer one', 'retry', 'answer two']);
   });
 
-it('checks the saved model before creating a copy even without a pinned profile', async () => {
+it('does not keep a copy when the parent cannot record the running checkpoint', async () => {
   const t = await setup();
   const { id } = await t.agent();
-  const file = t.saved().sessionFile!;
-  writeFileSync(file, read(file).replaceAll('"reviewer"', '"retired"'));
-  t.parent.sessionManager.appendCustomEntry('subagents:record', { ...t.saved(), modelId: 'faux/retired' });
-  t.profile('audit', 'extensions: false');
+  const file = t.saved().sessionFile!, dir = dirname(file), files = readdirSync(dir);
   await t.restart();
-  const create = vi.spyOn(SessionManager, 'create');
-  try {
-    expect(await t.agent('cannot restore', id)).toMatchObject({ state: 'error' });
-    expect(create).not.toHaveBeenCalled();
-  } finally { create.mockRestore(); }
+  const sm = t.parent.sessionManager, save = sm.appendCustomEntry.bind(sm);
+  const append = vi.spyOn(sm, 'appendCustomEntry').mockImplementation((type, data) => {
+    if (type === 'subagents:record' && (data as RecordData).status === 'running') throw Error('disk full');
+    return save(type, data);
+  });
+  try { expect(await t.agent('try', id)).toMatchObject({ state: 'error', error: 'disk full' }); }
+  finally { append.mockRestore(); }
+  expect(t.faux.state.callCount).toBe(1);
+  expect(readdirSync(dir)).toEqual(files);
+  expect(t.saved().sessionFile).toBe(file);
+  expect(await t.agent('retry', id)).toMatchObject({ result: 'answer two' });
+});
+
+it('resumes an inherited local model with an absolute path for its ID', async () => {
+  const t = await setup(), runtime = t.parent.modelRuntime;
+  t.profile('audit', 'extensions: false');
+  const local = fauxProvider({ provider: 'local', models: [{ id: '/models/Q4_K_M.gguf' }] });
+  local.setResponses([fauxAssistantMessage('first'), fauxAssistantMessage('second')]);
+  runtime.registerNativeProvider(local.provider);
+  await runtime.setRuntimeApiKey('local', 'test');
+  await runtime.refresh({ allowNetwork: false });
+  await t.parent.setModel(local.getModel());
+  const { id } = await t.agent();
+  await t.restart();
+  expect(await t.agent('try', id)).toMatchObject({ result: 'second', model: 'local//models/Q4_K_M.gguf' });
+});
+
+it.each(['before_agent_start', 'agent_end'])('checks the child selection, not the parent checkpoint, after %s', async event => {
+  const t = await setup(), path = join(t.cwd, 'switch.ts');
+  writeFileSync(path, `export default pi => pi.on('${event}', async (_, ctx) => {
+    await pi.setModel(ctx.modelRegistry.find('faux', 'reviewer'));
+  });`);
+  t.configure('reviewer', path);
+  t.profile('audit', 'extensions: true');
+  const { id } = await t.agent();
+  const interrupted = event === 'before_agent_start';
+  if (interrupted) {
+    const file = t.parent.sessionFile!, lines = read(file).trimEnd().split('\n');
+    const running = lines.findIndex(line => JSON.parse(line).data?.status === 'running');
+    writeFileSync(file, lines.slice(0, running + 1).join('\n') + '\n');
+  }
+  await t.restart();
+  expect(t.saved().modelId).toBe('faux/parent');
+  const runtime = t.parent.modelRuntime, reduced = fauxProvider({ models: [{ id: interrupted ? 'reviewer' : 'parent' }] });
+  runtime.registerNativeProvider(reduced.provider);
+  await runtime.refresh({ allowNetwork: false });
+  if (interrupted) {
+    await t.parent.setModel(reduced.getModel());
+    reduced.setResponses([fauxAssistantMessage('fresh')]);
+    expect(await t.agent('try', id)).toMatchObject({ result: 'fresh', model: 'faux/reviewer' });
+  } else {
+    const create = vi.spyOn(SessionManager, 'create');
+    try {
+      expect(await t.agent('try', id)).toMatchObject({ state: 'error', error: expect.stringContaining('faux/reviewer') });
+      expect(create).not.toHaveBeenCalled();
+    } finally { create.mockRestore(); }
+  }
 });
 
 it('discards the copy if Pi cannot open it; the original stays resumable', async () => {

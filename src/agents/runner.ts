@@ -7,6 +7,7 @@ import { choose } from './profiles.ts';
 import { matchesSavedLeaf, readSaved } from './history.ts';
 import { inherited } from './prompt.ts';
 import { scope } from './scope.ts';
+import { ancestors } from '../shared/branch.ts';
 import { inChild } from '../shared/children.ts';
 import type { ChildOptions, Job } from './types.ts';
 
@@ -42,22 +43,26 @@ async function sessions({ ctx, job, settings, resumeFile, cwd }: ChildOptions) {
   if (job.sessionLeaf && !matchesSavedLeaf(saved, job.sessionLeaf) &&
       !(job.interrupted && owner === parentSession && old.getBranch().some(e => e.id === job.sessionLeaf)))
     throw Error('Saved child branch changed.');
-  if (job.profile.model) {
-    const pin = typeof job.profile.model === 'string' && choose(ctx, job.profile, undefined);
-    let entry = old.getLeafEntry();
-    while (entry) {
-      if (entry.type === 'model_change') {
-        job.model = choose(ctx, job.profile, undefined, { provider: entry.provider, id: entry.modelId });
-        break;
-      }
-      if ((!pin || pin.api !== 'pi-virtual') && entry.type === 'message' && entry.message.role === 'assistant') {
-        job.model = choose(ctx, job.profile, undefined, { provider: entry.message.provider, id: entry.message.model });
-        break;
-      }
-      entry = entry.parentId ? old.getEntry(entry.parentId) : undefined;
+  // The parent checkpoint can predate a model switch. Pi restores the latest
+  // response unless a virtual model routed it or a later change superseded it.
+  let selected: { provider: string; id: string } | undefined;
+  for (const e of ancestors(old)) {
+    if (e.type === 'model_change') {
+      if (!selected || ctx.modelRegistry.find(e.provider, e.modelId)?.api === 'pi-virtual')
+        selected = { provider: e.provider, id: e.modelId };
+      break;
     }
-    if (!entry) throw Error('Cannot verify saved agent model.');
-  } else if (job.modelId) choose(ctx, job.profile, job.modelId);
+    if (!selected && e.type === 'message' && e.message.role === 'assistant' && e.message.api !== 'pi-virtual')
+      selected = { provider: e.message.provider, id: e.message.model };
+  }
+  if (job.profile.model) {
+    if (!selected) throw Error('Cannot verify saved agent model.');
+    job.model = choose(ctx, job.profile, undefined, selected);
+  } else if (selected) {
+    const model = ctx.modelRegistry.find(selected.provider, selected.id);
+    if (!model || !ctx.modelRegistry.hasConfiguredAuth(model))
+      throw Error(`Could not restore model ${selected.provider}/${selected.id}.`);
+  }
   if (!location) return { manager: old };
   // Pi's forkFrom would name the old child as parent. The main session owns
   // the copy; keep the child ID unless the parent itself was forked.
@@ -86,7 +91,15 @@ function parentRuntime(registry: ModelRegistry) {
   return runtime;
 }
 
-async function open(o: ChildOptions) {
+function ready(job: Job, session: AgentSession, hooks: Hooks) {
+  job.session = session;
+  job.sessionFile = session.sessionFile;
+  job.model = session.model;
+  job.thinking = session.thinkingLevel;
+  hooks.ready();
+}
+
+async function open(o: ChildOptions, hooks: Hooks) {
   const { ctx, job, cwd, resumeFile, customTools } = o;
   const { signal } = job.controller;
   const { bind, narrow, ...loader } = await scope(o);
@@ -121,8 +134,11 @@ async function open(o: ChildOptions) {
       session.model.id !== job.model.id || (Array.isArray(job.profile.model) && session.model.api === 'pi-virtual')))
       throw Error('Agent session did not select the authorized model.');
     narrow(session);
+    ready(job, session, hooks);
     return { session, appended };
   } catch (error) {
+    job.session = undefined;
+    job.sessionFile = resumeFile;
     try { await shutdown(session); }
     finally { if (copy) await rm(copy, { force: true }); }
     throw error;
@@ -194,12 +210,9 @@ async function drive(o: ChildOptions, task: string, hooks: Hooks) {
   signal.throwIfAborted();
   const fresh = !job.session;
   const { session, appended } = job.session ? { session: job.session, appended: additions(job.session.sessionManager) }
-    : await inChild(() => open(o));
-  if (signal.aborted) { if (fresh) await shutdown(session); return; }
-  job.session = session;
-  job.sessionFile = session.sessionFile;
-  job.model = session.model;
-  job.thinking = session.thinkingLevel;
+    : await inChild(() => open(o, hooks));
+  if (!fresh) ready(job, session, hooks);
+  signal.throwIfAborted();
   let grace: NodeJS.Timeout | undefined, clock: NodeJS.Timeout | undefined;
   let delta = '', progress = '';
   let answer: string | undefined;
@@ -294,7 +307,6 @@ async function drive(o: ChildOptions, task: string, hooks: Hooks) {
   const onAbort = () => { partial(); job.lineage.box?.close(); };
   signal.addEventListener('abort', onAbort, { once: true });
   try {
-    hooks.ready();
     signal.throwIfAborted();
     const prefix = fresh && job.isolated && job.parentHistory ? inherited(job) : '';
     const limit = job.maxMinutes ? `Time limit: ${job.maxMinutes} min before a warning, then one minute to finish.\n\n` : '';
