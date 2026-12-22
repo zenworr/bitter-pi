@@ -4,26 +4,29 @@ import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 
 // Separate SDK sessions (and extension reloads) share a single host exit hook.
-const key = Symbol.for('bitter-pi:address');
-function registry() {
-  const active = new Set<{ id: string; duplicate: boolean; close(): void }>();
-  return { active, exit() { for (const listener of active) listener.close(); } };
+const key = Symbol.for('bitter-pi:address:exit');
+function exitHooks() {
+  const active = new Set<() => void>();
+  return { active, exit() { for (const close of active) close(); } };
 }
 
 // One connection carries one newline-terminated message, with no reply.
-export function address(id: string, post: (from: string, input: string) => void, warn: (error: unknown) => void) {
+export function address(post: (from: string, input: string) => void, warn: (error: unknown) => void) {
   if (process.platform === 'win32') return;
   const clients = new Set<Socket>();
   const server = createServer(socket => {
     clients.add(socket);
     socket.unref().on('error', () => socket.destroy()).once('close', () => clients.delete(socket));
+    const decoder = new TextDecoder('utf-8', { fatal: true });
     let text = '';
-    socket.setEncoding('utf8').on('data', chunk => {
+    socket.on('data', chunk => {
       const end = chunk.indexOf('\n');
-      if (end < 0) { text += chunk; return; }
-      socket.destroy();
       let message;
-      try { message = JSON.parse(text + chunk.slice(0, end)); } catch { return; }
+      try {
+        if (end < 0) { text += decoder.decode(chunk, { stream: true }); return; }
+        message = JSON.parse(text + decoder.decode(chunk.subarray(0, end)));
+      } catch { return socket.destroy(); }
+      socket.destroy();
       if (typeof message?.from === 'string' && message.from && typeof message.input === 'string')
         post(message.from, message.input);
     });
@@ -36,10 +39,9 @@ export function address(id: string, post: (from: string, input: string) => void,
     dir = mkdtempSync(Buffer.byteLength(prefix + 'XXXXXX/in') < 104 ? prefix : '/tmp/bp-');
   } catch (error) { return warn(error); }
   const path = `${dir}/in`;
-  const hooks: ReturnType<typeof registry> = Reflect.get(process, key) ?? registry();
-  const listener = { id, path, close, duplicate: false };
+  const hooks: ReturnType<typeof exitHooks> = Reflect.get(process, key) ?? exitHooks();
   function close() {
-    if (!hooks.active.delete(listener)) return;
+    if (!hooks.active.delete(close)) return;
     if (!hooks.active.size) {
       process.off('exit', hooks.exit);
       Reflect.deleteProperty(process, key);
@@ -52,13 +54,12 @@ export function address(id: string, post: (from: string, input: string) => void,
     Reflect.set(process, key, hooks);
     process.on('exit', hooks.exit);
   }
-  for (const peer of hooks.active) if (peer.id === id) peer.duplicate = listener.duplicate = true;
-  hooks.active.add(listener);
+  hooks.active.add(close);
   try {
     server.on('error', warn).listen(path).unref();
     if (!server.listening) return close();
     chmodSync(path, 0o600);
-    return listener;
+    return { path, close };
   } catch (error) {
     close();
     warn(error);

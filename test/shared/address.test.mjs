@@ -42,11 +42,11 @@ async function fixture(t, extensions = ['jobs']) {
   const sm = SessionManager.create(cwd, cwd);
   sm.appendMessage({ role: 'user', content: 'hello', timestamp: Date.now() });
   const base = sm.appendMessage(reply('ready'));
-  async function open(sessionManager) {
+  async function open(sessionManager, enabled = extensions) {
     const settingsManager = SettingsManager.inMemory({ cacheWarming: 'off', retry: { enabled: false } });
     const resourceLoader = new DefaultResourceLoader({ cwd, agentDir, settingsManager, eventBus, noExtensions: true,
       noSkills: true, noThemes: true, noContextFiles: true, noPromptTemplates: true,
-      additionalExtensionPaths: extensions.map(extension) });
+      additionalExtensionPaths: enabled.map(extension) });
     await resourceLoader.reload();
     assert.deepEqual(resourceLoader.getExtensions().errors, []);
     const { session } = await createAgentSession({ cwd, agentDir, sessionManager, settingsManager, resourceLoader,
@@ -65,7 +65,8 @@ async function fixture(t, extensions = ['jobs']) {
     }
     return { session, run, address, dispose() { sessions.delete(session); session.dispose(); } };
   }
-  return { ...await open(sm), cwd, sm, base, faux, reopen: () => open(sm), duplicate: () => open(SessionManager.open(sm.getSessionFile(), cwd)) };
+  const duplicate = enabled => open(SessionManager.open(sm.getSessionFile(), cwd), enabled);
+  return { ...await open(sm), cwd, sm, base, faux, reopen: () => open(sm), duplicate };
 }
 
 async function post(path, text = line) {
@@ -134,6 +135,16 @@ test('one UTF-8 line per connection; invalid and unfinished messages do not reac
   assert.equal(f.faux.state.callCount, 0);
 });
 
+test('invalid UTF-8 in a JSON string cannot wake an idle session', async t => {
+  const f = await fixture(t), path = await f.address();
+  await post(path, Buffer.from('{"from":"build","input":"café"}\n', 'latin1'));
+  await post(path, Buffer.concat([Buffer.from(line), Buffer.from([0xff])]));
+  await t.waitFor(() => assert.equal(f.session.getLastAssistantText(), 'awake'));
+  await f.session.waitForIdle();
+  assert.equal(f.faux.state.callCount, 1);
+  assert.deepEqual(f.sm.getBranch().filter(e => e.customType === 'bitter-pi:mail').map(e => e.content), [line.trimEnd()]);
+});
+
 test('pending mail stays on the branch that received it', async t => {
   const f = await fixture(t);
   const path = await f.address();
@@ -168,6 +179,20 @@ test('duplicate SDK sessions have independent addresses; direct disposal disconn
   assert(!existsSync(dirname(second)));
 });
 
+test('same-ID peers without a listener cannot dispose a live session', async t => {
+  const a = await fixture(t);
+  await a.session.extensionRunner.emit({ type: 'session_shutdown', reason: 'quit' });
+  const b = await a.duplicate(), path = await b.address();
+  a.dispose();
+  assert.equal(await b.address(), path);
+  const peer = await a.duplicate([]);
+  peer.dispose();
+  assert.equal(await b.address(), path);
+  await post(path);
+  await t.waitFor(() => assert.equal(b.session.getLastAssistantText(), 'awake'));
+  await b.session.waitForIdle();
+});
+
 test('a reopened SDK manager gets a usable address even with a long UTF-8 temp path', async t => {
   const f = await fixture(t), path = await f.address();
   f.dispose();
@@ -185,7 +210,7 @@ test('overlapping sessions share one exit hook and can safely close again after 
   const { address } = await import('../../src/shared/address.ts');
   const other = await import('../../src/shared/address.ts?reload');
   const before = process.listeners('exit');
-  const listeners = Array.from({ length: 12 }, (_, i) => (i % 2 ? address : other.address)(String(i), assert.fail, assert.fail));
+  const listeners = Array.from({ length: 12 }, (_, i) => (i % 2 ? address : other.address)(assert.fail, assert.fail));
   try {
     const hooks = process.listeners('exit').filter(fn => !before.includes(fn));
     assert.equal(hooks.length, 1);

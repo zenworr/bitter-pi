@@ -124,7 +124,7 @@ export class Processes {
       moved: () => this.moved(),
       drain: () => this.agents?.drain() ?? Promise.resolve(),
     });
-    const listener = address(id, (from, input) => {
+    const listener = address((from, input) => {
       this.root.box!.post({ id: from, depth: 0, anchor: sm.getLeafId() }, { input });
     }, error => ctx.ui.notify(`Session socket: ${error}`, 'warning'));
     this.socket = listener?.path;
@@ -185,9 +185,9 @@ export class Processes {
     });
     const release = registerSessionResourceCleanup(owner => {
       if (owner !== undefined && owner !== id) return;
-      // SDK cleanup broadcasts by ID. Only the disposed session's context is stale.
-      if (owner === id && listener?.duplicate) {
-        try { void ctx.sessionManager; return; } catch { /* disposed */ }
+      // Cleanup broadcasts by ID. Pi invalidates only the disposing session's API first.
+      if (owner === id) {
+        try { pi.getActiveTools(); return; } catch { /* disposed */ }
       }
       void close().catch(console.error);
     });
