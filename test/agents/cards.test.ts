@@ -54,12 +54,39 @@ it('shows launch limits and ordinary failures but never dumps rejected arguments
   expect(draw('job_run', { code: 'SECRET' }, 'Failed: SECRET', true).collapsed).not.toContain('SECRET');
 });
 
-it('counts from execution on natural Pi redraws, including expansion and invalidation', () => {
+it.each(['n', 'is', 'nothing'])('keeps failure reasons when input %j only occurs inside a word', input => {
+  const reason = 'No live process with this ID on this branch: missing-process';
+  expect(draw('send', { input }, reason, true).collapsed).toBe(`✗ Send failed · ${reason}`);
+});
+
+it('shows validation reasons for whitespace commands but hides quoted input', () => {
+  const reason = 'invalid: supply exactly one non-empty command or code';
+  expect(draw('job_run', { command: ' ' }, reason, true).collapsed).toBe(`✗ Job failed · ${reason}`);
+  expect(draw('send', { input: 'n' }, 'Rejected "n"', true).collapsed).toBe('✗ Send failed');
+  expect(draw('send', { input: 'private [a+b]' }, 'Rejected: private [a+b]', true).collapsed).toBe('✗ Send failed');
+});
+
+it.each(['agent_run', 'job_run'] as const)('reserves the launch limit for long %s labels', name => {
+  const description = 'Review the authentication service changes for regressions in token and session handling';
+  const args = name === 'agent_run' ? { description, notify: false, max_minutes: 12 } : { label: description, timeoutSeconds: 720 };
+  const result = { content: [{ type: 'text', text: '{"id":"a"}' }] };
+  const card = processCard(name).renderResult!(result as never, {} as never, theme as never, { args } as never);
+  for (const width of [80, 100, 130]) {
+    const lines = card.render(width);
+    expect(card.render(width)).toBe(lines);
+    expect(lines).toHaveLength(1);
+    expect(visibleWidth(lines[0])).toBeLessThanOrEqual(width);
+    expect(stripTerminalSequences(lines[0])).toMatch(/^↗ Review .* · 12m 0s limit$/);
+  }
+  expect(draw(name, args, { id: 'a' }).expanded).toMatch(/12m 0s\s+limit/);
+});
+
+it.each([5000, '5000'])('counts from execution on natural Pi redraws with timeout %j', timeout_ms => {
   initTheme('dark', false);
   const clock = vi.spyOn(Date, 'now').mockReturnValue(0);
   try {
     const names = vi.fn((id: string) => id === 'j' ? 'Integration tests' : 'Parser');
-    const args = { completionOf: ['j', 'a'], timeout_ms: 5000 };
+    const args = { completionOf: ['j', 'a'], timeout_ms };
     const ui = { requestRender() {} } as never;
     const card = new ToolExecutionComponent('wait', 'test', args, {}, processCard('wait', names), ui, '.');
     const frame = (width = 80) => card.render(width).map(s => stripTerminalSequences(s).trim()).join('\n');
@@ -166,7 +193,7 @@ it('separates the outcome of a wait from the outcome of the work', () => {
   const failed = { id: 'b', name: 'Format', state: 'finished', reason: 'exit', exitCode: 7, output: 'bad field\n' };
   const timeout = { event: 'timeout', results: [running] };
   expect(draw('wait', { timeout_ms: 10 }, timeout).collapsed).toBe('◷ Wait timed out · Parser · running');
-  expect(draw('wait', { timeout_ms: 0 }, timeout).collapsed).toBe('○ Parser · running');
+  for (const timeout_ms of [0, '0']) expect(draw('wait', { timeout_ms }, timeout).collapsed).toBe('○ Parser · running');
   expect(draw('wait', {}, { event: 'closed' }).collapsed).toBe('○ Sender closed');
   const any = draw('wait', {}, { event: 'ready', results: [running, failed] });
   expect(any.collapsed).toBe('✗ 1/2 finished · 1 failed');

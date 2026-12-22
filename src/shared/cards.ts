@@ -1,5 +1,5 @@
 import type { ExtensionAPI, Theme, ToolRenderers } from '@earendil-works/pi-coding-agent';
-import { Text, truncateToWidth } from '@earendil-works/pi-tui';
+import { Container, Text, truncateToWidth, visibleWidth } from '@earendil-works/pi-tui';
 import { clean, elapsed, plain, single } from './activity.ts';
 
 const empty = { invalidate() {}, render: () => [] };
@@ -145,9 +145,28 @@ function collected(value: Row, poll: boolean, expanded: boolean, theme: Theme, s
 // Pi validation errors append all arguments, including prompts and messages.
 function failure(text: string, args: Row) {
   if (/^(Validation failed for tool |Invalid arguments for tool )/.test(text)) return 'Invalid arguments';
-  for (const v of [args.prompt, args.input, args.command, args.code])
-    if (typeof v === 'string' && v && text.includes(v)) return '';
+  for (const value of [args.prompt, args.input, args.command, args.code]) {
+    const input = typeof value === 'string' && value.trim();
+    if (!input) continue;
+    if (/^\w+$/.test(input) ? text.split(/\b/).includes(input) : text.includes(input)) return '';
+  }
   return label(text.slice(0, 256).split('\n')[0]);
+}
+
+// Clip the title first so the clock stays visible. Reuse unchanged Pi scrollback rows.
+function timed(title: string, suffix: () => string) {
+  let cache: { width: number; time: string; lines: string[] } | undefined;
+  return {
+    invalidate() { cache = undefined; },
+    render(width: number) {
+      const time = suffix();
+      if (cache?.width === width && cache.time === time) return cache.lines;
+      const prefix = truncateToWidth(title, width - visibleWidth(time), '…');
+      const lines = [prefix + truncateToWidth(time, width, '…')];
+      cache = { width, time, lines };
+      return lines;
+    },
+  };
 }
 
 // Pi scrollback and replay carry text, not structuredContent. Decode once per
@@ -176,17 +195,17 @@ export function processCard(
         state.targets ??= [args.completionOf ?? args.messageFrom].flat()
           .map(id => typeof id === 'string' && (label(resolve?.(id)) || label(id)))
           .filter(Boolean).join(', ');
-        const prefix = single(theme.fg('dim', '… ') + [title, state.targets].filter(Boolean).join(' · '));
-        if (typeof args.timeout_ms === 'number' && args.timeout_ms > 0) state.deadline ??= Date.now() + args.timeout_ms;
-        if (!state.deadline && !expanded) return prefix;
-        return {
-          invalidate() { if (expanded) expanded.invalidate(); },
-          render(width) {
-            const left = state.deadline ? ` · ${elapsed(Math.ceil((state.deadline - Date.now()) / 1000) * 1000)} left` : '';
-            const line = prefix.render(width - left.length)[0] + truncateToWidth(left, width, '…');
-            return expanded ? [line, ...expanded.render(width)] : [line];
-          },
-        };
+        const prefix = theme.fg('dim', '… ') + [title, state.targets].filter(Boolean).join(' · ');
+        const timeout = Number(args.timeout_ms);
+        if (timeout > 0) state.deadline ??= Date.now() + timeout;
+        const row = state.deadline
+          ? timed(prefix, () => ` · ${elapsed(Math.ceil((state.deadline - Date.now()) / 1000) * 1000)} left`)
+          : single(prefix);
+        if (!expanded) return row;
+        const stack = new Container();
+        stack.addChild(row);
+        stack.addChild(expanded);
+        return stack;
       }
       if (expanded) return expanded;
       if (!ctx.isPartial) return empty;
@@ -208,22 +227,22 @@ export function processCard(
         state.expanded === expanded
       )
         return ctx.lastComponent;
-      let summary;
+      let summary, limit = '';
       if (!ctx.isError)
         try {
           const value = JSON.parse(text);
           const target = result.details?.name;
-          if (name === 'wait') summary = collected(value, args.timeout_ms === 0, expanded, theme, target);
+          if (name === 'wait') summary = collected(value, Number(args.timeout_ms) === 0, expanded, theme, target);
           else {
             const launch = name === 'agent_run' || name === 'job_run';
             const task = label(args.label ?? args.description) || title;
             const note = name === 'agent_run' ? args.notify === false && 'quiet' : args.notify && 'notify';
-            const limit = name === 'agent_run' ? Number(args.max_minutes) * 60000 : Number(args.timeoutSeconds) * 1000;
+            const ms = name === 'agent_run' ? Number(args.max_minutes) * 60000 : Number(args.timeoutSeconds) * 1000;
+            if (launch && ms) limit = theme.fg('muted', ` · ${elapsed(ms)} limit`);
             const line = launch
-              ? [task, note, args.stdin && 'stdin', args.resume && `run ${value.invocation}`, limit && `${elapsed(limit)} limit`]
-                  .filter(Boolean).join(' · ')
+              ? [task, note, args.stdin && 'stdin', args.resume && `run ${value.invocation}`].filter(Boolean).join(' · ')
               : `${name === 'send' && args.input === null ? 'Closed stdin' : title} · ${label(target) || label(value.id)}`;
-            summary = header(theme, launch ? '↗' : '✓', line) + (expanded ? '\n' + details(value) : '');
+            summary = header(theme, launch ? '↗' : '✓', line) + (expanded ? limit + '\n' + details(value) : '');
           }
         } catch {
           /* Older or malformed results remain readable on expansion. */
@@ -235,7 +254,7 @@ export function processCard(
         summary = header(theme, '✗', [title + ' failed', reason].filter(Boolean).join(' · '));
         if (expanded) summary += '\n' + preview(text);
       }
-      const component = expanded ? new Text(summary, 0, 0) : single(summary);
+      const component = expanded ? new Text(summary, 0, 0) : limit ? timed(summary, () => limit) : single(summary);
       if (state) Object.assign(state, { component, text, palette, expanded });
       return component;
     },
