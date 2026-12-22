@@ -106,7 +106,7 @@ async function fixture(t, model, options = {}) {
         stream.end();
         return;
       }
-      options.inspect?.(messages);
+      options.inspect?.(messages, opts);
       const tools = getCurrentTools(messages).map((t) => t.name);
       const chat = messages
         .filter((x) => x.role !== 'system')
@@ -247,6 +247,8 @@ async function fixture(t, model, options = {}) {
     native,
     sent,
     session,
+    runtime,
+    errors,
     async reopen(target) {
       session.dispose();
       session = await open(target, SessionManager.open(sm.getSessionFile(), dir));
@@ -1394,6 +1396,100 @@ test('switching branches during context preparation aborts before checkpoint rep
   assert(switched);
   assert.equal(f.sent.length + f.handoffs.length, 0);
 });
+
+for (const model of [codex, claude, anthropic]) {
+  test(`${model.provider}: cache warming after a reload replays the checkpoint without a model warning`, async t => {
+    const notices = [];
+    let messages, opts;
+    const f = await fixture(t, model, {
+      ui: { notify: message => notices.push(message), setWorkingMessage() {} },
+      inspect(context, options) { messages = context; opts = options; },
+    });
+    await f.session.compact();
+    await f.session.prompt('continue');
+    // Pi's cache warmer resends the last request without starting a turn.
+    const warm = () => f.runtime.streamSimple(model, { messages }, { ...opts, signal: new AbortController().signal }).result();
+    await warm();
+    await f.session.reload();
+    await warm();
+    assert.equal(f.sent.length, 3);
+    assert(JSON.stringify(f.sent[0]).includes(model === codex ? item.encrypted_content : block.signature));
+    assert.deepEqual(f.sent[1], f.sent[0]);
+    assert.deepEqual(f.sent[2], f.sent[0]);
+    assert.deepEqual(notices, []);
+  });
+}
+
+test('cache warming after a reload cannot send a signed checkpoint to another endpoint', async t => {
+  const proxy = { ...anthropic, baseUrl: 'https://proxy.example' };
+  let messages, opts;
+  const f = await fixture(t, anthropic, { inspect(context, options) { messages = context; opts = options; } });
+  await f.session.compact();
+  await f.session.setModel(proxy);
+  await f.session.prompt('continue');
+  await f.session.reload();
+  await f.session.setModel(anthropic); // Pi's warmer compares provider and model ID, not the endpoint.
+  await f.runtime.streamSimple(proxy, { messages }, { ...opts, signal: new AbortController().signal }).result();
+  assert.equal(f.sent.length, 2);
+  assert(!JSON.stringify(f.sent).includes(block.signature));
+});
+
+test('cache warming after a reload cannot send the checkpoint of another branch', async t => {
+  let messages, opts;
+  const f = await fixture(t, codex, { inspect(context, options) { messages = context; opts = options; } });
+  const base = f.sm.getLeafId();
+  await f.session.compact();
+  const other = f.sm.getLeafId();
+  f.sm.branch(base);
+  await f.session.compact();
+  await f.session.prompt('continue');
+  await f.session.reload();
+  f.sm.branch(other); // /tree can finish while Pi is still authenticating the warm request.
+  f.sent.length = 0;
+  await f.runtime.streamSimple(codex, { messages }, { ...opts, signal: new AbortController().signal }).result();
+  assert.equal(f.sent.length, 1);
+  assert(!JSON.stringify(f.sent).includes(item.encrypted_content));
+});
+
+for (const during of ['resource loading', 'session_start']) {
+  test(`a prompt sent during a reload (${during}) cannot inherit the previous turn’s endpoint`, async t => {
+    const proxy = { ...anthropic, baseUrl: 'https://proxy.example' };
+    const started = Promise.withResolvers(), ready = Promise.withResolvers();
+    const f = await fixture(t, anthropic);
+    await f.session.compact();
+    await f.session.prompt('continue');
+    await f.session.setModel(proxy);
+    f.sent.length = 0;
+    const pause = async () => { started.resolve(); await ready.promise; };
+    const { resourceLoader } = f.session;
+    const load = resourceLoader.reload.bind(resourceLoader);
+    resourceLoader.reload = async (...args) => {
+      if (during === 'resource loading') await pause();
+      await load(...args);
+      if (during === 'session_start')
+        resourceLoader.getExtensions().extensions[0].handlers.get('session_start').unshift(pause);
+    };
+    // Finish the reload, then switch back, while Pi is preparing the request.
+    const stream = f.runtime.streamSimple;
+    let switched = false;
+    f.runtime.streamSimple = (model, context, opts) => stream(model, context, {
+      ...opts,
+      onPayload: async (...args) => {
+        ready.resolve();
+        await reload;
+        await f.session.setModel(anthropic);
+        switched = true;
+        return opts.onPayload(...args);
+      },
+    });
+    const reload = f.session.reload();
+    await started.promise;
+    await f.session.prompt('sent during the reload');
+    assert(switched);
+    assert(!JSON.stringify(f.sent).includes(block.signature));
+    f.errors.length = 0; // Pi reports hooks of the unloaded extensions as stale.
+  });
+}
 
 test('switching back during request preparation cannot insert the previous route’s checkpoint', async (t) => {
   const f = await fixture(t, codex, { context: async () => f.session.setModel(codex) });

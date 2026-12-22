@@ -169,6 +169,13 @@ function unavailable(error?: Error) {
   return `Native checkpoint unavailable${reason}Restore access to the original model or use /tree to resume before this compaction.`;
 }
 
+// Pi can warm the cache after a reload with the request from the last turn. The
+// session manager outlives this module, so carry that turn's route and branch over.
+// A prompt can start during the reload; its turn must not inherit them.
+const key = Symbol.for('bitter-pi:checkpoints:reload');
+const turns: WeakMap<object, { route?: string; leaf: string | null; end: string | null }> = Reflect.get(process, key) ?? new WeakMap();
+Reflect.set(process, key, turns);
+
 export default function checkpoints(pi: ExtensionAPI) {
   // Pi applies loadout visibility (e.g. Code Mode only) after context hooks,
   // not in the stored transcript used by a direct compaction request.
@@ -303,6 +310,16 @@ export default function checkpoints(pi: ExtensionAPI) {
     }
   });
   pi.on('agent_settled', clearRetry);
+  pi.on('session_shutdown', ({ reason }, ctx) => {
+    if (reason !== 'reload') return;
+    turns.set(ctx.sessionManager, { route: turnRoute, leaf: preparedLeaf, end: ctx.sessionManager.getLeafId() });
+  });
+  pi.on('session_start', ({ reason }, ctx) => {
+    const turn = turns.get(ctx.sessionManager);
+    turns.delete(ctx.sessionManager);
+    if (reason === 'reload' && turn && !ctx.signal && turn.end === ctx.sessionManager.getLeafId())
+      ({ route: turnRoute, leaf: preparedLeaf } = turn);
+  });
   pi.on('turn_start', (_, ctx) => {
     inserted = undefined;
     preparedLeaf = ctx.sessionManager.getLeafId();
