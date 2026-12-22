@@ -31,7 +31,7 @@ function run(profile, size, paths) {
       ...Array.from(reads, path => `--allow-fs-read=${path}`), import.meta.filename, size, ...paths,
     ], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'], env: {
       HOME: home, TMPDIR: home, PI_CODING_AGENT_DIR: agentDir, PI_OFFLINE: '1',
-      JITI_FS_CACHE: join(home, 'jiti'), PI_CODEMODE_MAX_WORKERS: '1',
+      JITI_FS_CACHE: join(home, 'jiti'),
     } });
     if (result.error) throw result.error;
     assert.equal(result.status, 0, `${profile}/${size} failed`);

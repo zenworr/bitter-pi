@@ -25,7 +25,7 @@ export function runCell(file, args, { shell = false, maxConcurrent, large = fals
       cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'], timeout: large ? 900000 : 120000, killSignal: 'SIGKILL',
       env: { HOME: home, TMPDIR: home, PI_OFFLINE: '1', PI_CODING_AGENT_DIR: agentDir,
         PI_CODING_AGENT_SESSION_DIR: join(home, 'sessions'), JITI_FS_CACHE: join(home, 'jiti'),
-        PI_CODEMODE_MAX_WORKERS: '1', LANG: 'en_US.UTF-8', TZ: 'UTC', PATH: '/bin:/usr/bin', NODE: process.execPath },
+        LANG: 'en_US.UTF-8', TZ: 'UTC', PATH: '/bin:/usr/bin', NODE: process.execPath },
     });
     if (result.error) throw result.error;
     assert.equal(result.status, 0, [file, ...args].join(' '));

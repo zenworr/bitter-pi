@@ -124,8 +124,6 @@ return await tools.job_run({
 })
 ```
 
-Polling doesn’t require a model request per iteration. Explicit model calls, subagents and new turns triggered by notifications can incur [charges](context.md#usage-and-cost).
-
 ### Tool access
 
 The job starts with its caller’s tool selection and project trust settings. Pi loads extensions in the job session and can open separate MCP connections. A tool call can wait for its own server to connect. Calls requiring fresh approval fail instead of prompting in the main conversation.
@@ -150,7 +148,7 @@ A forced exit can leave processes or files behind. `cleanup_error` means Pi coul
 
 ## Code Mode workers
 
-Each Code Mode script occupies one worker, including while sleeping or waiting. A direct `wait` call doesn’t need a worker. See [memory use under concurrent waits](https://github.com/zenworr/bitter-pi/blob/v1.1.2/benchmarks/README.md#waiting-directly-or-inside-code-mode).
+Each Code Mode script occupies one worker, including while sleeping or waiting. A direct `wait` call doesn’t need a worker.
 
 Agents and Jobs share a worker limit. By default, it starts at 11 (10 agent slots plus the main agent), even with Jobs alone. Each running JavaScript job adds one worker.
 
@@ -160,7 +158,7 @@ worker limit = maxConcurrent + 1 + running JavaScript jobs
 
 Sessions in one Node process use the highest active [`maxConcurrent`](agents.md#settings) setting and count all running JavaScript jobs once. The limit doesn’t reserve memory.
 
-`PI_CODEMODE_MAX_WORKERS` overrides the calculation. Bash jobs inherit an explicit limit but not the calculated one. Pi queues scripts for up to 60 seconds or until an earlier deadline. With a fixed limit, a parent script can occupy the last worker while waiting for a child script. See [worker contention](https://github.com/zenworr/bitter-pi/blob/v1.1.2/benchmarks/README.md#worker-contention).
+`PI_CODEMODE_MAX_WORKERS` overrides the calculation. Bash jobs inherit an explicit limit but not the calculated one. Pi queues scripts for up to 60 seconds or until an earlier deadline. With a fixed limit, a parent script can occupy the last worker while waiting for a child script.
 
 ## Integration
 

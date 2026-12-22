@@ -65,20 +65,19 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ebd0322969aa7d496a77ec9c782bbaa86f97f7ce # v1.1.2, fixed to catch cumulative drift
-          path: .cache/reference
-          persist-credentials: false
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: 24
       - run: npm ci --ignore-scripts
-      - name: Compare terminal latency, CPU and memory on the same runner
+      - name: Compare against stock Pi and stress the full suite
         run: |
           command -v rg || { sudo apt-get update && sudo apt-get install -y ripgrep; }
           ulimit -Sn 16384
-          TMPDIR="$RUNNER_TEMP" npm run bench:terminal -- stress --reference .cache/reference --check
+          export TMPDIR="$RUNNER_TEMP"
+          npm run bench:terminal -- compare --heap-mib 8192 --check
+          npm run bench:terminal -- stress --check
+          node benchmarks/prefix.mjs --stress
+          node benchmarks/browser.mjs
 
   # Only this job may write an issue. It executes no checkout or dependency code.
   alert:

@@ -27,4 +27,4 @@ Excerpts from Pi 1.11.0 with Code Mode and the other Bitter Pi extensions enable
 | Use `codemode` to batch independent tool calls (`Promise.allSettled`), chain them, or filter large output, instead of many separate calls. | Code Mode runs JavaScript in a sandbox. Scripts can call tools concurrently, filter results before returning them and store values across calls on this branch. |
 | — | You can inspect and control the user’s browser when access is enabled. |
 
-The [request size benchmark](../benchmarks/README.md#request-size-and-shared-prefixes) compares the two prompts with the same tools and measures how much context the tool definitions use.
+The [request size benchmark](../benchmarks/README.md#request-size) measures how much context the prompt and tool definitions use.

@@ -52,9 +52,9 @@ Totals include input, output, cache reads, cache writes and estimated cost in US
 - **Direct** includes the main agent’s calls, reported tool usage, summaries and compactions. Explicit model and tool usage from [JavaScript jobs](jobs.md#javascript-and-mcp) also counts here.
 - **Agents** includes subagents launched directly or from jobs. Each subagent reports its own usage at the end of each run, including failed, cancelled and timed-out runs. Resumes add only new usage. See [agent usage settings](agents.md#usage-and-cost).
 
-Pi records usage when work finishes. For inactive branches, Pi keeps those records in memory until you return to the branch. Closing or reloading Pi first discards the pending records. An abrupt exit can also leave local totals incomplete. Neither affects the provider’s bill.
+Pi records usage when work finishes. For inactive branches, Pi keeps those records in memory until you return to the branch. Closing or reloading Pi first discards the pending records. An abrupt exit can also leave local totals incomplete.
 
-A dash indicates missing data. Zero means Pi recorded no cost. Estimates may differ from the provider’s bill.
+A dash indicates missing data. Zero means Pi recorded no cost.
 
 ### Compaction
 

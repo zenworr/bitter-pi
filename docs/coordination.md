@@ -32,7 +32,7 @@ To find the caller’s parent, match `id` to `self` and read `parentId`.
 
 ### Session socket
 
-On Unix, a program running under your account can message the live main session and **start a billable turn**. Ask Pi for the `socket` value in the `kind: "session"` row of `processes()`. Each main session has its own private socket. Pi replaces the socket on reload and removes it on normal exit.
+On Unix, programs running under your account can send messages to the main session. Ask Pi for the `socket` value in the `kind: "session"` row of `processes()`. Each main session has its own private socket. Pi replaces the socket on reload and removes it on normal exit.
 
 With that path in the shell variable `socket`:
 
@@ -55,7 +55,7 @@ The message goes to the main session’s inbox on the current branch. `wait()` c
 | JavaScript job | The program reads messages explicitly with `wait`. |
 | Bash job with `stdin: true` | Writes [literal text](jobs.md#bash-input) without adding a newline. Send `null` to close the pipe. |
 
-A message can wake the idle main session and start a billable turn. A draft or open dialog can delay delivery. If you interrupt Pi’s response with Esc, pending messages wait for another turn or a new message.
+A message can wake an idle session. A draft or open dialog can delay delivery. If you interrupt Pi’s response with Esc, pending messages wait for another turn or a new message.
 
 `No live process with this ID on this branch` can mean a peer has finished, even if the ID was valid earlier. A finished subagent can receive messages again after it [resumes](agents.md#agent_run).
 
@@ -105,8 +105,6 @@ A job’s notice goes to its caller, which can be a running JavaScript job. If t
 ### Prompt cache warming
 
 With `cacheWarming` set to `"idle"`, Pi may refresh the prompt cache while the main session waits for a completion notice. Tasks with `notify: false` or notices addressed to other recipients don’t count.
-
-Pi 1.10.0 requires a known cache lifetime and at least $0.05 in estimated savings per refresh. Refreshes count toward usage. The idle limit is 30 minutes from the last regular model request.
 
 ## `stop`
 

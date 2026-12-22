@@ -1,8 +1,9 @@
 // Loaded into a real interactive Pi by terminal.py. No tool implementations or
 // queues are replaced. Only the provider and the workload barriers are scripted.
-import { createServer } from 'node:net';
+import { createConnection, createServer } from 'node:net';
+import { once } from 'node:events';
 import { createInterface } from 'node:readline';
-import { appendFileSync, closeSync, existsSync, openSync, readSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { appendFileSync, closeSync, existsSync, openSync, readSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import {
   contentText,
   fauxProvider,
@@ -93,16 +94,23 @@ export default function probe(pi) {
     if (bridge.listening) bridge.close();
     emit('shutdown', { ...usage(), left: files.filter(existsSync).length });
   });
-  const times = new Map();
+  const progress = 1024;
+  const expectedLines = `Array.from({length:${progress}},(_,n)=>'sample '+n+': checked\\n').join('')`;
+  const times = new Map(), successes = {};
   pi.on('tool_execution_start', e => {
-    if (e.toolName === 'browser' || e.toolName === 'archive') times.set(e.toolCallId, now());
+    if (['browser', 'archive', 'history'].includes(e.toolName)) times.set(e.toolCallId, now());
   });
   pi.on('tool_execution_end', e => {
     if (times.has(e.toolCallId)) {
-      emit(e.toolName, { ms: now() - times.get(e.toolCallId) });
+      const ms = now() - times.get(e.toolCallId);
+      if (e.toolName === 'history' && !e.isError) {
+        const { path, count: rows } = e.result.structuredContent;
+        emit('branch', { ms, rows, bytes: statSync(path).size });
+      } else emit(e.toolName, { ms });
       times.delete(e.toolCallId);
     }
     if (e.isError) emit('error', { message: `${e.toolName}: ${contentText(e.result.content).slice(0, 300)}` });
+    else if (count) successes[e.toolName] = (successes[e.toolName] ?? 0) + 1;
   });
   f.setResponses(
     Array(count * 8 + 12).fill(async ({ messages }, opts, _, model) => {
@@ -110,7 +118,28 @@ export default function probe(pi) {
         await opts.onPayload?.({ messages }, model);
         const last = messages.at(-1),
           text = contentText(last.content);
-        if (getCurrentSystemPrompt(messages).includes('<active_agent ')) {
+        if (!count) {
+          switch (++phase) {
+            case 1:
+              emit('work', {
+                declarations: getCurrentTools(messages).map(t => t.name),
+                system: getCurrentSystemPrompt(messages).includes('You decide how to organize the work'),
+                indirect: pi.getAllTools().filter(t => ['browser', 'store_keys'].includes(t.name)).map(t => t.name),
+              });
+              return reply('Report reviewed.');
+            case 2: return call('read', { path: 'note.txt' });
+            case 3:
+              check(last.toolName === 'read' && text.trim() === 'OK', 'foreground read failed');
+              return call('edit', { path: 'note.txt', edits: [{ oldText: 'OK', newText: 'checked' }] });
+            case 4: return call('bash', { command: 'cat note.txt' });
+            case 5:
+              check(last.toolName === 'bash' && text.trim() === 'checked', 'foreground verification failed');
+              return reply('Change verified.');
+            default: throw Error('unexpected foreground request');
+          }
+        }
+        const prompt = getCurrentSystemPrompt(messages);
+        if (prompt.includes('<active_agent ')) {
           const i = +contentText(messages.find(m => m.role === 'user').content)
             .split('task-')
             .at(-1);
@@ -158,6 +187,18 @@ export default function probe(pi) {
               'discovery'
             );
             check(!rows.some(r => r.result || r.outputFile), 'peer result leak');
+            // Finish the burst before this reader asks its question. The main
+            // script is still waiting for the agents, not for outside mail.
+            if (i === readers) {
+              const session = rows.find(r => r.kind === 'session' && r.id === root);
+              const path = realpathSync(session.socket);
+              check(session.state === 'working' && path.startsWith(realpathSync(process.env.TMPDIR) + '/'), 'session socket');
+              await Promise.all(Array.from({ length: jobs }, async (_, j) => {
+                const client = createConnection(path);
+                client.end(JSON.stringify({ from: 'sensor-' + j, input: 'révision-' + j }) + '\n');
+                await once(client, 'close');
+              }));
+            }
           }
           if (last.toolName === 'bash') check(text.trim() === (i ? 'verified' : 'MATCH-HISTORY-PROBE\nREPORT-LINE-104'),
             `history lookup: ${text.slice(0, 120)}`);
@@ -175,23 +216,32 @@ export default function probe(pi) {
         if (!phase++) {
           const declarations = getCurrentTools(messages).map(t => t.name);
           emit('work', { declarations, ...usage() });
-          if (!count) return script(`return (await tools.read({path:'note.txt'})).trim()`);
-          check(declarations.includes('agent_run') && declarations.includes('job_run'), 'missing tools');
+          check(prompt.startsWith('You are a coding agent running inside Pi.') && prompt.includes('<bitter_pi>') &&
+            prompt.includes('Subagents are separate') && prompt.includes('Bash commands or JavaScript programs'), 'System prompt');
+          // The JavaScript job audits the complete on-disk logs, not the
+          // foreground wait result. Include the pipe marker in every check.
+          const audit = `
+            await tools.send({to:'${root}',input:'running'});
+            const paths=JSON.parse((await tools.wait({messageFrom:'${root}'})).message.input);
+            const lines=${expectedLines};
+            await Promise.all(paths.map(async (path,i)=>{
+              if ((await tools.read({path}))!==lines+'pipe-'+(i+1)+':progress') throw Error('bad log '+i);
+            }));
+            return 'verified:'+paths.length;`;
           return script(`
-          const program = await tools.job_run({code:"await tools.send({to:'${root}',input:'running'}); return (await tools.wait()).message.input;"});
+          const program = await tools.job_run({code:${JSON.stringify(audit)}});
           store('program',program);
           const agents = await Promise.all(Array.from({length:${count}},(_,i)=>tools.agent_run({
             prompt:'task-'+i,description:'Check '+i,subagent_type:'reader',inherit_context:i<${readers},notify:false})));
-          const jobs = await Promise.all(Array.from({length:${jobs}},(_,i)=>tools.job_run({command:'printf pipe-'+i+'; exec cat',stdin:true})));
+          agents.forEach(({id},i)=>store('task-'+i,{id,label:'Révision '+i}));
+          const jobs = await Promise.all(Array.from({length:${jobs}},(_,i)=>tools.job_run({
+            command:'read -r marker; for ((n=0;n<${progress};n++)); do echo sample $n: checked; done; printf "pipe-'+i+'%s" "$marker"; exec cat',
+            stdin:true})));
           store('agents',agents); store('jobs',jobs);
           if((await tools.wait({messageFrom:program.id})).message?.input!=='running') throw Error('JS job did not start');
           return [agents.length,jobs.length];`);
         }
         check(!last.isError, text.slice(0, 300));
-        if (!count) {
-          check(text.includes('OK'), 'foreground read failed');
-          return reply('Complete.');
-        }
         if (phase === 2) {
           await ready.promise;
           emit('search', usage());
@@ -201,15 +251,24 @@ export default function probe(pi) {
           const rows=(await tools.bash({command:'grep -c '+JSON.stringify('"accepts":"stdin"')+' '+JSON.stringify(a.path)})).output;
           if (Number(rows)!==${jobs}) throw Error('open pipes: '+rows);
           if ((await tools.session()).compactions.count!==${cuts}) throw Error('wrong compaction count');
-          if (load('proof')!=='saved' || !(await tools.store_keys()).some(v=>v.key==='proof')) throw Error('lost store');
-          await Promise.all(load('jobs').slice(1).map(({id})=>tools.send({to:id,input:':progress'})));
-          const [archive,page]=await Promise.all([
-            tools.archive({}),
+          const keys=new Map((await tools.store_keys()).map(v=>[v.key,v.chars]));
+          if (load('proof')!=='saved' || !keys.has('proof')) throw Error('lost store');
+          load('agents').forEach(({id},i)=>{
+            const key='task-'+i, value=JSON.stringify({id,label:'Révision '+i});
+            if (JSON.stringify(load(key))!==value || keys.get(key)!==key.length+value.length) throw Error('bad store '+key);
+          });
+          await Promise.all(load('jobs').slice(1).map(({id})=>tools.send({to:id,input:':progress\\n'})));
+          const [branch,archive,page]=await Promise.all([
+            tools.history({}), tools.archive({}),
             tools.browser({method:'Runtime.evaluate',tabId:1,params:{expression:'document.body.innerText',returnByValue:true},file:true})
           ]);
-          const files=[archive,page].map(f=>JSON.stringify(f.path)).join(' ');
-          const found=await tools.bash({command:'rg -l REPORT-LINE-104 '+files+' | wc -l'});
-          if (archive.count<${cuts}*15 || Number(found.output)!==2) throw Error('report mismatch');
+          // Assemble needles here so the saved script cannot match itself.
+          const files=[branch,archive,page].map(f=>JSON.stringify(f.path)).join(' ');
+          const found=await tools.bash({command:"rg -l 'REPORT-LINE-10[4]' "+files+' | wc -l'});
+          if (archive.count<${cuts}*15 || Number(found.output)!==3) throw Error('report mismatch');
+          const path=JSON.stringify(branch.path), marker='MATCH-'+'HISTORY-PROBE', fork='discarded-'+'branch-marker';
+          const match=await tools.bash({command:'test $(wc -l < '+path+') -eq '+branch.count+" && rg -o '"+marker+'|'+fork+"' "+path});
+          if (match.output.trim()!==marker) throw Error('wrong branch transcript');
           const evidence=await tools.read({path:'note.txt'});
           await tools.edit({path:'note.txt',edits:[{oldText:'OK',newText:'checked'}]});
           if ((await tools.bash({command:'cat note.txt'})).output.trim()!=='checked') throw Error('bad edit');
@@ -223,6 +282,9 @@ export default function probe(pi) {
           const agents=load('agents'), jobs=load('jobs'), program=load('program');
           const received=await Promise.all(agents.map(({id})=>tools.wait({messageFrom:id})));
           if (!received.every((r,i)=>r.message?.input==='question-'+i && r.message.from===agents[i].id)) throw Error('sender mismatch');
+          const mail=await Promise.all(jobs.map((_,i)=>tools.wait({messageFrom:'sensor-'+i})));
+          if (!mail.every(({message:m},i)=>m?.from==='sensor-'+i && m.input==='révision-'+i) ||
+            (await tools.wait({timeout_ms:0})).event!=='timeout') throw Error('missing or duplicate socket mail');
           const stop=await tools.stop({id:jobs[0].id});
           const cancelled=await tools.wait({completionOf:stop.id});
           if(cancelled.results[0].reason!=='cancelled') throw Error('not stopped');
@@ -232,16 +294,22 @@ export default function probe(pi) {
             if(i&&i<jobs.length)ops.push(tools.send({to:jobs[i].id,input:null}));
             await Promise.all(ops);
           };
-          await tools.send({to:program.id,input:'verified'});
           await Promise.all(Array.from({length:Math.max(agents.length,jobs.length)},(_,i)=>deliver(i)));
-          const results=await tools.wait({completionOf:[...agents,...jobs,program].map(t=>t.id)});
-          if(!results.results.at(-1).output?.includes('verified')) throw Error('JS job result');
-          if(!agents.every((r,i)=>results.results[i].result==='checked-'+i)) throw Error('agent result');
-          if(!jobs.slice(1).every((r,i)=>results.results[i+agents.length+1].output==='pipe-'+(i+1)+':progress')) throw Error('job result');
-          return 'verified:'+results.results.length;`);
+          const {results}=await tools.wait({completionOf:[...agents,...jobs].map(t=>t.id)});
+          if(!agents.every(({id},i)=>results[i].id===id && results[i].state==='completed' && results[i].result==='checked-'+i))
+            throw Error('agent result');
+          const logs=results.slice(agents.length+1), lines=${expectedLines};
+          if(logs.length!==jobs.length-1 || !logs.every((r,i)=>r.exitCode===0 && !r.outputIncomplete && r.outputFile &&
+            r.id===jobs[i+1].id && r.output===lines+'pipe-'+(i+1)+':progress')) throw Error('job result');
+          await tools.send({to:program.id,input:JSON.stringify(logs.map(r=>r.outputFile))});
+          const [audit]=(await tools.wait({completionOf:program.id})).results;
+          if(audit.reason!=='completed' || !audit.output.trim().endsWith('verified:'+logs.length)) throw Error('JS job: '+audit.output);
+          return 'verified:'+(results.length+1);`);
         }
         check(text.includes(`verified:${count + jobs + 1}`), text.slice(0, 300));
         check(files.length === readers && inodes.size === 1, 'duplicate exports');
+        emit('verified', { promptChars: prompt.length, foregroundTools: successes, storeKeys: count,
+          socketMessages: jobs, auditedLogs: jobs - 1, progressLines: (jobs - 1) * progress });
         return reply('Complete.');
       } catch (error) {
         emit('error', { message: String(error) });

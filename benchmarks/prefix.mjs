@@ -1,15 +1,19 @@
-// node benchmarks/prefix.mjs [--tiktoken /path/to/offline/venv/bin/python]
+// node benchmarks/prefix.mjs [--tiktoken /path/to/offline/venv/bin/python | --stress [cycles]]
 // Local Codex SSE request prefixes, not cache hits. No provider usage numbers.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { statSync, writeFileSync } from 'node:fs';
 import { basename } from 'node:path';
 import { zstdDecompressSync } from 'node:zlib';
 import { runCell, suite } from './offline.mjs';
 
+const stress = process.argv[2] === '--stress';
+const cycles = stress ? Number(process.argv[3] ?? 128) : 0;
 const modelId = 'gpt-6-luna';
 const files = ['alpha', 'beta'];
 const answer = 'Both samples checked. '.repeat(16);
+const historyNote = 'The history tool includes messages and tool results from before compaction.';
 const checkpoint = round => ({ type: 'compaction', id: `cmp_${round}`, encrypted_content: 'offline-checkpoint' });
 
 function exec(program, args, options) {
@@ -58,7 +62,7 @@ async function measure(paths) {
   const all = paths.length > 0;
   const settingsManager = SettingsManager.inMemory({ defaultTools: ['+codemode'], transport: 'sse',
     cacheWarming: 'off', retry: { enabled: false, provider: { maxRetries: 0 } },
-    compaction: { enabled: false, keepRecentTokens: 40 } });
+    compaction: { enabled: false, keepRecentTokens: stress ? 4096 : 40 } });
   const resourceLoader = new DefaultResourceLoader({ cwd, agentDir, settingsManager, noExtensions: true,
     noSkills: true, noThemes: true, noContextFiles: true, noPromptTemplates: true,
     additionalExtensionPaths: paths, extensionFactories: [createCodemodeExtension()] });
@@ -73,16 +77,14 @@ async function measure(paths) {
   modelRuntime.hasConfiguredAuth = () => true;
   modelRuntime.checkAuth = async () => ({ type: 'api_key' });
   modelRuntime.getAuth = async () => ({ auth: { apiKey: `dummy.${claim}.dummy` } });
-  const rows = [], failures = [];
-  let script = [];
+  const rows = [], failures = [], script = [];
   const stream = modelRuntime.streamSimple.bind(modelRuntime);
   modelRuntime.streamSimple = (m, context, opts) => stream(m, context, { ...opts,
     fetch(url, { body, headers }) {
       assert.equal(url, 'https://offline.invalid/codex/responses');
       assert.equal(headers.get('content-encoding'), 'zstd');
-      const json = zstdDecompressSync(body).toString();
       const [step, item] = script.shift();
-      rows.push({ step, json, zstdBytes: body.byteLength });
+      rows.push(stress ? body : { step, json: zstdDecompressSync(body).toString(), zstdBytes: body.byteLength });
       return reply(item);
     },
   });
@@ -91,17 +93,14 @@ async function measure(paths) {
   try {
     await session.bindExtensions({ mode: 'rpc', onError: e => failures.push(e.error) });
     for (const name of ['store_keys', 'browser']) assert.equal(session.getCallableToolNames().includes(name), all);
+    if (stress) return await checkpoints(session, script, rows);
     for (const round of all ? [1, 2] : [1]) {
-      script = files.map(name => [`read-${name}`, { type: 'function_call', name: 'read',
-        arguments: JSON.stringify({ path: name, offset: null, limit: null }),
-        id: `fc_${round}_${name}`, call_id: `call_${round}_${name}` }]);
-      script.push(['answer', { type: 'message', role: 'assistant', id: `msg_${round}`,
-        content: [{ type: 'output_text', text: answer }] }]);
+      script.push(...files.map(name => read(round, name)), message(round));
       await session.prompt(`Check both samples, pass ${round}.`);
       assert.equal(session.messages.at(-1).stopReason, 'stop', session.messages.at(-1).errorMessage);
       assert.equal(script.length, 0);
       if (all) {
-        script = [['compact', checkpoint(round)]];
+        script.push(['compact', checkpoint(round)]);
         assert((await session.compact()).details.native);
         assert.equal(script.length, 0);
       }
@@ -114,6 +113,25 @@ async function measure(paths) {
   }
 }
 
+function read(round, path) {
+  return [`read-${path}`, { type: 'function_call', name: 'read',
+    arguments: JSON.stringify({ path, offset: null, limit: null }),
+    id: `fc_${round}_${path}`, call_id: `call_${round}_${path}` }];
+}
+
+function message(round, text = answer) {
+  return ['answer', { type: 'message', role: 'assistant', id: `msg_${round}`,
+    content: [{ type: 'output_text', text }] }];
+}
+
+function checkTools(initial, all) {
+  const names = initial[0].tools.map(t => t.name);
+  for (const name of ['read', 'bash', 'edit', 'write', 'codemode']) assert(names.includes(name), name);
+  for (const name of ['agent_run', 'job_run', 'processes', 'send', 'wait', 'stop', 'compact', 'history', 'archive', 'session'])
+    assert.equal(names.includes(name), all, name);
+  return names;
+}
+
 function check(rows, all) {
   assert.equal(rows.length, all ? 8 : 3);
   const { input: initial, ...envelope } = JSON.parse(rows[0].json);
@@ -121,10 +139,7 @@ function check(rows, all) {
   assert.equal(envelope.model, modelId);
   assert(envelope.prompt_cache_key);
   assert.equal(envelope.tools, undefined); // Declarations are in the measured input.
-  const names = initial[0].tools.map(t => t.name);
-  assert(names.includes('read') && names.includes('codemode'));
-  for (const name of ['agent_run', 'job_run', 'processes', 'send', 'wait', 'stop', 'compact', 'history', 'archive', 'session'])
-    assert.equal(names.includes(name), all, name);
+  const names = checkTools(initial, all);
   let previous = [], lastBody;
   return rows.map(({ step, json, zstdBytes }, i) => {
     const request = JSON.parse(json);
@@ -143,7 +158,7 @@ function check(rows, all) {
         assert.deepEqual(input.slice(2).map(x => x.type === 'compaction' ? x.type : x.role),
           ['user', 'compaction', 'user', 'assistant', 'user']);
         assert.equal(input[2].content[0].text, 'Check both samples, pass 1.');
-        assert.equal(input[4].content[0].text, 'The history tool includes messages and tool results from before compaction.');
+        assert.equal(input[4].content[0].text, historyNote);
         assert.equal(input[5].content[0].text, answer);
         assert.equal(input[6].content[0].text, 'Check both samples, pass 2.');
         prefixBreak = 'checkpoint replay';
@@ -166,7 +181,109 @@ function check(rows, all) {
   });
 }
 
-if (process.permission) {
+function checkCall(before, after, name, id, text) {
+  assert.deepEqual(after.slice(0, -2), before);
+  const [call, result] = after.slice(-2);
+  assert.equal(call.type, 'function_call');
+  assert.equal(call.name, name);
+  assert.equal(call.call_id, id);
+  assert.equal(result.type, 'function_call_output');
+  assert.equal(result.call_id, id);
+  assert.equal(result.output, text);
+}
+
+function tails(samples) {
+  samples.sort((a, b) => a - b);
+  return { median: (samples[(samples.length - 1) >> 1] + samples[samples.length >> 1]) / 2,
+    p95: samples[Math.ceil(samples.length * .95) - 1], max: samples.at(-1) };
+}
+
+// Model calls compact after twelve reads. Pi settles, cuts, resumes, reads once more and answers.
+async function checkpoints(session, script, rows) {
+  const paths = Array.from({ length: 12 }, (_, i) => `report${i}`);
+  const durations = [], compactions = [], delays = [];
+  let startCut, latest, previous, retained = [];
+  let requests = 0, jsonBytes = 0, zstdBytes = 0, maxRequestBytes = 0, checkpointBytes = 0;
+  session.subscribe(event => {
+    if (event.type === 'compaction_start') startCut = performance.now();
+    if (event.type === 'compaction_end') {
+      compactions.push(performance.now() - startCut);
+      latest = event.result;
+    }
+  });
+  for (let round = 1; round <= cycles; round++) {
+    const reports = paths.map((path, i) => {
+      const text = Array.from({ length: 400 + (round * 17 + i * 31) % 80 }, (_, j) =>
+        `Batch ${round}, partition ${i}, item ${j}: verified ${round * i + j} records against the previous snapshot in ${j * i + 1} ms.\n`).join('');
+      writeFileSync(path, text);
+      return text;
+    });
+    // Two of these prompts fit the 8192-token replay allowance; three do not.
+    const prompt = `Compare these samples with batch ${round}:\n` + reports[0].slice(0, 12288);
+    const item = { ...checkpoint(round), encrypted_content: createHash('shake256', { outputLength: 24576 + round % 7 * 4096 })
+      .update(prompt).digest('base64') };
+    const verification = `Batch ${round} verified.`;
+    writeFileSync('verify', verification);
+    script.push(...paths.map(path => read(round, path)), ['request', { type: 'function_call', name: 'compact',
+      arguments: '{}', id: `fc_cut_${round}`, call_id: `call_cut_${round}` }], ['compact', item],
+      read(round, 'verify'), message(round, verification));
+
+    const start = performance.now();
+    let last = start, delay = 0;
+    const sample = () => { const t = performance.now(); delay = Math.max(delay, t - last - 5); last = t; };
+    const timer = setInterval(sample, 5);
+    try { await session.prompt(prompt); } finally { clearInterval(timer); sample(); }
+    durations.push(performance.now() - start);
+    delays.push(delay);
+    assert.equal(script.length, 0, session.messages.at(-1).errorMessage);
+    assert.equal(session.getLastAssistantText(), verification);
+    assert.equal(compactions.length, round);
+    assert(latest.details.native);
+    assert.deepEqual(latest.details.window.item, item);
+    checkpointBytes += item.encrypted_content.length;
+
+    // Decode and check only this cycle, outside the timer.
+    const inputs = rows.splice(0).map(body => {
+      const json = zstdDecompressSync(body);
+      requests++;
+      jsonBytes += json.length;
+      zstdBytes += body.byteLength;
+      maxRequestBytes = Math.max(maxRequestBytes, json.length);
+      const { input } = JSON.parse(json);
+      checkTools(input, true);
+      assert.match(input[1].content, /You can compact your working context/);
+      return input;
+    });
+    const [trigger, resume, done] = inputs.splice(-3);
+    assert.equal(inputs.length, paths.length + 1);
+    const first = inputs[0];
+    if (previous) {
+      assert.deepEqual(first.slice(0, -2), previous);
+      assert.equal(first.at(-2).role, 'assistant');
+    } else assert.equal(first.length, 3);
+    assert.equal(first.at(-1).content[0].text, prompt);
+    paths.forEach((path, i) => checkCall(inputs[i], inputs[i + 1], 'read', `call_${round}_${path}`, reports[i]));
+    assert.deepEqual(trigger, [...inputs.at(-1), { type: 'compaction_trigger' }]);
+    retained = [...retained, first.at(-1)].slice(-2);
+    const note = resume.at(-4);
+    assert.equal(note.content[0].text, historyNote);
+    checkCall([...first.slice(0, 2), ...retained, item, note], resume.slice(0, -1), 'compact',
+      `call_cut_${round}`, 'Compaction requested at the end of this run.');
+    assert.equal(resume.at(-1).content[0].text, 'Context compacted.');
+    checkCall(resume, done, 'read', `call_${round}_verify`, verification);
+    previous = done;
+  }
+  return { benchmark: 'checkpoints', model: `openai-codex/${modelId}`, cycles, compactions: compactions.length,
+    reads: cycles * (paths.length + 1), requests, jsonBytes, zstdBytes, maxRequestBytes, checkpointBytes,
+    sessionBytes: statSync(session.sessionManager.getSessionFile()).size, peakMiB: process.resourceUsage().maxRSS / 1024,
+    cycleMs: tails(durations), compactionMs: tails(compactions), worstTimerDelayMs: tails(delays) };
+}
+
+if (stress) {
+  assert(process.argv.length <= 4 && Number.isSafeInteger(cycles) && cycles > 0);
+  const result = process.permission ? await measure(suite) : runCell(import.meta.filename, process.argv.slice(2));
+  console.log(JSON.stringify(result, (_, v) => typeof v === 'number' ? +v.toFixed(3) : v));
+} else if (process.permission) {
   for (const name of files) writeFileSync(name, `Sample ${name}: λ = 42\n`);
   const original = suite.filter(path => basename(path) !== 'system.ts');
   console.log(JSON.stringify([await measure([]), await measure(original), await measure(suite)]));

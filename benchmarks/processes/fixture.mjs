@@ -5,7 +5,7 @@ import { SessionManager } from '@earendil-works/pi-coding-agent';
 
 const [file, ...args] = process.argv.slice(2);
 const [cuts, retained] = args.map(Number);
-if (!file || args.length !== 2 || !Number.isSafeInteger(cuts) || cuts < 1 || !Number.isSafeInteger(retained) || retained < 0)
+if (!file || args.length !== 2 || !Number.isSafeInteger(cuts) || cuts < 0 || !Number.isSafeInteger(retained) || retained < 0)
   throw Error('Usage: node fixture.mjs FILE CUTS RETAINED');
 
 const header = SessionManager.inMemory(process.cwd()).getHeader();
@@ -103,11 +103,18 @@ function cut(c) {
 }
 
 try {
+  if (!cuts) {
+    for (let t = 0; t < 4; t++) {
+      message({ role: 'user', content: `Review sample group ${t}.` });
+      for (let i = 0; i < 5; i++) exchange(false);
+      message(reply(`Reviewed group ${t}.`));
+    }
+  }
   for (let c = 0; c < cuts; c++) cut(c);
   const fork = parentId;
   message(reply('discarded-branch-marker'), 'discarded-branch');
   parentId = fork;
-  add({ type: 'context_edit', targetId: '1', replacement: null }, 'context-edit');
+  if (cuts) add({ type: 'context_edit', targetId: '1', replacement: null }, 'context-edit');
   add({ type: 'session_info', name: 'Sample review' });
   message({ role: 'user', content: 'Inspect the report' }, 'scroll-user');
   message(reply(Array.from({ length: 105 }, (_, i) => `- REPORT-LINE-${String(i).padStart(3, '0')}`).join('\n')), 'scroll-rows');

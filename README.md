@@ -40,14 +40,6 @@ Use `pi config` to choose which extensions to load, then start `pi` without `-e`
 
 Browser access is available on **macOS (Apple Silicon and Intel)** and **Linux**. [Set up Bitter Browser](docs/browser.md#installing-bitter-browser) separately with a Chromium-based browser and Python 3.9 or later.
 
-### What it costs
-
-With all nine extensions and [Code Mode](#enabling-code-mode) on, the extra tool definitions and instructions cost about **1,900 input tokens per request**. That estimate comes from comparing the [first Codex request](benchmarks/prefix.mjs) on Pi 1.11.0 with and without Bitter Pi 1.3.0. Actual charges depend on your provider’s rates and prompt caching.
-
-Subagents make their own model requests. A background command can run without further model calls, but a completion notice can start a billable turn.
-
-On Unix, Agents and Jobs expose a private [session socket](docs/coordination.md#session-socket). A program running under your account can send a message to the current branch and start a billable turn, even when Pi is idle.
-
 ### Updating and removing
 
 **Removing Bitter Pi or disabling Checkpoints affects sessions with [encrypted OpenAI checkpoints](docs/context.md#switching-models).** If you reopen one without Checkpoints, Pi sees only a placeholder for the earlier history stored in the checkpoint. This also applies to sessions saved during a trial.
@@ -94,7 +86,7 @@ Ask Pi to delegate a task or run a command in the background. Completion notices
 
 Bash jobs run on Linux, macOS and other Unix-like systems with Bash, including WSL. JavaScript jobs run in Pi’s Code Mode and can call Pi tools and connected Model Context Protocol (MCP) servers without a model request for each step.
 
-Agents and Jobs share [four tools](docs/coordination.md) for listing tasks (`processes`), sending input (`send`), receiving messages and results (`wait`) and cancelling work (`stop`).
+Agents and Jobs share [four tools](docs/coordination.md) for listing tasks (`processes`), sending input (`send`), receiving messages and results (`wait`) and cancelling work (`stop`). On Unix, local programs can send messages to Pi through the [session socket](docs/coordination.md#session-socket).
 
 ### Conversation history
 
@@ -122,14 +114,17 @@ Bash can run a process in the background. It can’t, on its own, wake an idle P
 
 ## Performance
 
-A [Linux terminal test](benchmarks/README.md#terminal-responsiveness) measured how long Pi 1.10.0 took to open a 4.12 GB conversation with 1,800 compactions. Both configurations used Code Mode. No subagents or jobs were running.
+Each pair shows median times for **stock Pi → Pi with all nine extensions**. Both used the same saved sessions, Code Mode, scripted replies and Node’s default heap on a Core i7-13700K.
 
-| Configuration | First launch | Repeat launch (median of two) |
-| --- | ---: | ---: |
-| Pi alone | 7.35 s | 7.28 s |
-| Pi with all nine extensions (Bitter Pi 1.2.0 release candidate) | 7.69 s | 7.32 s |
+| Saved session | Reopen | Type six characters | Read, edit and verify a file |
+| --- | ---: | ---: | ---: |
+| Normal · 357 KB | 285 → 315 ms | 0.74 → 0.73 ms | 17 → 31 ms |
+| Big · 583 MB | 1.27 → 1.32 s | 0.74 → 0.75 ms | 149 → 155 ms |
+| Huge · 4.12 GB | 8.48 → 8.69 s | 0.85 → 0.79 ms | 2.60 → 2.68 s |
 
-With 760 subagents and 240 jobs running, the test released all 760 scripted replies at once. The longest wait for a screen update during that burst was 1.15 seconds (median of three runs). This excludes model and network latency.
+For the 4.12 GB session, starting Pi with `NODE_OPTIONS=--max-old-space-size=8192 pi` cut the file-change time to **1.41 → 1.43 s**. We used that setting for the stress test.
+
+**With 1,000 subagents and 240 jobs** in the same session, the terminal paused for up to **1.48 seconds** when the subagents replied together. All three [stress runs](benchmarks/README.md#stress-tests) finished with the expected results. Median typing delay returned to less than a millisecond.
 
 [Benchmarks and methodology](benchmarks/README.md) · [Model evaluations](evals/README.md) · [Changelog](CHANGELOG.md)
 

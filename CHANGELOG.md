@@ -2,7 +2,7 @@
 
 ## [1.5.0]
 
-- On Unix, each main Pi session running Agents or Jobs has a private [session socket](docs/coordination.md#session-socket). Its path appears in the session row of `processes()`. A local program running under your account can send a message to the current branch and wake an idle session. This can start a billable model turn.
+- On Unix, each main Pi session running Agents or Jobs has a private [session socket](docs/coordination.md#session-socket). Its path appears in the session row of `processes()`. A local program running under your account can send a message to the current branch and wake an idle session.
 
 ## [1.4.0]
 
@@ -33,13 +33,13 @@
 - History can reuse an export after edits to newer messages. Archive uses less memory for large exports and detects changes to exclusions even when the file size and timestamp stay the same. Store no longer copies the entire branch to list keys.
 - Browser batches event writes and can save large replies without decoding and re-encoding them. Cancelling a run stops recording even when another listener intercepts the abort event.
 - The Checkpoints extension avoids repeated history scans and cancels a request if it can’t restore a required encrypted checkpoint.
-- [CI](.github/workflows/ci.yml) checks the locked and latest Pi versions, verifies SDK usage and compares [terminal performance](benchmarks/README.md#what-ci-checks) with 1.1.2. Daily failures open a single tracking issue.
+- [CI](.github/workflows/ci.yml) checks the locked and latest Pi versions, verifies SDK usage and tests [terminal performance](benchmarks/README.md#what-ci-checks). Daily failures open a single tracking issue.
 
 ## [1.1.2]
 
 [System](docs/system.md#comparing-the-prompts) now tells the model it can inspect and control the user’s browser when access is enabled. It omits the sentence if Browser is unavailable or Code Mode already includes the full description.
 
-With all nine extensions and Code Mode enabled, the sentence added an estimated [16 tokens to the first input](benchmarks/README.md#request-size-and-shared-prefixes). The model still receives 15 tool declarations.
+With all nine extensions and Code Mode enabled, the sentence added an estimated [16 tokens to the first input](https://github.com/zenworr/bitter-pi/blob/v1.1.2/benchmarks/README.md#request-size-and-shared-prefixes). The model still receives 15 tool declarations.
 
 ## [1.1.1]
 
@@ -58,7 +58,7 @@ With all nine extensions and Code Mode enabled, the sentence added an estimated 
 
 [Set up Bitter Browser](docs/browser.md#installing-bitter-browser) to control access from the browser toolbar. Installing Bitter Pi alone doesn’t grant access.
 
-The [Browser benchmark](benchmarks/README.md#browser) compares how much text reaches the model for a preview, a summary and a file path.
+The [Browser benchmark](https://github.com/zenworr/bitter-pi/blob/v1.1.2/benchmarks/README.md#browser) compares how much text reaches the model for a preview, a summary and a file path.
 
 ## [1.0.3]
 
@@ -70,7 +70,7 @@ Pi describes the tools available to each agent, even when you load only some ext
 
 Tool descriptions distinguish messages from Bash input, explain which timeouts leave work running and clarify why a `ready` result doesn’t guarantee success. Tool names, arguments and defaults are unchanged.
 
-With all eight extensions enabled, the system prompt measured 592 tokens, down from 658. The more detailed tool definitions brought the complete first input from 3,642 to 3,730 tokens. These are [estimates](benchmarks/README.md#request-size-and-shared-prefixes) for Pi 1.10.0 with Code Mode enabled.
+With all eight extensions enabled, the system prompt measured 592 tokens, down from 658. The more detailed tool definitions brought the complete first input from 3,642 to 3,730 tokens. These are [estimates](https://github.com/zenworr/bitter-pi/blob/v1.0.2/benchmarks/README.md#request-size-and-cache-reuse) for Pi 1.10.0 with Code Mode enabled.
 
 ## [1.0.1]
 

@@ -9,7 +9,8 @@ CLI = ROOT / 'node_modules/.bin/pi'
 ANSI = re.compile(rb'\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[()][A-Z0-9]|\x1b[=>]')
 now = time.monotonic
 # Saved compactions, saved agent results, concurrent agents, Bash jobs. Plus one JavaScript job.
-CASES = {'smoke': (4, 16, 6, 7), 'ci': (256, 1024, 192, 63), 'stress': (1800, 8000, 760, 239)}
+SESSIONS = {'normal': (0, 0), 'big': (256, 1024), 'huge': (1800, 8000)}
+LOADS = {'smoke': (4, 16, 6, 7), 'stress': (*SESSIONS['huge'], 1000, 239)}
 
 
 def stats(values):
@@ -41,19 +42,17 @@ def resident(pid):
     return round(pages * os.sysconf('SC_PAGE_SIZE') / 2**20, 2)
 
 
-def run(home, scale, label, package):
+def run(home, scale, label, package, heap):
     cwd = home / 'project'
     (cwd / '.git').mkdir(parents=True)
     agent = home / 'agent'
     (agent / 'agents').mkdir(parents=True)
     (agent / 'agents/reader.md').write_text('---\ntools: read, bash\n---\nCheck the evidence.')
     (cwd / 'note.txt').write_text('OK\n')
-    cuts, retained, count, jobs = CASES[scale]
-    if label == 'stock' or label.startswith('idle-'):
-        count = jobs = 0
+    cuts, retained, count, jobs = LOADS[scale] if scale in LOADS else (*SESSIONS[scale], 0, 0)
     spec = dict(count=count, jobs=jobs, readers=max(0, count-min(20, count//2)), retained=retained, cuts=cuts)
     # Same installation and transform cache on repeat launches; never reuse a profile or session.
-    temp = home.parent / ('tmp-'+label)
+    temp = home.parent / f'{scale}-{label}'
     temp.mkdir(exist_ok=True)
     env = dict(PATH=os.environ['PATH'], HOME=str(home), TMPDIR=str(temp), PI_CODING_AGENT_DIR=str(agent),
                PI_CODING_AGENT_SESSION_DIR=str(home / 'sessions'), PI_OFFLINE='1', JITI_FS_CACHE=str(temp / 'jiti'),
@@ -66,10 +65,13 @@ def run(home, scale, label, package):
     session.parent.mkdir(parents=True)
     fixture = json.loads(subprocess.check_output(['node', HERE/'fixture.mjs',session,str(cuts),str(retained)],cwd=cwd,env=env))
     assert fixture['cuts'] == cuts and fixture['bytes'] == session.stat().st_size
-    if scale == 'stress':
+    if scale in ('huge', 'stress'):
         assert fixture['bytes'] >= 3_900_000_000 and fixture['entries'] >= 460000
-    cmd = ['node','--max-old-space-size=8192',CLI,'--offline','--session', session, '--no-approve','--no-context-files',
-           '--no-skills','--no-mcp','-e','builtin:codemode']
+    cmd = ['node']
+    if heap:
+        cmd.append(f'--max-old-space-size={heap}')
+    cmd.extend([CLI,'--offline','--session', session, '--no-approve','--no-context-files',
+                '--no-skills','--no-mcp','-e','builtin:codemode'])
     cmd.extend(['-e', HERE/'terminal.mjs','--provider','faux','--model','bench','--api-key','offline-test-only'])
     fd, slave = pty.openpty()
     resize(slave, 128)
@@ -147,11 +149,17 @@ def run(home, scale, label, package):
             os.write(fd,b'\x1b[1;5F')
         pump(.01)
 
-    try:
-        until(lambda:b'TERMINAL-READY:128' in buf,'bound terminal',120)
-        startup = (now()-start)*1000
-        for _ in range(10):
-            edit('initial')
+    def turn(prompt, answer):
+        buf.clear()
+        os.write(fd, prompt)
+        until(lambda: prompt in ANSI.sub(b'', buf), 'prompt echo')
+        elapsed = paint(b'\r', answer)
+        until(lambda: 'settled' in events, 'turn settlement')
+        assert not events['settled']['aborted']
+        return round(elapsed, 2)
+
+    def load():
+        buf.clear()
         os.write(fd,b'exercise')
         until(lambda:b'exercise' in buf, 'prompt echo')
         submitted = now()
@@ -176,17 +184,35 @@ def run(home, scale, label, package):
         while due <= end:
             delays.append((end-due)*1000)
             due += .1
+        return round((end-submitted)*1000, 2)
+
+    try:
+        until(lambda:b'TERMINAL-READY:128' in buf,'bound terminal',120)
+        startup = (now()-start)*1000
+        for _ in range(10 if count else 30):
+            edit('initial')
+        if count:
+            timings = {'workMs': load()}
+            assert {'unrelated','search','questions','branch','history','archive','browser'} <= events.keys()
+            assert events['settled']['links']==spec['readers'] and events['settled']['inodes']==1
+            for source in ('branch','history'):
+                assert events[source]['bytes'] > fixture['bytes']*.25
+                assert events[source]['rows'] >= fixture['entries'] - retained
+        else:
+            answer = turn(b'Summarize the report.', b'Report reviewed.')
+            assert events['work']['system'] == bool(package)
+            assert sorted(events['work']['indirect']) == (['browser','store_keys'] if package else [])
+            del events['settled']
+            timings = {'replyMs': answer, 'changeMs': turn(b'Update and verify the note.', b'Change verified.')}
         for _ in range(10):
             edit('after')
         done = events['settled']
         assert not done['aborted'] and done['done']==count and done['started']==count and done['asked']==count
-        assert ('agent_run' in events['work']['declarations']) == bool(package)
-        if count:
-            assert {'unrelated','search','questions','history','archive','browser'} <= events.keys()
-            assert done['links']==spec['readers'] and done['inodes']==1
-            assert events['history']['bytes'] > fixture['bytes']*.25
-            assert events['history']['rows'] >= fixture['entries'] - retained
-            assert (cwd/'note.txt').read_text()=='checked\n'
+        direct = {'read', 'bash', 'edit', 'write', 'codemode'}
+        if package:
+            direct.update({'agent_run','job_run','archive','session','compact','processes','send','wait','stop','history'})
+        assert set(events['work']['declarations']) == direct
+        assert (cwd/'note.txt').read_text()=='checked\n'
         os.write(fd,b'\x15')
         time.sleep(.10)
         os.write(fd,b'\x04')
@@ -208,8 +234,8 @@ def run(home, scale, label, package):
         assert not (cache.exists() and any(cache.iterdir())), 'exports or logs remain after exit'
         assert not list((home / '.cache/pi-global-memory').glob('read-*')), 'Archive view outlived the run'
         del fixture['id']
-        return dict(profile=label, scale=scale, **spec, fixture=fixture, startupMs=round(startup,2),
-                    workMs=round((end-submitted)*1000,2), cpuMs=round(cpu()-before_cpu,2), peakMiB=shutdown['peakMiB'],
+        return dict(profile=label, scale=scale, oldSpaceMiB=heap, **spec, fixture=fixture, startupMs=round(startup,2),
+                    **timings, cpuMs=round(cpu()-before_cpu,2), peakMiB=shutdown['peakMiB'],
                     lagMs=stats(done.pop('lag')), deadlineMs=stats(delays) if delays else None,
                     paintMs={k:{op:stats(v) for op,v in group.items()} for k,group in samples.items()},
                     events=events, exit=shutdown)
@@ -234,23 +260,20 @@ def pack(root, dest):
     return dest/'package'
 
 
-# Per-machine comparison with a fixed release prevents slow drift. The floor
-# avoids dividing by tiny timings. A hard ceiling still applies on a slow host.
-# Metric: ratio, floor (ci/stress), ceiling (ci/stress). Times in milliseconds.
-LIMITS = {
-    'startup': (1.25, (1300, 4000), (6000, 35000)),
-    'repeat': (1.25, (950, 4000), (5000, 35000)),
-    'work': (1.25, (900, 6000), (14000, 90000)),
-    'archive': (1.3, (300, 1800), (5000, 30000)),
-    'browser': (1.4, (60, 60), (900, 3000)),
-    'cpu': (1.18, (1800, 9000), (21000, 115000)),
-    'peakMiB': (1.12, (400, 4400), (1700, 7200)),
-    'groupMiB': (1.12, (400, 4400), (2000, 8200)),
-    'idlePaint': (1.6, (10, 20), (60, 120)),
-    'resize': (1.6, (50, 80), (180, 400)),
-    'busyPaint': (1.45, (160, 650), (1000, 4500)),
-    'loopStall': (1.4, (160, 700), (900, 4000)),
-    'p95Deadline': (1.45, (160, 750), (1100, 5000)),
+# Allow the larger of a proportional and a fixed overhead, up to a hard ceiling.
+# First launch includes the one-time TypeScript transform, even for a tiny file.
+# Metric: ratio, fixed overhead, ceiling. Times are in milliseconds.
+OVERHEAD = {
+    'startup': (1.25, 1000, 35000), 'repeat': (1.25, 250, 35000),
+    'reply': (1.5, 100, 2500), 'change': (1.5, 150, 4000),
+    'idlePaint': (1.6, 20, 120), 'resize': (1.6, 80, 400),
+    'cpu': (1.18, 350, 45000), 'peakMiB': (1.12, 210, 7200),
+}
+# Stock Pi cannot run the load. Check absolute limits for the whole workload.
+STRESS = {
+    'startup': 35000, 'repeat': 35000, 'work': 60000, 'archive': 10000, 'browser': 500,
+    'cpu': 85000, 'peakMiB': 7200, 'groupMiB': 8200, 'idlePaint': 20, 'resize': 80,
+    'busyPaint': 4500, 'loopStall': 4000, 'p95Deadline': 5000,
 }
 
 
@@ -260,25 +283,30 @@ def measures(rows):
         return statistics.median(read(r) for r in rows)
     def idle(r, ops):
         return max(r['paintMs'][k][op]['median'] for k in ('initial', 'after') for op in ops)
-    return dict(startup=first['startupMs'], repeat=statistics.median(r['startupMs'] for r in repeat),
-                work=typical(lambda r:r['workMs']), cpu=typical(lambda r:r['cpuMs']),
+    common = dict(startup=first['startupMs'], repeat=statistics.median(r['startupMs'] for r in repeat),
+                  cpu=typical(lambda r:r['cpuMs']), peakMiB=max(r['peakMiB'] for r in rows),
+                  idlePaint=typical(lambda r:idle(r, ('type','edit','scroll'))),
+                  resize=typical(lambda r:idle(r, ('resize',))))
+    if not first['count']:
+        return dict(**common, reply=typical(lambda r:r['replyMs']), change=typical(lambda r:r['changeMs']))
+    return dict(**common, work=typical(lambda r:r['workMs']), groupMiB=typical(lambda r:r['events']['search']['groupMiB']),
                 archive=typical(lambda r:r['events']['archive']['ms']), browser=typical(lambda r:r['events']['browser']['ms']),
-                peakMiB=max(r['peakMiB'] for r in rows), groupMiB=typical(lambda r:r['events']['search']['groupMiB']),
-                idlePaint=typical(lambda r:idle(r, ('type','edit','scroll'))),
-                resize=typical(lambda r:idle(r, ('resize',))),
                 busyPaint=typical(lambda r:max(t['max'] for k,v in r['paintMs'].items()
                                                if k not in ('initial','after') for t in v.values())),
                 loopStall=typical(lambda r:r['lagMs']['max']), p95Deadline=typical(lambda r:r['deadlineMs']['p95']))
 
 
 def gate(scale, runs):
-    base, current = (measures(runs[k]) for k in ('reference', 'candidate'))
-    assert base.keys() == current.keys() == LIMITS.keys()
-    i = int(scale == 'stress')
+    current = measures(runs['bitter'])
+    limits = STRESS
+    if 'stock' in runs:
+        base = measures(runs['stock'])
+        limits = {k:min(ceiling, max(base[k]+extra, base[k]*ratio)) for k, (ratio, extra, ceiling) in OVERHEAD.items()}
+    assert current.keys() == limits.keys()
     failures = []
-    for key, (ratio, floor, ceiling) in LIMITS.items():
-        limit = min(ceiling[i], max(floor[i], base[key]*ratio))
-        print(f'{key}: {current[key]:.2f}, reference {base[key]:.2f}, limit {limit:.2f}', file=sys.stderr)
+    for key, limit in limits.items():
+        control = f", stock {base[key]:.2f}" if 'stock' in runs else ''
+        print(f'{scale} {key}: {current[key]:.2f}{control}, limit {limit:.2f}', file=sys.stderr)
         if not 0 < current[key] <= limit:
             failures.append(key)
     if failures:
@@ -286,35 +314,40 @@ def gate(scale, runs):
 
 
 def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument('scale', choices=CASES, default='ci', nargs='?')
-    parser.add_argument('--reference',type=Path,help='also run the same workload on another source checkout')
-    parser.add_argument('--stock',action='store_true',help='compare first and repeat launches of Pi alone and idle Bitter Pi')
-    parser.add_argument('--check',action='store_true',help='compare three pairs with a fixed reference')
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('workload', choices=['compare', *LOADS])
+    parser.add_argument('--heap-mib', type=int, help='set Node old space in MiB (default: Node setting for compare, 8192 for stress)')
+    parser.add_argument('--check', action='store_true', help='enforce timing and memory budgets')
     args = parser.parse_args()
+    if args.heap_mib is None and args.workload == 'stress':
+        args.heap_mib = 8192
+    if args.heap_mib is not None and args.heap_mib < 1:
+        parser.error('--heap-mib must be positive')
     if not __debug__:
         parser.error('run without -O: assertions verify the workload')
-    if args.check and (not args.reference or args.scale=='smoke'):
-        parser.error('--check needs --reference and either ci or stress')
+    if args.check and args.workload == 'smoke':
+        parser.error('--check needs compare or stress')
     with tempfile.TemporaryDirectory() as d:
         data = Path(d)
-        if args.scale=='stress':
+        if args.workload != 'smoke':
             assert shutil.disk_usage(data).free > 10*1024**3, 'use a disk-backed TMPDIR with 10 GiB free'
-        packages = {}
-        if args.reference:
-            packages['reference']=pack(args.reference, data/'reference')
-        packages['candidate']=pack(ROOT,data/'candidate')
-        if args.stock:
-            packages = {'stock':None, **{'idle-'+k:v for k,v in packages.items()}, **packages}
-        runs = {k:[] for k in packages}
-        for n in range(3 if args.check else 2 if args.stock else 1):
-            for label in (reversed(packages) if n%2 else packages):
-                with tempfile.TemporaryDirectory(dir=d) as h:
-                    row=run(Path(h),args.scale,label,packages[label])
-                    runs[label].append(row)
-                    print(json.dumps({**row,'run':n+1},separators=(',',':')),flush=True)
-        if args.check:
-            gate(args.scale, runs)
+        packages = {'bitter':pack(ROOT, data/'bitter')}
+        versions = dict(node=subprocess.check_output(['node','-v'],text=True).strip(),
+                        pi=json.loads((ROOT/'node_modules/@earendil-works/pi-coding-agent/package.json').read_text())['version'],
+                        bitter=json.loads((packages['bitter']/'package.json').read_text())['version'])
+        if args.workload == 'compare':
+            packages = {'stock':None, **packages}
+        for scale in SESSIONS if args.workload == 'compare' else [args.workload]:
+            runs = {k:[] for k in packages}
+            for n in range({'smoke':1, 'stress':3, 'compare':6}[args.workload]):
+                for label in (reversed(packages) if n%2 else packages):
+                    with tempfile.TemporaryDirectory(dir=d) as h:
+                        row = run(Path(h), scale, label, packages[label], args.heap_mib)
+                        runs[label].append(row)
+                        print(json.dumps({**row,'run':n+1,'versions':versions},separators=(',',':')),flush=True)
+            assert all(row['fixture'] == runs['bitter'][0]['fixture'] for rows in runs.values() for row in rows)
+            if args.check:
+                gate(scale, runs)
 
 
 if __name__ == '__main__':
