@@ -547,11 +547,12 @@ it('cold resumes two branches from the same saved answer without crossing their 
   expect(read(left)).not.toContain('answer three');
 });
 
-it('a parked branch can dispose without closing the resumed child’s Pi resources', async () => {
+it.each(['disk', 'memory'])('a parked branch cannot close the resumed child’s Pi resources (%s)', async parent => {
   const t = await setup(), job = trackJobs();
   const { id } = await t.agent();
   const base = t.parent.sessionManager.getLeafId()!;
-  await t.restart();
+  await t.restart(parent === 'memory' ? SessionManager.inMemory(t.cwd,
+    { parentSession: t.parent.sessionFile }, t.parent.sessionManager.getBranch()) : undefined);
   await t.agent('left', id);
   const left = job().session!;
   await t.parent.navigateTree(base);

@@ -63,9 +63,9 @@ async function sessions({ ctx, job, settings, resumeFile, cwd }: ChildOptions) {
     if (!model || !ctx.modelRegistry.hasConfiguredAuth(model))
       throw Error(`Could not restore model ${selected.provider}/${selected.id}.`);
   }
-  if (!location) return { manager: old };
   // Keep the agent ID, not the Pi session ID: disposal of the old session
   // must not close providers or transcripts belonging to the copy.
+  if (!location) return { manager: SessionManager.inMemory(old.getCwd(), undefined, old.getEntries()) };
   return { manager: SessionManager.create(old.getCwd(), location, { parentSession }), source: old };
 }
 
