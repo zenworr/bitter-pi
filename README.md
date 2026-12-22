@@ -30,13 +30,13 @@ pi -e git:github.com/zenworr/bitter-pi
 
 For example, ask Pi to run your tests as a background job and notify you when they finish. Open `/jobs` to follow the output.
 
-To install all nine extensions for future sessions:
+Exit the trial before installing all nine extensions for future sessions:
 
 ```sh
 pi install git:github.com/zenworr/bitter-pi
 ```
 
-Use `pi config` to choose which extensions to load. Start Pi or run `/reload` to apply changes. **Reloading stops running subagents and jobs and clears job logs.**
+Use `pi config` to choose which extensions to load, then start `pi` without `-e`. For later changes, run `/reload`. **Reloading stops running subagents and jobs and clears job logs.**
 
 Browser access is available on **macOS (Apple Silicon and Intel)** and **Linux**. [Set up Bitter Browser](docs/browser.md#installing-bitter-browser) separately with a Chromium-based browser and Python 3.9 or later.
 
@@ -64,6 +64,8 @@ To enable it by default, add `"+codemode"` to the `defaultTools` array in `~/.pi
 { "defaultTools": ["+codemode"] }
 ```
 
+If `defaultTools` is intentionally empty (`[]`), use `["codemode"]` instead. `["+codemode"]` also enables Pi’s default tools.
+
 ### Loading selected extensions
 
 To load only Agents and Jobs, put this entry in the `packages` array in `~/.pi/agent/settings.json`, replacing any existing Bitter Pi entry:
@@ -75,7 +77,7 @@ To load only Agents and Jobs, put this entry in the `packages` array in `~/.pi/a
 }
 ```
 
-Choose from the [extension filenames](extensions), then start Pi or run `/reload`.
+See [all extension filenames](extensions).
 
 ## Usage
 
@@ -102,7 +104,7 @@ You can [exclude private sessions from Archive](docs/archive.md#exclusions). Thi
 
 Open **Bitter Browser** in the browser toolbar, choose a duration and switch on access. You can [turn it off](docs/browser.md#access-and-privacy) at any time.
 
-**While access is on, any program running under your operating system account can read private pages and act on sites where you’re signed in.**
+**While access is on, any program running under your operating system account can read sensitive page content and act on sites where you’re signed in.**
 
 ## Design
 
