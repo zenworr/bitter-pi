@@ -30,13 +30,12 @@ The paths below refer to these directories, not the working directory.
 
 // Only replace known Pi instructions. Keep new guidelines and extension contributions.
 const defaults = new Map([
-  ['read', 'Use read to examine files instead of cat or sed.'],
-  ['write', 'Use write only for new files or complete rewrites.'],
-  ['edit', 'Use edit for targeted changes. Batch changes to one file in a single call.'],
-  ['codemode', 'Use codemode to batch independent tool calls (Promise.allSettled), chain them, or filter large output, instead of many separate calls.'],
+  ['Use read to examine files instead of cat or sed.', 'read'],
+  ['Use write only for new files or complete rewrites.', 'write'],
+  ['Use edit for targeted changes. Batch changes to one file in a single call.', 'edit'],
+  ['Each edits[].oldText must exactly and uniquely match the original file. Keep matches short and non-overlapping; merge nearby changes without including large unchanged regions.', 'edit'],
+  ['Use codemode to batch independent tool calls (Promise.allSettled), chain them, or filter large output, instead of many separate calls.', 'codemode'],
 ]);
-const editGuideline = 'Each edits[].oldText must exactly and uniquely match the original file. Keep matches short and non-overlapping; merge nearby changes without including large unchanged regions.';
-export const editConstraint = 'Each edits[].oldText must match exactly once in the original file. Matches must not overlap.';
 const snippets: Record<string, string> = {
   read: 'Read file contents', bash: 'Execute bash commands (ls, grep, find, etc.)',
   edit: 'Make precise file edits with exact text replacement, including multiple disjoint edits in one call',
@@ -107,10 +106,8 @@ function capabilities(pi: ExtensionAPI, options: Options, child: boolean) {
     const snippet = options.toolSnippets[name];
     if (snippet && (!builtin || snippet !== snippets[name])) parts.push(`${name}: ${snippet}`);
     for (const rule of options.toolGuidelines[name] ?? []) {
-      if (builtin && rule === defaults.get(name)) continue;
-      if (builtin && name === 'edit' && rule === editGuideline) {
-        rules.add(editConstraint);
-      } else rules.add(rule.trim());
+      if (builtin && defaults.get(rule) === name) continue;
+      rules.add(rule.trim());
     }
   }
   if (child) for (const rule of options.promptGuidelines) rules.add(rule.trim());

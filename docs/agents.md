@@ -30,6 +30,10 @@ With `pi --no-session`, subagent conversations stay in memory even if a profile 
 
 When Pi saves the main session, top-level results survive a restart even if you don’t save the subagent conversations. To read a saved transcript, Pi needs the subagent’s session file at the recorded position. To resume, the original profile must also be available and still allow the original model.
 
+A **warm resume** continues a conversation still in memory. It appends to the same file if there is one. If you return to an earlier branch of the main session, you can still see the earlier result, but you can’t resume from that point if the subagent has already advanced in the same file.
+
+A **cold resume** reopens a saved conversation after eviction from memory, an extension reload or a restart. Each cold resume creates one additional file containing a full copy of the saved conversation. Pi appends new messages to the copy and keeps the original, so another branch can resume from the original position.
+
 ## Tool reference
 
 ### `agent_run`
@@ -119,11 +123,13 @@ Set `isolated` and `inherit_context` when launching a new agent. Resuming ignore
 | --- | --- |
 | `tools` | Built-in tools as a list or comma-separated string. Default: `read`, `bash`, `edit`, `write`, `grep`, `find`, `ls`. |
 | `extensions`, `skills` | Set either to `false` to disable it. Extensions can add tools beyond the `tools` list. |
-| `disallowed_tools` | Exclude tools by name, including extension tools. Excluding `wait` disables it for both agents and jobs. |
+| `disallowed_tools` | Exclude tools by exact name, including extension tools. Wildcards and retired tool names disable the profile. Excluding `wait` disables it for both agents and jobs. |
 | `allowed_subagents` | Allow delegation to named profiles, such as `[reviewer]`, or `all`. Custom profiles can’t delegate by default. |
 | `persist_session` | Save the conversation to disk. Defaults to `rememberAgents` for agents launched directly by the main session and `false` for all others. |
 
 `tools: []` removes only built-in tools. Non-isolated agents retain peer communication by default even with `extensions: false`.
+
+Pi’s `--exclude-tools` option accepts patterns. For example, `--exclude-tools 'job_*'` excludes `job_run` but leaves the shared `processes`, `send`, `wait` and `stop` tools available.
 
 ## Settings
 

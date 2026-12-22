@@ -1,4 +1,3 @@
-import { legacyExcludes } from '../shared/exclusions.ts';
 import { isDeepStrictEqual } from 'node:util';
 import { registerSessionResourceCleanup } from '@earendil-works/pi-ai';
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
@@ -28,7 +27,7 @@ export default function agents(pi: ExtensionAPI) {
   });
   app.refresh = panel.schedule;
   let tool = launch(app);
-  if (!legacyExcludes.has(tool.name)) pi.registerTool(tool);
+  pi.registerTool(tool);
   registerNotices(pi, noticeType);
   // Parked, file-backed sessions expire after ten minutes. No timer for a running fleet.
   function expire() {
@@ -60,7 +59,7 @@ export default function agents(pi: ExtensionAPI) {
       app.refresh = () => {};
       void app.close().catch(console.error);
     });
-    if (reload && !legacyExcludes.has(tool.name)) {
+    if (reload) {
       app.reload(ctx);
       const updated = launch(app);
       if (updated.description !== tool.description || !isDeepStrictEqual(updated.parameters, tool.parameters)) {

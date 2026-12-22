@@ -58,19 +58,21 @@ async function fixture(t, { suite = false, link = false, mode, before, after, cu
 const intro = /^You are a coding agent running inside Pi\./;
 const hook = change => pi => { pi.on('before_agent_start', ({ systemPromptOptions }) => change(systemPromptOptions)); };
 
-test('standalone System keeps Pi context, documentation and edit constraints, without advertising other extensions', async t => {
+test('standalone System keeps Pi context and documentation, leaving edit constraints to the tool', async t => {
   const prompt = await fixture(t, { before: hook(o => {
     o.contextFiles.push({ path: '/project/AGENTS.md', content: 'Project policy.' });
     o.skills.push({ name: 'review', description: 'Review changes.', filePath: '/review/SKILL.md' });
     o.appendSystemPrompt = 'Appended policy.';
     o.sections.local = 'Local section.';
   }) });
-  const { text, tools } = await prompt();
+  const { text, tools, declarations } = await prompt();
   assert.match(text, intro);
   assert.deepEqual(tools, ['read', 'bash', 'edit', 'write']);
   for (const s of [getReadmePath(), getDocsPath(), getExamplesPath(), 'docs/extensions.md', 'examples/extensions/',
-    'Project policy.', 'Appended policy.', 'Local section.', '/review/SKILL.md', '<model>', '<cwd>', 'match exactly once', 'must not overlap']) assert(text.includes(s), s);
-  assert.doesNotMatch(text, /Use read|Use edit|Use write|Code Mode|Subagents|Background|compaction|across projects|browser/i);
+    'Project policy.', 'Appended policy.', 'Local section.', '/review/SKILL.md', '<model>', '<cwd>']) assert(text.includes(s), s);
+  const edit = declarations.find(t => t.name === 'edit');
+  assert.match(edit.parameters.properties.edits.items.properties.oldText.description, /unique.*must not overlap/);
+  assert.doesNotMatch(text, /oldText|Use read|Use edit|Use write|Code Mode|Subagents|Background|compaction|across projects|browser/i);
 });
 
 test('the full package tracks tool selection across runs without patching unchanged prompts', async t => {
@@ -193,11 +195,12 @@ test('preserves third-party snippets, guidelines and sections, even from later h
       o.sections.docs = 'Local docs.';
       o.promptGuidelines.push('Local rule.', 'Local rule.');
       o.toolGuidelines.read.push('Read policy.');
+      o.toolGuidelines.edit.push('Edit policy.');
       o.toolSnippets.read = 'Read the remote workspace.';
     }),
   });
   const { text } = await prompt();
-  for (const s of ['session: List meetings', 'Private calendar.', 'Local rule.', 'Read policy.', 'read: Read the remote workspace.', 'Local docs.']) assert.equal(text.split(s).length, 2, s);
+  for (const s of ['session: List meetings', 'Private calendar.', 'Local rule.', 'Read policy.', 'Edit policy.', 'read: Read the remote workspace.', 'Local docs.']) assert.equal(text.split(s).length, 2, s);
   assert.doesNotMatch(text, /automatic compaction|Pi manual/);
   assert.doesNotMatch((await prompt(['read'])).text, /List meetings|Private calendar/);
 });

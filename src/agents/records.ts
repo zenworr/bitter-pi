@@ -28,12 +28,7 @@ export function summary(r: RecordData, result = true) {
   };
 }
 
-// Never reopen a historical checkout or RPC-only grant in the parent's environment.
-// Such records remain available for read-only results and history.
-export function resumable(r: RecordData) {
-  const old = r as RecordData & { worktreeLost?: boolean; cwd?: string; disallowedTools?: string[] };
-  return !old.worktreeLost && !old.cwd && !old.disallowedTools?.length && !!(r.sessionFile || (isLive(r) && r.session));
-}
+export const resumable = (r: RecordData) => !!(r.sessionFile || (isLive(r) && r.session));
 
 export function snapshot(j: Job): RecordData {
   const { id, type, status, description, handle, startedAt, completedAt, limit, error, result, earlierAnswers, partial,
@@ -89,7 +84,7 @@ export class Records {
         this.saved.set(r.id, r);
         this.lost.delete(r.id);
         if (active(r)) checkpoints.add(r.id); else checkpoints.delete(r.id);
-        if ((r.background || r.notify) && !live.has(r.id) && (active(r) || r.stopReason === 'session_end')) this.lost.add(r.id);
+        if (r.notify && !live.has(r.id) && (active(r) || r.stopReason === 'session_end')) this.lost.add(r.id);
       } else if (e.type === 'custom_message' && e.customType === noticeType) {
         const d = e.details as { id: string; others?: {id: string}[]; lostWork?: boolean };
         if (d?.lostWork) for (const { id } of [d, ...(d.others ?? [])]) this.lost.delete(id);
@@ -145,10 +140,10 @@ export class Records {
     const content = records.map(r => JSON.stringify({
       agent: r.handle ?? r.type, id: r.id, state: r.status, stopReason: 'session_end',
       truncated: r.result || r.earlierAnswers?.length ? true : undefined,
-      resumable: !!r.sessionFile && resumable(r) && existsSync(r.sessionFile),
+      resumable: !!r.sessionFile && existsSync(r.sessionFile),
     })).join('\n');
-    const [first, ...others] = records.map(({ id, type, description, status }) => ({ id, type, description, status, lostWork: true }));
+    const [first, ...others] = records.map(({ id, description }) => ({ id, description }));
     this.lost.clear();
-    return { message: { customType: noticeType, content, display: true, details: { ...first, others } } };
+    return { message: { customType: noticeType, content, display: true, details: { lostWork: true, ...first, others } } };
   }
 }

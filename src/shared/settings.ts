@@ -24,7 +24,7 @@ export function settings(cwd: string, trusted: boolean): Settings {
     maxConcurrent: integer('maxConcurrent', 1, 1024, defaultMaxConcurrent),
     maxSubagentDepth: integer('maxSubagentDepth', 0, 16, 2),
     headlessWaitMinutes: integer('headlessWaitMinutes', 0, 1440, 0),
-    widgetMode: get('widgetMode', v => v === 'all' || v === 'background' ? 'all' : v === 'off' ? v : undefined) ?? 'all',
+    widgetMode: get('widgetMode', v => v === 'all' || v === 'off' ? v : undefined) ?? 'all',
     rememberAgents: get('rememberAgents', flag) ?? true,
     showModel: get('showModel', flag) ?? false,
     showCost: get('showCost', flag) ?? false,

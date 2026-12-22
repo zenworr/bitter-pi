@@ -185,7 +185,7 @@ it.each([true, false])('System describes only the append child’s own tools (is
 });
 
 it.each([true, false])(
-  'keeps policy, docs and edit constraints without discovered extensions (isolated: %s)',
+  'keeps policy and docs without repeating edit constraints (isolated: %s)',
   async isolated => {
     const { script } = await setup({}, true);
     let content = '';
@@ -196,7 +196,7 @@ it.each([true, false])(
     });
     expect(content).toContain('Parent-only policy.');
     expect(content).toContain('docs/extensions.md');
-    expect(content.match(/oldText/g)).toHaveLength(1);
+    expect(content).not.toContain('oldText');
     expect(content).not.toContain('Subagents are separate');
   }
 );

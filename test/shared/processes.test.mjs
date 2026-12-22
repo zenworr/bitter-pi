@@ -96,9 +96,6 @@ test('branch membership covers retired senders and manager anchors without index
   sm.getEntry = id => { assert.equal(id, 'old'); return { id, parentId: 'unneeded' }; };
   hub.jobs.navigate = ids => assert.deepEqual(ids, new Set(['job','old']));
   await emit('session_tree');
-  sm.getBranch = () => entries;
-  hub.jobs = { navigate(ids) { assert.deepEqual(ids, new Set(entries.map(e => e.id))); } };
-  await emit('session_tree');
 });
 
 test('concurrent completions check a divergent leaf once, without masking a veto or later navigation', async t => {
@@ -127,7 +124,7 @@ test('concurrent completions check a divergent leaf once, without masking a veto
 
 test('opaque IDs with slashes are not parents: use Pi nested-call events for history and process anchors', async t => {
   const { hub, sm, pi, ctx, tools, emit } = fixture(t);
-  registerHistory(pi, ctx, { current: async (call, _, signal, owner) => ({ path: owner || 'direct', count: call.length }) });
+  registerHistory(pi, ctx, { current: async owner => ({ path: owner || 'direct', count: owner.length }) });
   sm.getLeafEntry = () => ({ type: 'message', id: 'request', message: { role: 'assistant', content: [{ type: 'toolCall', id: 'a/b' }] } });
   sm.getLeafId = () => 'later';
   await emit('tool_call', { toolCallId: 'a/b' });
@@ -138,7 +135,7 @@ test('opaque IDs with slashes are not parents: use Pi nested-call events for his
   assert.equal(hub.position('a/1'), 'later');
   const result = await tools.history.execute('a/b/1', {});
   assert.deepEqual(result.content, []);
-  assert.deepEqual(result.structuredContent, { path: 'a/b', count: 'a/b/1'.length });
+  assert.deepEqual(result.structuredContent, { path: 'a/b', count: 'a/b'.length });
   await emit('tool_execution_end', nested);
   await emit('turn_start');
   const previous = sm.getLeafEntry();
@@ -155,32 +152,19 @@ test('opaque IDs with slashes are not parents: use Pi nested-call events for his
   }
 });
 
-test('an independently loaded older Inbox or wait can still register and consume a message', async () => {
-  const box = new Inbox(), line = { id: 'a' };
-  box.indexReader = undefined; // Only the original readers Set is shared.
-  const pending = wait({ box }, { messageFrom: line.id, timeout_ms: 500 }, () => ({ line }), new Set());
-  box.post(line, { input: 'new wait' });
-  assert.equal((await pending).message.input, 'new wait');
-  assert.equal(box.readers.size, 0);
-  const next = new Inbox();
-  let received;
-  const legacy = () => {
-    const item = next.first(line.id);
-    received = item.message.input;
-    next.remove(item);
-  };
-  next.readers.add(legacy);
-  next.post(line, { input: 'old wait' });
-  next.readers.delete(legacy);
-  assert.equal(received, 'old wait');
-});
-
-test('legacy History callbacks still receive raw nested and top-level call IDs', async t => {
-  const { pi, ctx, tools, emit } = fixture(t);
-  registerHistory(pi, ctx, { current: async call => ({ path: call, count: 1 }) });
-  const nested = { toolName: 'history', toolCallId: 'script/1', parentToolCallId: 'script' };
-  await emit('tool_execution_start', nested);
-  for (const id of ['direct', 'script/1']) assert.equal((await tools.history.execute(id, {})).structuredContent.path, id);
+test('a pending reader leaves mail from another branch queued until navigation', async () => {
+  const box = new Inbox(), moves = new Set(), source = { id: 'hidden', away: true };
+  const pending = wait({ box }, {}, () => undefined, moves);
+  const first = box.first;
+  box.first = () => assert.fail('inactive mail must not be offered to readers');
+  try { box.post(source, { input: 'parked' }); }
+  finally {
+    box.first = first;
+    source.away = false;
+    for (const moved of moves) moved();
+  }
+  assert.equal((await pending).message.input, 'parked');
+  assert.equal(box.queued.size, 0);
 });
 
 test('bulk admission yields between groups without waiting for launched tasks', async () => {

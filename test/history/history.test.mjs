@@ -29,7 +29,7 @@ function setup(t, ms) {
   return { sm, files, get, start };
 }
 
-test('legacy Agents registrars pass raw call IDs and retain separate path lifetimes', async (t) => {
+test('History keeps script and direct exports separate when the script ID contains slashes', async (t) => {
   const ctx = { sessionManager: SessionManager.inMemory() };
   ctx.sessionManager.appendMessage(user('message'));
   let current;
@@ -49,8 +49,8 @@ test('legacy Agents registrars pass raw call IDs and retain separate path lifeti
   await emit('session_start');
   const code = { toolName: 'codemode', toolCallId: 'outer/code' };
   await emit('tool_execution_start', code);
-  const direct = await current('direct', ctx, undefined);
-  const nested = await current('outer/code/1', ctx, undefined);
+  const direct = await current('', ctx);
+  const nested = await current(code.toolCallId, ctx);
   await emit('tool_execution_end', code);
   await missing(nested.path);
   await access(direct.path);

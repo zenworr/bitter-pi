@@ -48,13 +48,10 @@ export async function wait(
   const result = Promise.withResolvers<Result>();
   const bare = !Object.keys(args).length;
   let settled = false;
-  let unindex: (() => void) | undefined;
-  function unlisten() {
-    if (box!.readers.delete(check)) unindex?.();
-  }
+  let unlisten: (() => void) | undefined;
   const abort = (error: unknown) => {
     settled = true;
-    unlisten();
+    unlisten?.();
     result.reject(error);
   };
   const interrupt = () => abort(Error('Wait interrupted by user steering.'));
@@ -75,7 +72,7 @@ export async function wait(
     const closed = messageFrom !== undefined && (!bound || bound.away || bound.done || bound.cancelled);
     if (!item && !closed && !expired) return;
     settled = true;
-    unlisten();
+    unlisten?.();
     if (item) {
       box!.remove(item);
       result.resolve({ event: 'ready', message: item.message });
@@ -102,11 +99,7 @@ export async function wait(
     if (timeout_ms === 0) await setImmediate();
     return result.promise;
   }
-  if (!targets) {
-    // The other extension may have supplied an older Inbox with just the Set.
-    unindex = box.indexReader?.(messageFrom, check);
-    box.readers.add(check);
-  }
+  if (!targets) unlisten = box.listen(messageFrom, check);
   if (bare) box.bare.add(interrupt);
   // A pending promise alone cannot keep a headless Pi process alive.
   const timer = later(() => check(true), timeout_ms ?? Infinity, true);

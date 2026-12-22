@@ -1,4 +1,3 @@
-import { exclusions } from '../shared/exclusions.ts';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { getAgentDir, parseFrontmatter } from '@earendil-works/pi-coding-agent';
@@ -10,7 +9,9 @@ export { settings } from '../shared/settings.ts';
 export const builtins = ['read', 'bash', 'edit', 'write', 'grep', 'find', 'ls'];
 const exact = (id: unknown): id is string => typeof id === 'string' && /^[^/\s*?,]+(?:\/[^/\s*?,]+)+$/.test(id);
 const fields = new Set(['name', 'description', 'enabled', 'model', 'thinking', 'tools', 'disallowed_tools', 'extensions',
-  'skills', 'allowed_subagents', 'prompt_mode', 'persist_session', 'inherit_context', 'run_in_background', 'isolated']);
+  'skills', 'allowed_subagents', 'prompt_mode', 'persist_session', 'inherit_context', 'isolated']);
+const retired = new Set(['glob', 'multiedit', 'recall', 'memory_search', 'agent', 'agent_history', 'parent_history',
+  'agent_result', 'agent_steer', 'agent_stop', 'job_cancel', 'job_list', 'job_read', 'job_watch']);
 
 function parse(name: string, path: string, fm: Record<string, unknown>, body: string): Profile {
   // Never ignore a misspelled or retired permission field and grant the defaults instead.
@@ -32,11 +33,10 @@ function parse(name: string, path: string, fm: Record<string, unknown>, body: st
   // A retired shorthand in a denylist must not become an ineffective literal.
   for (const t of denied ?? []) {
     const lower = t.toLowerCase();
-    if (!/^[\w.-]+$/.test(t) || ['glob', 'multiedit', 'recall', 'memory_search'].includes(lower) ||
+    if (!/^[\w.-]+$/.test(t) || retired.has(lower) ||
         (t !== lower && (builtins.includes(lower) || lower === 'powershell')) ||
         (t.startsWith('mcp__') && !t.slice(5).includes('__'))) throw Error(`Expected exact disallowed tool name: ${t}`);
   }
-  bool('run_in_background'); // Accepted in existing profile files; launches are asynchronous.
   const model = fm.model;
   if (model !== undefined && !exact(model) && !(Array.isArray(model) && model.length && model.every(exact)))
     throw Error('Expected a provider/model ID or non-empty list of IDs');
@@ -46,7 +46,7 @@ function parse(name: string, path: string, fm: Record<string, unknown>, body: st
   return {
     name, path, prompt: body.trim(), enabled: bool('enabled') ?? true,
     description: typeof fm.description === 'string' ? fm.description : name, promptMode: fm.prompt_mode ?? 'replace',
-    tools, disallowedTools: denied && exclusions(denied), extensions: bool('extensions') ?? true, skills: bool('skills') ?? true,
+    tools, disallowedTools: denied, extensions: bool('extensions') ?? true, skills: bool('skills') ?? true,
     allowedSubagents: fm.allowed_subagents === 'all' ? 'all' : list('allowed_subagents'),
     model: Array.isArray(model) ? [...new Set(model)] : model, thinking: fm.thinking as Profile['thinking'],
     persistSession: bool('persist_session'), inheritContext: bool('inherit_context'),

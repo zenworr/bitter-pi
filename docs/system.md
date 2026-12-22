@@ -2,7 +2,9 @@
 
 The System extension replaces Pi’s default system prompt. It describes the available tools and leaves decisions about delegation, tool use and context management to the model.
 
-System keeps project instructions, skills and guidance from other extensions. Changes to the tools take effect immediately. System refreshes the prompt the next time Pi starts a run.
+System keeps project instructions, skills and guidance from other extensions. Tool changes take effect immediately. System refreshes the prompt the next time Pi starts a run.
+
+Tool definitions carry their own instructions. For example, the `edit` tool specifies how text must match and which edits can be combined in one call.
 
 ## Configuration
 
@@ -17,7 +19,7 @@ To keep Pi’s default prompt, disable `extensions/system.ts` in `pi config` and
 
 ## Comparing the prompts
 
-Excerpts from Pi 1.10.0 with Code Mode and the other Bitter Pi extensions enabled. Both configurations expose the same tools.
+Excerpts from Pi 1.11.0 with Code Mode and the other Bitter Pi extensions enabled. Both configurations expose the same tools.
 
 | Pi’s original system prompt | Bitter Pi’s system prompt |
 | --- | --- |

@@ -1,4 +1,3 @@
-import { legacyExcludes } from './exclusions.ts';
 import { CACHE_WARMING_MINIMUM_EXPECTED_SAVINGS, registerSessionResourceCleanup, type JsonObject } from '@earendil-works/pi-ai';
 import {
   DEFAULT_MAX_BYTES,
@@ -23,7 +22,7 @@ type Jobs = {
   expectsNotice(): boolean;
   target(id: string, who: Lineage): Target | undefined;
   rows(who: Lineage): Iterable<object>;
-  anchors?(): Iterable<string>;
+  anchors(): Iterable<string>;
   navigate(path: Set<string>): Promise<void>;
   install(pi: ExtensionAPI, who: () => Lineage): void;
 };
@@ -117,7 +116,7 @@ export class Processes {
       moved: () => this.moved(),
       drain: () => this.agents?.drain() ?? Promise.resolve(),
     });
-    for (const tool of this.tools(() => this.root, this.files)) if (!legacyExcludes.has(tool.name)) pi.registerTool(tool);
+    for (const tool of this.tools(() => this.root, this.files)) pi.registerTool(tool);
     // A completion addressed to the idle main session can start its next turn.
     // Use Pi's active-run savings test only when its idle policy would stop.
     pi.on('cache_warming_decision', e => {
@@ -187,11 +186,8 @@ export class Processes {
     pi.on('session_shutdown', close);
   }
   private branchAnchors(ctx: ExtensionContext, entries?: SessionEntry[]) {
-    // Independently loaded older managers expect a complete membership set.
-    if ((this.agents && !this.agents.anchors) || (this.jobs && !this.jobs.anchors))
-      return new Set((entries ?? ctx.sessionManager.getBranch()).map(e => e.id));
     const needed = new Set(this.agents?.anchors());
-    for (const id of this.jobs?.anchors?.() ?? []) needed.add(id);
+    for (const id of this.jobs?.anchors() ?? []) needed.add(id);
     for (const line of subtree(this.root)) {
       if (line.box) for (const { source } of line.box.queued) if (source.anchor) needed.add(source.anchor);
     }

@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { contentText, fauxToolCall } from '@earendil-works/pi-ai';
 import { createEventBus, type ExtensionAPI } from '@earendil-works/pi-coding-agent';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import {
   agentCall, delegate, start, runAgent, listing, collect, poll, execute, firstUserText, isSubagentContext, project, runPrintMode, toolResults, tools,
 } from './helpers/print-mode-runner.ts';
@@ -25,6 +25,25 @@ function fixture(observe: (pi: ExtensionAPI) => void) {
   return workspace;
 }
 afterEach(() => { vi.unstubAllGlobals(); });
+
+it.each([
+  { source: 'CLI', args: ['--exclude-tools', 'job_*'], defaultTools: ['-write'] },
+  { source: 'settings', args: [], defaultTools: ['-write', '-job_run', '-job_read', '-agent_history', '-agent_steer'] },
+])('matches only current tool names in a child’s $source exclusions', async ({ args, defaultTools }) => {
+  const workspace = project();
+  writeFileSync(join(workspace.agentDir, 'settings.json'), JSON.stringify({ defaultTools }));
+  const argv = process.argv;
+  onTestFinished(() => { process.argv = argv; });
+  process.argv = [process.execPath, 'pi', ...args];
+  let active: string[] = [];
+  await runPrintMode({ workspace, extensionPaths: [jobs], respond: delegate(launch(), ctx => {
+    active = tools(ctx);
+    return 'done';
+  }) });
+  expect(active).toEqual(expect.arrayContaining(['agent_run', 'history', 'processes', 'send', 'wait', 'stop']));
+  expect(active).not.toContain('write');
+  expect(active).not.toContain('job_run');
+});
 
 // These cases launch real Bash process groups, unavailable on native Windows.
 const posix = it.skipIf(process.platform === 'win32');

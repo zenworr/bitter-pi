@@ -1,4 +1,3 @@
-import { legacyExcludes } from '../shared/exclusions.ts';
 import { defineTool, type ExtensionAPI, type ExtensionContext, type ToolDefinition } from '@earendil-works/pi-coding-agent';
 import { Type } from 'typebox';
 import type { Agents } from './agents.ts';
@@ -25,7 +24,6 @@ export function current(app: Agents, initial?: Owner) {
   return initial && !initial.program ? (app.jobs.get(initial.id) ?? initial) : initial;
 }
 export function agentHistory(pi: ExtensionAPI, ctx: ExtensionContext, app: Agents, initial?: Owner) {
-  if (legacyExcludes.has('history')) return;
   const files = initial?.files ?? app.files;
   registerHistory(pi, ctx, {
     shared: !!(initial && !initial.program && initial.parentHistory),

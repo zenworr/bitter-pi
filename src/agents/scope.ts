@@ -5,9 +5,8 @@ import {
 } from '@earendil-works/pi-coding-agent';
 import type { ChildOptions } from './types.ts';
 import { prompt, scopedRules } from './prompt.ts';
-import { exclusions, legacyExcludes } from '../shared/exclusions.ts';
 import { builtins } from './profiles.ts';
-import { describe, editConstraint, introduction } from '../system/index.ts';
+import { describe, introduction } from '../system/index.ts';
 
 const reserved = ['agent_run', 'processes', 'send', 'wait', 'stop'];
 
@@ -47,9 +46,7 @@ export async function scope(o: ChildOptions, systemPrompt = prompt(o)) {
   }
   for (const entry of cli.tools ?? []) if (entry.startsWith('-')) deny.add(entry.slice(1));
   for (const name of profile.disallowedTools ?? []) deny.add(name);
-  for (const name of exclusions([...deny])) deny.add(name);
   for (const name of cli.excludeTools ?? []) deny.add(name);
-  for (const name of legacyExcludes) deny.add(name);
   const injected = isolated ? [] : o.customTools.map(tool => tool.name);
   if (!isolated && (o.job.parentHistory || injected.includes('agent_run'))) injected.push('history');
   for (const name of reserved) if (!injected.includes(name)) deny.add(name);
@@ -57,12 +54,6 @@ export async function scope(o: ChildOptions, systemPrompt = prompt(o)) {
   for (const name of [...builtins, 'powershell']) if (cli.noBuiltinTools || !requested.includes(name)) deny.add(name);
   const local = [...requested, ...injected].filter(name => !deny.has(name));
   if (disabled) systemPrompt = scopedRules(systemPrompt, o.parentTools, local);
-  // Isolated sessions have no gate hook to supply the built-in edit constraint.
-  const allowsEdit = !cli.tools || cli.tools.some(t => t === 'edit' || /^[+-]/.test(t));
-  if (isolated && o.parentTools?.some(t => t.name === 'edit') && systemPrompt.startsWith(introduction + '\n\n') &&
-      !cli.noTools && allowsEdit && local.includes('edit')) {
-    systemPrompt += '\n\n' + editConstraint;
-  }
 
   let session: AgentSession;
   let unsubscribe: (() => void) | undefined;

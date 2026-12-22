@@ -73,73 +73,16 @@ module.exports = function agentView(tui, display) {
     return lines;
   }
 
-  // Keep the marker and name even when there isn't room for a complete stat.
-  /** @param {string} names */
-  function compact(names, title = '', stats = '', time = '') {
-    const tails = [[stats, time].filter(Boolean).join('  '), time].filter(Boolean).map(s => '  ' + s);
-    const reserve = title ? Math.min(visibleWidth(title), 6) + 2 : 0;
-    const nameWidth = visibleWidth(names);
-    let columns = -1;
-    /** @type {string[] | undefined} */ let lines;
-    return {
-      invalidate() { lines = undefined; },
-      render(/** @type {number} */ width) {
-        if (lines && width === columns) return lines;
-        const room = width - nameWidth;
-        if (room <= 0) {
-          lines = [truncateToWidth(names, width, width < 5 ? '' : '…', true)];
-        } else {
-          const tail = tails.find(s => visibleWidth(s) + reserve <= room) ?? '';
-          const space = room - visibleWidth(tail);
-          lines = [names + cell(title && space >= 5 ? '  ' + title : '', space) + tail];
-        }
-        columns = width;
-        return lines;
-      },
-    };
-  }
-
-  /** @typedef {{
-    id: string; name?: string; description: string; status: string; resultPreview?: string;
-    runTools?: number; runTokens?: number; durationMs?: number;
-  }} Receipt */
   /** @param {import('@earendil-works/pi-coding-agent').ExtensionAPI} pi @param {string} noticeType */
   function registerNotices(pi, noticeType) {
-    /** @typedef {Receipt & { others?: Receipt[]; lostWork?: boolean }} Notice */
-    pi.registerMessageRenderer(noticeType, (message, { expanded }, theme) => {
-      const first = /** @type {Notice | undefined} */ (message.details);
-      if (!first || first.lostWork) {
-        const marker = first?.lostWork ? theme.fg('warning', '○ ') : '';
-        if (expanded) return new Text(marker + stripTerminalSequences(String(message.content)), 0, 0);
-        if (!first) return compact(theme.fg('muted', 'Agent notification'));
-        const work = [first, ...(first.others ?? [])].map(r => r.description).filter(Boolean);
-        return compact(marker + line(work.length ? 'Interrupted: ' + work.join(' · ') : String(message.content)));
-      }
-      const all = [first, ...(first.others ?? [])];
-      /** @param {Receipt} r */
-      const label = (r) => line(r.name ? `@${r.name}` : r.description ?? '');
-      /** @param {Receipt} receipt */
-      const mark = ({ status }) => status === 'completed' ? '✓'
-        : status === 'aborted' ? '◷' : status === 'error' ? '✗' : '○';
-      const colors = /** @type {const} */ ({ '✗': 'error', '◷': 'warning', '○': 'muted', '✓': 'success' });
-      /** @param {keyof typeof colors} symbol */
-      const icon = (symbol) => theme.fg(colors[symbol], symbol);
-      if (expanded) return new Text(all.map(r => [icon(mark(r)) + ' ' + theme.fg('accent', label(r)), theme.fg('muted', `${r.status} · ${r.id}`),
-        r.name ? stripTerminalSequences(r.description) : undefined,
-        stripTerminalSequences(r.resultPreview ?? '')].filter(Boolean).join('\n')).join('\n\n'), 0, 0);
-      // Put incomplete agents first so a truncated row still names the one needing attention.
-      const order = ['✗', '◷', '○', '✓'];
-      const items = all.sort((a, b) => order.indexOf(mark(a)) - order.indexOf(mark(b)));
-      const names = items.map(r => icon(mark(r)) + ' ' + theme.fg('accent', label(r))).join('  ');
-      if (items.length > 1) return compact(names);
-
-      const { runTools: tools, runTokens: tokens } = first;
-      const counts = [tools != null && short(tools) + (tools === 1 ? ' tool' : ' tools'),
-        tokens != null && short(tokens) + ' tok'].filter(Boolean).join('  ');
-      const stats = counts && theme.fg('muted', counts);
-      const time = first.durationMs != null && Number.isFinite(first.durationMs) ? theme.fg('dim', elapsed(first.durationMs)) : '';
-      const title = first.name && first.description ? theme.fg('text', line(first.description).trim()) : '';
-      return compact(names, title, stats, time);
+    /** @typedef {{ description: string }} Task */
+    pi.registerMessageRenderer(noticeType, ({ content, details }, { expanded }, theme) => {
+      const first = /** @type {Task & { lostWork: boolean; others?: Task[] } | undefined} */ (details);
+      const marker = first?.lostWork ? theme.fg('warning', '○ ') : '';
+      if (expanded) return new Text(marker + stripTerminalSequences(String(content)), 0, 0);
+      if (!first?.lostWork) return display.single(theme.fg('muted', 'Agent notification'));
+      const tasks = [first, ...(first.others ?? [])].map(r => r.description).filter(Boolean);
+      return display.single(marker + line(tasks.length ? 'Interrupted: ' + tasks.join(' · ') : String(content)));
     });
   }
 

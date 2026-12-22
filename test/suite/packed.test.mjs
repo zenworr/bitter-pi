@@ -36,7 +36,7 @@ test('the bundled Pi CLI loads the packed suite without a build or node_modules'
   const probe = join(cwd, 'probe.ts');
   writeFileSync(probe, `import {writeFileSync} from 'node:fs';
     export default pi => pi.on('session_shutdown', () => {
-      writeFileSync('loaded.json', JSON.stringify(pi.getAllTools().map(t => [t.name,t.exposure])));
+      writeFileSync('loaded.json', JSON.stringify({ active: pi.getActiveTools(), tools: pi.getAllTools().map(t => [t.name,t.exposure]) }));
     });`);
   const tools = ['agent_run', 'job_run', 'processes', 'send', 'wait', 'stop',
     'history', 'archive', 'store_keys', 'session', 'compact', 'browser'];
@@ -57,7 +57,7 @@ test('the bundled Pi CLI loads the packed suite without a build or node_modules'
       cwd, input: '', timeout: 25000,
       env: { HOME: cwd, PATH: process.env.PATH, PI_CODING_AGENT_DIR: cwd, PI_OFFLINE: '1' },
     });
-    const loaded = new Map(JSON.parse(readFileSync(result)));
+    const loaded = new Map(JSON.parse(readFileSync(result)).tools);
     assert.deepEqual(tools.filter(k => loaded.has(k)), expected);
     if (expected.includes('browser')) assert.equal(loaded.get('browser'), 'direct');
     if (expected.includes('session')) {
@@ -106,8 +106,9 @@ test('the bundled Pi CLI loads the packed suite without a build or node_modules'
     [['--exclude-tools', 'browser'], tools.filter(name => name !== 'browser')],
     [['--tools', 'read,processes,wait,job_run'], ['job_run', 'processes', 'wait']],
     [['--exclude-tools', 'wait,history'], tools.filter(name => !['wait', 'history'].includes(name))],
-    [['--exclude-tools', 'agent,agent_result,job_read'], tools.filter(name => !['agent_run', 'wait', 'processes'].includes(name))],
-    [['--exclude-tools', 'job_*'], tools.filter(name => !['job_run', 'processes', 'wait', 'stop'].includes(name))],
+    [['--exclude-tools', 'job_*'], tools.filter(name => name !== 'job_run')],
+    [['--exclude-tools', 'agent_*'], tools.filter(name => name !== 'agent_run')],
+    [['--exclude-tools', 'agent,agent_result,job_read'], tools],
   ]) {
     const result = join(cwd, 'loaded.json');
     rmSync(result, { force: true });
@@ -115,8 +116,10 @@ test('the bundled Pi CLI loads the packed suite without a build or node_modules'
       cwd, input: '', timeout: 25000, stdio: 'pipe',
       env: { HOME: cwd, PATH: process.env.PATH, PI_CODING_AGENT_DIR: cwd, PI_OFFLINE: '1' },
     });
-    const loaded = new Map(JSON.parse(readFileSync(result)));
+    const { active, tools: registered } = JSON.parse(readFileSync(result));
+    const loaded = new Map(registered);
     assert.deepEqual(tools.filter(k => loaded.has(k)), expected, args.join(' '));
+    assert.deepEqual(tools.filter(k => active.includes(k)), expected.filter(k => k !== 'store_keys'), args.join(' '));
   }
 
   // Check both columns of the prompt comparison against the prompts the packaged CLI actually sends.

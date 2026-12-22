@@ -4,7 +4,8 @@ import { transcriptCard } from './activity.ts';
 import { branchHistory, scriptExpiry } from './history-note.ts';
 import { transcriptDescription } from './transcript.ts';
 
-type Read = (ref: string, ctx: ExtensionToolContext, signal?: AbortSignal, owner?: string) => Promise<{ path: string; count: number }>;
+// The enclosing script ID for this branch (empty for a direct call), or the selected agent ID.
+type Read = (ref: string, ctx: ExtensionToolContext, signal?: AbortSignal) => Promise<{ path: string; count: number }>;
 type Sources = { current?: Read; agent?: Read; shared?: boolean };
 
 // Only the first contributor registers the tool. A later one updates the
@@ -64,8 +65,7 @@ export function registerHistory(pi: ExtensionAPI, ctx: ExtensionContext, source:
         const read = id === undefined ? current : agent;
         if (!read) throw Error('History unavailable.');
         const owner = parents.get(call);
-        // Older History extensions still derive scope from the original call ID.
-        const structuredContent = await read(id ?? call, context, signal, owner ?? '');
+        const structuredContent = await read(id ?? owner ?? '', context, signal);
         const content = owner ? [] : [{ type: 'text' as const, text: JSON.stringify(structuredContent) }];
         return { content, details: {}, structuredContent };
       },

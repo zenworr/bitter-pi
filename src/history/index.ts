@@ -225,11 +225,7 @@ export default function history(pi: ExtensionAPI) {
   onSessionClose(pi, files.reset);
   pi.on('session_start', (_, ctx) => {
     registerHistory(pi, ctx, {
-      current(call, context, signal, owner) {
-        // Older Agents registrars pass only the raw call ID.
-        owner ??= call.slice(0, Math.max(0, call.lastIndexOf('/')));
-        return files.get(owner, context.sessionManager, signal);
-      },
+      current: (owner, context, signal) => files.get(owner, context.sessionManager, signal),
     });
   });
   pi.on('session_tree', files.reset);

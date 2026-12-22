@@ -30,7 +30,7 @@ export interface RecordData {
   workDir?: string; modelId?: string; thinking?: ThinkingLevel; notify?: boolean;
   startedAt?: number; completedAt?: number; result?: string; earlierAnswers?: string[]; error?: string; partial?: boolean;
   stopReason?: string; modelStopReason?: string; limit?: 'time'; stoppedByCaller?: boolean;
-  sessionFile?: string; sessionLeaf?: string; background?: boolean;
+  sessionFile?: string; sessionLeaf?: string;
   usage?: Usage; ownUsage?: Usage; toolUses?: number;
   isolated?: boolean; interrupted?: boolean;
 }

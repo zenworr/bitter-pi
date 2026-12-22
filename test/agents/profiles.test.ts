@@ -49,11 +49,11 @@ describe('effective settings', () => {
     expect(defaults).toStrictEqual({ maxConcurrent: 10, maxSubagentDepth: 2,
       rememberAgents: true, reportUsage: true, headlessWaitMinutes: 0, widgetMode: 'all',
       showModel: false, showCost: false });
-    write('home/subagents.json', { maxConcurrent: 1, widgetMode: 'background', showModel: true });
+    write('home/subagents.json', { maxConcurrent: 1, widgetMode: 'off', showModel: true });
     write('.pi/subagents.json', { maxConcurrent: 0, maxSubagentDepth: 17, headlessWaitMinutes: 1441,
-      backgroundByDefault: 'true', widgetMode: 'bad', rememberAgents: false, showCost: true, extra: true });
+      widgetMode: 'background', rememberAgents: false, showCost: true, extra: true });
     const view = trustedSettings();
-    expect(view).toStrictEqual({ ...defaults, maxConcurrent: 1, widgetMode: 'all',
+    expect(view).toStrictEqual({ ...defaults, maxConcurrent: 1, widgetMode: 'off',
       rememberAgents: false, showModel: true, showCost: true });
     expect(JSON.parse(JSON.stringify(view))).toEqual(view);
     write('.pi/subagents.json', { maxConcurrent: 3, maxSubagentDepth: 0, headlessWaitMinutes: 5, widgetMode: 'off' });
@@ -105,7 +105,6 @@ describe('profile discovery and dispatch', () => {
     expect(general).toMatchObject({ name: 'general-purpose', allowedSubagents: 'all', promptMode: 'append' });
     expect(general.tools).toBeUndefined();
     expect(general.model).toBeUndefined();
-    expect(general.runInBackground).toBeUndefined();
     expect(load().get('general-purpose')).not.toBe(general);
     agent('description: local');
     expect([...load(false).keys()]).toEqual(['general-purpose']);
@@ -150,7 +149,6 @@ thinking: max
 prompt_mode: append
 persist_session: false
 inherit_context: true
-run_in_background: false
 isolated: false`);
     expect(select(load(), 'Code Reviewer')).toMatchObject({ path, description: 'Code Reviewer',
       prompt: 'Do the work.', tools: ['read', 'find', 'edit', 'ls'], disallowedTools: ['find', 'git_status'],
@@ -168,6 +166,9 @@ isolated: false`);
   });
 
   it.each([
+    'run_in_background: false', 'disallowed_tools: [read, "job_*"]',
+    ...['agent', 'agent_steer', 'agent_stop', 'agent_result', 'agent_history', 'parent_history',
+      'job_cancel', 'job_read', 'job_list', 'job_watch'].map(name => 'disallowed_tools: [read, ' + name + ']'),
     'description: [', 'name: bad:name', 'tools: [read, null]', 'tools: [read, unknown]', 'tools: [Glob]',
     'tools: [ext:git]', 'tools: ["*"]', 'disallowed_tools: [read, "git_*"]', 'disallowed_tools: [null]',
     'allowed_subagents: true', 'allowed_subagents: ["*"]', 'allowed_subagents: [Plan, null]',
@@ -200,13 +201,12 @@ isolated: false`);
 });
 
 describe('model policy', () => {
-  it('shows the authored description, every model choice and omits inert background settings', () => {
+  it('shows the authored description and every model choice', () => {
     agent(`name: audit
 description: Check. Report.
 model: ${JSON.stringify([...ids, ids[0]])}
 tools: [read, write]
-disallowed_tools: [write]
-run_in_background: false`);
+disallowed_tools: [write]`);
     const profile = load().get('audit')!;
     expect(profile.model).toEqual(ids);
     const suffix = '(built-ins: read; exact models (default first): local/org/fast | local/other:free)';

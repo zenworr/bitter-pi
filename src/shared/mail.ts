@@ -43,26 +43,21 @@ export function cancelTree(line: Lineage) {
 export class Inbox {
   readonly queued = new Set<Letter>();
   private bySender = new Map<string, Set<Letter>>();
-  readonly readers = new Set<() => void>();
-  private filtered?: Map<string | undefined, Map<() => void, number>>;
+  // A wildcard wait competes only with the oldest wait for this sender.
+  private readers = new Map<string | undefined, Map<() => void, number>>();
   private order = 0;
-  private indexed = 0;
   readonly bare = new Set<() => void>();
   steering?: () => boolean;
   wake?: () => void;
   changed?: () => void;
   closed = false;
 
-  indexReader(id: string | undefined, read: () => void) {
-    const index = (this.filtered ??= new Map());
-    let group = index.get(id);
-    if (!group) index.set(id, (group = new Map()));
+  listen(id: string | undefined, read: () => void) {
+    let group = this.readers.get(id);
+    if (!group) this.readers.set(id, (group = new Map()));
     group.set(read, this.order++);
-    this.indexed++;
     return () => {
-      if (!group.delete(read)) return;
-      if (!group.size) index.delete(id);
-      this.indexed--;
+      if (group.delete(read) && !group.size) this.readers.delete(id);
     };
   }
   first(id?: string) {
@@ -89,25 +84,14 @@ export class Inbox {
     let index = this.bySender.get(from);
     if (!index) this.bySender.set(from, (index = new Set()));
     index.add(item);
-    this.signal(item);
-  }
-  signal(item?: Letter) {
-    // A wildcard competes only with this sender's oldest reader. Older
-    // extension versions register in the global Set alone: keep its order.
-    let readers: Iterable<() => void> | undefined = this.readers;
-    if (item && this.readers.size === this.indexed) {
-      const any = this.filtered?.get(undefined), from = this.filtered?.get(item.message.from);
-      if (any && from) {
-        const [wildcard, a] = any.entries().next().value!;
-        const [targeted, b] = from.entries().next().value!;
-        (a < b ? wildcard : targeted)();
-        // If steering interrupted the winner, let the next reader try.
-        if (!this.queued.has(item)) readers = undefined;
-      } else readers = (any ?? from)?.keys();
-    }
-    if (readers) for (const read of readers) {
-      read();
-      if (item && !this.queued.has(item)) break;
+    // A visible letter settles the oldest matching wait. If steering interrupts
+    // it instead, the next reader gets a chance at the same letter.
+    while (this.readers.size && !item.source.away && this.queued.has(item)) {
+      const any = this.readers.get(undefined)?.entries().next().value;
+      const target = this.readers.get(from)?.entries().next().value;
+      const next = any && target ? (any[1] < target[1] ? any : target) : any ?? target;
+      if (!next) break;
+      next[0]();
     }
     if (this.wake && this.first()) this.wake();
     this.changed?.();
@@ -137,7 +121,8 @@ export class Inbox {
     }
     this.queued.clear();
     this.bySender.clear();
-    this.signal();
+    for (const group of this.readers.values()) for (const read of group.keys()) read();
+    this.changed?.();
   }
 }
 
