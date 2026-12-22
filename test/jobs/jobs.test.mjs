@@ -1,5 +1,6 @@
 import { listing as jobRows } from "../shared/listing.mjs";
 import assert from "node:assert/strict";
+import { ChildProcess } from "node:child_process";
 import { getEventListeners } from "node:events";
 import { readFile, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -314,6 +315,24 @@ test('input is opt-in, ordered UTF-8; empty text is not EOF and EOF is not termi
   const separate = await p.start('cat');
   await assert.rejects(p.send(separate, 'no input'), /closed|accept/);
   assert.equal((await p.end(separate)).output, '');
+});
+
+test('stopping a job signals the group before closing stdin can wake a reader', async t => {
+  const p = await setup(t);
+  const spawn = t.mock.method(ChildProcess.prototype, 'spawn');
+  const id = await p.start('read -r line || echo EOF', { stdin: true });
+  const child = spawn.mock.calls[0].this;
+  const kill = process.kill;
+  let closed;
+  t.mock.method(process, 'kill', (pid, signal) => {
+    if (pid === -child.pid && signal === 'SIGKILL') closed ??= child.stdin.destroyed;
+    return kill(pid, signal);
+  });
+  await p.cancel(id);
+  const result = await p.end(id);
+  assert.equal(closed, false);
+  assert.equal(result.output, '');
+  assert.equal(result.signal, 'SIGKILL');
 });
 
 test('closing stdin early and killing a blocked writer do not hang or abort the host', async t => {

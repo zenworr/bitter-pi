@@ -121,11 +121,12 @@ function run(j, command, cwd, timeout, onChange, onDone, out, input = false, env
     if (quiet) { reason = why; cutOff(); return true; }
     if (killed || child.exitCode !== null || child.signalCode !== null || j.state === 'draining') return false;
     killed = true;
-    child.stdin?.destroy();
     j.write = undefined;
     reason = why;
     j.state = 'stopping';
+    // Closing stdin first can wake a blocked reader and run its EOF handler.
     kill();
+    child.stdin?.destroy();
     onChange();
     return true;
   };
