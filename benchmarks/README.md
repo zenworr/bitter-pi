@@ -7,7 +7,7 @@ We ran Pi 1.11.0 and Bitter Pi 1.5.0 on CachyOS with Node.js 24.22.3, a Core i7-
 
 ## Stock Pi vs. Bitter Pi
 
-The [terminal test](processes/terminal.py) opens the same [saved conversation](processes/fixture.mjs) with and without Bitter Pi. It types six characters, corrects the last one, pages up through a report and resizes the window. It then asks for a short reply and a file change. Pi reads the file, edits it and checks the result with Bash.
+The [terminal test](processes/terminal.py) opens the same [saved conversation](../extcheck/lib/fixture.mjs) with and without Bitter Pi. It types six characters, corrects the last one, pages up through a report and resizes the window. It then asks for a short reply and a file change. Pi reads the file, edits it and checks the result with Bash.
 
 Each cell shows **stock Pi → Pi with all nine extensions**, using Node’s default heap.
 
@@ -107,6 +107,17 @@ node benchmarks/browser.mjs > browser.jsonl
 ```
 
 For a quick check, run `npm run bench:terminal -- smoke` (six agents and eight jobs). For request sizes, run `node benchmarks/prefix.mjs`. Add `--tiktoken /path/to/python` for token estimates with `tiktoken` installed and `o200k_base` cached in `/tmp/data-gym-cache`.
+
+### With pi-extcheck
+
+The scenarios in [`extcheck`](../extcheck) run the same workload through `pi-extcheck`, which also looks for passes over the session history, errors and constant redraws. `agents` compares 6 with 60 subagents. `stress` is the full load and needs 9 GiB of free memory and disk.
+
+```sh
+pi-extcheck . --scenario agents
+TMPDIR=/var/tmp pi-extcheck . --scenario stress
+```
+
+CI still uses the terminal test.
 
 ### What CI checks
 
