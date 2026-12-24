@@ -136,6 +136,10 @@ async def test(root, address):
     assert json.loads(await other_reader.readline())['result'] == {'submitted': 1}
     assert ('KeyboardKeysym', (0xffe1, 1)) in notified()
     del calls[:]
+    first, second = access.monitor.rows.values()
+    access.monitor.disconnect(second)
+    assert await other_reader.read() == b''
+    assert list(access.monitor.rows.values()) == [first] and await request('ping') == 'connected'
     other.close()
     while not notified():
         await asyncio.sleep(0)

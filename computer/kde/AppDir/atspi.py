@@ -94,7 +94,7 @@ class Atspi:
     def __init__(self, session, emit, closed):
         self.session, self.emit, self.closed = session, emit, closed
         self.bus = self.connecting = None
-        self.stopped = False
+        self.stopped = self.listening = False
 
     @staticmethod
     async def status(session):
@@ -119,6 +119,7 @@ class Atspi:
 
     def close(self):
         self.stopped = True
+        self.listening = False
         if self.connecting:
             self.connecting.cancel()
         if self.bus and not self.bus.is_closed():
@@ -254,6 +255,7 @@ class Atspi:
         for event, interface, member, detail in parsed:
             flags = Gio.DBusSignalFlags
             self.bus.signal_subscribe(app, interface, member, None, detail or None, flags.NONE, self.receive)
+            self.listening = True
             if detail:
                 # Also match qualified details: text-changed:insert covers insert/system.
                 self.bus.signal_subscribe(app, interface, member, None, detail + '/', flags.MATCH_ARG0_PATH, self.receive)

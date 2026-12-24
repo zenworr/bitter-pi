@@ -5,6 +5,8 @@ import os
 import stat
 import time
 
+from monitor import Monitor
+
 UNREAD = 64 * 1024 * 1024
 
 
@@ -21,7 +23,7 @@ class Client(asyncio.Protocol):
         self.access, self.portal = access, portal
         self.buffer = bytearray()
         self.pending = {}
-        self.atspi = None
+        self.atspi = self.row = None
 
     def connection_made(self, transport):
         self.transport = transport
@@ -33,7 +35,7 @@ class Client(asyncio.Protocol):
     def data_received(self, data):
         start = len(self.buffer)  # Earlier bytes hold no newline.
         self.buffer.extend(data)
-        while (end := self.buffer.find(b'\n', start)) >= 0:
+        while not self.transport.is_closing() and (end := self.buffer.find(b'\n', start)) >= 0:
             line = bytes(self.buffer[:end])
             del self.buffer[:end + 1]
             start = 0
@@ -53,6 +55,8 @@ class Client(asyncio.Protocol):
         except (ValueError, RecursionError) as error:
             self.reject(str(error))
             return False
+        if self.row is None:
+            self.row = self.access.monitor.join(self, request.get('client'))
         if method == 'cancel':
             # Act before tasks from earlier lines in this batch can start.
             target = params.get('id')
@@ -63,6 +67,7 @@ class Client(asyncio.Protocol):
         task = asyncio.create_task(self.reply(rid, method, params))
         self.pending[task] = rid if method in ('capture', 'atspi.tree') else None
         task.add_done_callback(self.pending.pop)
+        self.access.monitor.track(self.row, task, method, params)
         return True
 
     def reject(self, message):
@@ -109,6 +114,7 @@ class Client(asyncio.Protocol):
             if task is not asyncio.current_task():
                 task.cancel()
         self.portal.release(self)
+        self.access.monitor.leave(self)
 
     def abort(self):
         """Also discard replies the client hasn't received."""
@@ -132,6 +138,7 @@ class Access:
         self.path, self.state, self.changed, self.factory = path, state, changed, factory
         self.loop = asyncio.get_running_loop()
         self.clients = set()
+        self.monitor = Monitor(self.clients)
         self.portal = self.server = self.timer = self.starting = self.grant = self.until = None
         self.reason = ''
         self.resumes = False  # Without a token the desktop would ask again, so wait for the user.

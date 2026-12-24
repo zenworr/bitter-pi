@@ -13,6 +13,10 @@ from unittest.mock import patch
 
 sys.path.insert(0, sys.argv.pop(1) if len(sys.argv) > 1 else str(Path(__file__).parent / 'AppDir'))
 from access import Access, Refused, UNREAD
+from monitor import describe
+
+AGENT = '6f1c1f0a-3b1d-4c55-9a53-0d6f7a1b2c3d'
+OTHER = 'a81bc81b-dead-4e5d-abff-90865d1e13b1'
 
 
 class FakePortal:
@@ -219,6 +223,165 @@ class Boundaries(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(calls, ['first'])
         await asyncio.sleep(0)
         self.assertIn(client, self.portal.released)
+
+    async def greet(self, client=None, **request):
+        """Connect, send one request and return its reader, writer and row."""
+        monitor = self.access.monitor
+        busy = sum(row.pending for row in monitor.rows.values())
+        reader, writer = await self.connect()
+        request = {'id': 1, 'method': 'ping', **request}
+        writer.write(json.dumps({**request, 'client': client} if client else request).encode() + b'\n')
+        if request['method'] != 'capture':  # FakePortal holds captures.
+            await reader.readline()
+        else:
+            while sum(row.pending for row in monitor.rows.values()) == busy:
+                await asyncio.sleep(0)
+        return reader, writer, tuple(monitor.rows.values())[-1]
+
+    async def test_monitor_groups_connections_by_agent_until_the_last_leaves(self):
+        rows = self.access.monitor.rows
+        me = {'id': AGENT, 'name': 'Worker', 'project': 'site', 'host': 'dev'}
+        idle, _ = await self.connect()
+        _, first, row = await self.greet(me)
+        reader, second, same = await self.greet({**me, 'name': 'Renamed'}, method='input')
+        self.assertIs(row, same)
+        self.assertEqual((row.name, row.project, row.host, row.operations), ('Worker', 'site', 'dev', 1))
+        second.write(json.dumps({'id': 2, 'method': 'ping', 'client': {'id': OTHER}}).encode() + b'\n')
+        await reader.readline()
+        self.assertEqual(list(rows.values()), [row])
+        changed = asyncio.Event()
+        self.access.monitor.changed = changed.set
+        first.close()
+        await changed.wait()
+        self.assertEqual(list(rows.values()), [row])
+        changed.clear()
+        second.close()
+        await changed.wait()
+        self.assertFalse(rows)
+        _, _, row = await self.greet(me)
+        self.assertEqual((row.operations, row.action), (0, ''))
+        self.access.stop('Off')
+        self.assertFalse(rows)
+        self.assertEqual(await idle.read(), b'')
+
+    async def test_monitor_keeps_unidentified_clients_apart_and_drops_unsafe_labels(self):
+        for client in (None, 'me', {'name': 'Pi'}, {'id': 5}, {'id': AGENT.upper(), 'name': 'Pi'},
+                       {'id': AGENT + '\n'}, {'id': AGENT.replace('-4c', '-1c')}, {'id': [AGENT]}):
+            *_, row = await self.greet(client)
+            self.assertEqual((row.name, row.project, row.host), ('Unknown client', '', ''))
+        self.assertEqual(len(self.access.monitor.rows), 8)
+        *_, row = await self.greet({'id': AGENT, 'name': ' ' + 'é' * 70, 'project': '/home/me/site', 'host': 7})
+        self.assertEqual((row.name, row.project, row.host), ('é' * 64, '', ''))
+        for index, unsafe in enumerate(('a\nb', 'a\0', '\u202eevil', '\u2066x', '\ud800', 'a/b', 'a\\b', '  ')):
+            *_, row = await self.greet({'id': OTHER[:-1] + str(index), 'name': unsafe, 'project': unsafe, 'host': 'dev'})
+            self.assertEqual((row.name, row.project, row.host), ('Unknown client', '', 'dev'))
+
+    async def test_monitor_tooltip_uses_only_valid_aliases_and_fixed_totals(self):
+        me = {'id': AGENT, 'session': '1234abcd', 'name': 'Worker', 'project': 'site', 'host': 'dev'}
+        reader, _, row = await self.greet(me, method='capture')
+        self.portal.wait.set()
+        await reader.readline()
+        await self.greet(me, method='atspi.tree')
+        await self.greet(me, method='input')
+        await self.greet(me, method='unknown')
+        self.assertEqual(row.tooltip, 'Worker · site · dev\nSession 1234abcd · Run 6f1c1f0a\n'
+                                      '1 capture · 2 inputs · 1 accessibility call')
+        _, _, other = await self.greet({'id': OTHER, 'session': '1234ABCD'})
+        self.assertEqual(other.tooltip, 'Unknown client\nRun a81bc81b\n0 captures · 0 inputs · 0 accessibility calls')
+        _, _, anonymous = await self.greet({'session': '1234abcd'})
+        self.assertEqual(anonymous.tooltip, 'Unknown client\n0 captures · 0 inputs · 0 accessibility calls')
+
+    async def test_monitor_action_outlives_a_shorter_call(self):
+        reader, writer, row = await self.greet(method='capture')
+        for rid, method in (2, 'input'), (3, 'ping'), (4, 'capabilities'), (5, 'cancel'):
+            writer.write(json.dumps({'id': rid, 'method': method}).encode() + b'\n')
+            await reader.readline()
+        await asyncio.sleep(0)
+        self.assertEqual((row.pending, row.action, row.operations), (1, 'Capturing screen', 2))
+        started = row.last
+        self.portal.wait.set()
+        await reader.readline()
+        await asyncio.sleep(0)
+        self.assertEqual((row.pending, row.action, row.operations), (0, 'Capturing screen', 2))
+        self.assertGreater(row.last, started)
+
+    def test_monitor_labels_reveal_nothing_the_client_sent(self):
+        def events(*kinds):
+            return {'events': [{'type': kind, 'text': 'secret'} for kind in kinds]}
+
+        for method, params, expected in (
+                ('capture', {}, 'Capturing screen'), ('atspi.subscribe', {}, 'Listening'),
+                ('atspi.tree', {}, 'Accessibility'), ('org.a11y.atspi.Secret.Do', {}, 'Accessibility'),
+                ('input', events('key', 'wait', 'text'), 'Keyboard input'),
+                ('input', events('move', 'button', 'scroll'), 'Pointer input'),
+                ('input', events('move', 'text'), 'Desktop input'), ('input', events('wait'), 'Desktop input'),
+                ('input', events('secret', []), 'Desktop input'), ('input', {'events': 5}, 'Desktop input'),
+                ('input', {'events': ['secret']}, 'Desktop input'), ('secret', {}, 'Desktop input')):
+            self.assertEqual(describe(method, params), expected, (method, params))
+
+    async def test_monitor_disconnect_spares_other_agents_and_a_replacement(self):
+        monitor = self.access.monitor
+        first, _, row = await self.greet({'id': AGENT})
+        second, *_ = await self.greet({'id': AGENT}, method='capture')
+        reader, writer, other = await self.greet({'id': OTHER}, method='capture')
+        monitor.disconnect(row)
+        self.assertEqual(list(monitor.rows.values()), [other])
+        self.assertEqual(len(self.portal.released), 2)
+        self.assertEqual((await first.read(), await second.read()), (b'', b''))
+        self.assertEqual(row.pending, 0)
+        # The same agent may reconnect at once. The old row can no longer reach it.
+        again, writer, new = await self.greet({'id': AGENT})
+        self.assertIsNot(new, row)
+        monitor.disconnect(row)
+        writer.write(b'{"id":2,"method":"ping"}\n')
+        self.assertEqual(json.loads(await again.readline())['id'], 2)
+        self.portal.wait.set()
+        self.assertEqual(json.loads(await reader.readline()), {'id': 1, 'result': {}})
+        self.assertTrue(self.access.server and self.state.exists())
+
+    async def test_monitor_disconnect_discards_queued_commands_and_draining_replies(self):
+        reader, _, row = await self.greet({'id': AGENT})
+        first, = row.clients
+        other, _, _ = await self.greet({'id': AGENT})
+        second, = row.clients - {first}
+        first.send({'id': 2, 'result': 'x' * 4_000_000})
+        first.reject('Malformed')  # No longer taking requests but still flushing replies.
+        batch = b'{"id":2,"method":"input"}\n' * 3
+        second.data_received(batch)
+        self.access.monitor.disconnect(row)
+        second.data_received(batch)
+        self.assertEqual(row.operations, 3)
+        self.assertEqual(await other.read(), b'')
+        self.assertLess(len(await reader.read()), 2_000_000)
+        self.assertEqual(self.portal.events, ['ping', 'ping'])
+
+    async def test_monitor_replacement_before_connection_lost(self):
+        _, _, old = await self.greet({'id': AGENT}, method='input')
+        first, = old.clients
+        reader, _ = await self.connect()
+        while len(self.access.clients) < 2:
+            await asyncio.sleep(0)
+        second, = self.access.clients - old.clients
+        # Model a reset and the replacement's first request in the same event-loop turn.
+        first.transport.abort()
+        second.receive(json.dumps({'id': 1, 'method': 'ping', 'client': {'id': AGENT}}).encode())
+        self.access.monitor.disconnect(old)
+        self.assertEqual(json.loads(await reader.readline())['id'], 1)
+        self.assertEqual(self.access.monitor.rows[AGENT].operations, 0)
+
+    async def test_monitor_survives_churn_of_many_agents(self):
+        rows = self.access.monitor.rows
+        peers = [await self.greet({'id': f'{n:08x}{AGENT[8:]}'}) for n in range(150)]
+        self.assertEqual(list(rows.values()), [row for *_, row in peers])
+        for _, writer, _ in peers[::2]:
+            writer.close()
+        while len(rows) > 75:
+            await asyncio.sleep(0)
+        self.assertEqual(list(rows.values()), [row for *_, row in peers[1::2]])
+        with patch.object(time, 'time', return_value=self.until):
+            with self.assertRaises(asyncio.CancelledError):
+                self.access.check()
+        self.assertFalse(rows)
 
     async def test_malformed_requests_close_only_their_connection(self):
         good = await self.connect()

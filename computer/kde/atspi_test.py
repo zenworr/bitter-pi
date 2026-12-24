@@ -341,8 +341,10 @@ class Bus(unittest.IsolatedAsyncioTestCase):
 
     async def test_events_are_filtered_and_end_with_the_client(self):
         app, other = await self.app({'0': []}), await self.app({'0': []})
+        self.assertFalse(self.client.listening)
         events = ['object:state-changed:focused', 'object:text-changed:insert']
         self.assertEqual(await self.request('atspi.subscribe', events=events, app=app.ref('0')[0]), {'events': events})
+        self.assertTrue(self.client.listening)
         self.assertEqual(self.registered, [(event, [], app.ref('0')[0]) for event in events])
 
         def emit(app, member, detail, data=V('i', 0), tail=V('a{sv}', {})):
@@ -364,6 +366,7 @@ class Bus(unittest.IsolatedAsyncioTestCase):
         survivor = self.connect()
         await self.request('atspi.subscribe', survivor, events=['object:state-changed'])
         self.client.close()
+        self.assertFalse(self.client.listening)
         emit(app, 'StateChanged', 'focused')
         await asyncio.wait_for(self.events.get(), 5)
         await survivor.bus.flush()
