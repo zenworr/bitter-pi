@@ -18,9 +18,9 @@ In a terminal, run:
 pi install git:github.com/zenworr/bitter-pi
 ```
 
-Start `pi` to load all extensions, or run `pi config` first to [choose which ones to load](#loading-selected-extensions).
+**Before you start Pi**, [exclude private conversations from Archive](docs/archive.md#exclusions). The model can use Archive to search saved conversations across projects.
 
-**Before the first export**, [exclude private conversations from Archive](docs/archive.md#exclusions). Archive can read saved conversations across projects.
+Start `pi` to load all extensions, or run `pi config` first to [choose which ones to load](#loading-selected-extensions).
 
 <details>
 <summary>Try Bitter Pi for one session instead</summary>
@@ -39,9 +39,9 @@ Sessions saved during a trial can still need [Checkpoints](docs/context.md#switc
 
 ## First steps in Pi
 
-- **Subagents:** Ask Pi to delegate work, or open [`/agents`](docs/agents.md#usage), select a profile under **Profiles** and choose **Start agent**.
-- **Background jobs:** Ask Pi to run a command in the background. Open [`/jobs`](docs/jobs.md#usage) to see output or stop a job.
-- **Browser or desktop control:** [Set up the helper](#desktop-setup) on the computer you want Pi to use. Access starts off.
+- **Subagents:** Ask Pi to delegate work, or open [`/agents`](docs/agents.md#usage), press **Tab** for **Profiles** and open a profile with **Enter**. Choose **Start agent** and enter a task.
+- **Background jobs:** Ask Pi to run a command in the background and notify you when it finishes. In [`/jobs`](docs/jobs.md#usage), press **Enter** to see a job’s output. To stop it, press **x** then **y**.
+- **Browser or desktop control:** [Set up the helper](#desktop-setup) on the computer you want Pi to use. Access is off by default.
 
 You can keep working while subagents and jobs run. A completion notice can wake an idle conversation.
 
@@ -56,7 +56,7 @@ You can keep working while subagents and jobs run. A completion notice can wake 
 
 ![Two subagents report on offline maps and walking directions while browser tests run](screenshots/hero-live.png)
 
-**In `/agents`**, open a run to inspect its conversation, including tool calls and results.
+**In `/agents`**, open a run and press **c** to read its conversation, including tool calls and results.
 
 ![An agent investigating walking routes that include stairs](screenshots/agent-conversation-live.png)
 
@@ -88,19 +88,23 @@ Select a job in `/jobs` and press **Enter** to follow its output. Press **f** to
 
 **Who gets access?** While the switch is on, other programs under your account can control your [browser profile](docs/browser.md#access-and-privacy) or [desktop](docs/computer.md#access-and-privacy). If you forward access, programs running under your remote account can use it too.
 
-Run the command you need **in Pi on the desktop**. If Pi runs elsewhere, use [remote setup](docs/connect.md) instead.
+Run the command you need **in Pi on the desktop**. If Pi runs elsewhere, [set up the helper on the desktop and connect over SSH](docs/connect.md) instead.
 
-| In Pi | Where to turn on access |
-| --- | --- |
-| [`/browser`](docs/browser.md#installing-bitter-browser) | Follow the printed steps to load the extension. In the **Bitter Browser** popup, choose a duration and switch on **Browser access**. |
-| [`/computer`](docs/computer.md#open-bitter-computer) | The command installs and opens **Bitter Computer**. Choose a duration and switch on **Desktop access**. On Linux, KDE or GNOME may then ask which screens to share. |
+- [`/browser`](docs/browser.md#installing-bitter-browser): Follow the printed steps to load the extension. Open **Bitter Browser** from your browser’s extensions menu.
+- [`/computer`](docs/computer.md#open-bitter-computer): Installs and opens **Bitter Computer**. On macOS, [allow just the permissions you need](docs/computer.md#turn-on-access-on-macos).
 
-Open **Bitter Browser** or **Bitter Computer** to see who’s connected. **Disconnect** closes one agent’s connections. To prevent reconnection, turn off access for everyone.
+Choose a duration under **Allow access for**, then switch on **Browser access** or **Desktop access**. On Linux, KDE or GNOME may ask which screens to share. **Screen selection limits screenshots**, not where agents can type, click or use app controls.
+
+When access shows **On**, ask Pi to call `ping` on the tool you enabled. It returns `connected` without reading tabs or taking screenshots.
+
+**Disconnect** closes one agent’s connections. To disconnect everyone and prevent reconnection, turn off that helper’s access switch.
 
 <p align="center">
   <img src="screenshots/browser.png" width="380" alt="Bitter Browser popup showing three connected agents and the Browser access switch">
-  <img src="screenshots/computer.png" width="380" alt="Bitter Computer on Linux showing desktop activity and how to change shared screens">
+  <img src="screenshots/computer.png" width="380" alt="Bitter Computer on Linux with two connected agents, one shared screen and accessibility off">
 </p>
+
+*Pi runs on `dev` in these examples. With access on, the list of connected agents replaces the duration picker.*
 
 <details>
 <summary>Browser and Computer setup in Pi</summary>
@@ -127,7 +131,7 @@ Bitter Computer shows the permissions it needs and a link to System Settings.
 <details>
 <summary>Remote setup over SSH</summary>
 
-Run [the connection command](docs/connect.md) on your desktop and leave it running. In this example, Pi runs on a host called `dev`.
+Run [the connection command](docs/connect.md) on your desktop and leave it running. **Ctrl+C** stops forwarding without turning off local access.
 
 ![Terminal showing both tools forwarded to dev and how to disconnect](screenshots/connect-both.png)
 
@@ -143,13 +147,13 @@ Run [the connection command](docs/connect.md) on your desktop and leave it runni
 <details>
 <summary>Session usage, conversation history and archive exports</summary>
 
-The **Session** report shows how much context is left and estimates the cost of the main conversation and its subagents.
+Ask Pi for a **Session** report to see context usage and estimated costs for the main conversation and its subagents.
 
 ![Expanded session report with context, token usage and estimated costs](screenshots/session-expanded.png)
 
-**History** and **Archive** report the number of exported rows. Expand the results to see the file paths.
+**History** and **Archive** report the number of exported rows. Press **Ctrl+O** to see the temporary file paths, which expire by the end of the run.
 
-![Pi showing the current session, history and archive results](screenshots/session-history.png)
+![Session costs and the temporary paths for 286 History rows and 12,840 Archive rows](screenshots/session-history.png)
 
 </details>
 

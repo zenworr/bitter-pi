@@ -61,7 +61,7 @@ Add `--help` after a command to see its options.
 
 ## Updating
 
-Let running subagents and jobs finish and save any job logs you need. Restarting Pi stops that work and clears the logs.
+Let running subagents and jobs finish and save any job logs you need. Restarting Pi stops that work and clears the logs. Turn off access before updating a helper if you don’t want it to resume automatically.
 
 1. In a terminal on each machine where you installed Bitter Pi, run:
 

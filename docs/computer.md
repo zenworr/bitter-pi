@@ -88,7 +88,7 @@ Turn **Desktop access** off in Bitter Computer, then on again. This disconnects 
 
 Open Bitter Computer while access is on. Each row shows one connected agent and its latest activity. Hover over the name for counts by request type and short, random labels for the session and run. These aren’t Pi session IDs.
 
-- **Requests** count attempts, including failed ones. A batch of keystrokes or clicks counts as one request. Counts reset when the last connection in a row closes.
+- **Requests** count attempts, including failed ones, but not `ping` or `capabilities`. A batch of keystrokes or clicks counts as one request. Counts reset when the last connection in a row closes.
 - **Idle** means no tracked request has been active for two seconds. You’ll see **Listening** instead if an event subscription is open, or **Key or button held** if the helper still has a press to release. This tells you what the helper tracks, not the physical state of your keyboard or mouse. A brief connection may end before the list refreshes.
 - **Disconnect** closes that row’s current connections. It can’t undo actions already sent, and agents can reconnect. To stop everyone, turn **Desktop access** off.
 - **Names aren’t verified.** A Pi run using separate input and screen connections counts as one agent. Older clients can appear as separate **Unknown client** rows.

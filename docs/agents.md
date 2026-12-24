@@ -4,7 +4,9 @@ The Agents extension lets Pi delegate work to subagents. Each subagent runs in a
 
 ## Usage
 
-Ask Pi to delegate a task, or open `/agents`, select a profile under **Profiles** and choose **Start agent**. A profile defines the agent’s instructions, model and available tools. If you haven’t created any profile files, the built-in `general-purpose` profile inherits the caller’s instructions and model. It doesn’t receive the caller’s conversation unless the caller shares it.
+Ask Pi to delegate a task, or open `/agents`, press Tab for **Profiles** and open a profile with Enter. Press Enter again on **Start agent** and describe the task.
+
+A profile defines the agent’s instructions, model and available tools. If you haven’t created any profile files, the built-in `general-purpose` profile inherits the caller’s instructions and model. It doesn’t receive the caller’s conversation unless the caller shares it.
 
 The main conversation stays available while subagents run. By default, Pi receives a notification when each one finishes. Press Ctrl+O to expand the notice. If the answer was too long to include, open the run in `/agents`.
 
@@ -24,7 +26,7 @@ Tab switches between **Runs**, **Profiles** and **Settings**. Press Enter to ope
 
 In the terminal, **Conversation** follows new messages as they finish. Scrolling or selecting an earlier message pauses updates. Press End or return to the newest message to follow again. Previews and copies are limited to 16,384 characters and may omit parts of tool results.
 
-The activity panel shows running (●) and queued (○) agents. On compact rows, ↻ counts turns, ⚙ counts tool calls and the percentage shows context use. `12m 14s / 15m` means 12 minutes and 14 seconds have elapsed and the warning is due at 15 minutes. Time, turns, tool calls and tokens count from the most recent start or resume. The run details include lifetime totals.
+The activity panel shows running (●) and queued (○) agents. On compact rows, `4↻ 7⚙ 48k 4%` means 4 turns, 7 tool calls, about 48,000 tokens and 4% of context used. `12m 14s / 15m` means 12 minutes and 14 seconds have elapsed and the warning is due at 15 minutes. Time, turns, tool calls and tokens count from the most recent start or resume. The run details include lifetime totals.
 
 ### Sessions and branches
 
