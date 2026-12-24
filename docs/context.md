@@ -12,7 +12,7 @@ For saved sessions, `PI_SESSION_FILE` in Pi’s Bash tool points to the raw sess
 
 With [Agents](agents.md#results-and-transcripts), `history({ id })` retrieves a subagent’s transcript or a parent snapshot shared at launch.
 
-Both calls return `{ path, count }`. `path` points to a read-only JSONL file in chronological order. `count` is the number of rows. A direct refresh may append to or replace the file; the previous count covers only the earlier rows. Paths expire when the run settles. In Code Mode, the current branch path expires at script end. Private cached files may remain briefly, or longer after an abrupt exit.
+Both calls return `{ path, count }`. `path` points to a read-only JSONL file in chronological order. `count` is the number of rows. A direct refresh may append to or replace the file; the previous count covers only the earlier rows. Paths expire when the run settles. When a Code Mode script calls `tools.history()` for the current branch, that path expires at script end. Private cached files may remain briefly, or longer after an abrupt exit.
 
 To search user messages without matching the search command itself, filter by role:
 
@@ -54,7 +54,7 @@ Totals include input, output, cache reads, cache writes and estimated cost in US
 - **Direct** includes the main agent’s calls, reported tool usage, summaries and compactions. Explicit model and tool usage from [JavaScript jobs](jobs.md#javascript-and-mcp) also counts here.
 - **Agents** includes subagents launched directly or from jobs. Each subagent reports its own usage at the end of each run, including failed, cancelled and timed-out runs. Resumes add only new usage. See [agent usage settings](agents.md#usage-and-cost).
 
-Pi records usage when work finishes. For inactive branches, Pi keeps those records in memory until you return to the branch. Closing or reloading Pi first discards the pending records. Totals can also be incomplete after an abrupt exit or when Pi does not record usage for a failed or cancelled text summary.
+Pi records usage when work finishes. For inactive branches, Agents holds subagent usage in memory until you return to the branch. Closing or reloading Pi first discards the pending records. Totals can also be incomplete after an abrupt exit, when Pi does not record usage for a failed or cancelled text summary, or when a native request finishes after you leave its branch or close its session.
 
 A dash indicates missing data. Zero means Pi recorded no cost.
 
@@ -96,6 +96,8 @@ When a provider specifically rejects a checkpoint, Pi can retry the failed reque
 ### Integration limits
 
 Checkpoints builds compaction requests from the saved branch. Filters that only change an outgoing chat request do not remove that content from compaction or replay. Extensions that only observe `session_before_compact` should return nothing: in Pi 1.11, even `{ cancel: false }` can replace an earlier result and leave the text summarizer with a placeholder.
+
+In Pi 1.11, a manual cut before the first prompt after reopening may include declarations for tools normally hidden from chat, such as tools used through Code Mode.
 
 With Pi 1.11, keep the same Codex WebSocket endpoint throughout a session. Switching endpoints can reuse the previous connection, and cancelling a request does not guarantee it wasn’t sent.
 

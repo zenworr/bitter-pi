@@ -87,7 +87,8 @@ async function fixture(t, model, options = {}) {
     images: { blockImages: Boolean(options.image) },
     cacheWarming: 'off',
     ...(options.codeOnly ? { defaultTools: ['+codemode'], codemode: { mode: 'only' } } : {}),
-    retry: { enabled: true, baseDelayMs: 1, maxRetries: 1 },
+    retry: { enabled: true, baseDelayMs: 1, maxRetries: 1, provider: options.providerRetry },
+    httpIdleTimeoutMs: options.idleTimeout,
   });
   const runtime = await ModelRuntime.create({
     authPath: join(dir, 'auth'),
@@ -138,7 +139,8 @@ async function fixture(t, model, options = {}) {
         options.started?.resolve();
         await options.gate;
         reply = assistant(m, '');
-        if (options.rejectSecondCut && native.length === 2) reply = failure(m, options.rejectSecondCut);
+        if (options.cutError) reply = failure(m, options.cutError);
+        else if (options.rejectSecondCut && native.length === 2) reply = failure(m, options.rejectSecondCut);
         else if (m.provider === 'anthropic') {
           const content_block = { ...block, signature: options.invalid ? '' : block.signature };
           await opts.onProviderStreamEvent({ type: 'content_block_start', index: 0, content_block }, m);
@@ -209,6 +211,8 @@ async function fixture(t, model, options = {}) {
         (pi) => {
           pi.events.on('bitter-pi:checkpoints:changed', data => events.push(data));
           if (options.context) pi.on('context', options.context);
+          if (options.turnStart) pi.on('turn_start', options.turnStart);
+          if (options.beforeStart) pi.on('before_agent_start', options.beforeStart);
           if (options.messageEnd) pi.on('message_end', options.messageEnd);
           if (options.lookup) pi.registerTool({ ...lookup, label: 'Lookup', execute: async () => assert.fail() });
         },
@@ -735,21 +739,62 @@ test('anthropic: tool changes in the retained tail update only the declarations 
   assert.doesNotMatch(JSON.stringify(cut.messages), /Private tail marker/);
 });
 
-test('anthropic: Code Mode only keeps hidden declarations out of native compaction', async (t) => {
-  const model = getBuiltinModel('anthropic', 'claude-opus-5-5');
+test('Claude Code: a provider that no longer supports signed checkpoints receives text', async t => {
+  const options = {};
+  const f = await fixture(t, claude, options);
+  await f.session.compact();
+  options.patched = false;
+  await f.session.prompt('Continue.');
+  assert.match(JSON.stringify(f.sent[0]), /portable handoff/);
+  assert.doesNotMatch(JSON.stringify(f.sent[0]), /signed-test/);
+});
+
+test('anthropic: automatic compaction uses the forced prompt for this run only', async t => {
+  const model = { ...getBuiltinModel('anthropic', 'claude-opus-5-5'), contextWindow: 10000 };
   const f = await fixture(t, model, {
     wireKey: 'offline',
-    enabled: false,
-    codeOnly: true,
-    answer: m => assistant(m, 'Reply. '.repeat(60)),
+    beforeStart: () => ({ systemPrompt: 'Forced test prompt.' }),
+    answer: m => assistant(m, 'Reply. '.repeat(60), 9100),
   });
   await f.session.prompt('Start.');
+  assert.match(JSON.stringify(f.sent[0].system), /Forced test prompt/);
+  assert.deepEqual(f.native[0].request.system, f.sent[0].system);
+  f.sm.appendMessage(user('Later task.'));
+  f.sm.appendMessage(assistant(model, 'Later reply. '.repeat(60)));
   await f.session.compact();
-  const warm = f.sent[0], cut = f.native[0].request;
-  assert(warm.tools.some(t => t.name === 'codemode'));
-  assert(!warm.tools.some(t => t.name === 'read'));
-  assert.deepEqual(cut.tools, warm.tools);
+  assert.match(JSON.stringify(f.native[1].request.system), /Synthetic test/);
+  assert.doesNotMatch(JSON.stringify(f.native[1].request.system), /Forced test prompt/);
 });
+
+for (const reset of ['none', 'tree', 'reload']) {
+  test(`anthropic: Code Mode only keeps hidden declarations out of native compaction (${reset})`, async (t) => {
+    const model = getBuiltinModel('anthropic', 'claude-opus-5-5');
+    const f = await fixture(t, model, {
+      wireKey: 'offline',
+      enabled: false,
+      codeOnly: true,
+      answer: m => assistant(m, 'Reply. '.repeat(60)),
+    });
+    await f.session.prompt('Start.');
+    if (reset === 'reload') await f.session.reload();
+    if (reset === 'tree') {
+      const leaf = f.sm.getLeafId();
+      await f.session.prompt('Other.');
+      await f.session.navigateTree(leaf);
+    }
+    await f.session.compact();
+    const warm = f.sent[0], cut = f.native[0].request;
+    assert(warm.tools.some(t => t.name === 'codemode'));
+    assert(!warm.tools.some(t => t.name === 'read'));
+    assert.deepEqual(cut.tools, warm.tools);
+    const saved = getLatestCompactionEntry(f.sm.getBranch()).details.window.block;
+    saved.tool_changes = [{ type: 'tool_addition', tool: { type: 'tool_reference', name: 'read' } }];
+    await f.session.prompt('Continue.');
+    assert(f.session.getActiveToolNames().includes('read'));
+    assert.match(JSON.stringify(f.sent.at(-1)), /portable handoff/);
+    assert.doesNotMatch(JSON.stringify(f.sent.at(-1)), /signed-test/);
+  });
+}
 
 test('anthropic: a repeated cut summarizes the signed block outside message threads', async (t) => {
   const f = await fixture(t, anthropic, { enabled: false });
@@ -868,6 +913,7 @@ test('aborting a model switch keeps the submitted message but does not cache a p
   const branch = next.sessionManager.getBranch();
   const users = branch.filter((e) => e.type === 'message' && e.message.role === 'user');
   assert.deepEqual(users.at(-1).message.content, text('Switch models.'));
+  assert.deepEqual(branch.filter(e => e.kind === 'native-compaction').map(e => e.usage.totalTokens), [100, 100]);
   assert(!branch.some((e) => e.customType === 'native-compaction:handoff'));
   assert.equal(f.sent.length, 0);
   delete options.handoff;
@@ -894,9 +940,11 @@ test('concurrent readers share one handoff, but an edit during the request preve
 });
 
 test('a model change during an in-flight handoff discards its result before publication', async t => {
+  const notices = [];
   const started = Promise.withResolvers();
   const gate = Promise.withResolvers();
   const f = await fixture(t, codex, {
+    ui: { setWorkingMessage() {}, notify: message => notices.push(message) },
     handoff() {
       started.resolve();
       return gate.promise;
@@ -910,6 +958,7 @@ test('a model change during an in-flight handoff discards its result before publ
   assert(f.handoffs[0].signal.aborted);
   gate.resolve();
   await prompt;
+  assert.deepEqual(notices, []);
   assert.doesNotMatch(JSON.stringify(f.handoffs[0].request), /Do not send|Retained answer/);
   assert(!next.sessionManager.getBranch().some(e => e.customType === 'native-compaction:handoff'));
   assert.equal(f.sent.length, 0);
@@ -948,18 +997,40 @@ async function cacheHandoff(f) {
   return other.sessionManager;
 }
 
+test('a routed first cut at the threshold uses text and continues the tool loop', async t => {
+  const f = await fixture(t, anthropic, {
+    responseModel: 'alternative',
+    answer(m, _, n) {
+      if (n === 1) return {
+        ...assistant(m, '', 9100), stopReason: 'toolUse',
+        content: [{ type: 'toolCall', id: 'history-1', name: 'history', arguments: {} }],
+      };
+      return assistant(m, `result ${n}`);
+    },
+  });
+  await f.session.prompt('Start.');
+  assert.equal(f.native.length, 1);
+  const cut = getLatestCompactionEntry(f.sm.getBranch());
+  assert.equal(cut.details?.native, undefined);
+  assert.match(cut.summary, /result 2/);
+  assert.deepEqual(f.session.messages.at(-1).content, text(`result ${f.sent.length}`));
+  assert.doesNotMatch(JSON.stringify(f.sent), /signed-test/);
+});
+
 test('a routed response is billed to the responder but cannot create a native checkpoint for the requested model', async t => {
   const cost = { input: 3, output: 17, cacheRead: 1, cacheWrite: 5 };
   const target = { provider: 'anthropic', model: 'alternative', cost };
   const model = { ...anthropic, compat: { ...anthropic.compat, allowedFallbackModels: [target] } };
   const f = await fixture(t, model, { responseModel: target.model });
-  await assert.rejects(f.session.compact(), /cancelled/i);
+  const result = await f.session.compact();
+  assert.match(result.summary, /new response/);
   const charges = f.sm.getBranch().filter(e => e.kind === 'native-compaction');
   assert.equal(charges.length, 1);
   assert.equal(charges[0].model, target.model);
   assert.ok(Math.abs(charges[0].usage.cost.total - (95 * 3 + 5 * 17) / 1e6) < 1e-10);
-  assert.equal(f.sm.getBranch().some(e => e.type === 'compaction'), false);
-  assert.equal(f.sent.length, 0);
+  assert.equal(getLatestCompactionEntry(f.sm.getBranch()).details?.native, undefined);
+  assert.equal(f.native.length, 1);
+  assert.ok(f.sent.length > 0);
 });
 
 for (const model of [codex, anthropic]) {
@@ -1275,12 +1346,68 @@ for (const model of [codex, claude, anthropic]) {
   });
 }
 
+test('a failed first cut reports the provider error without starting a text summary', async t => {
+  const notices = [];
+  const f = await fixture(t, codex, {
+    cutError: '529 Overloaded', ui: { notify: message => notices.push(message) },
+    answer: m => assistant(m, 'Reply.', 9100),
+  });
+  await f.session.prompt('Start.');
+  assert.equal(f.native.length, 1);
+  assert.equal(f.sent.length, 1);
+  assert.match(notices.at(-1), /529 Overloaded/);
+  assert.doesNotMatch(notices.at(-1), /restore access|tree/i);
+});
+
+for (const [error, cached] of [
+  ['402 Payment Required', false], ['401 Unauthorized', true], ['Request timed out', false], [rejected, true],
+]) {
+  test(`direct cut stops on ${error} (cached: ${cached})`, async t => {
+    const notices = [];
+    const f = await fixture(t, codex, {
+      rejectSecondCut: error, ui: { setWorkingMessage() {}, notify: message => notices.push(message) },
+      extraInput: error === rejected ? [{ type: 'reasoning', encrypted_content: 'also encrypted' }] : [],
+    });
+    await f.session.compact();
+    if (cached) f.sm.appendCustomEntry('native-compaction:handoff', {
+      id: getLatestCompactionEntry(f.sm.getBranch()).id, summary: 'portable handoff',
+    });
+    f.sm.appendMessage(user('After first cut'));
+    f.sm.appendMessage(assistant(codex, 'Another answer. '.repeat(24)));
+    await assert.rejects(f.session.compact(), /cancelled/i);
+    assert.equal(f.native.length, 2);
+    assert.equal(f.handoffs.length + f.sent.length, 0);
+    assert(notices.at(-1).includes(error));
+    assert(!f.sm.getBranch().some(e => e.customType === 'native-compaction:rejected'));
+  });
+}
+
+test('direct cuts and handoffs use the same timeout as ordinary chat without provider retries', async t => {
+  for (const [provider, idle] of [[12345, 43000], [undefined, 43000], [undefined, 0]]) {
+    const calls = [];
+    const f = await fixture(t, codex, {
+      providerRetry: { timeoutMs: provider }, idleTimeout: idle,
+      inspect: (_, opts) => calls.push(opts),
+    });
+    await f.session.prompt('Before.');
+    await f.session.compact();
+    const next = await f.reopen(claude);
+    await next.prompt('After.');
+    assert.equal(f.handoffs.length, 1);
+    assert.equal(calls.length, 4);
+    assert.deepEqual(calls.map(o => o.timeoutMs), Array(4).fill(calls[0].timeoutMs));
+    assert.deepEqual(calls.slice(1, 3).map(o => o.maxRetries), [0, 0]);
+  }
+});
+
 test('rejected encrypted cut without a handoff stops before Pi can summarize', async t => {
-  const f = await fixture(t, codex, { rejectSecondCut: rejected });
+  const notices = [];
+  const f = await fixture(t, codex, { rejectSecondCut: rejected, ui: { notify: message => notices.push(message) } });
   await f.session.compact();
   f.sm.appendMessage(user('After first cut'));
   f.sm.appendMessage(assistant(codex, 'Another answer. '.repeat(24)));
   await assert.rejects(f.session.compact(), /cancelled/i);
+  assert.match(notices.at(-1), /invalid_encrypted_content/);
   await assert.rejects(f.session.compact('only files'), /cancelled/i);
   await f.session.prompt('Do not continue.');
   assert.equal(f.native.length, 2);
@@ -1382,6 +1509,23 @@ test('a prepended message does not hide the checkpoint', async (t) => {
   assert.match(wire, /Extra context.*encrypted-test/);
   assert.doesNotMatch(wire, /native checkpoint/);
 });
+
+for (const prior of [false, true]) {
+  test(`virtual threshold compaction before the request preserves the turn (encrypted: ${prior})`, async t => {
+    const f = await fixture(t, codex);
+    if (prior) {
+      await f.session.compact();
+      await f.session.prompt('More history.');
+    }
+    f.runtime.resolveModel = async () => ({ model: { ...codex, contextWindow: 1100 }, thinkingLevel: 'off' });
+    await f.session.setModel({ ...codex, provider: 'virtual', api: 'pi-virtual', contextWindow: 0 });
+    await f.session.prompt('Current prompt. '.repeat(260));
+    assert.equal(f.handoffs.length, Number(prior));
+    assert.equal(getLatestCompactionEntry(f.sm.getBranch())?.summary, 'new response');
+    assert.equal(f.session.messages.at(-1).stopReason, 'stop');
+    assert.match(JSON.stringify(f.sent.at(-1)), /Current prompt/);
+  });
+}
 
 test('switching branches during context preparation aborts before checkpoint replay', async (t) => {
   let switched = false;
@@ -1495,6 +1639,30 @@ for (const during of ['resource loading', 'session_start']) {
   });
 }
 
+for (const target of [{ ...codex, baseUrl: 'https://proxy.example' }, { ...codex, provider: 'openai', api: 'openai-responses' }]) {
+  test(`${target.provider}: a model round trip during preparation cannot replay to the intermediate route`, async t => {
+    const notices = [];
+    let restored = false;
+    const f = await fixture(t, codex, {
+      ui: { notify: message => notices.push(message), setWorkingMessage() {} },
+      turnStart: () => f.session.setModel(target),
+      context: async () => { await f.session.setModel(codex); restored = true; },
+    });
+    await f.session.compact();
+    await f.session.prompt('Switch twice.');
+    assert(restored);
+    assert.doesNotMatch(JSON.stringify(f.sent), /encrypted-test/);
+    assert.equal(f.sent.length + f.handoffs.length, 0);
+    assert.match(notices.join(), /Model changed/);
+  });
+}
+
+test('a turn without a checkpoint may change model in turn_start', async t => {
+  const f = await fixture(t, codex, { turnStart: () => f.session.setModel(anthropic) });
+  await f.session.prompt('Start.');
+  assert.equal(f.sent[0]?.model, anthropic.id);
+});
+
 test('switching back during request preparation cannot insert the previous route’s checkpoint', async (t) => {
   const f = await fixture(t, codex, { context: async () => f.session.setModel(codex) });
   await f.session.compact();
@@ -1539,7 +1707,8 @@ test('an absent tail boundary stops chat and explains the unavailable checkpoint
 
 for (const model of [codex, claude]) {
   test(`${model.provider}: archived edits invalidate saved and cached text on replay and subsequent cuts`, async (t) => {
-    const f = await fixture(t, model, { enabled: false });
+    const notices = [];
+    const f = await fixture(t, model, { enabled: false, ui: { setWorkingMessage() {}, notify: message => notices.push(message) } });
     const first = await f.session.compact();
     if (model === codex) assert.match(JSON.stringify(first.details.window.users), /A820/);
     else assert.equal(first.summary, block.content);
@@ -1551,6 +1720,11 @@ for (const model of [codex, claude]) {
     session.sessionManager.appendMessage(assistant(model, 'more'.repeat(200)));
     await assert.rejects(session.compact(), /cancelled/i);
     await assert.rejects(session.compact('only files'), /cancelled/i);
+    assert.equal(notices.length, 3);
+    for (const message of notices) {
+      assert.match(message, /branch.*\/tree/i);
+      assert.doesNotMatch(message, /restore access/i);
+    }
     assert.equal(f.native.length, 1);
     assert.equal(f.handoffs.length, model === codex ? 1 : 0);
     assert.equal(f.sent.length, 0);
@@ -1619,23 +1793,29 @@ for (const change of ['branch', 'edit', 'append']) {
       await assert.rejects(pending, /cancelled/i);
       assert.equal(getLatestCompactionEntry(sm.getBranch()), null);
     }
+    assert.equal(sm.getBranch().filter(e => e.kind === 'native-compaction').length, change === 'branch' ? 0 : 1);
     assert.match(JSON.stringify(sm.buildSessionContext().messages), /Keep this new turn/);
   });
 }
 
-for (const change of ['dispose', 'shutdown', 'model']) {
+for (const change of ['dispose', 'shutdown', 'model', 'abort']) {
   test(`an in-flight native cut is discarded on ${change}`, async t => {
     const gate = Promise.withResolvers();
     const started = Promise.withResolvers();
-    const f = await fixture(t, codex, { gate: gate.promise, started });
+    const notices = [];
+    const f = await fixture(t, codex, { gate: gate.promise, started, ui: { notify: message => notices.push(message) } });
     const pending = f.session.compact();
     await started.promise;
+    if (change === 'abort') f.session.abortCompaction();
     if (change === 'dispose') f.session.dispose();
     if (change === 'shutdown') await f.session.extensionRunner.emit({ type: 'session_shutdown', reason: 'reload' });
     if (change === 'model') await f.session.setModel(claude);
     assert(f.native[0].signal.aborted);
     gate.resolve();
     await assert.rejects(pending, /cancelled/i);
+    assert.deepEqual(notices, []);
+    const charges = f.sm.getBranch().filter(e => e.kind === 'native-compaction');
+    assert.deepEqual(charges.map(e => e.usage.totalTokens), ['model', 'abort'].includes(change) ? [100] : []);
     assert.equal(getLatestCompactionEntry(f.sm.getBranch()), null);
     assert.equal(f.sent.length, 0);
   });
@@ -1656,7 +1836,7 @@ test('disposing a same-ID SDK peer does not cancel an in-flight native cut', asy
   assert.equal(result.value?.summary, deferred);
 });
 
-test('direct calls refresh the same file within a run and revoke it at agent end', async (t) => {
+test('direct calls refresh the same file within a run and revoke it at settlement', async (t) => {
   const f = await fixture(t, codex, {
     enabled: false,
     answer(m, _, n) {
