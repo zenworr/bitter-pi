@@ -19,7 +19,10 @@ export function owns(tool: ToolInfo | undefined): boolean {
   return !!tool && Object.hasOwn(tool.parameters, brand);
 }
 
-const hints = { browser: 'tools.browser (CDP)', computer: 'tools.computer (desktop)' };
+const hints = {
+  browser: 'tools.browser (CDP)',
+  computer: "Desktop: text(await api('computer')); return await tools.computer({method:'capabilities'})",
+};
 
 // Let Pi select the tools. Hide only the duplicate declaration, not the tool.
 // Pi keeps the last replacement description, so each hook must include the other's hint.
