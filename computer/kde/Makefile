@@ -4,7 +4,7 @@ OUT = $(abspath ../../.cache/kde)
 ARCHIVE = $(OUT)/BitterComputer.AppDir.tgz
 IMAGE = BitterComputer-x86_64.AppImage
 TESTS = access input capture atspi portal window
-export SOURCE_DATE_EPOCH = $(shell git log -1 --format=%ct -- AppDir ../../package.json ../../src/browser/extension/icons ../../src/computer/reference/atspi ../../licenses/at-spi2-core.txt)
+export SOURCE_DATE_EPOCH = $(shell git log -1 --format=%ct -- AppDir ../../package.json ../../src/browser/extension/icons ../../src/browser/extension/bitter-pi.svg ../../src/computer/reference/atspi ../../licenses/at-spi2-core.txt)
 
 # Release builds use these exact files. Update a version and its checksum together.
 TOOL_URL = https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage

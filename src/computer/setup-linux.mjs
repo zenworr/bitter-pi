@@ -20,6 +20,7 @@ const commands = {
 /** Files in the installed copy and where the package has them. npm leaves out the AppDir's links. */
 function sources() {
   const files = globSync(['AppRun', '*.py', '*.desktop'], { cwd: packaged }).map(name => [name, join(packaged, name)]);
+  files.push(['bitter-pi.svg', join(root, 'src/browser/extension/bitter-pi.svg')]);
   for (const [folder, from] of [['icons', 'src/browser/extension/icons'], ['atspi', 'src/computer/reference/atspi']]) {
     for (const name of readdirSync(join(root, from))) files.push([join(folder, name), join(root, from, name)]);
   }

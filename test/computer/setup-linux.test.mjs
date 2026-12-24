@@ -36,7 +36,7 @@ async function fixture(t, check = { missing: [], outdated: [] }) {
   const appdir = join(pack, 'computer/kde/AppDir');
   mkdirSync(appdir, { recursive: true });
   mkdirSync(join(base, 'run'));
-  for (const path of ['src/computer/setup-linux.mjs', 'src/computer/install.mjs', 'src/computer/reference/atspi', 'src/browser/extension/icons', 'licenses/at-spi2-core.txt']) {
+  for (const path of ['src/computer/setup-linux.mjs', 'src/computer/install.mjs', 'src/computer/reference/atspi', 'src/browser/extension/icons', 'src/browser/extension/bitter-pi.svg', 'licenses/at-spi2-core.txt']) {
     cpSync(join(repo, path), join(pack, path), { recursive: true });
   }
   writeFileSync(join(pack, 'package.json'), '{"version":"2.3.4"}');
@@ -71,7 +71,7 @@ linux('installs a complete copy that outlives the package, and a second open ask
   assert.equal(readFileSync(join(app, 'VERSION'), 'utf8').trim(), '2.3.4');
   const [pid, from, appimage, session] = started();
   assert.deepEqual([from, appimage, session], [app, 'None', 'True']);
-  for (const name of ['icons/128.png', 'icons/off-16.png', 'atspi/Accessible.xml', 'COPYING.at-spi2-core']) assert(statSync(join(app, name)).size);
+  for (const name of ['bitter-pi.svg', 'icons/128.png', 'icons/off-16.png', 'atspi/Accessible.xml', 'COPYING.at-spi2-core']) assert(statSync(join(app, name)).size);
   assert.equal(await linuxSetup('open'), 'Asked Bitter Computer to show its window. Check the switch for access status.');
   assert(existsSync(join(runtime, 'shown')));
   assert.equal(started()[0], pid);

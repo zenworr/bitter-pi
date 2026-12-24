@@ -11,12 +11,25 @@ NOTICE = ('While access is on, any program that can reach the socket, including 
           'can see and operate your desktop. The screens you share limit pixels, not control. '
           'Content sent to a model can leave this computer and stay in its history.')
 CSS = '''
-.bitter-header { background: #0c332a; color: #faf9ea; padding: 8px 18px 14px; }
-.bitter-header .state { font-weight: 600; }
+.bitter-header { background: #0c332a; color: #faf9ea; padding: 5px 18px 13px 3px; }
+.bitter-brand { background: url("BRAND_URI") no-repeat left center; background-size: 182px 55px; }
+.bitter-header .state { font-variant-numeric: tabular-nums; }
 .bitter-header.on .state { color: #bafb81; }
-.bitter-header switch { background: #78918a; }
+.bitter-header switch { min-width: 38px; min-height: 20px; padding: 3px; border: 0; border-radius: 20px;
+                        background: #78918a; box-shadow: none; }
+.bitter-header switch slider { min-width: 20px; min-height: 20px; margin: 0; border: 0; border-radius: 50%;
+                               background: white; box-shadow: none; }
 .bitter-header switch:checked { background: #bafb81; }
-.bitter-body { padding: 14px 18px 18px; }
+.bitter-header switch:checked slider { background: #0c332a; }
+.bitter-header switch image { opacity: 0; }
+.bitter-header switch:focus-visible { outline: 2px solid #bafb81; outline-offset: 3px; }
+.bitter-title { font-weight: 600; }
+.bitter-body { background: #12241e; color: #faf9ea; padding: 14px 18px 18px; }
+.bitter-body label { line-height: 1.35; }
+.bitter-body button, .bitter-body spinbutton { background: #19382e; color: #faf9ea; border: 1px solid #557268;
+                                             border-radius: 6px; box-shadow: none; text-shadow: none; }
+.bitter-body button:hover { background: #255142; }
+.bitter-body button:active { background: #0c332a; }
 '''
 
 
@@ -61,30 +74,29 @@ def describe(access, now=None):
 
 class Window(Gtk.ApplicationWindow):
     def __init__(self, app, access, quit):
-        super().__init__(application=app, title='Bitter Computer', resizable=False, default_width=360)
+        super().__init__(application=app, title='Bitter Computer', resizable=False, default_width=328)
         self.access = access
         self.timer = None
         css = Gtk.CssProvider()
-        css.load_from_string(CSS)
+        css.load_from_string(CSS.replace('BRAND_URI', (HERE / 'bitter-pi.svg').as_uri()))
         Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), css,
                                                   Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
         page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         self.set_child(page)
 
-        self.header = Gtk.Box(spacing=12, css_classes=['bitter-header'])
+        self.header = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, css_classes=['bitter-header'])
         page.append(self.header)
-        logo = Gtk.Image.new_from_file(str(HERE / 'icons/128.png'))
-        logo.set_pixel_size(48)
-        self.header.append(logo)
-        text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, hexpand=True, valign=Gtk.Align.CENTER)
-        self.header.append(text)
-        text.append(Gtk.Label(label='Desktop access', xalign=0))
-        self.status = Gtk.Label(xalign=0, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR, css_classes=['state'])
-        text.append(self.status)
-        self.switch = Gtk.Switch(valign=Gtk.Align.CENTER)
+        top = Gtk.Box(height_request=55, css_classes=['bitter-brand'])
+        self.header.append(top)
+        self.switch = Gtk.Switch(valign=Gtk.Align.CENTER, halign=Gtk.Align.END, hexpand=True)
         self.switch.update_property([Gtk.AccessibleProperty.LABEL], ['Desktop access'])
         self.handler = self.switch.connect('state-set', self.toggled)
-        self.header.append(self.switch)
+        top.append(self.switch)
+        line = Gtk.Box(spacing=4, margin_start=15)
+        self.header.append(line)
+        line.append(Gtk.Label(label='Desktop access:', valign=Gtk.Align.START, css_classes=['bitter-title']))
+        self.status = Gtk.Label(xalign=0, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR, css_classes=['state'])
+        line.append(self.status)
 
         body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, css_classes=['bitter-body'])
         page.append(body)
@@ -102,7 +114,7 @@ class Window(Gtk.ApplicationWindow):
         self.hours.update_property([Gtk.AccessibleProperty.LABEL], ['Hours'])
         self.duration.connect('notify::selected',
                               lambda *_: self.hours.set_visible(self.duration.get_selected() == len(MINUTES)))
-        label = Gtk.Label(label='Allow access for', xalign=0, mnemonic_widget=self.duration)
+        label = Gtk.Label(label='Allow access for', xalign=0, mnemonic_widget=self.duration, css_classes=['bitter-title'])
         for widget in (label, self.duration, self.hours):
             self.options.append(widget)
         leave = Gtk.Button(label='Quit', halign=Gtk.Align.END)
