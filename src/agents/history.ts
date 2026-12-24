@@ -89,7 +89,7 @@ async function write(path: string, source: HistoryAnchor, signal: AbortSignal) {
   let start = performance.now();
   for (const e of walk(source.manager, source.leaf)) {
     if (e.type === 'context_edit') edited.add(e.targetId);
-    else if (!edited.has(e.id) && ['message', 'compaction', 'custom_message'].includes(e.type)) entries.push(e);
+    else if (!edited.has(e.id) && ['message', 'compaction', 'custom_message', 'branch_summary'].includes(e.type)) entries.push(e);
     if (performance.now() - start > 3) { await setImmediate(undefined, { signal }); start = performance.now(); }
   }
   const stats = { count: 0 };

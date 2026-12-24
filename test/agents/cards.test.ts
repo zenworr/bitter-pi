@@ -223,11 +223,24 @@ it('separates the outcome of a wait from the outcome of the work', () => {
   expect(draw('send', { input: null }, { id: 'a' }).collapsed).toBe('✓ Closed stdin · a');
 });
 
+it('counts logical agent completions separately from stops that are still unwinding', () => {
+  const stopped = { id: 'a', state: 'stopped', settling: true };
+  const job = { id: 'j', state: 'finished', reason: 'exit', exitCode: 0 };
+  const poll = draw('wait', { timeout_ms: 0 }, { event: 'timeout', results: [job, stopped] });
+  expect(poll.collapsed).toBe('○ 1/2 finished');
+  expect(poll.expanded).toContain('a · stopped · settling');
+  for (const settling of [true, undefined]) {
+    const results = [job, { ...stopped, settling, completedAt: 123 }];
+    expect(draw('wait', {}, { event: 'ready', results }).collapsed).toBe('○ 2/2 finished · 1 stopped');
+  }
+  expect(draw('wait', {}, { event: 'ready', count: 1000, truncated: true }).collapsed).toBe('○ 1000 processes · summary only');
+});
+
 it('distinguishes successful wrap-up and failed work in a batch of process notices', async () => {
   const { renderMail } = await import('../../src/shared/cards.ts');
-  let draw!: import('@earendil-works/pi-coding-agent').MessageRenderer;
+  let renderer!: import('@earendil-works/pi-coding-agent').MessageRenderer;
   renderMail(
-    { registerMessageRenderer: (_: string, render: typeof draw) => (draw = render) } as never,
+    { registerMessageRenderer: (_: string, render: typeof renderer) => (renderer = render) } as never,
     'mail',
     () => ({ content: '' })
   );
@@ -248,11 +261,20 @@ it('distinguishes successful wrap-up and failed work in a batch of process notic
   };
   const show = (rows: object[], expanded = false) => {
     const content = rows.map(o => JSON.stringify(o)).join('\n');
-    return draw({ content } as never, { expanded } as never, theme as never)!
+    return renderer({ content } as never, { expanded } as never, theme as never)!
       .render(48)
       .map(s => stripTerminalSequences(s).trim())
       .join('\n');
   };
+  for (const [reason, title] of [['timeout', '◷ timeout'], ['cancelled', '○ cancelled'], ['cleanup_error', '✗ cleanup error']]) {
+    const completion = { state: 'finished', reason, signal: 'SIGKILL', outputFileError: 'Disk full' };
+    const row = { from: 'job', completion };
+    expect(show([row])).toBe(title + ' · SIGKILL');
+    expect(show([row], true)).toContain('Disk full');
+    const card = draw('wait', {}, { event: 'ready', results: [completion] });
+    expect(card.collapsed).toBe(title + ' · SIGKILL');
+    expect(card.expanded).toContain('Disk full');
+  }
   expect(show([parser])).toBe('✓ Parser · completed');
   expect(show([parser, check])).toBe('✗ 2 process messages · 1 failed');
   expect(show([parser, check], true)).toContain(

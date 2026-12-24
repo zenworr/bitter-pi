@@ -77,8 +77,8 @@ function reply(r: Awaited<ReturnType<typeof wait>>) {
     bytes += Buffer.byteLength(JSON.stringify(row)) + 1;
     if (bytes <= DEFAULT_MAX_BYTES - 64) continue;
     const states = results.map(row => {
-      const { id, state, reason, exitCode, invocation } = row as Record<string, unknown>;
-      return { id, state, reason, exitCode, invocation };
+      const { id, state, reason, exitCode, invocation, settling, completedAt } = row as Record<string, unknown>;
+      return { id, state, reason, exitCode, invocation, settling, completedAt: settling ? completedAt : undefined };
     });
     const { event } = r;
     let text = JSON.stringify({ event, results: states, truncated: true });
