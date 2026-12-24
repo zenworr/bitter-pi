@@ -175,6 +175,17 @@ async def startup(win):
     win.header.grab_focus()
 
 
+class PaintedAgent(window.Agent):
+    painted = None
+
+    def do_snapshot(self, snapshot):
+        Gtk.Grid.do_snapshot(self, snapshot)
+        self.painted = self.count
+
+
+window.Agent = PaintedAgent
+
+
 async def agents(win):
     access, monitor, Fake.busy = win.access, win.access.monitor, asyncio.Event()
 
@@ -212,6 +223,11 @@ async def agents(win):
 
     # A second socket joins its agent. Markup is plain text, and long names don't widen the window.
     again = await connect(id=uuid(1), name='Other')
+    # Keep asyncio ready as under sustained socket traffic. A label update alone isn't a paint.
+    first = shown()[0]
+    async with asyncio.timeout(3):
+        while first.painted != 2:
+            await asyncio.sleep(0)
     odd = await connect('capture', id=uuid(2), name='<b>&' + 'W' * 60, project='P' * 64, host='h' * 64)
     unknown = await connect('ping')
     await settle(3)

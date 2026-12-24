@@ -178,6 +178,7 @@ class Window(Gtk.ApplicationWindow):
     def __init__(self, app, access, quit):
         super().__init__(application=app, title='Bitter Computer', resizable=False, default_width=328)
         self.access = access
+        self.io = GLib.main_current_source()  # Constructed by app.main on the GLib asyncio loop.
         self.timer = self.refreshing = self.shown = None
         css = Gtk.CssProvider()
         css.load_from_string(CSS.replace('BRAND_URI', (HERE / 'bitter-pi.svg').as_uri()))
@@ -387,6 +388,11 @@ class Window(Gtk.ApplicationWindow):
             self.scroller.set_max_content_height(-1)
         self.scroller.set_visible(bool(current))
         self.footer.set_visible(bool(current))
+        # A continuously ready socket loop outranks GTK redraws. Share priority briefly
+        # after a visible update, then restore it even if GTK never paints.
+        if current and self.io.get_priority() == GLib.PRIORITY_DEFAULT:
+            self.io.set_priority(Gdk.PRIORITY_REDRAW)
+            GLib.timeout_add(16, self.io.set_priority, GLib.PRIORITY_DEFAULT)
         counting = (self.access.portal or self.access.grant) and self.access.until is not None
         if mapped and (counting or current) and not self.timer:
             self.timer = GLib.timeout_add(1000, self.tick)
