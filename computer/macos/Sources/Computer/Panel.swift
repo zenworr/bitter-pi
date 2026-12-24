@@ -32,28 +32,37 @@ extension Access {
 }
 
 struct Panel: View {
+    private static let wordmark = Bundle.main.url(forResource: "bitter-pi", withExtension: "svg")
+        .flatMap { NSImage(contentsOf: $0) }
+    private let cream = Color(red: 250/255, green: 249/255, blue: 234/255)
+    private let lime = Color(red: 186/255, green: 251/255, blue: 129/255)
+
+    @Environment(\.colorScheme) private var scheme
     @ObservedObject var access: Access
     @State private var duration = 1
     @State private var hours = 1.5
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 12) {
-                if let icon = NSImage(named: "logo") {
-                    Image(nsImage: icon).resizable().frame(width: 48, height: 48).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    if let wordmark = Self.wordmark {
+                        Image(nsImage: wordmark).resizable().scaledToFit().frame(width: 182, height: 55)
+                            .padding(.leading, -15).accessibilityLabel("Bitter Pi")
+                    } else {
+                        Text("Bitter Pi").font(.title.bold())
+                    }
+                    Spacer()
+                    Toggle("Desktop access", isOn: Binding(get: { access.grant != nil }, set: toggle))
+                        .toggleStyle(.switch).labelsHidden().controlSize(.large).tint(lime)
                 }
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Desktop access").fontWeight(.semibold)
-                    Text(access.status).monospacedDigit()
-                        .foregroundStyle(access.on ? Color(red: 0.73, green: 0.98, blue: 0.51) : .white)
-                }
-                Spacer()
-                Toggle("Desktop access", isOn: Binding(get: { access.grant != nil }, set: toggle))
-                    .toggleStyle(.switch).labelsHidden()
+                let state = Text(access.status).foregroundStyle(access.on ? lime : cream)
+                Text("\(Text("Desktop access:").fontWeight(.semibold)) \(state)")
+                    .font(.system(size: 13)).monospacedDigit()
             }
-            .foregroundStyle(.white)
-            .padding(.horizontal, 18).padding(.vertical, 12)
-            .background(Color(red: 0.05, green: 0.2, blue: 0.16))
+            .foregroundStyle(cream)
+            .padding(.horizontal, 18).padding(.top, 5).padding(.bottom, 13)
+            .background(Color(red: 12/255, green: 51/255, blue: 42/255))
 
             VStack(alignment: .leading, spacing: 12) {
                 if !access.detail.isEmpty { Text(access.detail) }
@@ -75,13 +84,16 @@ struct Panel: View {
                 Text("While access is on, any program that can reach the socket, including over a forwarded "
                     + "connection, can see and operate your desktop. macOS may limit which apps it can control. "
                     + "Content sent to a model can leave this Mac and stay in its history.")
-                    .font(.callout).foregroundStyle(.secondary)
+                    .font(.system(size: 13)).lineSpacing(3)
+                    .foregroundStyle(scheme == .dark ? cream : Color(red: 20/255, green: 57/255, blue: 45/255))
                 HStack {
                     Spacer()
                     Button("Quit") { NSApp.terminate(nil) }
                 }
             }
             .padding(18)
+            .background(scheme == .dark ? Color(red: 18/255, green: 36/255, blue: 30/255)
+                        : Color(red: 1, green: 254/255, blue: 248/255))
         }
         .frame(width: 360)
         .fixedSize(horizontal: false, vertical: true)

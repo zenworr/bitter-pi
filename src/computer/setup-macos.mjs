@@ -14,7 +14,8 @@ export async function system(file, args) {
 }
 
 function sourceDigest() {
-  const files = globSync(['LICENSE', 'src/browser/extension/icons/{128,16,32,on-16,on-32,off-16,off-32}.png',
+  const files = globSync(['LICENSE', 'src/browser/extension/bitter-pi.svg',
+    'src/browser/extension/icons/{128,16,32,on-16,on-32,off-16,off-32}.png',
     'computer/macos/{Info.plist,Makefile,Package.swift}', 'computer/macos/Sources/**/*.swift'], { cwd: root }).sort();
   return digest(files.map(file => [file, join(root, file)]));
 }
