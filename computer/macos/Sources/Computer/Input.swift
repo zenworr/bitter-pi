@@ -69,7 +69,7 @@ final class Input {
         }
         let id = UUID()
         try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { turn in
+            try await withCheckedThrowingContinuation { (turn: CheckedContinuation<Void, Error>) in
                 if Task.isCancelled {
                     turn.resume(throwing: CancellationError())
                 } else {
