@@ -14,7 +14,8 @@ export default function (pi) {
       control.entered(signal);
       await control.release;
       control.completed(signal);
-      return { content: [{ type: "text", text: "blocking tool completed" }] };
+      if (control.extra) pi.appendUsage({ kind: "fixture", provider: "extra", model: "worker", usage: control.extra });
+      return { content: [{ type: "text", text: "blocking tool completed" }], usage: control.usage };
     },
   });
 }

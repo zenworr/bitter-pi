@@ -204,6 +204,12 @@ function guardRequests(session: AgentSession, job: Job) {
   };
 }
 
+// A logically finished delegate can remain attached for late accounting only.
+function waiting(job: Job) {
+  for (const child of job.delegates) if (!child.lineage.done) return true;
+  return false;
+}
+
 async function drive(o: ChildOptions, task: string, hooks: Hooks) {
   const { job } = o, { signal } = job.controller;
   signal.throwIfAborted();
@@ -319,7 +325,7 @@ async function drive(o: ChildOptions, task: string, hooks: Hooks) {
         await session.sendCustomMessage(message, { triggerTurn: true });
         continue;
       }
-      if (!job.delegates.size) break;
+      if (!waiting(job)) break;
       const changed = Promise.withResolvers<void>();
       box.changed = changed.resolve;
       try { await changed.promise; }
@@ -331,10 +337,9 @@ async function drive(o: ChildOptions, task: string, hooks: Hooks) {
     }
   } finally {
     off(); clearTimeout(clock); clearTimeout(grace);
-    if (!job.abandoned) {
-      meter();
-      if (!job.result) partial();
-    }
+    // The logical stop freezes the answer, not the cost of a late tool result.
+    meter();
+    if (!job.abandoned && !job.result) partial();
     if (signal.aborted || job.error || job.limit) session.clearQueue();
     signal.removeEventListener('abort', onAbort);
     job.lineage.box?.close();

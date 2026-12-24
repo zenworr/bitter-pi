@@ -9,8 +9,13 @@ import agents from '../../src/agents/index.ts';
 import type { RecordData } from '../../src/agents/types.ts';
 import { collect, runAgent, execute, project, toolResults } from './helpers/print-mode-runner.ts';
 
-async function setup(extension?: string) {
-  const { cwd, agentDir, sessionDir, profile, extensions } = project();
+const tokens = (input: number) => ({
+  input, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: input,
+  cost: { input, output: 0, cacheRead: 0, cacheWrite: 0, total: input },
+});
+
+async function setup(extension?: string, settings = {}) {
+  const { cwd, agentDir, sessionDir, profile, extensions } = project(settings);
   if (extension) extensions(extension);
   const previous = process.cwd();
   const eventBus = createEventBus();
@@ -67,7 +72,7 @@ async function setup(extension?: string) {
     eventBus.emit('bitter-pi:agents:status', (r: { busy: boolean }) => { value = r.busy; });
     return value;
   }
-  return { eventBus, get parent() { return parent; }, faux, call, start, resume, restart, charges, busy, read:(id:string,ms?:number)=>collect(parent,id,ms) };
+  return { eventBus, profile, get parent() { return parent; }, faux, call, start, resume, restart, charges, busy, read:(id:string,ms?:number)=>collect(parent,id,ms) };
 }
 
 it('reopens a stopped child at the leaf written when its uncancellable tool finally returned', async () => {
@@ -78,7 +83,7 @@ it('reopens a stopped child at the leaf written when its uncancellable tool fina
   });
   const entered = Promise.withResolvers<AbortSignal>(), release = Promise.withResolvers<void>();
   vi.stubGlobal(Symbol.for('pi-subagents:test:blocking-tool'), {
-    entered: entered.resolve, release: release.promise, completed() {},
+    entered: entered.resolve, release: release.promise, completed() {}, usage: tokens(123), extra: tokens(7),
   });
   onTestFinished(() => { release.resolve(); vi.unstubAllGlobals(); });
   faux.setResponses([
@@ -120,19 +125,25 @@ it('reopens a stopped child at the leaf written when its uncancellable tool fina
   const saved = await restart();
   // Reopen must work via a current checkpoint, not a relaxed branch check.
   expect.soft(saved.sessionLeaf).toBe(SessionManager.open(saved.sessionFile!).getLeafId());
+  const total = { totalTokens: usage!.totalTokens + 130, cost: { total: usage!.cost.total + 130 } };
   expect(await read(id, 0)).toMatchObject({ id, state: 'stopped', saved: true, stopReason: 'caller',
-    usage, ownUsage: usage });
-  expect(charges()).toMatchObject([{ kind: 'subagent', usage }]); // The late checkpoint must not charge again.
+    usage: total, ownUsage: total });
+  expect(charges()).toMatchObject([
+    { kind: 'subagent', usage }, { kind: 'subagent', provider: 'extra', usage: tokens(7) },
+    { kind: 'subagent', provider: 'faux', usage: tokens(123) },
+  ]);
   await expect.soft(history()).resolves.toEqual(visible);
   const resumed = await resume(id) as { error?: string };
   expect(resumed, resumed.error).toMatchObject({ id, state: 'completed', result: 'blocking tool completed' });
+  expect(charges()).toHaveLength(4);
+  expect(resumed).toMatchObject({ ownUsage: { totalTokens: total.totalTokens + charges()[3].usage.totalTokens } });
 }, 15_000);
 
 it('signals the end of late cleanup even when another completion cannot yet be delivered', async () => {
-  const { eventBus, parent, faux, start, call, read } = await setup(fileURLToPath(new URL('./fixtures/blocking-tool-ext.mjs', import.meta.url)));
+  const { eventBus, parent, faux, start, call, read, charges } = await setup(fileURLToPath(new URL('./fixtures/blocking-tool-ext.mjs', import.meta.url)));
   const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
   vi.stubGlobal(Symbol.for('pi-subagents:test:blocking-tool'), {
-    entered: () => entered.resolve(), release: release.promise, completed() {},
+    entered: () => entered.resolve(), release: release.promise, completed() {}, usage: tokens(31),
   });
   onTestFinished(() => { release.resolve(); vi.unstubAllGlobals(); });
   const idle: unknown[] = [];
@@ -152,12 +163,53 @@ it('signals the end of late cleanup even when another completion cannot yet be d
   await call('stop', { id: blocked });
   expect(await read(blocked)).toMatchObject({ state: 'stopped', settling: true });
   expect(idle).toEqual([]);
+  const tree = parent.sessionManager, original = tree.getLeafId()!;
+  await parent.navigateTree(tree.getBranch()[0].id);
   release.resolve();
   await vi.waitFor(() => expect(idle).toEqual([{ busy: true, running: false }]));
+  expect(charges()).toHaveLength(2);
+  await parent.navigateTree(original);
+  expect(charges()).toHaveLength(3);
+  expect(charges()[2]).toMatchObject({ kind: 'subagent', usage: tokens(31) });
   expect(await read(other.id)).toMatchObject({ result: 'pending' });
   await parent.extensionRunner.emit({ type: 'ui_prompt_end', reason: 'ui_prompt', kind: 'confirm' });
   expect(idle).toEqual([{ busy: true, running: false }, { busy: false, running: false }]);
 }, 15_000);
+
+it('keeps late delegate usage in its finished owner without publishing opted-out charges', async () => {
+  const { profile, faux, start, read, restart, charges, busy } = await setup(
+    fileURLToPath(new URL('./fixtures/blocking-tool-ext.mjs', import.meta.url)), { reportUsage: false });
+  profile('audit', 'extensions: false\nallowed_subagents: leaf');
+  profile('leaf', 'extensions: true');
+  const entered = Promise.withResolvers<void>(), stopped = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  vi.stubGlobal(Symbol.for('pi-subagents:test:blocking-tool'), {
+    entered(signal: AbortSignal) {
+      signal.addEventListener('abort', () => stopped.resolve(), { once: true });
+      entered.resolve();
+    },
+    release: release.promise, completed() {}, usage: tokens(19),
+  });
+  onTestFinished(() => { release.resolve(); vi.unstubAllGlobals(); vi.useRealTimers(); });
+  faux.setResponses([
+    reply(fauxToolCall('agent_run', { subagent_type: 'leaf', description: 'nested', prompt: 'nested', notify: false }), { stopReason: 'toolUse' }),
+    async ctx => {
+      await entered.promise;
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      return reply(fauxToolCall('stop', { id: JSON.parse(toolResults(ctx)[0]).id }), { stopReason: 'toolUse' });
+    },
+    reply(fauxToolCall('blocking_tool', {}), { stopReason: 'toolUse' }), reply('owner done'),
+  ]);
+  const id = await start();
+  await stopped.promise;
+  await vi.advanceTimersByTimeAsync(5000);
+  vi.useRealTimers();
+  const owner = await read(id);
+  expect(owner).toMatchObject({ state: 'completed', settling: true, result: 'owner done' });
+  release.resolve();
+  await vi.waitFor(() => expect(busy()).toBe(false));
+  expect(await restart()).toMatchObject({ id, usage: { totalTokens: owner.usage.totalTokens + 19 }, ownUsage: owner.ownUsage });
+  expect(charges()).toEqual([]);
+});
 
 it('does not deliver pending steering from a stopped request on live resume', async () => {
   const { faux, start, call, read, resume, charges } = await setup();

@@ -257,7 +257,8 @@ export class Agents {
         j.status = 'error'; j.settled = true;
       }).finally(() => {
         this.slots--;
-        if (owner && !owner.program) owner.delegates.delete(j);
+        // A stopped delegate can still add to the owner's lifetime total.
+        if (owner && !owner.program && !j.abandoned) owner.delegates.delete(j);
         // A waiting caller can consume the notice inside finish(). Keep this
         // invocation active until then so idle cannot overtake its end.
         if (j.notify && !this.closing && !j.stoppedByCaller && !j.lineage.cancelled) {
@@ -319,7 +320,6 @@ export class Agents {
       }, text, {
         ready: () => { if (j.sessionFile) this.records.save(j); this.refresh(); },
         usage: (usage, provider, model) => {
-          if (j.settled) return;
           j.ownUsage = add(j.ownUsage, usage);
           for (let r: Owner | undefined = j; r && !r.program; r = r.owner) r.usage = add(r.usage, usage);
           if (!this.settings.reportUsage || (!usage.totalTokens && !usage.cost.total)) return;
@@ -330,13 +330,17 @@ export class Agents {
         },
       });
     } catch (error) { if (!signal.aborted) j.error = errorText(error); }
-    if (charges.size) {
+    const report = () => {
+      if (!charges.size) return;
       try { this.records.report(j, charges.values()); }
       catch (error) {
         const message = 'Recording agent usage: ' + errorText(error);
         j.error = j.error ? j.error + '; ' + message : message;
       }
-    }
+      // An append may have succeeded before throwing. Never replay this batch.
+      charges.clear();
+    };
+    report();
     const children = [...j.delegates];
     for (const k of children) if (!k.settled) this.stop(k, 'owner_end');
     if (children.some(k => !k.settled || k.abandoned)) {
@@ -354,10 +358,12 @@ export class Agents {
     if (j.abandoned) {
       this.settling++;
       j.abandoned = j.abandoned.then(() => {
+        report();
+        if (j.owner && !j.owner.program) j.owner.delegates.delete(j);
         const leaf = j.sessionLeaf;
         j.sessionLeaf = j.session?.sessionManager.getLeafId() ?? leaf;
         // Descendants can report final usage after their parent was stopped.
-        if (this.jobs.get(j.id) === j && (children.length || (j.sessionFile && leaf !== j.sessionLeaf)))
+        if (this.jobs.get(j.id) === j && (children.length || leaf !== j.sessionLeaf))
           this.records.save(j);
       }).catch(e => this.ctx?.ui.notify(errorText(e), 'warning')).finally(() => { this.settling--; j.abandoned = undefined; this.released(); });
     }
