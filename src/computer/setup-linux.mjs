@@ -1,13 +1,12 @@
 import { execFile, spawn } from 'node:child_process';
-import { createHash } from 'node:crypto';
-import { chmodSync, closeSync, copyFileSync, existsSync, globSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, closeSync, copyFileSync, existsSync, globSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { digest, installedSource, replace, root } from './install.mjs';
 
 const run = promisify(execFile);
-const root = fileURLToPath(new URL('../../', import.meta.url));
+
 const packaged = join(root, 'computer/kde/AppDir');
 
 /** Every package it needs, by os-release ID. Package managers skip what is already there. */
@@ -27,27 +26,23 @@ function sources() {
   return [...files, ['COPYING.at-spi2-core', join(root, 'licenses/at-spi2-core.txt')]].sort(([a], [b]) => a < b ? -1 : 1);
 }
 
-function sourceDigest() {
-  const hash = createHash('sha256');
-  for (const [name, from] of sources()) hash.update(`${name}\0`).update(createHash('sha256').update(readFileSync(from)).digest());
-  return hash.digest('hex');
-}
-
-/** @param {string} app @param {string} digest */
-function install(app, digest) {
+/** @param {string} app @param {string} installed @param {string[][]} files @param {string} source @param {string} lock */
+async function install(app, installed, files, source, lock) {
   mkdirSync(dirname(app), { recursive: true });
-  const next = mkdtempSync(`${app}-`);
+  const stage = mkdtempSync(`${app}-`);
+  const next = join(stage, 'AppDir');
   try {
-    for (const [name, from] of sources()) {
+    for (const [name, from] of files) {
       mkdirSync(dirname(join(next, name)), { recursive: true });
       copyFileSync(from, join(next, name));
     }
     chmodSync(join(next, 'AppRun'), 0o755);
-    writeFileSync(join(next, 'bitter-pi-source'), digest);
-    rmSync(app, { recursive: true, force: true });
-    renameSync(next, app);
+    writeFileSync(join(next, 'bitter-pi-source'), source);
+    if (await running(lock)) return false;
+    replace(app, stage, installed);
+    return true;
   } finally {
-    rmSync(next, { recursive: true, force: true });
+    rmSync(stage, { recursive: true, force: true });
   }
 }
 
@@ -105,10 +100,9 @@ export async function linuxSetup(action) {
   const data = XDG_DATA_HOME || join(homedir(), '.local/share');
   const state = join(XDG_STATE_HOME || join(homedir(), '.local/state'), 'bitter-computer');
   const app = join(data, 'bitter-computer/AppDir');
-  const installed = lstatSync(app, { throwIfNoEntry: false });
-  const stamp = join(app, 'bitter-pi-source');
-  if (installed && (!installed.isDirectory() || !existsSync(stamp))) throw Error(`${app} wasn’t installed by Bitter Pi. Move it away first.`);
-  const busy = await running(join(runtime, 'lock'));
+  const lock = join(runtime, 'lock');
+  let busy = await running(lock);
+  const installed = installedSource(app);
 
   if (action === 'uninstall') {
     if (!installed) return 'Bitter Computer isn’t installed.';
@@ -116,7 +110,7 @@ export async function linuxSetup(action) {
     const id = 'io.github.zenworr.BitterComputer';
     const entry = join(data, `applications/${id}.desktop`);
     // Another copy, such as an AppImage, may have registered itself since.
-    if (existsSync(entry) && readFileSync(entry, 'utf8').includes(`Exec="${realpathSync(app)}/AppRun"`)) {
+    if (existsSync(entry) && readFileSync(entry, 'utf8').includes(`Exec="${realpathSync(app).replaceAll('%', '%%')}/AppRun"`)) {
       rmSync(join(data, `icons/hicolor/128x128/apps/${id}.png`), { force: true });
       rmSync(entry);
     }
@@ -125,12 +119,13 @@ export async function linuxSetup(action) {
     return 'Bitter Computer is uninstalled. Packages from your distribution stay installed.';
   }
 
-  const digest = sourceDigest();
-  const current = installed && readFileSync(stamp, 'utf8') === digest;
+  const files = sources();
+  const source = digest(files);
+  const current = installed === source;
   if (!busy) {
     const found = await problems();
     if (found) throw Error(`Bitter Computer can’t open here.\n${found}`);
-    if (!current) install(app, digest);
+    if (!current) busy = !await install(app, installed, files, source, lock);
   }
   const env = { ...process.env };
   delete env.APPIMAGE; // Set by a terminal that is itself an AppImage. The helper would register that path as its own.
@@ -138,7 +133,7 @@ export async function linuxSetup(action) {
   try {
     const errors = openSync(join(temp, 'errors'), 'wx');
     // If the helper already runs, this one asks it to show its window and exits.
-    const child = spawn(join(busy ? packaged : app, 'AppRun'), { cwd: '/', detached: true, env, stdio: ['ignore', 'pipe', errors] });
+    const child = spawn(join(busy && !installed ? packaged : app, 'AppRun'), { cwd: '/', detached: true, env, stdio: ['ignore', 'pipe', errors] });
     closeSync(errors);
     const outcome = await new Promise((resolve, reject) => {
       child.on('error', reject);

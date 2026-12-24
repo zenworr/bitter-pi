@@ -36,7 +36,7 @@ async function fixture(t, check = { missing: [], outdated: [] }) {
   const appdir = join(pack, 'computer/kde/AppDir');
   mkdirSync(appdir, { recursive: true });
   mkdirSync(join(base, 'run'));
-  for (const path of ['src/computer/setup-linux.mjs', 'src/computer/reference/atspi', 'src/browser/extension/icons', 'licenses/at-spi2-core.txt']) {
+  for (const path of ['src/computer/setup-linux.mjs', 'src/computer/install.mjs', 'src/computer/reference/atspi', 'src/browser/extension/icons', 'licenses/at-spi2-core.txt']) {
     cpSync(join(repo, path), join(pack, path), { recursive: true });
   }
   writeFileSync(join(appdir, 'AppRun'), helper, { mode: 0o755 });
@@ -79,6 +79,9 @@ linux('an update waits for the running helper to quit', async t => {
   writeFileSync(join(appdir, 'old.py'), '');
   await linuxSetup('open');
   rmSync(join(appdir, 'old.py'));
+  writeFileSync(join(appdir, 'broken.py'), '');
+  assert.match(await linuxSetup('open'), /update is waiting/);
+  rmSync(join(appdir, 'broken.py'));
   writeFileSync(join(appdir, 'new.py'), '');
   assert.match(await linuxSetup('open'), /update is waiting/);
   assert(existsSync(join(app, 'old.py')) && !existsSync(join(app, 'new.py')));
@@ -87,11 +90,24 @@ linux('an update waits for the running helper to quit', async t => {
   assert(!existsSync(join(app, 'old.py')) && existsSync(join(app, 'new.py')));
 });
 
+linux('a helper opened during dependency checks also keeps its installed files', async t => {
+  const { app, appdir, quit, linuxSetup } = await fixture(t);
+  await linuxSetup('open');
+  await quit();
+  writeFileSync(join(appdir, 'new.py'), '');
+  writeFileSync(join(appdir, 'check.py'), `import subprocess
+child = subprocess.Popen([${JSON.stringify(join(app, 'AppRun'))}], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+assert child.stdout.readline().strip() == b'open'
+print('{"missing": [], "outdated": []}')`);
+  assert.match(await linuxSetup('open'), /update is waiting/);
+  assert(!existsSync(join(app, 'new.py')));
+});
+
 linux('uninstall refuses while running or granted, then removes only what it installed', async t => {
   const { base, app, grant, quit, linuxSetup } = await fixture(t);
   assert.match(await linuxSetup('uninstall'), /isn’t installed/);
-  mkdirSync(join(base, 'real'));
-  symlinkSync(join(base, 'real'), join(base, 'data'));
+  mkdirSync(join(base, 'real%'));
+  symlinkSync(join(base, 'real%'), join(base, 'data'));
   await linuxSetup('open');
   await assert.rejects(linuxSetup('uninstall'), /turn Desktop access off and quit/);
   await quit();
@@ -114,7 +130,7 @@ linux('uninstall refuses while running or granted, then removes only what it ins
 
   await linuxSetup('open');
   await quit();
-  register(realpathSync(join(app, 'AppRun')));
+  register(realpathSync(join(app, 'AppRun')).replaceAll('%', '%%'));
   await linuxSetup('uninstall');
   assert(!existsSync(entry) && !existsSync(icon));
   assert.match(await linuxSetup('uninstall'), /isn’t installed/);
