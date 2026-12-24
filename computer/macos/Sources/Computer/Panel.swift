@@ -68,8 +68,9 @@ struct Panel: View {
                 } else if !access.on, access.reason != Access.waiting {
                     Button("Reconnect") { access.open() }
                 }
-                permission("Screen Recording", Permissions.screen, Permissions.requestScreen)
-                permission(Permissions.control, Permissions.input && Permissions.accessibility,
+                let allowed = access.panelPermissions
+                permission("Screen Recording", allowed.contains(.screen), Permissions.requestScreen)
+                permission(Permissions.control, allowed.contains(.input) && allowed.contains(.accessibility),
                            Permissions.requestControl)
                 Text("While access is on, any program that can reach the socket, including over a forwarded "
                     + "connection, can see and operate your desktop. macOS may limit which apps it can control. "

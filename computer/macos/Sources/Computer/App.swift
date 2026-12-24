@@ -99,7 +99,7 @@ import SwiftUI
         timer = nil
         guard window?.occlusionState.contains(.visible) == true else { return }
         timer = .scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.access?.refresh() }
+            MainActor.assumeIsolated { self?.access?.refresh(periodic: true) }
         }
     }
 
