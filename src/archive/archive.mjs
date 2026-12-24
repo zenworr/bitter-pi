@@ -7,6 +7,7 @@ import {
   readFileSync,
   readSync,
   readdirSync,
+  realpathSync,
   renameSync,
   statSync,
   writeFileSync,
@@ -37,6 +38,18 @@ export function locations(home = homedir(), env = process.env) {
     cache: join(env.XDG_CACHE_HOME || join(home, '.cache'), 'pi-global-memory'),
     host: hostname(),
   };
+}
+
+// Profiles can link to the same sessions. Cache the real location, so they share
+// entries and a link that moves can't reach the paths cached under its old target.
+/** @param {string} dir */
+function resolve(dir) {
+  try {
+    return realpathSync(dir);
+  } catch (e) {
+    if (e instanceof Error && 'code' in e && e.code === 'ENOENT') return;
+    throw e;
+  }
 }
 
 /** @param {string} dir @returns {Generator<string>} */
@@ -299,7 +312,9 @@ function inputs(roots) {
   /** @type {(Input & { version: string; offset?: number })[]} */
   const list = [];
   for (const source of /** @type {(keyof typeof adapters)[]} */ (Object.keys(adapters))) {
-    for (const path of files(roots[source])) {
+    const root = resolve(roots[source]);
+    if (!root) continue;
+    for (const path of files(root)) {
       const version = stamp(path);
       if (version) list.push({ source, path, version });
     }
@@ -495,13 +510,15 @@ function* candidates(roots, source, id) {
     if (stamp(roots.opencode)) yield { source, path: roots.opencode };
     return;
   }
+  const root = resolve(roots[source]);
+  if (!root) return;
   const index = readIndex(join(roots.cache, 'local.jsonl'));
   const known = index && 'inputs' in index
     ? index.inputs.find((x) => x.source === source && x.id === id)
     : undefined;
-  if (known && known.path.startsWith(roots[source] + sep) && stamp(known.path))
+  if (known && known.path.startsWith(root + sep) && stamp(known.path))
     yield { source, path: known.path };
-  for (const path of files(roots[source])) if (path !== known?.path) yield { source, path };
+  for (const path of files(root)) if (path !== known?.path) yield { source, path };
 }
 
 /** @param {Roots} roots @param {string} work @param {string} [session] @returns {View} */
