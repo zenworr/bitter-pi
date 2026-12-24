@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { fauxAssistantMessage, fauxProvider, fauxToolCall } from '@earendil-works/pi-ai';
+import { fauxAssistantMessage, fauxProvider, fauxToolCall, getCurrentTools } from '@earendil-works/pi-ai';
 import { createAgentSession, DefaultResourceLoader, ModelRuntime, SessionManager, type AgentSession, type ToolDefinition } from '@earendil-works/pi-coding-agent';
 import { Type } from 'typebox';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -57,7 +57,7 @@ const custom: ToolDefinition = {
   async execute() { return { content: [], details: {} }; },
 };
 
-async function open(profile: Partial<Profile> = {}, options: { trusted?: boolean; inject?: boolean; install?: ChildOptions['install'] } = {}) {
+async function open(profile: Partial<Profile> = {}, options: { trusted?: boolean; inject?: boolean; manager?: SessionManager; install?: ChildOptions['install'] } = {}) {
   const resetHistory = vi.fn(async () => {});
   const customTools = options.inject ? [custom] : [];
   const o = {
@@ -71,7 +71,7 @@ async function open(profile: Partial<Profile> = {}, options: { trusted?: boolean
   modelRuntime.registerNativeProvider(faux.provider);
   await modelRuntime.setRuntimeApiKey('faux', 'test');
   const { session } = await createAgentSession({ ...config, modelRuntime, model: faux.getModel(), customTools,
-    cwd, sessionManager: SessionManager.inMemory(cwd) });
+    cwd, sessionManager: options.manager ?? SessionManager.inMemory(cwd) });
   sessions.push(session);
   bind(session);
   const errors: string[] = [];
@@ -85,7 +85,7 @@ async function open(profile: Partial<Profile> = {}, options: { trusted?: boolean
     if (result?.role !== 'toolResult' || result.toolName !== name) throw Error(`Missing result for ${name}`);
     return { error: result.isError, text: result.content.map(part => part.type === 'text' ? part.text : '').join('') };
   }
-  return { session, resetHistory, call, loader: config.resourceLoader, settings: config.settingsManager,
+  return { session, resetHistory, call, faux, loader: config.resourceLoader, settings: config.settingsManager,
     active: () => session.getActiveToolNames().sort(), callable: () => session.getCallableToolNames().sort() };
 }
 
@@ -182,7 +182,9 @@ it('installs the process operations without discovery, but not under isolation',
 
 it('unbinds cleanup after direct SDK disposal, with no cross-session reset', async () => {
   const first = await open({ extensions: false });
-  const second = await open({ extensions: false });
+  const manager = SessionManager.inMemory(cwd, undefined, [first.session.sessionManager.getHeader()!]);
+  const second = await open({ extensions: false }, { manager });
+  expect(second.session.sessionId).toBe(first.session.sessionId);
   sessions.pop()!.dispose();
   expect(second.resetHistory).toHaveBeenCalledOnce();
   expect(first.resetHistory).not.toHaveBeenCalled();
@@ -253,6 +255,26 @@ it('applies CLI tool restrictions to the real SDK registry and nested calls', as
   const none = await open();
   expect(none.active()).toEqual([]);
   expect(none.callable()).toEqual([]);
+});
+
+it.each([{}, { extensions: false }, { isolated: true }])('honors explicit CLI selections and ordered modifiers (%j)', async profile => {
+  process.argv.push('--no-tools', '--tools', 'agent_run,read');
+  const explicit = await open(profile, { inject: !('isolated' in profile) });
+  expect(explicit.active()).toEqual('isolated' in profile ? ['read'] : ['agent_run', 'read']);
+  expect(explicit.callable()).toEqual(explicit.active());
+  let declared: string[] = [];
+  explicit.faux.setResponses([ctx => {
+    declared = getCurrentTools(ctx.messages).map(tool => tool.name).sort();
+    return fauxAssistantMessage('done');
+  }]);
+  await explicit.session.prompt('test');
+  expect(declared).toEqual(explicit.active());
+  process.argv = [process.execPath, 'pi', '--tools', '-write,+write'];
+  expect((await open(profile)).callable()).toContain('write');
+  process.argv.push('--exclude-tools', 'wri*');
+  expect((await open(profile)).callable()).not.toContain('write');
+  process.argv = [process.execPath, 'pi', '--no-builtin-tools', '--tools', '+read'];
+  expect((await open(profile)).active()).toEqual(['read']);
 });
 
 it('respects disabled CLI and settings resources', async () => {

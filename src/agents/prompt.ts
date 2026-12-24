@@ -11,7 +11,7 @@ function parent(ctx: Context, text = ctx.getSystemPrompt()) {
   let head = text.slice(0, end).replace(/\n\n<model>\nYou are powered by the model [^\n]+\n<\/model>$/, '');
   const skills = head.lastIndexOf('\n\n<skills>\n');
   if (skills >= 0 && head.endsWith('</available_skills>\n</skills>')) head = head.slice(0, skills);
-  if (!/^You are (?:a coding assistant running|an expert coding assistant operating) inside pi,/.test(head)) return head;
+  if (!head.startsWith('You are a coding assistant running inside pi,')) return head;
   return head.replace(/^([^\n]*)\n\n<tools>\n(?:- |\(none\)).*?\n<\/tools>/s, '$1');
 }
 
@@ -42,7 +42,6 @@ export function prompt({ ctx, job: { profile }, cwd, parentPrompt }: ChildOption
 
 export function inherited(job: Job): string {
   if (!job.isolated || !job.inheritContext || !job.parentHistory) return '';
-  if (job.profile.disallowedTools?.includes('history')) return '';
   const { manager, leaf, session } = job.parentHistory;
   if (!leaf || session !== manager.getSessionId() || manager.getEntry(leaf.id) !== leaf) return '';
   const parts: string[] = [];

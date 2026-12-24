@@ -50,7 +50,7 @@ describe('effective settings', () => {
       rememberAgents: true, reportUsage: true, headlessWaitMinutes: 0, widgetMode: 'all',
       showModel: false, showCost: false });
     write('home/subagents.json', { maxConcurrent: 1, widgetMode: 'off', showModel: true });
-    write('.pi/subagents.json', { maxConcurrent: 0, maxSubagentDepth: 17, headlessWaitMinutes: 1441,
+    write('.pi/subagents.json', { maxConcurrent: 0, maxSubagentDepth: -1, headlessWaitMinutes: 1.5,
       widgetMode: 'background', rememberAgents: false, showCost: true, extra: true });
     const view = trustedSettings();
     expect(view).toStrictEqual({ ...defaults, maxConcurrent: 1, widgetMode: 'off',
@@ -59,6 +59,13 @@ describe('effective settings', () => {
     write('.pi/subagents.json', { maxConcurrent: 3, maxSubagentDepth: 0, headlessWaitMinutes: 5, widgetMode: 'off' });
     expect(trustedSettings()).toStrictEqual({ ...defaults, maxConcurrent: 3, maxSubagentDepth: 0,
       headlessWaitMinutes: 5, showModel: true, widgetMode: 'off' });
+  });
+
+  it('accepts large limits but ignores project integers outside the safe range', () => {
+    const large = { maxConcurrent: 1025, maxSubagentDepth: 17, headlessWaitMinutes: 1441 };
+    write('home/subagents.json', large);
+    write('.pi/subagents.json', { maxConcurrent: 2 ** 53, maxSubagentDepth: 2 ** 53, headlessWaitMinutes: 2 ** 53 });
+    expect(trustedSettings()).toMatchObject(large);
   });
 
   it('keeps global settings and profiles until Pi trusts the project', () => {
