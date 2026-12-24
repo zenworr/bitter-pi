@@ -9,6 +9,7 @@ final class InputTests: XCTestCase {
 
     private let a = Owner(), b = Owner()
     private var displays = [Display]()
+    private var reads = 0
     private var events = [CGEvent]()
     private var capture: Capture!
     private var input: Input!
@@ -17,7 +18,10 @@ final class InputTests: XCTestCase {
         displays = [Display(id: 1, bounds: CGRect(x: 0, y: 0, width: 1000, height: 800), pixels: [2000, 1600], rotation: 0),
                     Display(id: 2, bounds: CGRect(x: -500, y: 100, width: 500, height: 400), pixels: [500, 400], rotation: 0)]
         events = []
-        capture = Capture(session: "now") { [unowned self] in displays }
+        capture = Capture(session: "now") { [unowned self] in
+            reads += 1
+            return displays
+        }
         input = Input(capture: capture)
         input.allowed = { true }
         input.post = { [unowned self] in events.append($0) }
@@ -91,6 +95,20 @@ final class InputTests: XCTestCase {
                 XCTAssertTrue(error.message.hasPrefix("events[1]: "), error.message)
             }
         }
+        XCTAssertEqual(events.count, 0)
+    }
+
+    func testValidationReadsDisplaysOnce() async throws {
+        let current = view()
+        reads = 0
+        do {
+            try await run([["type": "move", "x": 1, "y": 1], ["type": "move", "x": 2, "y": 2], ["type": "tap"]],
+                          view: current)
+            XCTFail("Accepted a malformed batch")
+        } catch let error as Failure {
+            XCTAssertTrue(error.message.hasPrefix("events[2]: "), error.message)
+        }
+        XCTAssertEqual(reads, 1)
         XCTAssertEqual(events.count, 0)
     }
 

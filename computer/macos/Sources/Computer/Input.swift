@@ -125,15 +125,15 @@ final class Input {
             try await pause()
             // Reject a malformed or outdated batch before posting any of it.
             try JSON.fields(params, ["events", "view"])
-            let events = try parse(params["events"], view: params["view"])
-            let supplied = (params["view"] as? [String: Any])?["geometry"] as? String
-            let geometry = supplied ?? capture.geometry
+            let before = capture.displays
+            let events = try parse(params["events"], view: params["view"], displays: before)
+            let geometry = capture.geometry(of: before)
             for event in events {
                 try await pause()
                 // Posting reports nothing back, so a missing permission would look like success.
                 guard allowed() else { throw Failure("macOS does not allow control") }
                 let displays = capture.displays
-                if capture.geometry(of: displays) != geometry, supplied != nil || position != nil {
+                if capture.geometry(of: displays) != geometry, params["view"] != nil || position != nil {
                     // A point from the old layout may be over something else now.
                     position = nil
                     throw Failure("The display layout changed. Capture again.")
@@ -146,7 +146,7 @@ final class Input {
                     try move(to: CGPoint(x: bounds.minX + x, y: bounds.minY + y))
                 case let .moveBy(dx, dy):
                     let start = position ?? cursor()
-                    try move(to: clamp(CGPoint(x: start.x + dx, y: start.y + dy), from: start))
+                    try move(to: clamp(CGPoint(x: start.x + dx, y: start.y + dy), from: start, on: displays))
                 case let .button(number, down):
                     // A press and its release are posted without suspending, so nothing can split them.
                     uncertain = true
@@ -185,28 +185,30 @@ final class Input {
 
     // MARK: Validation
 
-    func parse(_ events: Any?, view: Any?) throws -> [Event] {
+    private func parse(_ events: Any?, view: Any?, displays: [Display]) throws -> [Event] {
         guard let events = events as? [Any] else { throw Failure("events must be an array") }
+        var seen: (view: [String: Any], display: Display)?
         if let view {
             // A click that follows a look at an old layout is as wrong as a move.
             guard let view = view as? [String: Any] else { throw Failure("view must be the object returned by capture") }
-            let displays = capture.displays
+            let id = try JSON.integer(view["source"], "view.source")
             guard view["geometry"] as? String == capture.geometry(of: displays),
-                  displays.contains(where: { Int($0.id) == view["source"] as? Int }) else {
+                  let display = displays.first(where: { Int($0.id) == id }) else {
                 throw Failure("The view is out of date. Capture again.")
             }
+            seen = (view, display)
         }
         return try events.enumerated().map { index, event in
             do {
                 guard let event = event as? [String: Any] else { throw Failure("Expected an object") }
-                return try parse(event, view: view)
+                return try parse(event, seen: seen)
             } catch let error as Failure {
                 throw Failure("events[\(index)]: \(error.message)")
             }
         }
     }
 
-    private func parse(_ event: [String: Any], view: Any?) throws -> Event {
+    private func parse(_ event: [String: Any], seen: (view: [String: Any], display: Display)?) throws -> Event {
         switch event["type"] as? String {
         case "move":
             if event["dx"] != nil || event["dy"] != nil {
@@ -214,7 +216,7 @@ final class Input {
                 return .moveBy(dx: try JSON.number(event["dx"], "dx"), dy: try JSON.number(event["dy"], "dy"))
             }
             try JSON.fields(event, ["type", "x", "y"])
-            return try target(x: JSON.number(event["x"], "x"), y: JSON.number(event["y"], "y"), view: view)
+            return try target(x: JSON.number(event["x"], "x"), y: JSON.number(event["y"], "y"), seen: seen)
         case "button":
             try JSON.fields(event, ["type", "button", "down"])
             let button = try JSON.integer(event["button"], "button")
@@ -254,14 +256,8 @@ final class Input {
     }
 
     /// Convert a pixel in the captured image to points relative to its display.
-    private func target(x: Double, y: Double, view: Any?) throws -> Event {
-        guard let view = view as? [String: Any] else { throw Failure("x and y need the view returned by capture") }
-        let displays = capture.displays
-        let id = try JSON.integer(view["source"], "view.source")
-        guard view["geometry"] as? String == capture.geometry(of: displays),
-              let display = displays.first(where: { Int($0.id) == id }) else {
-            throw Failure("The view is out of date. Capture again.")
-        }
+    private func target(x: Double, y: Double, seen: (view: [String: Any], display: Display)?) throws -> Event {
+        guard let (view, display) = seen else { throw Failure("x and y need the view returned by capture") }
         let logical = try JSON.numbers(view["logical"], "view.logical", count: 4)
         let pixels = try JSON.integers(view["pixels"], "view.pixels", count: 2).map(Double.init)
         guard 0...max(0, pixels[0] - 1) ~= x, 0...max(0, pixels[1] - 1) ~= y, pixels[0] > 0, pixels[1] > 0 else {
@@ -359,8 +355,8 @@ final class Input {
     }
 
     /// Keep a relative move on a display, as the system does for a physical pointer.
-    private func clamp(_ point: CGPoint, from start: CGPoint) -> CGPoint {
-        let bounds = capture.displays.map(\.bounds)
+    private func clamp(_ point: CGPoint, from start: CGPoint, on displays: [Display]) -> CGPoint {
+        let bounds = displays.map(\.bounds)
         if bounds.contains(where: { $0.contains(point) }) { return point }
         guard let edge = bounds.first(where: { $0.contains(start) }) ?? bounds.first else { return point }
         return CGPoint(x: min(max(point.x, edge.minX), edge.maxX - 1), y: min(max(point.y, edge.minY), edge.maxY - 1))
