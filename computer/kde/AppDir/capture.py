@@ -111,13 +111,19 @@ def stop_capture(portal):
 
 async def frame(portal, fd, source, logical, region, size, format):
     pool = workers.setdefault(portal, set())
-    worker = next((w for w in pool if w.expiry), None)
-    if worker is None:
-        worker = Worker()
-        pool.add(worker)
-    else:
+    for worker in tuple(pool):
+        if worker.expiry is None:
+            continue
         worker.expiry.cancel()
         worker.expiry = None
+        if worker.process.get_identifier() is not None:
+            break
+        # Already reaped while idle (for example under memory pressure).
+        worker.channel.close()
+        pool.remove(worker)
+    else:
+        worker = Worker()
+        pool.add(worker)
 
     def discard():
         pool.discard(worker)

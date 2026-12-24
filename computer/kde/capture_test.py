@@ -159,6 +159,12 @@ class Frames(unittest.TestCase):
                 self.assertFalse(workers[portal])
                 await frame(portal, client.fileno(), 6, [320, 240], None, None, 'png')
                 restarted = self.child(portal)
+                worker, = workers[portal]
+                worker.process.force_exit()
+                await self.wait_reaped(restarted)
+                data, _ = await frame(portal, client.fileno(), 4, [320, 240], None, None, 'png')
+                self.assertEqual(decode(data).get_pixels()[:3], b'\xff\x00\x00')
+                restarted = self.child(portal)
         finally:
             stop_capture(portal)
         await self.wait_reaped(restarted)
