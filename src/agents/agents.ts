@@ -339,12 +339,8 @@ export class Agents {
     } catch (error) { if (!signal.aborted) j.error = errorText(error); }
     const report = () => {
       if (!charges.size) return;
-      try { this.records.report(j, charges.values()); }
-      catch (error) {
-        const message = 'Recording agent usage: ' + errorText(error);
-        j.error = j.error ? j.error + '; ' + message : message;
-      }
-      // An append may have succeeded before throwing. Never replay this batch.
+      const warning = this.records.report(j, charges.values());
+      if (warning) j.error = j.error ? j.error + '; ' + warning : warning;
       charges.clear();
     };
     report();
