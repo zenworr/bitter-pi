@@ -6,6 +6,7 @@ import { join, dirname } from 'node:path';
 import { setImmediate } from 'node:timers/promises';
 import { onSessionClose } from '../shared/session-close.ts';
 import type { ExtensionAPI, ExtensionContext, SessionEntry } from '@earendil-works/pi-coding-agent';
+import { isCodeMode } from '../shared/loadout.ts';
 import { registerHistory } from '../shared/history-tool.ts';
 
 import { walk } from '../shared/branch.ts';
@@ -223,25 +224,41 @@ export function historyFiles(idleMs = 120_000) {
     const script = scripts.get(id);
     if (script && !--script.owners) return close(id, keep);
   }
-  return { start, end, get, close, reset, owner: (id: string) => scripts.has(id) ? id : '' };
+  return { start, end, get, close, reset, has: (id: string) => scripts.has(id) };
 }
 
 export default function history(pi: ExtensionAPI) {
   const files = historyFiles();
+  const ordinary = new Map<string, number>();
+  // Reserve the empty key for run-scoped exports, even when Pi gives a script an empty ID.
+  const key = (id: string) => ':' + id;
   pi.on('context_with_system', ({ messages }) => { addHistoryNote(pi, messages); });
   onSessionClose(pi, files.reset);
   pi.on('session_start', (_, ctx) => {
     registerHistory(pi, ctx, {
-      owner: files.owner,
+      owner(parent) {
+        // Pi drops an empty parent ID in tool_call. Until that script ends,
+        // even a later direct call is indistinguishable from a nested read.
+        const id = key(parent ?? '');
+        if (!files.has(id) || !isCodeMode(pi.getAllTools().find(t => t.name === 'codemode'))) return '';
+        return parent === undefined || ordinary.has(parent) ? null : id;
+      },
       current: (owner, context, signal) => files.get(owner, context.sessionManager, signal),
     });
   });
   pi.on('session_tree', files.reset);
   pi.on('agent_settled', () => files.close(''));
   pi.on('tool_execution_start', (e) => {
-    if (e.toolName === 'codemode') files.start(e.toolCallId);
+    const id = e.toolCallId;
+    if (e.toolName === 'codemode') files.start(key(id));
+    else if (e.toolName !== 'history') ordinary.set(id, (ordinary.get(id) ?? 0) + 1);
   });
   pi.on('tool_execution_end', (e) => {
-    if (e.toolName === 'codemode') return files.end(e.toolCallId, !e.isError);
+    const id = e.toolCallId;
+    if (e.toolName === 'codemode') return files.end(key(id), !e.isError);
+    if (e.toolName === 'history') return;
+    const count = ordinary.get(id) ?? 0;
+    if (count > 1) ordinary.set(id, count - 1);
+    else ordinary.delete(id);
   });
 }

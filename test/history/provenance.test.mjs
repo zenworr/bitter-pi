@@ -16,7 +16,7 @@ const agents = pi => pi.on('session_start', (_, ctx) => registerHistory(pi, ctx,
 }));
 
 // Runs one batch of calls. `next` sees the files as the following model request would.
-async function run(t, contributors, extension, calls, next = () => {}) {
+async function run(t, contributors, extension, calls, next = () => {}, codeMode = true) {
   const cwd = mkdtempSync(join(tmpdir(), 'history-provenance-'));
   t.after(() => rmSync(cwd, { force: true, recursive: true }));
   const faux = fauxProvider();
@@ -30,7 +30,7 @@ async function run(t, contributors, extension, calls, next = () => {}) {
   const resourceLoader = new DefaultResourceLoader({
     cwd, agentDir: cwd, settingsManager, noExtensions: true, noSkills: true, noThemes: true,
     noPromptTemplates: true, noContextFiles: true,
-    extensionFactories: [createCodemodeExtension({ models: false }), ...contributors, extension,
+    extensionFactories: [...(codeMode ? [createCodemodeExtension({ models: false })] : []), ...contributors, extension,
       pi => { pi.events.on('bitter-pi:history:exported', e => { events.push(e.source); }); }],
   });
   await resourceLoader.reload();
@@ -106,6 +106,72 @@ for (const [order, contributors] of Object.entries({ 'History first': [history, 
   }
 }
 
+test('a foreign tool named codemode gets a run-lived nested History path', async t => {
+  let nested;
+  await run(t, [history], pi => pi.registerTool({
+    name: 'codemode', label: 'Other', description: 'Other', parameters: Type.Object({}),
+    async execute(_id, _args, _signal, _update, ctx) {
+      nested = await ctx.executeTool('history', {});
+      return { content: [], details: {} };
+    },
+  }), [call('codemode', {})], () => {
+    assert(existsSync(nested.result.structuredContent.path));
+  }, false);
+  assert.deepEqual(nested.result.content, []);
+  assert(!existsSync(nested.result.structuredContent.path));
+});
+
+test('an empty script ID cannot reuse or retire the direct path', async t => {
+  let direct, nested;
+  const { events, results } = await run(t, [history], pi => {
+    pi.on('tool_execution_end', e => {
+      if (e.toolName !== 'history') return;
+      if (e.parentToolCallId === '') nested = e.result;
+      else direct = e.result;
+    });
+  }, [call('history', {}, { id: '/1' }), call('codemode', { code: 'return await tools.history()' }, { id: '' })], () => {
+    assert(existsSync(direct.structuredContent.path));
+  });
+  assert.equal(results[0].isError, false);
+  assert.match(JSON.stringify(nested.content), /Ambiguous Code Mode call ID/);
+  assert.equal(direct.content.length, 1);
+  assert.deepEqual(events, ['current']);
+});
+
+test('a direct read prepared after an empty script ID also has an ambiguous marker', async t => {
+  const { events, results } = await run(t, [history], () => {}, [
+    call('codemode', { code: 'return await tools.history()' }, { id: '' }), call('history', {}),
+  ]);
+  assert.deepEqual(events, []);
+  for (const result of results) assert.match(JSON.stringify(result), /Ambiguous Code Mode call ID/);
+});
+
+test('overlapping script and ordinary parents reject ambiguous nested reads but not direct History', async t => {
+  const ready = Promise.withResolvers();
+  let calls = 0, nested;
+  const { events, results } = await run(t, [history], pi => {
+    pi.on('tool_execution_start', async e => {
+      if (e.toolName !== 'history' || e.parentToolCallId !== 'same') return;
+      if (++calls === 2) ready.resolve();
+      await ready.promise;
+    });
+    pi.registerTool({
+      name: 'parent', label: 'Parent', description: 'Parent', parameters: Type.Object({}),
+      async execute(_id, _args, _signal, _update, ctx) {
+        nested = await ctx.executeTool('history', {});
+        return { content: [], details: {} };
+      },
+    });
+  }, [call('parent', {}, { id: 'same' }), call('codemode', { code: 'return await tools.history()' }, { id: 'same' }),
+    call('history', {}, { id: 'same/1' })]);
+  assert.equal(calls, 2);
+  assert.match(JSON.stringify(nested.result.content), /Ambiguous Code Mode call ID/);
+  assert.match(JSON.stringify(results[1]), /Ambiguous Code Mode call ID/);
+  assert.equal(results[2].isError, false);
+  assert.equal(results[2].content.length, 1);
+  assert.deepEqual(events, ['current']);
+});
+
 test('simultaneous scripts with the same ID cannot silently share a snapshot', async t => {
   const ready = Promise.withResolvers();
   let calls = 0;
@@ -154,6 +220,8 @@ test('a delayed nested call stays expired and a blocked call cannot hide a reuse
   let tool;
   history({
     on(name, fn) { (handlers[name] ??= []).push(fn); },
+    getAllTools: () => [{ name: 'codemode', exposure: 'model-only', reachesTools() {},
+      parameters: Type.Object({ code: Type.String() }) }],
     events: { emit() {}, on() {} }, registerTool(t) { tool = t; },
   });
   const emit = async (name, event = {}) => { for (const fn of handlers[name] ?? []) await fn(event, ctx); };

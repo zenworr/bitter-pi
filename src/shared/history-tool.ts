@@ -7,7 +7,7 @@ import { transcriptDescription } from './transcript.ts';
 
 // The enclosing script ID for this branch (empty for a run-scoped call), or the selected agent ID.
 type Read = (ref: string, ctx: ExtensionToolContext, signal?: AbortSignal) => Promise<{ path: string; count: number }>;
-type Sources = { current?: Read; owner?: (parent: string) => string; agent?: Read; shared?: boolean };
+type Sources = { current?: Read; owner?: (parent?: string) => string | null; agent?: Read; shared?: boolean };
 
 // Only the first contributor registers the tool. A later one updates the
 // definition through the same Pi extension, not a competing registration.
@@ -21,9 +21,11 @@ export function registerHistory(pi: ExtensionAPI, ctx: ExtensionContext, source:
   // between parallel calls; only a Code Mode parent owns a script snapshot.
   const nested = new WeakMap<object, string>();
   pi.on('tool_call', e => {
-    if (e.toolName === 'history' && e.parentToolCallId !== undefined) {
-      nested.set(e.input, source.owner?.(e.parentToolCallId) ?? e.parentToolCallId);
-    }
+    if (e.toolName !== 'history') return;
+    const parent = e.parentToolCallId;
+    const owner = source.owner && e.input.id === undefined ? source.owner(parent) : parent;
+    if (owner === null) return { block: true, reason: 'Ambiguous Code Mode call ID.' };
+    if (parent !== undefined) nested.set(e.input, owner ?? '');
   });
   const off = pi.events.on(key, data => {
     const other = data as typeof request;
