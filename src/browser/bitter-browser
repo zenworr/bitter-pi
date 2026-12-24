@@ -95,7 +95,8 @@ async def client(reader, writer):
     clients[channel] = writer
     try:
         async for line in reader:
-            if not line.endswith(b"\n"):
+            # A closed client can still have buffered requests. Don't run them.
+            if not line.endswith(b"\n") or writer.is_closing():
                 break
             msg = json.loads(line)
             rid = msg.get("id") if isinstance(msg, dict) else None
@@ -133,18 +134,18 @@ async def main():
     options = {"cleanup_socket": False} if sys.version_info >= (3, 13) else {}
     server = await asyncio.start_unix_server(client, sock=listener, limit=1024 * 1024, **options)
     try:
-        send({"ready": 4})
+        send({"ready": 4, "disconnect": True})
         while True:
             (size,) = struct.unpack("=I", await stream.readexactly(4))
             if size > FRAME:
                 break
-            # Route [channel,packet] without parsing or copying the payload.
+            # Route [channel,packet] without parsing or copying the payload. [channel] closes the client.
             frame = await stream.readexactly(size)
-            comma = frame.index(b",")
+            comma = frame.find(b",")
             writer = clients.get(int(frame[1:comma]))
             if writer:
                 # A stalled reader must not hold up the browser or other clients.
-                if writer.transport.get_write_buffer_size() > FRAME:
+                if comma < 0 or writer.transport.get_write_buffer_size() > FRAME:
                     writer.transport.abort()
                 else:
                     writer.write(memoryview(frame)[comma + 1:-1])

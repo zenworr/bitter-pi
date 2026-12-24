@@ -1,3 +1,4 @@
+import contextlib
 import json
 import os
 import select
@@ -134,7 +135,7 @@ class SocketPath(unittest.TestCase):
             with subprocess.Popen(self.command, env=self.env, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as host:
                 self.assertTrue(select.select([host.stdout], [], [], 2)[0])
                 (size,) = struct.unpack("=I", host.stdout.read(4))
-                self.assertEqual(json.loads(host.stdout.read(size)), {"ready": 4})
+                self.assertEqual(json.loads(host.stdout.read(size)), {"ready": 4, "disconnect": True})
                 before = self.path.stat()
                 self.assertNotEqual(self.launch().returncode, 0)
                 self.assertTrue(os.path.samestat(before, self.path.stat()))
@@ -168,7 +169,7 @@ class Host(unittest.TestCase):
             bufsize=0,
         )
         self.addCleanup(self.shutdown)
-        self.assertEqual(self.message(), {"ready": 4})
+        self.assertEqual(self.message(), {"ready": 4, "disconnect": True})
 
     def shutdown(self):
         self.host.stdin.close()
@@ -255,6 +256,27 @@ class Host(unittest.TestCase):
             self.deliver(channel, {"id": request["id"], "result": True})
         for rid, client in enumerate(clients):
             self.expect(client, {"id": rid, "result": True})
+
+    def test_browser_disconnects_one_client_without_running_buffered_requests(self):
+        first, second = self.connect(), self.connect()
+        a = self.call(first, id=1, method="debugger.events", tabId=1)
+        b = self.call(second, id=1, method="ping")
+        blocker = {"id": 2, "method": "ping", "params": "x" * 300000}
+        # Fill stdout so the later requests wait inside the helper.
+        first.write(json.dumps(blocker).encode() + b"\n" + b'{"id":3,"method":"tabs.create"}\n' * 50)
+        first.flush()
+        time.sleep(0.2)
+        payload = json.dumps([a]).encode()
+        self.host.stdin.write(struct.pack("=I", len(payload)) + payload)
+        with contextlib.suppress(ConnectionResetError):
+            self.assertEqual(first.read(1), b"")
+        self.assertEqual(self.message(), [a, blocker])
+        self.assertEqual(self.message(), [a])
+        self.deliver(a, {"id": 1, "result": "late"})
+        self.host.stdin.write(struct.pack("=I", len(payload)) + payload)
+        self.deliver(b, {"id": 1, "result": "connected"})
+        self.expect(second, {"id": 1, "result": "connected"})
+        self.assertEqual(self.call(second, id=2, method="ping"), b)
 
     def test_large_nested_unicode_values(self):
         text = '雪🌐,[]"\n' * 40000
