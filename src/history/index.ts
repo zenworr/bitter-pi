@@ -10,7 +10,7 @@ import { registerHistory } from '../shared/history-tool.ts';
 
 import { walk } from '../shared/branch.ts';
 import { transcript } from '../shared/transcript.ts';
-import { addHistoryNote, scriptExpiry } from '../shared/history-note.ts';
+import { addHistoryNote } from '../shared/history-note.ts';
 
 type Manager = ExtensionContext['sessionManager'];
 
@@ -106,6 +106,8 @@ export function historyFiles(idleMs = 120_000) {
   type Scope = {
     controller: AbortController;
     waiters: number;
+    owners: number;
+    ambiguous?: boolean;
     view?: View;
     build?: Promise<View>;
     leaf?: SessionEntry;
@@ -126,6 +128,7 @@ export function historyFiles(idleMs = 120_000) {
     if (!owner && !scripts.has(owner)) start(owner);
     const script = scripts.get(owner);
     if (!script) throw new Error('History request expired.');
+    if (script.owners > 1 || script.ambiguous) throw new Error('Ambiguous Code Mode call ID.');
     const { controller } = script;
     // Recheck the file stamp once per burst, at the script's original leaf.
     const leaf = owner && (script.build || script.view) ? script.leaf : sm.getLeafEntry();
@@ -142,7 +145,7 @@ export function historyFiles(idleMs = 120_000) {
     const leave = () => {
       if (!--script.waiters && !script.view && signal?.aborted && scripts.get(owner) === script) {
         void close(owner, false)?.catch(console.error);
-        start(owner);
+        scripts.set(owner, { ...script, controller: new AbortController(), build: undefined });
       }
     };
     signal?.addEventListener('abort', leave, { once: true });
@@ -208,23 +211,28 @@ export function historyFiles(idleMs = 120_000) {
     await Promise.all([file && discard(file), ...closing]);
   }
   function start(id: string) {
-    scripts.set(id, { controller: new AbortController(), waiters: 0 });
+    // Pi exposes only the parent ID, not which simultaneous script owns a call.
+    const script = scripts.get(id);
+    if (script) {
+      script.owners++;
+      // Even after one ends we cannot tell whose existing file this was.
+      if (script.view || script.build) script.ambiguous = true;
+    } else scripts.set(id, { controller: new AbortController(), waiters: 0, owners: 1 });
   }
-  return { start, get, close, reset };
+  function end(id: string, keep: boolean) {
+    const script = scripts.get(id);
+    if (script && !--script.owners) return close(id, keep);
+  }
+  return { start, end, get, close, reset, owner: (id: string) => scripts.has(id) ? id : '' };
 }
 
 export default function history(pi: ExtensionAPI) {
   const files = historyFiles();
-  pi.on('before_agent_start', ({ systemPromptOptions: options }) => {
-    const rules = options.toolGuidelines.history;
-    if (rules && !options.selectedTools.includes('codemode')) {
-      options.toolGuidelines.history = rules.filter(rule => rule !== scriptExpiry);
-    }
-  });
   pi.on('context_with_system', ({ messages }) => { addHistoryNote(pi, messages); });
   onSessionClose(pi, files.reset);
   pi.on('session_start', (_, ctx) => {
     registerHistory(pi, ctx, {
+      owner: files.owner,
       current: (owner, context, signal) => files.get(owner, context.sessionManager, signal),
     });
   });
@@ -234,6 +242,6 @@ export default function history(pi: ExtensionAPI) {
     if (e.toolName === 'codemode') files.start(e.toolCallId);
   });
   pi.on('tool_execution_end', (e) => {
-    if (e.toolName === 'codemode') return files.close(e.toolCallId, !e.isError);
+    if (e.toolName === 'codemode') return files.end(e.toolCallId, !e.isError);
   });
 }
