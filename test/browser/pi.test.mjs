@@ -212,7 +212,7 @@ async function transport(t, method = 'debugger.events') {
   const [socket] = await connected;
   await once(socket, 'data');
   socket.write('{"id":1,"result":{"tabId":7}}\n');
-  return { cwd, run, call, socket, log: (await first).structuredContent.path };
+  return { cwd, run, call, socket, hooks, log: (await first).structuredContent.path };
 }
 
 test('aborting the run closes the event stream before unrelated tools settle', async (t) => {
@@ -225,7 +225,7 @@ test('aborting the run closes the event stream before unrelated tools settle', a
 });
 
 test('fragmented UTF-8 replies preserve file bytes, byte thresholds and live event order', async (t) => {
-  const { run, socket, log, call } = await transport(t);
+  const { run, socket, log, call, hooks } = await transport(t);
   const { DEFAULT_MAX_BYTES } = await import('@earendil-works/pi-coding-agent');
   const exact = `"🌐${'x'.repeat(DEFAULT_MAX_BYTES - 6)}"`;
   const over = exact.replace('x', 'é');
@@ -233,7 +233,8 @@ test('fragmented UTF-8 replies preserve file bytes, byte thresholds and live eve
   const last = '{"method":"Fixture.end","sessionId":"child"}\n';
   const inline = call('Fixture.inline');
   const large = call('Fixture.file');
-  const nested = call('Fixture.nested', {}, 'code/1');
+  hooks.tool_execution_start({ toolName: 'browser', toolCallId: 'child', parentToolCallId: 'code' });
+  const nested = call('Fixture.nested', {}, 'child');
   const shot = call('Page.captureScreenshot', { file: true });
   socket.write(first + '{"i');
   await new Promise(setImmediate);

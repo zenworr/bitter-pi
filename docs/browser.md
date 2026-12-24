@@ -80,7 +80,7 @@ Browser is included in Bitter Pi. If you [load selected extensions](../README.md
 
 The model can call `browser` directly when [Code Mode](../README.md#enabling-code-mode) is off. In Code Mode, `await api('browser')` describes the tool and `await tools.browser({ method: 'ping' })` checks the connection.
 
-Pi connects on the first command that needs the browser and reuses the connection across turns in the same run. Subagents and JavaScript jobs use their own connections.
+Pi connects on the first command that needs the browser and reuses the connection across turns in the same run, including queued follow-ups. Subagents and JavaScript jobs use their own connections.
 
 ### Offline references
 

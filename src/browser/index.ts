@@ -40,7 +40,16 @@ export default function browser(pi: ExtensionAPI) {
     pending.clear();
     if (sessionId) emit({ sessionId, connected: false, reason });
   }
+  // Provider IDs are opaque. Consume Pi's parent marker at execution, or
+  // discard it on ID reuse or run cleanup if validation or a hook blocked the call.
+  const nestedCalls = new Set<string>();
+  pi.on('tool_execution_start', e => {
+    if (e.toolName !== 'browser') return;
+    if (e.parentToolCallId !== undefined) nestedCalls.add(e.toolCallId);
+    else nestedCalls.delete(e.toolCallId);
+  });
   function cleanup() {
+    nestedCalls.clear();
     if (socket) disconnect(Error('Run ended'), 'ended');
     const fd = events, folder = dir;
     dir = events = undefined;
@@ -142,7 +151,7 @@ export default function browser(pi: ExtensionAPI) {
     parameters,
     outputSchema: Type.Unknown(),
     async execute(call, { file, timeoutMs = 30000, ...request }, signal, _, ctx) {
-      const nested = /\/\d+$/.test(call); // Pi gives nested calls the ID <caller>/<n>.
+      const nested = nestedCalls.delete(call);
       const id = ++sequence;
       const { method, params } = request;
       let raw: string | Buffer;

@@ -12,7 +12,9 @@ export default function (pi) {
     pi.on('before_agent_start', () => pi.setActiveTools(['read']));
   }
   const faux = fauxProvider();
-  const call = (name, args) => reply(fauxToolCall(name, args), { stopReason: 'toolUse' });
+  // Provider IDs are opaque: even direct calls can look like Pi's nested IDs.
+  let sequence = 0;
+  const call = (name, args) => reply(fauxToolCall(name, args, { id: `provider/${++sequence}` }), { stopReason: 'toolUse' });
   const js = {
     method: 'Runtime.evaluate',
     tabId: 7,
