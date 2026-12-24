@@ -455,23 +455,3 @@ test('an explicit stop during draining reports cancellation without a notice', a
   assert.equal(r.outputIncomplete, true);
   assert.equal(r.notice, 'off');
 });
-
-test('the shutdown cutoff releases unbounded waits without inventing a job result', async t => {
-  const warnings = [];
-  const p = await setup(t, { ui: { notify: text => warnings.push(text) } });
-  const id = await p.start('exec sleep 60');
-  const { line } = p.hub.jobs.target(id, p.hub.root);
-  const pending = assert.rejects(p.call('wait', { completionOf: id }), /Work disconnected during shutdown/);
-  // Expire the drain before the process exit callback can run.
-  const schedule = setTimeout;
-  t.mock.method(globalThis, 'setTimeout', (callback, ms, ...args) => {
-    if (ms === 9000) return queueMicrotask(callback);
-    return schedule(callback, ms, ...args);
-  });
-  await p.emit('session_shutdown');
-  await pending;
-  assert.deepEqual(warnings, ['Job cleanup could not be confirmed.']);
-  assert.equal(p.hub.moves.size, 0);
-  assert.equal(line.listeners, undefined);
-  await t.waitFor(() => assert.ok(line.done));
-});
