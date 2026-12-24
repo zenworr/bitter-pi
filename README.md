@@ -2,6 +2,10 @@
 
 Bitter Pi adds [extensions](#extensions) to the [Pi coding agent](https://pi.dev) for subagents, background jobs, conversation history, context management and browser or desktop control.
 
+![The /agents view showing running, queued and finished tasks, including two nested agents](screenshots/agents.png)
+
+*The `/agents` view in Pi. Screenshots use sample projects and data.*
+
 <a id="requirements"></a>
 
 ## Installation
@@ -43,6 +47,38 @@ You can keep working while subagents and jobs run. A completion notice can wake 
 
 **Closing Pi, switching sessions or using `/reload`** stops that work and clears job logs.
 
+![Pi’s /jobs view lists live and finished background jobs](screenshots/jobs.png)
+
+<details>
+<summary>Agent messages, conversations, profiles and settings</summary>
+
+**In the conversation**, Pi shows what agents are working on and the messages they send back.
+
+![Two subagents report on offline maps and walking directions while browser tests run](screenshots/hero-live.png)
+
+**In `/agents`**, open a run to inspect its conversation, including tool calls and results.
+
+![An agent investigating walking routes that include stairs](screenshots/agent-conversation-live.png)
+
+**Profiles** lists the agents you can launch. This example includes custom profiles for a mapping project.
+
+![The Profiles tab with the reviewer selected](screenshots/agents-profiles.png)
+
+**Settings** shows which configuration files apply. This project allows four agents to run at a time.
+
+![The read-only Settings tab with a project limit of four concurrent agents](screenshots/agents-settings.png)
+
+</details>
+
+<details>
+<summary>Live job output</summary>
+
+Select a job in `/jobs` and press **Enter** to follow its output. Press **f** to pause following without stopping the job.
+
+![The log of a running browser test suite with keyboard controls](screenshots/job-output.png)
+
+</details>
+
 <a id="browser"></a>
 
 ## Desktop setup
@@ -59,12 +95,63 @@ Run the command you need **in Pi on the desktop**. If Pi runs elsewhere, use [re
 | [`/browser`](docs/browser.md#installing-bitter-browser) | Follow the printed steps to load the extension. In the **Bitter Browser** popup, choose a duration and switch on **Browser access**. |
 | [`/computer`](docs/computer.md#open-bitter-computer) | The command installs and opens **Bitter Computer**. Choose a duration and switch on **Desktop access**. On Linux, KDE or GNOME may then ask which screens to share. |
 
+Open **Bitter Browser** or **Bitter Computer** to see who’s connected. **Disconnect** closes one agent’s connections. To prevent reconnection, turn off access for everyone.
+
+<p align="center">
+  <img src="screenshots/browser.png" width="380" alt="Bitter Browser popup showing three connected agents and the Browser access switch">
+  <img src="screenshots/computer.png" width="380" alt="Bitter Computer on Linux showing desktop activity and how to change shared screens">
+</p>
+
+<details>
+<summary>Browser and Computer setup in Pi</summary>
+
+**`/browser`** shows you where to find the extension folder and how to load it.
+
+![Bitter Browser setup instructions in Pi on Linux](screenshots/browser-setup.png)
+
+**`/computer`** explains what happens when you turn on access. On Linux, your desktop may ask which screens to share.
+
+![Linux setup instructions in Pi for Bitter Computer](screenshots/computer-setup.png)
+
+</details>
+
+<details>
+<summary>Bitter Computer on macOS</summary>
+
+Bitter Computer shows the permissions it needs and a link to System Settings.
+
+<img src="screenshots/computer-macos.png" width="328" alt="Bitter Computer on macOS with Screen Recording and Accessibility permissions and a link to Accessibility settings">
+
+</details>
+
+<details>
+<summary>Remote setup over SSH</summary>
+
+Run [the connection command](docs/connect.md) on your desktop and leave it running. In this example, Pi runs on a host called `dev`.
+
+![Terminal showing both tools forwarded to dev and how to disconnect](screenshots/connect-both.png)
+
+</details>
+
 <a id="before-you-use-it"></a>
 
 ## Privacy and saved sessions
 
 - **Model provider:** Pi can send page content, screenshots and conversations from other projects to your model provider.
 - **Saved sessions:** Without [Checkpoints](docs/context.md#checkpoints), Pi sees only a placeholder for history stored in an [encrypted OpenAI checkpoint](docs/context.md#switching-models). This includes sessions saved during a trial.
+
+<details>
+<summary>Session usage, conversation history and archive exports</summary>
+
+The **Session** report shows how much context is left and estimates the cost of the main conversation and its subagents.
+
+![Expanded session report with context, token usage and estimated costs](screenshots/session-expanded.png)
+
+**History** and **Archive** report the number of exported rows. Expand the results to see the file paths.
+
+![Pi showing the current session, history and archive results](screenshots/session-history.png)
+
+</details>
 
 <a id="conversation-history"></a>
 
