@@ -40,16 +40,13 @@ export default function browser(pi: ExtensionAPI) {
     pending.clear();
     if (sessionId) emit({ sessionId, connected: false, reason });
   }
-  // Provider IDs are opaque. Consume Pi's parent marker at execution, or
-  // discard it on ID reuse or run cleanup if validation or a hook blocked the call.
-  const nestedCalls = new Set<string>();
-  pi.on('tool_execution_start', e => {
-    if (e.toolName !== 'browser') return;
-    if (e.parentToolCallId !== undefined) nestedCalls.add(e.toolCallId);
-    else nestedCalls.delete(e.toolCallId);
+  // Parallel direct and nested calls can share an ID. Pi passes tool_call's
+  // validated input object to execute; blocked calls need no strong reference.
+  const nestedInputs = new WeakSet<object>();
+  pi.on('tool_call', e => {
+    if (e.toolName === 'browser' && e.parentToolCallId !== undefined) nestedInputs.add(e.input);
   });
   function cleanup() {
-    nestedCalls.clear();
     if (socket) disconnect(Error('Run ended'), 'ended');
     const fd = events, folder = dir;
     dir = events = undefined;
@@ -150,8 +147,9 @@ export default function browser(pi: ExtensionAPI) {
       'timeoutMs defaults to 30000; 0 waits indefinitely. A timeout does not cancel the command.',
     parameters,
     outputSchema: Type.Unknown(),
-    async execute(call, { file, timeoutMs = 30000, ...request }, signal, _, ctx) {
-      const nested = nestedCalls.delete(call);
+    async execute(_call, args, signal, _update, ctx) {
+      const nested = nestedInputs.delete(args);
+      const { file, timeoutMs = 30000, ...request } = args;
       const id = ++sequence;
       const { method, params } = request;
       let raw: string | Buffer;
