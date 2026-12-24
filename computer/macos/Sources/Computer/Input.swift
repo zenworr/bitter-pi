@@ -32,7 +32,8 @@ final class Input {
     /// The pointer position after this batch's own moves, which the system may not report yet.
     private var position: CGPoint?
     private var click = (button: -1, count: 0, time: 0.0, point: CGPoint.zero)
-    /// Replaced by tests.
+    /// Replaced by tests. The permission check never prompts.
+    var allowed: () -> Bool = { CGPreflightPostEventAccess() }
     var post: (CGEvent) -> Void = { $0.post(tap: .cghidEventTap) }
     var cursor: () -> CGPoint = { CGEvent(source: nil)?.location ?? .zero }
 
@@ -41,7 +42,7 @@ final class Input {
     }
 
     func capabilities() -> [String: Any] {
-        CGPreflightPostEventAccess()
+        allowed()
             ? ["available": true, "devices": ["pointer", "keyboard"]]
             : ["available": false, "reason": "macOS does not allow control"]
     }
@@ -53,14 +54,10 @@ final class Input {
 
     func dispatch(_ owner: ObjectIdentifier, _ params: [String: Any],
                   check: @escaping () throws -> Void) async throws -> [String: Any] {
-        // Reject a malformed batch before posting any of it.
-        try JSON.fields(params, ["events", "view"])
-        let events = try parse(params["events"], view: params["view"])
-        let geometry = capture.geometry
         let previous = last
         let batch = Task { () async throws -> Int in
             await previous?.value
-            return try await self.run(events, owner: owner, geometry: geometry, check: check)
+            return try await self.run(params, owner: owner, check: check)
         }
         last = Task { _ = await batch.result }
         let submitted = try await withTaskCancellationHandler { try await batch.value } onCancel: { batch.cancel() }
@@ -79,7 +76,7 @@ final class Input {
         held[owner] = nil
     }
 
-    private func run(_ events: [Event], owner: ObjectIdentifier, geometry: String,
+    private func run(_ params: [String: Any], owner: ObjectIdentifier,
                      check: () throws -> Void) async throws -> Int {
         position = nil
         defer { position = nil }
@@ -94,13 +91,24 @@ final class Input {
         }
 
         do {
+            // Reject a malformed or outdated batch before posting any of it.
+            try JSON.fields(params, ["events", "view"])
+            let events = try parse(params["events"], view: params["view"])
+            let supplied = (params["view"] as? [String: Any])?["geometry"] as? String
+            let geometry = supplied ?? capture.geometry
             for event in events {
                 try await pause()
+                // Posting reports nothing back, so a missing permission would look like success.
+                guard allowed() else { throw Failure("macOS does not allow control") }
+                let displays = capture.displays
+                if capture.geometry(of: displays) != geometry, supplied != nil || position != nil {
+                    // A point from the old layout may be over something else now.
+                    position = nil
+                    throw Failure("The display layout changed. Capture again.")
+                }
                 switch event {
                 case let .moveTo(display, x, y):
-                    let displays = capture.displays
-                    guard capture.geometry(of: displays) == geometry,
-                          let bounds = displays.first(where: { $0.id == display })?.bounds else {
+                    guard let bounds = displays.first(where: { $0.id == display })?.bounds else {
                         throw Failure("The view is out of date. Capture again.")
                     }
                     try move(to: CGPoint(x: bounds.minX + x, y: bounds.minY + y))
@@ -147,6 +155,15 @@ final class Input {
 
     func parse(_ events: Any?, view: Any?) throws -> [Event] {
         guard let events = events as? [Any] else { throw Failure("events must be an array") }
+        if let view {
+            // A click that follows a look at an old layout is as wrong as a move.
+            guard let view = view as? [String: Any] else { throw Failure("view must be the object returned by capture") }
+            let displays = capture.displays
+            guard view["geometry"] as? String == capture.geometry(of: displays),
+                  displays.contains(where: { Int($0.id) == view["source"] as? Int }) else {
+                throw Failure("The view is out of date. Capture again.")
+            }
+        }
         return try events.enumerated().map { index, event in
             do {
                 guard let event = event as? [String: Any] else { throw Failure("Expected an object") }

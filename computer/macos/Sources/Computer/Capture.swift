@@ -52,6 +52,9 @@ final class Capture {
     private let session: String
     private let read: () -> [Display]
 
+    /// Replaced by tests. Never prompts.
+    var allowed: () -> Bool = { CGPreflightScreenCaptureAccess() }
+
     init(session: String, displays: @escaping () -> [Display] = Display.active) {
         self.session = session
         read = displays
@@ -70,7 +73,7 @@ final class Capture {
     }
 
     func capabilities() -> [String: Any] {
-        guard CGPreflightScreenCaptureAccess() else {
+        guard allowed() else {
             return ["available": false, "reason": "Screen Recording is not allowed"]
         }
         return ["available": true, "sources": displays.map {
@@ -99,6 +102,8 @@ final class Capture {
         guard before.contains(where: { Int($0.id) == id }) else {
             throw Failure("Expected a source from capabilities: \(before.map(\.id))")
         }
+        // Without permission, asking ScreenCaptureKit for content would prompt on the desktop.
+        guard allowed() else { throw Failure("Screen Recording is not allowed") }
         try lease.check()
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
         guard let display = content.displays.first(where: { Int($0.displayID) == id }) else {

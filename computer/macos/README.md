@@ -38,7 +38,7 @@ Access starts off. No socket exists until you turn access on and macOS has grant
 | App quit or Mac restarted | Pauses. Resumes when you open the app, if the deadline hasn’t passed and the permissions remain. |
 | App updated | Ends. macOS ties permissions to the exact copy of an ad hoc-signed app, so you may need to remove and add it in System Settings. |
 
-macOS has no public interface for the lock state. The app reads the login session’s state before every request and also listens for lock and unlock notifications. It pauses if the session state is unavailable.
+macOS has no public interface for the lock state. The app reads the login session’s state before every request and also listens for lock and unlock notifications. It pauses if the session state is unavailable. While access is on, it also checks the macOS permissions every second.
 
 The app never starts at login. The saved deadline is in `~/Library/Application Support/bitter-computer/grant`.
 

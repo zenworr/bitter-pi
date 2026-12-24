@@ -105,13 +105,13 @@ Pi uses one connection for input and another for everything else. If an input ca
 
 ## Accessibility on Linux
 
-The [`atspi`](atspi) directory contains the AT-SPI interface definitions, with members, signatures and documentation.
+The [`atspi`](atspi) directory defines the interfaces you can call, with members, signatures and documentation. `Event.xml` lists the events for `atspi.subscribe`. Other AT-SPI interfaces, such as `Registry` and `DeviceEventController`, aren’t available.
 
 Objects are referenced as `[busName, objectPath]`. Omitting `ref` selects the desktop root.
 
 | Method | Parameters and result |
 | --- | --- |
-| `org.a11y.atspi.<Interface>.<Member>` | `{ ref?, args? }`. Calls the member, for example `org.a11y.atspi.Action.DoAction` with `args: [0]`. Returns its value, an array when there are several or `null` when there are none. |
+| `org.a11y.atspi.<Interface>.<Member>` | `{ ref?, args? }`. Calls a method defined in `atspi`, for example `org.a11y.atspi.Action.DoAction` with `args: [0]`. Returns its value, an array when there are several or `null` when there are none. |
 | `org.freedesktop.DBus.Properties.Get`, `Set` | `{ ref?, args }`, for example `args: ["org.a11y.atspi.Accessible", "Name"]`. `Set` accepts a number, boolean or string. |
 | `atspi.tree` | `{ ref?, depth?, get? }`. Returns the subtree as an array in preorder. |
 | `atspi.subscribe` | `{ events, app? }`, for example `events: ["object:state-changed:focused"]`. `app` is a bus name. Returns `{ events }`. |

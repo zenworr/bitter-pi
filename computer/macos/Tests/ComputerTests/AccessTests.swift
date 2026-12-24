@@ -14,6 +14,7 @@ import XCTest
         case "nan": return Double.nan
         case "large": return String(repeating: "/", count: 8 * 1024 * 1024)
         case "event":
+            self.client = client
             client.event("test.event", params)
             return NSNull()
         case "fail": throw Failure("Refused", ["submitted": 2, "uncertain": true])
@@ -29,6 +30,8 @@ import XCTest
         default: throw Failure("Unknown method: \(method)")
         }
     }
+
+    var client: Client?
 
     func release(_ client: Client) {
         XCTAssertThrowsError(try client.lease.check())
@@ -180,6 +183,19 @@ private final class Peer: @unchecked Sendable {
         XCTAssertTrue(access.on)
     }
 
+    func testOffDiscardsRepliesToARejectedClient() async throws {
+        let access = makeAccess()
+        access.enable(until: nil)
+        let peer = try Peer(socket.path)
+        await peer.send(#"{"id":1,"method":"large"}"# + "\n")
+        try await Task.sleep(for: .seconds(1))
+        await peer.send("{\n")
+        try await Task.sleep(for: .milliseconds(200))
+        access.stop("Off")
+        let end = try await peer.next()
+        XCTAssertNil(end)
+    }
+
     func testDisconnectCancelsOnlyThatClient() async throws {
         let access = makeAccess()
         access.enable(until: nil)
@@ -268,6 +284,32 @@ private final class Peer: @unchecked Sendable {
         XCTAssertFalse(exists(state))
     }
 
+    func testRevokedPermissionStopsAnIdleClient() async throws {
+        let access = makeAccess()
+        access.enable(until: nil)
+        let peer = try Peer(socket.path)
+        await peer.send(#"{"id":1,"method":"ping"}"# + "\n")
+        _ = try await peer.next()
+        granted = [.input, .accessibility]
+        let end = try await peer.next()
+        XCTAssertNil(end)
+        XCTAssertNil(access.grant)
+    }
+
+    func testRevokedPermissionStopsEvents() async throws {
+        let access = makeAccess()
+        access.enable(until: nil)
+        let peer = try Peer(socket.path)
+        await peer.send(#"{"id":1,"method":"event"}"# + "\n")
+        _ = try await peer.next()
+        _ = try await peer.next()
+        granted = [.input, .accessibility]
+        sessions[0].client?.event("test.event", [:])
+        XCTAssertNil(access.grant)
+        let end = try await peer.next()
+        XCTAssertNil(end)
+    }
+
     func testWaitsForPermission() {
         granted = []
         let access = makeAccess()
@@ -312,7 +354,8 @@ private final class Peer: @unchecked Sendable {
 
     func testDamagedGrantIsNotAccess() throws {
         for text in ["", "{}", #"{"code":"a","permissions":[]}"#, #"{"until":"x","code":"a","permissions":[]}"#,
-                     #"{"until":null,"code":"a","permissions":["other"]}"#, #"{"until":1,"code":"a","permissions":[]}"#] {
+                     #"{"until":null,"code":"a","permissions":["other"]}"#, #"{"until":1,"code":"a","permissions":[]}"#,
+                     #"{"until":1e100,"code":"a","permissions":[]}"#] {
             try Data(text.utf8).write(to: state)
             XCTAssertNil(makeAccess().grant, text)
             XCTAssertFalse(exists(state), text)

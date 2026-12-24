@@ -46,7 +46,7 @@ class Batches(unittest.IsolatedAsyncioTestCase):
         await asyncio.sleep(0)
 
     def run_batch(self, *events, owner='a', view=None):
-        return self.input.dispatch(owner, self.check, list(events), view)
+        return self.input.dispatch(owner, self.check, events=list(events), view=view)
 
     async def test_image_pixels_map_through_crop_and_scale(self):
         await self.run_batch({'type': 'move', 'x': 0, 'y': 0}, {'type': 'move', 'x': 199, 'y': 149}, view=VIEW)
@@ -74,19 +74,29 @@ class Batches(unittest.IsolatedAsyncioTestCase):
     async def test_malformed_batches_send_nothing(self):
         good = {'type': 'button', 'button': LEFT}
         cases = [({'type': 'tap'}, VIEW), ({'type': 'move', 'x': 200, 'y': 0}, VIEW),
-                 ({'type': 'move', 'x': 1, 'y': 1}, None), ({'type': 'move', 'x': 1, 'y': 1}, {**VIEW, 'geometry': 'old'}),
-                 ({'type': 'move', 'x': 1, 'y': 1}, {}), ({'type': 'move', 'x': 1}, VIEW),
+                 ({'type': 'move', 'x': 1, 'y': 1}, None), ({'type': 'move', 'x': 1, 'y': 1}, {k: VIEW[k] for k in ('geometry', 'source')}),
+                 ({'type': 'move', 'x': 1}, VIEW),
                  ({'type': 'move', 'dx': float('nan'), 'dy': 0}, None), ({'type': 'button', 'button': LEFT, 'down': 1}, None),
                  ({'type': 'key', 'keysym': 'Contrl_L'}, None), ({'type': 'key'}, None), ({'type': 'text', 'text': '\x1b'}, None),
                  ({'type': 'scroll', 'steps': [1, 0]}, None), ({'type': 'wait', 'ms': -1}, None),
                  ({'type': 'button', 'button': 2 ** 40}, None), (3, None)]
         for event, view in cases:
-            with self.subTest(event=event), self.assertRaisesRegex(ValueError, r'events\[1\]'):
+            with self.subTest(event=event), self.assertRaisesRegex(Failure, r'events\[1\]'):
                 await self.run_batch(good, event, view=view)
         self.portal.devices = 2
-        with self.assertRaisesRegex(ValueError, 'Keyboard access was not granted'):
+        with self.assertRaisesRegex(Failure, 'Keyboard access was not granted'):
             await self.run_batch({'type': 'text', 'text': 'a'})
         self.assertEqual(self.calls, [])
+
+    async def test_outdated_view_rejects_clicks_and_releases_held_input(self):
+        click = {'type': 'button', 'button': LEFT}
+        for view in {**VIEW, 'geometry': 'old'}, {**VIEW, 'source': 7}, {}, 'view':
+            self.calls.clear()
+            await self.run_batch({'type': 'key', 'keysym': 'Shift_L', 'down': True})
+            with self.subTest(view=view), self.assertRaisesRegex(Failure, 'view') as raised:
+                await self.run_batch(click, view=view)
+            self.assertEqual(raised.exception.data, {'submitted': 0, 'uncertain': False})
+            self.assertEqual(self.calls, [('KeyboardKeysym', SHIFT, 1), ('KeyboardKeysym', SHIFT, 0, 'released')])
 
     async def test_failure_reports_progress_and_releases(self):
         self.fail_at = 2

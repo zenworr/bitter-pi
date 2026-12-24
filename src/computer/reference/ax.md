@@ -72,7 +72,7 @@ Strings, numbers, booleans, arrays and `null` are plain JSON. Other values are a
 Errors from macOS are `{ message, code, name }`, for example `-25204` and `kAXErrorCannotComplete`.
 
 - `kAXErrorCannotComplete`: the application didn’t answer. Bitter Computer waits 5 seconds per call. With `uncertain: true`, an action or change may still have happened; an action that opens a dialog can cause this.
-- `kAXErrorAPIDisabled`: macOS denied accessibility access.
+- `kAXErrorAPIDisabled`: Bitter Computer has no accessibility permission. This applies to every method on this page.
 - `kAXErrorInvalidUIElement`: the element no longer exists.
 
 Calls to one application run one at a time. If it stops answering during `ax.tree`, its remaining elements are returned with the same error.

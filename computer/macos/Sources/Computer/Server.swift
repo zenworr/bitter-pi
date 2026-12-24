@@ -98,7 +98,7 @@ private func prepare(_ fd: Int32) {
 
     /// Send an event unless access has ended.
     func event(_ method: String, _ params: [String: Any]) {
-        guard active, (try? lease.check()) != nil else { return }
+        guard active, (try? lease.check()) != nil, (try? check()) != nil else { return }
         do {
             send(try Client.encode(["method": method, "params": params]))
         } catch {
@@ -189,7 +189,6 @@ private func prepare(_ fd: Int32) {
         lease.close()
         for task in tasks.values { task.cancel() }
         session.release(self)
-        left(self)
     }
 
     private func send(_ data: Data) {
@@ -241,6 +240,8 @@ private func prepare(_ fd: Int32) {
         writer?.cancel()
         writer = nil
         reader.cancel()
+        // Only now: a rejected client can still have replies to write, which Off must be able to discard.
+        left(self)
     }
 }
 
