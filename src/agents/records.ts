@@ -111,7 +111,7 @@ export class Records {
     for (const [j, data] of this.deferred) if (!j.anchor || path.has(j.anchor)) {
       j.lineage.away = false;
       try { this.save(j, data); }
-      catch (error) { ctx.ui.notify('Recording agent checkpoint: ' + errorText(error), 'warning'); }
+      catch (error) { ctx.ui.notify('Could not confirm that agent status was saved: ' + errorText(error), 'warning'); }
     }
     for (const [anchor, charges] of this.charges) if (path.has(anchor)) {
       this.charges.delete(anchor);
@@ -136,7 +136,7 @@ export class Records {
     for (const charge of charges) {
       try { this.pi.appendUsage({ kind: 'subagent', ...charge }); }
       catch (error) {
-        const message = 'Recording agent usage: ' + errorText(error);
+        const message = 'Could not confirm that agent usage was saved: ' + errorText(error);
         warning = warning ? warning + '; ' + message : message;
       }
     }

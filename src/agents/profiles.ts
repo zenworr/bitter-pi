@@ -20,7 +20,7 @@ function parse(name: string, path: string, fm: Record<string, unknown>, body: st
   // Never ignore a misspelled or retired permission field and grant the defaults instead.
   for (const key of Object.keys(fm)) if (!fields.has(key)) throw Error(`Unknown profile field: ${key}`);
   function bool(key: string) {
-    if (key in fm && flag(fm[key]) === undefined) throw Error(`Expected boolean: ${key}`);
+    if (key in fm && flag(fm[key]) === undefined) throw Error(`Profile field ${key} must be true or false`);
     return flag(fm[key]);
   }
   function list(key: string) {
@@ -28,24 +28,24 @@ function parse(name: string, path: string, fm: Record<string, unknown>, body: st
     if (value === undefined) return;
     const items = typeof value === 'string' ? value.split(',').map(s => s.trim()) : value;
     if (!Array.isArray(items) || items.some(v => typeof v !== 'string' || !v.trim() || v !== v.trim() || /[*?]/.test(v)))
-      throw Error(`Expected exact names: ${key}`);
+      throw Error(`Profile field ${key} must list exact names without * or ?`);
     return items as string[];
   }
   const tools = list('tools'), denied = list('disallowed_tools');
-  if (tools?.some(t => !builtins.includes(t) && t !== 'powershell')) throw Error('Expected built-in tool names');
+  if (tools?.some(t => !builtins.includes(t) && t !== 'powershell')) throw Error(`Profile field tools can only list built-in tools: ${builtins.join(', ')}, powershell`);
   // A retired shorthand in a denylist must not become an ineffective literal.
   for (const t of denied ?? []) {
     const lower = t.toLowerCase();
     if (!/^[\w.-]+$/.test(t) || retired.has(t) || ['glob', 'multiedit', 'recall', 'memory_search'].includes(lower) ||
         (t !== lower && (builtins.includes(lower) || lower === 'powershell')) ||
-        (t.startsWith('mcp__') && !t.slice(5).includes('__'))) throw Error(`Expected exact disallowed tool name: ${t}`);
+        (t.startsWith('mcp__') && !t.slice(5).includes('__'))) throw Error(`Profile field disallowed_tools needs a current, exact tool name instead of: ${t}`);
   }
   const model = fm.model;
   if (model !== undefined && !exact(model) && !(Array.isArray(model) && model.length && model.every(exact)))
-    throw Error('Expected a provider/model ID or non-empty list of IDs');
-  if (fm.prompt_mode !== undefined && fm.prompt_mode !== 'append' && fm.prompt_mode !== 'replace') throw Error('Invalid prompt_mode');
+    throw Error('Profile field model must be a provider/model ID or a non-empty list of them');
+  if (fm.prompt_mode !== undefined && fm.prompt_mode !== 'append' && fm.prompt_mode !== 'replace') throw Error('Profile field prompt_mode must be append or replace');
   if (fm.thinking !== undefined && (typeof fm.thinking !== 'string' || !['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'].includes(fm.thinking)))
-    throw Error('Invalid thinking level');
+    throw Error('Profile field thinking must be off, minimal, low, medium, high, xhigh or max');
   return {
     name, path, prompt: body.trim(), enabled: bool('enabled') ?? true,
     description: typeof fm.description === 'string' ? fm.description : name, promptMode: fm.prompt_mode ?? 'replace',
@@ -71,11 +71,11 @@ export function profiles(cwd: string, trusted: boolean): Map<string, Profile> {
       try {
         if (!statSync(path).isFile()) throw Error('Not a regular file');
         text = readFileSync(path, 'utf8');
-        if (/^\uFEFF?---/.test(text) && !/[\r\n]---/.test(text)) throw Error('Unclosed YAML header');
+        if (/^\uFEFF?---/.test(text) && !/[\r\n]---/.test(text)) throw Error('The YAML header is missing its closing --- line');
         const { frontmatter: fm, body } = parseFrontmatter<Record<string, unknown>>(text);
-        if (!fm || typeof fm !== 'object' || Array.isArray(fm)) throw Error('Expected a YAML mapping');
+        if (!fm || typeof fm !== 'object' || Array.isArray(fm)) throw Error('The YAML header must contain field: value lines');
         if (typeof fm.name === 'string') name = fm.name.trim();
-        if (!name || name.includes(':') || ('name' in fm && typeof fm.name !== 'string')) throw Error('Invalid profile name');
+        if (!name || name.includes(':') || ('name' in fm && typeof fm.name !== 'string')) throw Error('The profile name must be non-empty text without a colon');
         registry.set(name, parse(name, path, fm, body));
       } catch (error) {
         // A broken override still shadows the less restrictive profile below it.
@@ -85,7 +85,7 @@ export function profiles(cwd: string, trusted: boolean): Map<string, Profile> {
           if (typeof alias === 'string' && alias.trim()) name = alias.trim();
         } catch { /* use filename */ }
         registry.set(name, { name, path, description: String(error), enabled: false, prompt: '' });
-        console.warn(`Disabled agent profile ${path}: ${error}`);
+        console.warn(`Agent profile disabled: ${path}. ${error}`);
       }
     }
   }

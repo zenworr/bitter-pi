@@ -154,7 +154,7 @@ it('SDK child fails closed when the host cannot supply its configured runtime', 
   const reply = await tool.execute('test', { subagent_type: 'audit', prompt: 'task', description: 'task', notify: false },
     undefined, undefined, { ...ctx, modelRegistry: Object.create(null) });
   const result = await collect(parent, (reply.structuredContent as { id: string }).id);
-  expect(result).toMatchObject({ state: 'error', error: expect.stringContaining('Cannot share the parent model runtime') });
+  expect(result).toMatchObject({ state: 'error', error: expect.stringContaining('incompatible model runtime') });
   expect(result.error).not.toContain('1.10.0');
   expect(requests).toBe(1); // parent only
 });

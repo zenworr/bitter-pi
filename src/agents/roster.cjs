@@ -83,7 +83,7 @@ module.exports = function agentView(tui, display) {
       if (expanded) return new Text(marker + stripTerminalSequences(String(content)), 0, 0);
       if (!first?.lostWork) return display.single(theme.fg('muted', 'Agent notification'));
       const tasks = [first, ...(first.others ?? [])].map(r => r.description).filter(Boolean);
-      return display.single(marker + line(tasks.length ? 'Interrupted: ' + tasks.join(' · ') : String(content)));
+      return display.single(marker + line(tasks.length ? (tasks.length === 1 ? 'Agent' : 'Agents') + ' interrupted: ' + tasks.join(' · ') : String(content)));
     });
   }
 

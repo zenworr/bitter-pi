@@ -355,7 +355,7 @@ it('disposes even a delegate that ignores cancellation and reports incomplete cl
     await entered.promise;
     await execute(parent, 'stop', { id });
     expect(await collect(parent,id,10000)).toMatchObject({
-      state: 'finished', reason: 'cleanup_error', error: expect.stringContaining('still settling'),
+      state: 'finished', reason: 'cleanup_error', error: expect.stringContaining('still cleaning up'),
     });
     expect(events).toEqual(['shutdown:subagent-worker', 'dispose:subagent-worker']);
   } finally { release.resolve('discarded'); }

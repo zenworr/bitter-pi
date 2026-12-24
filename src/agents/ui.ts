@@ -36,7 +36,7 @@ export function ui(pi: ExtensionAPI, app: API) {
     if (!screen || (!jobs.length && !lastStatus && !total && !lastText)) return;
     const { widgetMode, showCost, showModel } = app.settings;
     const visible = widgetMode === 'off' ? [] : jobs;
-    const status = jobs.length && (!terminal || !visible.length) ? jobs.length + ' active · /agents' : '';
+    const status = jobs.length && (!terminal || !visible.length) ? jobs.length + (jobs.length === 1 ? ' agent' : ' agents') + ' active · /agents' : '';
     if (status !== lastStatus) {
       screen.setStatus('subagents', status || undefined);
       lastStatus = status;

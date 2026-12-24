@@ -88,7 +88,7 @@ export class Agents {
       for (const j of children) if (this.jobs.get(j.id) === j) this.jobs.delete(j.id);
       if (children.some(j => j.abandoned)) {
         await new Promise<void>(resolve => setImmediate(resolve));
-        if (children.some(j => j.abandoned)) throw Error('Program agents are still settling after cancellation.');
+        if (children.some(j => j.abandoned)) throw Error('Agents started by this program are still cleaning up after cancellation.');
       }
     };
     let cleanup: Promise<void> | undefined;
@@ -166,10 +166,10 @@ export class Agents {
     const old = a.resume !== undefined ? this.find(a.resume, owner) : undefined;
     if (a.resume !== undefined && !old) throw Error(`Agent not found: ${a.resume}`);
     const live = old && isLive(old) ? old : undefined;
-    if (live && (!live.settled || live.abandoned)) throw Error('Agent is still running or settling.');
-    if (old && !resumable(old)) throw Error('No resumable agent session.');
+    if (live && (!live.settled || live.abandoned)) throw Error('This agent is still running or cleaning up. Wait for it to finish before resuming it.');
+    if (old && !resumable(old)) throw Error('This agent has no saved conversation to resume. Start a new agent.');
     const other = old && !live && this.jobs.get(old.id);
-    if (other && (!other.settled || other.abandoned)) throw Error('Agent is active on another branch.');
+    if (other && (!other.settled || other.abandoned)) throw Error('Agent is still active on another branch of this Pi session.');
     const opts = this.settings;
     if (!this.discovered) {
       this.reload();
@@ -190,7 +190,7 @@ export class Agents {
     if (depth > 1 && this.slots >= opts.maxConcurrent) throw Error(`Concurrent subagent limit reached (${opts.maxConcurrent}). Nested launches do not queue.`);
     if (live?.session) {
       if (live.session.sessionFile && !savesSession(p, owner, opts))
-        throw Error('Agent persistence disabled. Reload before resuming in memory, or start a new agent.');
+        throw Error('Saving is now disabled for this agent. Start a new agent, or run /reload in Pi to resume this one without saving new messages. Reloading stops running agents and jobs.');
       const capabilities = ({ tools, disallowedTools, extensions, skills, allowedSubagents, isolated, inheritContext }: Profile) =>
         JSON.stringify([tools, disallowedTools, extensions, skills, allowedSubagents, isolated, inheritContext]);
       if (capabilities(live.profile) !== capabilities(p)) throw Error('Agent permissions changed. Start a new agent.');

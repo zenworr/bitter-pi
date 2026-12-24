@@ -180,7 +180,7 @@ it.each(['profile', 'settings'])('honors a new %s persistence opt-out without ch
   const file = t.saved().sessionFile!, original = read(file), dir = dirname(file), files = readdirSync(dir);
   if (source === 'profile') {
     t.profile('audit', 'model: [faux/reviewer]\ntools: read\nextensions: false\nskills: false\npersist_session: false');
-    await expect(t.agent('warm task', id)).rejects.toThrow(/persistence disabled/i);
+    await expect(t.agent('warm task', id)).rejects.toThrow(/saving is now disabled/i);
     expect(t.faux.state.callCount).toBe(1);
     expect(read(file)).toBe(original);
   } else writeFileSync(join(t.cwd, '.pi', 'subagents.json'), JSON.stringify({ rememberAgents: false }));
@@ -1149,6 +1149,6 @@ it('does not treat a historical running checkpoint as permission to recover a la
   await t.parent.navigateTree(running.id);
   await expect(t.history(id)).rejects.toThrow('unavailable');
   const failed=await t.agent('not that run',id);
-  expect(failed).toMatchObject({state:'error',error:expect.stringMatching(/branch changed/)});
+  expect(failed).toMatchObject({state:'error',error:expect.stringMatching(/Saved agent conversation changed/)});
   expect(t.faux.state.callCount).toBe(1);
 });

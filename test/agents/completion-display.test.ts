@@ -22,7 +22,7 @@ it('lists interrupted tasks in one row and expands to the recovery details', () 
     details: { id: 'first', lostWork: true, description: 'Review\nchanges', others: [{ id: 'second', description: 'Test' }] },
   };
   const row = render(msg, { expanded: false } as MessageRenderOptions, theme)!;
-  expect(stripTerminalSequences(row.render(80)[0]).trim()).toBe('○ Interrupted: Review changes · Test');
+  expect(stripTerminalSequences(row.render(80)[0]).trim()).toBe('○ Agents interrupted: Review changes · Test');
   for (const width of [0, 1, 4, 8, 24]) {
     const lines = row.render(width);
     expect(lines).toHaveLength(1);

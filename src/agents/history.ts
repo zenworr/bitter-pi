@@ -68,10 +68,11 @@ export async function readSaved({ file, leafId, parent }: Omit<Saved, 'leafId'> 
     }
   } catch (error) {
     signal.throwIfAborted();
-    const reason = (error as NodeJS.ErrnoException).code ?? (error instanceof SyntaxError ? 'invalid JSON' : 'invalid session chain');
-    throw Error('Subagent history unavailable: ' + reason + '.');
+    const { code } = error as NodeJS.ErrnoException;
+    throw Error('Agent conversation unavailable: ' + (code ? `could not read the saved file (${code}).`
+      : `the saved file is damaged (${error instanceof SyntaxError ? 'invalid JSON' : 'broken message order'}).`));
   }
-  throw Error('Subagent history unavailable: invalid session header or saved leaf.');
+  throw Error('Agent conversation unavailable: the saved file is unsupported or does not match this run.');
 }
 
 // Trailing acceptance records, labels and charges don't add transcript rows.

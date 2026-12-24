@@ -36,21 +36,22 @@ async function inspect(ctx: Context, app: API, job: RecordData, action: string) 
   // A resumed job may reuse the ID while a dialog is open. Never control its replacement.
   const current = () => isLive(job) ? !job.owner && app.list().includes(job) : app.withSaved(app.list()).includes(job);
   const name = line(label(job));
+  const changed = 'This agent changed or is no longer available. Nothing was sent. Check its status in /agents.';
   if (action === 'Conversation') {
     await conversation(ctx, job);
   } else if (action === 'Details & usage') {
-    await ctx.ui.editor(`${name} · ${action} (snapshot, edits discarded)`, stripTerminalSequences(snapshot(job)));
+    await ctx.ui.editor(`${name} · ${action} · changes here are not saved`, stripTerminalSequences(snapshot(job)));
   } else if (action === 'Stop') {
-    if (await ctx.ui.confirm('Stop agent and descendants?', line(`${name} · ${job.description.slice(0, 512)}`)) && (!current() || !app.stop(job.id)))
-      ctx.ui.notify('Agent no longer running');
+    if (await ctx.ui.confirm('Stop this agent and all agents and jobs it started?', line(`${name} · ${job.description.slice(0, 512)}`)) && (!current() || !app.stop(job.id)))
+      ctx.ui.notify('Nothing was stopped. This run already ended or changed.');
   } else {
     const available = () => current() && actions(job).includes(action);
-    if (!available()) return ctx.ui.notify('Agent changed. Nothing was sent.');
+    if (!available()) return ctx.ui.notify(changed);
     const message = (await ctx.ui.editor(`${action} ${name}`))?.trim();
     if (!message) return;
-    if (!available()) return ctx.ui.notify('Agent changed. Nothing was sent.');
+    if (!available()) return ctx.ui.notify(changed);
     if (action === 'Resume') launch(ctx, app, job, message);
-    else ctx.ui.notify(app.steer(job.id, message) ? 'Message sent' : 'Agent no longer running');
+    else ctx.ui.notify(app.steer(job.id, message) ? 'Message sent' : 'Message not sent. This agent cannot receive messages right now. Check its status in /agents.');
   }
 }
 
@@ -68,7 +69,7 @@ async function dialogs(ctx: Context, app: API): Promise<Choice | undefined> {
   const page = await ctx.ui.select('Agent runs & profiles', options);
   if (!page || !options.includes(page)) return;
   if (page === 'Settings') {
-    await ctx.ui.select('Effective settings · read-only', [
+    await ctx.ui.select('Current settings · read-only', [
       ...Object.entries(app.settings).map(([key, value]) => line(`${key}: ${value}`)), ...settingsPaths(ctx).map(line),
     ]);
     return;

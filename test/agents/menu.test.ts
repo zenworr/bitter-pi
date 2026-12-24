@@ -83,10 +83,10 @@ describe('/agents', () => {
     expect(text()).toContain('1m 0s');
     expect(tui.requestRender).not.toHaveBeenCalled();
     key(down, enter);
-    expect(text()).toContain('2m 0s + 1m 0s wrap-up');
+    expect(text()).toContain('2m 0s, then 1m 0s to finish');
     Object.assign(first, { status: 'aborted', completedAt: 60000, limit: 'time', sessionFile: 'unread', settled: false });
     refresh();
-    expect(text()).toContain('◷ aborted');
+    expect(text()).toContain('◷ stopped at time limit');
     expect(text()).not.toContain('Resume');
     first.settled = true;
     refresh();
@@ -147,7 +147,7 @@ describe('/agents', () => {
     expect(text()).toContain('6543');
     check();
     key('v');
-    expect(text()).toContain('Snapshot');
+    expect(text()).toContain('Raw data');
     key('\x1b[F');
     expect(text()).not.toContain('HIDDEN');
     key(esc, esc, tab);
@@ -170,11 +170,11 @@ describe('/agents', () => {
     const parent = job('parent'), child = job('inner', { type: 'nested', owner: parent });
     const { key, text, ctx, ui, app, done } = setup([parent, child], [], true, [saved, { ...saved, id: parent.id }]);
     expect(text()).toMatch(/Running  2\n› ● parent.*\n.*↳ inner.*\nFinished  1\n.*✓ old/);
-    expect(text()).toContain('3 lifetime tools');
+    expect(text()).toContain('3 total tool calls');
     key(down, down);
-    expect(text()).toContain('7 lifetime tools');
+    expect(text()).toContain('7 total tool calls');
     key(enter);
-    expect(text()).toMatch(/Lifetime tools\s+7[\s\S]*Tokens +321/);
+    expect(text()).toMatch(/All tool calls\s+7[\s\S]*Tokens +321/);
     expect(text()).not.toMatch(/This run|undefined|Message|Stop|Detach/);
     ui.editor.mockResolvedValueOnce('continue');
     key(right, enter);
@@ -189,7 +189,7 @@ describe('/agents', () => {
     expect(text()).toContain('worker');
     expect(text()).not.toMatch(/undefined|tools|turns/);
     key(enter);
-    expect(text()).not.toMatch(/Resume|This run|Lifetime tools|undefined/);
+    expect(text()).not.toMatch(/Resume|This run|All tool calls|undefined/);
     key(enter);
     await vi.waitFor(() => expect(ui.custom).toHaveBeenCalledTimes(2));
     expect(text()).toContain('cached answer');
@@ -206,7 +206,7 @@ describe('/agents', () => {
     const { tui, key, text, done } = setup([run]);
     tui.terminal.rows = 22;
     key(enter);
-    expect(text(38)).toMatch(/1 turn · 1 tool · 1 token[\s\S]*Missing value[\s\S]*Conversation +Resume[\s\S]*Esc back/);
+    expect(text(38)).toMatch(/1 turn · 1 tool call · 1 token[\s\S]*Missing value[\s\S]*Conversation +Resume[\s\S]*Esc back/);
     key(esc, esc);
     await done;
   });
@@ -263,7 +263,7 @@ describe('/agents', () => {
     const { text, key, done } = setup([other, grandchild, child, root]);
     expect(text()).toMatch(/owner.*\n.*↳ child.*\n.*↳ grandchild.*\n.*other/);
     key(enter);
-    expect(text()).toMatch(/Lifetime +Own +Inclusive\nTokens +173 +418/);
+    expect(text()).toMatch(/All runs +This agent +With subagents\nTokens +173 +418/);
     expect(text()).toMatch(/Cost +\$0.17 +\$0.42/);
     key(esc, esc);
     await done;
@@ -275,7 +275,7 @@ describe('/agents', () => {
     const { key, text, view, done, ui } = setup([root, child]);
     key(down, enter);
     const detail = view();
-    expect(text()).toContain('Parent');
+    expect(text()).toContain('Started by');
     expect(text()).not.toMatch(/Message|Stop|Detach|Resume/);
     key(enter);
     await vi.waitFor(() => expect(ui.custom).toHaveBeenCalledTimes(2));
@@ -311,7 +311,7 @@ describe('/agents', () => {
     await two.done;
     expect(two.ui.confirm).toHaveBeenCalledOnce();
     expect(two.app.stop).not.toHaveBeenCalled();
-    expect(two.ui.notify).toHaveBeenCalledWith('Agent no longer running');
+    expect(two.ui.notify).toHaveBeenCalledWith('Nothing was stopped. This run already ended or changed.');
   });
 
   it('returns to the selected run after Message and Stop, including cancel and a change of order', async () => {
@@ -412,7 +412,7 @@ describe('/agents', () => {
     const file = join(ctx.cwd, 'subagents.json');
     writeFileSync(file, '{"existing":42}');
     key(left, enter);
-    expect(text()).toContain('Effective settings');
+    expect(text()).toContain('Current settings');
     expect(text()).toMatch(/maxConcurrent +10/);
     expect(text()).not.toMatch(/\{|edit/i);
     key('\x1b[F');
@@ -431,7 +431,7 @@ describe('/agents', () => {
   it('keeps disabled profiles inspectable without any action', async () => {
     const prof = { name: 'custom', enabled: false, description: 'Look around', prompt: 'secret', path: '/profiles/custom.md' };
     const { text, ui, key, app, done } = setup([], [prof]);
-    expect(text()).toContain('No runs');
+    expect(text()).toContain('No agent runs yet');
     key(enter, tab);
     expect(text()).toContain('disabled');
     expect(text()).not.toContain('Create');
@@ -457,6 +457,26 @@ describe('/agents', () => {
     expect(ui.editor).toHaveBeenCalledWith('Task for custom');
     expect(app.launch).toHaveBeenCalledExactlyOnceWith(ctx, prof, 'first\nsecond');
     expect(app.steer).not.toHaveBeenCalled();
+  });
+
+  it('fits empty, changed and key hint text in narrow terminals', async () => {
+    const flat = (s: string) => s.replace(/\s+/g, ' ');
+    const empty = setup([]);
+    const run = job('done', { status: 'completed', completedAt: 1000, settled: true, sessionFile: 'unread' });
+    const { key, text, refresh, done } = setup([run]);
+    const hint = (width: number) => text(width).split('\n').at(-1);
+    for (const width of [24, 30, 38, 50, 80]) {
+      expect(flat(empty.text(width))).toContain('No agent runs yet. Press Tab to open Profiles and start an agent.');
+      expect(hint(width)).toMatch(/Esc/);
+      expect(hint(width)).not.toContain('…');
+    }
+    key(enter);
+    for (const width of [24, 30, 38, 50, 80]) expect(hint(width)).not.toContain('…');
+    refresh([]);
+    for (const width of [24, 38]) expect(flat(text(width))).toContain('This run changed or is no longer available. Esc back');
+    key(esc, esc);
+    empty.key(esc);
+    await Promise.all([done, empty.done]);
   });
 
   it('keeps empty profiles navigable and handles cancellation and launch errors', async () => {

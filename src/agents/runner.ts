@@ -35,7 +35,7 @@ async function sessions({ ctx, job, settings, resumeFile, cwd }: ChildOptions) {
     return { manager: location ? SessionManager.create(cwd, location, { parentSession }) : SessionManager.inMemory(cwd) };
   // Never open the original for writing: other branches may still use it.
   const stat = statSync(resumeFile, { throwIfNoEntry: false });
-  if (!stat?.isFile() || !stat.size) throw Error('Saved child session is missing or empty.');
+  if (!stat?.isFile() || !stat.size) throw Error('Saved agent conversation is missing or empty. Start a new agent.');
   const saved = await readSaved({ file: resumeFile, parent: ctx.sessionManager }, job.controller.signal);
   const { manager: old } = saved;
   const owner = old.getHeader()?.parentSession;
@@ -43,7 +43,7 @@ async function sessions({ ctx, job, settings, resumeFile, cwd }: ChildOptions) {
   // can recover progress written past an interrupted record.
   if (job.sessionLeaf && !matchesSavedLeaf(saved, job.sessionLeaf) &&
       !(job.interrupted && owner === parentSession && old.getBranch().some(e => e.id === job.sessionLeaf)))
-    throw Error('Saved child branch changed.');
+    throw Error('Saved agent conversation changed and cannot be resumed from this point. Start a new agent.');
   // The parent checkpoint can predate a model switch. Pi restores the latest
   // response unless a virtual model routed it or a later change superseded it.
   let selected: { provider: string; id: string } | undefined;
@@ -57,12 +57,12 @@ async function sessions({ ctx, job, settings, resumeFile, cwd }: ChildOptions) {
       selected = { provider: e.message.provider, id: e.message.model };
   }
   if (job.profile.model) {
-    if (!selected) throw Error('Cannot verify saved agent model.');
+    if (!selected) throw Error('Cannot tell which model the saved agent used. Start a new agent.');
     job.model = choose(ctx, job.profile, undefined, selected);
   } else if (selected) {
     const model = ctx.modelRegistry.find(selected.provider, selected.id);
     if (!model || !ctx.modelRegistry.hasConfiguredAuth(model))
-      throw Error(`Could not restore model ${selected.provider}/${selected.id}.`);
+      throw Error(`Could not restore model ${selected.provider}/${selected.id}. Check in Pi that the model is available and its provider is signed in.`);
   }
   // Keep the agent ID, not the Pi session ID: disposal of the old session
   // must not close providers or transcripts belonging to the copy.
@@ -87,7 +87,7 @@ function parentRuntime(registry: ModelRegistry) {
   if (!runtime || typeof runtime.getModel !== 'function' || typeof runtime.resolveModel !== 'function' ||
       typeof runtime.getPhysicalModel !== 'function' || typeof runtime.streamSimple !== 'function' ||
       typeof runtime.hasConfiguredAuth !== 'function' || typeof runtime.getAuth !== 'function')
-    throw Error('Cannot share the parent model runtime: missing or incompatible ModelRegistry runtime.');
+    throw Error('Cannot start agents: this version of Pi has a missing or incompatible model runtime.');
   return runtime;
 }
 
@@ -145,7 +145,7 @@ async function open(o: ChildOptions, hooks: Hooks) {
     signal.throwIfAborted();
     if (job.profile.model && (!session.model || session.model.provider !== job.model?.provider ||
       session.model.id !== job.model.id || (Array.isArray(job.profile.model) && session.model.api === 'pi-virtual')))
-      throw Error('Agent session did not select the authorized model.');
+      throw Error('Agent session did not use the model selected for this run.');
     narrow(session);
     ready(job, session, hooks);
     return { session, appended };
@@ -195,9 +195,9 @@ function guardRequests(session: AgentSession, job: Job) {
   // Check the selection before virtual routing and the effective physical model after it.
   const checked: NonNullable<typeof prepare> = async (request, signal) => {
     stop.throwIfAborted();
-    if (!matches(session.model)) throw Error('Agent model changed outside the selected profile.');
+    if (!matches(session.model)) throw Error('Agent model changed from the one selected for this run.');
     const effort = pin && clampThinkingLevel(session.model ?? request.model, pin);
-    if (effort && session.thinkingLevel !== effort) throw Error('Agent thinking level changed outside the selected profile.');
+    if (effort && session.thinkingLevel !== effort) throw Error('Agent thinking level changed from the one set in its profile.');
     const update = await prepare?.(request, signal);
     const model = update?.model ?? request.model;
     if (expected?.api !== 'pi-virtual' && !matches(model))
@@ -325,10 +325,10 @@ async function drive(o: ChildOptions, task: string, hooks: Hooks) {
     answer = m.stopReason === 'stop' && !calls ? text : undefined;
     progress = answer ?? (text || delta.trim() || progress);
     job.modelStopReason = m.stopReason;
-    job.error = m.stopReason === 'error' ? m.errorMessage || 'provider error with no output'
-      : m.stopReason === 'length' ? 'run hit the output token limit; answer truncated'
+    job.error = m.stopReason === 'error' ? m.errorMessage || 'The model provider returned an error without details.'
+      : m.stopReason === 'length' ? 'The answer was cut off at the output token limit.'
       : m.stopReason === 'aborted' ? m.errorMessage || 'Request was aborted'
-      : m.stopReason === 'toolUse' && !calls ? 'run ended before the tool returned a result' : undefined;
+      : m.stopReason === 'toolUse' && !calls ? 'The run ended before the tool returned a result.' : undefined;
     delta = '';
   });
   const restore = guardRequests(session, job);

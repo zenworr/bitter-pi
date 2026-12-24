@@ -107,7 +107,7 @@ describe('Pi input and UI modes', () => {
     expect(widgets.get('subagents')).toEqual(['explore']);
     expect(screen.setWidget).toHaveBeenCalledOnce();
     expect(screen.setWidget.mock.calls.every(([, value]) => Array.isArray(value))).toBe(true);
-    expect(screen.setStatus).toHaveBeenCalledWith('subagents', '1 active · /agents');
+    expect(screen.setStatus).toHaveBeenCalledWith('subagents', '1 agent active · /agents');
     await menu('1.', 'Details');
     expect(screen.editor.mock.calls[0][1]).toContain('job-1');
     screen.editor.mockResolvedValueOnce('new goal');
@@ -491,7 +491,7 @@ describe('fleet', () => {
     app.settings.widgetMode = 'off';
     refresh();
     expect(widgets.get('bitter:activity')).toBeUndefined();
-    expect(screen.setStatus).toHaveBeenLastCalledWith('subagents', expect.stringContaining('1 active'));
+    expect(screen.setStatus).toHaveBeenLastCalledWith('subagents', expect.stringContaining('1 agent active'));
     expect(key('\x1b[B')).toBeUndefined();
   });
 
@@ -527,7 +527,7 @@ describe('fleet', () => {
     screen.editor.mockImplementationOnce(async () => { session.isStreaming = false; return 'late'; });
     await dialogs('1.', 'Message');
     expect(screen.editor).toHaveBeenCalledOnce();
-    expect(screen.notify).toHaveBeenCalledWith('Agent changed. Nothing was sent.');
+    expect(screen.notify).toHaveBeenCalledWith('This agent changed or is no longer available. Nothing was sent. Check its status in /agents.');
     expect(app.steer).not.toHaveBeenCalled();
   });
 
