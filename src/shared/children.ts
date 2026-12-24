@@ -1,7 +1,7 @@
 import { setImmediate } from 'node:timers/promises';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { Inbox, Letter } from './mail.ts';
-import type { ExtensionAPI, ToolDefinition } from '@earendil-works/pi-coding-agent';
+import type { ExtensionAPI, ExtensionContext, ToolDefinition } from '@earendil-works/pi-coding-agent';
 
 // A child loader can import a separate copy of either extension, even via a symlink.
 const key = Symbol.for('bitter-pi:child-loader');
@@ -44,7 +44,15 @@ export interface Lineage {
   anchor: string | null;
 }
 
+// Only immutable launch data crosses the program boundary, not the creator session.
+export interface ProgramCreator {
+  prompt: string;
+  thinking: ExtensionContext['thinkingLevel'];
+  tools: Pick<ToolDefinition, 'name' | 'promptGuidelines'>[];
+}
+
 export interface ProgramAgents {
+  inherit?(creator: ProgramCreator): void;
   tools: ToolDefinition[];
   bind(pi: ExtensionAPI): void;
   close(): Promise<void>;
