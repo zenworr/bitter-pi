@@ -47,7 +47,7 @@ The AppImage contains only the application. The desktop provides the rest:
 - **Accessibility.** KDE and other Qt apps can be missing until accessibility is enabled for the desktop. The window reports this. The helper never changes the setting.
 - **Scaled displays on GNOME.** Clicking a position from a capture is refused, because GNOME puts the pointer elsewhere. `capabilities` gives the reason. Relative motion and keys still work. GNOME 48.7 with GTK 4.18.6 can miss scale changes. Clients may stay connected with stale views, capture can fail, and absolute motion can stay disabled at 100%. Quit and reopen the helper after changing scale.
 
-The grant is one file, `$XDG_STATE_HOME/bitter-computer/grant`, normally under `~/.local/state`. The socket is `$XDG_RUNTIME_DIR/bitter-computer/control.sock`, readable only by its owner. It is there only while access is on. Clients are disconnected if a request line exceeds 1 MiB or if they leave more than 64 MiB unread.
+The grant is one file, `$XDG_STATE_HOME/bitter-computer/grant`, normally under `~/.local/state`. The socket is `$XDG_RUNTIME_DIR/bitter-computer/control.sock`, readable only by its owner. It is there only while access is on. Clients are disconnected if they send a malformed request or leave more than 64 MiB unread.
 
 To remove the helper, turn access off, quit, then delete the AppImage, the launcher entry, the icon and the state directory.
 

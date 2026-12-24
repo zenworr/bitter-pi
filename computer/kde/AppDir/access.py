@@ -5,7 +5,6 @@ import os
 import stat
 import time
 
-LINE = 1024 * 1024
 UNREAD = 64 * 1024 * 1024
 
 
@@ -32,19 +31,17 @@ class Client(asyncio.Protocol):
             self.access.clients.add(self)
 
     def data_received(self, data):
+        start = len(self.buffer)  # Earlier bytes hold no newline.
         self.buffer.extend(data)
-        while (end := self.buffer.find(b'\n')) >= 0:
+        while (end := self.buffer.find(b'\n', start)) >= 0:
             line = bytes(self.buffer[:end])
             del self.buffer[:end + 1]
+            start = 0
             if not self.receive(line):
                 return
-        if len(self.buffer) > LINE:
-            self.reject('Request exceeds 1 MiB')
 
     def receive(self, line):
         try:
-            if len(line) > LINE:
-                raise ValueError('Request exceeds 1 MiB')
             request = json.loads(line, parse_constant=constant)
             if not isinstance(request, dict):
                 raise ValueError('Expected a JSON object')

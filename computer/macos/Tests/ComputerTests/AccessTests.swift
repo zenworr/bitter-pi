@@ -165,13 +165,35 @@ private final class Peer: @unchecked Sendable {
         XCTAssertEqual((reply?["result"] as? String)?.utf8.count, 8 * 1024 * 1024)
     }
 
+    func testLargeFragmentedAndCoalescedRequests() async throws {
+        let access = makeAccess()
+        access.enable(until: nil)
+        defer { access.stop("Off") }
+        let peer = try Peer(socket.path)
+        let text = String(repeating: "x", count: 1024 * 1024)
+        await peer.send(#"{"id":1,"method":"echo","params":{"text":""# + text)
+        await peer.send(text)
+        // The end of one request, a whole one and the start of a third arrive together.
+        await peer.send("\"}}\n" + #"{"id":2,"method":"ping"}"# + "\n" + #"{"id":3,"method":"pi"#)
+        await peer.send("ng\"}\n")
+        var replies: [Int: Any] = [:]
+        for _ in 0..<3 {
+            let reply = try await peer.next()
+            let id = try XCTUnwrap(reply?["id"] as? Int)
+            replies[id] = reply?["result"]
+        }
+        XCTAssertEqual((replies[1] as? [String: Any])?["text"] as? String, text + text)
+        XCTAssertEqual(replies[2] as? String, "connected")
+        XCTAssertEqual(replies[3] as? String, "connected")
+    }
+
     func testMalformedRequestsDisconnect() async throws {
         let access = makeAccess()
         access.enable(until: nil)
         defer { access.stop("Off") }
         for line in ["{", "[]", #"{"id":true,"method":"ping"}"#, #"{"id":1.5,"method":"ping"}"#,
                      #"{"id":9007199254740992,"method":"ping"}"#, #"{"id":1}"#,
-                     #"{"id":1,"method":"ping","params":null}"#, String(repeating: " ", count: 1024 * 1024 + 1)] {
+                     #"{"id":1,"method":"ping","params":null}"#] {
             let peer = try Peer(socket.path)
             await peer.send(line + "\n")
             let reply = try await peer.next()

@@ -176,7 +176,7 @@ class Boundaries(unittest.IsolatedAsyncioTestCase):
     async def test_malformed_requests_close_only_their_connection(self):
         good = await self.connect()
         for line in (b'nonsense', b'[]', b'{"id":1.5,"method":"ping"}', b'{"id":1,"method":"ping","params":[]}',
-                     b'{"id":1,"method":"ping","params":{"x":NaN}}', b'[' * 100_000, b' ' * (1024 * 1024 + 1)):
+                     b'{"id":1,"method":"ping","params":{"x":NaN}}', b'[' * 100_000):
             reader, writer = await self.connect()
             writer.write(line + b'\n{"id":2,"method":"input"}\n')
             reply = json.loads(await reader.readline())
@@ -186,6 +186,21 @@ class Boundaries(unittest.IsolatedAsyncioTestCase):
         good[1].write(b'{"id":3,"method":"ping"}\n')
         self.assertEqual(json.loads(await good[0].readline())['id'], 3)
         self.assertEqual(self.portal.events, ['ping'])
+
+    async def test_large_fragmented_and_coalesced_requests(self):
+        reader, writer = await asyncio.open_unix_connection(self.path, limit=16 * 1024 * 1024)
+        self.addCleanup(writer.close)
+        requests = [{'id': 1, 'method': 'input', 'params': {'text': 'é' * 1_500_000}},
+                    {'id': 2, 'method': 'ping', 'params': {}},
+                    {'id': 3, 'method': 'input', 'params': {'text': 'x' * 2_000_000}}]
+        data = b''.join(json.dumps(request, ensure_ascii=False).encode() + b'\n' for request in requests)
+        # The odd size splits characters and puts the end of one request in the same write as the next.
+        for start in range(0, len(data), 99_999):
+            writer.write(data[start:start + 99_999])
+            await writer.drain()
+            await asyncio.sleep(0)
+        for request in requests:
+            self.assertEqual(json.loads(await reader.readline()), {'id': request['id'], 'result': request['params']})
 
     async def test_errors_keep_native_fields_and_unencodable_results(self):
         class Partial(Exception):
