@@ -71,6 +71,14 @@ test('session is a read-only, no-argument direct tool with structured output and
   });
 });
 
+test('a local offset without a named time zone stays explicit in both outputs', async t => {
+  const { info } = await fixture();
+  t.mock.method(Intl.DateTimeFormat.prototype, 'resolvedOptions', () => ({ timeZone: undefined }));
+  const { time } = await info();
+  assert.equal(time.timezone, null);
+  assert.match(time.local, /[+-]\d{2}:\d{2}$/);
+});
+
 test('empty scopes, recorded zero and subagent-only usage are distinct', async () => {
   const { sm, info } = await fixture();
   sm.appendMessage(user());
@@ -163,7 +171,7 @@ test('branch scopes survive compaction and navigation; physical totals count eac
   assert.deepEqual(s.usage, { lastInference: totals(32), sinceInput: { direct: totals(508), subagents: totals(12) }, session });
   const now = new Date();
   assert.deepEqual(s.time, {
-    utc: now.toISOString(), local: s.time.local, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    utc: now.toISOString(), local: s.time.local, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone ?? null,
     sessionStartedAt: new Date(start).toISOString(), sessionDurationSeconds: 135,
     lastUserInputAt: new Date(start + 100000).toISOString(), sinceUserInputSeconds: 35,
   });

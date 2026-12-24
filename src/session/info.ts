@@ -103,7 +103,7 @@ function snapshot(pi: ExtensionAPI, ctx: ExtensionContext) {
   const { enabled, reserveTokens: reserve } = SettingsManager.inMemory({ compaction }).getCompactionSettings(model);
   return {
     model: { provider: model?.provider ?? null, id: model?.id ?? null, thinking: pi.getThinkingLevel() ?? null },
-    time: { utc: now.toISOString(), local: localTime(now), timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    time: { utc: now.toISOString(), local: localTime(now), timezone: Intl.DateTimeFormat().resolvedOptions().timeZone ?? null,
       sessionStartedAt, sessionDurationSeconds: elapsed(sessionStartedAt), lastUserInputAt, sinceUserInputSeconds: elapsed(lastUserInputAt) },
     context: { used, window, remaining: window !== null && used !== null ? Math.max(0, window - used) : null,
       autoCompaction: enabled, threshold: enabled && window !== null ? window - reserve : null, reserve },
