@@ -104,11 +104,11 @@ async def test(root, address):
         assert 'result' in reply, reply
         return reply['result']
 
-    async def pixels(portal, fd, node, *args):
+    async def pixels(portal, fd, node, logical, region, size, format):
         assert os.read(fd, 1) == b'' and node == 42
         frame = GdkPixbuf.Pixbuf.new(0, False, 8, 1200, 900)
         frame.fill(0x001122ff)
-        return capture.image(frame, *args)
+        return capture.image(frame.new_subpixbuf(*region), (1200, 900), logical, region, size, format)
 
     found = await request('capabilities')
     version = 'development' if APPDIR == SOURCE else json.loads((SOURCE.parents[2] / 'package.json').read_text())['version']

@@ -139,7 +139,7 @@ async def frame(portal, fd, source, logical, region, size, format):
     return result
 
 
-def read_frame(pipeline):
+def read_frame(pipeline, region=None):
     gi.require_version('GstVideo', '1.0')
     from gi.repository import Gst, GstVideo
     try:
@@ -154,32 +154,43 @@ def read_frame(pipeline):
         info = GstVideo.VideoInfo.new_from_caps(sample.get_caps())
         layout = GstVideo.buffer_get_video_meta(buffer) or info
         stride = layout.stride[0]
-        # Own the RGB bytes after releasing the sample and stopping the pipeline.
-        length = (info.height - 1) * stride + info.width * 3
+        # Only copy rows touched by the crop. Slicing mapping.data alone can
+        # materialize the entire desktop on systems without Gst overrides.
+        w, h = info.width, info.height
+        x, y, cw, ch = area(w, h, region)
+        offset = layout.offset[0] + y * stride + x * 3
+        length = (ch - 1) * stride + cw * 3
+        if stride < w * 3 or offset + length > buffer.get_size():
+            raise RuntimeError('Invalid captured frame layout')
+        if offset or length != buffer.get_size():
+            buffer = buffer.copy_region(Gst.BufferCopyFlags.MEMORY, offset, length)
         ok, mapping = buffer.map(Gst.MapFlags.READ)
         if not ok:
             raise RuntimeError('Cannot map captured frame')
         try:
-            offset = layout.offset[0]
-            data = GLib.Bytes.new(bytes(mapping.data[offset:offset + length]))
+            data = GLib.Bytes.new(bytes(mapping.data))
         finally:
             buffer.unmap(mapping)
-        return GdkPixbuf.Pixbuf.new_from_bytes(data, GdkPixbuf.Colorspace.RGB, False, 8,
-                                               info.width, info.height, stride)
+        pixels = GdkPixbuf.Pixbuf.new_from_bytes(data, GdkPixbuf.Colorspace.RGB, False, 8, cw, ch, stride)
+        return pixels, (w, h)
     finally:
         pipeline.set_state(Gst.State.NULL)
 
 
-def image(pixels, logical, region, size, format):
-    width, height = logical
-    w, h = pixels.get_width(), pixels.get_height()
+def area(w, h, region):
     region = [0, 0, w, h] if region is None else region
     if len(region) != 4 or not all(type(n) is int for n in region):
         raise ValueError('region must be [x, y, width, height] in whole pixels')
     x, y, cw, ch = region
     if not (0 <= x < x + cw <= w and 0 <= y < y + ch <= h):
         raise ValueError(f'region is outside the {w}×{h} frame')
-    crop = pixels.new_subpixbuf(x, y, cw, ch)
+    return x, y, cw, ch
+
+
+def image(crop, frame, logical, region, size, format):
+    width, height = logical
+    w, h = frame
+    x, y, cw, ch = (0, 0, w, h) if region is None else region
     if size is not None:
         if len(size) != 2 or not all(type(n) is int and n > 0 for n in size):
             raise ValueError('size must be [width, height] in positive whole pixels')
@@ -198,10 +209,10 @@ def serve(client, fd):
     try:
         with client.makefile('rb') as request:
             source, logical, region, size, format = json.load(request)
-        pixels = read_frame(rgb_pipeline(f'pipewiresrc fd={fd} path={int(source)}'))
+        pixels, frame = read_frame(rgb_pipeline(f'pipewiresrc fd={fd} path={int(source)}'), region)
     finally:
         os.close(fd)
-    client.sendall(json.dumps(image(pixels, logical, region, size, format)).encode())
+    client.sendall(json.dumps(image(pixels, frame, logical, region, size, format)).encode())
 
 
 if __name__ == '__main__':
@@ -216,9 +227,12 @@ if __name__ == '__main__':
     Gst.init(None)
     with socket.socket(fileno=3) as channel:
         while True:
-            message, fds, _, _ = socket.recv_fds(channel, 1, 2, socket.MSG_CMSG_CLOEXEC)
+            message, fds, _, _ = socket.recv_fds(channel, 1, 2)
             if not message:
                 break
+            # Python 3.13 recv_fds ignores MSG_CMSG_CLOEXEC.
+            for fd in fds:
+                os.set_inheritable(fd, False)
             remote, reply = fds
             with socket.socket(fileno=reply) as client:
                 try:

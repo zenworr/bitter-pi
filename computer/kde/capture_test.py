@@ -15,7 +15,7 @@ import gi.events
 sys.path.insert(0, sys.argv.pop(1) if len(sys.argv) > 1 else str(Path(__file__).parent / 'AppDir'))
 from bus import Failure
 from capture import __file__ as capture_script
-from capture import capture, frame, image, read_frame, rgb_pipeline, stop_capture, workers
+from capture import area, capture, frame, image, read_frame, rgb_pipeline, stop_capture, workers
 from gi.repository import GdkPixbuf, GLib
 
 try:
@@ -40,14 +40,17 @@ class Geometry(unittest.TestCase):
         self.pixels.fill(0x112233ff)
 
     def test_crop_and_resize_keep_the_logical_area(self):
+        region = [30, 60, 150, 300]
+        crop = self.pixels.new_subpixbuf(*region)
         for format in 'png', 'jpeg':
-            data, view = image(self.pixels, (800, 600), [30, 60, 150, 300], [25, 50], format)
+            data, view = image(crop, (1200, 900), (800, 600), region, [25, 50], format)
             self.assertEqual(view, {'frame': [1200, 900], 'pixels': [25, 50], 'logical': [20, 40, 100, 200]})
             decoded = decode(data, format)
             self.assertEqual((decoded.get_width(), decoded.get_height()), (25, 50))
 
     def test_png_preserves_pixels_across_padded_rows(self):
-        data, _ = image(self.pixels, (800, 600), [5, 6, 51, 27], None, 'png')
+        region = [5, 6, 51, 27]
+        data, _ = image(self.pixels.new_subpixbuf(*region), (1200, 900), (800, 600), region, None, 'png')
         decoded = decode(data)
         stride = decoded.get_rowstride()
         for y in range(27):
@@ -57,7 +60,8 @@ class Geometry(unittest.TestCase):
         for region, size in [([.5, 0, 9, 9], None), ([0, 0, 1201, 9], None), ([0, 0, 0, 9], None), ([-1, 0, 9, 9], None),
                              ([0, 0, 9], None), (None, [0, 9]), (None, [9.5, 9]), (None, [9])]:
             with self.subTest(region=region, size=size), self.assertRaises(ValueError):
-                image(self.pixels, (800, 600), region, size, 'png')
+                area(1200, 900, region)
+                image(self.pixels, (1200, 900), (800, 600), region, size, 'png')
 
 
 class Watchdog(unittest.IsolatedAsyncioTestCase):
@@ -97,9 +101,11 @@ class Watchdog(unittest.IsolatedAsyncioTestCase):
 class Frames(unittest.TestCase):
     def test_row_padding_and_offset(self):
         for case in (7, 0, 24), (9, 16, 40):
-            self.frame(*case)
+            self.frame(*case, None)
+            self.frame(*case, [2, 1, case[0] - 2, 4])
+            self.frame(*case, [3, 2, 1, 1])
 
-    def frame(self, width, offset, stride, height=5):
+    def frame(self, width, offset, stride, region, height=5):
         rows = [bytes(n for x in range(width) for n in (x, y, 123)) for y in range(height)]
         pipeline = rgb_pipeline(f'appsrc name=src is-live=true caps=video/x-raw,format=RGB,'
                                 f'width={width},height={height},framerate=1/1')
@@ -108,13 +114,16 @@ class Frames(unittest.TestCase):
             GstVideo.buffer_add_video_meta_full(buffer, 0, GstVideo.VideoFormat.RGB, width, height, 1,
                                                 [offset, 0, 0, 0], [stride, 0, 0, 0])
         self.assertEqual(pipeline.get_by_name('src').emit('push-buffer', buffer), Gst.FlowReturn.OK)
-        pixels = read_frame(pipeline)
+        pixels, frame = read_frame(pipeline, region)
         del pipeline, buffer
         gc.collect()
-        decoded = decode(image(pixels, (width, height), None, None, 'png')[0])
-        for y, row in enumerate(rows):
-            start = y * decoded.get_rowstride()
-            self.assertEqual(decoded.get_pixels()[start:start + len(row)], row)
+        data, view = image(pixels, frame, (width * 2, height * 2), region, None, 'png')
+        x, y, w, h = region or [0, 0, width, height]
+        self.assertEqual(view, {'frame': [width, height], 'pixels': [w, h], 'logical': [2 * x, 2 * y, 2 * w, 2 * h]})
+        decoded = decode(data)
+        for n, row in enumerate(rows[y:y + h]):
+            start = n * decoded.get_rowstride()
+            self.assertEqual(decoded.get_pixels()[start:start + w * 3], row[x * 3:(x + w) * 3])
 
     def child(self, portal):
         worker, = workers[portal]
