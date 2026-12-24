@@ -58,7 +58,9 @@ export async function wait(
   const stop = () => abort(signal?.reason);
   function check(expired = false) {
     if (settled) return;
-    if (caller.away || box!.closed) return abort(Error('Caller disconnected.'));
+    // Root completion waits already hold their targets. Keep collecting final
+    // states while shutdown drains them, independently of inbox delivery.
+    if (caller.away || caller.done || (box!.closed && (!targets || caller.parent))) return abort(Error('Caller disconnected.'));
     if (targets) {
       const ready = mode === 'any' ? hasResult : remaining === 0;
       if (!ready && !expired) return;
@@ -80,7 +82,8 @@ export async function wait(
   }
   // One update per finishing invocation; walk the full selection only at
   // collection or when navigation may have invalidated a previously bound ID.
-  function update(line: Lineage) {
+  function update(line?: Lineage) {
+    if (!line) return abort(Error('Work disconnected during shutdown.'));
     if (line.away && targets) return abort(Error('Work left the selected branch.'));
     if (line.done) {
       remaining--;

@@ -143,7 +143,9 @@ test('disposing a same-ID peer leaves a live session’s work, requests and even
   const last = await live.run('job_run', { command: 'exec sleep 60' });
   const { outputFile } = (await live.run('wait', { completionOf: last.id, timeout_ms: 0 })).results[0];
   await t.waitFor(() => assert.ok(existsSync(outputFile)));
+  const disconnected = assert.rejects(live.run('wait', { completionOf: last.id }), /Caller disconnected/);
   live.dispose();
+  await disconnected;
   await t.waitFor(() => assert.ok(!existsSync(outputFile) && !existsSync(path)));
   for (const name of ['session', 'agents', 'jobs']) assert.deepEqual(live.status(name), []);
   assert.deepEqual(ends(last.id), []);
@@ -158,7 +160,9 @@ for (const [kind, tool, args] of [['agents', 'agent_run', task], ['jobs', 'job_r
     const reject = error => rejections.push(error.message);
     process.on('unhandledRejection', reject);
     t.after(() => process.off('unhandledRejection', reject));
-    for (let i = 0; i < 2; i++) await live.run(tool, args);
+    const ids = [];
+    for (let i = 0; i < 2; i++) ids.push((await live.run(tool, args)).id);
+    const pending = live.run('wait', { completionOf: ids });
     assert.partialDeepStrictEqual(live.status(kind), [{ running: true }]);
     let disposed = false;
     live.eventBus.on(`bitter-pi:${kind}:end`, () => {
@@ -168,6 +172,8 @@ for (const [kind, tool, args] of [['agents', 'agent_run', task], ['jobs', 'job_r
     });
     const began = Date.now();
     await live.session.extensionRunner.emit({ type: 'session_shutdown', reason: 'quit' });
+    assert.partialDeepStrictEqual(await pending, { event: 'ready', results: ids.map(id => ({ id,
+      state: kind === 'agents' ? 'stopped' : 'finished' })) });
     await new Promise(resolve => setTimeout(resolve, 100));
     assert.deepEqual([...rejections, ...errors], []);
     assert.equal(live.events.length, 1);
@@ -186,6 +192,7 @@ for (const jobsFirst of [false, true]) for (const notify of [false, true])
     session.sendCustomMessage = async (message, options) => mail.push([message.customType, options.triggerTurn]);
     const { id } = await run('job_run', { command: 'until test -d release; do sleep .01; done', notify });
     await t.waitFor(() => assert.ok(hub.jobs.target(id, hub.root).view(false).startedAt));
+    const pending = run('wait', { completionOf: id });
     const off = hub.root.box.listen(undefined, () => { off(); snapshots.push(status('agents')[0].busy); });
     eventBus.on('bitter-pi:jobs:changed', s => changes.push(s.busy));
     eventBus.on('bitter-pi:jobs:end', () => snapshots.push(status('jobs')[0].busy));
@@ -197,6 +204,32 @@ for (const jobsFirst of [false, true]) for (const notify of [false, true])
     };
     await session.extensionRunner.emit({ type: 'session_shutdown', reason: 'quit' });
     assert.deepEqual(errors, []);
+    assert.partialDeepStrictEqual(await pending, { event: 'ready', results: [{ id, state: 'finished', reason: jobsFirst ? 'cancelled' : 'exit' }] });
     assert.deepEqual(events.map(e => e.data.id), [id]);
     assert.deepEqual({ changes, mail, snapshots }, { changes: [], mail: [], snapshots: [true, true] });
+  });
+
+const [agents, jobs] = extensions;
+for (const paths of [[agents], [jobs], [agents, jobs], [jobs, agents]])
+  test(`shutdown drains bound results only: ${paths.map(path => path.split('/').at(-1)).join(', ')}`, { timeout: 15000 }, async t => {
+    const { live, errors } = await fixture(t, false, paths);
+    const { session, eventBus, run } = live;
+    const expected = [], changes = [];
+    if (paths.includes(jobs)) {
+      const { id } = await run('job_run', { command: 'exec sleep 60', notify: true });
+      expected.push({ id, state: 'finished', reason: 'cancelled' });
+    }
+    if (paths.includes(agents)) {
+      const { id } = await run('agent_run', { ...task, notify: true });
+      expected.push({ id, state: 'stopped', stopReason: 'session_end' });
+    }
+    const completionOf = expected.map(r => r.id);
+    const result = run('wait', { completionOf });
+    const readers = [{}, { messageFrom: completionOf[0] }].map(args => assert.rejects(run('wait', args), /Caller disconnected/));
+    for (const name of ['agents:idle', 'jobs:changed']) eventBus.on(`bitter-pi:${name}`, () => changes.push(name));
+    await session.extensionRunner.emit({ type: 'session_shutdown', reason: 'quit' });
+    await Promise.all(readers);
+    assert.partialDeepStrictEqual(await result, { event: 'ready', results: expected });
+    await assert.rejects(run('wait', { completionOf }), /no longer active/);
+    assert.deepEqual([...errors, ...changes], []);
   });
