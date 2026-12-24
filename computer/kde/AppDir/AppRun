@@ -1,0 +1,469 @@
+#!/usr/bin/python3 -I
+"""Bitter Computer: KDE Wayland proof. Nothing connects until local activation."""
+import asyncio
+import base64
+import fcntl
+import json
+import os
+from pathlib import Path
+import time
+from uuid import uuid4
+
+import gi.events
+from gi.repository import Gio, GLib
+
+APP = 'io.github.zenworr.BitterComputer'
+DESKTOP = 'org.freedesktop.portal.Desktop'
+ROOT = '/org/freedesktop/portal/desktop'
+REMOTE = 'org.freedesktop.portal.RemoteDesktop'
+SCREEN = 'org.freedesktop.portal.ScreenCast'
+LOCK = 'org.freedesktop.ScreenSaver'
+LOGIN = 'org.freedesktop.login1'
+PROPS = 'org.freedesktop.DBus.Properties'
+V = GLib.Variant
+
+
+class Client(asyncio.Protocol):
+    def __init__(self, access, portal):
+        self.access, self.portal = access, portal
+        self.buffer = bytearray()
+        self.pending = set()
+
+    def connection_made(self, transport):
+        self.transport = transport
+        if self.portal is not self.access.portal:
+            transport.abort()
+        else:
+            self.access.clients.add(self)
+
+    def data_received(self, data):
+        self.buffer.extend(data)
+        while (end := self.buffer.find(b'\n')) >= 0:
+            task = asyncio.create_task(self.reply(self.buffer[:end]))
+            del self.buffer[:end + 1]
+            self.pending.add(task)
+            task.add_done_callback(self.pending.discard)
+
+    async def check(self):
+        await self.portal.check()
+        # A reset closes the transport before connection_lost can cancel ready tasks.
+        if self.transport.is_closing():
+            raise asyncio.CancelledError
+
+    async def reply(self, line):
+        rid = None
+        try:
+            request = json.loads(line)
+            rid = request['id']
+            await self.check()
+            result = await self.portal.dispatch(request['method'], request.get('params', {}), self.check)
+            self.access.check()
+            reply = {'id': rid, 'result': result}
+        except Exception as error:
+            reply = {'id': rid, 'error': {'message': str(error)}}
+        self.transport.write(json.dumps(reply).encode() + b'\n')
+
+    def eof_received(self):
+        # asyncio schedules connection_lost later, after already-ready tasks.
+        for task in self.pending:
+            task.cancel()
+
+    def connection_lost(self, error):
+        self.access.clients.discard(self)
+        self.eof_received()
+        self.transport.abort()
+
+
+class Access:
+    def __init__(self, path, state, show, factory):
+        self.path, self.state, self.show, self.factory = path, state, show, factory
+        self.loop = asyncio.get_running_loop()
+        self.clients = set()
+        self.portal = self.server = self.timer = self.starting = None
+        self.grant = json.loads(state.read_text()) if state.exists() else None
+        if self.grant:
+            self.arm(self.grant['until'])
+
+    def check(self):
+        if self.portal is None:
+            raise asyncio.CancelledError
+        if self.until is not None and time.time() >= self.until:
+            self.stop('Expired')
+            raise asyncio.CancelledError
+
+    def arm(self, until):
+        self.until = until
+        if until is not None and self.timer is None:
+            self.timer = os.timerfd_create(time.CLOCK_REALTIME)
+            os.timerfd_settime(self.timer, flags=os.TFD_TIMER_ABSTIME, initial=until)
+            self.loop.add_reader(self.timer, self.stop, 'Expired')
+
+    def enable(self, until, token=None):
+        self.portal = self.factory(self)
+        self.arm(until)
+        self.starting = self.loop.create_task(self.open(self.portal, token))
+        self.show('Waiting for KDE')
+        return self.starting
+
+    async def open(self, portal, token):
+        try:
+            self.check()
+            token = await portal.start(token)
+            await portal.check()
+            self.server = await self.loop.create_unix_server(
+                lambda: Client(self, portal), self.path, start_serving=False)
+            self.path.chmod(0o600)
+            await self.server.start_serving()
+            self.check()
+            self.grant = {'until': self.until, 'token': token}
+            self.state.write_text(json.dumps(self.grant))
+            self.starting = None
+            self.show('On')
+        except Exception as error:
+            if self.portal is portal:
+                self.stop(str(error))
+
+    def stop(self, reason, keep=False):
+        keep = keep and self.grant is not None
+        if self.timer is not None and not keep:
+            self.loop.remove_reader(self.timer)
+            os.close(self.timer)
+            self.timer = None
+        if self.starting and self.starting is not asyncio.current_task():
+            self.starting.cancel()
+        self.starting = None
+        if self.server:
+            self.server.close()
+            self.server = None
+        for client in tuple(self.clients):
+            client.connection_lost(None)
+        portal, self.portal = self.portal, None
+        if portal:
+            portal.close()
+        if not keep:
+            self.grant = None
+            self.state.unlink(missing_ok=True)
+        self.show(reason)
+
+
+def pending(operation):
+    # Task.cancel(msg) cannot cancel PyGObject 3.50's no-argument Async.cancel().
+    future = asyncio.get_running_loop().create_future()
+
+    def finish(done):
+        error = done.exception()
+        if future.cancelled():
+            return
+        if error:
+            future.set_exception(error)
+        else:
+            future.set_result(done.result())
+
+    operation.add_done_callback(finish)
+    future.add_done_callback(lambda f: operation.cancel() if f.cancelled() else None)
+    return future
+
+
+def call(bus, name, path, interface, method, args=None):
+    return pending(bus.call(name, path, interface, method, args, None, 0, -1))
+
+
+class Portal:
+    def __init__(self, access):
+        self.access = access
+        self.buses = []
+        self.input = asyncio.Lock()
+        self.atspi = None
+
+    async def connect(self, address):
+        flags = Gio.DBusConnectionFlags
+        bus = await pending(Gio.DBusConnection.new_for_address(
+            address, flags.AUTHENTICATION_CLIENT | flags.MESSAGE_BUS_CONNECTION, None))
+        self.buses.append(bus)
+        bus.connect('closed', lambda *_: self.stop('D-Bus disconnected'))
+        return bus
+
+    def close(self):
+        # Private connections: disconnect also cancels outstanding portal requests.
+        for bus in self.buses:
+            if not bus.is_closed():
+                bus.close_sync()
+        self.buses.clear()
+
+    def stop(self, reason, keep=False):
+        if self.access.portal is self:
+            self.access.stop(reason, keep)
+
+    async def check(self):
+        self.access.check()
+        active, = (await call(self.bus, LOCK, '/ScreenSaver', LOCK, 'GetActive')).unpack()
+        if active:
+            self.stop('Locked', keep=True)
+        self.access.check()
+
+    async def request(self, interface, method, prefix='', args=(), **options):
+        token = 'r' + uuid4().hex
+        options['handle_token'] = V('s', token)
+        path = f'{ROOT}/request/{self.sender}/{token}'
+        response = asyncio.get_running_loop().create_future()
+
+        def receive(bus, sender, path, interface, signal, data):
+            if not response.done():
+                response.set_result(data.unpack())
+
+        sub = self.bus.signal_subscribe(DESKTOP, 'org.freedesktop.portal.Request',
+                                        'Response', path, None, 0, receive)
+        try:
+            result = await call(self.bus, DESKTOP, ROOT, interface, method,
+                                V('(' + prefix + 'a{sv})', (*args, options)))
+            if result.unpack() != (path,):
+                raise RuntimeError(f'{method}: unexpected request path {result}')
+            code, values = await response
+            if code:
+                raise RuntimeError(f'{method}: portal response {code}: {values}')
+            return values
+        finally:
+            self.bus.signal_unsubscribe(sub)
+
+    async def start(self, token):
+        bus = self.bus = await self.connect(Gio.dbus_address_get_for_bus_sync(Gio.BusType.SESSION))
+        await call(bus, DESKTOP, ROOT, 'org.freedesktop.host.portal.Registry', 'Register',
+                   V('(sa{sv})', (APP, {})))
+        system = await self.connect(Gio.dbus_address_get_for_bus_sync(Gio.BusType.SYSTEM))
+        system.signal_subscribe(LOGIN, LOGIN + '.Manager', 'PrepareForSleep', None, None, 0,
+                                lambda *args: args[5].unpack()[0] and self.stop('Sleep', keep=True))
+        bus.signal_subscribe(LOCK, LOCK, 'ActiveChanged', None, None, 0,
+                             lambda *args: args[5].unpack()[0] and self.stop('Locked', keep=True))
+        for service in (LOCK, DESKTOP):
+            bus.signal_subscribe('org.freedesktop.DBus', 'org.freedesktop.DBus', 'NameOwnerChanged',
+                                 None, service, 0, lambda *args: args[5].unpack()[1] and
+                                 self.stop('Desktop service disconnected'))
+        await self.check()
+        self.sender = bus.get_unique_name()[1:].replace('.', '_')
+        handle = 's' + uuid4().hex
+        self.session = f'{ROOT}/session/{self.sender}/{handle}'
+        bus.signal_subscribe(DESKTOP, 'org.freedesktop.portal.Session', 'Closed', self.session,
+                             None, 0, lambda *_: self.stop('Sharing stopped'))
+        session = await self.request(REMOTE, 'CreateSession', session_handle_token=V('s', handle))
+        if session['session_handle'] != self.session:
+            raise RuntimeError(f'Unexpected session: {session}')
+        restore = {'restore_token': V('s', token)} if token else {}
+        await self.request(REMOTE, 'SelectDevices', 'o', (self.session,),
+                           types=V('u', 2), persist_mode=V('u', 2), **restore)
+        await self.request(SCREEN, 'SelectSources', 'o', (self.session,), types=V('u', 1))
+        result = await self.request(REMOTE, 'Start', 'os', (self.session, ''))
+        if not result.get('devices', 0) & 2 or not result.get('streams'):
+            raise RuntimeError('KDE did not grant both pointer and monitor')
+        (self.node, self.properties), = result['streams']
+        self.width, self.height = self.properties['size']
+        return result.get('restore_token')
+
+    async def dispatch(self, method, params, check):
+        if method == 'ping':
+            return 'connected'
+        if method == 'capabilities':
+            return {'source': self.node, 'stream': self.properties, 'devices': ['pointer'],
+                    'restoreTokenIssued': bool(self.access.grant.get('token'))}
+        if method == 'capture':
+            return await self.capture(**params)
+        if method == 'input':
+            async with self.input:
+                return await self.click(check, **params)
+        if method in ('GetChildren', 'GetActions', 'DoAction'):
+            return await self.accessible(check, method, **params)
+        raise ValueError(f'Unknown method: {method}')
+
+    async def click(self, check, source, x, y):
+        if source != self.node or not (0 <= x < self.width and 0 <= y < self.height):
+            raise ValueError('Expected current source and source-local logical coordinates')
+        await check()
+        await call(self.bus, DESKTOP, ROOT, REMOTE, 'NotifyPointerMotionAbsolute',
+                   V('(oa{sv}udd)', (self.session, {}, source, x, y)))
+        await check()
+        # Queue both halves together, with no cancellation point while held.
+        buttons = [call(self.bus, DESKTOP, ROOT, REMOTE, 'NotifyPointerButton',
+                        V('(oa{sv}iu)', (self.session, {}, 0x110, state))) for state in (1, 0)]
+        await asyncio.gather(*buttons)
+        return {'submitted': 3}
+
+    async def accessible(self, check, method, ref=None, index=None):
+        if self.atspi is None:
+            address, = (await call(self.bus, 'org.a11y.Bus', '/org/a11y/bus',
+                                   'org.a11y.Bus', 'GetAddress')).unpack()
+            self.atspi = await self.connect(address)
+        await check()
+        accessible = 'org.a11y.atspi.Accessible'
+        name, path = ref or ('org.a11y.atspi.Registry', '/org/a11y/atspi/accessible/root')
+        if ref and not (Gio.dbus_is_unique_name(name) and GLib.Variant.is_object_path(path)):
+            raise ValueError('Expected an AT-SPI object reference')
+        if method == 'GetChildren':
+            children, = (await call(self.atspi, name, path, accessible, method)).unpack()
+
+            async def describe(child):
+                self.access.check()
+                label, = (await call(self.atspi, *child, PROPS, 'Get',
+                                     V('(ss)', (accessible, 'Name')))).unpack()
+                return {'ref': child, 'name': label}
+
+            return await asyncio.gather(*(describe(child) for child in children))
+        args = V('(i)', (index,)) if method == 'DoAction' else None
+        result, = (await call(self.atspi, name, path, 'org.a11y.atspi.Action', method, args)).unpack()
+        return result
+
+    async def capture(self, source, region=None, size=None):
+        if source != self.node:
+            raise ValueError('Expected current source')
+        reply, fds = await pending(self.bus.call_with_unix_fd_list(
+            DESKTOP, ROOT, SCREEN, 'OpenPipeWireRemote', V('(oa{sv})', (self.session, {})),
+            None, 0, -1, None))
+        await self.check()
+        fd = fds.get(reply.unpack()[0])
+        try:
+            pixels = await frame(fd, self.node)
+        finally:
+            os.close(fd)
+        result = image(pixels, self.node, self.width, self.height, region, size)
+        await self.check()
+        return result
+
+
+def rgb_pipeline(source):
+    from gi.repository import Gst
+    return Gst.parse_launch(f'{source} num-buffers=1 ! videoconvert ! video/x-raw,format=RGB ! '
+                            'appsink name=sink wait-on-eos=false sync=false')
+
+
+def frame(fd, source):
+    return read_frame(rgb_pipeline(f'pipewiresrc fd={fd} path={source}'))
+
+
+async def read_frame(pipeline):
+    gi.require_version('GstVideo', '1.0')
+    from gi.repository import Gst, GstVideo, GdkPixbuf
+    bus = pipeline.get_bus()
+    result = asyncio.get_running_loop().create_future()
+
+    def receive(bus, message):
+        if result.done():
+            return
+        if message.type == Gst.MessageType.ERROR:
+            result.set_exception(message.parse_error()[0])
+        elif message.type == Gst.MessageType.EOS:
+            result.set_result(None)
+
+    bus.add_signal_watch()
+    handler = bus.connect('message', receive)
+    try:
+        pipeline.set_state(Gst.State.PLAYING)
+        await result
+        sample = pipeline.get_by_name('sink').emit('try-pull-sample', 0)
+        if sample is None:
+            raise RuntimeError('End of stream before first frame')
+        buffer = sample.get_buffer()
+        info = GstVideo.VideoInfo.new_from_caps(sample.get_caps())
+        layout = GstVideo.buffer_get_video_meta(buffer) or info
+        stride = layout.stride[0]
+        # Own the RGB bytes after releasing the sample and stopping the pipeline.
+        length = (info.height - 1) * stride + info.width * 3
+        data = GLib.Bytes.new(buffer.extract_dup(layout.offset[0], length))
+        return GdkPixbuf.Pixbuf.new_from_bytes(data, GdkPixbuf.Colorspace.RGB, False, 8,
+                                               info.width, info.height, stride)
+    finally:
+        pipeline.set_state(Gst.State.NULL)
+        bus.disconnect(handler)
+        bus.remove_signal_watch()
+
+
+def image(pixels, source, width, height, region, size):
+    from gi.repository import GdkPixbuf
+    w, h = pixels.get_width(), pixels.get_height()
+    x, y, cw, ch = region if region is not None else (0, 0, w, h)
+    if not all(type(n) is int for n in (x, y, cw, ch)):
+        raise ValueError('Crop must use whole pixels')
+    if not (0 <= x < x + cw <= w and 0 <= y < y + ch <= h):
+        raise ValueError(f'Crop outside {w}×{h} frame')
+    crop = pixels.new_subpixbuf(x, y, cw, ch)
+    if size is not None:
+        if len(size) != 2 or not all(type(n) is int and n > 0 for n in size):
+            raise ValueError('Expected positive integer pixel dimensions')
+        crop = crop.scale_simple(*size, GdkPixbuf.InterpType.BILINEAR)
+    _, png = crop.save_to_bufferv('png', [], [])
+    return {'source': source, 'pixels': [crop.get_width(), crop.get_height()],
+            'logical': [x * width / w, y * height / h, cw * width / w, ch * height / h],
+            'png': base64.b64encode(png).decode()}
+
+
+async def main():
+    os.umask(0o077)
+    runtime = Path(os.environ['XDG_RUNTIME_DIR']) / 'bitter-computer'
+    runtime.mkdir(exist_ok=True)
+    lock = (runtime / 'lock').open('w')
+    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    state = Path(GLib.get_user_state_dir()) / 'bitter-computer'
+    state.mkdir(parents=True, exist_ok=True)
+    os.environ['GDK_BACKEND'] = 'wayland'
+    gi.require_version('Gtk', '4.0')
+    gi.require_version('Gst', '1.0')
+    from gi.repository import Gtk, Gst
+    Gst.init(None)
+    for element in ('pipewiresrc', 'videoconvert', 'appsink'):
+        if not Gst.ElementFactory.find(element):
+            raise RuntimeError(f'Missing GStreamer element: {element}')
+    window = Gtk.Window(title='Bitter Computer · KDE proof')
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=16,
+                  margin_bottom=16, margin_start=16, margin_end=16)
+    window.set_child(box)
+    box.append(Gtk.Label(wrap=True, max_width_chars=48, label=(
+        'While on, any program with this socket, including forwarded clients, can see and '
+        'operate your desktop. The monitor choice limits pixels, not control. Content sent '
+        'to a model may leave this machine and remain in history.')))
+    status = Gtk.Label(wrap=True, max_width_chars=48)
+    duration = Gtk.DropDown.new_from_strings(['5 minutes', '15 minutes', '1 hour', '4 hours',
+                                              '16 hours', 'Indefinitely', 'Custom hours'])
+    duration.set_selected(1)
+    hours = Gtk.Entry(placeholder_text='Hours', visible=False)
+    duration.connect('notify::selected', lambda *_: hours.set_visible(duration.get_selected() == 6))
+    on, off = Gtk.Button(), Gtk.Button(label='Off')
+    for widget in (status, duration, hours, on, off):
+        box.append(widget)
+
+    def show(reason):
+        enabled = access.server is not None
+        detail = '🟢 On' if enabled else '🔴 ' + reason
+        if access.grant:
+            deadline = access.grant['until']
+            detail += ' · ' + (time.ctime(deadline) if deadline else 'Indefinitely')
+        status.set_label(detail)
+        duration.set_sensitive(not access.grant and not access.portal)
+        hours.set_sensitive(duration.get_sensitive())
+        on.set_sensitive(not access.portal)
+        on.set_label('Resume' if access.grant else 'Turn on')
+
+    def activate(button):
+        if access.grant:
+            access.enable(**access.grant)
+            return
+        option = duration.get_selected()
+        try:
+            minutes = float(hours.get_text()) * 60 if option == 6 else (5, 15, 60, 240, 960, None)[option]
+            until = None if minutes is None else time.time() + minutes * 60
+            if minutes is not None and minutes <= 0:
+                raise ValueError('Enter a positive duration')
+            access.enable(until)
+        except (ValueError, OverflowError) as error:
+            access.stop(str(error))
+
+    access = Access(runtime / 'control.sock', state / 'grant', show, Portal)
+    show('Off')
+    on.connect('clicked', activate)
+    off.connect('clicked', lambda *_: access.stop('Off'))
+    done = asyncio.Event()
+    window.connect('close-request', lambda *_: done.set())
+    window.present()
+    await done.wait()
+    access.stop('Quit', keep=True)
+
+
+if __name__ == '__main__':
+    with asyncio.Runner(loop_factory=lambda: gi.events.GLibEventLoop(GLib.MainContext.default())) as runner:
+        runner.run(main())
