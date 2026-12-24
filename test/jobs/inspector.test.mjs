@@ -48,7 +48,7 @@ async function fixture(...items) {
 
 test("one row per job, active first; launch options are fixed and process stop requires confirmation", async t => {
   t.mock.method(Date, "now", () => 6000);
-  const j = job("Compile", { wake: "enabled", output: "building…" });
+  const j = job("Compile", { kind: "javascript", wake: "enabled", output: "building…" });
   const f = await fixture(j, job("Past", { state: "finished", endedAt: 3000, exitCode: 0 }),
     job("Late", { state: "finished", endedAt: 4000, reason: "timeout" }));
   const list = f.draw();
@@ -122,7 +122,7 @@ test("pan measures expanded tabs and shows the same columns as the initial view"
 });
 
 test("fullscreen stop confirmation stays visible with the activity panel above long output", async () => {
-  const f = await fixture(job("Build", { output: Array.from({ length: 60 }, (_, i) => `line ${i + 1}`).join("\n") }));
+  const f = await fixture(job("Build", { kind: "bash", output: Array.from({ length: 60 }, (_, i) => `line ${i + 1}`).join("\n") }));
   f.press("enter");
   // Pi 1.11 with seven active agents and a job at 80×42; at 80×29 also include status and footer text.
   for (const [rows, visible] of [[42, 32], [29, 19]]) {
@@ -130,7 +130,7 @@ test("fullscreen stop confirmation stays visible with the activity panel above l
     f.draw();
     f.press("x");
     const screen = f.draw().split("\n").slice(0, visible).join("\n");
-    assert.match(screen, /Stop job and descendants\? y \/ n/);
+    assert.match(screen, /Stop Bash group\? y \/ n/);
     assert.match(screen, /▶ Build/);
     f.press("n");
   }

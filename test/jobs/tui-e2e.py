@@ -134,7 +134,7 @@ export default (pi) => {
             until(".log", m)
             send(ESC, 0.3)
             send("x")
-            until("Stop job and descendants", m)
+            until("Stop Bash group", m)
             send("n")
             m = len(seen)
             send("f")

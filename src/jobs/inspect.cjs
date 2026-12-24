@@ -257,7 +257,8 @@ async function inspect(ctx, c, events) {
             : w >= controls.length + 7 ? "↑↓" + controls + "  Esc" : short;
         }
         if (confirm && item) {
-          const prompt = w < 24 ? "Stop? y/n" : w < 42 ? "Stop job tree? y/n" : "Stop job and descendants? y / n";
+          const prompt = w < 24 ? "Stop? y/n" : item.kind === "bash" ? "Stop Bash group? y / n"
+            : w < 42 ? "Stop job tree? y/n" : "Stop job and descendants? y / n";
           // Fullscreen widgets can clip the bottom of the editor.
           rows.unshift(clip(theme.fg("warning", prompt)));
         } else rows.push(clip(theme.fg("dim", hint(help))));
