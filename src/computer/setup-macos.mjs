@@ -26,8 +26,8 @@ function sourceDigest() {
 }
 
 /**
- * Install, update and open the helper in ~/Applications, describe it or remove it. Nothing here grants access.
- * @param {'open' | 'status' | 'uninstall'} action
+ * Install, update and open the helper in ~/Applications, or remove it. Nothing here grants access.
+ * @param {'open' | 'uninstall'} action
  * @param {Run} run Tests replace the system commands.
  * @returns {Promise<string>}
  */
@@ -41,7 +41,7 @@ export async function macSetup(action, run = system) {
   const stamp = join(app, 'Contents/Resources/bitter-pi-source');
   const source = installed?.isDirectory() && existsSync(stamp) ? readFileSync(stamp, 'utf8') : '';
   if (installed && !source) throw Error(`${app} wasn’t installed by Bitter Pi. Move it away first.`);
-  const digest = sourceDigest();
+
 
   /** Whether any copy is running. They all share one grant and socket. */
   const running = () => run('/usr/bin/pgrep', ['-x', '-U', String(process.getuid?.()), 'BitterComputer']).then(() => true, error => {
@@ -51,18 +51,6 @@ export async function macSetup(action, run = system) {
   const grant = join(home, 'Library/Application Support/bitter-computer/grant');
   const busy = async () => await running() || existsSync(grant);
 
-  if (action === 'status') {
-    const open = await running();
-    return [
-      !installed ? 'Bitter Computer isn’t installed. Open Computer to build and install it.'
-        : `Bitter Computer is installed: ${app}`,
-      installed && source !== digest && 'An update is ready. Open Computer to install it.',
-      open ? 'Running.' : 'Not running.',
-      existsSync(join(home, 'Library/Caches/bitter-computer/control.sock')) && open ? 'Desktop access is on.'
-        : existsSync(grant) ? 'Desktop access is paused. Its grant is saved.' : 'Desktop access is off.',
-    ].filter(Boolean).join('\n');
-  }
-
   if (action === 'uninstall') {
     if (!installed) return 'Bitter Computer isn’t installed.';
     if (await busy()) throw Error('Bitter Computer is running or has a saved access grant. Open it, turn Desktop access off and quit, then uninstall again.');
@@ -70,6 +58,7 @@ export async function macSetup(action, run = system) {
     return 'Bitter Computer is uninstalled. If System Settings still lists it under Privacy & Security, remove it there.';
   }
 
+  const digest = sourceDigest();
   if (source === digest) {
     await run('/usr/bin/open', [app]);
     return 'Bitter Computer is open. Choose a duration and turn on Desktop access.';

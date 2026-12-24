@@ -30,7 +30,6 @@ try {
   assert.equal(statSync(app).ino, ino, 'An unchanged helper must not be rebuilt');
 
   appendFileSync(join(pack, 'computer/macos/Sources/App/main.swift'), '// Changed\n');
-  console.log(await macSetup('status', run));
   assert.match(await macSetup('open', run), /updated/);
   await system('/usr/bin/codesign', ['--verify', '--strict', app]);
   assert.notEqual(statSync(app).ino, ino);

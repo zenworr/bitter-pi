@@ -52,7 +52,6 @@ function mac(t) {
 
 test('install, reopen without a rebuild and uninstall', async t => {
   const { home, app, state, fake, setup, grant, source } = mac(t);
-  assert.match(await setup('status'), /isn’t installed.*\nNot running\.\nDesktop access is off\./);
   assert.match(await setup('open'), /installed and open/);
   assert.match(source(), /^[0-9a-f]{64}$/);
   assert(fake.calls.indexOf('codesign') < fake.calls.indexOf('open'));
@@ -61,7 +60,6 @@ test('install, reopen without a rebuild and uninstall', async t => {
   grant();
   await setup('open');
   assert(!fake.calls.includes('make'));
-  assert.equal(await setup('status'), `Bitter Computer is installed: ${app}\nRunning.\nDesktop access is paused. Its grant is saved.`);
 
   await assert.rejects(setup('uninstall'), /turn Desktop access off and quit/);
   fake.running = false;
@@ -76,7 +74,6 @@ test('install, reopen without a rebuild and uninstall', async t => {
 test('update only after the old app is off and closed', async t => {
   const { app, state, fake, bundle, setup, grant, source } = mac(t);
   bundle(app, 'old');
-  assert.match(await setup('status'), /update is ready/);
   for (const [running, saved] of [[true, true], [true, false], [false, true]]) {
     rmSync(state, { recursive: true, force: true });
     fake.running = running;

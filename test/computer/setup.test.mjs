@@ -16,7 +16,7 @@ test('SSH takes precedence over a display; headless Linux points back to the des
   if (process.platform === 'linux') {
     delete process.env.SSH_CONNECTION;
     delete process.env.WAYLAND_DISPLAY;
-    assert.match(await run(['open']), /bitter-pi connect HOST computer/);
+    assert.match(await run([]), /bitter-pi connect HOST computer/);
   }
 });
 
