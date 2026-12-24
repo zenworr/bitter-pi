@@ -89,8 +89,15 @@ struct Panel: View {
             if access.on {
                 Agents(access: access, monitor: access.monitor)
             } else if access.grant == nil {
-                durationFields
-                if !access.detail.isEmpty { Text(access.detail) }
+                VStack(alignment: .leading, spacing: 6) {
+                    durationFields
+                    if access.detail.isEmpty {
+                        Text("When ready, turn on Desktop access above.")
+                            .font(.system(size: 12)).foregroundStyle(Palette.muted)
+                    } else {
+                        Text(access.detail)
+                    }
+                }
             } else {
                 pending
             }
@@ -134,7 +141,8 @@ struct Panel: View {
                 accessSwitch
             }
             .frame(height: 26).padding(.top, 4)
-            Text(access.grant != nil && !access.on && !waiting ? "Paused" : access.status).font(.system(size: 13)).monospacedDigit()
+            Text(access.grant != nil && !access.on && !waiting ? "Paused" : access.status)
+                .font(.system(size: 13)).monospacedDigit()
                 .foregroundStyle(access.on ? Palette.accent : Palette.text)
                 .frame(minHeight: 18)
         }
@@ -179,13 +187,22 @@ struct Panel: View {
                 Text("Agents can use new permissions immediately. "
                     + "To prevent this, turn off Desktop access above first.")
             }
-            permission("Screen Recording", "Lets agents see every display.",
+            permission("Screen Recording", "Lets agents take screenshots of every display.",
                        allowed.contains(.screen), Permissions.requestScreen)
             permission(Permissions.control, "Lets agents click, type, read app text and use app controls.",
                        controlAllowed, Permissions.requestControl)
             if !controlAllowed {
                 // One row covers two permissions, so say which one is missing.
-                if access.on, allowed.contains(.input) || allowed.contains(.accessibility) { Text(access.detail) }
+                if allowed.contains(.input) || allowed.contains(.accessibility) {
+                    if access.on {
+                        Text(access.detail)
+                    } else if allowed.contains(.input) {
+                        Text("macOS already allows mouse and keyboard input.")
+                    } else {
+                        Text("macOS already allows reading app text and using controls.")
+                    }
+                }
+                Text("In System Settings, turn on Bitter Computer.")
                 HStack {
                     Link("Open Accessibility Settings…", destination: Permissions.controlSettings)
                         .foregroundStyle(Palette.accent)
