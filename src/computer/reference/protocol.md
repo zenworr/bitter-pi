@@ -60,6 +60,8 @@ view = {
 
 Captures include the pointer where the desktop supports it.
 
+On Linux the helper runs up to two captures at once. It stops a capture and returns `timedOut: true` after 20 seconds, including opening the PipeWire remote but excluding time in the queue. This limit is independent of Pi’s `timeoutMs`.
+
 Accessibility positions use different coordinates. On macOS, subtract the source’s `position` from them to match `view.logical`. On Linux, see [below](#accessibility-on-linux).
 
 ## input
