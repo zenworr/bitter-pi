@@ -52,8 +52,9 @@ test('Bitter Browser: toolbar → native helper → Pi → page', { timeout: 180
   });
   // Resolve the socket from this temporary home, not an existing browser session.
   const { default: browser } = await import('../../src/browser/index.ts');
-  browser({ on(name, fn) { if (name === 'agent_settled') cleanup = fn; }, registerTool(def) { tool = def; } });
-  const call = async (method, args) => (await tool.execute('test', { method, ...args })).structuredContent;
+  browser({ on(name, fn) { if (name === 'agent_settled') cleanup = fn; }, registerTool(def) { tool = def; }, events: { emit() {} } });
+  const call = async (method, args) => (await tool.execute('test', { method, ...args }, undefined, undefined,
+    { sessionManager: { getSessionId: () => 'test' } })).structuredContent;
   mkdirSync(profile);
   cpSync('src/browser/extension', extension, { recursive: true });
   copyFileSync('src/browser/bitter-browser', host);

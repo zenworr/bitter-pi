@@ -23,16 +23,24 @@ const schema = {
 export default function browser(pi: ExtensionAPI) {
   let socket: Socket | undefined, dir: string | undefined, events: number | undefined;
   let sequence = 0;
+  let connected: string | undefined; // Session ID while the helper socket is open.
   const pending = new Map<number, PromiseWithResolvers<string | Buffer>>();
   const temp = (name: string) => join((dir ??= privateDir('browser')), name);
-  function disconnect(reason: unknown) {
+  function emit(data: { sessionId: string; connected: boolean; reason?: 'ended' | 'lost' }) {
+    try {
+      pi.events.emit('bitter-pi:browser:connection', data);
+    } catch { /* SDK disposal invalidates Pi before cleanup. */ }
+  }
+  function disconnect(error: unknown, reason: 'ended' | 'lost') {
+    const sessionId = connected;
     socket?.destroy();
-    socket = undefined;
-    for (const call of pending.values()) call.reject(reason);
+    socket = connected = undefined;
+    for (const call of pending.values()) call.reject(error);
     pending.clear();
+    if (sessionId) emit({ sessionId, connected: false, reason });
   }
   function cleanup() {
-    if (socket) disconnect(Error('Run ended'));
+    if (socket) disconnect(Error('Run ended'), 'ended');
     const fd = events, folder = dir;
     dir = events = undefined;
     try {
@@ -68,6 +76,15 @@ export default function browser(pi: ExtensionAPI) {
     }
     if (events !== undefined && data.length > logged) writeFileSync(events, data.subarray(logged));
   }
+  function connect(sessionId: string) {
+    const s = socket = createConnection(schema.socket);
+    s.once('connect', () => {
+      if (s !== socket) return;
+      connected = sessionId;
+      emit({ sessionId, connected: true });
+    });
+    void listen(s);
+  }
   async function listen(s: Socket) {
     const tail: Buffer[] = [];
     try {
@@ -91,7 +108,7 @@ export default function browser(pi: ExtensionAPI) {
       } catch (writeError) {
         e = writeError;
       }
-      disconnect(e);
+      disconnect(e, 'lost');
     }
   }
 
@@ -129,7 +146,7 @@ export default function browser(pi: ExtensionAPI) {
       'timeoutMs defaults to 30000; 0 waits indefinitely. A timeout does not cancel the command.',
     parameters,
     outputSchema: Type.Unknown(),
-    async execute(call, { file, timeoutMs = 30000, ...request }, signal) {
+    async execute(call, { file, timeoutMs = 30000, ...request }, signal, _, ctx) {
       const nested = /\/\d+$/.test(call); // Pi gives nested calls the ID <caller>/<n>.
       const id = ++sequence;
       const { method, params } = request;
@@ -147,11 +164,8 @@ export default function browser(pi: ExtensionAPI) {
         pending.set(id, reply);
         try {
           if (method === 'debugger.events') events ??= openSync(temp('events.jsonl'), 'wx', 0o400);
-          if (!socket) {
-            socket = createConnection(schema.socket);
-            void listen(socket);
-          }
-          socket.write(payload);
+          if (!socket) connect(ctx.sessionManager.getSessionId());
+          socket!.write(payload);
           raw = await reply.promise;
         } finally {
           clearTimeout(timer);

@@ -208,9 +208,22 @@ export default function checkpoints(pi: ExtensionAPI) {
   }
   pi.on('session_start', resetBranch);
   pi.on('session_tree', resetBranch);
-  pi.on('session_compact', reset);
+  pi.on('session_compact', ({ fromExtension }, ctx) => {
+    reset();
+    if (!fromExtension) return;
+    // Pi finds the event's entry by summary, which every encrypted checkpoint shares.
+    for (const e of ancestors(ctx.sessionManager)) {
+      if (e.type !== 'compaction') continue;
+      if (checkpoint(e)) changed(ctx, e.id, 'saved');
+      return;
+    }
+  });
   pi.on('session_shutdown', cancel);
   pi.on('model_select', cancel);
+
+  function changed(ctx: ExtensionContext, id: string, state: 'saved' | 'summarized') {
+    pi.events.emit('bitter-pi:checkpoints:changed', { sessionId: ctx.sessionManager.getSessionId(), id, state });
+  }
 
   function current(ctx: ExtensionContext) {
     const leaf = ctx.sessionManager.getLeafId();
@@ -260,6 +273,7 @@ export default function checkpoints(pi: ExtensionAPI) {
       }
       pi.appendEntry(handoffType, { id: saved.id, summary });
       active = undefined;
+      changed(ctx, saved.id, 'summarized');
       return summary;
     } catch (error) {
       return error instanceof Error ? error : new Error(String(error));
