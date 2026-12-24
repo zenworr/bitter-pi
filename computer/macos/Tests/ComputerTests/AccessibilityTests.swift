@@ -88,7 +88,7 @@ final class AccessibilityTests: XCTestCase {
     /// Pids stand in for elements: 1 has children 2 and 5, 2 has 3 and 4, and 5 points back to 1.
     private func tree(_ handles: Handles, _ lease: Lease, read: ((pid_t) -> Void)? = nil) -> AXTree {
         let children: [pid_t: [pid_t]] = [1: [2, 5], 2: [3, 4], 5: [1]]
-        return AXTree(targets: Targets(), handles: handles, lease: lease) { element, expand in
+        return AXTree(targets: Targets(), handles: handles, lease: lease) { element, expand, _ in
             let pid = Targets.pid(element)
             read?(pid)
             var node = AXNode()
@@ -123,7 +123,7 @@ final class AccessibilityTests: XCTestCase {
         // Every element belongs to one application. Only the second read fails.
         let app = element()
         var reads = 0
-        let tree = AXTree(targets: Targets(), handles: Handles(), lease: Lease()) { _, _ in
+        let tree = AXTree(targets: Targets(), handles: Handles(), lease: Lease()) { _, _, _ in
             reads += 1
             var node = AXNode()
             if reads == 2 {
@@ -140,6 +140,28 @@ final class AccessibilityTests: XCTestCase {
         XCTAssertEqual(nodes[1]["errors"] as? [String: String],
                        ["AXUIElementCopyMultipleAttributeValues": "kAXErrorCannotComplete (-25204)"])
         for index in [0, 2, 3] { XCTAssertNil(nodes[index]["errors"]) }
+    }
+
+    func testCancellingTreeStopsBetweenCallsWithoutClosingConnection() async throws {
+        let lease = Lease(), started = expectation(description: "reading")
+        let gate = DispatchSemaphore(value: 0)
+        let tree = AXTree(targets: Targets(), handles: Handles(), lease: lease) { _, _, walk in
+            started.fulfill()
+            _ = gate.wait(timeout: .now() + 5)
+            try walk.check()
+            XCTFail("Started another AX call after cancellation")
+            return AXNode()
+        }
+        let root = element()
+        let task = Task { try await tree.nodes(root, depth: nil) }
+        await fulfillment(of: [started], timeout: 5)
+        task.cancel()
+        gate.signal()
+        do {
+            _ = try await task.value
+            XCTFail("Returned a cancelled tree")
+        } catch is CancellationError {}
+        try lease.check()
     }
 
     func testNothingRunsAfterTheConnectionEnds() async throws {

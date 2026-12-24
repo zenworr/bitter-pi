@@ -264,18 +264,28 @@ struct AXTree {
     let targets: Targets
     let handles: Handles
     let lease: Lease
-    var read: (AXUIElement, _ expand: Bool) throws -> AXNode
+    var read: (AXUIElement, _ expand: Bool, Lease) throws -> AXNode
 
     func nodes(_ root: AXUIElement, depth: Int?) async throws -> [[String: Any]] {
+        // Dispatch queues don't inherit task cancellation. Stop only this walk between AX calls.
+        let walk = Lease(parent: lease)
+        return try await withTaskCancellationHandler {
+            try await nodes(root, depth: depth, lease: walk)
+        } onCancel: { walk.close() }
+    }
+
+    private func nodes(_ root: AXUIElement, depth: Int?, lease: Lease) async throws -> [[String: Any]] {
         var result: [[String: Any]] = []
         var stack: [(element: AXUIElement, parent: String?, left: Int?)] = [(root, nil, depth)]
         var seen: Set<String> = []
         while let (element, parent, left) = stack.popLast() {
+            try lease.check()
             let ref = handles.ref(element)
             var fields: [String: Any] = ["ref": ref, "parent": json(parent)]
             let expand = left != 0 && seen.insert(ref).inserted
             let (node, attributes) = try await targets.run(element, lease) {
-                let node = try read(element, expand)
+                let node = try read(element, expand, lease)
+                try lease.check()
                 return (node, node.attributes.mapValues(handles.encode))
             }
             fields["attributes"] = attributes
@@ -368,9 +378,8 @@ struct AXTree {
                   let depth = (params["depth"] ?? Int.max) as? Int, depth >= 0 else {
                 throw Failure("ax.tree: expected {ref, depth?: integer, attributes?: [string], actions?: boolean}")
             }
-            let lease = client.lease
-            let tree = AXTree(targets: targets, handles: handles, lease: lease) {
-                try AXNode.read($0, attributes, actions: actions, expand: $1, lease: lease)
+            let tree = AXTree(targets: targets, handles: handles, lease: client.lease) {
+                try AXNode.read($0, attributes, actions: actions, expand: $1, lease: $2)
             }
             return try await tree.nodes(element, depth: depth)
         case "ax.subscribe":

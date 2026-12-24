@@ -106,6 +106,7 @@ final class Capture {
         guard allowed() else { throw Failure("Screen Recording is not allowed") }
         try lease.check()
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+        try lease.check()
         guard let display = content.displays.first(where: { Int($0.displayID) == id }) else {
             throw Failure("macOS did not offer this display for capture")
         }
@@ -123,8 +124,7 @@ final class Capture {
         configuration.showsCursor = true
         try lease.check()
         let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration)
-        // Encoding a large frame would delay the Off button on the main actor.
-        let data = try await Task.detached { try encode(image, format: format).base64EncodedString() }.value
+        let data = try await encodedFrame(image, format: format)
         try lease.check()
         guard displays == before else { throw Failure("The display layout changed during capture. Capture again.") }
         return ["data": data, "mimeType": "image/\(format)", "view": [
@@ -133,6 +133,14 @@ final class Capture {
             "pixels": [image.width, image.height], "frame": area.frame,
         ] as [String: Any]]
     }
+}
+
+// Off the main actor, but still in the request task so cancellation reaches both stages.
+private func encodedFrame(_ image: CGImage, format: String) async throws -> String {
+    try Task.checkCancellation()
+    let data = try encode(image, format: format)
+    try Task.checkCancellation()
+    return data.base64EncodedString()
 }
 
 func encode(_ image: CGImage, format: String) throws -> Data {

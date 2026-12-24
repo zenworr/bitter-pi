@@ -77,7 +77,7 @@ private func prepare(_ fd: Int32) {
     private var output: [Data] = []
     private var written = 0
     private var queued = 0
-    private var tasks: [Int: Task<Void, Never>] = [:]
+    private var tasks: [Int: (readID: Int?, task: Task<Void, Never>)] = [:]
     private var sequence = 0
     private var active = true
 
@@ -134,31 +134,52 @@ private func prepare(_ fd: Int32) {
     private func receive(_ line: Data) {
         let request: Request
         do { request = try Request(line) } catch { return reject(error.localizedDescription) }
+        // Cancel before tasks from earlier lines in this batch can start.
+        if request.method == "cancel" {
+            do {
+                try lease.check()
+                try check()
+                let cancelled = cancelRead(request.params["id"])
+                send(try Client.encode(["id": request.id, "result": cancelled]))
+            } catch { close() }
+            return
+        }
         sequence += 1
         let key = sequence
-        tasks[key] = Task {
-            await reply(to: request)
+        let readID = request.method == "capture" || request.method == "ax.tree" ? request.id : nil
+        tasks[key] = (readID, Task {
+            await reply(to: request, key: key)
             tasks[key] = nil
-        }
+        })
     }
 
-    private func reply(to request: Request) async {
+    private func cancelRead(_ target: Any?) -> Bool {
+        guard let id = Request.identifier(target),
+              let pending = tasks.first(where: { $0.value.readID == id }) else { return false }
+        // Only an explicit cancel suppresses a reply. Other calls can throw CancellationError.
+        tasks[pending.key] = nil
+        pending.value.task.cancel()
+        return true
+    }
+
+    private func reply(to request: Request, key: Int) async {
         var data: Data?
         do {
             try lease.check()
             try check()
             let result = try await session.dispatch(self, request.method, request.params)
+            guard tasks[key] != nil else { return }
             data = try await Client.encoded(["id": request.id, "result": result])
             // Permission, deadline or lock state may have changed during the request.
             try check()
         } catch {
-            guard active else { return }
+            guard active, tasks[key] != nil else { return }
             var fields = (error as? Failure)?.data ?? [:]
             fields["message"] = error is CancellationError ? "Cancelled" : error.localizedDescription
             data = (try? Client.encode(["id": request.id, "error": fields]))
                 ?? (try? Client.encode(["id": request.id, "error": ["message": fields["message"]!]]))
         }
-        if let data { send(data) }
+        if let data, tasks[key] != nil { send(data) }
     }
 
     /// Images and trees can be large, so encode them off the main thread.
@@ -184,7 +205,7 @@ private func prepare(_ fd: Int32) {
         guard active else { return }
         active = false
         lease.close()
-        for task in tasks.values { task.cancel() }
+        for pending in tasks.values { pending.task.cancel() }
         session.release(self)
     }
 
@@ -247,17 +268,21 @@ struct Request {
     let method: String
     let params: [String: Any]
 
+    static func identifier(_ value: Any?) -> Int? {
+        guard let id = value as? NSNumber, CFGetTypeID(id) == CFNumberGetTypeID(),
+              !CFNumberIsFloatType(id), abs(id.doubleValue) < 9_007_199_254_740_992 else { return nil }
+        return id.intValue
+    }
+
     init(_ line: Data) throws {
         guard let object = try? JSONSerialization.jsonObject(with: line) else { throw Failure("Invalid JSON") }
         guard let object = object as? [String: Any] else { throw Failure("Expected a JSON object") }
-        guard let id = object["id"] as? NSNumber, CFGetTypeID(id) == CFNumberGetTypeID(),
-              !CFNumberIsFloatType(id), abs(id.doubleValue) < 9_007_199_254_740_992,
-              let method = object["method"] as? String else {
+        guard let id = Request.identifier(object["id"]), let method = object["method"] as? String else {
             throw Failure("Expected a safe integer id and a method string")
         }
         let params = object["params"] ?? [String: Any]()
         guard let params = params as? [String: Any] else { throw Failure("Expected params to be an object") }
-        self.id = id.intValue
+        self.id = id
         self.method = method
         self.params = params
     }

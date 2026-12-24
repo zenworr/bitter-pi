@@ -7,6 +7,8 @@ import XCTest
     var cancelled = false
     var started: XCTestExpectation?
     var left: XCTestExpectation?
+    var held: [CheckedContinuation<Void, Never>] = []
+    var stopped: [String] = []
 
     func dispatch(_ client: Client, _ method: String, _ params: [String: Any]) async throws -> Any {
         switch method {
@@ -19,6 +21,17 @@ import XCTest
             client.event("test.event", params)
             return NSNull()
         case "fail": throw Failure("Refused", ["submitted": 2, "uncertain": true])
+        case "capture", "ax.tree", "input", "ax.subscribe":
+            await withCheckedContinuation { continuation in
+                held.append(continuation)
+                started?.fulfill()
+            }
+            if Task.isCancelled {
+                stopped.append(method)
+                if method == "ax.tree" { throw CancellationError() }
+            }
+            return method
+        case "cancelled": throw CancellationError()
         case "hang":
             started?.fulfill()
             do {
@@ -250,6 +263,40 @@ private final class Peer: @unchecked Sendable {
         await other.send(#"{"id":1,"method":"ping"}"# + "\n")
         let reply = try await other.next()
         XCTAssertEqual(reply?["result"] as? String, "connected")
+    }
+
+    func testCancelOnlyStopsThisClientsPendingReads() async throws {
+        let access = makeAccess()
+        access.enable(until: nil)
+        defer { access.stop("Off") }
+        let session = sessions[0], peer = try Peer(socket.path), other = try Peer(socket.path)
+        session.started = expectation(description: "pending")
+        session.started!.expectedFulfillmentCount = 5
+        for (index, method) in ["capture", "ax.tree", "input", "ax.subscribe"].enumerated() {
+            await peer.send(#"{"id":\#(index + 1),"method":"\#(method)"}"# + "\n")
+        }
+        await other.send(#"{"id":1,"method":"capture"}"# + "\n")
+        await fulfillment(of: [session.started!], timeout: 10)
+        for (index, target) in ["true", "1.0", "null", #""1""#, "99", "3", "4", "1", "2"].enumerated() {
+            await peer.send(#"{"id":\#(10 + index),"method":"cancel","params":{"id":\#(target)}}"# + "\n")
+            let reply = try await peer.next()
+            XCTAssertEqual(reply?["id"] as? Int, 10 + index)
+            XCTAssertEqual(reply?["result"] as? Bool, target == "1" || target == "2")
+        }
+        for held in session.held { held.resume() }
+        let unaffected = try await other.next()
+        XCTAssertEqual(unaffected?["result"] as? String, "capture")
+        await peer.send(#"{"id":20,"method":"ping"}"# + "\n")
+        await peer.send(#"{"id":21,"method":"cancelled"}"# + "\n")
+        var replies: [Int: String] = [:]
+        for _ in 0..<4 {
+            let reply = try await peer.next()
+            let id = try XCTUnwrap(reply?["id"] as? Int)
+            replies[id] = reply?["result"] as? String ?? (reply?["error"] as? [String: String])?["message"]
+        }
+        XCTAssertEqual(replies, [3: "input", 4: "ax.subscribe", 20: "connected", 21: "Cancelled"])
+        XCTAssertEqual(session.stopped.sorted(), ["ax.tree", "capture"])
+        XCTAssertEqual(session.released, 0)
     }
 
     func testOffDisconnectsAndClears() async throws {
