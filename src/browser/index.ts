@@ -22,6 +22,22 @@ const schema = {
 };
 
 export default function browser(pi: ExtensionAPI) {
+  pi.registerCommand('browser', {
+    description: 'Install or update Bitter Browser on this computer',
+    async handler(args, ctx) {
+      if (!ctx.hasUI || ctx.mode !== 'tui') throw Error('Run /browser in interactive Pi or use bitter-pi browser on the desktop.');
+      try {
+        const { run } = await import('./setup.mjs');
+        // The optional directory can contain spaces. Pi passes the raw command line.
+        const text = args.trim();
+        const dir = /^--dir\s+(['"]?)(.*)\1$/s.exec(text);
+        ctx.ui.notify(await run(dir ? ['--dir', dir[2]] : text ? [text] : []), 'info');
+      } catch (error) {
+        ctx.ui.notify(error instanceof Error ? error.message : String(error), 'error');
+      }
+    },
+  });
+
   let socket: Socket | undefined, dir: string | undefined, events: number | undefined;
   let sequence = 0;
   let connected: string | undefined; // Session ID once the open connection is announced.

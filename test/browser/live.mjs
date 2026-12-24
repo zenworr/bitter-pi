@@ -1,8 +1,8 @@
 // Run with Chrome for Testing. Only the disposable browser's debugger pipe is exposed.
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { copyFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
 import test from 'node:test';
 
@@ -38,10 +38,10 @@ async function until(label, check) {
 
 test('Bitter Browser: toolbar → native helper → Pi → page', { timeout: 180000 }, async t => {
   const root = realpathSync(mkdtempSync('/tmp/bitter-'));
-  const host = `${root}/bitter-browser-host`, extension = `${root}/extension`, profile = `${root}/profile`;
+  const extension = `${root}/.local/share/bitter-browser/extension`, profile = `${root}/test profile`;
   Object.assign(process.env, { HOME: root, XDG_RUNTIME_DIR: root, XDG_CACHE_HOME: root, XDG_CONFIG_HOME: root });
   delete process.env.BITTER_BROWSER_SOCKET;
-  let child, cleanup, tool;
+  let child, cleanup, tool, setup;
   t.after(async () => {
     cleanup?.();
     if (child?.pid && child.exitCode === null && !child.signalCode) {
@@ -52,13 +52,16 @@ test('Bitter Browser: toolbar → native helper → Pi → page', { timeout: 180
   });
   // Resolve the socket from this temporary home, not an existing browser session.
   const { default: browser } = await import('../../src/browser/index.ts');
-  browser({ on(name, fn) { if (name === 'agent_settled') cleanup = fn; }, registerTool(def) { tool = def; }, events: { emit() {} } });
+  browser({
+    registerCommand(name, command) { if (name === 'browser') setup = command.handler; },
+    on(name, fn) { if (name === 'agent_settled') cleanup = fn; },
+    registerTool(def) { tool = def; },
+    events: { emit() {} },
+  });
   const call = async (method, args) => (await tool.execute('test', { method, ...args }, undefined, undefined,
     { sessionManager: { getSessionId: () => 'test' } })).structuredContent;
   mkdirSync(profile);
-  cpSync('src/browser/extension', extension, { recursive: true });
-  copyFileSync('src/browser/bitter-browser', host);
-  execFileSync(host, ['register', profile]);
+  await setup(`--dir "${profile}"`, { mode: 'tui', hasUI: true, ui: { notify: console.log } });
   const [origin] = JSON.parse(readFileSync(`${profile}/NativeMessagingHosts/org.bitter_browser.host.json`)).allowed_origins;
   console.log('Starting Chrome');
   child = spawn(process.argv[2], [
