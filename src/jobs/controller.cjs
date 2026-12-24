@@ -286,6 +286,6 @@ function controller(pi, programTools, install) {
     changed();
   });
   return { start, read, cancel, snapshot, activity: () => ({ ...warning(), items: [...active, ...pending] }),
-    inspectItem: records.get.bind(records), inspectAll: () => ({ ...warning(), items: [...records.values()] }) };
+    warning, inspectItem: records.get.bind(records), inspectAll: () => ({ ...warning(), items: [...records.values()] }) };
 }
 module.exports = { controller };
