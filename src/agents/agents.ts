@@ -88,7 +88,7 @@ export class Agents {
     };
     let cleanup: Promise<void> | undefined;
     return { tools: allowed ? [launch(this, owner)] : [],
-inherit: creator => { owner.creator = creator; },
+      inherit: creator => { owner.creator = creator; },
       bind: pi => { if (allowed) pi.on('session_start', (_, ctx) => agentHistory(pi, ctx, this, owner)); },
       close: () => cleanup ??= close() };
   }
@@ -156,7 +156,7 @@ inherit: creator => { owner.creator = creator; },
     // A program carries the creator's selected model, but its scripted prompt,
     // transcript and SDK session must never become the agent's parent context.
     const ctx = owner?.program ? this.ctx : caller;
-const creator = owner?.program ? owner.creator : undefined;
+    const creator = owner?.program ? owner.creator : undefined;
     if (!ctx) throw Error('Agent owner is no longer active.');
     const old = a.resume !== undefined ? this.find(a.resume, owner) : undefined;
     if (a.resume !== undefined && !old) throw Error(`Agent not found: ${a.resume}`);
@@ -309,7 +309,7 @@ const creator = owner?.program ? owner.creator : undefined;
           if (j.profile.extensions !== false) this.hub.jobs?.install(pi, line);
           if (delegate || j.parentHistory) pi.on('session_start', (_, ctx) => agentHistory(pi, ctx, this, j));
         },
-        parentTools: !j.session && j.profile.promptMode === 'append' ? (j.owner?.program ? parent.getAllTools() : undefined,? parent.getAllTools() : undefined, j.owner.creator ? j.owner.creator.tools : parent.getAllTools()) : undefined,
+        parentTools: !j.session && j.profile.promptMode === "append" ? (j.owner?.program ? j.owner.creator?.tools : undefined) ?? parent.getAllTools() : undefined,
         customTools: customTools.filter(t => !j.profile.disallowedTools?.includes(t.name)), resetHistory: j.files.reset,
       }, text, {
         ready: () => { if (j.sessionFile) this.records.save(j); this.refresh(); },
