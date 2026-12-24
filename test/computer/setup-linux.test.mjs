@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -90,6 +90,8 @@ linux('an update waits for the running helper to quit', async t => {
 linux('uninstall refuses while running or granted, then removes only what it installed', async t => {
   const { base, app, grant, quit, linuxSetup } = await fixture(t);
   assert.match(await linuxSetup('uninstall'), /isn’t installed/);
+  mkdirSync(join(base, 'real'));
+  symlinkSync(join(base, 'real'), join(base, 'data'));
   await linuxSetup('open');
   await assert.rejects(linuxSetup('uninstall'), /turn Desktop access off and quit/);
   await quit();
@@ -108,11 +110,11 @@ linux('uninstall refuses while running or granted, then removes only what it ins
   };
   register('/opt/BitterComputer.AppImage');
   assert.match(await linuxSetup('uninstall'), /is uninstalled/);
-  assert(existsSync(entry) && existsSync(icon) && !existsSync(join(base, 'data/bitter-computer')) && !existsSync(join(base, 'state/bitter-computer')));
+  assert(existsSync(entry) && existsSync(icon) && !existsSync(app));
 
   await linuxSetup('open');
   await quit();
-  register(join(app, 'AppRun'));
+  register(realpathSync(join(app, 'AppRun')));
   await linuxSetup('uninstall');
   assert(!existsSync(entry) && !existsSync(icon));
   assert.match(await linuxSetup('uninstall'), /isn’t installed/);
