@@ -1,9 +1,10 @@
 import { statSync } from 'node:fs';
 import { mkdir, open as openFile, rm } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import { contentText, type Usage } from '@earendil-works/pi-ai';
+import { clampThinkingLevel, contentText, type Usage } from '@earendil-works/pi-ai';
 import { calculateContextTokens, createAgentSession, SessionManager, type AgentSession, type ModelRegistry, type ModelRuntime } from '@earendil-works/pi-coding-agent';
 import { choose } from './profiles.ts';
+import { savesSession } from './records.ts';
 import { matchesSavedLeaf, readSaved } from './history.ts';
 import { inherited } from './prompt.ts';
 import { scope } from './scope.ts';
@@ -28,11 +29,9 @@ export async function shutdown(session?: AgentSession) {
 async function sessions({ ctx, job, settings, resumeFile, cwd }: ChildOptions) {
   const parentSession = ctx.sessionManager.getSessionFile();
   // Without a saved parent, Pi would list a child as a standalone conversation.
-  const location = parentSession && join(dirname(parentSession), ctx.sessionManager.getSessionId());
-  if (!resumeFile) {
-    const save = job.profile.persistSession ?? (!job.owner && settings.rememberAgents);
-    return { manager: location && save ? SessionManager.create(cwd, location, { parentSession }) : SessionManager.inMemory(cwd) };
-  }
+  const location = parentSession && savesSession(job.profile, job.owner, settings) && join(dirname(parentSession), ctx.sessionManager.getSessionId());
+  if (!resumeFile)
+    return { manager: location ? SessionManager.create(cwd, location, { parentSession }) : SessionManager.inMemory(cwd) };
   // Never open the original for writing: other branches may still use it.
   const stat = statSync(resumeFile, { throwIfNoEntry: false });
   if (!stat?.isFile() || !stat.size) throw Error('Saved child session is missing or empty.');
@@ -79,7 +78,7 @@ function* rows(manager: SessionManager, source: SessionManager) {
   if (chunk) yield chunk;
 }
 
-// Pi 1.10 compatibility exception: ExtensionContext has no public runtime or
+// SDK compatibility exception: ExtensionContext has no public runtime or
 // stateful virtual router. Never fall back to another catalog or credentials.
 function parentRuntime(registry: ModelRegistry) {
   const { runtime } = registry as unknown as { runtime?: ModelRuntime };
@@ -87,11 +86,13 @@ function parentRuntime(registry: ModelRegistry) {
   if (!runtime || typeof runtime.getModel !== 'function' || typeof runtime.resolveModel !== 'function' ||
       typeof runtime.getPhysicalModel !== 'function' || typeof runtime.streamSimple !== 'function' ||
       typeof runtime.hasConfiguredAuth !== 'function' || typeof runtime.getAuth !== 'function')
-    throw Error('Cannot share the parent model runtime. Use Pi 1.10.0 or update Bitter Pi.');
+    throw Error('Cannot share the parent model runtime: missing or incompatible ModelRegistry runtime.');
   return runtime;
 }
 
 function ready(job: Job, session: AgentSession, hooks: Hooks) {
+  // Binding and restored sessions can both supply an effort other than the current pin.
+  if (job.profile.thinking) session.setThinkingLevel(job.profile.thinking);
   job.session = session;
   job.sessionFile = session.sessionFile;
   job.model = session.model;
@@ -177,17 +178,23 @@ function guardRequests(session: AgentSession, job: Job) {
   const { signal: stop } = job.controller;
   const agent = session.agent, original = agent.transformContext, prepare = agent.prepareRequest;
   const expected = job.profile.model ? job.model : undefined;
+  const pin = job.profile.thinking;
   const matches = (m: Job['model']) => !expected || (m?.provider === expected.provider && m.id === expected.id && m.api === expected.api);
   // Check the selection before virtual routing and the effective physical model after it.
   const checked: NonNullable<typeof prepare> = async (request, signal) => {
     stop.throwIfAborted();
     if (!matches(session.model)) throw Error('Agent model changed outside the selected profile.');
+    const effort = pin && clampThinkingLevel(session.model ?? request.model, pin);
+    if (effort && session.thinkingLevel !== effort) throw Error('Agent thinking level changed outside the selected profile.');
     const update = await prepare?.(request, signal);
-    if (expected?.api !== 'pi-virtual' && !matches(update?.model ?? request.model))
+    const model = update?.model ?? request.model;
+    if (expected?.api !== 'pi-virtual' && !matches(model))
       throw Error('Agent request routed to a different model.');
+    if (effort && (update?.thinkingLevel ?? request.thinkingLevel) !== clampThinkingLevel(model, effort))
+      throw Error('Agent request routed to a different thinking level.');
     return update || undefined;
   };
-  if (expected) agent.prepareRequest = checked;
+  if (expected || pin) agent.prepareRequest = checked;
   const guard: NonNullable<typeof original> = async (messages, signal) => {
     stop.throwIfAborted();
     const result = original ? await original(messages, signal) : messages;
@@ -200,8 +207,9 @@ function guardRequests(session: AgentSession, job: Job) {
     if (agent.prepareRequest === checked) agent.prepareRequest = prepare;
     if (expected && !matches(session.model)) {
       await session.setModel(expected);
-      if (job.thinking) session.setThinkingLevel(job.thinking);
+      if (!pin && job.thinking) session.setThinkingLevel(job.thinking);
     }
+    if (pin) session.setThinkingLevel(pin);
   };
 }
 

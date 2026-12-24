@@ -174,6 +174,40 @@ it('wakes a waiting lead for its time warning without queuing it again on resume
   } finally { gate.resolve(); vi.useRealTimers(); }
 });
 
+it.each(['profile', 'settings'])('honors a new %s persistence opt-out without changing the saved child', async source => {
+  const t = await setup();
+  const { id } = await t.agent();
+  const file = t.saved().sessionFile!, original = read(file), dir = dirname(file), files = readdirSync(dir);
+  if (source === 'profile') {
+    t.profile('audit', 'model: [faux/reviewer]\ntools: read\nextensions: false\nskills: false\npersist_session: false');
+    await expect(t.agent('warm task', id)).rejects.toThrow(/persistence disabled/i);
+    expect(t.faux.state.callCount).toBe(1);
+    expect(read(file)).toBe(original);
+  } else writeFileSync(join(t.cwd, '.pi', 'subagents.json'), JSON.stringify({ rememberAgents: false }));
+  await t.restart();
+  expect(await t.agent('in memory', id)).toMatchObject({ result: 'answer two' });
+  expect(t.saved().sessionFile).toBeUndefined();
+  expect(await t.agent('again', id)).toMatchObject({ result: 'answer three' });
+  expect(texts(await t.history(id))).toEqual(['first task', 'answer one', 'in memory', 'answer two', 'again', 'answer three']);
+  expect(read(file)).toBe(original);
+  expect(readdirSync(dir)).toEqual(files);
+});
+
+it('honors explicit child saving on cold resume only with a saved parent', async () => {
+  const t = await setup({ rememberAgents: false });
+  t.profile('audit', 'persist_session: true\nextensions: false');
+  const { id } = await t.agent();
+  const original = t.saved().sessionFile!;
+  await t.restart();
+  expect(await t.agent('copy', id)).toMatchObject({ result: 'answer two' });
+  const file = t.saved().sessionFile!, bytes = read(file);
+  expect(file).not.toBe(original);
+  await t.restart(SessionManager.inMemory(t.cwd, { parentSession: t.parent.sessionFile }, t.parent.sessionManager.getBranch()));
+  expect(await t.agent('in memory', id)).toMatchObject({ result: 'answer three' });
+  expect(t.saved().sessionFile).toBeUndefined();
+  expect(read(file)).toBe(bytes);
+});
+
 it('keeps the only copy of a memory-only child past ten minutes without saving it', async () => {
   const t = await setup({ rememberAgents: false }), current = trackJobs();
   vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
@@ -408,6 +442,54 @@ it('reports the model and effort a child selects before its first request, inclu
   expect(t.charges()).toMatchObject([{ provider: 'faux', model: 'reviewer' }]);
   await t.restart();
   expect(await t.result(id)).toMatchObject({ ...expected, saved: true });
+});
+
+it('applies the current thinking pin after binding and on warm and cold resumes, with Pi clamping', async () => {
+  const t = await setup();
+  const file = join(t.cwd, 'bind.ts');
+  writeFileSync(file, `export default pi => pi.on('session_start', () => { pi.setThinkingLevel('off'); });`);
+  t.configure('reviewer', file);
+  const pin = (level: string) => t.profile('audit', `model: faux/reviewer\nextensions: true\nthinking: ${level}`);
+  const requests: unknown[] = [];
+  t.faux.setResponses(['a', 'b', 'c'].map(text => (_, options) => {
+    requests.push(options?.reasoning);
+    return fauxAssistantMessage(text);
+  }));
+  pin('low');
+  const { id } = await t.agent();
+  pin('medium');
+  expect(await t.agent('warm', id)).toMatchObject({ thinking: 'medium', result: 'b' });
+  pin('max');
+  await t.restart();
+  expect(await t.agent('cold', id)).toMatchObject({ thinking: 'high', result: 'c' });
+  expect(requests).toEqual(['low', 'medium', 'high']);
+});
+
+it.each(['before_agent_start', 'tool_result'])('blocks a thinking override in %s without a model pin', async event => {
+  const t = await setup();
+  const file = join(t.cwd, 'override.ts');
+  writeFileSync(file, `export default pi => pi.on('${event}', () => { pi.setThinkingLevel('high'); });`);
+  t.configure('reviewer', file);
+  t.profile('audit', 'thinking: low\nextensions: true\ntools: read');
+  const requests: unknown[] = [];
+  t.faux.setResponses([(_, options) => {
+    requests.push(options?.reasoning);
+    return fauxAssistantMessage(fauxToolCall('read', { path: file }));
+  }, (_, options) => { requests.push(options?.reasoning); return fauxAssistantMessage('unexpected'); }]);
+  const result = await runAgent(t.parent, { subagent_type: 'audit', model: 'faux/reviewer', prompt: 'task', description: 'task' });
+  expect(requests).toEqual(event === 'tool_result' ? ['low'] : []);
+  expect(result).toMatchObject({ state: 'error', error: expect.stringMatching(/thinking/i) });
+});
+
+it('rejects a virtual route overriding pinned thinking before a physical request', async () => {
+  const t = await setup();
+  const model = t.parent.modelRuntime.getPhysicalModel('faux', 'reviewer')!;
+  t.parent.modelRuntime.registerVirtualModel({ provider: 'faux', id: 'router', name: 'Router', thinkingLevels: ['low', 'high'],
+    route: () => ({ model, thinkingLevel: 'high' }) });
+  t.profile('audit', 'model: faux/router\nthinking: low\nextensions: false');
+  const result = await runAgent(t.parent, { subagent_type: 'audit', prompt: 'task', description: 'task' });
+  expect(result).toMatchObject({ state: 'error', error: expect.stringMatching(/thinking/i) });
+  expect(t.faux.state.callCount).toBe(0);
 });
 
 it('uses the physical context window behind a virtual selection', async () => {

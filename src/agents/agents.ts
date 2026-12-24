@@ -4,7 +4,7 @@ import { captureHistory, historyFiles } from './history.ts';
 import { profiles, settings, select, choose } from './profiles.ts';
 import { add } from '../shared/usage.ts';
 import { cancel, later } from '../jobs/timer.cjs';
-import { errorText, isLive, preview, Records, resumable, summary, type Charge } from './records.ts';
+import { errorText, isLive, preview, Records, resumable, savesSession, summary, type Charge } from './records.ts';
 import { launchTurns, type Lineage, type ProgramAgents } from '../shared/children.ts';
 import { agentHistory, current, launch } from './controls.ts';
 import { attach, cancelTree, finish, Inbox } from '../shared/mail.ts';
@@ -186,6 +186,8 @@ export class Agents {
     // A queued child can deadlock every slot behind its waiting parents.
     if (depth > 1 && this.slots >= opts.maxConcurrent) throw Error(`Concurrent subagent limit reached (${opts.maxConcurrent}). Nested launches do not queue.`);
     if (live?.session) {
+      if (live.session.sessionFile && !savesSession(p, owner, opts))
+        throw Error('Agent persistence disabled. Reload before resuming in memory, or start a new agent.');
       const capabilities = ({ tools, disallowedTools, extensions, skills, allowedSubagents, isolated, inheritContext }: Profile) =>
         JSON.stringify([tools, disallowedTools, extensions, skills, allowedSubagents, isolated, inheritContext]);
       if (capabilities(live.profile) !== capabilities(p)) throw Error('Agent permissions changed. Start a new agent.');
@@ -316,7 +318,8 @@ export class Agents {
           if (j.profile.extensions !== false) this.hub.jobs?.install(pi, line);
           if (delegate || j.parentHistory) pi.on('session_start', (_, ctx) => agentHistory(pi, ctx, this, j));
         },
-        parentTools: !j.session && j.profile.promptMode === "append" ? (j.owner?.program ? j.owner.creator?.tools : undefined) ?? parent.getAllTools() : undefined,
+        parentTools: !j.session && j.profile.promptMode === 'append'
+          ? (j.owner?.program ? j.owner.creator?.tools : undefined) ?? parent.getAllTools() : undefined,
         customTools: customTools.filter(t => !j.profile.disallowedTools?.includes(t.name)), resetHistory: j.files.reset,
       }, text, {
         ready: () => { if (j.sessionFile) this.records.save(j); this.refresh(); },

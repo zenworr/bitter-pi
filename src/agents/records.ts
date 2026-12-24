@@ -2,7 +2,7 @@ import { add } from '../shared/usage.ts';
 import { existsSync } from 'node:fs';
 import type { Usage } from '@earendil-works/pi-ai';
 import { type SessionEntry, type ExtensionAPI } from '@earendil-works/pi-coding-agent';
-import type { Context, Job, RecordData } from './types.ts';
+import type { Context, Job, RecordData, Settings } from './types.ts';
 
 export type Charge = { provider: string; model: string; note: string; usage: Usage };
 const recordType = 'subagents:record';
@@ -27,6 +27,9 @@ export function summary(r: RecordData, result = true) {
     ...(result && (!isLive(r) || r.settled) ? { result: r.result, earlierAnswers: r.earlierAnswers, error: r.error } : {}),
   };
 }
+
+export const savesSession = (profile: Job['profile'], owner: Job['owner'], settings: Settings) =>
+  profile.persistSession ?? (!owner && settings.rememberAgents);
 
 export const resumable = (r: RecordData) => !!(r.sessionFile || (isLive(r) && r.session));
 
