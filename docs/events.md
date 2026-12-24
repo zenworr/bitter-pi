@@ -98,7 +98,7 @@ These events fire once per successful call, just before the tool returns. Failed
 
 ### Compaction and checkpoints
 
-`session:continuation` reports how a model’s [`compact`](context.md#session) request ended. `outcome` is `success` or `error` when Pi resumes with that result. It’s `cancelled` when Pi won’t resume, because the user cancelled, sent another message or switched sessions or branches. Switching sessions while Pi is compacting can end the request without an event, so also stop tracking it on `session_shutdown`.
+`session:continuation` reports how a model’s [`compact`](context.md#session) request ended. `outcome` is `success` or `error` when Pi resumes with that result. It’s `cancelled` when Pi won’t resume, for example if the user or another extension cancelled compaction, or the user switched sessions or branches. Switching sessions while Pi is compacting can end the request without an event, so also stop tracking it on `session_shutdown`.
 
 Manual `/compact` and automatic compaction send nothing. Use Pi’s `session_compact` for those.
 

@@ -74,7 +74,7 @@ The `bitter-pi` commands in the guides are also available as `node bin/bitter-pi
 
 ### Enabling Code Mode
 
-Pi’s Code Mode lets the model call tools from JavaScript and return just the results it needs. JavaScript jobs and Store require it. To enable it for one session, run `pi --tools +codemode`.
+Pi’s Code Mode lets the model call tools from JavaScript and return just the results it needs. JavaScript jobs and saving values with `store()` require it. To enable it for one session, run `pi --tools +codemode`.
 
 To enable it by default, add `"+codemode"` to the `defaultTools` array in `~/.pi/agent/settings.json`:
 
