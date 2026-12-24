@@ -1,0 +1,26 @@
+name: Set up pi-extcheck
+description: Install the checker and the locked Pi beside this package, which must be checked out in bitter-pi/.
+runs:
+  using: composite
+  steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+        repository: zenworr/pi-extcheck
+        ref: 785453255ee2d5d3fae760153e5875647daa4a62
+        path: pi-extcheck
+    - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+      with:
+        python-version: '3.12'
+    - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+      with:
+        node-version: 24
+    # The checker counts everything inside the package as the extension's own work, even Pi.
+    - shell: bash
+      run: |
+        cp bitter-pi/package.json bitter-pi/package-lock.json .
+        npm ci --ignore-scripts
+        test -x /usr/bin/rg || { sudo apt-get update && sudo apt-get install -y ripgrep; }
+        echo "$GITHUB_WORKSPACE/pi-extcheck" >> "$GITHUB_PATH"
+        echo "PI_CLI=$GITHUB_WORKSPACE/node_modules/.bin/pi" >> "$GITHUB_ENV"
+        echo 'TMPDIR=/var/tmp' >> "$GITHUB_ENV"
