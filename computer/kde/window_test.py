@@ -214,7 +214,9 @@ for desktop in 'KDE', 'ubuntu:GNOME':
                 env['BITTER_COMPUTER_SHOTS'] = SHOTS
             script = root / 'inner.py'
             script.write_text(textwrap.dedent(INNER))
-            subprocess.run(['/usr/bin/python3', '-I', str(script), str(APPDIR)], env=env, check=True, timeout=60)
+            output = subprocess.run(['/usr/bin/python3', '-I', str(script), str(APPDIR)], env=env, check=True,
+                                    timeout=60, stdout=subprocess.PIPE, text=True).stdout
+            assert output == 'open\n', output
             grant = json.loads((root / 'STATE_HOME/bitter-computer/grant').read_text())
             assert grant['token'] == 'token'
         finally:

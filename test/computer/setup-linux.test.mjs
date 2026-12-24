@@ -1,0 +1,140 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+const repo = fileURLToPath(new URL('../../', import.meta.url));
+const linux = process.platform === 'linux' ? test : test.skip;
+
+// Stands in for the helper: one instance by lock, "open" on stdout, and a later launch exits after reporting in.
+const helper = `#!/usr/bin/python3 -I
+import fcntl, os, sys, time
+from pathlib import Path
+here, runtime = Path(__file__).parent, Path(os.environ['XDG_RUNTIME_DIR']) / 'bitter-computer'
+if (here / 'broken.py').exists():
+    sys.exit('No module named broken')
+runtime.mkdir(mode=0o700, exist_ok=True)
+lock = (runtime / 'lock').open('a')
+try:
+    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except BlockingIOError:
+    (runtime / 'shown').touch()
+    sys.exit()
+(runtime / 'env').write_text(f"{os.getpid()} {here} {os.environ.get('APPIMAGE')} {os.getsid(0) == os.getpid()}")
+print('open', flush=True)
+while not (runtime / 'quit').exists():
+    time.sleep(.01)
+`;
+
+/** An npm package without links, holding the real setup and a scripted helper. */
+async function fixture(t, check = { missing: [], outdated: [] }) {
+  const base = mkdtempSync(join(tmpdir(), 'setup-linux-'));
+  const pack = join(base, 'pack'), runtime = join(base, 'run/bitter-computer');
+  const appdir = join(pack, 'computer/kde/AppDir');
+  mkdirSync(appdir, { recursive: true });
+  mkdirSync(join(base, 'run'));
+  for (const path of ['src/computer/setup-linux.mjs', 'src/computer/reference/atspi', 'src/browser/extension/icons', 'licenses/at-spi2-core.txt']) {
+    cpSync(join(repo, path), join(pack, path), { recursive: true });
+  }
+  writeFileSync(join(appdir, 'AppRun'), helper, { mode: 0o755 });
+  writeFileSync(join(appdir, 'check.py'), `print(${JSON.stringify(JSON.stringify(check))})`);
+  t.mock.property(process, 'env', { PATH: process.env.PATH, XDG_RUNTIME_DIR: join(base, 'run'),
+    XDG_DATA_HOME: join(base, 'data'), XDG_STATE_HOME: join(base, 'state'), APPIMAGE: '/opt/terminal.AppImage' });
+  const lock = join(runtime, 'lock');
+  async function quit() {
+    if (!existsSync(lock)) return;
+    writeFileSync(join(runtime, 'quit'), '');
+    execFileSync('flock', ['-w', '10', lock, 'true']);
+    rmSync(join(runtime, 'quit'));
+  }
+  t.after(async () => {
+    await quit();
+    rmSync(base, { recursive: true });
+  });
+  const { linuxSetup } = await import(join(pack, 'src/computer/setup-linux.mjs'));
+  return { base, pack, appdir, runtime, quit, linuxSetup, app: join(base, 'data/bitter-computer/AppDir'),
+    grant: join(base, 'state/bitter-computer/grant'), started: () => readFileSync(join(runtime, 'env'), 'utf8').split(' ') };
+}
+
+linux('installs a complete copy that outlives the package, and a second open shows the running one', async t => {
+  const { base, pack, app, runtime, started, linuxSetup } = await fixture(t);
+  assert.match(await linuxSetup('open'), /installed and open/);
+  const [pid, from, appimage, session] = started();
+  assert.deepEqual([from, appimage, session], [app, 'None', 'True']);
+  for (const name of ['icons/128.png', 'icons/off-16.png', 'atspi/Accessible.xml', 'COPYING.at-spi2-core']) assert(statSync(join(app, name)).size);
+  assert.match(await linuxSetup('open'), /^Bitter Computer is open\. Choose/);
+  assert(existsSync(join(runtime, 'shown')));
+  assert.equal(started()[0], pid);
+  // npx can delete the package at any time.
+  renameSync(pack, join(base, 'gone'));
+  process.kill(Number(pid), 0);
+  assert(existsSync(join(app, 'AppRun')));
+});
+
+linux('an update waits for the running helper to quit', async t => {
+  const { app, appdir, quit, linuxSetup } = await fixture(t);
+  writeFileSync(join(appdir, 'old.py'), '');
+  await linuxSetup('open');
+  rmSync(join(appdir, 'old.py'));
+  writeFileSync(join(appdir, 'new.py'), '');
+  assert.match(await linuxSetup('open'), /update is waiting/);
+  assert(existsSync(join(app, 'old.py')) && !existsSync(join(app, 'new.py')));
+  await quit();
+  assert.match(await linuxSetup('open'), /updated and open/);
+  assert(!existsSync(join(app, 'old.py')) && existsSync(join(app, 'new.py')));
+});
+
+linux('uninstall refuses while running or granted, then removes only what it installed', async t => {
+  const { base, app, grant, quit, linuxSetup } = await fixture(t);
+  assert.match(await linuxSetup('uninstall'), /isn’t installed/);
+  await linuxSetup('open');
+  await assert.rejects(linuxSetup('uninstall'), /turn Desktop access off and quit/);
+  await quit();
+  mkdirSync(join(base, 'state/bitter-computer'), { recursive: true });
+  writeFileSync(grant, '{}');
+  await assert.rejects(linuxSetup('uninstall'), /turn Desktop access off and quit/);
+  assert(existsSync(grant) && existsSync(app));
+  rmSync(grant);
+
+  const entry = join(base, 'data/applications/io.github.zenworr.BitterComputer.desktop');
+  const icon = join(base, 'data/icons/hicolor/128x128/apps/io.github.zenworr.BitterComputer.png');
+  const register = path => {
+    for (const file of [entry, icon]) mkdirSync(join(file, '..'), { recursive: true });
+    writeFileSync(entry, `[Desktop Entry]\nExec="${path}"\n`);
+    writeFileSync(icon, '');
+  };
+  register('/opt/BitterComputer.AppImage');
+  assert.match(await linuxSetup('uninstall'), /is uninstalled/);
+  assert(existsSync(entry) && existsSync(icon) && !existsSync(join(base, 'data/bitter-computer')) && !existsSync(join(base, 'state/bitter-computer')));
+
+  await linuxSetup('open');
+  await quit();
+  register(join(app, 'AppRun'));
+  await linuxSetup('uninstall');
+  assert(!existsSync(entry) && !existsSync(icon));
+  assert.match(await linuxSetup('uninstall'), /isn’t installed/);
+});
+
+linux('a folder it didn’t install is left alone', async t => {
+  const { app, linuxSetup } = await fixture(t);
+  mkdirSync(app, { recursive: true });
+  for (const action of ['open', 'uninstall']) await assert.rejects(linuxSetup(action), /Move it away first/);
+  assert(existsSync(app));
+});
+
+linux('missing packages stop it before anything is installed; a failed start shows why', async t => {
+  const { app, appdir, linuxSetup } = await fixture(t, { missing: ['GStreamer element pipewiresrc'], outdated: ['GTK 4.14 or later (found 4.12)'] });
+  await assert.rejects(linuxSetup('open'), ({ message }) => /Missing: GStreamer element pipewiresrc\.\nInstall /.test(message) && /Needs GTK 4\.14/.test(message));
+  assert(!existsSync(app));
+  writeFileSync(join(appdir, 'check.py'), 'print(\'{"missing": [], "outdated": []}\')');
+  writeFileSync(join(appdir, 'broken.py'), '');
+  await assert.rejects(linuxSetup('open'), /stopped while opening \(1\)\.\nNo module named broken/);
+});
+
+linux('the packaged check reports in every environment', { skip: !existsSync('/usr/bin/python3') }, () => {
+  const { missing, outdated } = JSON.parse(execFileSync('/usr/bin/python3', ['-I', join(repo, 'computer/kde/AppDir/check.py')], { encoding: 'utf8' }));
+  assert(Array.isArray(missing) && Array.isArray(outdated));
+});
