@@ -136,6 +136,8 @@ private final class Peer: @unchecked Sendable {
     private var blocked: String?
     private var code = "a"
     private var sessions: [FakeSession] = []
+    /// Scheduled retries, run by the test instead of a clock.
+    private var retries: [@MainActor @Sendable () -> Void] = []
 
     override func setUp() async throws {
         directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString.prefix(8))
@@ -148,7 +150,8 @@ private final class Peer: @unchecked Sendable {
 
     private func makeAccess() -> Access {
         Access(socket: socket, state: state,
-               system: System(identity: { self.code }, granted: { self.granted }, blocked: { self.blocked }),
+               system: System(identity: { self.code }, granted: { self.granted }, blocked: { self.blocked },
+                              later: { self.retries.append($0) }),
                make: {
                    self.sessions.append(FakeSession())
                    return self.sessions.last!
@@ -577,6 +580,89 @@ private final class Peer: @unchecked Sendable {
         XCTAssertEqual(access.grant?.until, until)
         XCTAssertEqual(sessions.count, 2)
         access.stop("Off")
+    }
+
+    /// Paused, then resumed while the session dictionary still says locked.
+    private func resumeTooEarly() -> Access {
+        let access = makeAccess()
+        access.enable(until: nil)
+        access.stop("Locked", keep: true)
+        blocked = "Locked"
+        access.resume()
+        XCTAssertFalse(access.on)
+        XCTAssertEqual(retries.count, 1)
+        blocked = nil
+        return access
+    }
+
+    func testResumeRetriesOnceWhenTheUnlockShowsLate() {
+        let access = resumeTooEarly()
+        defer { access.stop("Off") }
+        retries[0]()
+        XCTAssertTrue(access.on)
+        XCTAssertEqual(sessions.count, 2)
+        XCTAssertEqual(retries.count, 1)
+    }
+
+    func testFailedRetryDoesNotRepeat() {
+        let access = resumeTooEarly()
+        defer { access.stop("Off") }
+        blocked = "Locked"
+        retries[0]()
+        blocked = nil
+        retries[0]()
+        XCTAssertFalse(access.on)
+        XCTAssertEqual(retries.count, 1)
+    }
+
+    func testResumeThatOpensSchedulesNoRetry() {
+        let access = makeAccess()
+        access.resume()
+        access.enable(until: nil)
+        defer { access.stop("Off") }
+        access.stop("Asleep", keep: true)
+        access.resume()
+        XCTAssertTrue(access.on)
+        XCTAssertTrue(retries.isEmpty)
+    }
+
+    func testStopInvalidatesTheRetry() {
+        // The desktop looks usable each time, as it does just before sleep or when the lock shows late.
+        for (reason, keep) in [("Asleep", true), ("Locked", true), ("Quit", true), ("Off", false)] {
+            retries = []
+            let access = resumeTooEarly()
+            access.stop(reason, keep: keep)
+            retries[0]()
+            XCTAssertFalse(access.on, reason)
+            XCTAssertFalse(exists(socket), reason)
+            XCTAssertEqual(access.reason, reason)
+            access.stop("Off")
+        }
+    }
+
+    func testRetryDoesNotApplyToALaterGrant() {
+        let access = resumeTooEarly()
+        defer { access.stop("Off") }
+        access.stop("Off")
+        blocked = "Locked"
+        access.enable(until: nil)
+        blocked = nil
+        retries[0]()
+        XCTAssertNotNil(access.grant)
+        XCTAssertFalse(access.on)
+    }
+
+    func testNewerResumeReplacesTheRetry() {
+        let access = resumeTooEarly()
+        defer { access.stop("Off") }
+        blocked = "Locked"
+        access.resume()
+        XCTAssertEqual(retries.count, 2)
+        blocked = nil
+        retries[0]()
+        XCTAssertFalse(access.on)
+        retries[1]()
+        XCTAssertTrue(access.on)
     }
 
     func testRevokedPermissionClears() async throws {

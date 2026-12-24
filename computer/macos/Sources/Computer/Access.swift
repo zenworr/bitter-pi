@@ -7,6 +7,10 @@ struct System {
     var granted: () -> Set<Permission>
     /// Why the desktop can't be used now, such as a locked screen.
     var blocked: () -> String?
+    /// Runs its argument once, a second from now.
+    var later: (@escaping @MainActor @Sendable () -> Void) -> Void = { body in
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { MainActor.assumeIsolated { body() } }
+    }
 }
 
 struct Grant: Equatable {
@@ -71,6 +75,8 @@ struct Grant: Equatable {
     private var clients: [ObjectIdentifier: Client] = [:]
     private var timer: DispatchSourceTimer?
     private var watch: Timer?
+    /// The pending retry after a resume. Any stop or newer resume invalidates it.
+    private var retry: UUID?
     private var activity: NSObjectProtocol?
 
     init(socket: URL, state: URL, system: System, make: @escaping @MainActor () -> Session) {
@@ -143,10 +149,28 @@ struct Grant: Equatable {
         reason = ""
         on = true
         // macOS doesn't announce a removed permission, and clients can stay idle or hold a key down.
-        watch = .scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+        let watch = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { try? self?.check() }
         }
-        watch?.tolerance = 0.5
+        watch.tolerance = 0.5
+        // Keep checking even while AppKit tracks a menu or a drag.
+        RunLoop.main.add(watch, forMode: .common)
+        self.watch = watch
+    }
+
+    /// Open after an unlock, wake or user switch. The session dictionary can still say locked when the
+    /// notification arrives, so try once more, unless something stops access first.
+    func resume() {
+        retry = nil
+        open()
+        guard grant != nil, !on else { return }
+        let id = UUID()
+        retry = id
+        system.later { [weak self] in
+            guard let self, self.retry == id else { return }
+            self.retry = nil
+            self.open()
+        }
     }
 
     /// Stop access if the deadline, desktop or macOS permissions no longer allow it.
@@ -186,6 +210,7 @@ struct Grant: Equatable {
 
     func stop(_ reason: String, keep: Bool = false) {
         on = false
+        retry = nil
         watch?.invalidate()
         watch = nil
         // First, so no thread can start another action.

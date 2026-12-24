@@ -106,11 +106,7 @@ enum Permissions {
     }
 
     private func resume(_ center: NotificationCenter, _ name: Notification.Name) {
-        observe(center, name) { access in
-            access.open()
-            // The session dictionary can still say locked when the notification arrives.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { MainActor.assumeIsolated { access.open() } }
-        }
+        observe(center, name) { access in access.resume() }
     }
 
     private func observe(_ center: NotificationCenter, _ name: Notification.Name,
