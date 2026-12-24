@@ -139,9 +139,10 @@ export class Processes {
     });
     // Providers can reuse call IDs on later turns of one run.
     pi.on('turn_start', () => { this.outer = undefined; });
-    // Record the enclosing request before tools can append acceptance records.
-    pi.on('tool_call', (e, c) => {
-      if (e.parentToolCallId) {
+    // Pin the request before validation: a missing or invalid first tool can
+    // append a result without ever emitting tool_call.
+    pi.on('tool_execution_start', (e, c) => {
+      if (e.parentToolCallId !== undefined) {
         const outer = this.outer;
         if (outer && (outer.calls.has(e.parentToolCallId) || outer.nested?.has(e.parentToolCallId)))
           (outer.nested ??= new Set()).add(e.toolCallId);
@@ -157,7 +158,7 @@ export class Processes {
       }
     });
     pi.on('tool_execution_end', e => {
-      if (e.parentToolCallId) this.outer?.nested?.delete(e.toolCallId);
+      if (e.parentToolCallId !== undefined) this.outer?.nested?.delete(e.toolCallId);
     });
     pi.on('session_before_tree', ({ preparation }) => {
       this.starting = preparation.oldLeafId;

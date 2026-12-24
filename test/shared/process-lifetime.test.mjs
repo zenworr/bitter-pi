@@ -31,24 +31,29 @@ async function fixture(t) {
   return { session, sm, faux, run };
 }
 
-test('a nested test/1 ending before direct job_run test/1 cannot move its log off the request branch', async t => {
+for (const [scenario, first, failed] of [
+  ['a nested test/1', call('codemode', { code: 'return await tools.processes()' }, { id: 'test' }), false],
+  ['a missing tool', call('missing', {}, { id: 'test' }), true],
+  ['an invalid read', call('read', {}, { id: 'test' }), true],
+]) test(`after ${scenario}, direct job_run test/1 keeps its log on the request branch`, async t => {
   const { session, sm, faux, run } = await fixture(t);
   const base = sm.appendMessage(reply('earlier'));
   session.agent.toolExecution = 'sequential';
   faux.setResponses([reply([
-    call('codemode', { code: 'return await tools.processes()' }, { id: 'test' }),
+    first,
     call('job_run', { code: 'return "retained"' }, { id: 'test/1' }),
   ], { stopReason: 'toolUse' }), reply('done')]);
   await session.prompt('test');
   const request = sm.getBranch().find(e => e.message?.stopReason === 'toolUse');
   const results = session.messages.filter(m => m.role === 'toolResult');
-  assert.deepEqual(results.map(m => [m.toolCallId, m.isError]), [['test', false], ['test/1', false]]);
+  assert.deepEqual(results.map(m => [m.toolCallId, m.isError]), [['test', failed], ['test/1', false]]);
   const { id } = JSON.parse(results[1].content[0].text);
   const [job] = (await run('wait', { completionOf: id })).results;
   assert.match(job.output, /retained/);
   const bytes = readFileSync(job.outputFile);
   await session.navigateTree(request.id);
-  assert.equal(listing(await run('processes')).find(r => r.id === id)?.outputFile, job.outputFile);
+  const retained = listing(await run('processes')).find(r => r.id === id);
+  assert.deepEqual([retained?.outputFile, existsSync(job.outputFile)], [job.outputFile, true]);
   assert.deepEqual(readFileSync(job.outputFile), bytes);
   await session.navigateTree(base);
   assert(!existsSync(job.outputFile));
