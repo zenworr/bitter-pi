@@ -241,6 +241,19 @@ class Bus(unittest.IsolatedAsyncioTestCase):
             await self.request(A11Y + 'Action.DoAction', ref=app.ref('0'), args=[0])
         self.assertEqual(caught.exception.data, {'timedOut': True})
 
+    async def test_tree_rejects_invalid_depth_before_reading(self):
+        app = await self.app({'0': []})
+        for depth in (-1, False, True, 1.0, '1'):
+            with self.subTest(depth=depth), self.assertRaisesRegex(Failure, 'depth'):
+                await self.request('atspi.tree', ref=app.ref('0'), depth=depth)
+        self.assertEqual(app.calls, [])
+
+    async def test_tree_depth_zero_reads_only_the_root(self):
+        app = await self.app({'0': ['1'], '1': []})
+        root, = await self.request('atspi.tree', ref=app.ref('0'), depth=0)
+        self.assertEqual((root['ref'], root['childCount']), (list(app.ref('0')), 1))
+        self.assertFalse(any(method == 'GetChildren' for _, method, _ in app.calls))
+
     async def test_tree_order_depth_reads_and_cycles(self):
         app = await self.app({'0': ['1', '4'], '1': ['2', '3'], '2': [], '3': [], '4': ['5', '0'], '5': []})
         app.nulls.add('1')

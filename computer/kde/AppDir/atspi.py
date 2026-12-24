@@ -142,6 +142,8 @@ class Atspi:
         return result[0] if len(result) == 1 else result or None
 
     async def tree(self, ref=None, depth=None, get=None):
+        if depth is not None and (type(depth) is not int or depth < 0):
+            raise Failure('depth: expected a nonnegative integer')
         reads = {}
         for field, (method, *args) in (get or {}).items():
             interface, member, packed = marshal(method, args)
@@ -151,6 +153,8 @@ class Atspi:
                 raise Failure(f'get: {field} is already a node field')
             reads[field] = args[0] if interface == PROPS else interface, (interface, member, packed)
         accessible = PREFIX + 'Accessible'
+        name_args = V('(ss)', (accessible, 'Name'))
+        count_args = V('(ss)', (accessible, 'ChildCount'))
         hung, seen = set(), set()
 
         async def read(node, field, interface, member, args=None, label=None):
@@ -160,9 +164,6 @@ class Atspi:
                 node.setdefault('errors', {})[label or f'{interface}.{member}'] = str(error)
                 return error.data.get('timedOut')
 
-        def prop(node, field, name):
-            return read(node, field, PROPS, 'Get', V('(ss)', (accessible, name)), f'{accessible}.{name}')
-
         async def visit(node, below, left):
             ref = node['ref']
             if ref[0] in hung:
@@ -171,15 +172,18 @@ class Atspi:
             expand = left != 0 and ref not in seen
             seen.add(ref)
             timeouts = await asyncio.gather(
-                prop(node, 'name', 'Name'), read(node, 'role', accessible, 'GetRoleName'),
+                read(node, 'name', PROPS, 'Get', name_args, f'{accessible}.Name'),
+                read(node, 'role', accessible, 'GetRoleName'),
                 read(node, 'states', accessible, 'GetState'), read(node, 'interfaces', accessible, 'GetInterfaces'),
-                read(node, 'children', accessible, 'GetChildren') if expand else prop(node, 'childCount', 'ChildCount'))
+                read(node, 'children', accessible, 'GetChildren') if expand else
+                read(node, 'childCount', PROPS, 'Get', count_args, f'{accessible}.ChildCount'))
             # Stop scheduling an application only if none of its basic reads answered.
             if all(timeouts):
                 hung.add(ref[0])
-            interfaces = node.get('interfaces', ())
-            await asyncio.gather(*(read(node, field, *native) for field, (needs, native) in reads.items()
-                                   if needs in interfaces))
+            if reads:
+                interfaces = node.get('interfaces', ())
+                await asyncio.gather(*(read(node, field, *native) for field, (needs, native) in reads.items()
+                                       if needs in interfaces))
             if 'states' in node:
                 node['states'] = states(node['states'])
             if 'children' in node:
