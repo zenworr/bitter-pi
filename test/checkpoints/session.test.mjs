@@ -1704,6 +1704,8 @@ async function overloadedCheckpoint(t, {
       if (n === 2 && second) return second(m);
       if (n <= 2) return {
         ...assistant(m, '', usage), stopReason: 'toolUse',
+        // Pi ignores usage timestamped at or before the cut, even in the same millisecond.
+        timestamp: Math.max(Date.now(), Date.parse(getLatestCompactionEntry(f.sm.getBranch()).timestamp) + 1),
         content: [{ type: 'toolCall', id: `history-${n}`, name: n === compactTurn ? 'compact' : 'history', arguments: {} }],
       };
       return assistant(m, `result ${n}`, n === 3 && !compactTurn ? usage : 100);
@@ -1750,9 +1752,13 @@ for (const [status, error] of [[null, 'fetch failed'], [200, 'server_is_overload
 
 test('a standalone compact() still stops on handoff HTTP 429', async t => {
   const f = await overloadedCheckpoint(t, { compactTurn: 1, status: 429 });
-  const settled = [];
-  f.session.subscribe(e => { if (e.type === 'agent_settled') settled.push(e.aborted); });
+  const starts = [], settled = [];
+  f.session.subscribe(e => {
+    if (e.type === 'compaction_start') starts.push(e.reason);
+    if (e.type === 'agent_settled') settled.push(e.aborted);
+  });
   await f.session.prompt('Start.');
+  assert.deepEqual(starts, ['threshold']);
   assert.deepEqual(settled, [true]);
   assert.equal(f.handoffs.length, 1);
   assert.equal(f.sent.length, 1);
