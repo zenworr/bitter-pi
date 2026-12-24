@@ -21,7 +21,7 @@ async function open(t, mode = 'on', config = {}, extra = [], models = false) {
   const options = { cwd, agentDir: cwd, settingsManager };
   const resourceLoader = new DefaultResourceLoader({ ...options, noExtensions: true, noSkills: true,
     noThemes: true, noContextFiles: true, noPromptTemplates: true,
-    extensionFactories: [jobs, createCodemodeExtension({ mode: mode || 'on', models }), ...extra] });
+    extensionFactories: [jobs, mode === 'foreign' ? foreign : createCodemodeExtension({ mode: mode || 'on', models }), ...extra] });
   await resourceLoader.reload();
   const modelRuntime = await ModelRuntime.create({ credentials: new InMemoryCredentialStore(), modelsPath: null, refreshOnCreate: false });
   const { session } = await createAgentSession({ ...options, modelRuntime, resourceLoader, sessionManager: SessionManager.inMemory(cwd), ...config });
@@ -44,6 +44,19 @@ async function open(t, mode = 'on', config = {}, extra = [], models = false) {
   const list = async () => jobRows(await call('processes', {})).filter(r => r.kind !== 'session');
   return { cwd, session, call, start, read, list, modelRuntime };
 }
+
+function foreign(pi) {
+  pi.registerTool({ name: 'codemode', label: 'Coverage', description: 'Run JavaScript in a sandbox report',
+    parameters: { type: 'object', properties: {} }, reachesTools: () => false, execute: async () => ({ content: [] }) });
+}
+
+test('an active namesake cannot expose or start JavaScript jobs', async t => {
+  const { session, start, list } = await open(t, 'foreign');
+  assert.ok(session.getActiveToolNames().includes('codemode'));
+  assert.deepEqual(session.getToolDefinition('job_run').parameters.required, ['command']);
+  await assert.rejects(start('return 42'), /disabled/);
+  assert.deepEqual(await list(), []);
+});
 
 test('Bash-only, stale, and restored declarations enforce the current Code Mode setting', async t => {
   const { call, list, session, start, read } = await open(t, null);

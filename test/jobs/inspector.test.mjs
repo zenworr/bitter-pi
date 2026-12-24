@@ -20,9 +20,11 @@ async function fixture(...items) {
     } },
   };
   const find = id => items.find(x => x.id === id);
+  const warning = {};
   await inspect(ctx, {
     inspectItem: find,
-    inspectAll() { calls.snapshots++; return { items: items.slice() }; },
+    inspectAll() { calls.snapshots++; return { ...warning, items: items.slice() }; },
+    warning: () => warning,
     read(p) {
       calls.reads.push(p);
       return find(p.id);
@@ -41,7 +43,7 @@ async function fixture(...items) {
   const press = (...seq) => {
     for (const k of seq) view.handleInput(keys[k] ?? (k.length === 1 ? k : `tui.select.${k}`));
   };
-  return { view, items, terminal, calls, change, draw, press };
+  return { view, items, warning, terminal, calls, change, draw, press };
 }
 
 test("one row per job, active first; launch options are fixed and process stop requires confirmation", async t => {
@@ -320,4 +322,57 @@ test('the stop confirmation survives the transition into draining and can also o
   j.stop = undefined;
   f.change();
   assert.doesNotMatch(f.draw(), /x stop/);
+});
+
+test('an open job ignores unrelated transitions, but not its own expiry or a cleanup warning', async () => {
+  const f = await fixture(job('Selected', { output: 'text' }), job('Other'));
+  f.press('down', 'enter');
+  f.draw();
+  const before = f.calls.snapshots;
+  f.press('esc', 'enter');
+  assert.equal(f.calls.snapshots, before);
+  for (let n = 0; n < 50; n++) {
+    f.items.push(job(`Past${n}`, { state: 'finished', endedAt: 2000, exitCode: 0 }));
+    f.change();
+    assert.match(f.draw(), /▶ Selected/);
+  }
+  assert.equal(f.calls.snapshots, before);
+  f.press('i');
+  f.warning.warning = 'Job cleanup could not be confirmed';
+  f.change();
+  assert.match(f.draw(), /cleanup could not be confirmed/);
+  f.press('esc', 'x');
+  f.items[0].state = 'finished';
+  f.change();
+  f.press('y');
+  assert.deepEqual(f.calls.stops, []);
+  assert.equal(f.calls.snapshots, before);
+  // Returning shows the current order with the same job selected.
+  f.press('esc');
+  assert.match(f.draw(), /1 live · 51 finished +52\/52/);
+  assert.match(f.draw(), /› . Selected/);
+  assert.equal(f.calls.snapshots, before + 1);
+  f.press('enter');
+  f.items.shift();
+  f.change();
+  assert.match(f.draw(), /1 live · 50 finished +1\/51[\s\S]*› ▶ Other/);
+});
+
+test('a failed log read is shown while the job stays intact, and reopening reads again', async () => {
+  const j = job('Build', { state: 'finished', endedAt: 5000, exitCode: 0, bytes: 9, file: '/tmp/build.log',
+    outputFileError: 'Error: EMFILE', output: '' });
+  const f = await fixture(j);
+  f.press('enter');
+  assert.match(f.draw(), /✓ Build[\s\S]*Error: EMFILE[\s\S]*output unavailable/);
+  assert.doesNotMatch(f.draw(), /incomplete|no output/);
+  f.press('i');
+  assert.match(f.draw(), /\/tmp\/build\.log[\s\S]*Error: EMFILE/);
+  f.press('esc', 'esc');
+  delete j.outputFileError;
+  j.output = 'important';
+  f.press('enter');
+  assert.match(f.draw(), /important/);
+  assert.doesNotMatch(f.draw(), /EMFILE/);
+  f.press('i');
+  assert.doesNotMatch(f.draw(), /EMFILE/);
 });

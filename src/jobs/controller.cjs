@@ -156,7 +156,7 @@ function controller(pi, programTools, install) {
       } else run(j, p.command ?? '', ctx.cwd, p.timeoutSeconds, changed, done, out, p.stdin, bashEnv(ctx));
     } catch (e) {
       j.state = 'finished'; j.reason = 'start_error';
-      j.error = e && typeof e === 'object' && 'code' in e && typeof e.code === 'string' ? e.code : 'spawn failed';
+      j.error = e instanceof Error ? e.message : String(e);
       j.endedAt = Date.now();
       void out.close().then(done);
     }
@@ -286,6 +286,6 @@ function controller(pi, programTools, install) {
     changed();
   });
   return { start, read, cancel, snapshot, activity: () => ({ ...warning(), items: [...active, ...pending] }),
-    inspectItem: records.get.bind(records), inspectAll: () => ({ ...warning(), items: [...records.values()] }) };
+    warning, inspectItem: records.get.bind(records), inspectAll: () => ({ ...warning(), items: [...records.values()] }) };
 }
 module.exports = { controller };

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -78,6 +78,29 @@ test('job lifetimes report each outcome once without private content', async t =
   assert.deepEqual(of(id, 'end').map(e => e.data.reason), ['cancelled']);
   assert.doesNotMatch(JSON.stringify(seen), new RegExp(secret));
   assert.deepEqual(errors, []);
+});
+
+test('JavaScript setup and script failures agree across events, notices and collection', async t => {
+  for (const [body, code, reason, error] of [
+    [`throw Error('init broke');`, 'return 42', 'start_error', /init broke/],
+    [`pi.on('session_start', () => { throw Error('bind broke'); });`, 'return 42', 'start_error', /session_start: bind broke/],
+    [`pi.on('tool_call', () => ({ block: true, reason: 'gate closed' }));`, 'return 42', 'start_error', /gate closed/],
+    ['', `throw Error('script broke')`, 'script_error', /script broke/],
+    [`pi.on('agent_end', () => { throw Error('late broke'); });`, 'return 42', 'script_error', /agent_end: late broke/],
+  ]) {
+    const { cwd, call, wait, of } = await open(t);
+    mkdirSync(join(cwd, 'extensions'));
+    writeFileSync(join(cwd, 'extensions/job.js'), `export default function(pi) { ${body} }`);
+    const { id } = await call('job_run', { code, notify: true });
+    const { message } = await call('wait', { messageFrom: id, timeout_ms: 10000 });
+    assert.equal(message.completion.reason, reason, JSON.stringify(message));
+    const row = await wait(id);
+    assert.equal(row.reason, reason);
+    assert.match(row.error, error);
+    assert.equal(message.completion.error, row.error);
+    if (reason === 'script_error') assert.match(row.output, code === 'return 42' ? /42$/ : /script broke/);
+    assert.deepEqual(of(id, 'end').map(e => e.data.reason), [reason]);
+  }
 });
 
 test('starts are synchronous and ends precede their aggregate change', async t => {

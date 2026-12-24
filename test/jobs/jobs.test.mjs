@@ -218,6 +218,7 @@ test("failed launch becomes a terminal result", async (t) => {
   const r = await p.end(id);
   assert.equal(r.reason, "start_error");
   assert.match(r.error, /ENOENT/);
+  assert.ok(r.error.includes(join(p.cwd, "missing")));
   assert.equal(await p.warm(), undefined);
 });
 
@@ -336,6 +337,20 @@ test('stopping a job signals the group before closing stdin can wake a reader', 
   assert.equal(result.signal, 'SIGKILL');
 });
 
+test('queued input stays ordered and interrupting a send does not retract it', async t => {
+  const p = await setup(t);
+  const id = await p.start('until test -e go; do sleep .01; done; cat', { stdin: true });
+  const controller = new AbortController();
+  const data = 'x'.repeat(1 << 20);
+  const pending = p.send(id, data, controller.signal);
+  controller.abort();
+  await assert.rejects(pending, /input may still be delivered/i);
+  const next = Promise.all([p.send(id, 'end'), p.send(id, null)]);
+  await writeFile(join(p.cwd, 'go'), '');
+  await next;
+  assert.equal(await readFile((await p.end(id)).outputFile, 'utf8'), data + 'end');
+});
+
 test('closing stdin early and killing a blocked writer do not hang or abort the host', async t => {
   const p = await setup(t);
   const early = await p.start('exec 0<&-; printf closed; exec sleep 20', { stdin: true });
@@ -343,9 +358,9 @@ test('closing stdin early and killing a blocked writer do not hang or abort the 
   await assert.rejects(p.send(early, 'input'), /accept|EPIPE|closed/);
   const slow = await p.start('exec sleep 20', { stdin: true });
   const write = assert.rejects(p.send(slow, 'x'.repeat(8 << 20)));
-  await assert.rejects(p.send(slow, 'more'), /full/);
+  const next = assert.rejects(p.send(slow, 'more'));
   await p.cancel(slow);
-  await write;
+  await Promise.all([write, next]);
   assert.equal((await p.end(slow)).reason, 'cancelled');
 });
 
@@ -353,6 +368,7 @@ test('synchronous spawn failures close the log and leave usable records', async 
   const p=await setup(t);
   const failed=await p.end(await p.start('echo \0'));
   assert.equal(failed.reason,'start_error');
+  assert.match(failed.error, /null bytes/i);
   assert.equal(failed.startedAt,undefined);
   assert.equal((await stat(failed.outputFile)).size,0);
 });

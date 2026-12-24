@@ -1,6 +1,6 @@
 'use strict';
 const { spawn } = require('node:child_process');
-const { mkdtempSync, writeFileSync, rmSync } = require('node:fs');
+const { existsSync, mkdtempSync, writeFileSync, rmSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { appendTail } = require('./output.cjs');
@@ -77,9 +77,8 @@ function run(j, command, cwd, timeout, onChange, onDone, out, input = false, env
       signal?.throwIfAborted();
       if (!pipe.writable) throw Error('Bash input is closed.');
       if (text === null) { closed(); pipe.end(); return; }
-      if (pipe.writableNeedDrain) throw Error('Bash input is full. Retry after the preceding write.');
       await new Promise((resolve, reject) => {
-        const abort = () => reject(signal?.reason);
+        const abort = () => reject(Error('Interrupted. The input may still be delivered.'));
         signal?.addEventListener('abort', abort, { once: true });
         pipe.write(text, 'utf8', error => {
           signal?.removeEventListener('abort', abort);
@@ -150,7 +149,7 @@ function run(j, command, cwd, timeout, onChange, onDone, out, input = false, env
   child.once('error', (/** @type {NodeJS.ErrnoException} */ e) => {
     removeScript();
     reason = 'start_error';
-    j.error = e.code ?? 'spawn failed';
+    j.error = e.code === 'ENOENT' && !existsSync(cwd) ? e.message + ': missing working directory ' + cwd : e.message;
   });
   child.once('exit', () => {
     j.write = undefined;

@@ -1,5 +1,5 @@
 'use strict';
-const { Type: T, processCard } = require('./host.cjs');
+const { Type: T, processCard, isCodeMode } = require('./host.cjs');
 const { controller } = require('./controller.cjs');
 const { clean, report } = require('./notices.cjs');
 /** @import { ExtensionAPI, ToolDefinition } from '@earendil-works/pi-coding-agent' */
@@ -46,7 +46,7 @@ function install(pi, c, caller) {
   let enabled = false, active = false, bound = false;
   const run = definition(c, caller);
   run.prepareLoadout = ({ declared }) => {
-    active = declared.some(t => t.name === 'codemode');
+    active = declared.some(t => t.name === 'codemode') && isCodeMode(pi.getAllTools().find(t => t.name === 'codemode'));
     if (bound && enabled !== active) queueMicrotask(refresh);
     return undefined;
   };
@@ -56,7 +56,7 @@ function install(pi, c, caller) {
     try { names = pi.getActiveTools(); }
     catch { return; }
     if (!names.includes('job_run')) return;
-    enabled = names.includes('codemode');
+    enabled = active;
     pi.registerTool(enabled ? { ...run, description: scriptDescription, parameters: both } : run);
     if (pi.getActiveTools().some(name => !names.includes(name))) pi.setActiveTools(names);
   }
