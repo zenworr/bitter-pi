@@ -81,7 +81,8 @@ test('branch membership covers retired senders and manager anchors without index
   const sender = { id: 'retired', anchor: 'old' };
   hub.root.box.post(sender, { input: 'saved' });
   let entries = [{ id: 'other' }, { id: 'agent' }, { id: 'job' }], path;
-  sm.getBranch = () => entries;
+  let scans = 0;
+  sm.getBranch = () => { scans++; return entries; };
   hub.agents = { *anchors() { yield 'agent'; }, restore(_, branch, ids) { assert.equal(branch, entries); path = ids; } };
   hub.jobs = { *anchors() { yield 'job'; }, navigate(ids) { assert.equal(ids, path); } };
   await emit('session_tree');
@@ -90,6 +91,7 @@ test('branch membership covers retired senders and manager anchors without index
   entries = [...entries, { id: 'old' }];
   await emit('session_tree');
   assert.equal(hub.root.box.first().source, sender);
+  assert.equal(scans, 2); // One ordered replay per switch; anchors reuse it.
   hub.agents = undefined;
   sm.getBranch = () => assert.fail('jobs alone must not materialize a branch');
   sm.getLeafEntry = () => ({ id: 'job', parentId: 'old' });
@@ -128,15 +130,16 @@ test('opaque IDs with slashes are not parents: use Pi nested-call events for his
   sm.getLeafEntry = () => ({ type: 'message', id: 'request', message: { role: 'assistant', content: [{ type: 'toolCall', id: 'a/b' }] } });
   sm.getLeafId = () => 'later';
   await emit('tool_call', { toolCallId: 'a/b' });
-  const nested = { toolName: 'history', toolCallId: 'a/b/1', parentToolCallId: 'a/b' };
+  const nested = { input: {}, toolName: 'history', toolCallId: 'a/b/1', parentToolCallId: 'a/b' };
   await emit('tool_execution_start', nested);
   await emit('tool_call', nested);
   assert.equal(hub.position('a/b/1'), 'request');
   assert.equal(hub.position('a/1'), 'later');
-  const result = await tools.history.execute('a/b/1', {});
+  const result = await tools.history.execute('a/b/1', nested.input);
   assert.deepEqual(result.content, []);
   assert.deepEqual(result.structuredContent, { path: 'a/b', count: 'a/b'.length });
   await emit('tool_execution_end', nested);
+  assert.equal(hub.position('a/b/1'), 'later');
   await emit('turn_start');
   const previous = sm.getLeafEntry();
   sm.getLeafEntry = () => ({ ...previous, id: 'next-turn' });

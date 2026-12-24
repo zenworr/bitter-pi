@@ -105,7 +105,7 @@ export class Processes {
   private readonly senders = new WeakMap<Lineage, string>();
   private starting?: string | null;
   private checked?: { leaf: string | null; moved: boolean };
-  private outer?: { entry: string; calls: Set<string> };
+  private outer?: { entry: string; calls: Set<string>; nested?: Set<string> };
   private sessionName?: string;
   private createdAt?: number;
   private closed = false;
@@ -142,7 +142,9 @@ export class Processes {
     // Record the enclosing request before tools can append acceptance records.
     pi.on('tool_call', (e, c) => {
       if (e.parentToolCallId) {
-        if (this.outer?.calls.has(e.parentToolCallId)) this.outer.calls.add(e.toolCallId);
+        const outer = this.outer;
+        if (outer && (outer.calls.has(e.parentToolCallId) || outer.nested?.has(e.parentToolCallId)))
+          (outer.nested ??= new Set()).add(e.toolCallId);
         return;
       }
       if (this.outer?.calls.has(e.toolCallId)) return;
@@ -155,7 +157,7 @@ export class Processes {
       }
     });
     pi.on('tool_execution_end', e => {
-      if (e.parentToolCallId) this.outer?.calls.delete(e.toolCallId);
+      if (e.parentToolCallId) this.outer?.nested?.delete(e.toolCallId);
     });
     pi.on('session_before_tree', ({ preparation }) => {
       this.starting = preparation.oldLeafId;
@@ -180,10 +182,8 @@ export class Processes {
       this.delivery.schedule();
       await Promise.all([cleanup, history, this.files.reset()]);
     });
-    pi.on('agent_end', () => {
-      this.outer = undefined;
-      return this.files.reset();
-    });
+    pi.on('agent_end', () => { this.outer = undefined; });
+    pi.on('agent_settled', () => this.files.reset());
     const release = onDispose(pi, id, () => {
       this.root.done = true; // Direct SDK disposal skips the shutdown drain.
       void close().catch(console.error);
@@ -233,7 +233,7 @@ export class Processes {
   }
   position(call: string) {
     const outer = this.outer;
-    return outer?.calls.has(call) ? outer.entry : (this.ctx.sessionManager.getLeafId?.() ?? null);
+    return outer && (outer.calls.has(call) || outer.nested?.has(call)) ? outer.entry : (this.ctx.sessionManager.getLeafId?.() ?? null);
   }
   check(who: Lineage) {
     if (this.closed || !who || who.done || who.cancelled || who.away || this.moved())
