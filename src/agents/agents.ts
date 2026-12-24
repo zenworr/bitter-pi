@@ -34,6 +34,7 @@ export class Agents {
   pending = new Set<Job>();
   private slots = 0;
   private settling = 0;
+  private publishingEnd = false;
   private launchTurn = launchTurns();
   private queue = new Map<Job, () => void>();
   private closing = false;
@@ -141,7 +142,7 @@ export class Agents {
   private hasWork() { return !!(this.active.size || this.settling); }
   private released(notice = false) {
     // The hub can discard notices before our own SDK disposal callback.
-    if (this.closing || this.hub.root.box?.closed) return;
+    if (this.closing || this.hub.root.box?.closed || this.publishingEnd) return;
     this.watch();
     // Execution can stop long before a parked notice is delivered. Signal
     // both the end of execution and the final notice drain, not every receipt.
@@ -252,10 +253,12 @@ export class Agents {
       if (j.lineage.away) this.stop(j, 'session_end');
       this.slots++;
       void this.execute(j, ctx, a.prompt, old, parentPrompt).catch(error => {
-        j.error = errorText(error); j.status = 'error'; j.settled = true;
+        j.error = j.error ? j.error + '; ' + errorText(error) : errorText(error);
+        j.status = 'error'; j.settled = true;
       }).finally(() => {
         this.slots--;
-        if (owner && !owner.program) owner.delegates.delete(j);
+        // A stopped delegate can still add to the owner's lifetime total.
+        if (owner && !owner.program && !j.abandoned) owner.delegates.delete(j);
         // A waiting caller can consume the notice inside finish(). Keep this
         // invocation active until then so idle cannot overtake its end.
         if (j.notify && !this.closing && !j.stoppedByCaller && !j.lineage.cancelled) {
@@ -270,7 +273,10 @@ export class Agents {
         parent.box?.changed?.();
         this.hub.root.box?.changed?.();
         done.resolve();
-        this.lifecycle('end', j);
+        // An end listener can synchronously collect the last pending notice.
+        this.publishingEnd = true;
+        try { this.lifecycle('end', j); }
+        finally { this.publishingEnd = false; }
         this.released();
         this.admit();
         this.refresh();
@@ -314,7 +320,6 @@ export class Agents {
       }, text, {
         ready: () => { if (j.sessionFile) this.records.save(j); this.refresh(); },
         usage: (usage, provider, model) => {
-          if (j.settled) return;
           j.ownUsage = add(j.ownUsage, usage);
           for (let r: Owner | undefined = j; r && !r.program; r = r.owner) r.usage = add(r.usage, usage);
           if (!this.settings.reportUsage || (!usage.totalTokens && !usage.cost.total)) return;
@@ -325,7 +330,17 @@ export class Agents {
         },
       });
     } catch (error) { if (!signal.aborted) j.error = errorText(error); }
-    if (charges.size) this.records.report(j, charges.values());
+    const report = () => {
+      if (!charges.size) return;
+      try { this.records.report(j, charges.values()); }
+      catch (error) {
+        const message = 'Recording agent usage: ' + errorText(error);
+        j.error = j.error ? j.error + '; ' + message : message;
+      }
+      // An append may have succeeded before throwing. Never replay this batch.
+      charges.clear();
+    };
+    report();
     const children = [...j.delegates];
     for (const k of children) if (!k.settled) this.stop(k, 'owner_end');
     if (children.some(k => !k.settled || k.abandoned)) {
@@ -343,10 +358,12 @@ export class Agents {
     if (j.abandoned) {
       this.settling++;
       j.abandoned = j.abandoned.then(() => {
+        report();
+        if (j.owner && !j.owner.program) j.owner.delegates.delete(j);
         const leaf = j.sessionLeaf;
         j.sessionLeaf = j.session?.sessionManager.getLeafId() ?? leaf;
         // Descendants can report final usage after their parent was stopped.
-        if (this.jobs.get(j.id) === j && (children.length || (j.sessionFile && leaf !== j.sessionLeaf)))
+        if (this.jobs.get(j.id) === j && (children.length || leaf !== j.sessionLeaf))
           this.records.save(j);
       }).catch(e => this.ctx?.ui.notify(errorText(e), 'warning')).finally(() => { this.settling--; j.abandoned = undefined; this.released(); });
     }

@@ -3,8 +3,7 @@ import { createEventBus } from '@earendil-works/pi-coding-agent';
 import { expect, it, vi } from 'vitest';
 import { agentCall, start, collect, execute, toolResults, firstUserText, isSubagentContext, project, runPrintMode } from './helpers/print-mode-runner.ts';
 
-function probe() {
-  const eventBus = createEventBus();
+function probe(eventBus = createEventBus()) {
   function status() {
     let reply: unknown;
     eventBus.emit('bitter-pi:agents:status', (value: unknown) => { reply = value; });
@@ -17,6 +16,26 @@ function probe() {
   return { eventBus, status, events };
 }
 const task = (prompt: string, subagent_type = 'general-purpose') => ({ prompt, description: prompt, subagent_type });
+
+it.each(['first', 'last'])('publishes idle after every end observer when the %s observer collects synchronously', async order => {
+  const eventBus = createEventBus();
+  let collected: ReturnType<typeof collect> | undefined;
+  const listen = () => eventBus.on('bitter-pi:agents:end', data => {
+    collected = collect(parent, (data as { id: string }).id);
+  });
+  if (order === 'first') listen();
+  const { events, status } = probe(eventBus);
+  if (order === 'last') listen();
+  const { parentSession: parent } = await runPrintMode({ eventBus, respond: () => 'answer' });
+  const idle = Promise.withResolvers<void>();
+  eventBus.on('bitter-pi:agents:idle', () => idle.resolve());
+  await execute(parent, 'agent_run', task('test'));
+  await idle.promise;
+  expect(await collected).toMatchObject({ result: 'answer' });
+  expect(events.map(e => e.phase)).toEqual(['start', 'end', 'idle']);
+  expect(events[1].status).toEqual({ running: false, busy: order === 'last' });
+  expect(status()).toEqual({ running: false, busy: false });
+});
 
 it('pairs queued cancellation and completion with synchronous busy snapshots', async () => {
   const { eventBus, status, events } = probe();

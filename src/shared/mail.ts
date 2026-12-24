@@ -48,7 +48,9 @@ export class Inbox {
   private order = 0;
   readonly bare = new Set<() => void>();
   steering?: () => boolean;
-  wake?: () => void;
+  wake?: (pending: boolean) => void;
+  occupied?: () => void;
+  private visible = false;
   changed?: () => void;
   closed = false;
 
@@ -93,8 +95,20 @@ export class Inbox {
       if (!next) break;
       next[0]();
     }
-    if (this.wake && this.first()) this.wake();
+    this.refresh(true);
     this.changed?.();
+  }
+  // Only the root observes occupancy. A waiting reader may already have
+  // consumed the letter synchronously, without leaving any pending mail.
+  refresh(posted = false) {
+    if (this.closed || !(this.wake || this.occupied)) return;
+    const visible = !!this.first();
+    if (this.visible !== visible) {
+      this.visible = visible;
+      this.occupied?.();
+      if (!visible) this.wake?.(false);
+    }
+    if (posted && visible) this.wake?.(true);
   }
   remove(item: Letter, sent = true) {
     if (!this.queued.delete(item)) return;
@@ -107,11 +121,12 @@ export class Inbox {
       item.receipt(sent);
       release(item.source);
     }
+    this.refresh();
   }
   close() {
     if (this.closed) return;
     this.closed = true;
-    this.wake = undefined;
+    this.wake = this.occupied = undefined;
     for (const item of this.queued) {
       // Only a job's completion travels up the original chain. Ordinary mail
       // and an agent's own delegates belong to this particular invocation.

@@ -48,7 +48,8 @@ export function address(post: (from: string, input: string) => void, warn: (erro
     }
     server.close();
     for (const socket of clients) socket.destroy();
-    rmdirSync(dir);
+    try { rmdirSync(dir); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') warn(error); }
   }
   if (!hooks.active.size) {
     Reflect.set(process, key, hooks);

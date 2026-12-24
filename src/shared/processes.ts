@@ -41,6 +41,8 @@ const outcome = {
   reason: Type.Optional(Type.String()),
   output: Type.Optional(Type.String()),
   outputFile: Type.Optional(Type.String()),
+  outputFileError: Type.Optional(Type.String()),
+  signal: Type.Optional(Type.Union([Type.String(), Type.Null()])),
   exitCode: Type.Optional(Type.Union([Type.Integer(), Type.Null()])),
   truncated: Type.Optional(Type.Boolean()),
   outputIncomplete: Type.Optional(Type.Boolean()),
@@ -106,8 +108,7 @@ export class Processes {
   private readonly senders = new WeakMap<Lineage, string>();
   private starting?: string | null;
   private checked?: { leaf: string | null; moved: boolean };
-  private outer?: { entry: string; calls: Set<string> };
-  private sessionName?: string;
+  private outer?: { entry: string; calls: Set<string>; nested?: Set<string> };
   private createdAt?: number;
   private closed = false;
   private readonly socket?: string;
@@ -117,7 +118,6 @@ export class Processes {
     const sm = ctx.sessionManager;
     const id = sm.getSessionId();
     this.root = { id, depth: 0, anchor: null, box: new Inbox(), allowedSubagents: 'all' };
-    this.sessionName = sm.getSessionName?.();
     const time = sm.getHeader?.()?.timestamp;
     if (time) this.createdAt = Date.parse(time);
     this.delivery = delivery(pi, () => this.root.box, {
@@ -143,7 +143,9 @@ export class Processes {
     // Record the enclosing request before tools can append acceptance records.
     pi.on('tool_call', (e, c) => {
       if (e.parentToolCallId) {
-        if (this.outer?.calls.has(e.parentToolCallId)) this.outer.calls.add(e.toolCallId);
+        const outer = this.outer;
+        if (outer && (outer.calls.has(e.parentToolCallId) || outer.nested?.has(e.parentToolCallId)))
+          (outer.nested ??= new Set()).add(e.toolCallId);
         return;
       }
       if (this.outer?.calls.has(e.toolCallId)) return;
@@ -156,7 +158,7 @@ export class Processes {
       }
     });
     pi.on('tool_execution_end', e => {
-      if (e.parentToolCallId) this.outer?.calls.delete(e.toolCallId);
+      if (e.parentToolCallId) this.outer?.nested?.delete(e.toolCallId);
     });
     pi.on('session_before_tree', ({ preparation }) => {
       this.starting = preparation.oldLeafId;
@@ -178,13 +180,12 @@ export class Processes {
         if (line.box) for (const { source } of line.box.queued) source.away = !!source.anchor && !path.has(source.anchor);
       }
       for (const check of this.moves) check();
+      this.root.box?.refresh();
       this.delivery.schedule();
       await Promise.all([cleanup, history, this.files.reset()]);
     });
-    pi.on('agent_end', () => {
-      this.outer = undefined;
-      return this.files.reset();
-    });
+    pi.on('agent_end', () => { this.outer = undefined; });
+    pi.on('agent_settled', () => this.files.reset());
     const release = onDispose(pi, id, () => {
       this.root.done = true; // Direct SDK disposal skips the shutdown drain.
       void close().catch(console.error);
@@ -234,7 +235,7 @@ export class Processes {
   }
   position(call: string) {
     const outer = this.outer;
-    return outer?.calls.has(call) ? outer.entry : (this.ctx.sessionManager.getLeafId?.() ?? null);
+    return outer && (outer.calls.has(call) || outer.nested?.has(call)) ? outer.entry : (this.ctx.sessionManager.getLeafId?.() ?? null);
   }
   check(who: Lineage) {
     if (this.closed || !who || who.done || who.cancelled || who.away || this.moved())
@@ -246,7 +247,7 @@ export class Processes {
     return {
       id: this.root.id,
       parentId: null,
-      name: this.sessionName,
+      name: ctx.sessionManager.getSessionName?.(),
       kind: 'session',
       socket: this.socket,
       createdAt: this.createdAt,
