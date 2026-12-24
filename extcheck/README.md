@@ -83,7 +83,7 @@ TMPDIR=/var/tmp pi-extcheck . --scenario stress
 | `soak` | Up to 112 generations of 50 agents, with earlier agents still available to resume. |
 | `archive-churn-stress` | 12,000 saved sessions shared between profiles. |
 | `history-branches-stress` | 50,000 exchanges (200,000 entries) before the branch point. |
-| `compactions-stress` | 1,800 prior compactions and 300 more in one process. |
+| `compactions-stress` | 1,800 prior compactions, repeated native cuts in one process and a cold reopen. |
 | `browser-stress` | 100 agents, a million debugger events and a 48 MiB response. |
 | `computer-stress` | 100 agents, 200 connections and a 32,768-node accessibility tree. |
 | `events-sustained` | Three bursts of up to 200 jobs and 20 agents each. |
