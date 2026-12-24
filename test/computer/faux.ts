@@ -6,7 +6,9 @@ export default function (pi) {
   const used = [];
   pi.events.on('bitter-pi:computer:used', event => { used.push(event); });
   const faux = fauxProvider();
-  const call = (name, args) => reply(fauxToolCall(name, args), { stopReason: 'toolUse' });
+  // Provider IDs are opaque: even direct calls can look like Pi's nested IDs.
+  let sequence = 0;
+  const call = (name, args) => reply(fauxToolCall(name, args, { id: `provider/${++sequence}` }), { stopReason: 'toolUse' });
   const code = `
     const doc = JSON.stringify(await api('computer'));
     const [shot, tree] = await Promise.all([

@@ -118,7 +118,16 @@ export default function computer(pi: ExtensionAPI) {
   const temp = (name: string) => join((dir ??= privateDir('computer')), name);
   const record = (data: string | Buffer) => { if (events !== undefined) writeFileSync(events, data); };
 
+  // Provider IDs are opaque. Consume Pi's parent marker at execution, or
+  // discard it on ID reuse or run cleanup if validation or a hook blocked the call.
+  const nestedCalls = new Set<string>();
+  pi.on('tool_execution_start', e => {
+    if (e.toolName !== 'computer') return;
+    if (e.parentToolCallId !== undefined) nestedCalls.add(e.toolCallId);
+    else nestedCalls.delete(e.toolCallId);
+  });
   function cleanup() {
+    nestedCalls.clear();
     const reason = Error('Run ended');
     generation++;
     shared?.close(reason);
@@ -231,7 +240,7 @@ export default function computer(pi: ExtensionAPI) {
     parameters,
     outputSchema: Type.Unknown(),
     async execute(call, { method, params, file, timeoutMs }, signal, _update, ctx) {
-      const nested = /\/\d+$/.test(call); // Pi gives nested calls the ID <caller>/<n>.
+      const nested = nestedCalls.delete(call);
       const sessionId = ctx.sessionManager.getSessionId();
       let outcome = 'ok';
       try {
