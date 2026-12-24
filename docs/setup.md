@@ -29,7 +29,7 @@ In interactive Pi on the desktop, type the command for the access you want:
 
 | Command | What happens |
 | --- | --- |
-| [`/computer`](computer.md#open-bitter-computer) | Opens Bitter Computer. In its window, choose a duration and turn on **Desktop access**. |
+| [`/computer`](computer.md#open-bitter-computer) | Opens Bitter Computer. In its window, choose a duration and turn on **Desktop access**. On Linux, KDE or GNOME may then ask which screens to share. |
 | [`/browser`](browser.md#installing-bitter-browser) | Registers the Bitter Browser helper. Follow the printed instructions to load the extension in your browser. Then choose a duration and turn on **Browser access** in its popup. |
 
 ### Without Pi on the desktop

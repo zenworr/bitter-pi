@@ -1,8 +1,13 @@
 # Use a desktop from a remote Pi session
 
-On the **graphical desktop** you want Pi to use, set up [Computer](computer.md), [Browser](browser.md) or both. Install the corresponding extensions on the machine running Pi, called the **Pi host**. You don’t need a graphical session there.
+**Only connect to a host you trust.** Anyone who can reach a forwarded socket can use that tool while access is on, including other programs running under your remote account.
 
-The desktop needs Node.js 24 or later, Git and OpenSSH 8.7 or later, but not Pi. [Set up the helpers without Pi](setup.md#without-pi-on-the-desktop) if necessary.
+## Set up both machines
+
+- **Pi host** (where Pi runs): [Install Bitter Pi](../README.md#installation) with Browser, Computer or both enabled. You don’t need a graphical session there.
+- **Desktop** (where you browse or share screens): Set up [Bitter Browser](browser.md#installing-bitter-browser) or [Bitter Computer](computer.md#open-bitter-computer) in your graphical session. You need Node.js 24 or later, Git and OpenSSH 8.7 or later, but [not Pi](setup.md#without-pi-on-the-desktop).
+
+## Connect from the desktop
 
 In a terminal on the desktop, run this command. Replace `HOST` with the SSH destination you normally use to reach the account running Pi, such as `dev` or `alex@dev`:
 
@@ -12,9 +17,15 @@ npx --allow-git=root github:zenworr/bitter-pi connect HOST
 
 To forward just one tool, append `computer` or `browser`. From a checkout, you can [run `bitter-pi` with Node.js](setup.md#running-bitter-pi-commands) instead.
 
-Leave the command running. When you’re ready, turn on **Desktop access** in Bitter Computer or **Browser access** in the Bitter Browser popup, both on the desktop. You can run `connect` before turning them on. After you turn on **Desktop access** on Linux, KDE or GNOME [may ask which screens to share](computer.md#turn-access-on-and-off) on the desktop, not on the Pi host. **Anyone who can reach a forwarded socket can use that tool while it’s on**, including other programs running under your remote account. Only connect to a host you trust.
+**Leave the command running.** You can connect before turning on access. When you’re ready, use the switch on the desktop:
 
-To disconnect, press **Ctrl+C** in the desktop terminal running `connect`. This doesn’t turn either switch off or disconnect local clients. To stop access immediately, turn off **Desktop access** in Bitter Computer or **Browser access** in the Bitter Browser popup. This disconnects everyone using that tool, including local clients. If you force-kill only the `connect` command, SSH can keep running and an already connected client can keep its access.
+- **Bitter Browser popup:** Turn on **Browser access**.
+- **Bitter Computer:** Turn on **Desktop access**. On Linux, KDE or GNOME [may ask which screens to share](computer.md#turn-access-on-and-off) on the desktop, not on the Pi host.
+
+## Disconnect
+
+- **To stop remote forwarding**, press **Ctrl+C** in the desktop terminal running `connect`. This leaves both switches and local clients alone. If you force-kill only `connect`, SSH can keep running and an already connected client can keep its access.
+- **To disconnect everyone**, including local clients, turn off **Desktop access** in Bitter Computer or **Browser access** in the Bitter Browser popup for the tool you want to stop.
 
 ## What Pi connects to
 

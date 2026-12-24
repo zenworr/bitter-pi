@@ -38,7 +38,15 @@ Archive stores its cache in `~/.cache/pi-global-memory/`, or `$XDG_CACHE_HOME/pi
 
 ## Exclusions
 
-Find the current Pi session ID with `/session`. For ID `abc`, enter `pi:abc`, not `abc`. For older sessions or other applications, use the `session` field from an existing export. Create `~/.config/pi-global-memory/exclude.json` (or `$XDG_CONFIG_HOME/pi-global-memory/exclude.json` if you set `XDG_CONFIG_HOME`):
+**Before your first export**, use an existing Pi session name or OpenCode title, or look up the session ID locally. For the current Pi session, run `/session`. For a [saved JSONL file](#data-locations), check its first record:
+
+| Application | Session ID |
+| --- | --- |
+| Pi | `id` in the session header |
+| Claude Code | `sessionId`, otherwise the filename without `.jsonl` |
+| Codex | `payload.id` or `payload.session_id` in `session_meta`, otherwise the filename without `.jsonl` |
+
+For Pi session ID `abc`, enter `pi:abc`, not `abc`. Create `~/.config/pi-global-memory/exclude.json` (or `$XDG_CONFIG_HOME/pi-global-memory/exclude.json` if you set `XDG_CONFIG_HOME`):
 
 ```json
 {
