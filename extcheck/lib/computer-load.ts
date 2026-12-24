@@ -88,7 +88,7 @@ export function computerLoad({ load, ...options }: Options): Scenario {
         const from = Date.now(), siblings = Array.from({length:${batches}}, (_, i) => send('sibling-' + i, 10000));
         const stalled = await Promise.all([send('stall', 100), ...siblings]);
         const survived = await read.then(nodes => nodes.length, message), again = await send('after-stall', 5000), recovery = Date.now() - from;
-        const lost = await Promise.all([${computer({ method: 'atspi.drop', timeoutMs: 0 })}.catch(message), ${computer({ method: 'atspi.tree', params: { depth: 0 }, timeoutMs: 10000 })}.catch(message)]);
+        const lost = await Promise.all([${computer({ method: 'atspi.drop', timeoutMs: 10000 })}.catch(message), ${computer({ method: 'atspi.tree', params: { depth: 1 }, timeoutMs: 10000 })}.catch(message)]);
         const back = await ${computer({ method: 'ping' })}, at = Date.now();
         return {at, back, survived, again, recovery, lost, stalled: [stalled[0], ...new Set(stalled.slice(1))], still: await send('after-drop', 5000),
           log: ${JSON.stringify(got.log)}, team: done.slice(0, -1).map(r => r.result), job: done.at(-1).output};`);
