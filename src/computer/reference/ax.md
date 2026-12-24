@@ -75,7 +75,7 @@ Errors from macOS are `{ message, code, name }`, for example `-25204` and `kAXEr
 - `kAXErrorAPIDisabled`: Bitter Computer has no accessibility permission. This applies to every method on this page.
 - `kAXErrorInvalidUIElement`: the element no longer exists.
 
-Calls to one application run one at a time. Tree errors describe the calls that failed.
+Calls to one application run one at a time. A `kAXErrorCannotComplete` that reaches the native five-second deadline ends the tree read or subscription request with that error. Earlier registrations may still deliver events. Faster failures apply only to the call that failed.
 
 ## Common names
 

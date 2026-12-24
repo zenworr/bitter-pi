@@ -29,6 +29,17 @@ private func failure(_ error: AXError, acts: Bool = false) -> Failure {
     return Failure(describe(error), data)
 }
 
+private let axTimeout = 5
+
+// A fast cannotComplete can be local to one element. At the native deadline,
+// end this bulk request rather than spending another timeout on every sibling.
+private func bulkCall(_ call: () -> AXError) throws -> AXError {
+    let start = ContinuousClock.now
+    let error = call()
+    if error == .cannotComplete, start.duration(to: .now) >= .seconds(axTimeout) { throw failure(error) }
+    return error
+}
+
 /// AX calls block until the application answers. Each application has its own serial queue, so an
 /// unresponsive one delays only itself and never the main thread.
 final class Targets: @unchecked Sendable {
@@ -69,7 +80,7 @@ extension Targets {
                   add: @escaping (String) -> AXError) async throws -> [(String, AXError)] {
         var failures: [(String, AXError)] = []
         for name in notifications {
-            let error = try await run(element, lease) { add(name) }
+            let error = try await run(element, lease) { try bulkCall { add(name) } }
             if error != .success, error != .notificationAlreadyRegistered { failures.append((name, error)) }
         }
         return failures
@@ -198,7 +209,7 @@ struct AXNode {
         if !names.isEmpty {
             var values: CFArray?
             try lease.check()
-            let error = AXUIElementCopyMultipleAttributeValues(element, names as CFArray, [], &values)
+            let error = try bulkCall { AXUIElementCopyMultipleAttributeValues(element, names as CFArray, [], &values) }
             if error == .success {
                 node.fill(names, (values as NSArray? ?? []).map { $0 as CFTypeRef }, expand: expand)
             } else {
@@ -208,7 +219,7 @@ struct AXNode {
         if !expand {
             var count: CFIndex = 0
             try lease.check()
-            let error = AXUIElementGetAttributeValueCount(element, children as CFString, &count)
+            let error = try bulkCall { AXUIElementGetAttributeValueCount(element, children as CFString, &count) }
             switch error {
             case .success: node.childCount = count
             case .noValue, .attributeUnsupported: node.childCount = 0
@@ -218,7 +229,7 @@ struct AXNode {
         if actions {
             var names: CFArray?
             try lease.check()
-            let error = AXUIElementCopyActionNames(element, &names)
+            let error = try bulkCall { AXUIElementCopyActionNames(element, &names) }
             if error == .success {
                 node.actions = names as? [String] ?? []
             } else {
@@ -320,9 +331,6 @@ struct AXTree {
         var observations: [pid_t: Observation] = [:]
     }
 
-    /// How long one call waits for an application, in seconds.
-    static let timeout: Float = 5
-
     private let targets = Targets()
     private var connections: [ObjectIdentifier: Connection] = [:]
 
@@ -331,7 +339,7 @@ struct AXTree {
     init(trusted: @escaping () -> Bool = { Permissions.accessibility }) {
         self.trusted = trusted
         // On the system-wide element this applies to the whole process.
-        AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), Accessibility.timeout)
+        AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), Float(axTimeout))
     }
 
     func capabilities() -> [String: Any] {

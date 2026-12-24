@@ -235,13 +235,16 @@ export default function computer(pi: ExtensionAPI) {
         }
         if (subscribes(method)) return output({ ...result as object, path: temp('events.jsonl') });
         if (nested && !file) return output(result);
-        const tree = (method === 'atspi.tree' || method === 'ax.tree') && Array.isArray(result);
-        const text = file && tree ? '' : JSON.stringify(result);
+        if ((method === 'atspi.tree' || method === 'ax.tree') && Array.isArray(result)) {
+          const rows = result.map(item => JSON.stringify(item));
+          // The JSON array adds two brackets and a comma between rows.
+          if (!file && rows.reduce((bytes, row) => bytes + Buffer.byteLength(row) + 1, 1) <= DEFAULT_MAX_BYTES)
+            return output(result, `[${rows.join(',')}]`);
+          return output({ path: save(`${++sequence}.jsonl`, rows.length ? rows.join('\n') + '\n' : '') });
+        }
+        const text = JSON.stringify(result);
         if (!file && Buffer.byteLength(text) <= DEFAULT_MAX_BYTES) return output(result, text);
-        const path = tree
-          ? save(`${++sequence}.jsonl`, result.map(item => JSON.stringify(item) + '\n').join(''))
-          : save(`${++sequence}.json`, text);
-        return output({ path });
+        return output({ path: save(`${++sequence}.json`, text) });
       } catch (e) {
         outcome = signal?.aborted ? 'cancelled' : e instanceof DOMException && e.name === 'TimeoutError' ? 'timeout' : 'error';
         throw e;

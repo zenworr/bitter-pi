@@ -4,7 +4,7 @@ OUT = $(abspath ../../.cache/kde)
 ARCHIVE = $(OUT)/BitterComputer.AppDir.tgz
 IMAGE = BitterComputer-x86_64.AppImage
 TESTS = access input capture atspi portal window
-export SOURCE_DATE_EPOCH = $(shell git log -1 --format=%ct -- AppDir ../../src/browser/extension/icons ../../src/computer/reference/atspi)
+export SOURCE_DATE_EPOCH = $(shell git log -1 --format=%ct -- AppDir ../../src/browser/extension/icons ../../src/computer/reference/atspi ../../licenses/at-spi2-core.txt)
 
 # Release builds use these exact files. Update a version and its checksum together.
 TOOL_URL = https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage
@@ -20,6 +20,7 @@ check:
 	set -e; dir=$$(mktemp -d); trap 'rm -rf "$$dir"' EXIT; \
 	  tar xzf $(ARCHIVE) -C "$$dir"; \
 	  test -x "$$dir/AppDir/AppRun"; \
+	  cmp ../../licenses/at-spi2-core.txt "$$dir/AppDir/COPYING.at-spi2-core"; \
 	  test -z "$$(find "$$dir" -type l -o -name '__pycache__')"; \
 	  for name in $(TESTS); do echo "$$name"; python3 -I $${name}_test.py "$$dir/AppDir"; done
 

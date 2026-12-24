@@ -214,6 +214,21 @@ final class AccessibilityTests: XCTestCase {
         XCTAssertEqual(failures.map(\.1), [.cannotComplete, .notificationUnsupported])
     }
 
+    func testNativeDeadlineStopsTheBulkOperation() async throws {
+        var asked: [String] = []
+        do {
+            _ = try await Targets().register(["a", "b"], element(), Lease()) {
+                asked.append($0)
+                Thread.sleep(forTimeInterval: 5.1)
+                return .cannotComplete
+            }
+            XCTFail("Expected the native error")
+        } catch let error as Failure {
+            XCTAssertEqual(error.data["name"] as? String, "kAXErrorCannotComplete")
+        }
+        XCTAssertEqual(asked, ["a"])
+    }
+
     func testElementReadStopsWithTheConnection() {
         let lease = Lease()
         lease.close()
