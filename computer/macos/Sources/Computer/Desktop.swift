@@ -2,8 +2,11 @@ import AppKit
 import ApplicationServices
 import Security
 
-enum Permission: String {
+enum Permission: String, CaseIterable {
     case screen, input, accessibility
+
+    /// What it lets clients use, as shown in the window.
+    var use: String { self == .screen ? "screen capture" : rawValue }
 }
 
 /// macOS permission state for this app. Reading it never prompts.

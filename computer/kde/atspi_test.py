@@ -227,11 +227,19 @@ class Bus(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.request(A11Y + 'Text.GetSelection', ref=ref, args=[0]), [2, 5])
         self.assertIsNone(await self.request(PROPS + '.Set', ref=ref, args=[A11Y + 'Value', 'CurrentValue', 7]))
         self.assertEqual(await self.request(PROPS + '.Get', ref=ref, args=[A11Y + 'Value', 'CurrentValue']), 7)
-        with self.assertRaisesRegex(Failure, 'org.example.NoSuchAction.*only action 0'):
+        with self.assertRaisesRegex(Failure, 'org.example.NoSuchAction.*only action 0') as caught:
             await self.request(A11Y + 'Action.DoAction', ref=ref, args=[3])
+        self.assertEqual(caught.exception.data, {})
         app.bus.close_sync()
         with self.assertRaisesRegex(Failure, 'ServiceUnknown|NameHasNoOwner'):
             await self.request(A11Y + 'Action.DoAction', ref=ref, args=[0])
+
+    async def test_native_timeout_is_marked(self):
+        app = await self.app({'0': []})
+        self.expire(lambda name, path, member: member == 'DoAction')
+        with self.assertRaisesRegex(Failure, 'Timeout was reached') as caught:
+            await self.request(A11Y + 'Action.DoAction', ref=app.ref('0'), args=[0])
+        self.assertEqual(caught.exception.data, {'timedOut': True})
 
     async def test_tree_order_depth_reads_and_cycles(self):
         app = await self.app({'0': ['1', '4'], '1': ['2', '3'], '2': [], '3': [], '4': ['5', '0'], '5': []})

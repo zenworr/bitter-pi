@@ -363,6 +363,34 @@ private final class Peer: @unchecked Sendable {
         access.stop("Off")
     }
 
+    func testNamesWhatPartialPermissionsAllow() {
+        for (permissions, detail) in [
+            ([.screen], "Available: screen capture. Not allowed: input, accessibility."),
+            ([.input], "Available: input. Not allowed: screen capture, accessibility."),
+            ([.accessibility], "Available: accessibility. Not allowed: screen capture, input."),
+            ([.screen, .input], "Available: screen capture, input. Not allowed: accessibility."),
+            ([.screen, .accessibility], "Available: screen capture, accessibility. Not allowed: input."),
+            ([.input, .accessibility], "Available: input, accessibility. Not allowed: screen capture."),
+            ([.screen, .input, .accessibility], ""),
+        ] as [(Set<Permission>, String)] {
+            granted = permissions
+            let access = makeAccess()
+            access.enable(until: nil)
+            XCTAssertTrue(access.on)
+            XCTAssertEqual(access.detail, detail)
+            access.stop("Off")
+            XCTAssertEqual(access.detail, "")
+        }
+        // Allowing the rest while access is on updates the text.
+        granted = [.input]
+        let access = makeAccess()
+        access.enable(until: nil)
+        granted = [.screen, .input, .accessibility]
+        access.refresh()
+        XCTAssertEqual(access.detail, "")
+        access.stop("Off")
+    }
+
     func testRelaunchKeepsDeadline() {
         let until = Date(timeIntervalSinceNow: 60)
         let first = makeAccess()
