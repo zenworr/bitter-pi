@@ -104,7 +104,9 @@ TMPDIR=/var/tmp pi-extcheck . --pi "$PI_CLI" --scenario stress
 | `computer-stress` | 100 agents, 200 connections and a 32,768-node accessibility tree. |
 | `events-sustained` | Three bursts of up to 200 jobs and 20 agents each. |
 | `store-sustained` | 400 rounds of Store changes. |
-| `system-sustained` | 1,000 changes to the active tools. |
+| `system-sustained` | 1,000 changes to the active tools in one Pi process, 100 in each of ten sessions. |
+
+`system-growth` and `system-sustained` time tool selection through the next provider call, including Pi’s own work. The separate reread measurement only times access to the prepared prompt sections. With 400 tools, the last quarter of 100 switches took about 40 ms more per dispatch than the first on the Linux dev host with Pi 1.11 alone and the scripted catalog, and 45 ms more with Bitter Pi (three rounds). Pi copies the transcript, including earlier tool declarations, before each request. The sustained check uses `/new` between batches and reports the worst batch median and within-batch drift, plus the difference between the first and last batch medians. It does **not** establish latency for 1,000 switches in one conversation. To investigate that longer history, replace `changeTools(100, 10,` with `changeTools(1000, 1,` in `extcheck/system-sustained.ts` and run `pi-extcheck . --pi "$PI_CLI" --scenario system-sustained`. The 100-switch limits still apply and the run can exceed them or time out.
 
 ## In CI
 
