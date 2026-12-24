@@ -161,3 +161,32 @@ it('pairs isolated runs, failures and reload cancellation without replay or dupl
     ...phases(fresh, 'completed'), idle, ...phases(next, 'completed'), idle,
   ]);
 });
+
+it('answers a named status request only from that session on a shared bus', async () => {
+  const { eventBus, status } = probe();
+  const release = Promise.withResolvers<string>();
+  const open = () => runPrintMode({ eventBus, respond: ctx => isSubagentContext(ctx) ? release.promise : 'parent' });
+  const { parentSession: busy } = await open(), { parentSession: quiet } = await open();
+  function ask(request: object) {
+    const replies: unknown[] = [];
+    eventBus.emit('bitter-pi:agents:status', { ...request, respond: (value: unknown) => { replies.push(value); } });
+    return replies;
+  }
+  try {
+    const { id } = await start(busy, task('work'));
+    const [a, b] = [busy, quiet].map(s => s.sessionManager.getSessionId());
+    expect(ask({ sessionId: a })).toStrictEqual([{ sessionId: a, running: true, busy: true }]);
+    expect(ask({ sessionId: b })).toStrictEqual([{ sessionId: b, running: false, busy: false }]);
+    expect(ask({ sessionId: 'other' })).toEqual([]);
+    expect(ask({})).toEqual([]);
+    for (const invalid of [undefined, null, 'text', { sessionId: a }, { sessionId: a, respond: true }])
+      eventBus.emit('bitter-pi:agents:status', invalid);
+    // Existing callers pass a bare callback and expect exactly two fields.
+    expect(Object.keys(status() as object).sort()).toEqual(['busy', 'running']);
+    await quiet.reload();
+    expect(ask({ sessionId: b })).toHaveLength(1);
+    release.resolve('done');
+    await collect(busy, id);
+    expect(ask({ sessionId: a })).toStrictEqual([{ sessionId: a, running: false, busy: false }]);
+  } finally { release.resolve('cleanup'); }
+});

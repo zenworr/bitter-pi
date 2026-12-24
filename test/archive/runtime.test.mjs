@@ -37,7 +37,7 @@ test('direct and Code Mode calls share the archive across sessions', async (t) =
   modelRuntime.hasConfiguredAuth = () => true;
   modelRuntime.checkAuth = async () => ({ type: 'api_key' });
   modelRuntime.getAuth = async () => ({ auth: { apiKey: 'offline' } });
-  const calls = [];
+  const calls = [], exported = [];
   let seq = 0;
   modelRuntime.streamSimple = (_model, ctx) => {
     const stream = createAssistantMessageEventStream();
@@ -88,7 +88,13 @@ test('direct and Code Mode calls share the archive across sessions', async (t) =
       noThemes: true,
       noPromptTemplates: true,
       additionalExtensionPaths: [join(import.meta.dirname, '../../extensions/archive.ts')],
-      extensionFactories: code ? [createCodemodeExtension({ models: false })] : [],
+      extensionFactories: [
+        ...(code ? [createCodemodeExtension({ models: false })] : []),
+        pi => {
+          pi.events.on('bitter-pi:archive:exported', event => { exported.push(event); });
+          pi.on('tool_execution_end', e => { if (e.toolName === name) exported.push(e.isError ? 'failed' : 'ended'); });
+        },
+      ],
     });
     await resourceLoader.reload();
     assert.deepEqual(resourceLoader.getExtensions().errors, []);
@@ -139,6 +145,10 @@ test('direct and Code Mode calls share the archive across sessions', async (t) =
     name: 'read',
     arguments: { path: JSON.parse(result.content[0].text).path },
   }));
+  // Metadata only: no path, archived session ID or text. Reported before the tool ends.
+  const reader = exported[0].sessionId;
+  assert.ok(reader);
+  assert.deepEqual(exported.splice(0), [{ sessionId: reader, source: 'index', count: 2 }, 'ended']);
   assert.deepEqual(JSON.parse(direct.content[0].text), direct.structuredContent);
   assert.equal(direct.structuredContent.count, 2);
   const rows = prose.content[0].text.trim().split('\n').map(JSON.parse);
@@ -153,8 +163,9 @@ test('direct and Code Mode calls share the archive across sessions', async (t) =
 
   // Read the detailed file on a later model turn in the same run, not just inside its creating script.
   const script = (code) => ({ name: 'codemode', arguments: { code } });
+  const caller = SessionManager.inMemory(cwd);
   const [detail, read] = await run(
-    { code: true, sessionManager: SessionManager.inMemory(cwd) },
+    { code: true, sessionManager: caller },
     script(`const file = await tools.archive({session:${JSON.stringify(rows[0].session)}});
       store('file', file.path); return file.count;`),
     script(`const path = load('file'); const data = await tools.read({path});
@@ -164,6 +175,9 @@ test('direct and Code Mode calls share the archive across sessions', async (t) =
     assert.match(content[0].text, /Script completed/, content.map((c) => c.text).join('\n'));
   }
   assert.equal(detail.content[1].text, '4');
+  assert.deepEqual(exported.splice(0), [{ sessionId: caller.getSessionId(), source: 'session', count: 4 }, 'ended']);
+  await run({ code: true }, { name, arguments: { session: rows[0].session + '-missing' } });
+  assert.deepEqual(exported.splice(0), ['failed'], 'a failed export emits nothing');
   const full = JSON.parse(read.content[1].text);
   assert.ok(full.rows.every((r) => r.session === rows[0].session));
   assert.deepEqual(

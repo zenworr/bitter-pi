@@ -71,7 +71,11 @@ export default function agents(pi: ExtensionAPI) {
       if (root === ctx.sessionManager) attach(app.program(line));
     });
     offStatus ??= pi.events.on('bitter-pi:agents:status', reply => {
-      if (typeof reply === 'function') reply(app.status());
+      if (typeof reply === 'function') { reply(app.status()); return; }
+      // Sessions can share an SDK bus. A named request gets one identified reply.
+      const request = reply as { sessionId?: unknown; respond?: unknown } | undefined;
+      const { id } = app.hub.root;
+      if (request?.sessionId === id && typeof request.respond === 'function') request.respond({ sessionId: id, ...app.status() });
     });
   });
   registerWorkers(pi, app.settings);

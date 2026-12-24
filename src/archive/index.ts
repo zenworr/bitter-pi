@@ -13,7 +13,9 @@ const remove = (path: string) => rm(path, { recursive: true, force: true });
 
 export default function archive(pi: ExtensionAPI) {
   const active = new Set<string>();
+  let generation = 0;
   const reset = async () => {
+    generation++;
     const paths = [...active];
     active.clear();
     await Promise.all(paths.map(remove));
@@ -37,11 +39,17 @@ export default function archive(pi: ExtensionAPI) {
       ),
     }),
     outputSchema: Type.Object({ path: Type.String(), count: Type.Integer() }),
-    async execute(_call, { session }, signal) {
+    async execute(_call, { session }, signal, _update, ctx) {
       signal?.throwIfAborted();
+      const started = generation;
       const cache = join(process.env.XDG_CACHE_HOME || join(homedir(), '.cache'), 'pi-global-memory');
       await mkdir(cache, { recursive: true, mode: 0o700 });
       const work = await mkdtemp(join(cache, 'read-'));
+      // A reset during the awaits above couldn't see this directory.
+      if (started !== generation) {
+        await remove(work);
+        throw Error('Archive request expired.');
+      }
       active.add(work);
       try {
         const worker = new Worker(new URL('./worker.mjs', import.meta.url), {
@@ -59,6 +67,9 @@ export default function archive(pi: ExtensionAPI) {
         }
         signal?.throwIfAborted();
         if (!active.has(work)) throw Error('Archive request expired.');
+        pi.events.emit('bitter-pi:archive:exported', {
+          sessionId: ctx.sessionManager.getSessionId(), source: session ? 'session' : 'index', count: result.count,
+        });
         return {
           content: [{ type: 'text', text: JSON.stringify(result) }],
           details: {},

@@ -67,7 +67,8 @@ async function fixture(t, model, options = {}) {
   const errors = [],
     sent = [],
     handoffs = [],
-    native = [];
+    native = [],
+    events = [];
   const sm = SessionManager.create(dir, dir);
   options.seed?.(sm);
   const old = sm.appendMessage(user('Old evidence A820'));
@@ -206,6 +207,7 @@ async function fixture(t, model, options = {}) {
       extensionFactories: [
         ...(options.codeOnly ? [createCodemodeExtension({ models: false })] : []),
         (pi) => {
+          pi.events.on('bitter-pi:checkpoints:changed', data => events.push(data));
           if (options.context) pi.on('context', options.context);
           if (options.messageEnd) pi.on('message_end', options.messageEnd);
           if (options.lookup) pi.registerTool({ ...lookup, label: 'Lookup', execute: async () => assert.fail() });
@@ -249,6 +251,7 @@ async function fixture(t, model, options = {}) {
     session,
     runtime,
     errors,
+    events,
     async reopen(target) {
       session.dispose();
       session = await open(target, SessionManager.open(sm.getSessionFile(), dir));
@@ -1669,4 +1672,53 @@ test('direct calls refresh the same file within a run and revoke it at agent end
   assert(reads[1].body.startsWith(reads[0].body));
   assert(reads[1].count > reads[0].count);
   assert(!existsSync(reads[1].path));
+});
+
+for (const model of [codex, claude, anthropic]) {
+  test(`${model.provider}: each native cut announces its own entry once, not on reload or reopen`, async t => {
+    const f = await fixture(t, model, { enabled: false });
+    const sessionId = f.sm.getSessionId();
+    await f.session.compact();
+    f.sm.appendMessage(user('Earlier note'));
+    f.sm.appendMessage(assistant(model, 'Another answer. '.repeat(24)));
+    await f.session.compact();
+    const cuts = f.sm.getBranch().filter(e => e.type === 'compaction');
+    assert.equal(cuts.length, 2);
+    const saved = cuts.map(({ id }) => ({ sessionId, id, state: 'saved' }));
+    assert.deepEqual(f.events, saved);
+    await f.session.reload();
+    await (await f.reopen(model)).prompt('Continue.');
+    assert.deepEqual(f.events, saved);
+  });
+}
+
+test('a handoff is announced once after it is saved, and never after a failure', async t => {
+  const options = { handoff: m => ({ ...assistant(m, 'partial'), stopReason: 'length' }) };
+  const f = await fixture(t, codex, options);
+  await f.session.compact();
+  const [{ sessionId, id }] = f.events;
+  const next = await f.reopen(claude);
+  await next.prompt('Switch.');
+  assert.equal(f.events.length, 1);
+  delete options.handoff;
+  await next.prompt('Try again.');
+  await next.prompt('Continue.');
+  assert.deepEqual(f.events, [{ sessionId, id, state: 'saved' }, { sessionId, id, state: 'summarized' }]);
+  assert(next.sessionManager.getBranch().some(e => e.customType === 'native-compaction:handoff' && e.data.id === id));
+});
+
+test('text summaries and cancelled cuts announce no checkpoint', async t => {
+  const f = await fixture(t, codex, { enabled: false, invalid: true });
+  await f.session.compact();
+  assert(getLatestCompactionEntry(f.sm.getBranch()));
+  assert.deepEqual(f.events, []);
+
+  const started = Promise.withResolvers(), gate = Promise.withResolvers();
+  const g = await fixture(t, codex, { enabled: false, started, gate: gate.promise });
+  const cut = assert.rejects(g.session.compact());
+  await started.promise;
+  g.session.abortCompaction();
+  gate.resolve();
+  await cut;
+  assert.deepEqual(g.events, []);
 });
