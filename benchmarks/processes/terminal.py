@@ -55,7 +55,7 @@ def run(home, scale, label, package, heap):
     temp = home.parent / f'{scale}-{label}'
     temp.mkdir(exist_ok=True)
     env = dict(PATH=os.environ['PATH'], HOME=str(home), TMPDIR=str(temp), PI_CODING_AGENT_DIR=str(agent),
-               PI_CODING_AGENT_SESSION_DIR=str(home / 'sessions'), PI_OFFLINE='1', JITI_FS_CACHE=str(temp / 'jiti'),
+               PI_OFFLINE='1', JITI_FS_CACHE=str(temp / 'jiti'),
                PI_TERMINAL_CASE=json.dumps(spec), BITTER_BROWSER_SOCKET='./browser.sock', TERM='xterm-256color', LANG='en_US.UTF-8')
     (agent / 'settings.json').write_text(json.dumps({'tuiMode':'fullscreen','defaultTools':['+codemode'],
         'packages':[str(package)] if package else [],
@@ -201,7 +201,6 @@ def run(home, scale, label, package, heap):
         else:
             answer = turn(b'Summarize the report.', b'Report reviewed.')
             assert events['work']['system'] == bool(package)
-            assert sorted(events['work']['indirect']) == (['browser','store_keys'] if package else [])
             del events['settled']
             timings = {'replyMs': answer, 'changeMs': turn(b'Update and verify the note.', b'Change verified.')}
         for _ in range(10):
@@ -211,6 +210,7 @@ def run(home, scale, label, package, heap):
         direct = {'read', 'bash', 'edit', 'write', 'codemode'}
         if package:
             direct.update({'agent_run','job_run','archive','session','compact','processes','send','wait','stop','history'})
+        assert sorted(events['work']['indirect']) == (['browser','computer','store_keys'] if package else [])
         assert set(events['work']['declarations']) == direct
         assert (cwd/'note.txt').read_text()=='checked\n'
         os.write(fd,b'\x15')

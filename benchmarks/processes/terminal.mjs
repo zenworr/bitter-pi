@@ -15,6 +15,8 @@ import {
 
 export default function probe(pi) {
   const { count, jobs, retained, cuts, readers } = JSON.parse(process.env.PI_TERMINAL_CASE);
+  const indirect = () => [...pi.getActiveTools().filter(name => name === 'browser' || name === 'computer'),
+    ...pi.getAllTools().filter(tool => tool.name === 'store_keys').map(tool => tool.name)];
   const emit = (event, data = {}) =>
     appendFileSync('events', JSON.stringify({ event, at: performance.now(), ...data }) + '\n');
   const check = (v, reason) => {
@@ -124,7 +126,7 @@ export default function probe(pi) {
               emit('work', {
                 declarations: getCurrentTools(messages).map(t => t.name),
                 system: getCurrentSystemPrompt(messages).includes('You decide how to organize the work'),
-                indirect: pi.getAllTools().filter(t => ['browser', 'store_keys'].includes(t.name)).map(t => t.name),
+                indirect: indirect(),
               });
               return reply('Report reviewed.');
             case 2: return call('read', { path: 'note.txt' });
@@ -215,7 +217,7 @@ export default function probe(pi) {
         }
         if (!phase++) {
           const declarations = getCurrentTools(messages).map(t => t.name);
-          emit('work', { declarations, ...usage() });
+          emit('work', { declarations, indirect: indirect(), ...usage() });
           check(prompt.startsWith('You are a coding agent running inside Pi.') && prompt.includes('<bitter_pi>') &&
             prompt.includes('Subagents are separate') && prompt.includes('Bash commands or JavaScript programs'), 'System prompt');
           // The JavaScript job audits the complete on-disk logs, not the
