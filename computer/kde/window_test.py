@@ -292,6 +292,8 @@ async def drive(task, service):
     assert not socket.exists() and not state.exists() and not win.switch.get_active()
     await accessibility(win, service)
     await asyncio.sleep(.3)
+    assert f'{window.DESKTOP} may ask which screens to share' in win.notice.get_label()
+    assert 'over SSH' in win.notice.get_label() and 'chat history' in win.notice.get_label()
     await shot(win, 'off')
     Fake.gate = asyncio.Event()
     win.switch.set_active(True)
@@ -302,11 +304,20 @@ async def drive(task, service):
     await until(lambda: access.server)
     assert win.switch.get_state() and socket.exists()
     access.portal.absolute_error = 'Scaled display. Relative motion still works.'
-    for devices in (0, 1, 2):
+    for devices, action in enumerate(('read text or use controls', 'type', 'click', 'type or click')):
         access.portal.devices = devices
         access.changed()
         assert ('Relative motion' in win.detail.get_label()) == bool(devices & 2)
-    access.portal.devices, access.portal.absolute_error = 3, ''
+        assert f'{action} in apps on other screens' in win.notice.get_label()
+        assert ('type' in win.notice.get_label()) == bool(devices & 1)
+        assert ('click' in win.notice.get_label()) == bool(devices & 2)
+    access.portal.absolute_error = window.SCALED
+    access.changed()
+    assert 'scaled GNOME displays' in win.detail.get_label()
+    access.portal.streams = {}
+    access.changed()
+    assert 'No screens are shared' in win.notice.get_label() and 'any screen' in win.notice.get_label()
+    access.portal.streams, access.portal.absolute_error = Fake.streams, ''
     access.changed()
     assert 899 - 5 < access.until - time.time() <= 900
     await asyncio.sleep(.3)
@@ -333,7 +344,7 @@ async def drive(task, service):
     lock(True)
     await until(lambda: not access.portal)
     assert not socket.exists() and state.exists() and win.switch.get_active() and not win.switch.get_state()
-    assert 'Resumes by itself' in win.detail.get_label() and 'left' in win.detail.get_label()
+    assert 'Access resumes automatically' in win.detail.get_label() and 'left' in win.detail.get_label()
     # Nothing redraws a paused tooltip, so it must not count down.
     assert time.strftime('%c', time.localtime(deadline)) in item.detail and ' left' not in item.detail, item.detail
     await asyncio.sleep(.3)
@@ -354,7 +365,7 @@ async def drive(task, service):
     await until(lambda: win.rows)
     access.stop('Desktop service disconnected', keep=True)
     assert not win.agents.get_visible() and not win.rows and not await held[0].read()
-    assert win.reconnect.get_visible() and 'by itself' not in win.detail.get_label()
+    assert win.reconnect.get_visible() and 'automatically' not in win.detail.get_label()
     assert time.strftime('%c', time.localtime(deadline)) in item.detail and ' left' not in item.detail, item.detail
     lock(True); lock(False)
     await asyncio.sleep(.1)
@@ -393,7 +404,7 @@ async def unwatched(task):
     await shot(win, 'unwatched')
     assert access.grant and access.resumes and not access.ready and not access.portal
     for text in win.status.get_label() + win.detail.get_label(), tray.Tray.last.detail:
-        assert 'Quit and reopen' in text and 'no lock service' in text and 'by itself' not in text, text
+        assert 'Quit and reopen' in text and 'no lock service' in text and 'automatically' not in text, text
     assert not win.reconnect.get_visible() and win.switch.get_sensitive()
     if sys.argv[2] == 'unwatched-off':
         win.switch.set_active(False)

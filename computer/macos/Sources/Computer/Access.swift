@@ -51,6 +51,8 @@ struct Grant: Equatable {
 /// A paused grant keeps its deadline but has no session, socket or clients.
 @MainActor final class Access: ObservableObject {
     static let waiting = "Waiting for macOS permission"
+    private static let removed = "A macOS permission was removed. Check the permissions below, "
+        + "then turn on Desktop access again."
 
     @Published private(set) var grant: Grant?
     @Published private(set) var reason = ""
@@ -81,7 +83,8 @@ struct Grant: Equatable {
         }
         // macOS ties an ad hoc-signed app's permissions to its exact code. So does this grant.
         guard (try? system.identity()) == saved.code else {
-            stop("Bitter Computer changed. Turn access on again.")
+            stop("Bitter Computer has changed. If a permission is missing, remove the old app entry in "
+                + "System Settings → Privacy & Security and allow it again. Then turn on Desktop access.")
             return
         }
         grant = saved
@@ -108,7 +111,7 @@ struct Grant: Equatable {
         if current.expired { return stop("Expired") }
         if let blocked = system.blocked() { return stop(blocked, keep: true) }
         let granted = system.granted()
-        guard granted.isSuperset(of: current.permissions) else { return stop("macOS permission removed") }
+        guard granted.isSuperset(of: current.permissions) else { return stop(Access.removed) }
         guard !granted.isEmpty else {
             reason = Access.waiting
             return
@@ -150,7 +153,7 @@ struct Grant: Equatable {
         } else {
             let granted = system.granted()
             if !granted.isSuperset(of: current.permissions) {
-                stop("macOS permission removed")
+                stop(Access.removed)
             } else if granted != current.permissions {
                 grant?.permissions = granted
                 do { try save() } catch { stop(error.localizedDescription) }
@@ -199,7 +202,8 @@ struct Grant: Equatable {
             try FileManager.default.removeItem(at: state)
         } catch CocoaError.fileNoSuchFile {
         } catch {
-            self.reason = "Can’t delete \(state.path). Delete it before reopening Bitter Computer."
+            self.reason = "Can’t delete the saved access file at \(state.path). "
+                + "Delete it before reopening Bitter Computer, or access may turn back on."
         }
     }
 

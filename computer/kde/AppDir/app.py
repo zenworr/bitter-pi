@@ -42,7 +42,7 @@ class Registered(Portal):
     async def start(self, token):
         # Raised here, a missing package is explained in the window.
         if missing := gstreamer():
-            raise RuntimeError('Missing ' + ', '.join(missing))
+            raise RuntimeError(f'Missing {", ".join(missing)}. Install what’s missing on this computer, then quit and reopen Bitter Computer.')
         register()
         self.absolute_error = absolute_error()
         return await super().start(token)
@@ -93,7 +93,8 @@ async def main():
         try:
             await Desktop(access).start()
         except GLib.Error as error:
-            failure = f'Can’t watch for locking and sleep. Quit and reopen to try again. {error.message}'
+            failure = ('Desktop access is unavailable because Bitter Computer can’t watch for locking and sleep. '
+                       f'Quit and reopen the app to try again. {error.message}')
             access.reason = ' '.join(filter(None, (access.reason, failure)))
         changed()
         await done.wait()

@@ -4,7 +4,7 @@ set -eu
 runtime="$HOME/Library/Caches/bitter-computer"
 state="$HOME/Library/Application Support/bitter-computer/grant"
 if pgrep -x BitterComputer >/dev/null || [ -e "$state" ]; then
-  echo 'Bitter Computer is already in use on this account.' >&2
+  echo 'Bitter Computer is running or has a saved access file on this account. Use a separate test account.' >&2
   exit 1
 fi
 dir=$(mktemp -d)

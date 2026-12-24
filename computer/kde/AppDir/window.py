@@ -1,19 +1,21 @@
 """The access switch, using Bitter Browser's artwork and wording."""
 import asyncio
+import os
 from pathlib import Path
 import time
 
 from gi.repository import Gdk, GLib, Gtk, Pango
 
 from atspi import Atspi
-from bus import PROPS, call
+from bus import GNOME, PROPS, call
+from desktop import SCALED
 
 HERE = Path(__file__).resolve().parent
 MINUTES = (5, 15, 60, 240, 960, None)
 LABELS = ['5 minutes', '15 minutes', '1 hour', '4 hours', '16 hours', 'Indefinitely', 'Custom hours']
-NOTICE = ('While access is on, any program that can reach the socket, including over a forwarded connection, '
-          'can see and operate your desktop. The screens you share limit pixels, not control. '
-          'Content sent to a model can leave this computer and stay in its history.')
+DESKTOP = 'GNOME' if GNOME else 'KDE' if 'KDE' in os.environ.get('XDG_CURRENT_DESKTOP', '').split(':') else 'your desktop'
+NOTICE = ('Any program that connects to Bitter Computer, even over SSH, has the same access. '
+          'Data sent to a model may leave this computer and stay in chat history.')
 CSS = '''
 .bitter-header { background: #0c332a; color: #faf9ea; padding: 5px 18px 13px 3px; }
 .bitter-brand { background: url("BRAND_URI") no-repeat left center; background-size: 182px 55px; }
@@ -66,6 +68,19 @@ def ago(seconds):
     return f'{seconds // size}{unit} ago'
 
 
+def notice(access):
+    if not access.server:
+        prompt = '' if access.portal or access.grant else (
+            f'When you turn on Desktop access, {DESKTOP} may ask which screens to share. ')
+        return (prompt + 'Only shared screens appear in screenshots. Agents may still read text, type or click '
+                'in apps on other screens. ' + NOTICE)
+    portal = access.portal
+    screens = 'Only shared screens appear in screenshots.' if portal.streams else 'No screens are shared.'
+    where = 'other screens' if portal.streams else 'any screen'
+    action = ('may still read text or use controls', 'can still type', 'can still click', 'can still type or click')
+    return f'{screens} Agents {action[portal.devices & 3]} in apps on {where}. {NOTICE}'
+
+
 def describe(access, now=None):
     """Return (on, status, detail) from the actual access state.
 
@@ -85,13 +100,14 @@ def describe(access, now=None):
         shared += [name for bit, name in ((2, 'pointer'), (1, 'keyboard')) if portal.devices & bit]
         detail = f'Sharing {", ".join(shared)}.'
         if portal.devices & 2 and portal.absolute_error:
-            detail += f' {portal.absolute_error}'
+            detail += (' On scaled GNOME displays, agents can move the pointer by a distance, not to a screen position.'
+                       if portal.absolute_error == SCALED else f' {portal.absolute_error}')
         return True, status, detail
     if portal:
-        return False, 'Waiting for permission…', 'Choose what to share if your desktop asks.'
+        return False, 'Waiting for permission…', f'If {DESKTOP} opens a sharing dialog, choose what to share there.'
     if access.grant:
         reason = access.reason or 'Not connected'
-        return False, f'Paused · {reason}', rest + (' Resumes by itself.' if access.resumes and access.ready else '')
+        return False, f'Paused · {reason}', rest + (' Access resumes automatically.' if access.resumes and access.ready else '')
     return False, 'Off', '' if access.reason in ('', 'Off') else access.reason
 
 
@@ -173,7 +189,7 @@ class Window(Gtk.ApplicationWindow):
         self.list = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         self.scroller = Gtk.ScrolledWindow(child=self.list, hscrollbar_policy=Gtk.PolicyType.NEVER,
                                            propagate_natural_height=True)
-        self.footer = Gtk.Label(label='Clients identify themselves and can reconnect.', xalign=0, css_classes=['footer'])
+        self.footer = Gtk.Label(label='Names aren’t verified. Agents can reconnect.', xalign=0, css_classes=['footer'])
         for widget in (self.heading, self.scroller, self.footer):
             self.agents.append(widget)
         access.monitor.changed = self.monitor_changed
@@ -189,7 +205,7 @@ class Window(Gtk.ApplicationWindow):
         self.bus.signal_subscribe('org.a11y.Bus', PROPS, 'PropertiesChanged', '/org/a11y/bus', 'org.a11y.Status',
                                   0, lambda *_: self.check_accessibility())
         self.connect('map', lambda *_: self.check_accessibility())
-        notice = Gtk.Label(label=NOTICE, xalign=0, wrap=True, max_width_chars=44)
+        self.notice = Gtk.Label(xalign=0, wrap=True, max_width_chars=44)
         self.options = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         self.duration = Gtk.DropDown.new_from_strings(LABELS)
         self.duration.set_selected(1)
@@ -205,7 +221,7 @@ class Window(Gtk.ApplicationWindow):
             self.options.append(widget)
         leave = Gtk.Button(label='Quit', halign=Gtk.Align.END)
         leave.connect('clicked', lambda *_: quit())
-        for widget in (self.agents, self.detail, self.reconnect, self.a11y, self.enable, notice, self.options, leave):
+        for widget in (self.agents, self.detail, self.reconnect, self.a11y, self.enable, self.notice, self.options, leave):
             body.append(widget)
         # Count down only while somebody can see it.
         self.connect('map', lambda *_: self.render())
@@ -225,14 +241,14 @@ class Window(Gtk.ApplicationWindow):
         except GLib.Error:
             self.listed = None
         if self.listed:
-            message = 'Accessibility is on.'
+            message = 'Accessibility is on. During sharing, agents may read text and use controls across your desktop.'
         elif self.listed is False:
             message = ('Couldn’t enable accessibility. ' if enable else '') + (
-                'Accessibility is off. Let apps expose controls by name across your desktop. '
-                'This stays on after sharing stops.')
+                'Accessibility is off. Turning it on can let agents read text and use controls in more apps. '
+                'It stays on after sharing stops.')
         else:
-            message = ('Couldn’t check accessibility. Check your desktop’s Accessibility settings, '
-                       'then try again. Screen capture and input still work independently.')
+            message = ('Couldn’t check accessibility. Review your desktop’s accessibility settings, then choose Check again. '
+                       'Screenshots and input work separately.')
         self.a11y.set_label(message)
         self.enable.set_label('Enable accessibility' if self.listed is False else 'Check again')
         self.enable.set_visible(not self.listed)
@@ -253,6 +269,8 @@ class Window(Gtk.ApplicationWindow):
     def render(self):
         on, status, detail = describe(self.access, time.time())
         requested = bool(self.access.portal or self.access.grant)
+        if self.notice.get_label() != (warning := notice(self.access)):
+            self.notice.set_label(warning)
         self.status.set_label(status)
         self.detail.set_label(detail)
         self.detail.set_visible(bool(detail))

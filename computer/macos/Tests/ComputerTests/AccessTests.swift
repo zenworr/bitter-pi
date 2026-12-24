@@ -642,7 +642,7 @@ private final class Peer: @unchecked Sendable {
         granted.insert(.screen)
         access.refresh(periodic: true)
         XCTAssertEqual(access.panelPermissions, [.input])
-        XCTAssertEqual(access.detail, "Available: input. Not allowed: screen capture, accessibility.")
+        XCTAssertEqual(access.detail, "Available: mouse and keyboard. Not allowed: screen capture, accessibility.")
         try access.check() // Active watchdog, including while hidden.
         XCTAssertEqual(access.panelPermissions, granted)
         granted.remove(.input)
@@ -653,12 +653,12 @@ private final class Peer: @unchecked Sendable {
 
     func testNamesWhatPartialPermissionsAllow() {
         for (permissions, detail) in [
-            ([.screen], "Available: screen capture. Not allowed: input, accessibility."),
-            ([.input], "Available: input. Not allowed: screen capture, accessibility."),
-            ([.accessibility], "Available: accessibility. Not allowed: screen capture, input."),
-            ([.screen, .input], "Available: screen capture, input. Not allowed: accessibility."),
-            ([.screen, .accessibility], "Available: screen capture, accessibility. Not allowed: input."),
-            ([.input, .accessibility], "Available: input, accessibility. Not allowed: screen capture."),
+            ([.screen], "Available: screen capture. Not allowed: mouse and keyboard, accessibility."),
+            ([.input], "Available: mouse and keyboard. Not allowed: screen capture, accessibility."),
+            ([.accessibility], "Available: accessibility. Not allowed: screen capture, mouse and keyboard."),
+            ([.screen, .input], "Available: screen capture, mouse and keyboard. Not allowed: accessibility."),
+            ([.screen, .accessibility], "Available: screen capture, accessibility. Not allowed: mouse and keyboard."),
+            ([.input, .accessibility], "Available: mouse and keyboard, accessibility. Not allowed: screen capture."),
             ([.screen, .input, .accessibility], ""),
         ] as [(Set<Permission>, String)] {
             granted = permissions

@@ -509,6 +509,7 @@ class Boundaries(unittest.IsolatedAsyncioTestCase):
               patch.object(os, 'open', side_effect=PermissionError('Read-only'))):
             self.access.stop('Off')
         self.assertIn('couldn’t be removed', self.access.reason)
+        self.assertIn(str(self.state), self.access.reason)
         self.assertIsNone(self.access.grant)
         self.assertFalse(self.path.exists())
 

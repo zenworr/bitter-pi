@@ -4,10 +4,13 @@ from gi.repository import Gdk, Gio, GLib
 from bus import GNOME, LOCK, LOCK_PATH, LOGIN, PROPS, call
 
 
+SCALED = 'GNOME misplaces absolute pointer positions on scaled displays. Relative motion still works.'
+
+
 def absolute_error():
     # Mutter divides portal positions by the monitor scale, then rejects the ones that would correct for it.
     if GNOME and any(monitor.get_scale() != 1 for monitor in Gdk.Display.get_default().get_monitors()):
-        return 'GNOME misplaces absolute pointer positions on scaled displays. Relative motion still works.'
+        return SCALED
     return ''
 
 
@@ -38,7 +41,7 @@ class Desktop:
         self.locked = self.locked if locked is None else locked
         self.asleep = self.asleep if asleep is None else asleep
         if (self.locked or self.asleep) and self.access.portal:
-            self.access.stop('Locked' if self.locked else 'Sleep', keep=True, resume=True)
+            self.access.stop('Locked' if self.locked else 'Computer went to sleep', keep=True, resume=True)
         else:
             self.resume()
 

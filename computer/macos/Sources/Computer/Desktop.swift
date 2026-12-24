@@ -6,7 +6,13 @@ enum Permission: String, CaseIterable {
     case screen, input, accessibility
 
     /// What it lets clients use, as shown in the window.
-    var use: String { self == .screen ? "screen capture" : rawValue }
+    var use: String {
+        switch self {
+        case .screen: "screen capture"
+        case .input: "mouse and keyboard"
+        case .accessibility: "accessibility"
+        }
+    }
 }
 
 /// macOS permission state for this app. Reading it never prompts.
@@ -120,11 +126,12 @@ enum Permissions {
 /// Hash of the running code. macOS records an ad hoc-signed app's permissions against it.
 func codeIdentity() throws -> String {
     if Bundle.main.bundlePath.contains("/AppTranslocation/") {
-        throw Failure("Move Bitter Computer to the Applications folder, then open it again.")
+        throw Failure("Quit Bitter Computer. In Finder, move it to the Applications folder, then open it again.")
     }
     // A process started from a shell uses the permissions of the terminal.
     guard getppid() == 1 else {
-        throw Failure("Open Bitter Computer from Finder. macOS ties permissions to the app that starts it.")
+        throw Failure("Quit Bitter Computer, then open it from Finder. If a terminal starts it, "
+            + "macOS uses the terminal’s permissions instead.")
     }
     var code: SecCode?
     var file: SecStaticCode?
@@ -137,7 +144,8 @@ func codeIdentity() throws -> String {
           let identifier = info[kSecCodeInfoIdentifier as String] as? String,
           identifier == Bundle.main.bundleIdentifier,
           let hash = info[kSecCodeInfoUnique as String] as? Data else {
-        throw Failure("This copy of Bitter Computer isn’t signed correctly. Install it again.")
+        throw Failure("macOS can’t verify this copy of Bitter Computer. Quit it, move it to the Trash in Finder, "
+            + "then install Bitter Computer again.")
     }
     return hash.map { String(format: "%02x", $0) }.joined()
 }

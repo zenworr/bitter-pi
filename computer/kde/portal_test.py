@@ -202,7 +202,7 @@ async def test(root, address):
     access.stop('Locked', keep=True)
     code = 1
     await access.resume()
-    assert access.reason == 'Permission declined' and not access.grant and not access.state.exists()
+    assert access.reason.startswith('The system sharing request was declined.') and not access.grant and not access.state.exists()
     assert not access.path.exists()
     await bus.close()
 

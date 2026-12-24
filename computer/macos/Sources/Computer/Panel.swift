@@ -96,8 +96,8 @@ struct Panel: View {
                 permission(Permissions.control, controlAllowed, Permissions.requestControl)
                 if !controlAllowed {
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("In Privacy & Security → \(Permissions.control), turn on Bitter Computer. "
-                            + "If it’s missing, use + to add this app:")
+                        Text("In System Settings → Privacy & Security → \(Permissions.control), "
+                            + "turn on Bitter Computer. If it’s missing, click + and add this app:")
                         Text(verbatim: Bundle.main.bundleURL.path(percentEncoded: false))
                             .textSelection(.enabled).foregroundStyle(Palette.secondary)
                         HStack {
@@ -110,12 +110,14 @@ struct Panel: View {
                     .font(.callout)
                 }
                 if access.grant != nil && allowed.count < Permission.allCases.count {
-                    Text("New permissions can take effect immediately. Turn off Desktop access first to keep them private.")
+                    Text("Agents can use new permissions immediately. To prevent this, turn off Desktop access "
+                        + "above before granting more.")
                         .font(.callout).fontWeight(.medium)
                 }
-                Text("While access is on, any program that can reach the socket, including over a forwarded "
-                    + "connection, can see and operate your desktop. macOS may limit which apps it can control. "
-                    + "Content sent to a model can leave this Mac and stay in its history.")
+                Text("While access is on, any program that connects to Bitter Computer, even over SSH, "
+                    + "can use the permissions shown here. Screen Recording covers all displays. "
+                    + "Accessibility can let agents read text and use app controls. "
+                    + "Data sent to a model may leave this computer and stay in chat history.")
                     .font(.system(size: 13)).lineSpacing(3)
                     .foregroundStyle(Palette.secondary)
                 HStack {
@@ -204,7 +206,7 @@ private struct Agents: View {
                     }
                 }
                 .frame(height: rows.count > 3 ? 168 : CGFloat(rows.count * 67))
-                Text("Clients identify themselves and can reconnect.")
+                Text("Names aren’t verified. Agents can reconnect.")
                     .font(.system(size: 12)).foregroundStyle(Palette.muted)
             }
         }

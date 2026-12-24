@@ -258,9 +258,10 @@ class Access:
             try:
                 self.forget()
             except OSError as error:
-                reason += f', but the saved setting couldn’t be removed. It may turn on again next time. {error}'
+                reason = (f'{reason.rstrip(".")}. The saved access setting couldn’t be removed. Delete {self.state} before '
+                          f'you reopen Bitter Computer, or access may turn on again. {error}')
             # Clearing a saved grant doesn't repair a failed lock/sleep watcher.
             if not self.ready and self.reason:
-                reason += '. ' + self.reason
+                reason = f'{reason.rstrip(".")}. {self.reason}'
         self.reason = reason
         self.changed()
