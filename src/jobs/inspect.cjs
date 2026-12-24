@@ -1,7 +1,7 @@
 "use strict";
 const { loadActivity, sliceByColumn, truncateToWidth, visibleWidth, stripTerminalSequences } = require("./host.cjs");
 const { elapsed } = require("../shared/display.cjs");
-const { bytes, shortId } = require("./render.cjs");
+const { bytes, shortId, stateLabel } = require("./render.cjs");
 const { CHANGED } = require("./status.cjs");
 
 /** @import { EventBus, ExtensionContext, Theme } from "@earendil-works/pi-coding-agent" */
@@ -39,29 +39,62 @@ function group(items) {
 /** @param {Job} x @param {Theme} theme */
 function status(x, theme) {
   const { reason } = x;
-  if (reason === "cancelled") return [theme.fg("muted", "○"), "cancelled"];
-  if (reason === "timeout") return [theme.fg("warning", "◷"), "timeout"];
-  if (reason?.endsWith("_error") || reason === "signal") return [theme.fg("error", "✗"), reason === "signal" ? x.signal || reason : reason.replace("_", " ")];
-  if (live(x)) return [theme.fg("accent", "▶"), x.state];
+  // A JavaScript job records why it is stopping before it has stopped.
+  if (live(x)) return [theme.fg("accent", "▶"), stateLabel(x.state)];
+  if (reason === "cancelled") return [theme.fg("muted", "○"), "stopped"];
+  if (reason === "timeout") return [theme.fg("warning", "◷"), "timed out"];
+  if (reason === "signal") return [theme.fg("error", "✗"), "ended by " + (x.signal || "signal")];
+  if (reason === "start_error") return [theme.fg("error", "✗"), "failed to start"];
+  if (reason === "script_error") return [theme.fg("error", "✗"), "script failed"];
+  if (reason === "cleanup_error") return [theme.fg("error", "✗"), "cleanup failed"];
   if (reason === "completed" || x.exitCode === 0) return [theme.fg("success", "✓"), "done"];
   return [theme.fg("error", "✗"), x.exitCode == null ? "failed" : `exit ${x.exitCode}`];
 }
 
-// Only the explicitly opened info page wraps. Don't ellipsize a copyable ID
+const reasons = {
+  completed: "The script finished", exit: "The command exited", cancelled: "Stopped before it finished",
+  timeout: "Reached its time limit", signal: "A signal ended the command", start_error: "Could not start",
+  script_error: "The script failed", cleanup_error: "Cleanup failed. The job may still be running",
+};
+const notices = { off: "off", enabled: "on completion", pending: "waiting to be delivered", sent: "sent" };
+
+/** @param {Job} x @param {string} [readError] */
+const outputError = (x, readError) => x.fileError ? "Could not save output: " + x.fileError
+  : readError && "Could not read output: " + readError;
+
+const prompts = {
+  bash: ["Stop this command and its processes? y / n", "Stop command group? y/n", "Stop? y/n"],
+  javascript: ["Stop this job and all agents and jobs it started? y / n", "Stop job and all it started? y/n", "Stop job + children? y/n", "Stop? y/n"],
+};
+
+// The cleanup warning is longer than most terminals are wide. Keep it to one
+// clipped row when wrapping would push the jobs or output off the screen.
+/** @param {string} text @param {number} width @param {number} limit */
+function wrap(text, width, limit) {
+  const rows = [""];
+  for (const word of text.split(" ")) {
+    const last = rows[rows.length - 1];
+    if (last && last.length + 1 + word.length > width) rows.push(word);
+    else rows[rows.length - 1] = last ? last + " " + word : word;
+  }
+  return rows.length > limit ? [text] : rows;
+}
+
+// Beyond that, only the explicitly opened info page wraps. Don't ellipsize a copyable ID
 // or path, or segment a whole output tail on every resize.
 /** @param {Job} x @param {number} width @param {string} [readError] */
 function info(x, width, readError) {
-  const fields = [x.id];
+  const fields = ["Job ID: " + x.id];
   if (x.kind) fields.push("Type: " + (x.kind === "bash" ? "Bash" : "JavaScript"));
   const parent = x.line?.parent;
-  if (parent) fields.push("Parent: " + parent.id + (parent.invocation ? ` · run ${parent.invocation}` : ""));
+  if (parent) fields.push("Started by: " + (parent.parent ? "" : "main session ") + parent.id + (parent.invocation ? ` · run ${parent.invocation}` : ""));
   if (x.deadlineAt) fields.push(`Time limit: ${elapsed(x.deadlineAt - (x.createdAt ?? x.startedAt ?? 0))}`);
-  fields.push("Notice: " + x.wake);
-  if (x.file) fields.push("Output file", x.file);
-  if (x.reason) fields.push("Reason: " + x.reason);
+  fields.push("Completion notice: " + notices[x.wake]);
+  if (x.file) fields.push("Output file", x.file, "This file is temporary. Copy it if you need it after the session closes, reloads or changes branches.");
+  if (x.reason && !live(x)) fields.push("Reason: " + reasons[x.reason]);
   if (x.exitCode != null) fields.push("Exit code: " + x.exitCode);
   if (x.signal) fields.push("Signal: " + x.signal);
-  for (const error of [x.error, x.fileError ?? readError]) if (error) fields.push(line(error));
+  for (const error of [x.error, outputError(x, readError)]) if (error) fields.push(line(error));
   const rows = [], segments = new Intl.Segmenter(undefined, { granularity: "grapheme" });
   for (const field of fields) {
     let row = "", used = 0;
@@ -185,13 +218,13 @@ async function inspect(ctx, c, events) {
           if (w >= 64 && x.bytes) stats.push(bytes(x.bytes));
           if (w >= 48 && (x.endedAt != null || now)) stats.push(elapsed((x.endedAt ?? now) - (x.startedAt ?? x.createdAt)));
           if (w >= 36 && x.deadlineAt && stoppable(x)) stats.push(elapsed(x.deadlineAt - now + 999) + " left");
-          if (w >= 50 && x.wake !== "off") stats.push(x.wake === "enabled" ? "on exit" : "notice " + x.wake);
+          if (w >= 50 && x.wake !== "off") stats.push(x.wake === "enabled" ? "will notify" : "notice " + x.wake);
           stats.push(state);
           return pair(prefix + mark + badge + " " + (detail ? theme.bold(name) : name), stats.join("  "));
         }
         /** @param {string} s */
         const clip = s => truncateToWidth(s, w, "…");
-        if (warning) rows.push(clip(theme.fg("warning", line(warning))));
+        if (warning) for (const text of wrap(line(warning), w, budget >> 1)) rows.push(clip(theme.fg("warning", text)));
         let help;
         if (!item) {
           const counts = !items.length || w < 20 ? "" : w < 36 ? `  ${count} live` : `  ${count} live · ${items.length - count} finished`;
@@ -207,8 +240,8 @@ async function inspect(ctx, c, events) {
             }
             rows.push(text);
           }
-          if (!items.length) rows.push(clip(theme.fg("muted", "No activity on this branch")));
-          help = !items.length ? "Esc close" : compact ? "↑↓  Enter inspect  Esc close" : "↑↓ select  Enter inspect  Esc close";
+          if (!items.length) rows.push(clip(theme.fg("muted", "No background jobs in this conversation branch")));
+          help = !items.length ? "Esc close" : compact ? "↑↓  Enter open  Esc close" : "↑↓ select  Enter open  Esc close";
           if (!compact && items.length > page) {
             const paged = help + "  PgUp/Dn page";
             if (visibleWidth(hint(paged)) <= w) help = paged;
@@ -227,18 +260,19 @@ async function inspect(ctx, c, events) {
             if (body.at(-1) === "") body.pop();
           }
           if (!showInfo) {
-            const errors = [item.error, item.fileError ?? readError];
+            const errors = [item.error, outputError(item, readError)];
             for (const error of errors) if (error) rows.push(clip(theme.fg("error", line(error))));
           }
           if (!showInfo && (truncated || item.incomplete)) {
             const issues = [];
-            if (item.incomplete) issues.push("Output incomplete");
-            if (truncated) issues.push("Truncated · latest output");
+            if (item.incomplete) issues.push("Output is incomplete");
+            if (truncated) issues.push("Showing only the latest output");
             rows.push(clip(theme.fg("warning", issues.join(" · "))));
           }
           page = Math.max(1, budget - rows.length - 2);
           const content = showInfo ? (infoRows ??= info(item, w, readError)) : body.length ? body
-            : [readError ? "(output unavailable)" : live(item) && item.kind === "javascript" ? "Output appears when the program finishes" : "(no output)"];
+            : [readError ? "Output unavailable" : !live(item) ? "No output"
+              : item.kind === "javascript" ? "Output appears when the script finishes" : "No output yet"];
           length = content.length;
           const end = Math.max(0, length - page);
           scroll = follow && !showInfo ? end : Math.min(scroll, end);
@@ -257,8 +291,8 @@ async function inspect(ctx, c, events) {
             : w >= controls.length + 7 ? "↑↓" + controls + "  Esc" : short;
         }
         if (confirm && item) {
-          const prompt = w < 24 ? "Stop? y/n" : item.kind === "bash" ? "Stop Bash group? y / n"
-            : w < 42 ? "Stop job tree? y/n" : "Stop job and descendants? y / n";
+          const options = prompts[item.kind === "bash" ? "bash" : "javascript"];
+          const prompt = options.find(s => s.length <= w) ?? "Stop? y/n";
           // Fullscreen widgets can clip the bottom of the editor.
           rows.unshift(clip(theme.fg("warning", prompt)));
         } else rows.push(clip(theme.fg("dim", hint(help))));

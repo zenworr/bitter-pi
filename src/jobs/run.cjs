@@ -181,7 +181,7 @@ function run(j, command, cwd, timeout, onChange, onDone, out, input = false, env
     j.reason = cleanupError ? 'cleanup_error' : (reason ?? (signal ? 'signal' : 'exit'));
     j.endedAt = Date.now();
     j.stop = undefined;
-    if (cleanupError) j.error = cleanupError;
+    if (cleanupError) j.error = 'Could not stop the job\'s processes: ' + cleanupError;
     onDone();
   });
   const deadline = timeout ? later(() => j.stop?.('timeout'), timeout * 1000) : undefined;

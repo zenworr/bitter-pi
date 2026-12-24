@@ -47,7 +47,7 @@ test('one process countdown, cached updates and frozen elapsed time while delive
   const update = () => jobs.update([job]);
   update();
   assert.equal(draw(80).length, 1);
-  assert.match(draw(80)[0], /^▶ 測試 👩‍💻 +on exit +1m 30s left +5s$/);
+  assert.match(draw(80)[0], /^▶ 測試 👩‍💻 +will notify +1m 30s left +5s$/);
   assert.match(draw(32)[0], /1m 30s left +5s$/);
   for (let w = 0; w <= 100; w++) {
     const [line] = draw(w);
@@ -63,7 +63,7 @@ test('one process countdown, cached updates and frozen elapsed time while delive
   update();
   assert.equal(state.renders, 1);
   assert.match(draw(80)[0], /1m 25s left +10s$/);
-  assert.doesNotMatch(draw(80)[0], /on exit/);
+  assert.doesNotMatch(draw(80)[0], /will notify/);
   Object.assign(job, { state: 'finished', endedAt: 15000, wake: 'pending', reason: 'timeout' });
   update();
   assert.match(draw(80)[0], /^◷ .*notice pending +10s$/);
@@ -87,7 +87,7 @@ for (const jobsFirst of [true, false]) test('one responsive roster, Jobs first: 
   const update = () => jobs.update([job, ci]);
   update();
   assert.equal(draw(80).length, 2);
-  assert.match(draw(80)[0], /^▶ Lint +on exit +\d+s$/);
+  assert.match(draw(80)[0], /^▶ Lint +will notify +\d+s$/);
   assert.match(draw(80)[1], /^◉ CI check +notice pending +5s$/);
   const cached = state.widget.render(80);
   update();
@@ -111,7 +111,7 @@ for (const jobsFirst of [true, false]) test('one responsive roster, Jobs first: 
   job.wake = 'off';
   update();
   assert.match(draw(80)[0], /^▶ Background job +\d+s$/);
-  assert.doesNotMatch(draw(80)[0], /retry|on exit/);
+  assert.doesNotMatch(draw(80)[0], /retry|will notify/);
   assert.match(draw(80)[1], /^◉ CI check +notice pending/);
   jobs.update([]);
   assert.equal(state.widget, undefined);

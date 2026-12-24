@@ -60,7 +60,7 @@ function suffix(j, length, fd) {
         : Buffer.concat([j.tail.subarray(start), j.tail.subarray(0, stop - TAIL_BYTES)]);
     }
     const data = Buffer.allocUnsafe(n);
-    if (readSync(fd, data, 0, n, offset) !== n) throw Error('Short job log');
+    if (readSync(fd, data, 0, n, offset) !== n) throw Error('The output file is shorter than expected');
     return data;
   }
   // Start at an unambiguous nonblank character outside Pi's byte window.

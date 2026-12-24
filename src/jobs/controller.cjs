@@ -87,7 +87,7 @@ function controller(pi, programTools, install) {
   function publish(charge) {
     try { pi.appendUsage(charge); }
     catch (e) {
-      const message = 'Recording job usage: ' + clean(e instanceof Error ? e.message : String(e)).slice(-400);
+      const message = 'Could not confirm that this job\'s model usage was recorded: ' + clean(e instanceof Error ? e.message : String(e)).slice(-400);
       const job = records.get(charge.note);
       if (!job) console.error(charge.note + ': ' + message);
       else job.error = job.error ? job.error + '; ' + message : message;
@@ -204,7 +204,7 @@ function controller(pi, programTools, install) {
   function read({ id }) { return readOutput(get(id)); }
   /** @param {{id:string}} p */
   function cancel({ id }) { mail.cancelTree(get(id).line); }
-  const warning = () => uncertain ? { warning: 'Job cleanup could not be confirmed; inspect the host before a manual reload.' } : {};
+  const warning = () => uncertain ? { warning: 'A job may still be running. Before /reload, check the computer running Pi for commands the job started.' } : {};
 
   /** @param {Set<string>} path */
   async function navigate(path) {
@@ -250,7 +250,7 @@ function controller(pi, programTools, install) {
     }
     disposed = true; // Pi rejects events from a job that outlives this drain.
     await files.clear();
-    if (uncertain && offDispose) report(hub.ctx, 'Job cleanup could not be confirmed.', 'warning');
+    if (uncertain && offDispose) report(hub.ctx, 'A job may still be running. Check the computer running Pi for commands the job started.', 'warning');
     offStatus?.();
   }
   /** @type {(() => void) | undefined} */ let offDispose;

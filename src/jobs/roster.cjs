@@ -1,5 +1,5 @@
 'use strict';
-const { shortId } = require('./render.cjs');
+const { shortId, stateLabel } = require('./render.cjs');
 const { stripTerminalSequences, truncateToWidth, visibleWidth } = require('./host.cjs');
 /** @typedef {typeof import('../shared/activity.ts')} Layout */
 /** @import { ExtensionAPI, ExtensionContext, Theme } from '@earendil-works/pi-coding-agent' */
@@ -9,7 +9,7 @@ const { stripTerminalSequences, truncateToWidth, visibleWidth } = require('./hos
 function row(x) {
   const text = stripTerminalSequences((x.label || '').slice(0, 512)).replace(/[\s\p{Cc}\p{Bidi_Control}]+/gu, ' ').trim();
   const note = x.wake === 'pending' ? 'notice pending'
-    : x.state !== 'running' ? x.state : x.wake === 'enabled' ? 'on exit' : '';
+    : x.state !== 'running' ? stateLabel(x.state) : x.wake === 'enabled' ? 'will notify' : '';
   return {
     text: text || shortId(x.id) || 'Background job', note, start: x.startedAt ?? x.createdAt, end: x.endedAt,
     deadline: x.state === 'running' || x.state === 'starting' ? x.deadlineAt : undefined,

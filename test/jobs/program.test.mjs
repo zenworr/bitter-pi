@@ -153,7 +153,7 @@ test('real late stdio MCP registration, aliases and approval denial before the s
       pending: exposure === 'direct' ? [] : ['mcp__fake'], excludeTools: ['mcp__fake__secret'],
     });
     const text = output.at(-1)[0];
-    assert.match(text, /Interactive approval[\s\S]+denied by child[\s\S]+secret[\s\S]+echoed/);
+    assert.match(text, /cannot open Pi dialogs[\s\S]+denied by child[\s\S]+secret[\s\S]+echoed/);
     assert.doesNotMatch(text, /Error: allowed/);
   }
   process.argv.push('--tools', 'job_run,codemode');
@@ -384,12 +384,12 @@ test('no extension-initiated prompt, compaction, substituted call, extra step or
     pi => pi.on('message_end', ({message:m}) => m.role === 'assistant' ? {message:{...m, content:[...m.content,...m.content]}} : undefined),
     pi => pi.on('message_end', ({message:m}) => m.role === 'assistant' ? {message:{...m, content:[]}} : undefined),
   ]) {
-    await assert.rejects(run('return await tools.probe({})', {customTools, bind:hook}), /Unexpected JavaScript job driver step/);
+    await assert.rejects(run('return await tools.probe({})', {customTools, bind:hook}), /unexpected internal step/);
   }
   assert.equal(calls, 0);
   await assert.rejects(run('return 42', { bind(pi) {
     pi.on('message_end', ({message:m}) => m.role === 'toolResult' ? { message:{...m, toolCallId:'wrong'} } : undefined);
-  } }), /Unexpected JavaScript job driver step/);
+  } }), /unexpected internal step/);
   assert.equal(output.length, 0);
 });
 
@@ -461,11 +461,11 @@ test('a rejected result stays out of the log when a hook has also failed', async
   await assert.rejects(run('return 42', { bind(pi) {
     pi.on('tool_execution_end', () => { throw Error('hook broke'); });
     pi.on('message_end', ({message:m}) => m.role === 'toolResult' ? { message:{...m, toolCallId:'wrong'} } : undefined);
-  } }), /Unexpected JavaScript job driver step/);
+  } }), /unexpected internal step/);
   await assert.rejects(run('return 42', { bind(pi) {
     pi.on('tool_call', e => { e.input.code = 'return 99'; });
     pi.on('agent_end', () => { throw Error('hook broke'); });
-  } }), /Unexpected JavaScript job driver step/);
+  } }), /unexpected internal step/);
   assert.deepEqual(output, []);
 });
 

@@ -52,7 +52,7 @@ test("one row per job, active first; launch options are fixed and process stop r
   const f = await fixture(j, job("Past", { state: "finished", endedAt: 3000, exitCode: 0 }),
     job("Late", { state: "finished", endedAt: 4000, reason: "timeout" }));
   const list = f.draw();
-  assert.match(list, /1 live · 2 finished.*1\/3\n› ▶ ◉ Compile +5s +on exit +running\n  ◷ Late +3s +timeout\n  ✓ Past +2s +done/);
+  assert.match(list, /1 live · 2 finished.*1\/3\n› ▶ ◉ Compile +5s +will notify +running\n  ◷ Late +3s +timed out\n  ✓ Past +2s +done/);
   assert.doesNotMatch(list, /building/);
   assert.equal(f.calls.reads.length, 0);
   assert.match(f.view.render(80)[0], /\x1b\[1m/);
@@ -62,7 +62,7 @@ test("one row per job, active first; launch options are fixed and process stop r
   assert.match(f.draw(), /building…/);
   assert.match(f.draw(20), /↑↓ f x i Esc/);
   f.press('x');
-  assert.match(f.draw(), /Stop job and descendants.*y \/ n/);
+  assert.match(f.draw(), /Stop this job and all agents and jobs it started.*y \/ n/);
   f.press('esc', 'w');
   assert.match(f.draw(), /▶ ◉ Compile .*running/);
   assert.doesNotMatch(f.draw(), /w wake/);
@@ -76,7 +76,7 @@ test("follow decodes only on byte changes; pause, info, resize and final output 
   const j = job("Smoke", { bytes: 80, output: Array.from({ length: 30 }, (_, i) => `line ${i}`).join("\n") + "\n", truncated: true });
   const f = await fixture(j);
   f.press("enter");
-  assert.match(f.draw(), /Truncated · latest output\nFollowing +20–30\/30/);
+  assert.match(f.draw(), /Showing only the latest output\nFollowing +20–30\/30/);
   f.view.invalidate();
   f.draw(44);
   f.change();
@@ -99,7 +99,7 @@ test("follow decodes only on byte changes; pause, info, resize and final output 
   assert.match(f.draw(), /Output paused +1–11\/31/);
   Object.assign(j, { state: "finished", endedAt: 8000, exitCode: 7, output: "final only", bytes: 100, incomplete: true });
   f.change();
-  assert.match(f.draw(), /✗ Smoke +100 B +7s +exit 7\nOutput incomplete.*\nOutput +1–1\/1\nfinal only/);
+  assert.match(f.draw(), /✗ Smoke +100 B +7s +exit 7\nOutput is incomplete.*\nOutput +1–1\/1\nfinal only/);
   assert.doesNotMatch(f.draw(), /x stop|line |follow/);
   assert.equal(f.calls.reads.length, 3);
 });
@@ -130,7 +130,7 @@ test("fullscreen stop confirmation stays visible with the activity panel above l
     f.draw();
     f.press("x");
     const screen = f.draw().split("\n").slice(0, visible).join("\n");
-    assert.match(screen, /Stop Bash group\? y \/ n/);
+    assert.match(screen, /Stop this command and its processes\? y \/ n/);
     assert.match(screen, /▶ Build/);
     f.press("n");
   }
@@ -146,10 +146,10 @@ test("a JavaScript job explains when output appears, even if it finishes without
   const j = job("Program", { kind: "javascript" });
   const f = await fixture(j);
   f.press("enter");
-  assert.match(f.draw(), /Output appears when the program finishes/);
+  assert.match(f.draw(), /Output appears when the script finishes/);
   Object.assign(j, { state: "finished", reason: "completed", endedAt: 2000 });
   f.change();
-  assert.match(f.draw(), /\(no output\)/);
+  assert.match(f.draw(), /\nNo output\n/);
   assert.equal(f.calls.reads.length, 1);
 });
 
@@ -159,7 +159,7 @@ test("safe Unicode cells, scrollable complete paths, current output and no stale
   const f = await fixture(job("Other", { output: "second" }), j);
   for (const width of [1, 8, 24, 43, 120]) assert.doesNotMatch(f.draw(width), /\u202e/);
   f.press("enter");
-  assert.match(f.draw(), /no output/);
+  assert.match(f.draw(), /No output yet/);
   Object.assign(j, { bytes: 24, output: "\x1b]52;c;danger\x07hello\x9b\u202e", file, truncated: true });
   f.change();
   f.press("f", "f");
@@ -180,11 +180,11 @@ test("process countdown uses existing redraws and wide output pans without re-re
   const clock = t.mock.method(Date, "now", () => 60000);
   const j = job("Build", { wake: "enabled", startedAt: 10000, deadlineAt: 180000, bytes: 2048, output: "猫".repeat(30) + "TAIL" });
   const f = await fixture(j);
-  assert.match(f.draw(), /2 KiB +50s +2m 0s left +on exit +running/);
+  assert.match(f.draw(), /2 KiB +50s +2m 0s left +will notify +running/);
   f.press("enter");
   const paints = f.calls.paints;
   clock.mock.mockImplementation(() => 61000);
-  assert.match(f.draw(), /51s +1m 59s left +on exit +running/);
+  assert.match(f.draw(), /51s +1m 59s left +will notify +running/);
   assert.equal(f.calls.paints, paints);
   assert.doesNotMatch(f.draw(48), /TAIL/);
   f.press("right");
@@ -196,19 +196,50 @@ test("process countdown uses existing redraws and wide output pans without re-re
 
 test('a signal does not hide a cleanup failure in the job list', async () => {
   const f = await fixture(job('Build', { state: 'finished', reason: 'cleanup_error', signal: 'SIGKILL' }));
-  assert.match(f.draw(), /Build +cleanup error/);
+  assert.match(f.draw(), /Build +cleanup failed/);
   f.press('enter', 'i');
-  assert.match(f.draw(), /Reason: cleanup_error\nSignal: SIGKILL/);
+  assert.match(f.draw(), /Reason: Cleanup failed. The job may still be running\nSignal: SIGKILL/);
+});
+
+test('stop prompts and the cleanup warning stay readable in narrow terminals', async () => {
+  const f = await fixture(job('Build', { kind: 'bash' }), job('Script', { kind: 'javascript' }));
+  f.press('enter', 'x');
+  assert.match(f.draw(24), /^Stop job \+ children\? y\/n\n/);
+  assert.match(f.draw(40), /^Stop job and all it started\? y\/n\n/);
+  f.press('n', 'esc', 'down', 'enter', 'x');
+  assert.match(f.draw(24), /^Stop command group\? y\/n\n/);
+  f.press('n', 'esc');
+  f.warning.warning = 'A job may still be running. Before /reload, check the computer running Pi for commands the job started.';
+  f.change();
+  assert(f.draw(40).replaceAll('\n', ' ').startsWith(f.warning.warning));
+  f.terminal.rows = 14;
+  assert.match(f.draw(40), /^A job may still be running[^\n]+…\n[\s\S]*▶ Build/);
+});
+
+test('a job shows how it ended only after it has stopped', async () => {
+  const j = job('Build', { state: 'stopping', reason: 'cancelled' });
+  const f = await fixture(j);
+  assert.match(f.draw(), /▶ Build .*stopping/);
+  f.press('enter', 'i');
+  assert.doesNotMatch(f.draw(), /Reason:/);
+  j.state = 'finished';
+  for (const [reason, status] of [['cancelled', '○ Build .*stopped'], ['start_error', '✗ Build .*failed to start'],
+    ['script_error', '✗ Build .*script failed']]) {
+    j.reason = reason;
+    f.change();
+    assert.match(f.draw(), new RegExp(status));
+    assert.match(f.draw(), /Reason: [A-Z]/);
+  }
 });
 
 test('finished jobs expose output errors and notice status but no rearming action', async () => {
   const f = await fixture(job('Build', { state:'finished', endedAt:5000, reason:'signal', signal:'SIGINT',
     wake:'pending', fileError:'disk full', output:'failed' }));
-  assert.match(f.draw(), /0 live · 1 finished[\s\S]*Build .*notice pending +SIGINT/);
+  assert.match(f.draw(), /0 live · 1 finished[\s\S]*Build .*notice pending +ended by SIGINT/);
   f.press('enter', 'w');
-  assert.match(f.draw(), /disk full[\s\S]*failed/);
+  assert.match(f.draw(), /Could not save output: disk full[\s\S]*failed/);
   f.press('i');
-  assert.match(f.draw(), /Notice: pending\nReason: signal\nSignal: SIGINT/);
+  assert.match(f.draw(), /Completion notice: waiting to be delivered\nReason: A signal ended the command\nSignal: SIGINT/);
   assert.doesNotMatch(f.draw(), /w wake|x stop/);
 });
 
@@ -262,7 +293,7 @@ test("the Jobs paging hint appears only when the list spans pages and the hint f
   f.change();
   f.terminal.rows = 14;
   assert.match(f.draw(), /PgUp\/Dn page$/);
-  assert.match(f.draw(48), /Esc close$/);
+  assert.match(f.draw(47), /Esc close$/);
   f.terminal.rows = 15;
   assert.doesNotMatch(f.draw(), /PgUp/);
 });
@@ -321,7 +352,7 @@ test('the stop confirmation survives the transition into draining and can also o
   f.press('enter', 'x');
   j.state = 'draining';
   f.change();
-  assert.match(f.draw(), /Stop job and descendants/);
+  assert.match(f.draw(), /Stop this job and all agents and jobs it started/);
   f.press('n');
   assert.match(f.draw(), /x stop/);
   f.press('x', 'y');
@@ -345,9 +376,9 @@ test('an open job ignores unrelated transitions, but not its own expiry or a cle
   }
   assert.equal(f.calls.snapshots, before);
   f.press('i');
-  f.warning.warning = 'Job cleanup could not be confirmed';
+  f.warning.warning = 'A job may still be running';
   f.change();
-  assert.match(f.draw(), /cleanup could not be confirmed/);
+  assert.match(f.draw(), /job may still be running/);
   f.press('esc', 'x');
   f.items[0].state = 'finished';
   f.change();
@@ -370,8 +401,8 @@ test('a failed log read is shown while the job stays intact, and reopening reads
     outputFileError: 'Error: EMFILE', output: '' });
   const f = await fixture(j);
   f.press('enter');
-  assert.match(f.draw(), /✓ Build[\s\S]*Error: EMFILE[\s\S]*output unavailable/);
-  assert.doesNotMatch(f.draw(), /incomplete|no output/);
+  assert.match(f.draw(), /✓ Build[\s\S]*Could not read output: Error: EMFILE[\s\S]*Output unavailable/);
+  assert.doesNotMatch(f.draw(), /incomplete|No output/);
   f.press('i');
   assert.match(f.draw(), /\/tmp\/build\.log[\s\S]*Error: EMFILE/);
   f.press('esc', 'esc');

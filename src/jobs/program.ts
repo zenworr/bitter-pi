@@ -146,7 +146,7 @@ async function drive(session: AgentSession, { signal, code }: Options) {
   let failure: string | undefined;
   let observerFailure: string | undefined;
   function unexpected(): never {
-    failure ??= 'Unexpected JavaScript job driver step.';
+    failure ??= 'The JavaScript job stopped after an unexpected internal step.';
     throw Error(failure);
   }
   // Set these before binding. Even a session_start hook could otherwise run
@@ -188,8 +188,8 @@ async function drive(session: AgentSession, { signal, code }: Options) {
     return { action: 'end' };
   };
 
-  const deny = async (): Promise<never> => { throw Error('Interactive approval is unavailable in a background job.'); };
-  const abort = () => { failure ??= 'A child extension stopped the JavaScript job.'; agent.abort(); };
+  const deny = async (): Promise<never> => { throw Error('Background jobs cannot open Pi dialogs for approval or input.'); };
+  const abort = () => { failure ??= 'An extension running in the JavaScript job stopped it.'; agent.abort(); };
   await session.bindExtensions({
     uiContext: { ...extensionRunner.getUIContext(), confirm: deny, select: deny, input: deny, editor: deny, custom: deny },
     abortHandler: abort, shutdownHandler: abort,
@@ -223,7 +223,7 @@ async function drive(session: AgentSession, { signal, code }: Options) {
   // as usual and let report log it before propagating cancellation.
   if (failure || !result) {
     signal.throwIfAborted();
-    throw Error(failure || observerFailure || agent.state.errorMessage || 'Missing Code Mode result.');
+    throw Error(failure || observerFailure || agent.state.errorMessage || 'The JavaScript job ended without a result.');
   }
   if (result.toolCallId !== id || result.toolName !== 'codemode') unexpected();
   return { result, observerFailure };
@@ -237,12 +237,12 @@ async function close(child: AgentSession, drained?: Promise<void>) {
   let timer: NodeJS.Timeout | undefined;
   let error: CleanupError | undefined;
   child.extensionRunner.onError(e => {
-    if (e.event === 'session_shutdown') error ??= new CleanupError(`Job shutdown: ${e.error}`);
+    if (e.event === 'session_shutdown') error ??= new CleanupError(`An extension failed while the job was shutting down: ${e.error}`);
   });
   try {
     const shutdown = child.extensionRunner.emit({ type: 'session_shutdown', reason: 'quit' });
     await Promise.race([Promise.all([shutdown, drained]), new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new CleanupError('JavaScript job cleanup incomplete.')), 2000);
+      timer = setTimeout(() => reject(new CleanupError('The JavaScript job did not finish cleaning up within 2 seconds.')), 2000);
     })]);
     if (error) throw error;
   } finally { clearTimeout(timer); child.dispose(); }
@@ -256,7 +256,7 @@ export async function program(opts: Options): Promise<void> {
   const deadline = Promise.withResolvers<never>();
   function stop() {
     child?.agent.abort();
-    timer = setTimeout(() => deadline.reject(new CleanupError('JavaScript job did not stop after cancellation.')), 1000);
+    timer = setTimeout(() => deadline.reject(new CleanupError('The JavaScript job did not stop within 1 second.')), 1000);
   }
   // Pi aborts outstanding nested calls when the worker exits, but does not
   // await their cleanup. Track them independently of its bounded call record.
@@ -305,7 +305,7 @@ export async function program(opts: Options): Promise<void> {
     await inChild(() => config.resourceLoader.reload());
     signal.throwIfAborted();
     const [error] = config.resourceLoader.getExtensions().errors;
-    if (error) throw Error(`Loading job extension ${error.path}: ${error.error}`);
+    if (error) throw Error(`Could not load extension ${error.path} for this job: ${error.error}`);
     modelRuntime = await ModelRuntime.create({ credentials: new InMemoryCredentialStore(),
       modelsPath: null, refreshOnCreate: false, signal });
     signal.throwIfAborted();

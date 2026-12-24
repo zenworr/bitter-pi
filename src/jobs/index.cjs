@@ -2,6 +2,7 @@
 const { Type: T, processCard, isCodeMode, ours } = require('./host.cjs');
 const { controller } = require('./controller.cjs');
 const { clean, report } = require('./notices.cjs');
+const { stateLabel } = require('./render.cjs');
 /** @import { ExtensionAPI, ToolDefinition } from '@earendil-works/pi-coding-agent' */
 /** @import { Caller } from './types.ts' */
 /** @import { Static } from 'typebox' */
@@ -70,12 +71,12 @@ function background(pi) {
   const c = controller(pi, caller => [definition(c, caller, true)], (api, caller) => install(api, c, caller));
   install(pi, c);
   pi.registerCommand('jobs', {
-    description: 'Inspect job activity, view logs and stop work',
+    description: 'View background jobs, read their output or stop them',
     async handler(_args, ctx) {
       if (ctx.mode === 'tui') return require('./inspect.cjs').inspect(ctx, c, pi.events);
       const { items, warning } = c.activity();
-      const rows = items.map(x => `${x.state} ${x.label ? clean(x.label) + ' ' : ''}${x.id}`);
-      const text = [warning, rows.length ? rows.join('\n') : 'No activity on this branch'].filter(Boolean).join('\n');
+      const rows = items.map(x => `${stateLabel(x.state)} ${x.label ? clean(x.label) + ' ' : ''}${x.id}`);
+      const text = [warning, rows.length ? rows.join('\n') : 'No active background jobs in this conversation branch'].filter(Boolean).join('\n');
       report(ctx, text, 'info');
     },
   });

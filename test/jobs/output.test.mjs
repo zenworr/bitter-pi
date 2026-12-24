@@ -46,7 +46,7 @@ test('a failed read reports its error without losing the log', async t => {
   assert.equal(restored.outputIncomplete, false);
 
   await writeFile(file, 'short');
-  assert.match((await f.read(id)).outputFileError, /Short job log/);
+  assert.match((await f.read(id)).outputFileError, /output file is shorter than expected/);
   f.manager.branch(before);
   await f.emit('session_tree');
   await assert.rejects(stat(file), { code: 'ENOENT' });

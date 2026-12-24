@@ -249,7 +249,7 @@ test('a cleanup error stays on the job without keeping maintenance busy after de
   assert.equal(busy(), false);
   const stderr = t.mock.method(process.stderr, 'write', () => true);
   await session.extensionRunner.emit({ type: 'session_shutdown', reason: 'quit' });
-  assert.deepEqual(stderr.mock.calls.map(c => c.arguments[0]), ['Job cleanup could not be confirmed.\n']);
+  assert.deepEqual(stderr.mock.calls.map(c => c.arguments[0]), ['A job may still be running. Check the computer running Pi for commands the job started.\n']);
 });
 
 test('a branch change clears live JavaScript, pending workers, handles and logs', async t => {
@@ -312,9 +312,9 @@ for (const reason of ['completed', 'script_error', 'cleanup_error', 'cancelled']
       assert.match(result.error, /cleanup broke/);
       const stderr = t.mock.method(process.stderr, 'write', () => true);
       await session.extensionRunner.emit({ type: 'session_shutdown', reason: 'quit' });
-      assert.match(stderr.mock.calls[0].arguments[0], /cleanup could not be confirmed/);
+      assert.match(stderr.mock.calls[0].arguments[0], /job may still be running/);
     }
-    assert.match(result.error, /Recording job usage: ledger broke/);
+    assert.match(result.error, /model usage was recorded: ledger broke/);
     assert.deepEqual(attempts, ['one', 'two']);
   });
 
@@ -334,7 +334,7 @@ test('parked usage failure does not interrupt branch cleanup or replay an append
   const stderr = t.mock.method(process.stderr, 'write', () => true);
   await session.extensionRunner.emit({ type: 'session_tree', newLeafId: anchor });
   assert.ok(!existsSync(other.outputFile));
-  assert.match(stderr.mock.calls.map(c => c.arguments[0]).join(''), /Recording job usage: ledger broke/);
+  assert.match(stderr.mock.calls.map(c => c.arguments[0]).join(''), /model usage was recorded: ledger broke/);
   await session.extensionRunner.emit({ type: 'session_tree', newLeafId: anchor });
   assert.deepEqual(attempts, ['one', 'two']);
   assert.ok(stderr.mock.calls[0].arguments[0].includes(job.id));
