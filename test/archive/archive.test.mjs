@@ -956,3 +956,31 @@ test('Pi session override replaces recursive discovery with a flat store, includ
   assert.deepEqual(view('local:pi:direct', relativeRoot).texts, ['direct']);
   assert.deepEqual(view().texts, ['first']);
 });
+
+test('Pi detail preserves interruptions; cached and fresh prose omit diagnostics and edited failures', t => {
+  const { roots, file, view } = fixture(t);
+  const reply = (id, stopReason, content) => ({ type: 'message', id,
+    message: { role: 'assistant', content, stopReason, errorMessage: 'diagnostic' } });
+  appendFileSync(file, lines(reply('retry', 'error', 'discarded'), { type: 'context_edit', targetId: 'retry' }));
+  assert.deepEqual(view().texts, ['first']);
+  appendFileSync(file, lines(
+    reply('failed', 'error', []),
+    reply('partial', 'aborted', [{ type: 'thinking', thinking: 'hidden' }, { type: 'text', text: 'fragment' },
+      { type: 'toolCall', id: 'tool', name: 'read' }]),
+    reply('cut', 'length', 'short'), { type: 'branch_summary', id: 'branch', summary: 'local summary' },
+  ));
+  const prose = view().rows;
+  assert.deepEqual(prose.map(r => [r.id, r.text, r.stopReason]), [
+    ['u', 'first', undefined], ['partial:2', 'fragment', 'aborted'], ['cut', 'short', 'length'],
+  ]);
+  assert.doesNotMatch(JSON.stringify(prose), /hidden|diagnostic|summary/);
+  unlinkSync(join(roots.cache, 'local.jsonl.meta'));
+  assert.deepEqual(view().rows, prose);
+  const detail = view('local:pi:one').rows;
+  assert.doesNotMatch(JSON.stringify(detail), /hidden|discarded/);
+  assert.deepEqual(detail.slice(1).map(r => [r.id, r.role, r.stopReason, r.errorMessage]), [
+    ['failed', 'assistant', 'error', 'diagnostic'], ['partial:2', 'assistant', 'aborted', undefined],
+    ['partial:3', 'toolCall', 'aborted', 'diagnostic'], ['cut', 'assistant', 'length', 'diagnostic'],
+    ['branch', 'branchSummary', undefined, undefined],
+  ]);
+});
