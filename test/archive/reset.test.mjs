@@ -1,23 +1,36 @@
 // A run can end while the tool is still creating its private directory.
 import assert from 'node:assert/strict';
-import { existsSync, readdirSync } from 'node:fs';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import test from 'node:test';
-import { createEventBus, SessionManager } from '@earendil-works/pi-coding-agent';
-import archive from '../../extensions/archive.ts';
+import test, { after } from 'node:test';
+
+// Redirect every location Archive can read or write, and nothing else. Assign to
+// the real process.env: homedir() and workers ignore a replacement object.
+const home = mkdtempSync(join(tmpdir(), 'pi-archive-reset-'));
+const roots = {
+  HOME: home, USERPROFILE: home,
+  XDG_CACHE_HOME: join(home, 'cache'), XDG_CONFIG_HOME: join(home, 'config'), XDG_DATA_HOME: join(home, 'data'),
+  PI_CODING_AGENT_DIR: join(home, 'pi'), CLAUDE_CONFIG_DIR: join(home, 'claude'), CODEX_HOME: join(home, 'codex'),
+};
+const original = Object.keys(roots).map(key => [key, process.env[key]]);
+after(() => {
+  for (const [key, value] of original) {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+  rmSync(home, { recursive: true, force: true });
+});
+Object.assign(process.env, roots);
+assert.equal(homedir(), home, 'must never read real conversations');
+// Load Pi and Archive only once the check above has passed.
+const { createEventBus, SessionManager } = await import('@earendil-works/pi-coding-agent');
+const { default: archive } = await import('../../extensions/archive.ts');
 
 for (const event of ['session_tree', 'agent_end', 'session_shutdown']) {
-  test(`${event} before the export directory exists expires the call without starting a worker`, async t => {
-    const home = await mkdtemp(join(tmpdir(), 'pi-archive-reset-'));
-    t.after(() => rm(home, { recursive: true, force: true }));
-    // Edit the real environment: homedir() ignores a replaced process.env object.
-    // Node runs this file in its own process.
-    for (const key of Object.keys(process.env)) if (key !== 'PATH') delete process.env[key];
-    Object.assign(process.env, { HOME: home, XDG_CACHE_HOME: join(home, 'cache') });
-    assert.equal(homedir(), home, 'must never read real conversations');
-    const cache = join(home, 'cache/pi-global-memory');
+  test(`${event} before the export directory exists expires the call without starting a worker`, async () => {
+    process.env.XDG_CACHE_HOME = join(home, event); // Start each case with an empty cache.
+    const cache = join(home, event, 'pi-global-memory');
     const handlers = {}, exported = [], events = createEventBus();
     let tool;
     events.on('bitter-pi:archive:exported', e => { exported.push(e); });
