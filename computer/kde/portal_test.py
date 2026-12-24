@@ -31,6 +31,7 @@ async def test(root, address):
     calls = []
     motion, locked = None, False
     devices, code, token = 3, 0, 'one'
+    streams = [(42, {'size': V('(ii)', (800, 600)), 'position': V('(ii)', (10, 20))})]
 
     def reply(conn, sender, path, interface, method, args, invocation):
         calls.append((method, args.unpack()))
@@ -55,8 +56,7 @@ async def test(root, address):
                 result['session_handle'] = V('s', session)
             if method == 'Start':
                 result['devices'] = V('u', devices)
-                result['streams'] = V('a(ua{sv})', [(42, {'size': V('(ii)', (800, 600)),
-                                                               'position': V('(ii)', (10, 20))})])
+                result['streams'] = V('a(ua{sv})', streams)
                 if token:
                     result['restore_token'] = V('s', token)
             conn.emit_signal(sender, request, 'org.freedesktop.portal.Request', 'Response',
@@ -178,7 +178,17 @@ async def test(root, address):
     await access.enable(None)
     assert access.server and access.grant == {'until': None, 'token': None}
     reader, writer = await asyncio.open_unix_connection(access.path)
-    assert (await request('capabilities'))['input']['devices'] == ['keyboard']
+    keyboard = (await request('capabilities'))['input']
+    assert keyboard['devices'] == ['keyboard']
+    assert keyboard['absoluteMotion'] == {'available': False, 'reason': 'No pointer was shared'}
+    writer.close()
+    access.stop('Off')
+    devices, streams = 2, []
+    await access.enable(None)
+    reader, writer = await asyncio.open_unix_connection(access.path)
+    pointer = (await request('capabilities'))['input']
+    assert pointer == {'available': True, 'devices': ['pointer'],
+                       'absoluteMotion': {'available': False, 'reason': 'No screen was shared'}}
     writer.close()
     access.stop('Locked', keep=True)
     code = 1

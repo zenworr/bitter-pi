@@ -138,6 +138,11 @@ class Portal:
         sources = [{'source': node, 'size': properties['size'],
                     **({'position': properties['position']} if 'position' in properties else {})}
                    for node, properties in self.streams.items()]
+        absolute_error = self.absolute_error
+        if not self.devices & 2:
+            absolute_error = 'No pointer was shared'
+        elif not sources:
+            absolute_error = 'No screen was shared'
         try:
             accessibility = part(True, None, api='at-spi2', **await Atspi.status(self.bus))
         except Exception as error:
@@ -145,8 +150,7 @@ class Portal:
         return {'platform': 'linux', 'desktop': os.environ.get('XDG_CURRENT_DESKTOP', ''), 'version': VERSION,
                 'capture': part(sources, 'No screen was shared', sources=sources),
                 'input': part(devices, 'No pointer or keyboard was shared', devices=devices,
-                              absoluteMotion=part(self.devices & 2 and not self.absolute_error,
-                                                  self.absolute_error or 'No pointer was shared')),
+                              absoluteMotion=part(not absolute_error, absolute_error)),
                 'accessibility': accessibility}
 
     async def dispatch(self, client, method, params):

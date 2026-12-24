@@ -8,7 +8,7 @@ In isolated Wayland sessions, the AppImage from `a89224b` ran in extract-and-run
 
 ## Access and privacy
 
-**Any program that can reach the socket can see and operate the desktop while access is on.** Forwarding the socket extends that access to clients at the other end. Sharing one screen limits captured pixels, not necessarily the keyboard target, pointer or applications accessible by name. Native actions can affect background applications. Turning [Browser](browser.md) off doesn’t hide browser windows from Computer.
+**Any program that can reach the socket can see and operate the desktop while access is on.** Forwarding the socket extends that access to clients at the other end. Sharing one screen limits captured pixels, not necessarily the keyboard target, pointer or applications accessible by name. Native actions can affect background applications. On GNOME, turning off **Allow Remote Interaction** in the sharing dialog can still leave AT-SPI actions available. Turning [Browser](browser.md) off doesn’t hide browser windows from Computer.
 
 Screenshots and application content sent to the model go to your model provider and can remain in conversation history. Code Mode can also leave [separate copies on disk](#results-and-retention).
 
