@@ -312,12 +312,14 @@ async def agents(win):
     assert win.scroller.get_vscrollbar().get_mapped() and not win.scroller.get_overlay_scrolling()
     assert win.get_width() == width, (win.get_width(), width)
     await shot(win, 'agents-many')
-    # Focusing a row outside the view scrolls to it.
+    # Both viewports must show the focused row, not just the inner list.
     win.set_focus_visible(True)
-    shown()[-1].button.grab_focus()
-    bar = win.scroller.get_vadjustment()
-    await until(lambda: bar.get_value() + bar.get_page_size() > bar.get_upper() - 60)
-    await asyncio.sleep(.3)
+    last = shown()[-1]
+    last.button.grab_focus()
+    def visible(viewport):
+        ok, bounds = last.compute_bounds(viewport)
+        return ok and 0 <= bounds.origin.y <= viewport.get_height() - bounds.size.height
+    await until(lambda: visible(win.scroller) and visible(win.body))
     await shot(win, 'agents-focus')
 
     # A burst redraws the list a few times, not once per call.

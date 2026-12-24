@@ -226,6 +226,11 @@ class Window(Gtk.ApplicationWindow):
         self.scroller = Gtk.ScrolledWindow(child=self.list, hscrollbar_policy=Gtk.PolicyType.NEVER,
                                            propagate_natural_height=True, overlay_scrolling=False,
                                            css_classes=['bitter-scroll'])
+        # GTK otherwise scrolls both viewports to the button's old position, which can
+        # put a newly focused Disconnect entirely outside the window on Shift+Tab.
+        self.body.get_child().set_scroll_to_focus(False)
+        self.scroller.get_child().set_scroll_to_focus(False)
+        self.connect('notify::focus-widget', self.reveal_focus)
         self.footer = Gtk.Label(label='Names aren’t verified. Agents can reconnect.', xalign=0, wrap=True,
                                 css_classes=['footer'])
         for widget in (self.heading, self.scroller, self.footer):
@@ -276,6 +281,14 @@ class Window(Gtk.ApplicationWindow):
         # Count down only while somebody can see it.
         self.connect('map', lambda *_: self.render())
         self.connect('unmap', lambda *_: self.render())
+
+    def reveal_focus(self, *_):
+        focus = self.get_focus()
+        if focus and focus.is_ancestor(self.list):
+            self.scroller.get_child().scroll_to(focus.get_parent())  # Show the whole agent row.
+            focus = self.scroller
+        if focus and focus.is_ancestor(self.body.get_child()):
+            self.body.get_child().scroll_to(focus)
 
     def check_accessibility(self, enable=False):
         if not self.checking or self.checking.done():
