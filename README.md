@@ -19,6 +19,8 @@ Each extension works on its own. [Try them for one session](#installation) or [c
 | [Browser](docs/browser.md) | Inspect pages, run JavaScript and capture screenshots in your browser. |
 | [Computer](docs/computer.md) | See and operate a KDE Plasma desktop through a separate helper. The helper has no release yet. |
 
+Building a Pi extension? [Subscribe to Bitter Pi events](docs/events.md) to follow subagents and jobs, check whether a session is busy or react to a saved checkpoint.
+
 ## Installation
 
 Requires Pi 1.10 or later, Node.js 24 or later and Git. The extensions need no additional Node.js packages at runtime.
@@ -127,7 +129,7 @@ For the 4.12 GB session, starting Pi with `NODE_OPTIONS=--max-old-space-size=819
 
 **With 1,000 subagents and 240 jobs** in the same session, the terminal paused for up to **1.48 seconds** when the subagents replied together. All three [stress runs](benchmarks/README.md#stress-tests) finished with the expected results. Median typing delay returned to less than a millisecond.
 
-[Benchmarks and methodology](benchmarks/README.md) · [Model evaluations](evals/README.md) · [Changelog](CHANGELOG.md)
+[Benchmarks and methodology](benchmarks/README.md) · [Extension scenarios](extcheck/README.md) · [Model evaluations](evals/README.md) · [Changelog](CHANGELOG.md)
 
 ## License
 
