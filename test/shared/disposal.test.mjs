@@ -1,0 +1,131 @@
+import assert from 'node:assert/strict';
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import test from 'node:test';
+import { fauxAssistantMessage as reply, fauxProvider, fauxToolCall, InMemoryCredentialStore } from '@earendil-works/pi-ai';
+import { createAgentSession, createEventBus, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager } from '@earendil-works/pi-coding-agent';
+
+const extensions = ['agents', 'jobs', 'session', 'history'].map(name => resolve(import.meta.dirname, `../../extensions/${name}.ts`));
+
+async function fixture(t) {
+  const cwd = mkdtempSync(join(tmpdir(), 'same-id-')), agentDir = join(cwd, 'home');
+  mkdirSync(agentDir);
+  const env = { HOME: cwd, XDG_CACHE_HOME: cwd, PI_CODING_AGENT_DIR: agentDir, PI_CODING_AGENT_SESSION_DIR: cwd, PI_OFFLINE: '1',
+    PI_CODEMODE_MAX_WORKERS: undefined };
+  const original = Object.fromEntries(Object.keys(env).map(key => [key, process.env[key]]));
+  Object.assign(process.env, env);
+  delete process.env.PI_CODEMODE_MAX_WORKERS;
+  const sessions = new Set(), errors = [];
+  const answer = Promise.withResolvers();
+  t.after(() => {
+    answer.resolve(reply('cleanup'));
+    for (const s of sessions) s.dispose();
+    for (const [k, v] of Object.entries(original)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    rmSync(cwd, { force: true, recursive: true, maxRetries: 10 });
+  });
+  const modelRuntime = await ModelRuntime.create({ credentials: new InMemoryCredentialStore(), modelsPath: null, refreshOnCreate: false });
+  const faux = fauxProvider();
+  modelRuntime.registerNativeProvider(faux.provider);
+  await modelRuntime.setRuntimeApiKey('faux', 'test');
+  faux.setResponses(Array.from({ length: 4 }, () => () => answer.promise));
+  async function open(sessionManager) {
+    const eventBus = createEventBus(), events = [];
+    for (const name of ['agents:end', 'jobs:end', 'session:continuation'])
+      eventBus.on(`bitter-pi:${name}`, data => events.push({ name, data }));
+    const settingsManager = SettingsManager.inMemory({ cacheWarming: 'off', retry: { enabled: false } });
+    const resourceLoader = new DefaultResourceLoader({ cwd, agentDir, settingsManager, eventBus, noExtensions: true,
+      noSkills: true, noThemes: true, noContextFiles: true, noPromptTemplates: true, additionalExtensionPaths: extensions });
+    await resourceLoader.reload();
+    assert.deepEqual(resourceLoader.getExtensions().errors, []);
+    const { session } = await createAgentSession({ cwd, agentDir, sessionManager, settingsManager, resourceLoader,
+      modelRuntime, model: faux.getModel() });
+    sessions.add(session);
+    await session.bindExtensions({ onError: e => errors.push(e.error) });
+    const run = async (name, args = {}, id = 'sdk') => (await session.getToolDefinition(name).execute(id, args, undefined, undefined,
+      session.extensionRunner.createToolContext(id))).structuredContent;
+    function status(name) {
+      const replies = [];
+      eventBus.emit(`bitter-pi:${name}:status`, { sessionId: session.sessionId, respond: value => replies.push(value) });
+      return replies.map(({ sessionId, ...state }) => { assert.equal(sessionId, session.sessionId); return state; });
+    }
+    return { session, eventBus, events, run, status, dispose() { sessions.delete(session); session.dispose(); } };
+  }
+  const sm = SessionManager.create(cwd, cwd);
+  sm.appendMessage({ role: 'user', content: 'hello', timestamp: Date.now() });
+  sm.appendMessage(reply('ready'));
+  return { cwd, sm, answer, errors, live: await open(sm), duplicate: () => open(SessionManager.open(sm.getSessionFile(), cwd)) };
+}
+const task = { prompt: 'work', description: 'work', subagent_type: 'general-purpose', notify: false };
+
+// Two SDK sessions can open one saved session. Pi broadcasts disposal by ID to both,
+// even when each has its own event bus.
+test('disposing a same-ID peer leaves a live session’s work, requests and events alone', { timeout: 30000 }, async t => {
+  const { cwd, sm, answer, errors, live, duplicate } = await fixture(t);
+  const peer = await duplicate();
+  assert.equal(live.session.sessionId, peer.session.sessionId);
+
+  const agent = await live.run('agent_run', task);
+  const job = await live.run('job_run', { command: `until test -f '${cwd}/release'; do sleep .02; done; exit 7` });
+  const { path } = await live.run('history');
+  // A standalone compact call, accepted but not yet settled.
+  sm.appendMessage(reply([fauxToolCall('compact', {}, { id: 'compact' })], { stopReason: 'toolUse' }));
+  await live.run('compact', {}, 'compact');
+  assert.deepEqual(live.status('session'), [{ continuing: true }]);
+
+  assert.equal(process.env.PI_CODEMODE_MAX_WORKERS, '11');
+  peer.dispose();
+  await new Promise(resolve => setTimeout(resolve, 50));
+  assert.deepEqual(live.status('session'), [{ continuing: true }], 'Session still answers and keeps the request');
+  assert.deepEqual(live.status('agents'), [{ running: true, busy: true }]);
+  assert.partialDeepStrictEqual(live.status('jobs'), [{ running: true, busy: true }]);
+  assert.ok(existsSync(path), 'history export survives');
+  assert.deepEqual(live.events, []);
+  assert.equal(process.env.PI_CODEMODE_MAX_WORKERS, '11', 'worker limit survives');
+
+  answer.resolve(reply('checked'));
+  await live.run('job_run', { command: `touch '${cwd}/release'` });
+  const { results } = await live.run('wait', { completionOf: [agent.id, job.id], timeout_ms: 10000 });
+  assert.deepEqual(results.map(r => r.result ?? r.exitCode), ['checked', 7]);
+  const ends = id => live.events.filter(e => e.data.id === id).map(({ name, data }) => [name, data.state ?? data.reason]);
+  assert.deepEqual(ends(agent.id), [['agents:end', 'completed']]);
+  assert.deepEqual(ends(job.id), [['jobs:end', 'exit']]);
+  assert.deepEqual(peer.events, []);
+
+  // The survivor still cleans up after its own disposal.
+  const last = await live.run('job_run', { command: 'exec sleep 60' });
+  const { outputFile } = (await live.run('wait', { completionOf: last.id, timeout_ms: 0 })).results[0];
+  await t.waitFor(() => assert.ok(existsSync(outputFile)));
+  live.dispose();
+  await t.waitFor(() => assert.ok(!existsSync(outputFile) && !existsSync(path)));
+  for (const name of ['session', 'agents', 'jobs']) assert.deepEqual(live.status(name), []);
+  assert.deepEqual(ends(last.id), []);
+  assert.equal(process.env.PI_CODEMODE_MAX_WORKERS, undefined);
+  assert.deepEqual(errors, []);
+});
+
+for (const [kind, tool, args] of [['agents', 'agent_run', task], ['jobs', 'job_run', { command: 'exec sleep 60' }]])
+  test(`${kind}: disposal from an end listener during shutdown silences the remaining work`, { timeout: 30000 }, async t => {
+    const { errors, live } = await fixture(t);
+    const rejections = [];
+    const reject = error => rejections.push(error.message);
+    process.on('unhandledRejection', reject);
+    t.after(() => process.off('unhandledRejection', reject));
+    for (let i = 0; i < 2; i++) await live.run(tool, args);
+    assert.partialDeepStrictEqual(live.status(kind), [{ running: true }]);
+    let disposed = false;
+    live.eventBus.on(`bitter-pi:${kind}:end`, () => {
+      if (disposed) return;
+      disposed = true;
+      live.dispose();
+    });
+    const began = Date.now();
+    await live.session.extensionRunner.emit({ type: 'session_shutdown', reason: 'quit' });
+    await new Promise(resolve => setTimeout(resolve, 100));
+    assert.deepEqual([...rejections, ...errors], []);
+    assert.equal(live.events.length, 1);
+    assert.ok(Date.now() - began < 5000, 'shutdown must not reach the 9-second job fallback');
+  });

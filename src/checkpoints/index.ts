@@ -1,4 +1,4 @@
-import { getCurrentTools, registerSessionResourceCleanup, toToolDeclaration } from '@earendil-works/pi-ai';
+import { getCurrentTools, toToolDeclaration } from '@earendil-works/pi-ai';
 import {
   buildSessionProjection,
   estimateTokens,
@@ -23,6 +23,7 @@ import {
 } from './native.ts';
 import { ancestors } from '../shared/branch.ts';
 import { addHistoryNote, branchHistory } from '../shared/history-note.ts';
+import { onDispose } from '../shared/session-close.ts';
 
 type Checkpoint = NonNullable<ReturnType<typeof checkpoint>>;
 // null: ordinary Pi context; false: an unsafe native cut must stop the request.
@@ -235,10 +236,7 @@ export default function checkpoints(pi: ExtensionAPI) {
   // response publish a handoff or commit a cut after disposal or navigation.
   function operation(ctx: ExtensionContext, signal?: AbortSignal) {
     const controller = lifetime;
-    const sessionId = ctx.sessionManager.getSessionId();
-    const release = registerSessionResourceCleanup((id) => {
-      if (!id || id === sessionId) controller.abort();
-    });
+    const release = onDispose(pi, ctx.sessionManager.getSessionId(), () => controller.abort());
     return { signal: signal ? AbortSignal.any([controller.signal, signal]) : controller.signal, release };
   }
 

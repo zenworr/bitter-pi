@@ -1,6 +1,6 @@
 'use strict';
 const { randomUUID } = require('node:crypto');
-const { bashEnv, registerSessionResourceCleanup, launchTurns, loadActivity, processes, mail } = require('./host.cjs');
+const { bashEnv, onDispose, launchTurns, loadActivity, processes, mail } = require('./host.cjs');
 const { CHANGED, REQUEST, START, END } = require('./status.cjs');
 const { roster } = require('./roster.cjs');
 const { render } = require('./notices.cjs');
@@ -243,7 +243,8 @@ function controller(pi, programTools, install) {
     hub = processes(pi, ctx);
     // Disconnect waiters before draining jobs. A shutdown isn't a branch change:
     // final usage still belongs to the selected path.
-    pi.on('session_shutdown', () => { offDispose?.(); return shutdown(); });
+    // An end listener can dispose the SDK session while other jobs drain.
+    pi.on('session_shutdown', () => shutdown().finally(() => offDispose?.()));
     hub.jobs = {
       *anchors() {
         for (const j of records.values()) if (j.line.anchor) yield j.line.anchor;
@@ -269,10 +270,9 @@ function controller(pi, programTools, install) {
       }, navigate,
     };
     offDispose?.();
-    offDispose = registerSessionResourceCleanup(id => {
-      if (id !== undefined && id !== sessionId) return;
+    offDispose = onDispose(pi, sessionId, () => {
       disposed = true; // SDK disposal invalidates Pi before cleanup.
-      offDispose?.(); void shutdown().catch(console.error);
+      void shutdown().catch(console.error);
     });
     if (ctx.mode === 'tui' && ctx.hasUI && !panel) {
       const layout = await loadActivity();

@@ -1,8 +1,8 @@
 import { isDeepStrictEqual } from 'node:util';
-import { registerSessionResourceCleanup } from '@earendil-works/pi-ai';
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { isChild, type Lineage, type ProgramAgents } from '../shared/children.ts';
 import { join } from '../shared/processes.ts';
+import { onDispose } from '../shared/session-close.ts';
 import { registerWorkers } from '../shared/workers.ts';
 import { Agents } from './agents.ts';
 import { agentHistory, launch } from './controls.ts';
@@ -49,10 +49,7 @@ export default function agents(pi: ExtensionAPI) {
     app.restore(ctx);
     agentHistory(pi, ctx, app);
     offDispose?.();
-    const id = ctx.sessionManager.getSessionId();
-    offDispose = registerSessionResourceCleanup(session => {
-      if (session !== undefined && session !== id) return;
-      offDispose?.();
+    offDispose = onDispose(pi, ctx.sessionManager.getSessionId(), () => {
       clearTimeout(cleanup);
       panel.cancel(); // SDK disposal invalidates the UI before invoking cleanup.
       app.records.disposed = true;
@@ -84,8 +81,9 @@ export default function agents(pi: ExtensionAPI) {
   pi.on('agent_settled', () => app.settled());
   pi.on('session_shutdown', async () => {
     clearTimeout(cleanup);
-    offDispose?.(); offProgram?.(); panel.dispose();
-    await app.close();
-    offStatus?.();
+    offProgram?.(); panel.dispose();
+    // An end listener can dispose the SDK session while other agents stop.
+    try { await app.close(); }
+    finally { offDispose?.(); offStatus?.(); }
   });
 }
