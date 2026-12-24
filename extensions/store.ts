@@ -25,6 +25,7 @@ export default function (pi: ExtensionAPI) {
         for (const key of Object.keys(data.set)) values.set(key, data.set[key]);
       }
       const structuredContent = Array.from(values, ([key, value]) => ({ key, chars: key.length + JSON.stringify(value).length }));
+      pi.events.emit("bitter-pi:store:listed", { sessionId: session.getSessionId(), count: structuredContent.length });
       return { content: [], details: {}, structuredContent };
     },
   });

@@ -3,8 +3,9 @@ import activate from "../../extensions/store.ts";
 import { test } from "node:test";
 
 test("store_keys lists only current-branch keys and their JSON storage cost", async () => {
-  const tools = [];
-  await activate({ registerTool: tool => tools.push(tool) });
+  const tools = [], events = [];
+  await activate({ registerTool: tool => tools.push(tool), events: { emit: (...event) => events.push(event) } });
+  assert.deepEqual(events, []);
   assert.deepEqual(tools.map(tool => tool.name), ["store_keys"]);
   const [tool] = tools;
   assert.equal(tool.exposure, "codemode");
@@ -21,10 +22,11 @@ test("store_keys lists only current-branch keys and their JSON storage cost", as
     }
     return leaf;
   }
-  const ctx = { sessionManager: { getLeafEntry: () => leaf, getEntry: id => entries.get(id) } };
+  const ctx = { sessionManager: { getSessionId: () => "root", getLeafEntry: () => leaf, getEntry: id => entries.get(id) } };
   async function check(expected) {
     const result = await tool.execute("id", {}, undefined, undefined, ctx);
     assert.deepEqual(result.structuredContent, expected);
+    assert.deepEqual(events.splice(0), [["bitter-pi:store:listed", { sessionId: "root", count: expected.length }]]);
     assert.doesNotMatch(JSON.stringify(result), /PRIVATE/);
   }
   await check([]);
