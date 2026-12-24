@@ -26,7 +26,8 @@ function capture(ctx, api, parent) {
   return {
     creator: tools.includes('agent_run') ? parent?.creator ?? {
       prompt: ctx.getSystemPrompt(), thinking: ctx.thinkingLevel ?? api.getThinkingLevel(),
-      tools: definitions.map(({ name, promptGuidelines }) => ({ name, promptGuidelines: promptGuidelines?.slice() })),
+      tools: definitions.filter(t => t.promptGuidelines?.length)
+        .map(({ name, promptGuidelines }) => ({ name, promptGuidelines: promptGuidelines?.slice() })),
     } : undefined,
     ctx: { cwd: ctx.cwd, trusted: ctx.isProjectTrusted(), model: ctx.model, modelRegistry: parent?.modelRegistry ?? ctx.modelRegistry, tools },
     pending: parent ? pending.filter(ns => parent.pending.includes(ns)) : pending,
@@ -63,7 +64,8 @@ function runProgram(j, code, launch, root, manager, scope, customTools, usage, c
   function fail(e) {
     const message = e instanceof Error ? e.message : String(e);
     // Keep diagnostics bounded even when the exception includes the input.
-    j.error = clean(message).trim().slice(-400) || 'JavaScript job failed';
+    const reason = clean(message).trim().slice(-400) || 'JavaScript job failed';
+    j.error = j.error ? reason + '; ' + j.error : reason;
   }
   async function execute() {
     try {

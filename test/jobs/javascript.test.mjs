@@ -268,6 +268,78 @@ test('a branch change clears live JavaScript, pending workers, handles and logs'
   delete process.env.PI_CODEMODE_MAX_WORKERS;
 });
 
+async function failingMeter(t, cleanup = false) {
+  const f = await open(t);
+  const probe = join(f.cwd, 'meter.mjs');
+  writeFileSync(probe, `export default pi => {
+    const usage = {input:4,output:0,cacheRead:0,cacheWrite:0,totalTokens:4,cost:{input:1,output:0,cacheRead:0,cacheWrite:0,total:1}};
+    pi.on('session_start', () => {
+      for (const model of ['one', 'two']) pi.appendUsage({kind:'probe', provider:'fixture', model, usage});
+    });
+    if (${cleanup}) pi.on('session_shutdown', () => { throw Error('cleanup broke'); });
+  }`);
+  writeFileSync(join(f.cwd, 'settings.json'), JSON.stringify({extensions:[probe]}));
+  const sm = f.session.sessionManager, append = sm.appendUsage.bind(sm);
+  const attempts = [];
+  t.mock.method(sm, 'appendUsage', (...args) => {
+    const entry = append(...args);
+    attempts.push(entry.model);
+    if (attempts.length === 1) throw Error('ledger broke'); // The first write may already have committed.
+    return entry;
+  });
+  return { ...f, sm, attempts };
+}
+
+for (const reason of ['completed', 'script_error', 'cleanup_error', 'cancelled'])
+  test('recording usage cannot replace ' + reason, async t => {
+    const { start, read, call, session, attempts } = await failingMeter(t, reason === 'cleanup_error');
+    await session.extensionRunner.emit({ type: 'ui_prompt_start' });
+    const code = reason === 'cancelled' ? "await tools.send({to:'" + session.sessionManager.getSessionId() + "',input:'ready'}); await tools.sleep({seconds:60})"
+      : reason === 'script_error' ? "throw Error('script broke')" : 'return 42';
+    const job = await start("text('evidence'); " + code, { notify: true });
+    if (reason === 'cancelled') {
+      assert.equal((await call('wait', { messageFrom: job.id, timeout_ms: 5000 })).message.input, 'ready');
+      await call('stop', job);
+    }
+    const notice = reason === 'cancelled' ? undefined : (await call('wait', { messageFrom: job.id, timeout_ms: 5000 })).message.completion;
+    const result = await read(job);
+    assert.equal(result.reason, reason, JSON.stringify(result));
+    if (notice) assert.deepEqual([notice.reason, notice.error], [reason, result.error]);
+    assert.match(result.output, /evidence/);
+    assert.equal(process.env.PI_CODEMODE_MAX_WORKERS, '2');
+    if (reason === 'script_error') assert.match(result.error, /script broke/);
+    if (reason === 'cleanup_error') {
+      assert.match(result.error, /cleanup broke/);
+      const stderr = t.mock.method(process.stderr, 'write', () => true);
+      await session.extensionRunner.emit({ type: 'session_shutdown', reason: 'quit' });
+      assert.match(stderr.mock.calls[0].arguments[0], /cleanup could not be confirmed/);
+    }
+    assert.match(result.error, /Recording job usage: ledger broke/);
+    assert.deepEqual(attempts, ['one', 'two']);
+  });
+
+test('parked usage failure does not interrupt branch cleanup or replay an append', async t => {
+  const { cwd, sm, session, start, read, attempts } = await failingMeter(t);
+  const base = sm.appendCustomEntry('base', {}), anchor = sm.appendCustomEntry('anchor', {});
+  const job = await start('return 42');
+  await session.extensionRunner.emit({ type: 'session_before_tree', preparation: { oldLeafId: anchor } });
+  sm.branch(base);
+  await t.waitFor(() => assert.equal(process.env.PI_CODEMODE_MAX_WORKERS, '2'));
+  assert.deepEqual(attempts, []);
+  await session.extensionRunner.emit({ type: 'session_tree', newLeafId: base });
+  sm.appendCustomEntry('other', {});
+  writeFileSync(join(cwd, 'settings.json'), '{}');
+  const other = await read(await start('return 1'));
+  sm.branch(anchor);
+  const stderr = t.mock.method(process.stderr, 'write', () => true);
+  await session.extensionRunner.emit({ type: 'session_tree', newLeafId: anchor });
+  assert.ok(!existsSync(other.outputFile));
+  assert.match(stderr.mock.calls.map(c => c.arguments[0]).join(''), /Recording job usage: ledger broke/);
+  await session.extensionRunner.emit({ type: 'session_tree', newLeafId: anchor });
+  assert.deepEqual(attempts, ['one', 'two']);
+  assert.ok(stderr.mock.calls[0].arguments[0].includes(job.id));
+});
+
 test('standalone and nested tool charges stay on the launch branch, including failed programs', async t => {
   const { cwd, session, start, read } = await open(t);
   const probe = join(cwd, 'measure.mjs');
@@ -341,6 +413,7 @@ test('nested programs carry only launch instructions and guidelines to the agent
   assert.equal(snapshots.length, 2);
   assert.equal(snapshots[0].prompt, 'Creator only.');
   assert.deepEqual(snapshots[0].tools.find(t => t.name === 'agent_run'), { name: 'agent_run', promptGuidelines: ['Creator guideline.'] });
+  assert.ok(snapshots[0].tools.every(t => t.promptGuidelines?.length));
   assert.equal(snapshots[1], snapshots[0]);
 });
 
