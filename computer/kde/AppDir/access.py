@@ -20,7 +20,7 @@ class Client(asyncio.Protocol):
     def __init__(self, access, portal):
         self.access, self.portal = access, portal
         self.buffer = bytearray()
-        self.pending = set()
+        self.pending = {}
         self.atspi = None
 
     def connection_made(self, transport):
@@ -53,9 +53,16 @@ class Client(asyncio.Protocol):
         except (ValueError, RecursionError) as error:
             self.reject(str(error))
             return False
+        if method == 'cancel':
+            # Act before tasks from earlier lines in this batch can start.
+            target = params.get('id')
+            cancelled = type(target) is int and any(
+                task.cancel() for task, key in self.pending.items() if key == target)
+            self.send({'id': rid, 'result': cancelled})
+            return True
         task = asyncio.create_task(self.reply(rid, method, params))
-        self.pending.add(task)
-        task.add_done_callback(self.pending.discard)
+        self.pending[task] = rid if method in ('capture', 'atspi.tree') else None
+        task.add_done_callback(self.pending.pop)
         return True
 
     def reject(self, message):

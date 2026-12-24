@@ -101,6 +101,53 @@ class Boundaries(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(resumed.until, self.until)
         self.assertEqual(resumed.portal.token, 'replacement')
 
+    async def test_cancel_after_timeout_only_stops_this_clients_reads(self):
+        started, cancelled = asyncio.Queue(), []
+
+        async def hold(client, method, params):
+            started.put_nowait(method)
+            try:
+                await self.portal.wait.wait()
+            except asyncio.CancelledError:
+                cancelled.append(method)
+                raise
+            return method
+
+        self.portal.dispatch = hold
+        reader, writer = await self.connect()
+        other, peer = await self.connect()
+        peer.write(b'{"id":1,"method":"capture"}\n')
+        self.assertEqual(await started.get(), 'capture')
+        for rid, method in enumerate(('capture', 'atspi.tree', 'input', 'atspi.subscribe'), 1):
+            writer.write(json.dumps({'id': rid, 'method': method}).encode() + b'\n')
+            self.assertEqual(await started.get(), method)
+        with self.assertRaises(TimeoutError):
+            await asyncio.wait_for(reader.readline(), 0.01)
+
+        for rid, target in enumerate((True, 1.0, None, '1', 99, 3, 4, 1, 2), 10):
+            request = {'id': rid, 'method': 'cancel', 'params': {'id': target}}
+            writer.write(json.dumps(request).encode() + b'\n')
+            reply = json.loads(await reader.readline())
+            self.assertEqual(reply['id'], rid)
+            self.assertIs(reply['result'], type(target) is int and target in (1, 2))
+
+        self.portal.wait.set()
+        self.assertEqual(json.loads(await other.readline()), {'id': 1, 'result': 'capture'})
+        writer.write(b'{"id":20,"method":"ping"}\n')
+        for rid, method in ((3, 'input'), (4, 'atspi.subscribe'), (20, 'ping')):
+            self.assertEqual(json.loads(await reader.readline()), {'id': rid, 'result': method})
+        self.assertEqual(cancelled, ['capture', 'atspi.tree'])
+        self.assertFalse(self.portal.released)
+
+    async def test_cancel_in_same_batch_prevents_dispatch(self):
+        reader, writer = await self.connect()
+        writer.write(b'{"id":1,"method":"atspi.tree"}\n'
+                     b'{"id":2,"method":"cancel","params":{"id":1}}\n'
+                     b'{"id":3,"method":"ping"}\n')
+        self.assertEqual(json.loads(await reader.readline()), {'id': 2, 'result': True})
+        self.assertEqual(json.loads(await reader.readline()), {'id': 3, 'result': {}})
+        self.assertEqual(self.portal.events, ['ping'])
+
     async def test_disconnect_cancels_only_its_work(self):
         started, cancelled = asyncio.Event(), asyncio.Event()
         original = self.portal.dispatch

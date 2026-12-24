@@ -64,6 +64,11 @@ class Connection {
     return reply;
   }
 
+  cancel(id: number, target: number) {
+    // No pending entry: ignore replies, including unknown-method errors from older helpers.
+    this.socket.write(JSON.stringify({ id, method: 'cancel', params: { id: target } }) + '\n');
+  }
+
   forget(id: number) { this.pending.delete(id); }
 
   close(reason: unknown) {
@@ -220,6 +225,7 @@ export default function computer(pi: ExtensionAPI) {
     const stop = (reason: unknown) => {
       reply.reject(reason);
       if (method === 'input') target.close(Error('Input connection closed. Some events may have been delivered.'));
+      else if (!target.closed && (method === 'capture' || method === 'atspi.tree')) target.cancel(++sequence, id);
     };
     const timer = timeoutMs ? setTimeout(() => stop(new DOMException(
       `No reply within ${timeoutMs} ms. ` + (method === 'input'
@@ -283,6 +289,7 @@ export default function computer(pi: ExtensionAPI) {
         // A nested tool can supply a fresh signal or wait in another tool_call hook.
         // Bare SDK definition calls have no tool_call; disposal still invalidates their replies.
         if (call && (!started.signal || started.signal.aborted || started !== run)) throw Error('Run ended');
+        if (method === 'cancel') throw Error('cancel is reserved for internal use.');
         const log = subscribes(method) ? subscription() : undefined;
         const result = method === 'schema' ? schema : await send(method, params, timeoutMs ?? 30000, signal);
         // Cleanup can run between the reply and this continuation. Don't create files after it.
