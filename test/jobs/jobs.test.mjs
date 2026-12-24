@@ -157,7 +157,8 @@ test("cancel signals the group; silent jobs leave warming to Pi", async (t) => {
             ") ",
           )[1][0];
         } catch (e) {
-          if (e.code === "ENOENT") return "gone";
+          // Linux can reap the process between opening stat and reading it.
+          if (e.code === "ENOENT" || e.code === "ESRCH") return "gone";
           throw e;
         }
       },
