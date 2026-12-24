@@ -2,7 +2,7 @@
   "name": "bitter-pi",
   "version": "1.5.2",
   "private": true,
-  "description": "Independent Pi extensions for subagents, background jobs, browser access, searchable history and context management. No additional npm packages required at runtime.",
+  "description": "Independent Pi extensions for subagents, background jobs, browser and desktop access, searchable history and context management. No additional npm packages required at runtime.",
   "license": "MIT",
   "type": "module",
   "repository": "github:zenworr/bitter-pi",
@@ -14,6 +14,8 @@
   ],
   "pi": {
     "extensions": [
+      "./extensions/computer.ts",
+      "./extensions/browser.ts",
       "./extensions/agents.ts",
       "./extensions/jobs.ts",
       "./extensions/checkpoints.ts",
@@ -21,7 +23,6 @@
       "./extensions/archive.ts",
       "./extensions/store.ts",
       "./extensions/session.ts",
-      "./extensions/browser.ts",
       "./extensions/system.ts"
     ]
   },

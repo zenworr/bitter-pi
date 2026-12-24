@@ -90,7 +90,7 @@ it('restores the environment and unregisters the status listener after a stalled
     async duringTurn() { query(); },
   })).rejects.toThrow(/print-mode runner timed out after 300ms/);
   expect(env()).toEqual(before);
-  expect(replies).toStrictEqual([{ busy: false }]);
+  expect(replies).toStrictEqual([{ busy: false, running: false }]);
   query();
   expect(replies).toHaveLength(1);
 });

@@ -1,7 +1,7 @@
 'use strict';
 const { randomUUID } = require('node:crypto');
-const { bashEnv, registerSessionResourceCleanup, launchTurns, loadActivity, processes, mail } = require('./host.cjs');
-const { CHANGED, REQUEST } = require('./status.cjs');
+const { bashEnv, onDispose, launchTurns, loadActivity, processes, mail } = require('./host.cjs');
+const { CHANGED, REQUEST, START, END } = require('./status.cjs');
 const { roster } = require('./roster.cjs');
 const { render } = require('./notices.cjs');
 const { snapshots } = require('../shared/snapshots.cjs');
@@ -13,7 +13,7 @@ const empty = Buffer.alloc(0);
 /** @import { ExtensionAPI, ExtensionContext, ExtensionToolContext, ToolDefinition } from '@earendil-works/pi-coding-agent' */
 /** @import { Lineage } from '../shared/children.ts' */
 /** @import { Processes } from '../shared/processes.ts' */
-/** @import { Job, Caller, StatusRequest, Status } from './types.ts' */
+/** @import { Job, JobStart, JobEnd, Caller, StatusRequest, Status } from './types.ts' */
 /** @import { Params } from './index.cjs' */
 
 /** @param {ExtensionAPI} pi
@@ -32,7 +32,7 @@ function controller(pi, programTools, install) {
   let sessionId = '';
   const spawnTurn = launchTurns();
   /** @type {(() => void) | undefined} */ let drained;
-  let scheduled = false, closing = false, uncertain = false;
+  let scheduled = false, closing = false, uncertain = false, disposed = false;
 
   // The root owns all records. Index other owners by ID across invocations;
   // cancellation and delivery still follow the original lineage.
@@ -47,22 +47,27 @@ function controller(pi, programTools, install) {
     }
   }
 
+  // Processes closes the inbox and discards notices before our shutdown handler runs.
+  const shuttingDown = () => closing || hub?.root.box?.closed;
+
   /** @returns {Status} */
   function snapshot() {
-    return { sessionId, busy: !!(closing || active.size || detached.size || pending.size || hub?.root.box?.first()),
-      visibleCount: panel || closing ? 0 : active.size + pending.size };
+    const running = !!(active.size || detached.size);
+    const stopping = shuttingDown();
+    return { sessionId, running, busy: !!(running || stopping || pending.size || hub?.root.box?.first()),
+      visibleCount: panel || stopping ? 0 : active.size + pending.size };
   }
   function releasePanel() {
     if (!panel) return;
-    try { panel.update([]); } catch { /* The host may have disposed the UI. */ }
-    panel.release(); panel = undefined;
+    try { if (!disposed) panel.update([]); } catch { /* The host may have disposed the UI. */ }
+    panel.release(disposed); panel = undefined;
   }
   function changed() {
     if (scheduled) return;
     scheduled = true;
     queueMicrotask(() => {
       scheduled = false;
-      if (closing) return;
+      if (shuttingDown()) return;
       if (panel) {
         try { panel.update(active, pending); }
         catch { releasePanel(); }
@@ -118,6 +123,9 @@ function controller(pi, programTools, install) {
     index(j, true);
     active.add(j);
     mail.attach(line, () => { j.wake = 'off'; j.stop?.('cancelled'); });
+    // Listeners share each payload and can change it. Never reuse one.
+    /** @returns {JobStart} */
+    const identity = () => ({ sessionId, id, kind: j.kind, parentId: parent.id, parentInvocation: parent.invocation });
     changed();
     function done() {
       if (!active.delete(j)) detached.delete(j);
@@ -129,6 +137,11 @@ function controller(pi, programTools, install) {
         });
       } else mail.finish(line);
       if (j.file) j.tail = empty;
+      if (!disposed) {
+        /** @type {JobEnd} */ const end = { ...identity(), reason: /** @type {JobEnd['reason']} */ (j.reason),
+          exitCode: j.exitCode ?? null, signal: j.signal ?? null };
+        pi.events.emit(END, end);
+      }
       if (drained && !active.size && !detached.size) drained();
       changed();
     }
@@ -147,6 +160,8 @@ function controller(pi, programTools, install) {
       j.endedAt = Date.now();
       void out.close().then(done);
     }
+    // The job can be stopped now, and every path to done is asynchronous.
+    pi.events.emit(START, identity());
     return { id };
   }
   /** @param {string} id */
@@ -221,8 +236,9 @@ function controller(pi, programTools, install) {
       drained = undefined;
       if (active.size || detached.size) uncertain = true;
     }
+    disposed = true; // Pi rejects events from a job that outlives this drain.
     await files.clear();
-    if (uncertain) hub.ctx.ui.notify('Job cleanup could not be confirmed.', 'warning');
+    if (uncertain && offDispose) hub.ctx.ui.notify('Job cleanup could not be confirmed.', 'warning');
     offStatus?.();
   }
   /** @type {(() => void) | undefined} */ let offDispose;
@@ -231,7 +247,8 @@ function controller(pi, programTools, install) {
     hub = processes(pi, ctx);
     // Disconnect waiters before draining jobs. A shutdown isn't a branch change:
     // final usage still belongs to the selected path.
-    pi.on('session_shutdown', () => { offDispose?.(); return shutdown(); });
+    // An end listener can dispose the SDK session while other jobs drain.
+    pi.on('session_shutdown', () => shutdown().finally(() => offDispose?.()));
     hub.jobs = {
       *anchors() {
         for (const j of records.values()) if (j.line.anchor) yield j.line.anchor;
@@ -257,9 +274,10 @@ function controller(pi, programTools, install) {
       }, navigate,
     };
     offDispose?.();
-    offDispose = registerSessionResourceCleanup(id => {
-      if (id !== undefined && id !== sessionId) return;
-      offDispose?.(); void shutdown().catch(console.error);
+    offDispose = onDispose(pi, sessionId, () => {
+      disposed = true; // SDK disposal invalidates Pi before cleanup.
+      offDispose = undefined;
+      void shutdown().catch(console.error);
     });
     if (ctx.mode === 'tui' && ctx.hasUI && !panel) {
       const layout = await loadActivity();

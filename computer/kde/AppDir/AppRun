@@ -1,0 +1,12 @@
+#!/usr/bin/python3 -I
+import os
+from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # Isolated mode leaves this out.
+sys.dont_write_bytecode = True
+os.environ['GDK_BACKEND'] = 'wayland'  # X11 would hide the real display layout.
+
+from app import run
+
+run()

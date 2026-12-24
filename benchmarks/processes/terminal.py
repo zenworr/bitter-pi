@@ -63,7 +63,7 @@ def run(home, scale, label, package, heap):
     (agent / 'subagents.json').write_text(json.dumps({'maxConcurrent':max(10,count),'rememberAgents':True}))
     session = agent / 'sessions' / 'project' / 'fixture.jsonl'
     session.parent.mkdir(parents=True)
-    fixture = json.loads(subprocess.check_output(['node', HERE/'fixture.mjs',session,str(cuts),str(retained)],cwd=cwd,env=env))
+    fixture = json.loads(subprocess.check_output(['node', ROOT/'extcheck/lib/fixture.mjs',session,str(cuts),str(retained)],cwd=cwd,env=env))
     assert fixture['cuts'] == cuts and fixture['bytes'] == session.stat().st_size
     if scale in ('huge', 'stress'):
         assert fixture['bytes'] >= 3_900_000_000 and fixture['entries'] >= 460000

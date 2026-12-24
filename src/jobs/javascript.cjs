@@ -70,7 +70,7 @@ function runProgram(j, code, launch, root, manager, scope, customTools, usage, c
       j.startedAt = Date.now();
       j.state = 'running';
       changed();
-      await program({ ...launch, code, signal, customTools, usage, finish, excludeTools: j.line.excludeTools,
+      await program({ ...launch, code, signal, customTools, usage, finish, rootEvents: root.events, excludeTools: j.line.excludeTools,
         bind(api) { scope.pi = api; agents?.bind(api); },
         output(text, incomplete) {
           const bytes = Buffer.from(text);

@@ -164,6 +164,6 @@ Sessions in one Node process use the highest active [`maxConcurrent`](agents.md#
 
 When embedding Pi, bind `commandContextActions.waitForIdle` to `() => session.waitForIdle()` as Pi’s CLI does. If another extension cancels a tree move, Pi doesn’t emit `session_tree`. Without the idle callback, messages received during the move may wait for another turn.
 
-Emit `bitter-pi:jobs:status` with `{ sessionId, respond }` to check job activity. Pi calls `respond({ sessionId, busy, visibleCount })`. Listen for `bitter-pi:jobs:changed` to refresh the display.
+JavaScript jobs honor the same [root-only extension exclusions](agents.md#root-only-extensions) as subagents.
 
-Use `busy`, not `visibleCount`, to check for activity. `visibleCount` counts jobs to display, including finished jobs with pending notices. It’s zero when the panel already shows them. A `cleanup_error` warning alone doesn’t keep the session busy.
+Other extensions can follow jobs and check whether work is pending. See [Extension events](events.md#jobs).

@@ -1,5 +1,5 @@
 import { setImmediate } from 'node:timers/promises';
-import { SessionManager, type ExtensionAPI } from '@earendil-works/pi-coding-agent';
+import { createEventBus, SessionManager, type ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { expect, it, vi } from 'vitest';
 import { Agents } from '../../src/agents/agents.ts';
 import type { Context } from '../../src/agents/types.ts';
@@ -11,7 +11,7 @@ vi.mock('../../src/agents/runner.ts', () => ({ run() { starts++; } }));
 it('starts TUI agents in groups and lets input through between groups even with free slots', async () => {
   const { cwd, profile } = project();
   profile('reader');
-  const app = new Agents({ appendEntry() {} } as unknown as ExtensionAPI);
+  const app = new Agents({ events: createEventBus(), appendEntry() {} } as unknown as ExtensionAPI);
   app.cwd = cwd;
   app.settings.maxConcurrent = 300;
   const ctx = { cwd, mode: 'tui', thinkingLevel: 'off', sessionManager: SessionManager.inMemory(cwd),

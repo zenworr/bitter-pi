@@ -10,7 +10,22 @@ export interface Caller {
 export interface Status {
   sessionId: string;
   busy: boolean;
+  running: boolean;
   visibleCount: number;
+}
+
+export interface JobStart {
+  sessionId: string;
+  id: string;
+  kind: 'bash' | 'javascript';
+  parentId: string;
+  parentInvocation?: number;
+}
+
+export interface JobEnd extends JobStart {
+  reason: JobReason;
+  exitCode: number | null;
+  signal: NodeJS.Signals | null;
 }
 
 export interface StatusRequest {

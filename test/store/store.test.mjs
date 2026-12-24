@@ -2,9 +2,32 @@ import assert from "node:assert/strict";
 import activate from "../../extensions/store.ts";
 import { test } from "node:test";
 
+test("store_keys reads each entry on the branch once", async () => {
+  let tool;
+  activate({ registerTool: registered => { tool = registered; }, events: { emit() {} } });
+  const length = 5000, entries = new Map(), expected = new Map();
+  for (let i = 0; i < length; i++) {
+    const key = `key-${i % 70}`, write = i % 10 === 0;
+    if (write) expected.set(key, key.length + String(i).length);
+    entries.set(String(i), { id: String(i), parentId: i ? String(i - 1) : null, type: "custom",
+      customType: write ? "codemode-store" : "other", data: { set: { [key]: i }, delete: [] } });
+  }
+  let reads = 0;
+  const read = id => { reads++; return entries.get(id); };
+  const branch = () => { reads += length; return [...entries.values()]; };
+  const ctx = { sessionManager: { getSessionId: () => "root", getLeafEntry: () => read(String(length - 1)), getEntry: read, getBranch: branch, getEntries: branch } };
+  for (let i = 0; i < 3; i++) {
+    reads = 0;
+    const { structuredContent } = await tool.execute("id", {}, undefined, undefined, ctx);
+    assert.deepEqual(structuredContent, Array.from(expected, ([key, chars]) => ({ key, chars })));
+    assert(reads <= length * 1.05, `${reads} reads for ${length} entries`);
+  }
+});
+
 test("store_keys lists only current-branch keys and their JSON storage cost", async () => {
-  const tools = [];
-  await activate({ registerTool: tool => tools.push(tool) });
+  const tools = [], events = [];
+  await activate({ registerTool: tool => tools.push(tool), events: { emit: (...event) => events.push(event) } });
+  assert.deepEqual(events, []);
   assert.deepEqual(tools.map(tool => tool.name), ["store_keys"]);
   const [tool] = tools;
   assert.equal(tool.exposure, "codemode");
@@ -21,10 +44,11 @@ test("store_keys lists only current-branch keys and their JSON storage cost", as
     }
     return leaf;
   }
-  const ctx = { sessionManager: { getLeafEntry: () => leaf, getEntry: id => entries.get(id) } };
+  const ctx = { sessionManager: { getSessionId: () => "root", getLeafEntry: () => leaf, getEntry: id => entries.get(id) } };
   async function check(expected) {
     const result = await tool.execute("id", {}, undefined, undefined, ctx);
     assert.deepEqual(result.structuredContent, expected);
+    assert.deepEqual(events.splice(0), [["bitter-pi:store:listed", { sessionId: "root", count: expected.length }]]);
     assert.doesNotMatch(JSON.stringify(result), /PRIVATE/);
   }
   await check([]);
@@ -44,4 +68,8 @@ test("store_keys lists only current-branch keys and their JSON storage cost", as
   await check([]);
   append(entry({ ["__proto__"]: false }), entry([true]));
   await check([{ key: "__proto__", chars: 14 }, { key: "0", chars: 5 }]);
+
+  const cancelled = { get sessionManager() { throw Error("read the session after cancellation"); } };
+  await assert.rejects(tool.execute("id", {}, AbortSignal.abort(), undefined, cancelled), { name: "AbortError" });
+  assert.deepEqual(events, []);
 });

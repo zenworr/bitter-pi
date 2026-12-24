@@ -202,12 +202,16 @@ async function transport(t, method = 'debugger.events') {
     });
   }
   const { default: browser } = await import(`../../src/browser/index.ts?${encodeURIComponent(path)}`);
-  browser({ on(name, fn) { hooks[name] = fn; }, registerTool(def) { tool = def; } });
-  const run = new AbortController();
+  browser({ on(name, fn) { hooks[name] = fn; }, registerTool(def) { tool = def; }, events: { emit() {} } });
+  const run = Object.assign(new AbortController(), { sessionManager: { getSessionId: () => 'test' } });
   // Earlier listeners on the shared signal must not prevent run cleanup.
   run.signal.addEventListener('abort', e => e.stopImmediatePropagation());
   hooks.agent_start?.({}, run);
-  const call = (method, opts = {}, id = 'a', signal = run.signal) => tool.execute(id, { method, tabId: 7, ...opts }, signal, undefined, run);
+  const call = (method, opts = {}, id = 'a', signal = run.signal, parentToolCallId) => {
+    const input = { method, tabId: 7, ...opts };
+    hooks.tool_call({ toolName: 'browser', toolCallId: id, parentToolCallId, input });
+    return tool.execute(id, input, signal, undefined, run);
+  };
   const first = call(method);
   const [socket] = await connected;
   await once(socket, 'data');
@@ -233,7 +237,7 @@ test('fragmented UTF-8 replies preserve file bytes, byte thresholds and live eve
   const last = '{"method":"Fixture.end","sessionId":"child"}\n';
   const inline = call('Fixture.inline');
   const large = call('Fixture.file');
-  const nested = call('Fixture.nested', {}, 'code/1');
+  const nested = call('Fixture.nested', {}, 'child', run.signal, 'code');
   const shot = call('Page.captureScreenshot', { file: true });
   socket.write(first + '{"i');
   await new Promise(setImmediate);

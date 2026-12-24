@@ -79,9 +79,73 @@ jobs:
           node benchmarks/prefix.mjs --stress
           node benchmarks/browser.mjs
 
+  scenarios:
+    # Newer hosted images deny the user namespaces that pi-extcheck needs. This one retires on
+    # 17 April 2027: https://github.com/actions/runner-images/issues/14254
+    runs-on: ubuntu-22.04
+    timeout-minutes: 40
+    outputs:
+      slow: ${{ steps.slow.outputs.names }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          path: bitter-pi
+      - uses: ./bitter-pi/.github/actions/pi-extcheck
+      - name: List the slow scenarios
+        id: slow
+        run: |
+          names=$(node bitter-pi/extcheck/slow.mjs)
+          echo "names=$names" >> "$GITHUB_OUTPUT"
+      - name: Check all scenarios not marked slow
+        working-directory: bitter-pi
+        run: |
+          ulimit -Sn 16384
+          pi-extcheck . --pi "$PI_CLI" --prove
+
+  controls:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          path: bitter-pi
+      - uses: ./bitter-pi/.github/actions/pi-extcheck
+      - name: Check that the scenarios notice known regressions
+        working-directory: bitter-pi
+        run: |
+          ulimit -Sn 16384
+          node extcheck/controls.mjs
+
+  # Daily or by hand. A failed scenario doesn't stop the others.
+  slow-scenarios:
+    needs: scenarios
+    if: ${{ !cancelled() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: ${{ fromJSON(needs.scenarios.outputs.slow) }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          path: bitter-pi
+      - uses: ./bitter-pi/.github/actions/pi-extcheck
+      - working-directory: bitter-pi
+        env:
+          SCENARIO: ${{ matrix.scenario }}
+        run: |
+          free -h
+          df -h /var/tmp
+          ulimit -Sn 16384
+          pi-extcheck . --pi "$PI_CLI" --scenario "$SCENARIO"
+
   # Only this job may write an issue. It executes no checkout or dependency code.
   alert:
-    needs: [check, latest, performance]
+    needs: [check, latest, performance, scenarios, controls, slow-scenarios]
     if: github.event_name == 'schedule' && failure()
     runs-on: ubuntu-latest
     permissions:
@@ -105,17 +169,35 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-26, macos-26-intel, windows-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    timeout-minutes: 22
     # POSIX job control is not available on native Windows.
     continue-on-error: ${{ matrix.os == 'windows-latest' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: ${{ runner.os == 'Linux' && '0' || '1' }}
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: 24
       - run: npm ci --ignore-scripts
+      - name: Computer on Linux (packaged helper, private buses and synthetic frames)
+        if: runner.os == 'Linux'
+        timeout-minutes: 8
+        run: |
+          git archive HEAD computer/kde src/browser/extension/icons src/computer/reference LICENSE package.json |
+            docker run --rm -i -w /build -e SOURCE_DATE_EPOCH="$(git log -1 --format=%ct -- computer/kde/AppDir src/browser/extension/icons)" debian:trixie-slim bash -euc '
+              tar xf -
+              apt-get update -qq
+              apt-get install -y --no-install-recommends make curl ca-certificates file \
+                python3-gi gir1.2-gtk-4.0 dbus-daemon xvfb fonts-dejavu-core \
+                gir1.2-gst-plugins-base-1.0 gstreamer1.0-plugins-base gstreamer1.0-pipewire
+              make -C computer/kde appimage SOURCE_DATE_EPOCH="$SOURCE_DATE_EPOCH"
+            '
+      - name: Computer on macOS (native tests and packaged app with access off)
+        if: runner.os == 'macOS'
+        timeout-minutes: 6
+        run: make -C computer/macos check smoke
       - name: Browser with Chrome for Testing
         timeout-minutes: 6
         if: runner.os == 'macOS'
@@ -148,7 +230,7 @@ jobs:
 
   # Give the updater one stable result for all required checks.
   integration:
-    needs: [check, latest, platform, performance]
+    needs: [check, latest, platform, performance, scenarios, controls, slow-scenarios]
     if: ${{ !cancelled() && github.event_name != 'schedule' }}
     runs-on: ubuntu-latest
     steps:
@@ -157,3 +239,8 @@ jobs:
           test "${{ needs.latest.result }}" = success
           test "${{ needs.platform.result }}" = success
           test "${{ needs.performance.result }}" = success
+          test "${{ needs.scenarios.result }}" = success
+          test "${{ needs.controls.result }}" = success
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            test "${{ needs.slow-scenarios.result }}" = success
+          fi

@@ -1,0 +1,119 @@
+# Checking Bitter Pi in a terminal
+
+[pi-extcheck](https://github.com/zenworr/pi-extcheck) runs the extensions in a real Pi terminal with synthetic sessions and scripted replies. It doesn’t use your sessions, browser, desktop or model subscriptions.
+
+Use Linux 5.12 or later with unprivileged user namespaces and mounts allowed, Python 3.11 or later, Node 24, Git, Bash, ripgrep and util-linux (`unshare`, `setpriv`, `pivot_root`). Some containers and distributions restrict the namespaces the checker needs.
+
+Install Pi **outside** the package. The checker counts everything inside it as the extensions’ own work, so a local Pi can cause false findings about session history. From the repository root, this creates a disposable copy of the committed files and installs the locked Pi 1.11 beside it, where the scenarios can also import Pi’s packages:
+
+```sh
+export TMPDIR=/var/tmp
+work=$(mktemp -d)
+mkdir "$work/bitter-pi"
+git archive HEAD | tar -x -C "$work/bitter-pi"
+cd "$work"
+git clone https://github.com/zenworr/pi-extcheck.git
+git -C pi-extcheck checkout 785453255ee2d5d3fae760153e5875647daa4a62
+cp bitter-pi/package.json bitter-pi/package-lock.json .
+npm ci --ignore-scripts
+export PATH="$PWD/pi-extcheck:$PWD/node_modules/.bin:$PATH"
+export PI_CLI="$PWD/node_modules/.bin/pi"
+ulimit -Sn 16384
+cd bitter-pi
+pi-extcheck . --pi "$PI_CLI" --list
+pi-extcheck . --pi "$PI_CLI" --scenario conversation --prove
+pi-extcheck . --pi "$PI_CLI"          # standard check and all scenarios not marked slow
+```
+
+The standard check doesn’t drive Bitter’s commands. Its “Not tested” list describes that part of the run only. The scenarios below exercise real extensions together; they don’t isolate the cost of loading each one.
+
+| Scenario | What to look for |
+| --- | --- |
+| `conversation` | First preview and message navigation in `/agents` with 16 vs 128 read results. New results follow at the end but not when paused. After a resize and a resume, the first viewer still ends at its own answer. |
+| `selection` | Check which tools the model can see and call, directly and through Code Mode, when extensions load alone or in combination. |
+| `coordination` | An idle wake delivers a report and a later acknowledgment. The parent can collect both, restart Pi, resume the same child and collect its new result without a duplicate wake. |
+| `lifecycle` | Observe nested quiet agents through a companion extension. Match starts and ends to real receipts, check idle, reload and resume the same ID into a provider failure. Check pending delivery and exactly one wake. |
+| `activity` | Compare job change events with live status queries while a real Bash job runs, finishes with a pending notice and wakes its idle parent. |
+| `events` | Follow public events through ordinary turns, compaction, reload with work in progress and restart. |
+| `events-load` | Match starts and ends to receipts, count Store listings and check idle snapshots through bursts of up to 60 jobs and six agents. |
+| `discovery` | Load a root-only display hook alongside a normal extension. Launch a JavaScript job, an agent and its worker before and after reload. Only the neighbor may run in children. |
+| `jobs` | Scroll and resume a paused `/jobs` log with 128 vs 16,384 rows. Check live progress, resize, stop confirmation, writer exit, exact preview and full log, then cleanup. |
+| `history` | A real cut drops earlier evidence from the model request but not from the export. Verify call/result links, edits, branch selection, incremental reuse and separate script/run lifetimes. |
+| `history-branches` | Switch branches, check the exact exported rows and compare the cost of extending the export with rebuilding it. |
+| `archive` | Search synthetic Pi, Claude Code, Codex and OpenCode sessions plus a peer snapshot. Check exclusions, local detail, edit invalidation, snapshot stability and cleanup. |
+| `archive-churn` | Alternate between profiles that share saved sessions. Check edits, deletions and cache reuse as a few sessions change. |
+| `session` | Account for a sibling branch, direct and delegated usage, one `compact` continuation and a cold restart. |
+| `checkpoints` | Use Pi’s Responses serializer and a scripted HTTP stream to check native compaction, replay, a model switch and reuse of the text handoff. No live request. |
+| `compactions` | Compact repeatedly, check the prompts retained on every replay and reopen the saved session. |
+| `branches` | Switch between two branches with different checkpoints. Check that neither checkpoint nor its text handoff crosses branches. |
+| `fallbacks` | Switch providers, reject checkpoints and check the content and number of requests needed to recover. |
+| `signed` | Replay a signed Anthropic block exactly and fall back to its text after rejection. |
+| `pressure` | Read 48 files in a single turn on each of two providers. Check automatic compactions, overflow recovery and the switch to text summaries. |
+| `store` | Check Code Mode visibility, branch isolation, exact key sizes, updates, deletion and restart. |
+| `store-churn` | Change keys on two branches, including a failed script and a restart. Verify sizes and deletions. |
+| `store-history` | Time repeated listings on a 72,000-entry branch and measure retained memory. |
+| `system` | Inspect actual provider requests as tools change. Check prompt overrides, project instructions, Browser exposure and reloads. |
+| `system-growth` | Change the active half of a tool catalog up to 400 tools wide. Check instructions, overrides and reloads. |
+| `browser` | Use a scripted Unix peer to check offline references, concurrent out-of-order replies, UTF-8 files, event order, disconnect, reconnect and cleanup. No Chromium session. |
+| `browser-load` | Use separate tabs for agents and a job. Check event and result files, cancellation and recovery without replaying clicks. |
+| `computer` | Use a scripted desktop peer. Check concurrent reads and input, disconnections and recovery without replaying input. |
+| `agents` | Compare 6 vs 35 concurrent agents plus jobs. Verify replies, files, cancellation, input and an unrelated edit while measuring the main chat before, during and after the work. |
+| `swarm` | Overlap generations of agents editing files. Check cancellation of descendant jobs, wakes, memory use and resumption after reload. |
+
+In `swarm` and `soak`, nested agents keep their conversations in memory so their parents can resume them. Both scenarios check that `/reload` frees more than half the added heap after garbage collection and that a saved top-level agent still resumes with its full conversation.
+
+Run timing checks on a quiet host, one at a time. The checker judges limits across rounds; a single visible stall can exceed a limit even if the run passes. Inspect the longest blocks as well as typical delays. See [sample delays during and after the work](../benchmarks/README.md#typing-during-a-run) and [host requirements](../benchmarks/README.md#run-the-benchmarks).
+
+## Known regressions
+
+`--prove` removes the whole package and, where applicable, drops measured keys and delays redraws. That doesn’t show that a scenario notices the bug it was written for. [`controls.mjs`](controls.mjs) does. It introduces one regression at a time in a copy of the package and expects the scenario to fail with a particular message:
+
+```sh
+node extcheck/controls.mjs            # all of them
+node extcheck/controls.mjs history    # one scenario
+```
+
+Set `PI_CLI` to choose Pi’s `cli.js`. The controls for a scenario are in `controls/NAME.mjs`. If a line has changed, its control fails until you update it.
+
+To compare two revisions, use the same scenarios against both revisions. For example, with a throwaway directory containing the package from before `f195df6`:
+
+```sh
+pi-extcheck /path/to/old-package --pi "$PI_CLI" --scenarios "$PWD/extcheck" --scenario coordination
+```
+
+Expect the old version to miss `earlierAnswers`. A broken flow can be inconclusive (exit 2), not necessarily a timing failure (exit 1). The old viewer before `c503a5a` can show the next invocation’s answer; that race depends on frame timing.
+
+## Slow scenarios
+
+These run only when named. `node extcheck/slow.mjs` lists them. Use disk-backed scratch with hard links. For `stress` and `soak`, allow at least 9 GiB each of free memory and disk space. Both set an 8 GiB heap limit. Slow scenarios start with one timed round. The checker can run two more when the result is unclear or over budget.
+
+The limits catch regressions, not every visible pause. `stress` allows a 4.5-second block during a burst and `compactions-stress` allows 4 seconds during compaction. Both require recovery afterward. Scripted peers delay replies with timers or deliberately withhold them. The results measure Pi’s response, not real network, browser or desktop latency. Retained-heap checks force garbage collection at comparison points. They don’t predict when a normal session will collect garbage or how much memory the OS will reclaim.
+
+```sh
+TMPDIR=/var/tmp pi-extcheck . --pi "$PI_CLI" --scenario stress
+```
+
+| Scenario | Load |
+| --- | --- |
+| `stress` | 1,000 agents and 240 jobs in a 4.1 GB session. |
+| `soak` | Up to 112 generations of 50 agents, with earlier agents still available to resume. |
+| `archive-churn-stress` | 12,000 saved sessions shared between profiles. |
+| `history-branches-stress` | 50,000 exchanges (200,000 entries) before the branch point. |
+| `compactions-stress` | 1,800 prior compactions, 39 more in one process and a cold reopen. |
+| `browser-stress` | 100 agents, a million debugger events and a 48 MiB response. |
+| `computer-stress` | 100 agents, 200 connections and a 32,768-node accessibility tree. |
+| `events-sustained` | Three bursts of up to 200 jobs and 20 agents each. |
+| `store-sustained` | 400 rounds of Store changes. |
+| `system-sustained` | 1,000 changes to the active tools in one Pi process, 100 in each of ten sessions. |
+
+`system-growth` and `system-sustained` time tool selection through the next provider call, including Pi’s own work. The separate reread measurement only times access to the prepared prompt sections. With 400 tools, the last quarter of 100 switches took about 40 ms more per dispatch than the first on the Linux dev host with Pi 1.11 alone and the scripted catalog, and 45 ms more with Bitter Pi (three rounds). Pi copies the transcript, including earlier tool declarations, before each request. The sustained check uses `/new` between batches and reports the worst batch median and within-batch drift, plus the difference between the first and last batch medians. It does **not** establish latency for 1,000 switches in one conversation. An earlier GitHub-hosted run of all 1,000 switches in one conversation (Pi 1.11, 400 tools) failed the 500 ms freeze check: the longest block was 770 ms. Typical typing delay afterward was 1.2 ms. The 100-switch comparison doesn’t tell us how much of that pause came from Pi itself.
+
+To investigate that longer history, replace `changeTools(100, 10,` with `changeTools(1000, 1,` in `extcheck/system-sustained.ts` and run `pi-extcheck . --pi "$PI_CLI" --scenario system-sustained`. The 100-switch limits still apply and the run can exceed them or time out.
+
+With 1,800 saved compactions and 39 new ones, one GitHub-hosted `compactions-stress` run was inconclusive: typical typing delay was 185.4 ms, below the 250 ms limit, but varied too much across rounds. A second run passed at 155.5 ms typical (2,543 ms peak), recovering to 0.6 ms (26 ms peak).
+
+A shorter comparison on the same Linux dev host used 1,800 saved compactions and nine cycles with matching file reads. Typical typing delay was 203.4 ms (1,783 ms peak) with stock Pi’s manual `/compact` and explicit continuation, versus 200.1 ms (3,278 ms peak) with native compaction and automatic continuation. Stock Pi produced two text summaries per cycle instead of one native checkpoint and didn’t replay encrypted data. These runs don’t isolate the cost of the extension.
+
+## In CI
+
+Pull requests and pushes to `main` run the standard check, all scenarios not marked `slow` with `--prove`, and all controls. Daily and manual runs also check each slow scenario on its own runner, without `--prove`. A failure in one doesn’t cancel the others. An inconclusive check fails CI. Mark a scenario `slow: true` to put it in the daily and manual group. CI pins the checker’s revision in [`action.yml`](../.github/actions/pi-extcheck/action.yml).

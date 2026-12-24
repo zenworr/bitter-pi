@@ -382,6 +382,7 @@ for (const action of ['reload', 'return']) test(`metered calls settling during $
       let status;
       events.emit('bitter-pi:jobs:status', { sessionId: sm.getSessionId(), respond: s => { status = s; } });
       assert.equal(status.busy, true);
+      assert.equal(status.running, true);
       assert.equal(status.visibleCount, 0);
       await session.navigateTree(anchor);
       assert.deepEqual(await list(), []);

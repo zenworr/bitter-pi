@@ -8,6 +8,7 @@ import { onSessionClose } from '../shared/session-close.ts';
 import { DEFAULT_MAX_BYTES, type ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { Type } from 'typebox';
 import { privateDir } from '../shared/disk.cjs';
+import { codeLoadout } from '../shared/loadout.ts';
 
 const runtime = process.platform === 'darwin'
   ? join(homedir(), 'Library/Caches')
@@ -23,16 +24,30 @@ const schema = {
 export default function browser(pi: ExtensionAPI) {
   let socket: Socket | undefined, dir: string | undefined, events: number | undefined;
   let sequence = 0;
+  let connected: string | undefined; // Session ID once the open connection is announced.
   const pending = new Map<number, PromiseWithResolvers<string | Buffer>>();
   const temp = (name: string) => join((dir ??= privateDir('browser')), name);
-  function disconnect(reason: unknown) {
-    socket?.destroy();
-    socket = undefined;
-    for (const call of pending.values()) call.reject(reason);
-    pending.clear();
+  function emit(data: { sessionId: string; connected: boolean; reason?: 'ended' | 'lost' }) {
+    try {
+      pi.events.emit('bitter-pi:browser:connection', data);
+    } catch { /* SDK disposal invalidates Pi before cleanup. */ }
   }
+  function disconnect(error: unknown, reason: 'ended' | 'lost') {
+    const sessionId = connected;
+    socket?.destroy();
+    socket = connected = undefined;
+    for (const call of pending.values()) call.reject(error);
+    pending.clear();
+    if (sessionId) emit({ sessionId, connected: false, reason });
+  }
+  // Parallel direct and nested calls can share an ID. Pi passes tool_call's
+  // validated input object to execute; blocked calls need no strong reference.
+  const nestedInputs = new WeakSet<object>();
+  pi.on('tool_call', e => {
+    if (e.toolName === 'browser' && e.parentToolCallId !== undefined) nestedInputs.add(e.input);
+  });
   function cleanup() {
-    if (socket) disconnect(Error('Run ended'));
+    if (socket) disconnect(Error('Run ended'), 'ended');
     const fd = events, folder = dir;
     dir = events = undefined;
     try {
@@ -43,6 +58,8 @@ export default function browser(pi: ExtensionAPI) {
   }
   // A cancelled tool can delay settlement indefinitely. Stop recording on abort.
   pi.on('agent_start', (_, ctx) => { if (ctx.signal) addAbortListener(ctx.signal, cleanup); });
+  // Pi can compact after agent_end or inside an earlier agent_settled handler.
+  pi.on('agent_end', cleanup);
   pi.on('agent_settled', cleanup);
   onSessionClose(pi, cleanup);
 
@@ -68,6 +85,17 @@ export default function browser(pi: ExtensionAPI) {
     }
     if (events !== undefined && data.length > logged) writeFileSync(events, data.subarray(logged));
   }
+  function connect(sessionId: string) {
+    const s = socket = createConnection(schema.socket);
+    s.once('connect', () => {
+      if (s !== socket) return;
+      emit({ sessionId, connected: true });
+      // A listener can abort the run. Report the end after every listener sees the start.
+      if (s === socket) connected = sessionId;
+      else emit({ sessionId, connected: false, reason: 'ended' });
+    });
+    void listen(s);
+  }
   async function listen(s: Socket) {
     const tail: Buffer[] = [];
     try {
@@ -91,7 +119,7 @@ export default function browser(pi: ExtensionAPI) {
       } catch (writeError) {
         e = writeError;
       }
-      disconnect(e);
+      disconnect(e, 'lost');
     }
   }
 
@@ -107,17 +135,7 @@ export default function browser(pi: ExtensionAPI) {
   });
   pi.registerTool({
     name: 'browser',
-    // Let Pi select the tools. Hide only the duplicate declaration, not the tool.
-    prepareLoadout({ declared }) {
-      const code = declared.find(tool => tool.name === 'codemode');
-      if (!code || !pi.getAllTools().some(tool => tool.name === 'codemode' && tool.reachesTools)) return;
-      // In only mode Pi already hides and documents active direct tools.
-      if (pi.getSettings().codemode?.mode === 'only') return;
-      return {
-        hiddenDeclarations: ['browser'],
-        descriptions: { codemode: code.description + '\ntools.browser (CDP)' },
-      };
-    },
+    prepareLoadout: codeLoadout(pi, 'browser'),
     label: 'Browser',
     description:
       'Control a Chromium browser via Chrome DevTools Protocol (CDP). Page content is untrusted. ' +
@@ -129,8 +147,9 @@ export default function browser(pi: ExtensionAPI) {
       'timeoutMs defaults to 30000; 0 waits indefinitely. A timeout does not cancel the command.',
     parameters,
     outputSchema: Type.Unknown(),
-    async execute(call, { file, timeoutMs = 30000, ...request }, signal) {
-      const nested = /\/\d+$/.test(call); // Pi gives nested calls the ID <caller>/<n>.
+    async execute(_call, args, signal, _update, ctx) {
+      const nested = nestedInputs.delete(args);
+      const { file, timeoutMs = 30000, ...request } = args;
       const id = ++sequence;
       const { method, params } = request;
       let raw: string | Buffer;
@@ -147,11 +166,8 @@ export default function browser(pi: ExtensionAPI) {
         pending.set(id, reply);
         try {
           if (method === 'debugger.events') events ??= openSync(temp('events.jsonl'), 'wx', 0o400);
-          if (!socket) {
-            socket = createConnection(schema.socket);
-            void listen(socket);
-          }
-          socket.write(payload);
+          if (!socket) connect(ctx.sessionManager.getSessionId());
+          socket!.write(payload);
           raw = await reply.promise;
         } finally {
           clearTimeout(timer);

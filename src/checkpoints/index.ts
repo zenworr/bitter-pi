@@ -1,4 +1,4 @@
-import { getCurrentTools, registerSessionResourceCleanup, toToolDeclaration } from '@earendil-works/pi-ai';
+import { getCurrentTools, toToolDeclaration } from '@earendil-works/pi-ai';
 import {
   buildSessionProjection,
   estimateTokens,
@@ -23,6 +23,7 @@ import {
 } from './native.ts';
 import { ancestors } from '../shared/branch.ts';
 import { addHistoryNote, branchHistory } from '../shared/history-note.ts';
+import { onDispose } from '../shared/session-close.ts';
 
 type Checkpoint = NonNullable<ReturnType<typeof checkpoint>>;
 // null: ordinary Pi context; false: an unsafe native cut must stop the request.
@@ -208,9 +209,22 @@ export default function checkpoints(pi: ExtensionAPI) {
   }
   pi.on('session_start', resetBranch);
   pi.on('session_tree', resetBranch);
-  pi.on('session_compact', reset);
+  pi.on('session_compact', ({ fromExtension }, ctx) => {
+    reset();
+    if (!fromExtension) return;
+    // Pi finds the event's entry by summary, which every encrypted checkpoint shares.
+    for (const e of ancestors(ctx.sessionManager)) {
+      if (e.type !== 'compaction') continue;
+      if (checkpoint(e)) changed(ctx, e.id, 'saved');
+      return;
+    }
+  });
   pi.on('session_shutdown', cancel);
   pi.on('model_select', cancel);
+
+  function changed(ctx: ExtensionContext, id: string, state: 'saved' | 'summarized') {
+    pi.events.emit('bitter-pi:checkpoints:changed', { sessionId: ctx.sessionManager.getSessionId(), id, state });
+  }
 
   function current(ctx: ExtensionContext) {
     const leaf = ctx.sessionManager.getLeafId();
@@ -222,10 +236,7 @@ export default function checkpoints(pi: ExtensionAPI) {
   // response publish a handoff or commit a cut after disposal or navigation.
   function operation(ctx: ExtensionContext, signal?: AbortSignal) {
     const controller = lifetime;
-    const sessionId = ctx.sessionManager.getSessionId();
-    const release = registerSessionResourceCleanup((id) => {
-      if (!id || id === sessionId) controller.abort();
-    });
+    const release = onDispose(pi, ctx.sessionManager.getSessionId(), () => controller.abort());
     return { signal: signal ? AbortSignal.any([controller.signal, signal]) : controller.signal, release };
   }
 
@@ -260,6 +271,7 @@ export default function checkpoints(pi: ExtensionAPI) {
       }
       pi.appendEntry(handoffType, { id: saved.id, summary });
       active = undefined;
+      changed(ctx, saved.id, 'summarized');
       return summary;
     } catch (error) {
       return error instanceof Error ? error : new Error(String(error));

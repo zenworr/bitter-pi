@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { cpSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import test from 'node:test';
@@ -39,10 +39,11 @@ test('the bundled Pi CLI loads the packed suite without a build or node_modules'
       writeFileSync('loaded.json', JSON.stringify({ active: pi.getActiveTools(), tools: pi.getAllTools().map(t => [t.name,t.exposure]) }));
     });`);
   const tools = ['agent_run', 'job_run', 'processes', 'send', 'wait', 'stop',
-    'history', 'archive', 'store_keys', 'session', 'compact', 'browser'];
+    'history', 'archive', 'store_keys', 'session', 'compact', 'browser', 'computer'];
   for (const [extensions, expected] of [
     [undefined, tools],
     [['extensions/browser.ts'], ['browser']],
+    [['extensions/computer.ts'], ['computer']],
     [['extensions/agents.ts'], tools.slice(0, 7).filter(t => t !== 'job_run')],
     [['extensions/jobs.ts'], tools.slice(1, 6)],
     [['extensions/jobs.ts', 'extensions/agents.ts'], tools.slice(0, 7)],
@@ -59,7 +60,7 @@ test('the bundled Pi CLI loads the packed suite without a build or node_modules'
     });
     const loaded = new Map(JSON.parse(readFileSync(result)).tools);
     assert.deepEqual(tools.filter(k => loaded.has(k)), expected);
-    if (expected.includes('browser')) assert.equal(loaded.get('browser'), 'direct');
+    for (const name of ['browser', 'computer']) if (expected.includes(name)) assert.equal(loaded.get(name), 'direct');
     if (expected.includes('session')) {
       assert.equal(loaded.get('session'), 'direct');
       assert.equal(loaded.get('compact'), 'model-only');
@@ -104,6 +105,8 @@ test('the bundled Pi CLI loads the packed suite without a build or node_modules'
     [['--no-tools'], []],
     [['--tools', 'browser'], ['browser']],
     [['--exclude-tools', 'browser'], tools.filter(name => name !== 'browser')],
+    [['--tools', 'computer'], ['computer']],
+    [['--exclude-tools', 'computer'], tools.filter(name => name !== 'computer')],
     [['--tools', 'read,processes,wait,job_run'], ['job_run', 'processes', 'wait']],
     [['--exclude-tools', 'wait,history'], tools.filter(name => !['wait', 'history'].includes(name))],
     [['--exclude-tools', 'job_*'], tools.filter(name => name !== 'job_run')],
@@ -185,6 +188,18 @@ test('the bundled Pi CLI loads the packed suite without a build or node_modules'
     assert.equal(schema[key], join(browser, 'reference', file));
     assert(existsSync(schema[key]), file);
   }
+
+  // Computer's references ship too. The native helper is a separate download.
+  const desktop = parseOutput(parseOutput(runJob("return await tools.computer({ method: 'schema' });",
+    ['extensions/jobs.ts', 'extensions/computer.ts'])).output);
+  const manuals = join(source, 'src/computer/reference');
+  assert.equal(desktop.protocol, join(manuals, 'protocol.md'));
+  assert.equal(resolve(desktop.accessibility['at-spi2']), join(manuals, 'atspi'));
+  for (const path of [desktop.protocol, ...Object.values(desktop.accessibility)]) assert(existsSync(path), path);
+  assert(readdirSync(desktop.accessibility['at-spi2']).includes('Action.xml'));
+  assert.equal(desktop.accessibility.ax, join(manuals, 'ax.md'));
+  assert.match(desktop.socket, /bitter-computer\/control\.sock$/);
+  assert(!existsSync(join(source, 'computer')));
 
   // Cross the model -> Code Mode -> Jobs -> Code Mode boundary with a real
   // late stdio MCP registration. No development dependencies in the package.

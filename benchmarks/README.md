@@ -3,11 +3,11 @@
 - [Everyday work](#stock-pi-vs-bitter-pi): how much time and memory do all nine extensions add?
 - [Stress tests](#stress-tests): can you keep typing while 1,000 subagents and 240 jobs run? What happens when Pi processes a million browser events or compacts the same session 128 times?
 
-We ran Pi 1.11.0 and Bitter Pi 1.5.0 on CachyOS with Node.js 24.22.3, a Core i7-13700K (24 threads) and 32 GiB of RAM. Both setups used Code Mode and scripted model replies.
+We ran Pi 1.11.0 and Bitter Pi 1.5.0, which had nine extensions, on CachyOS with Node.js 24.22.3, a Core i7-13700K (24 threads) and 32 GiB of RAM. Both setups used Code Mode and scripted model replies.
 
 ## Stock Pi vs. Bitter Pi
 
-The [terminal test](processes/terminal.py) opens the same [saved conversation](processes/fixture.mjs) with and without Bitter Pi. It types six characters, corrects the last one, pages up through a report and resizes the window. It then asks for a short reply and a file change. Pi reads the file, edits it and checks the result with Bash.
+The [terminal test](processes/terminal.py) opens the same [saved conversation](../extcheck/lib/fixture.mjs) with and without Bitter Pi. It types six characters, corrects the last one, pages up through a report and resizes the window. It then asks for a short reply and a file change. Pi reads the file, edits it and checks the result with Bash.
 
 Each cell shows **stock Pi → Pi with all nine extensions**, using Node’s default heap.
 
@@ -108,6 +108,28 @@ node benchmarks/browser.mjs > browser.jsonl
 
 For a quick check, run `npm run bench:terminal -- smoke` (six agents and eight jobs). For request sizes, run `node benchmarks/prefix.mjs`. Add `--tiktoken /path/to/python` for token estimates with `tiktoken` installed and `o200k_base` cached in `/tmp/data-gym-cache`.
 
+### With pi-extcheck
+
+Follow the [separate setup instructions](../extcheck/README.md) to run `pi-extcheck` with Pi installed outside the checkout. The checker also looks for passes over the session history, errors and constant redraws. `agents` compares 6 with 35 subagents. `stress` is the full load and needs 9 GiB of free memory and disk.
+
+```sh
+pi-extcheck . --pi "$PI_CLI" --scenario agents
+TMPDIR=/var/tmp pi-extcheck . --pi "$PI_CLI" --scenario stress
+```
+
+#### Typing during a run
+
+These `pi-extcheck` runs used Pi 1.11.0 and Node 24.24.0 on GitHub-hosted Ubuntu 22.04 runners with four CPUs. Each cell shows the typical delay and the longest block in milliseconds.
+
+| Scenario | Before | During | After |
+| --- | ---: | ---: | ---: |
+| `agents` · 35 subagents, 37 jobs | 1.8 (48) | 9.0 (732) | 1.9 (42) |
+| `stress` · 1,000 subagents, 240 jobs | 1.5 (37) | 2.5 (3,700) | 1.5 (37) |
+
+`agents` ran three rounds. In the single `stress` round, Pi took 18.04 s to start and 39.77 s to finish the work, peaking at 5,280 MiB. The **3.7-second pause** passed because the [limit during the burst](../extcheck/stress.ts) is 4.5 seconds. Afterward the limit drops to 500 ms.
+
 ### What CI checks
 
 [CI](../.github/workflows/ci.yml) runs both terminal tests with the 8 GiB setting. It checks startup, foreground turns, CPU time, memory and screen updates against stock Pi on the same runner. The stress test has separate [limits](processes/terminal.py) for completion time, responsiveness and memory. It verifies results and checks for leftover files, workers and open descriptors. CI also runs the checkpoint and Browser tests.
+
+CI also runs the [`pi-extcheck` scenarios](../extcheck/README.md#in-ci) and checks that they notice known regressions. Pull requests run `agents`. Daily and manual runs add `stress` and the other slow scenarios, each on a separate runner.

@@ -1,0 +1,380 @@
+import XCTest
+@testable import Computer
+
+@MainActor private final class FakeSession: Session {
+    var released = 0
+    var closed = false
+    var cancelled = false
+    var started: XCTestExpectation?
+
+    func dispatch(_ client: Client, _ method: String, _ params: [String: Any]) async throws -> Any {
+        switch method {
+        case "ping": return "connected"
+        case "echo": return params
+        case "nan": return Double.nan
+        case "large": return String(repeating: "/", count: 8 * 1024 * 1024)
+        case "event":
+            self.client = client
+            client.event("test.event", params)
+            return NSNull()
+        case "fail": throw Failure("Refused", ["submitted": 2, "uncertain": true])
+        case "hang":
+            started?.fulfill()
+            do {
+                try await Task.sleep(for: .seconds(60))
+            } catch {
+                cancelled = true
+                throw error
+            }
+            return NSNull()
+        default: throw Failure("Unknown method: \(method)")
+        }
+    }
+
+    var client: Client?
+
+    func release(_ client: Client) {
+        XCTAssertThrowsError(try client.lease.check())
+        released += 1
+    }
+
+    func close() { closed = true }
+}
+
+/// A blocking client, used away from the main thread that serves it.
+private final class Peer: @unchecked Sendable {
+    private let fd: Int32
+    private var buffer = Data()
+
+    init(_ path: String) throws {
+        fd = socket(AF_UNIX, SOCK_STREAM, 0)
+        var address = sockaddr_un()
+        address.sun_family = sa_family_t(AF_UNIX)
+        withUnsafeMutableBytes(of: &address.sun_path) { $0.copyBytes(from: path.utf8) }
+        let result = withUnsafePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+            }
+        }
+        guard result == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno)!) }
+        var timeout = timeval(tv_sec: 10, tv_usec: 0)
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
+        var on: Int32 = 1
+        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
+    }
+
+    deinit { close(fd) }
+
+    func send(_ text: String) async {
+        let data = Data(text.utf8)
+        await Task.detached { [fd] in
+            _ = data.withUnsafeBytes { Darwin.write(fd, $0.baseAddress!, data.count) }
+        }.value
+    }
+
+    /// The next message, or nil once disconnected.
+    func next() async throws -> [String: Any]? {
+        let line: Data? = try await Task.detached { [self] in
+            var scanned = 0
+            var chunk = [UInt8](repeating: 0, count: 1024 * 1024)
+            while true {
+                if let end = buffer[scanned...].firstIndex(of: 10) {
+                    let line = Data(buffer[..<end])
+                    buffer = Data(buffer[(end + 1)...])
+                    return line
+                }
+                let count = Darwin.read(fd, &chunk, chunk.count)
+                if count == 0 || count < 0 && errno == ECONNRESET { return nil }
+                guard count > 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno)!) }
+                scanned = buffer.count
+                buffer.append(contentsOf: chunk[..<count])
+            }
+        }.value
+        return try line.map { try JSONSerialization.jsonObject(with: $0) as! [String: Any] }
+    }
+}
+
+@MainActor final class AccessTests: XCTestCase {
+    private var directory: URL!
+    private var socket: URL { directory.appending(path: "s") }
+    private var state: URL { directory.appending(path: "grant") }
+    private var granted: Set<Permission> = [.screen, .input, .accessibility]
+    private var blocked: String?
+    private var code = "a"
+    private var sessions: [FakeSession] = []
+
+    override func setUp() async throws {
+        directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString.prefix(8))
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    }
+
+    override func tearDown() async throws {
+        try FileManager.default.removeItem(at: directory)
+    }
+
+    private func makeAccess() -> Access {
+        Access(socket: socket, state: state,
+               system: System(identity: { self.code }, granted: { self.granted }, blocked: { self.blocked }),
+               make: {
+                   self.sessions.append(FakeSession())
+                   return self.sessions.last!
+               })
+    }
+
+    private func exists(_ url: URL) -> Bool { FileManager.default.fileExists(atPath: url.path) }
+
+    func testOffHasNoSocketOrState() {
+        let access = makeAccess()
+        access.open()
+        XCTAssertFalse(access.on)
+        XCTAssertFalse(exists(socket))
+        XCTAssertFalse(exists(state))
+        XCTAssertEqual(access.status, "Off")
+    }
+
+    func testRepliesErrorsAndEvents() async throws {
+        let access = makeAccess()
+        access.enable(until: nil)
+        defer { access.stop("Off") }
+        XCTAssertTrue(access.on)
+        for file in [socket, state] {
+            let mode = try FileManager.default.attributesOfItem(atPath: file.path)[.posixPermissions] as? Int
+            XCTAssertEqual(mode, 0o600)
+        }
+        let peer = try Peer(socket.path)
+        await peer.send(#"{"id":1,"method":"pi"#)
+        await peer.send("ng\"}\n")
+        var reply = try await peer.next()
+        XCTAssertEqual(reply?["result"] as? String, "connected")
+        await peer.send(#"{"id":2,"method":"fail"}"# + "\n")
+        reply = try await peer.next()
+        let error = try XCTUnwrap(reply?["error"] as? [String: Any])
+        XCTAssertEqual(error["message"] as? String, "Refused")
+        XCTAssertEqual(error["submitted"] as? Int, 2)
+        await peer.send(#"{"id":3,"method":"nan"}"# + "\n")
+        reply = try await peer.next()
+        XCTAssertEqual(reply?["id"] as? Int, 3)
+        XCTAssertNotNil(reply?["error"])
+        await peer.send(#"{"id":4,"method":"event","params":{"a":[true,1]}}"# + "\n")
+        reply = try await peer.next()
+        XCTAssertEqual(reply?["method"] as? String, "test.event")
+        XCTAssertNil(reply?["id"])
+        _ = try await peer.next()
+        await peer.send(#"{"id":5,"method":"large"}"# + "\n")
+        reply = try await peer.next()
+        XCTAssertEqual((reply?["result"] as? String)?.utf8.count, 8 * 1024 * 1024)
+    }
+
+    func testMalformedRequestsDisconnect() async throws {
+        let access = makeAccess()
+        access.enable(until: nil)
+        defer { access.stop("Off") }
+        for line in ["{", "[]", #"{"id":true,"method":"ping"}"#, #"{"id":1.5,"method":"ping"}"#,
+                     #"{"id":9007199254740992,"method":"ping"}"#, #"{"id":1}"#,
+                     #"{"id":1,"method":"ping","params":null}"#, String(repeating: " ", count: 1024 * 1024 + 1)] {
+            let peer = try Peer(socket.path)
+            await peer.send(line + "\n")
+            let reply = try await peer.next()
+            XCTAssertNotNil(reply?["error"], line.prefix(40).description)
+            XCTAssertNil(reply?["id"])
+            let end = try await peer.next()
+            XCTAssertNil(end)
+        }
+        XCTAssertTrue(access.on)
+    }
+
+    func testOffDiscardsRepliesToARejectedClient() async throws {
+        let access = makeAccess()
+        access.enable(until: nil)
+        let peer = try Peer(socket.path)
+        await peer.send(#"{"id":1,"method":"large"}"# + "\n")
+        try await Task.sleep(for: .seconds(1))
+        await peer.send("{\n")
+        try await Task.sleep(for: .milliseconds(200))
+        access.stop("Off")
+        let end = try await peer.next()
+        XCTAssertNil(end)
+    }
+
+    func testDisconnectCancelsOnlyThatClient() async throws {
+        let access = makeAccess()
+        access.enable(until: nil)
+        defer { access.stop("Off") }
+        let session = sessions[0]
+        session.started = expectation(description: "started")
+        let other = try Peer(socket.path)
+        var peer: Peer? = try Peer(socket.path)
+        await peer?.send(#"{"id":1,"method":"hang"}"# + "\n")
+        await fulfillment(of: [session.started!], timeout: 10)
+        peer = nil
+        for _ in 0..<200 where !session.cancelled { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertTrue(session.cancelled)
+        XCTAssertEqual(session.released, 1)
+        await other.send(#"{"id":1,"method":"ping"}"# + "\n")
+        let reply = try await other.next()
+        XCTAssertEqual(reply?["result"] as? String, "connected")
+    }
+
+    func testOffDisconnectsAndClears() async throws {
+        let access = makeAccess()
+        access.enable(until: Date(timeIntervalSinceNow: 60))
+        let peer = try Peer(socket.path)
+        await peer.send(#"{"id":1,"method":"ping"}"# + "\n")
+        _ = try await peer.next()
+        access.stop("Off")
+        XCTAssertFalse(exists(socket))
+        XCTAssertFalse(exists(state))
+        XCTAssertTrue(sessions[0].closed)
+        XCTAssertEqual(sessions[0].released, 1)
+        let end = try await peer.next()
+        XCTAssertNil(end)
+    }
+
+    func testExpiryWithoutTraffic() async throws {
+        let access = makeAccess()
+        access.enable(until: Date(timeIntervalSinceNow: 0.3))
+        let peer = try Peer(socket.path)
+        let end = try await peer.next()
+        XCTAssertNil(end)
+        XCTAssertNil(access.grant)
+        XCTAssertEqual(access.reason, "Expired")
+        XCTAssertFalse(exists(state))
+    }
+
+    func testPausedAccessExpires() async throws {
+        let access = makeAccess()
+        access.enable(until: Date(timeIntervalSinceNow: 0.3))
+        access.stop("Locked", keep: true)
+        XCTAssertNotNil(access.grant)
+        for _ in 0..<200 where access.grant != nil { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertNil(access.grant)
+        XCTAssertFalse(exists(state))
+    }
+
+    func testLockIsCheckedBeforeDispatch() async throws {
+        let access = makeAccess()
+        let until = Date(timeIntervalSinceNow: 60)
+        access.enable(until: until)
+        let peer = try Peer(socket.path)
+        blocked = "Locked"
+        await peer.send(#"{"id":1,"method":"ping"}"# + "\n")
+        let end = try await peer.next()
+        XCTAssertNil(end)
+        XCTAssertFalse(access.on)
+        XCTAssertFalse(exists(socket))
+        access.open()
+        XCTAssertFalse(access.on)
+        blocked = nil
+        access.open()
+        XCTAssertTrue(access.on)
+        XCTAssertEqual(access.grant?.until, until)
+        XCTAssertEqual(sessions.count, 2)
+        access.stop("Off")
+    }
+
+    func testRevokedPermissionClears() async throws {
+        let access = makeAccess()
+        access.enable(until: nil)
+        let peer = try Peer(socket.path)
+        granted = [.input, .accessibility]
+        await peer.send(#"{"id":1,"method":"ping"}"# + "\n")
+        let end = try await peer.next()
+        XCTAssertNil(end)
+        XCTAssertNil(access.grant)
+        XCTAssertFalse(exists(state))
+    }
+
+    func testRevokedPermissionStopsAnIdleClient() async throws {
+        let access = makeAccess()
+        access.enable(until: nil)
+        let peer = try Peer(socket.path)
+        await peer.send(#"{"id":1,"method":"ping"}"# + "\n")
+        _ = try await peer.next()
+        granted = [.input, .accessibility]
+        let end = try await peer.next()
+        XCTAssertNil(end)
+        XCTAssertNil(access.grant)
+    }
+
+    func testRevokedPermissionStopsEvents() async throws {
+        let access = makeAccess()
+        access.enable(until: nil)
+        let peer = try Peer(socket.path)
+        await peer.send(#"{"id":1,"method":"event"}"# + "\n")
+        _ = try await peer.next()
+        _ = try await peer.next()
+        granted = [.input, .accessibility]
+        sessions[0].client?.event("test.event", [:])
+        XCTAssertNil(access.grant)
+        let end = try await peer.next()
+        XCTAssertNil(end)
+    }
+
+    func testWaitsForPermission() {
+        granted = []
+        let access = makeAccess()
+        access.enable(until: nil)
+        XCTAssertFalse(access.on)
+        XCTAssertFalse(exists(socket))
+        XCTAssertEqual(access.status, Access.waiting)
+        granted = [.screen]
+        access.refresh()
+        XCTAssertTrue(access.on)
+        granted = [.screen, .input]
+        access.refresh()
+        XCTAssertEqual(access.grant?.permissions, [.screen, .input])
+        access.stop("Off")
+    }
+
+    func testRelaunchKeepsDeadline() {
+        let until = Date(timeIntervalSinceNow: 60)
+        let first = makeAccess()
+        first.enable(until: until)
+        first.stop("Quit", keep: true)
+        let second = makeAccess()
+        XCTAssertFalse(second.on)
+        second.open()
+        XCTAssertTrue(second.on)
+        XCTAssertEqual(second.grant!.until!.timeIntervalSince1970, until.timeIntervalSince1970, accuracy: 0.001)
+        second.stop("Off")
+    }
+
+    func testRelaunchClearsChangedAppAndLostPermission() {
+        makeAccess().enable(until: nil)
+        code = "b"
+        XCTAssertNil(makeAccess().grant)
+        XCTAssertFalse(exists(state))
+        makeAccess().enable(until: nil)
+        granted = [.screen]
+        let access = makeAccess()
+        access.open()
+        XCTAssertNil(access.grant)
+        XCTAssertFalse(exists(state))
+    }
+
+    func testDamagedGrantIsNotAccess() throws {
+        for text in ["", "{}", #"{"code":"a","permissions":[]}"#, #"{"until":"x","code":"a","permissions":[]}"#,
+                     #"{"until":null,"code":"a","permissions":["other"]}"#, #"{"until":1,"code":"a","permissions":[]}"#,
+                     #"{"until":1e100,"code":"a","permissions":[]}"#] {
+            try Data(text.utf8).write(to: state)
+            XCTAssertNil(makeAccess().grant, text)
+            XCTAssertFalse(exists(state), text)
+        }
+    }
+
+    func testDesktopState() {
+        XCTAssertEqual(Desktop.blocked(nil), "No desktop session")
+        XCTAssertEqual(Desktop.blocked([:]), "Another user is active")
+        XCTAssertNil(Desktop.blocked(["kCGSSessionOnConsoleKey": true]))
+        XCTAssertEqual(Desktop.blocked(["kCGSSessionOnConsoleKey": true, "CGSSessionScreenIsLocked": true]), "Locked")
+        XCTAssertNil(Desktop.blocked(["kCGSSessionOnConsoleKey": true, "CGSSessionScreenIsLocked": false]))
+    }
+
+    func testRemaining() {
+        let now = Date()
+        XCTAssertEqual(remaining(until: now + 45, now: now), "45s")
+        XCTAssertEqual(remaining(until: now + 900, now: now), "15m")
+        XCTAssertEqual(remaining(until: now + 5400, now: now), "1h 30m")
+        XCTAssertEqual(remaining(until: now - 1, now: now), "0s")
+    }
+}

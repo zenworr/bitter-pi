@@ -10,10 +10,12 @@ import {
 import { Type } from 'typebox';
 import { add } from '../shared/usage.ts';
 import { inChild } from '../shared/children.ts';
+import { childSettings } from '../shared/settings.ts';
 
 interface Options {
   ctx: Pick<ExtensionToolContext, 'cwd' | 'model' | 'modelRegistry'> & { trusted: boolean; tools: readonly string[] };
   code: string;
+  rootEvents?: ExtensionAPI['events'];
   signal: AbortSignal;
   customTools: ToolDefinition[];
   models: boolean;
@@ -44,13 +46,13 @@ const resources = ['list_mcp_resources', 'list_mcp_resource_templates', 'read_mc
 
 // Snapshot the callable set before the first await. The creator may be gone by
 // the time the child connects; never execute a tool through the old context.
-function launch({ ctx, models, customTools, bind, signal, pending = [], excludeTools = [], finish }: Options,
+function launch({ ctx, rootEvents, models, customTools, bind, signal, pending = [], excludeTools = [], finish }: Options,
   registry: () => ModelRegistry) {
   const { cwd, model } = ctx;
   const agentDir = getAgentDir();
-  const settingsManager = SettingsManager.create(cwd, agentDir, { projectTrusted: ctx.trusted });
-  const settings = settingsManager.getSettings();
   const cli = parseArgs(process.argv.slice(2));
+  const settingsManager = childSettings(cwd, agentDir, ctx.trusted, cli.noExtensions ? undefined : rootEvents);
+  const settings = settingsManager.getSettings();
   const disabledBuiltinExtensions = (cli.extensions ?? []).flatMap(path =>
     path.startsWith('-builtin:') ? [path.slice('-builtin:'.length)] : []);
   const callable = new Set(ctx.tools);
@@ -111,6 +113,14 @@ function launch({ ctx, models, customTools, bind, signal, pending = [], excludeT
     customTools: [...customTools.filter(t => callable.has(t.name) && t.name !== 'codemode'), sleep(signal)],
   };
 }
+
+// Pi reports failed bus listeners like failed hooks. Nothing depends on listeners
+// to these documented notifications, so they can't fail the job. Keep every other
+// channel fatal: another extension may use one to set up a permission gate.
+const observed = new Set([
+  'system:prepared', 'store:listed', 'history:exported', 'archive:exported', 'session:continuation',
+  'checkpoints:changed', 'browser:connection', 'computer:used',
+].map(name => `events:bitter-pi:${name}`));
 
 function report(result: ToolResultMessage, { output, signal }: Options) {
   const text = contentText(result.content);
@@ -180,7 +190,7 @@ async function drive(session: AgentSession, { signal, code }: Options) {
   await session.bindExtensions({
     uiContext: { ...extensionRunner.getUIContext(), confirm: deny, select: deny, input: deny, editor: deny, custom: deny },
     abortHandler: abort, shutdownHandler: abort,
-    onError: e => { failure ??= `${e.event}: ${e.error}`; },
+    onError: e => { if (!observed.has(e.event)) failure ??= `${e.event}: ${e.error}`; },
   });
   signal.throwIfAborted();
   // In particular, Pi's MCP extension waits for direct servers here. Indirect

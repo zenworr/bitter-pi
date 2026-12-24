@@ -1,8 +1,8 @@
 import { isDeepStrictEqual } from 'node:util';
-import { registerSessionResourceCleanup } from '@earendil-works/pi-ai';
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { isChild, type Lineage, type ProgramAgents } from '../shared/children.ts';
 import { join } from '../shared/processes.ts';
+import { onDispose } from '../shared/session-close.ts';
 import { registerWorkers } from '../shared/workers.ts';
 import { Agents } from './agents.ts';
 import { agentHistory, launch } from './controls.ts';
@@ -44,17 +44,16 @@ export default function agents(pi: ExtensionAPI) {
     app.cwd = ctx.cwd;
     if (reload) Object.assign(app.settings, settings(ctx.cwd, trusted));
     app.hub = join(pi, ctx);
+    // Register after Processes so it closes the shared inbox before we await children.
+    if (!app.ctx) pi.on('session_shutdown', shutdown);
     app.hub.agents = app;
     app.records.moving = () => app.hub.moved();
     app.restore(ctx);
     agentHistory(pi, ctx, app);
     offDispose?.();
-    const id = ctx.sessionManager.getSessionId();
-    offDispose = registerSessionResourceCleanup(session => {
-      if (session !== undefined && session !== id) return;
-      offDispose?.();
+    offDispose = onDispose(pi, ctx.sessionManager.getSessionId(), () => {
       clearTimeout(cleanup);
-      panel.cancel(); // SDK disposal invalidates the UI before invoking cleanup.
+      panel.dispose(true); // SDK disposal invalidates the UI before invoking cleanup.
       app.records.disposed = true;
       app.refresh = () => {};
       void app.close().catch(console.error);
@@ -71,17 +70,22 @@ export default function agents(pi: ExtensionAPI) {
       if (root === ctx.sessionManager) attach(app.program(line));
     });
     offStatus ??= pi.events.on('bitter-pi:agents:status', reply => {
-      if (typeof reply === 'function') reply({ busy: app.busy() });
+      if (typeof reply === 'function') { reply(app.status()); return; }
+      // Sessions can share an SDK bus. A named request gets one identified reply.
+      const request = reply as { sessionId?: unknown; respond?: unknown } | undefined;
+      const { id } = app.hub.root;
+      if (request?.sessionId === id && typeof request.respond === 'function') request.respond({ sessionId: id, ...app.status() });
     });
   });
   registerWorkers(pi, app.settings);
   pi.on('before_agent_start', () => app.records.lostMessage());
   pi.on('agent_end', () => app.files.reset());
   pi.on('agent_settled', () => app.settled());
-  pi.on('session_shutdown', async () => {
+  async function shutdown() {
     clearTimeout(cleanup);
-    offDispose?.(); offProgram?.(); panel.dispose();
-    await app.close();
-    offStatus?.();
-  });
+    offProgram?.(); panel.dispose();
+    // An end listener can dispose the SDK session while other agents stop.
+    try { await app.close(); }
+    finally { offDispose?.(); offStatus?.(); }
+  }
 }

@@ -80,7 +80,7 @@ Browser is included in Bitter Pi. If you [load selected extensions](../README.md
 
 The model can call `browser` directly when [Code Mode](../README.md#enabling-code-mode) is off. In Code Mode, `await api('browser')` describes the tool and `await tools.browser({ method: 'ping' })` checks the connection.
 
-Pi connects on the first command that needs the browser and reuses the connection until Pi finishes responding or you cancel the run. Subagents and JavaScript jobs use their own connections.
+Pi connects on the first command that needs the browser and reuses the connection across turns in the same run, including queued follow-ups. Subagents and JavaScript jobs use their own connections.
 
 ### Offline references
 
@@ -120,7 +120,9 @@ Direct calls automatically return a file path for JSON results over Pi’s outpu
 
 In Pi, `debugger.events` returns a target identifier and the `path` to a live JSONL file. All subscriptions on the connection share this file. `debugger.onDetach` means the debugger detached from a target. If the connection breaks, Pi records `debugger.onDisconnect`. Reconnecting doesn’t restore subscriptions or replay events.
 
-Browser deletes its result and event files when the run finishes or is cancelled. Text already in the conversation or saved in a job log remains there.
+When a run ends or you cancel it, Browser closes the connection and deletes its result and event files. This happens before manual or end-of-run compaction. Automatic compaction between turns in the same run keeps the connection and files. If Pi starts another run to retry or continue, it connects again on demand. Text already in the conversation or saved in a job log remains there.
+
+Pi runs extension callbacks in load order. If you load extensions individually, put Browser before Agents and Jobs. Otherwise, in print and JSON modes, Browser can keep recording events while Pi waits for subagents.
 
 The default reply timeout is 30 seconds. Set `timeoutMs` to change it or use `0` to wait indefinitely. Timing out doesn’t cancel the command.
 

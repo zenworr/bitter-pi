@@ -1,0 +1,137 @@
+"""Image geometry, synthetic frames and a silent socket in place of a PipeWire server."""
+import asyncio
+import base64
+import gc
+import os
+from pathlib import Path
+import socket
+import sys
+import unittest
+from unittest.mock import AsyncMock, Mock, patch
+
+import gi.events
+
+sys.path.insert(0, sys.argv.pop(1) if len(sys.argv) > 1 else str(Path(__file__).parent / 'AppDir'))
+from bus import Failure
+from capture import capture, frame, image, read_frame, rgb_pipeline
+from gi.repository import GdkPixbuf, GLib
+
+try:
+    gi.require_version('Gst', '1.0')
+    gi.require_version('GstVideo', '1.0')
+    from gi.repository import Gst, GstVideo
+    Gst.init(None)
+except ValueError:
+    Gst = None
+
+
+def decode(data, format='png'):
+    loader = GdkPixbuf.PixbufLoader.new_with_type(format)
+    loader.write(base64.b64decode(data))
+    loader.close()
+    return loader.get_pixbuf()
+
+
+class Geometry(unittest.TestCase):
+    def setUp(self):
+        self.pixels = GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, False, 8, 1200, 900)
+        self.pixels.fill(0x112233ff)
+
+    def test_crop_and_resize_keep_the_logical_area(self):
+        for format in 'png', 'jpeg':
+            data, view = image(self.pixels, (800, 600), [30, 60, 150, 300], [25, 50], format)
+            self.assertEqual(view, {'frame': [1200, 900], 'pixels': [25, 50], 'logical': [20, 40, 100, 200]})
+            decoded = decode(data, format)
+            self.assertEqual((decoded.get_width(), decoded.get_height()), (25, 50))
+
+    def test_refuses_areas_it_would_have_to_adjust(self):
+        for region, size in [([.5, 0, 9, 9], None), ([0, 0, 1201, 9], None), ([0, 0, 0, 9], None), ([-1, 0, 9, 9], None),
+                             ([0, 0, 9], None), (None, [0, 9]), (None, [9.5, 9]), (None, [9])]:
+            with self.subTest(region=region, size=size), self.assertRaises(ValueError):
+                image(self.pixels, (800, 600), region, size, 'png')
+
+
+class Watchdog(unittest.IsolatedAsyncioTestCase):
+    async def test_stalled_portal_and_child_release_both_slots(self):
+        portal = Mock(session='/test', streams={42: {'size': [640, 480]}}, geometry='g')
+        opening, reading = asyncio.Future(), asyncio.Future()
+        reply, fds = Mock(), Mock()
+        reply.unpack.return_value = (0,)
+        fds.get.side_effect = lambda _: os.open(os.devnull, os.O_RDONLY)
+        ready = asyncio.Future()
+        ready.set_result((reply, fds))
+        portal.bus.call_with_unix_fd_list.side_effect = [opening, ready, ready]
+        descriptors = []
+
+        async def stalled(fd, *args):
+            descriptors.append(fd)
+            if len(descriptors) == 1:
+                await reading
+            return 'data', {}
+
+        with patch('capture.CAPTURE_TIMEOUT', .05), patch('capture.pending', lambda f: f), \
+                patch('capture.frame', stalled), patch('capture.slots', asyncio.Semaphore(2)):
+            results = await asyncio.gather(*(capture(portal, AsyncMock()) for _ in range(3)), return_exceptions=True)
+        for fd in descriptors:
+            with self.assertRaises(OSError):
+                os.fstat(fd)
+        self.assertTrue(opening.cancelled() and reading.cancelled())
+        for error in results[:2]:
+            self.assertIsInstance(error, Failure)
+            self.assertEqual(error.data, {'timedOut': True})
+            self.assertIn('Linux capture timed out', str(error))
+        self.assertEqual(results[2]['data'], 'data')
+
+
+@unittest.skipUnless(Gst, 'GStreamer bindings are not installed')
+class Frames(unittest.TestCase):
+    def test_row_padding_and_offset(self):
+        for case in (7, 0, 24), (9, 16, 40):
+            self.frame(*case)
+
+    def frame(self, width, offset, stride, height=5):
+        rows = [bytes(n for x in range(width) for n in (x, y, 123)) for y in range(height)]
+        pipeline = rgb_pipeline(f'appsrc name=src is-live=true caps=video/x-raw,format=RGB,'
+                                f'width={width},height={height},framerate=1/1')
+        buffer = Gst.Buffer.new_wrapped(bytes(offset) + b''.join(row.ljust(stride, b'\xff') for row in rows))
+        if offset:
+            GstVideo.buffer_add_video_meta_full(buffer, 0, GstVideo.VideoFormat.RGB, width, height, 1,
+                                                [offset, 0, 0, 0], [stride, 0, 0, 0])
+        self.assertEqual(pipeline.get_by_name('src').emit('push-buffer', buffer), Gst.FlowReturn.OK)
+        pixels = read_frame(pipeline)
+        del pipeline, buffer
+        gc.collect()
+        decoded = decode(image(pixels, (width, height), None, None, 'png')[0])
+        for y, row in enumerate(rows):
+            start = y * decoded.get_rowstride()
+            self.assertEqual(decoded.get_pixels()[start:start + len(row)], row)
+
+    def test_disconnect_during_pipewire_startup(self):
+        if not Gst.ElementFactory.find('pipewiresrc'):
+            self.skipTest('GStreamer PipeWire plugin is not installed')
+        with asyncio.Runner(loop_factory=lambda: gi.events.GLibEventLoop(GLib.MainContext.default())) as runner:
+            runner.run(asyncio.wait_for(self.stalled(), 5))
+
+    async def stalled(self):
+        loop = asyncio.get_running_loop()
+        client, peer = socket.socketpair()
+        with client, peer:
+            peer.setblocking(False)
+            task = asyncio.create_task(frame(client.fileno(), 42, [640, 480], None, None, 'png'))
+            # Never answer the PipeWire handshake. Off and connection_lost both cancel.
+            self.assertTrue(await loop.sock_recv(peer, 65536))
+            client.close()
+            task.cancel()
+            loop.call_soon(task.cancel)
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+            # The child may have sent more than one message before it stopped.
+            try:
+                while await loop.sock_recv(peer, 65536):
+                    pass
+            except ConnectionResetError:
+                pass
+
+
+if __name__ == '__main__':
+    unittest.main()

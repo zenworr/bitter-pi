@@ -1,0 +1,354 @@
+"""AT-SPI against a synthetic application on a private, activation-free bus. No desktop access."""
+import asyncio
+from contextlib import contextmanager
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from xml.etree import ElementTree
+
+sys.path.insert(0, sys.argv.pop(1) if len(sys.argv) > 1 else str(Path(__file__).parent / 'AppDir'))
+import gi.events
+from gi.repository import Gio, GLib
+
+import atspi
+from bus import PROPS, Failure, call, pending
+
+V = GLib.Variant
+A11Y = atspi.PREFIX
+APP = '/org/a11y/atspi/accessible/'
+REFERENCE = Path(__file__).parents[2] / 'src/computer/reference'
+
+
+async def private(address):
+    flags = Gio.DBusConnectionFlags
+    return await pending(Gio.DBusConnection.new_for_address(
+        address, flags.AUTHENTICATION_CLIENT | flags.MESSAGE_BUS_CONNECTION, None))
+
+
+def serve(bus, path, interface, methods, handler):
+    xml = f'<node><interface name="{interface}">'
+    for method, (inputs, outputs) in methods.items():
+        xml += f'<method name="{method}">'
+        xml += ''.join(f'<arg type="{kind}" direction="in"/>' for kind in inputs)
+        xml += ''.join(f'<arg type="{kind}" direction="out"/>' for kind in outputs) + '</method>'
+    info = Gio.DBusNodeInfo.new_for_xml(xml + '</interface></node>')
+
+    def receive(conn, sender, path, interface, method, args, invocation):
+        handler(path, interface, method, args.unpack(), invocation)
+
+    bus.register_object(path, info.interfaces[0], receive, None, None)
+
+
+class App:
+    """Objects 0..n-1. Children come from a table; any object can hang."""
+
+    def __init__(self, bus, children):
+        self.bus, self.children = bus, children
+        self.calls, self.held, self.hang = [], [], set()
+        self.value, self.nulls = 1.5, set()
+        for path in children:
+            text = ['Text', 'Action', 'Value'] if not children[path] else []
+            serve(bus, APP + path, A11Y + 'Accessible', {
+                'GetChildren': ([], ['a(so)']), 'GetRoleName': ([], ['s']), 'GetState': ([], ['au']),
+                'GetInterfaces': ([], ['as'])}, self.reply)
+            serve(bus, APP + path, PROPS, {
+                'Get': (['s', 's'], ['v']), 'GetAll': (['s'], ['a{sv}']), 'Set': (['s', 's', 'v'], [])}, self.reply)
+            if text:
+                serve(bus, APP + path, A11Y + 'Text', {
+                    'GetText': (['i', 'i'], ['s']), 'GetSelection': (['i'], ['i', 'i'])}, self.reply)
+                serve(bus, APP + path, A11Y + 'Action', {'DoAction': (['i'], ['b'])}, self.reply)
+
+    def ref(self, path):
+        return self.bus.get_unique_name(), APP + path
+
+    def reply(self, path, interface, method, args, invocation):
+        path = path.removeprefix(APP)
+        self.calls.append((path, method, args))
+        if path in self.hang:
+            self.held.append(invocation)
+            return
+        children = self.children[path]
+        if method == 'Get':
+            result = V('(v)', ({'Name': V('s', f'Object {path}'), 'ChildCount': V('i', len(children)),
+                                'CurrentValue': V('d', self.value)}[args[1]],))
+        elif method == 'Set':
+            self.value, result = args[2], None
+        elif method == 'GetChildren':
+            result = V('(a(so))', ([self.ref(child) for child in children]
+                                       + [(self.bus.get_unique_name(), atspi.NULL)] * (path in self.nulls),))
+        elif method == 'GetRoleName':
+            result = V('(s)', ('panel' if children else 'text',))
+        elif method == 'GetState':
+            result = V('(au)', ([1 << 12, 1 << 11],))
+        elif method == 'GetInterfaces':
+            result = V('(as)', ([A11Y + name for name in ('Accessible', *([] if children else ['Text', 'Action', 'Value']))],))
+        elif method == 'GetText':
+            result = V('(s)', (f'text {path} {args}',))
+        elif method == 'GetSelection':
+            result = V('(ii)', (2, 5))
+        elif method == 'DoAction':
+            if args[0]:
+                invocation.return_dbus_error('org.example.NoSuchAction', 'only action 0 exists')
+                return
+            result = V('(b)', (True,))
+        invocation.return_value(result)
+
+
+class Calls(unittest.TestCase):
+    def test_rejects_before_any_bus_traffic(self):
+        for method, args in (
+                ('org.freedesktop.DBus.ListNames', []), (A11Y + 'Registry.RegisterEvent', ['object:']),
+                (A11Y + 'DeviceEventController.GenerateKeyboardEvent', [1, '', 0]), (A11Y + 'Socket.Unembed', []),
+                (PROPS + '.Get', ['org.a11y.Status', 'IsEnabled']), (PROPS + '.Get', []),
+                (PROPS + '.GetAll', [A11Y + 'Text']),
+                (A11Y + 'Action.DoAction', []), (A11Y + 'Action.DoAction', ['x']), (A11Y + 'Action.DoAction', [1, 2]),
+                (A11Y + 'Action.Do Action', []), (A11Y + 'Accessible.GetRole', [1]),
+                (PROPS + '.Set', [A11Y + 'Value', 'CurrentValue', [1]])):
+            with self.subTest(method=method, args=args), self.assertRaises(Failure):
+                atspi.marshal(method, args)
+        for ref in (['org.kde.KWin', '/KWin'], [':1.2'], [':1.2', 'nope'], [1, 2], []):
+            with self.subTest(ref=ref), self.assertRaises(Failure):
+                atspi.target(ref)
+
+    def test_states(self):
+        self.assertEqual(atspi.states([1 << 12, 1 << 11]), ['focused', 'read-only'])
+        self.assertEqual(atspi.states([0, 1 << 31]), [63])
+
+    @unittest.skipUnless(list(REFERENCE.rglob('Accessible.xml')), 'no bundled interface XML')
+    def test_signatures_match_the_reference(self):
+        found = {}
+        for file in REFERENCE.rglob('*.xml'):
+            for interface in ElementTree.parse(file).getroot().iter('interface'):
+                name = interface.get('name').removeprefix(A11Y)
+                if not name.startswith('Event.'):  # Signals, not calls.
+                    found[name] = {method.get('name'): signature for method in interface.findall('method') if (
+                        signature := ''.join(arg.get('type') for arg in method.findall('arg')
+                                             if arg.get('direction') != 'out'))}
+        self.assertEqual(found, atspi.INPUTS)
+
+
+class Bus(unittest.IsolatedAsyncioTestCase):
+    loop_factory = staticmethod(lambda: gi.events.GLibEventLoop(GLib.MainContext.default()))
+
+    async def asyncSetUp(self):
+        self.session = await private(ADDRESS)
+        self.addCleanup(lambda: self.session.is_closed() or self.session.close_sync())
+        self.address = ADDRESS
+        self.registered = []
+        for name in ('org.a11y.Bus', atspi.REGISTRY):
+            await call(self.session, 'org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus',
+                       'RequestName', V('(su)', (name, 0)))
+        self.apps = []
+        serve(self.session, '/org/a11y/bus', 'org.a11y.Bus', {'GetAddress': ([], ['s'])}, self.desktop)
+        serve(self.session, '/org/a11y/bus', PROPS, {'GetAll': (['s'], ['a{sv}'])}, self.desktop)
+        serve(self.session, atspi.ROOT[1], A11Y + 'Accessible', {
+            'GetChildren': ([], ['a(so)']), 'GetRoleName': ([], ['s']), 'GetState': ([], ['au']),
+            'GetInterfaces': ([], ['as'])}, self.desktop)
+        serve(self.session, atspi.ROOT[1], PROPS, {'Get': (['s', 's'], ['v'])}, self.desktop)
+        serve(self.session, '/org/a11y/atspi/registry', atspi.REGISTRY, {'RegisterEvent': (['s', 'as', 's'], [])},
+              self.desktop)
+        self.events = asyncio.Queue()
+        self.closed = []
+        self.client = self.connect()
+
+    def desktop(self, path, interface, method, args, invocation):
+        if method == 'RegisterEvent':
+            self.registered.append(args)
+        invocation.return_value({
+            'GetAddress': lambda: V('(s)', (self.address,)),
+            'GetAll': lambda: V('(a{sv})', ({'IsEnabled': V('b', False)},)),
+            'GetChildren': lambda: V('(a(so))', ([app.ref('0') for app in self.apps],)),
+            'GetRoleName': lambda: V('(s)', ('desktop frame',)),
+            'GetState': lambda: V('(au)', ([0, 0],)),
+            'GetInterfaces': lambda: V('(as)', ([A11Y + 'Accessible'],)),
+            'Get': lambda: V('(v)', (V('s', 'main') if args[1] == 'Name' else V('i', len(self.apps)),)),
+            'RegisterEvent': lambda: None,
+        }[method]())
+
+    def connect(self):
+        client = atspi.Atspi(self.session, self.events.put_nowait, self.closed.append)
+        self.addCleanup(client.close)
+        return client
+
+    async def app(self, children):
+        bus = await private(ADDRESS)
+        self.addCleanup(lambda: bus.is_closed() or bus.close_sync())
+        app = App(bus, children)
+        self.apps.append(app)
+        return app
+
+    async def request(self, method, client=None, **params):
+        async def check():
+            pass
+        result = await (client or self.client).dispatch(method, params, check)
+        return json.loads(json.dumps(result, allow_nan=False))
+
+    async def test_native_calls_keep_values_and_errors(self):
+        app = await self.app({'0': []})
+        ref = app.ref('0')
+        self.assertEqual(await atspi.Atspi.status(self.session), {'IsEnabled': False})
+        self.assertEqual(await self.request(A11Y + 'Accessible.GetChildren'), [list(ref)])
+        self.assertIs(await self.request(A11Y + 'Action.DoAction', ref=ref, args=[0]), True)
+        self.assertEqual(await self.request(A11Y + 'Text.GetSelection', ref=ref, args=[0]), [2, 5])
+        self.assertIsNone(await self.request(PROPS + '.Set', ref=ref, args=[A11Y + 'Value', 'CurrentValue', 7]))
+        self.assertEqual(await self.request(PROPS + '.Get', ref=ref, args=[A11Y + 'Value', 'CurrentValue']), 7)
+        with self.assertRaisesRegex(Failure, 'org.example.NoSuchAction.*only action 0'):
+            await self.request(A11Y + 'Action.DoAction', ref=ref, args=[3])
+        app.bus.close_sync()
+        with self.assertRaisesRegex(Failure, 'ServiceUnknown|NameHasNoOwner'):
+            await self.request(A11Y + 'Action.DoAction', ref=ref, args=[0])
+
+    async def test_tree_order_depth_reads_and_cycles(self):
+        app = await self.app({'0': ['1', '4'], '1': ['2', '3'], '2': [], '3': [], '4': ['5', '0'], '5': []})
+        app.nulls.add('1')
+        ref = app.ref('0')
+        nodes = await self.request('atspi.tree', ref=ref, get={
+            'text': [A11Y + 'Text.GetText', 0, -1], 'value': [PROPS + '.Get', A11Y + 'Value', 'CurrentValue']})
+        self.assertEqual([node['ref'][1].removeprefix(APP) for node in nodes], list('0123450'))
+        self.assertEqual(nodes[3], {
+            'ref': list(app.ref('3')), 'parent': list(app.ref('1')), 'name': 'Object 3', 'role': 'text',
+            'states': ['focused', 'read-only'], 'childCount': 0, 'text': 'text 3 (0, -1)', 'value': 1.5,
+            'interfaces': [A11Y + name for name in ('Accessible', 'Text', 'Action', 'Value')]})
+        self.assertIsNone(nodes[0]['parent'])
+        self.assertNotIn('text', nodes[0])
+        self.assertEqual(nodes[-1]['childCount'], 2)
+        app.calls.clear()
+        self.assertEqual([node['childCount'] for node in await self.request('atspi.tree', ref=ref, depth=1)], [2, 2, 2])
+        self.assertEqual([path for path, method, _ in app.calls if method == 'GetChildren'], ['0'])
+        with self.assertRaisesRegex(Failure, 'only read'):
+            await self.request('atspi.tree', ref=ref, get={'x': [A11Y + 'Action.DoAction', 0]})
+        with self.assertRaisesRegex(Failure, 'already a node field'):
+            await self.request('atspi.tree', ref=ref, get={'errors': [A11Y + 'Text.GetText', 0, -1]})
+
+    async def test_large_tree_stops_promptly(self):
+        app = await self.app({'0': [str(n) for n in range(1, 1501)], **{str(n): [] for n in range(1, 1501)}})
+        tree = asyncio.create_task(self.request('atspi.tree', ref=app.ref('0')))
+        while len(app.calls) < 100:
+            await asyncio.sleep(.001)
+        self.assertLess(len(asyncio.all_tasks()), 200)
+        tree.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await tree
+        await app.bus.flush()
+        await asyncio.sleep(.02)
+        calls = len(app.calls)
+        await asyncio.sleep(.02)
+        self.assertEqual(len(app.calls), calls)
+
+    async def test_unresponsive_app_does_not_hide_the_others(self):
+        good, bad = await self.app({'0': ['1'], '1': []}), await self.app({'0': ['1'], '1': []})
+        bad.hang.add('0')
+        pid = asyncio.create_task(self.request('atspi.tree'))
+        while len(bad.held) < 5:
+            await asyncio.sleep(.001)
+        # Stand in for GDBus's 25-second timeout.
+        original = atspi.call
+        self.assertFalse(pid.done())
+        pid.cancel()
+        await asyncio.gather(pid, return_exceptions=True)
+
+        def expiring(bus, name, *rest):
+            if name == bad.bus.get_unique_name():
+                future = asyncio.get_running_loop().create_future()
+                future.set_exception(GLib.Error.new_literal(Gio.io_error_quark(), 'Timeout was reached',
+                                                            Gio.IOErrorEnum.TIMED_OUT))
+                return future
+            return original(bus, name, *rest)
+
+        atspi.call = expiring
+        self.addCleanup(setattr, atspi, 'call', original)
+        nodes = await self.request('atspi.tree')
+        self.assertEqual([node.get('name') for node in nodes], ['main', 'Object 0', 'Object 1', None])
+        self.assertEqual(nodes[-1]['errors'][A11Y + 'Accessible.GetChildren'], 'Timeout was reached')
+
+    async def test_events_are_filtered_and_end_with_the_client(self):
+        app, other = await self.app({'0': []}), await self.app({'0': []})
+        events = ['object:state-changed:focused', 'object:text-changed:insert']
+        self.assertEqual(await self.request('atspi.subscribe', events=events, app=app.ref('0')[0]), {'events': events})
+        self.assertEqual(self.registered, [(event, [], app.ref('0')[0]) for event in events])
+
+        def emit(app, member, detail, data=V('i', 0), tail=V('a{sv}', {})):
+            app.bus.emit_signal(None, APP + '0', A11Y + 'Event.Object', member, V.new_tuple(
+                V('s', detail), V('i', 1), V('i', 0), V('v', data), tail))
+
+        emit(other, 'StateChanged', 'focused')
+        await other.bus.flush()
+        emit(app, 'StateChanged', 'enabled')
+        emit(app, 'StateChanged', 'focused', tail=V('(so)', app.ref('0')))
+        emit(app, 'TextChanged', 'insert/system', V('s', 'hé'), V('a{sv}', {'Name': V('s', 'Field')}))
+        ref = list(app.ref('0'))
+        first, second = [json.loads(json.dumps(await asyncio.wait_for(self.events.get(), 5))) for _ in range(2)]
+        self.assertEqual(first, {'method': 'atspi.event', 'params': {
+            'event': 'object:state-changed:focused', 'ref': ref, 'detail1': 1, 'detail2': 0, 'data': 0}})
+        self.assertEqual(second['params'], {
+            'event': 'object:text-changed:insert:system', 'ref': ref, 'detail1': 1, 'detail2': 0, 'data': 'hé',
+            'properties': {'Name': 'Field'}})
+        survivor = self.connect()
+        await self.request('atspi.subscribe', survivor, events=['object:state-changed'])
+        self.client.close()
+        emit(app, 'StateChanged', 'focused')
+        await asyncio.wait_for(self.events.get(), 5)
+        await survivor.bus.flush()
+        self.assertTrue(self.events.empty())
+        self.assertEqual(self.closed, [])
+
+    async def test_cancelled_request_keeps_the_shared_connection(self):
+        app = await self.app({'0': []})
+        first = asyncio.create_task(self.request(A11Y + 'Accessible.GetRoleName', ref=app.ref('0')))
+        second = asyncio.create_task(self.request(A11Y + 'Accessible.GetRoleName', ref=app.ref('0')))
+        await asyncio.sleep(0)
+        first.cancel()
+        self.assertEqual(await second, 'text')
+        self.assertTrue(first.cancelled())
+
+    async def test_close_before_connected_leaves_no_connection(self):
+        client = self.connect()
+        task = asyncio.create_task(self.request(A11Y + 'Accessible.GetChildren', client))
+        await asyncio.sleep(0)
+        client.close()
+        with self.assertRaises(asyncio.CancelledError):
+            await task
+        self.assertIsNone(client.bus)
+
+    async def test_no_action_after_access_ends_while_connecting(self):
+        app = await self.app({'0': []})
+
+        async def check():
+            raise asyncio.CancelledError
+        with self.assertRaises(asyncio.CancelledError):
+            await self.client.dispatch(A11Y + 'Action.DoAction', {'ref': app.ref('0'), 'args': [0]}, check)
+        self.assertEqual(app.calls, [])
+
+    async def test_bus_loss_drops_the_client(self):
+        with bus_daemon() as (daemon, self.address):
+            await self.client.connect()
+            daemon.terminate()
+            async with asyncio.timeout(5):
+                while not self.closed:
+                    await asyncio.sleep(.001)
+        self.assertEqual(self.closed, ['Accessibility bus disconnected'])
+
+
+@contextmanager
+def bus_daemon():
+    with tempfile.TemporaryDirectory() as directory:
+        config = Path(directory) / 'bus.xml'
+        config.write_text(f'''<busconfig><listen>unix:tmpdir={directory}</listen>
+          <policy context="default"><allow user="*"/><allow own="*"/>
+          <allow send_destination="*"/><allow receive_sender="*"/></policy></busconfig>''')
+        with subprocess.Popen(['dbus-daemon', f'--config-file={config}', '--nofork', '--print-address=1'],
+                              stdout=subprocess.PIPE, text=True) as daemon:
+            try:
+                yield daemon, daemon.stdout.readline().strip()
+            finally:
+                daemon.terminate()
+
+
+if __name__ == '__main__':
+    os.umask(0o077)
+    with bus_daemon() as (_, ADDRESS):
+        unittest.main()

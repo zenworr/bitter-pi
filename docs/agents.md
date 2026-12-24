@@ -164,7 +164,23 @@ Subagents share the parent’s configured providers and virtual model routes. Pi
 
 When embedding Pi, bind [`commandContextActions.waitForIdle`](jobs.md#integration) to `() => session.waitForIdle()`. Otherwise, a cancelled `/tree` move can delay messages until the next turn.
 
-Extensions can call `pi.events.emit('bitter-pi:agents:status', callback)` for a synchronous `{ busy: boolean }` response. Queued, running and finishing agents and pending notices count as busy.
+Other extensions can follow subagent runs and check whether work is pending. See [Extension events](events.md#agents).
+
+### Root-only extensions
+
+A trusted extension on the root Pi bus can keep a user extension out of new subagent and JavaScript job loaders, including nested work. For example, to keep a terminal display hook in the root:
+
+```ts
+import { join } from 'node:path';
+import { getAgentDir } from '@earendil-works/pi-coding-agent';
+
+// Inside the root extension factory:
+pi.events.on('bitter-pi:children:root-only', exclude => {
+  if (typeof exclude === 'function') exclude(join(getAgentDir(), 'extensions', 'display.ts'));
+});
+```
+
+Call `exclude` synchronously with a fixed absolute path to a `.js` or `.ts` file directly inside the user extensions directory. Pi applies an exact exclusion before import, not a glob. Use the discovered path, not a symlink target. This does not filter packages, built-ins, project extensions or directory entries such as `display/index.ts`. It doesn't change settings on disk or unload an existing session. Do not derive exclusions from model input.
 
 ## Attribution
 

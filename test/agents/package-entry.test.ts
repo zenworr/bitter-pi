@@ -8,7 +8,7 @@ import { expect, it } from 'vitest';
 
 const source = fileURLToPath(new URL('../../', import.meta.url));
 const inventory: Record<string, string[]> = {
-  agents: ['agent_run'], jobs: ['job_run'], browser: ['browser'],
+  agents: ['agent_run'], jobs: ['job_run'], browser: ['browser'], computer: ['computer'],
   checkpoints: [], history: [], archive: ['archive'], store: ['store_keys'], session: ['session', 'compact'], system: [],
 };
 const entries = Object.keys(inventory);
@@ -34,6 +34,8 @@ it('loads, reloads and filters the package without a dispatcher', async () => {
         expect(extensions.flatMap(ext => [...ext.tools.keys()]).sort()).toEqual(names.flatMap(name => inventory[name]).sort());
         expect(extensions.some(ext => ext.handlers.has('cache_warming_decision'))).toBe(false);
         if (names === entries) {
+          // Close desktop connections before Agents or Jobs can wait for subagents in print/JSON mode.
+          expect(extensions.slice(0, 2).map(ext => ext.path)).toEqual(['computer', 'browser'].map(name => join(source, entry(name))));
           const agent = tools.get('agent_run')!.definition;
           for (const [key, value] of [['isolation', 'worktree'], ['max_turns', 3], ['run_in_background', true]] as const) {
             expect(() => validateToolArguments(agent, { type: 'toolCall', id: 'legacy', name: 'agent_run',
@@ -42,8 +44,9 @@ it('loads, reloads and filters the package without a dispatcher', async () => {
           expect(extensions.find(ext => ext.tools.has('agent_run'))!.messageRenderers.has('subagent-notification')).toBe(true);
         }
         expect(extensions.some(ext => ext.commands.has('agents'))).toBe(has('agents'));
-        expect(extensions.filter(ext => ext.handlers.has('session_before_compact')).map(ext => ext.path).sort())
-          .toEqual(['checkpoints'].filter(has).map(name => join(source, entry(name))));
+        // Release held input before Checkpoints can start a provider request.
+        expect(extensions.filter(ext => ext.handlers.has('session_before_compact')).map(ext => ext.path))
+          .toEqual(['computer', 'checkpoints'].filter(has).map(name => join(source, entry(name))));
         expect(tools.get('store_keys')?.definition.exposure).toBe(has('store') ? 'codemode' : undefined);
       }
     }

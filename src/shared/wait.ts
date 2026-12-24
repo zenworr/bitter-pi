@@ -47,7 +47,7 @@ export async function wait(
   let remaining = sources.size;
   const result = Promise.withResolvers<Result>();
   const bare = !Object.keys(args).length;
-  let settled = false;
+  let settled = false, drainingAgents = false;
   let unlisten: (() => void) | undefined;
   const abort = (error: unknown) => {
     settled = true;
@@ -58,7 +58,7 @@ export async function wait(
   const stop = () => abort(signal?.reason);
   function check(expired = false) {
     if (settled) return;
-    if (caller.away || box!.closed) return abort(Error('Caller disconnected.'));
+    if (caller.away || caller.done || (box!.closed && !drainingAgents)) return abort(Error('Caller disconnected.'));
     if (targets) {
       const ready = mode === 'any' ? hasResult : remaining === 0;
       if (!ready && !expired) return;
@@ -90,6 +90,10 @@ export async function wait(
   }
   function moved() {
     if (targets?.some(t => t.line?.away)) return abort(Error('Work left the selected branch.'));
+    // Shutdown drains agent invocations to final states, but can abandon jobs.
+    // Check once at inbox closure, not on every remaining completion.
+    if (box!.closed && !caller.parent && targets)
+      drainingAgents = targets.every(({ line }) => !line || line.done || line.invocation);
     check();
   }
   signal?.throwIfAborted();

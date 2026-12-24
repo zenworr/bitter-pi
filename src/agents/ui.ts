@@ -100,27 +100,32 @@ export function ui(pi: ExtensionAPI, app: API) {
     render(app.active?.() ?? app.list().filter(active));
     updateMenu?.(app.withSaved(app.list()));
   }
+  // RPC commands can supply their own UI without a mounted session screen.
+  let generation = 0;
   async function open(ctx: Context) {
     if (!ctx.hasUI || opening) return;
+    const original = generation;
     opening = true;
     try {
       const { menu } = await import('./menu.ts');
+      if (generation !== original) return;
       await menu(ctx, { ...app, ticking: () => !!view?.ticking() }, listener => { updateMenu = listener; });
     }
-    catch (error) { ctx.ui.notify(line(String(error)), 'error'); }
+    catch (error) { if (generation === original) ctx.ui.notify(line(String(error)), 'error'); }
     finally { opening = false; updateMenu = undefined; }
     refresh();
   }
   pi.registerCommand('agents', { description: 'Manage agent runs and view profiles and settings', handler: (_, ctx) => open(ctx) });
-  function dispose() {
+  function dispose(stale = false) {
+    generation++;
     pending = false;
-    unsubscribe?.();
+    try { unsubscribe?.(); } catch (error) { if (!stale) throw error; }
     unsubscribe = undefined;
     updateMenu = undefined;
-    render([]);
+    if (!stale) render([]);
     screen = undefined;
-    view?.release();
+    view?.release(stale);
     view = undefined;
   }
-  return { refresh, schedule, dispose, cancel: () => { pending = false; } };
+  return { refresh, schedule, dispose };
 }

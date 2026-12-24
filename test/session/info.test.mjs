@@ -28,7 +28,7 @@ async function fixture(sm = SessionManager.inMemory()) {
   };
   await activate({
     registerTool: tool => tools.push(tool),
-    registerCommand() {},
+    registerCommand() {}, events: { on: () => () => {}, emit() {} },
     on(event, handler) { if (event === 'session_start') starts.push(handler); },
     getThinkingLevel: () => ctx.thinkingLevel, getSettings: () => structuredClone(settings),
   });

@@ -7,6 +7,7 @@ import {
   readFileSync,
   readSync,
   readdirSync,
+  realpathSync,
   renameSync,
   statSync,
   writeFileSync,
@@ -39,6 +40,21 @@ export function locations(home = homedir(), env = process.env) {
   };
 }
 
+// Profiles can link to the same sessions. Cache the real location, so they share
+// entries and a link that moves can't reach the paths cached under its old target.
+/** @param {string} dir */
+function resolve(dir) {
+  try {
+    return realpathSync(dir);
+  } catch (e) {
+    if (e instanceof Error && 'code' in e && e.code === 'ENOENT') return;
+    throw e;
+  }
+}
+
+/** @param {string} name */
+const included = (name) => name !== 'tasks' && name !== 'subagents';
+
 /** @param {string} dir @returns {Generator<string>} */
 function* files(dir) {
   let entries;
@@ -50,7 +66,7 @@ function* files(dir) {
   }
   for (const entry of entries) {
     const path = join(dir, entry.name);
-    if (entry.isDirectory() && entry.name !== 'tasks' && entry.name !== 'subagents') yield* files(path);
+    if (entry.isDirectory() && included(entry.name)) yield* files(path);
     else if (entry.isFile() && entry.name.endsWith('.jsonl')) yield path;
   }
 }
@@ -299,7 +315,9 @@ function inputs(roots) {
   /** @type {(Input & { version: string; offset?: number })[]} */
   const list = [];
   for (const source of /** @type {(keyof typeof adapters)[]} */ (Object.keys(adapters))) {
-    for (const path of files(roots[source])) {
+    const root = resolve(roots[source]);
+    if (!root) continue;
+    for (const path of files(root)) {
       const version = stamp(path);
       if (version) list.push({ source, path, version });
     }
@@ -488,6 +506,16 @@ function local(roots, work) {
   return publish(temp, path, { host: roots.host, policy, inputs: /** @type {Saved[]} */ (list), count });
 }
 
+// A different profile may have indexed a directory that files() skips under this root.
+// Also reject links or non-files swapped in since the scan. Only check the one cached hint.
+/** @param {string} root @param {string} path */
+function listed(root, path) {
+  const prefix = root.endsWith(sep) ? root : root + sep;
+  return path.startsWith(prefix) && path.endsWith('.jsonl') &&
+    path.slice(prefix.length).split(sep).every(included) &&
+    resolve(path) === path && statSync(path, { throwIfNoEntry: false })?.isFile();
+}
+
 // Treat the cached path as a hint. documents() checks the ID even after an append or move.
 /** @param {Roots} roots @param {Source} source @param {string} id @returns {Generator<Input>} */
 function* candidates(roots, source, id) {
@@ -495,13 +523,14 @@ function* candidates(roots, source, id) {
     if (stamp(roots.opencode)) yield { source, path: roots.opencode };
     return;
   }
+  const root = resolve(roots[source]);
+  if (!root) return;
   const index = readIndex(join(roots.cache, 'local.jsonl'));
   const known = index && 'inputs' in index
     ? index.inputs.find((x) => x.source === source && x.id === id)
     : undefined;
-  if (known && known.path.startsWith(roots[source] + sep) && stamp(known.path))
-    yield { source, path: known.path };
-  for (const path of files(roots[source])) if (path !== known?.path) yield { source, path };
+  if (known && listed(root, known.path)) yield { source, path: known.path };
+  for (const path of files(root)) if (path !== known?.path) yield { source, path };
 }
 
 /** @param {Roots} roots @param {string} work @param {string} [session] @returns {View} */

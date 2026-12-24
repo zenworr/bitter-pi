@@ -9,6 +9,9 @@ import { ModelRegistry, ModelRuntime } from '@earendil-works/pi-coding-agent';
 import { Type } from 'typebox';
 import { isChild } from '../../src/shared/children.ts';
 import { program } from '../../src/jobs/program.ts';
+import history from '../../extensions/history.ts';
+import store from '../../extensions/store.ts';
+import system from '../../extensions/system.ts';
 
 const result = text => ({ content: [{ type: 'text', text }], details: {} });
 const tool = (name, execute) => ({ name, label: name, description: name, parameters: Type.Object({}), execute });
@@ -388,6 +391,55 @@ test('no extension-initiated prompt, compaction, substituted call, extra step or
     pi.on('message_end', ({message:m}) => m.role === 'toolResult' ? { message:{...m, toolCallId:'wrong'} } : undefined);
   } }), /Unexpected JavaScript job driver step/);
   assert.equal(output.length, 0);
+});
+
+for (const [mode, fail] of [
+  ['throws', () => { throw Error('observer broke'); }],
+  ['rejects', async () => { throw Error('observer broke'); }],
+]) test(`a notification listener that ${mode} cannot fail a job or drop its output`, async t => {
+  const { ctx, run, output } = await fixture(t);
+  ctx.tools = ['store_keys', 'history'];
+  const heard = [];
+  await run('await tools.store_keys({}); await tools.history({}); return "kept";', { bind(pi) {
+    for (const extension of [system, store, history]) extension(pi);
+    for (const name of ['system:prepared', 'store:listed', 'history:exported'])
+      pi.events.on(`bitter-pi:${name}`, () => { heard.push(name); return fail(); });
+  } });
+  assert.deepEqual(heard, ['system:prepared', 'store:listed', 'history:exported']);
+  assert.match(output[0][0], /kept$/);
+  assert.doesNotMatch(output[0][0], /observer broke/);
+});
+
+test('failed hooks and listeners on every other channel still fail the job', async t => {
+  const { run } = await fixture(t);
+  const fail = () => { throw Error('gate broke'); };
+  for (const channel of ['other:gate', 'store:listed', 'bitter-pi:processes', 'bitter-pi:store:listed:extra']) {
+    await assert.rejects(run('return 42', { bind(pi) {
+      pi.events.on(channel, fail);
+      pi.on('session_start', () => pi.events.emit(channel, {}));
+    } }), { message: `events:${channel}: gate broke` });
+  }
+  for (const hook of ['session_start', 'before_agent_start'])
+    await assert.rejects(run('return 42', { bind(pi) { pi.on(hook, fail); } }), { message: `${hook}: gate broke` });
+});
+
+test('a failing listener does not hide a later hook failure or open a permission gate', async t => {
+  const { ctx, run } = await fixture(t);
+  ctx.tools = ['store_keys', 'probe'];
+  const customTools = [tool('probe', async () => assert.fail('the gate must block this call'))];
+  let heard = 0;
+  const bind = gate => pi => {
+    store(pi);
+    pi.events.on('bitter-pi:store:listed', () => { heard++; throw Error('observer broke'); });
+    gate(pi);
+  };
+  await assert.rejects(run('await tools.store_keys({}); await tools.probe({});', { customTools, bind: bind(pi => {
+    pi.on('tool_call', e => { if (e.toolName === 'probe') throw Error('gate broke'); });
+  }) }), /gate broke/);
+  await assert.rejects(run('await tools.store_keys({}); return 42;', { bind: bind(pi => {
+    pi.on('tool_execution_end', e => { if (e.toolName === 'store_keys') throw Error('hook broke'); });
+  }) }), { message: 'tool_execution_end: hook broke' });
+  assert.equal(heard, 2);
 });
 
 test('aborting in a slow approval hook cannot execute the tool after the hook returns', async t => {

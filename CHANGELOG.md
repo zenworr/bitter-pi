@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- [Computer](docs/computer.md) lets Pi inspect and operate a desktop through a separate helper. Installing Bitter Pi doesn’t start the helper or grant access. You turn access on at the desktop.
+- Other Pi extensions can [subscribe to events](docs/events.md) from every Bitter Pi extension, check activity by session and keep themselves out of delegated sessions.
+- Archive reuses its index when two profiles link to the same sessions directory. Switching between them no longer re-reads every saved conversation.
+- [Performance scenarios](extcheck/README.md) exercise the extensions in a real Pi terminal with scripted model replies.
+
 ## [1.5.2]
 
 - Checkpoints no longer warns “Model changed during request preparation” when Pi warms the prompt cache after a reload. These requests also left out the native checkpoint, so they could pay to cache a prompt the next turn wouldn’t use.

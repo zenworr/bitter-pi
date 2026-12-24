@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
-import { getAgentDir } from '@earendil-works/pi-coding-agent';
+import { dirname, isAbsolute, join } from 'node:path';
+import { type ExtensionAPI, getAgentDir, SettingsManager } from '@earendil-works/pi-coding-agent';
 import type { Settings } from '../agents/types.ts';
 
 export const defaultMaxConcurrent = 10;
@@ -30,4 +30,24 @@ export function settings(cwd: string, trusted: boolean): Settings {
     showCost: get('showCost', flag) ?? false,
     reportUsage: get('reportUsage', flag) ?? true,
   };
+}
+
+// Pi resolves user auto-discovery from getGlobalSettings() before importing
+// extensions. Its -path filter is exact, unlike !glob. Never persist it.
+export function childSettings(cwd: string, agentDir: string, projectTrusted: boolean, root?: ExtensionAPI['events']) {
+  const manager = SettingsManager.create(cwd, agentDir, { projectTrusted });
+  const filters: string[] = [];
+  root?.emit('bitter-pi:children:root-only', (file: unknown) => {
+    if (typeof file === 'string' && isAbsolute(file) && dirname(file) === join(agentDir, 'extensions') && /\.[jt]s$/.test(file))
+      filters.push(`-${file}`);
+  });
+  if (filters.length) {
+    const exclusions = filters.slice(); // Only synchronous replies apply to this loader.
+    const read = manager.getGlobalSettings.bind(manager);
+    manager.getGlobalSettings = () => {
+      const settings = read();
+      return { ...settings, extensions: [...(settings.extensions ?? []), ...exclusions] };
+    };
+  }
+  return manager;
 }

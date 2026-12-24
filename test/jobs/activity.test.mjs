@@ -39,13 +39,31 @@ test('maintenance status counts active and pending work only; exports do not con
   const b = await f.start('printf private', { label: 'sensitive', notify: true });
   await t.waitFor(async () => assert.equal((await f.rows()).find(r => r.id === b)?.notice, 'pending'));
   assert.equal(f.snapshot().visibleCount, 2);
-  await f.cancel(b);
-  assert.equal(f.snapshot().visibleCount, 1);
+  assert.equal(f.snapshot().running, true);
   await f.cancel(a);
   await f.end(a);
-  assert.equal(f.snapshot().busy, false);
+  assert.deepEqual(f.snapshot(), { sessionId: f.manager.getSessionId(), busy: true, running: false, visibleCount: 1 });
   assert.deepEqual(snapshots.at(-1), f.snapshot());
-  for (const s of snapshots) assert.deepEqual(Object.keys(s).sort(), ['busy', 'sessionId', 'visibleCount']);
+  await f.cancel(b);
+  assert.equal(f.snapshot().busy, false);
+  assert.equal(f.snapshot().running, false);
+  assert.deepEqual(snapshots.at(-1), f.snapshot());
+  for (const s of snapshots) assert.deepEqual(Object.keys(s).sort(), ['busy', 'running', 'sessionId', 'visibleCount']);
+});
+
+test('discarding a pending notice during shutdown never announces idle', async t => {
+  const f = await setup(t);
+  await f.start('true', { notify: true });
+  const sessionId = f.manager.getSessionId();
+  await t.waitFor(() => assert.deepEqual(f.snapshot(), { sessionId, busy: true, running: false, visibleCount: 1 }));
+
+  // The shared inbox wakes its readers before the Jobs shutdown handler runs.
+  let status;
+  f.hub.root.box.listen(undefined, () => { status = f.snapshot(); });
+  const changes = [];
+  f.events.on(CHANGED, s => changes.push(s));
+  await f.emit('session_shutdown');
+  assert.deepEqual({ status, changes }, { status: { sessionId, busy: true, running: false, visibleCount: 0 }, changes: [] });
 });
 
 test('private snapshots expire together at agent end without affecting logs, branch or the next run', async t => {
