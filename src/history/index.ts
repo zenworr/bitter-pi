@@ -75,7 +75,7 @@ async function snapshot(
         break;
       }
       if (entry.type === 'context_edit') edited.add(entry.targetId);
-      if (entry.type === 'message' || entry.type === 'custom_message' || entry.type === 'compaction') {
+      if (entry.type === 'message' || entry.type === 'custom_message' || entry.type === 'compaction' || entry.type === 'branch_summary') {
         if (!edited.delete(entry.id)) pending.push(entry);
       }
       if (performance.now() - start > 3) {
