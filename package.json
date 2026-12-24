@@ -33,6 +33,8 @@
     "extensions",
     "src",
     "bin",
+    "computer/kde/README.md",
+    "computer/macos/README.md",
     "computer/kde/AppDir/AppRun",
     "computer/kde/AppDir/*.py",
     "computer/kde/AppDir/*.desktop",

@@ -111,6 +111,6 @@ export async function run(args) {
     '1. Open chrome://extensions and turn on Developer mode.',
     '2. Click Load unpacked and choose ' + extension + (process.platform === 'darwin' ? ' (Shift+Command+G to enter the path)' : ''),
     '   Already loaded from there? Click Reload on Bitter Browser instead.',
-    '3. Open Bitter Browser from the extensions menu, choose a duration and turn access on.',
+    '3. Open Bitter Browser from the extensions menu. If access is off, choose a duration and turn access on.',
   ].join('\n');
 }

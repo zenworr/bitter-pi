@@ -1,4 +1,5 @@
 import json
+import os
 import select
 import shutil
 import socket
@@ -28,6 +29,12 @@ class Registration(unittest.TestCase):
         (origin,) = manifest["allowed_origins"]
         self.assertRegex(origin, r"^chrome-extension://[a-p]{32}/$")
         self.assertIn(proc.stdout.split()[-1], origin)
+
+    def test_unchanged_registration_stays_in_place(self):
+        subprocess.run(self.register, capture_output=True, check=True)
+        with self.target.open() as original:
+            subprocess.run(self.register, capture_output=True, check=True)
+            self.assertTrue(os.path.samefile(self.target, original.fileno()))
 
     def test_register_again_after_moving_the_helper(self):
         copy = self.profile / HOST.name

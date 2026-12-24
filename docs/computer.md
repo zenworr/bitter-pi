@@ -24,12 +24,12 @@ Screenshots and application content sent to the model go to your model provider 
 
 1. Access starts **Off**. On macOS, use **Allow…** in the app to request Screen Recording and Accessibility (System & App Protection Override on macOS 27.3 or later). Grant permissions to Bitter Computer, not Pi or the terminal.
 2. Choose 5 or 15 minutes (default 15), 1, 4 or 16 hours, **Custom hours** or **Indefinitely**. Turn on **Desktop access**. On Linux the helper installs a launcher entry and icon so the desktop can identify it.
-3. Choose what to share when the desktop asks. Wait for **On** and check which screens and devices are shared. Neither a saved OS permission nor a Pi command can turn on or extend a grant.
+3. On Linux, choose what to share when prompted. On macOS, Screen Recording covers all available displays. Wait for **On**. Neither a saved OS permission nor a Pi command can turn on or extend a grant.
 
 With a tray, closing the window leaves the helper running. Click the tray icon or open the app again to see the switch. Without a tray, closing the window quits.
 
 - **Off**, expiry and **Stop Sharing** clear the grant and disconnect everyone. Already delivered actions can’t be undone.
-- Lock, sleep and detected display changes disconnect clients. The helper tries to resume if the desktop supplied a restore token. You may see another chooser or need to click **Reconnect**. GNOME can end sharing on lock, requiring a new grant.
+- Detected lock and sleep disconnect clients. On Linux, display changes can also disconnect clients, and the helper tries to resume with a restore token. You may see another Linux chooser or need to click **Reconnect**. GNOME can end sharing on lock, requiring a new grant.
 - **Quit** disconnects clients but keeps the grant. Reopening the app can restore it. The original deadline still applies, including time locked, asleep or away. The helper doesn’t start at login by itself.
 
 ## Updating and removing
