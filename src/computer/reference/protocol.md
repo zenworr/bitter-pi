@@ -94,16 +94,16 @@ Objects are referenced as `[busName, objectPath]`. Omitting `ref` selects the de
 | Method | Parameters and result |
 | --- | --- |
 | `org.a11y.atspi.<Interface>.<Member>` | `{ ref?, args? }`. Calls the member, for example `org.a11y.atspi.Action.DoAction` with `args: [0]`. Returns its value, an array when there are several or `null` when there are none. |
-| `org.freedesktop.DBus.Properties.Get`, `GetAll`, `Set` | `{ ref?, args }`, for example `args: ["org.a11y.atspi.Accessible", "Name"]`. |
+| `org.freedesktop.DBus.Properties.Get`, `GetAll`, `Set` | `{ ref?, args }`, for example `args: ["org.a11y.atspi.Accessible", "Name"]`. `Set` accepts a number, boolean or string. |
 | `atspi.tree` | `{ ref?, depth?, get? }`. Returns the subtree as an array in preorder. |
 | `atspi.subscribe` | `{ events, app? }`, for example `events: ["object:state-changed:focused"]`. `app` is a bus name. Returns `{ events }`. |
 
-Each tree node is `{ ref, parent, name, role, states, interfaces, childCount, errors? }`. `parent` is a reference or `null`. `errors` maps a failed member to its message. A `depth` of 0 returns only the starting node; omitting it returns the whole subtree. `get` adds the results of native `Get*` members to nodes that implement them:
+Each tree node is `{ ref, parent, name, role, states, interfaces, childCount, errors? }`. `parent` is a reference or `null`. `errors` maps a failed member to its message, and the matching field is missing. A `depth` of 0 returns only the starting node; omitting it returns the whole subtree. `get` adds the results of native `Get*` members to nodes that implement them:
 
 ```js
 { get: { extents: ["org.a11y.atspi.Component.GetExtents", 0], text: ["org.a11y.atspi.Text.GetText", 0, -1] } }
 ```
 
-Subscribed events arrive as `{ method: "atspi.event", params: { event, ref, detail1, detail2, data, properties? } }` until the connection closes. They can precede the subscription’s reply.
+Subscribed events arrive as `{ method: "atspi.event", params: { event, ref, detail1, detail2, data, properties? } }` until the connection closes. They can precede the subscription’s reply. Overlapping subscriptions each send the event.
 
 In Pi, `atspi.subscribe` also returns the `path` to a live JSONL file shared by all subscriptions. If the connection breaks, Pi records `{"method":"disconnect"}`. Reconnecting doesn’t restore subscriptions.
