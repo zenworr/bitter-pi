@@ -105,6 +105,31 @@ class Boundaries(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(resumed.until, self.until)
         self.assertEqual(resumed.portal.token, 'replacement')
 
+    async def test_local_socket_replaces_only_connect_links(self):
+        self.access.stop('Off')
+        with (tempfile.TemporaryDirectory(dir='/tmp', prefix='bitter-pi.') as folder,
+              socket.socket(socket.AF_UNIX) as forward):
+            target = Path(folder) / 'computer/control.sock'
+            target.parent.mkdir()
+            for live in (False, True):
+                if live:
+                    forward.bind(str(target))
+                    forward.listen()
+                self.path.symlink_to(target)
+                await self.access.enable(self.until)
+                self.assertTrue(self.access.server, self.access.reason)
+                self.assertFalse(self.path.is_symlink())
+                self.assertEqual(target.is_socket(), live)
+                self.access.stop('Off')
+
+            # asyncio would remove even a user-created link to a live socket.
+            other = target.rename(target.with_name('other.sock'))
+            self.path.symlink_to(other)
+            await self.access.enable(self.until)
+            self.assertIsNone(self.access.server)
+            self.assertEqual(self.path.readlink(), other)
+            self.assertIn(str(self.path), self.access.reason)
+
     async def test_cancel_after_timeout_only_stops_this_clients_reads(self):
         started, cancelled = asyncio.Queue(), []
 

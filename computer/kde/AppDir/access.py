@@ -2,6 +2,7 @@
 import asyncio
 import json
 import os
+import re
 import stat
 import time
 
@@ -201,6 +202,20 @@ class Access:
         partial.write_text(json.dumps(self.grant))
         partial.replace(self.state)
 
+    def clear_forward(self):
+        # The app holds the helper lock. Local sharing supersedes a connect forward,
+        # even if SSH has already removed its socket. Never remove the target.
+        try:
+            link = self.path.lstat()
+            if not stat.S_ISLNK(link.st_mode):
+                return
+            if not (re.fullmatch(r'/tmp/bitter-pi\.\w+/computer/control\.sock', os.readlink(self.path), re.ASCII)
+                    and os.path.samestat(link, self.path.lstat())):
+                raise RuntimeError(f'Check the symbolic link at {self.path} before reconnecting.')
+            self.path.unlink()
+        except FileNotFoundError:
+            pass  # No link, or connect just cleaned it up.
+
     async def open(self, portal, token):
         try:
             self.check()
@@ -210,6 +225,7 @@ class Access:
             self.grant = {'until': self.until, 'token': token}
             self.save()
             await portal.check()
+            self.clear_forward()
             self.server = await self.loop.create_unix_server(
                 lambda: Client(self, portal), self.path, start_serving=False)
             self.path.chmod(0o600)
