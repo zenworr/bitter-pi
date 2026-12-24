@@ -171,6 +171,8 @@ function watch() {
   monitor.onDisconnect.addListener(() => {
     monitor = undefined;
     showClients({ on: false, clients: [] });
+    // With access on, the worker crashed. Asking again restarts it and reconnects.
+    if (access.checked) update();
   });
 }
 update();

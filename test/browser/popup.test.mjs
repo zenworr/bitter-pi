@@ -183,4 +183,8 @@ test('monitor updates details and quiet subscriptions without replacing focused 
   assert.equal(rows.size, 0);
   port.close();
   assert.equal(elements.monitor.hidden, true);
+  // With access on, losing the worker restarts it and reopens the monitor.
+  await setImmediate();
+  assert.equal(elements.state.textContent, 'On until you turn it off');
+  assert.equal(port.opens, 2);
 });
