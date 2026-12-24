@@ -36,7 +36,7 @@ function messages({ id, turns }) {
 }
 
 export async function pair(row, source, reader, request) {
-  const pi = { getSettings: () => ({}), appendUsage() {} };
+  const pi = { getSettings: () => ({}) };
   let arm;
   const ctx = {
     thinkingLevel: 'low', sessionManager: { getSessionId: randomUUID },
@@ -53,12 +53,13 @@ export async function pair(row, source, reader, request) {
     },
   };
   const deadline = () => AbortSignal.timeout(60000);
-  const cp = await compact(pi, ctx, source, messages(row), null, 16000, deadline());
+  const operation = () => ({ signal: deadline(), appendUsage() {} });
+  const cp = await compact(pi, ctx, source, messages(row), null, 16000, operation());
   if (!cp?.details?.window?.item) throw Error('No native Responses checkpoint');
   const results = {};
   const order = Number(row.id.at(-1)) % 2 ? ['baseline', 'current'] : ['current', 'baseline'];
   for (arm of order) {
-    const summary = await handoff(pi, ctx, cp.details, deadline());
+    const summary = await handoff(pi, ctx, cp.details, operation());
     if (!summary) throw Error('Native handoff unavailable');
     const prompt = 'This is the handoff from the previous part of the session:\n<handoff>\n' + summary +
       '\n</handoff>\n\n' + row.question;
