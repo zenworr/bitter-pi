@@ -1,0 +1,154 @@
+import CoreGraphics
+import XCTest
+@testable import Computer
+
+/// Events are recorded, never posted.
+@MainActor
+final class InputTests: XCTestCase {
+    private final class Owner {}
+
+    private let a = Owner(), b = Owner()
+    private var displays = [Display]()
+    private var events = [CGEvent]()
+    private var capture: Capture!
+    private var input: Input!
+
+    override func setUp() async throws {
+        displays = [Display(id: 1, bounds: CGRect(x: 0, y: 0, width: 1000, height: 800), pixels: [2000, 1600], rotation: 0),
+                    Display(id: 2, bounds: CGRect(x: -500, y: 100, width: 500, height: 400), pixels: [500, 400], rotation: 0)]
+        events = []
+        capture = Capture(session: "now") { [unowned self] in displays }
+        input = Input(capture: capture)
+        input.post = { [unowned self] in events.append($0) }
+        input.cursor = { CGPoint(x: 10, y: 20) }
+    }
+
+    private func view(source: Int = 2) -> [String: Any] {
+        ["source": source, "geometry": capture.geometry, "logical": [100.0, 50.0, 200.0, 100.0], "pixels": [100, 50],
+         "frame": [500, 400]]
+    }
+
+    @discardableResult
+    private func run(_ batch: [[String: Any]], owner: Owner? = nil, view: [String: Any]? = nil,
+                     check: @escaping () throws -> Void = {}) async throws -> Int? {
+        var params: [String: Any] = ["events": batch]
+        params["view"] = view
+        // Pass through JSON, as real requests do.
+        let data = try JSONSerialization.data(withJSONObject: params)
+        let parsed = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        return try await input.dispatch(ObjectIdentifier(owner ?? a), parsed, check: check)["submitted"] as? Int
+    }
+
+    private var types: [CGEventType] { events.map(\.type) }
+
+    func testImagePixelsMapToGlobalPoints() async throws {
+        try await run([["type": "move", "x": 0, "y": 0], ["type": "move", "x": 99, "y": 49]], view: view())
+        XCTAssertEqual(events.map(\.location), [CGPoint(x: -399, y: 151), CGPoint(x: -201, y: 249)])
+        XCTAssertEqual(types, [.mouseMoved, .mouseMoved])
+    }
+
+    func testDragDoubleClickAndModifiers() async throws {
+        let count = try await run([
+            ["type": "button", "button": 0, "down": true], ["type": "move", "dx": 5, "dy": -2],
+            ["type": "button", "button": 0, "down": false],
+            ["type": "key", "keycode": 55, "down": true], ["type": "key", "keycode": 8], ["type": "key", "keycode": 55, "down": false],
+            ["type": "button", "button": 1], ["type": "button", "button": 1],
+        ])
+        XCTAssertEqual(count, 8)
+        XCTAssertEqual(Array(types.prefix(3)), [.leftMouseDown, .leftMouseDragged, .leftMouseUp])
+        XCTAssertEqual(events[2].location, CGPoint(x: 15, y: 18))
+        XCTAssertEqual(events[3...6].map { $0.flags.contains(.maskCommand) }, [true, true, true, false])
+        XCTAssertEqual(events[7...10].map { $0.getIntegerValueField(.mouseEventClickState) }, [1, 1, 2, 2])
+        XCTAssertEqual(Array(types[7...10]), [.rightMouseDown, .rightMouseUp, .rightMouseDown, .rightMouseUp])
+    }
+
+    func testTextAndScroll() async throws {
+        try await run([["type": "text", "text": "é👩‍💻\r\n"], ["type": "scroll", "dx": 3, "dy": 40], ["type": "scroll", "steps": [0, -2]]])
+        XCTAssertEqual(events.count, 8)
+        var length = 0
+        var units = [UniChar](repeating: 0, count: 20)
+        events[2].keyboardGetUnicodeString(maxStringLength: 20, actualStringLength: &length, unicodeString: &units)
+        XCTAssertEqual(String(utf16CodeUnits: units, count: length), "👩‍💻")
+        XCTAssertEqual(events[4].getIntegerValueField(.keyboardEventKeycode), 36)
+        XCTAssertEqual(events[6].getIntegerValueField(.scrollWheelEventPointDeltaAxis1), -40)
+        XCTAssertEqual(events[6].getIntegerValueField(.scrollWheelEventPointDeltaAxis2), -3)
+        XCTAssertEqual(events[7].getIntegerValueField(.scrollWheelEventDeltaAxis1), 2)
+    }
+
+    func testMalformedBatchesPostNothing() async throws {
+        var stale = view()
+        stale["geometry"] = "old"
+        let cases: [([String: Any], [String: Any]?)] = [
+            (["type": "tap"], nil), (["type": "move", "x": 100, "y": 0], view()), (["type": "move", "x": 1, "y": 1], nil),
+            (["type": "move", "x": 1, "y": 1], stale), (["type": "move", "x": 1, "y": 1], view(source: 9)),
+            (["type": "move", "x": 1, "dy": 1], view()), (["type": "button", "button": 272], nil),
+            (["type": "button", "button": 0, "down": 1], nil), (["type": "button", "button": true], nil),
+            (["type": "key", "keysym": "Return"], nil), (["type": "key"], nil), (["type": "text", "text": "\u{1b}"], nil),
+            (["type": "scroll", "steps": [1.5, 0]], nil), (["type": "wait", "ms": -1], nil),
+        ]
+        for (event, view) in cases {
+            do {
+                try await run([["type": "button", "button": 0], event], view: view)
+                XCTFail("Accepted \(event)")
+            } catch let error as Failure {
+                XCTAssertTrue(error.message.hasPrefix("events[1]: "), error.message)
+            }
+        }
+        XCTAssertEqual(events.count, 0)
+    }
+
+    func testLayoutChangeStopsABatchAndReleases() async throws {
+        input.post = { [unowned self] in
+            events.append($0)
+            displays[1].bounds.origin.x -= 10
+        }
+        do {
+            try await run([["type": "button", "button": 0, "down": true], ["type": "move", "x": 1, "y": 1]], view: view())
+            XCTFail("Moved with an old view")
+        } catch let error as Failure {
+            XCTAssertEqual(error.data["submitted"] as? Int, 1)
+            XCTAssertEqual(error.data["uncertain"] as? Bool, false)
+        }
+        XCTAssertEqual(types, [.leftMouseDown, .leftMouseUp])
+    }
+
+    func testHeldInputLastsUntilItsConnectionReleases() async throws {
+        try await run([["type": "button", "button": 0, "down": true], ["type": "key", "keycode": 56, "down": true]])
+        try await run([["type": "move", "dx": 1, "dy": 1]], owner: b)
+        input.release(ObjectIdentifier(b))
+        XCTAssertEqual(types.last, .leftMouseDragged)
+        XCTAssertTrue(events.last!.flags.contains(.maskShift))
+        input.release(ObjectIdentifier(a))
+        input.release(ObjectIdentifier(a))
+        XCTAssertEqual(events.count, 5)
+        XCTAssertEqual(events[3].getIntegerValueField(.keyboardEventKeycode), 56)
+        XCTAssertFalse(events[3].flags.contains(.maskShift))
+        XCTAssertEqual(types[4], .leftMouseUp)
+    }
+
+    func testCancellationReleasesAndLetsTheNextBatchRun() async throws {
+        let first = Task { try await run([["type": "button", "button": 0, "down": true], ["type": "wait", "ms": 60000],
+                                          ["type": "move", "dx": 9, "dy": 9]]) }
+        while events.isEmpty { try await Task.sleep(nanoseconds: 1_000_000) }
+        let second = Task { try await run([["type": "move", "dx": 1, "dy": 1]], owner: b) }
+        try await Task.sleep(nanoseconds: 5_000_000)
+        XCTAssertEqual(events.count, 1)
+        first.cancel()
+        _ = try await second.value
+        do {
+            _ = try await first.value
+            XCTFail("Finished after cancellation")
+        } catch is CancellationError {}
+        XCTAssertEqual(types, [.leftMouseDown, .leftMouseUp, .mouseMoved])
+    }
+
+    func testEndedAccessStopsBetweenCharacters() async throws {
+        do {
+            try await run([["type": "text", "text": "abc"]]) { [unowned self] in
+                if events.count >= 2 { throw CancellationError() }
+            }
+            XCTFail("Typed after access ended")
+        } catch is CancellationError {}
+        XCTAssertEqual(events.count, 2)
+    }
+}

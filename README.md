@@ -2,7 +2,7 @@
 
 Bitter Pi lets you keep talking to the [Pi coding agent](https://pi.dev) while subagents and background jobs run. A completion notice can wake an idle conversation. Pi can also look up earlier tool results, search saved conversations across projects and work in the browser you already use.
 
-Each of the nine extensions works on its own. [Try them for one session](#installation) or [choose which ones to load](#loading-selected-extensions).
+Each extension works on its own. [Try them for one session](#installation) or [choose which ones to load](#loading-selected-extensions).
 
 ## Extensions
 
@@ -17,6 +17,7 @@ Each of the nine extensions works on its own. [Try them for one session](#instal
 | [Store](docs/context.md#store) | List the keys and sizes of values saved in Pi’s [Code Mode](#enabling-code-mode). |
 | [System](docs/system.md) | Replace Pi’s default system prompt with instructions based on the active tools. |
 | [Browser](docs/browser.md) | Inspect pages, run JavaScript and capture screenshots in your browser. |
+| [Computer](docs/computer.md) | See and operate a KDE Plasma desktop through a separate helper. The helper has no release yet. |
 
 ## Installation
 
@@ -30,7 +31,7 @@ pi -e git:github.com/zenworr/bitter-pi
 
 For example, ask Pi to run your tests as a background job and notify you when they finish. Open `/jobs` to follow the output.
 
-Exit the trial before installing all nine extensions for future sessions:
+Exit the trial before installing all extensions for future sessions:
 
 ```sh
 pi install git:github.com/zenworr/bitter-pi
@@ -114,7 +115,7 @@ Bash can run a process in the background. It can’t, on its own, wake an idle P
 
 ## Performance
 
-Each pair shows median times for **stock Pi → Pi with all nine extensions**. Both used the same saved sessions, Code Mode, scripted replies and Node’s default heap on a Core i7-13700K.
+Each pair shows median times for **stock Pi → Pi with nine extensions**. They predate Computer. Both used the same saved sessions, Code Mode, scripted replies and Node’s default heap on a Core i7-13700K.
 
 | Saved session | Reopen | Type six characters | Read, edit and verify a file |
 | --- | ---: | ---: | ---: |
@@ -130,4 +131,4 @@ For the 4.12 GB session, starting Pi with `NODE_OPTIONS=--max-old-space-size=819
 
 ## License
 
-[MIT](LICENSE) · [Upstream notice for Agents](licenses/pi-subagents.txt) · [Browser reference licenses](src/browser/reference/README.md)
+[MIT](LICENSE) · [Upstream notice for Agents](licenses/pi-subagents.txt) · [Browser reference licenses](src/browser/reference/README.md) · [Computer reference license](src/computer/reference/README.md)

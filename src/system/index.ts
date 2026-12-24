@@ -1,9 +1,8 @@
-import { realpathSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
 import {
   getDocsPath, getExamplesPath, getReadmePath, type ExtensionAPI, type NormalizedBuildSystemPromptOptions as Options,
 } from '@earendil-works/pi-coding-agent';
 import { branchHistory } from '../shared/history-note.ts';
+import { owns } from '../shared/loadout.ts';
 
 export const introduction = `You are a coding agent running inside Pi. Complete the user's task accurately and efficiently. You decide how to organize the work and manage your time and context.`;
 
@@ -41,18 +40,6 @@ const snippets: Record<string, string> = {
   edit: 'Make precise file edits with exact text replacement, including multiple disjoint edits in one call',
   write: 'Create or overwrite files', codemode: 'Run JavaScript that calls other tools',
 };
-
-// Pi loads the real file but reports the configured path, which can include symlinks.
-const paths = new Map<string, string>();
-function owns(path: string | undefined, extension: string) {
-  if (!path) return false;
-  const entry = fileURLToPath(new URL(`../../extensions/${extension}.ts`, import.meta.url));
-  if (path === entry) return true;
-  if (!paths.has(path)) {
-    try { paths.set(path, realpathSync(path)); } catch { return false; }
-  }
-  return paths.get(path) === entry;
-}
 
 function capabilities(pi: ExtensionAPI, options: Options, child: boolean) {
   const active = options.selectedTools.filter(name => !options.hiddenTools.includes(name));
@@ -93,11 +80,12 @@ function capabilities(pi: ExtensionAPI, options: Options, child: boolean) {
     parts.push('The transcript of this conversation branch includes messages, tool calls and results from before compaction.');
   }
   if (has('archive', 'archive')) parts.push('You can access conversations saved across projects on this machine.');
-  // Browser stays callable when Code Mode hides its declaration. Skip the hint if Pi already inlined its docs.
-  const browser = tools.get('browser');
-  if (browser && has('browser', 'browser', code ? options.selectedTools : active) &&
-      !options.sections.codemode?.includes(browser.description)) {
-    parts.push('You can inspect and control the user’s browser when access is enabled.');
+  // These stay callable when Code Mode hides their declarations. Skip the hint if Pi already inlined their docs.
+  for (const [name, target] of [['browser', 'browser'], ['computer', 'desktop']]) {
+    const tool = tools.get(name);
+    if (tool && has(name, name, code ? options.selectedTools : active) && !options.sections.codemode?.includes(tool.description)) {
+      parts.push(`You can inspect and control the user’s ${target} when access is enabled.`);
+    }
   }
 
   const rules = new Set<string>();

@@ -72,7 +72,7 @@ test('standalone System keeps Pi context and documentation, leaving edit constra
     'Project policy.', 'Appended policy.', 'Local section.', '/review/SKILL.md', '<model>', '<cwd>']) assert(text.includes(s), s);
   const edit = declarations.find(t => t.name === 'edit');
   assert.match(edit.parameters.properties.edits.items.properties.oldText.description, /unique.*must not overlap/);
-  assert.doesNotMatch(text, /oldText|Use read|Use edit|Use write|Code Mode|Subagents|Background|compaction|across projects|browser/i);
+  assert.doesNotMatch(text, /oldText|Use read|Use edit|Use write|Code Mode|Subagents|Background|compaction|across projects|browser|desktop/i);
 });
 
 test('the full package tracks tool selection across runs without patching unchanged prompts', async t => {
@@ -82,47 +82,63 @@ test('the full package tracks tool selection across runs without patching unchan
   for (const s of ['Code Mode runs', 'concurrently', 'store values', 'Bash commands or JavaScript programs',
     'Subagents are separate', 'exchange messages', 'collect results', 'cancel work', 'automatic compaction',
     'compact your working context', 'before compaction', 'across projects', 'history expires', 'Archive result paths expire',
-    'script end', 'store_keys', 'the user’s browser']) assert(first.text.includes(s), s);
+    'script end', 'store_keys', 'the user’s browser', 'the user’s desktop']) assert(first.text.includes(s), s);
   assert.doesNotMatch(first.text, /Use codemode to batch/);
   assert.deepEqual(await prompt(), first);
   const reduced = await prompt(['session', 'read']);
   assert.match(reduced.text, /context usage/);
-  assert.doesNotMatch(reduced.text, /Code Mode|Subagents|Background|compact your|transcript|across projects|expire|oldText|store_keys|browser/i);
+  assert.doesNotMatch(reduced.text, /Code Mode|Subagents|Background|compact your|transcript|across projects|expire|oldText|store_keys|browser|desktop/i);
   assert.deepEqual(reduced.tools.sort(), ['read', 'session']);
   assert.equal((await prompt(first.active)).text, first.text);
 });
 
-test('System describes Browser only when available, directly or through Code Mode', async t => {
-  const capability = 'You can inspect and control the user’s browser when access is enabled.';
-  const suite = ['system', 'browser'];
+for (const [name, target, contract] of [
+  ['browser', 'browser', /Chrome DevTools Protocol/],
+  ['computer', 'desktop', /desktop/i],
+]) {
+  const capability = `You can inspect and control the user’s ${target} when access is enabled.`;
+  const mentioned = new RegExp(`tools\\.${name}\\b|user’s ${target}`, 'i');
+  test(`System describes ${name} only when available, directly or through Code Mode`, async t => {
+    const suite = ['system', name];
+    const prompt = await fixture(t, { suite, mode: 'on' });
+    const nested = await prompt();
+    assert(!nested.tools.includes(name));
+    assert.match(nested.declarations.find(t => t.name === 'codemode').description, new RegExp(`tools\\.${name}\\b`));
+    assert.equal(nested.text.split(capability).length, 2);
+
+    const off = await prompt(nested.active.filter(tool => tool !== name));
+    assert.doesNotMatch(off.text, mentioned);
+    assert.doesNotMatch(off.declarations.find(t => t.name === 'codemode').description, mentioned);
+
+    const direct = await prompt(nested.active.filter(tool => tool !== 'codemode'));
+    const tool = direct.declarations.find(tool => tool.name === name);
+    assert.match(tool.description, contract);
+    assert.deepEqual(tool.parameters.required, ['method']);
+    assert.equal(direct.text.split(capability).length, 2);
+    assert.doesNotMatch(direct.text, /<codemode>/);
+    assert.equal((await prompt(nested.active)).text, nested.text);
+
+    const namesake = await fixture(t, { mode: 'on', customTools: [{ name, label: 'Files',
+      description: 'Browse files', parameters: { type: 'object', properties: {} }, execute: async () => ({ content: [] }) }] });
+    assert.doesNotMatch((await namesake()).text, mentioned);
+
+    const excluded = await fixture(t, { suite, mode: 'on', excludeTools: [name] });
+    for (const names of [undefined, ['read']]) {
+      const { text, tools } = await excluded(names);
+      assert(!tools.includes(name));
+      assert.doesNotMatch(text, mentioned);
+    }
+  });
+}
+
+test('Browser and Computer are described together in both declaration modes', async t => {
+  const suite = ['system', 'browser', 'computer'];
   const prompt = await fixture(t, { suite, mode: 'on' });
   const nested = await prompt();
-  assert(!nested.tools.includes('browser'));
-  assert.match(nested.declarations.find(t => t.name === 'codemode').description, /tools\.browser/);
-  assert.equal(nested.text.split(capability).length, 2);
-
-  const off = await prompt(nested.active.filter(name => name !== 'browser'));
-  assert.doesNotMatch(off.text, /browser/i);
-  assert.doesNotMatch(off.declarations.find(t => t.name === 'codemode').description, /tools\.browser/);
-
-  const direct = await prompt(nested.active.filter(name => name !== 'codemode'));
-  const browser = direct.declarations.find(tool => tool.name === 'browser');
-  assert.match(browser.description, /Chrome DevTools Protocol/);
-  assert.deepEqual(browser.parameters.required, ['method']);
-  assert.equal(direct.text.split(capability).length, 2);
-  assert.doesNotMatch(direct.text, /<codemode>/);
-  assert.equal((await prompt(nested.active)).text, nested.text);
-
-  const namesake = await fixture(t, { mode: 'on', customTools: [{ name: 'browser', label: 'Files',
-    description: 'Browse files', parameters: { type: 'object', properties: {} }, execute: async () => ({ content: [] }) }] });
-  assert.doesNotMatch((await namesake()).text, /browser/i);
-
-  const excluded = await fixture(t, { suite, mode: 'on', excludeTools: ['browser'] });
-  for (const names of [undefined, ['read']]) {
-    const { text, tools } = await excluded(names);
-    assert(!tools.includes('browser'));
-    assert.doesNotMatch(text, /browser/i);
-  }
+  assert(!nested.tools.includes('browser') && !nested.tools.includes('computer'));
+  const { description } = nested.declarations.find(t => t.name === 'codemode');
+  for (const pattern of [/tools\.browser\b/, /tools\.computer\b/]) assert.match(description, pattern);
+  for (const target of ['browser', 'desktop']) assert(nested.text.includes(`control the user’s ${target} when`), target);
 });
 
 test('shared controls describe only visible operations, independently of launch tools', async t => {
@@ -184,7 +200,8 @@ test('Code Mode only keeps hidden tools out of the direct instructions', async t
   assert.match(text, /compact your working context/);
   assert.match(text, /<codemode>[^]*history[^]*script end/);
   assert.match(text, /<codemode>[^]*?\bbrowser\b/);
-  assert.doesNotMatch(text.match(/<bitter_pi>([^]*?)<\/bitter_pi>/)[1], /transcript|context usage|oldText|archive|Background jobs|Subagents|Processes|browser/);
+  assert.match(text, /<codemode>[^]*?\bcomputer\b/);
+  assert.doesNotMatch(text.match(/<bitter_pi>([^]*?)<\/bitter_pi>/)[1], /transcript|context usage|oldText|archive|Background jobs|Subagents|Processes|browser|desktop/);
 });
 
 test('preserves third-party snippets, guidelines and sections, even from later handlers and namesakes', async t => {

@@ -1,0 +1,125 @@
+import AppKit
+import ApplicationServices
+import Security
+
+enum Permission: String {
+    case screen, input, accessibility
+}
+
+/// macOS permission state for this app. Reading it never prompts.
+enum Permissions {
+    static var screen: Bool { CGPreflightScreenCaptureAccess() }
+    static var input: Bool { CGPreflightPostEventAccess() }
+    static var accessibility: Bool { AXIsProcessTrusted() }
+
+    static var granted: Set<Permission> {
+        var granted: Set<Permission> = []
+        if screen { granted.insert(.screen) }
+        if input { granted.insert(.input) }
+        if accessibility { granted.insert(.accessibility) }
+        return granted
+    }
+
+    /// The name of the System Settings pane that covers input and accessibility.
+    static var control: String {
+        let renamed = OperatingSystemVersion(majorVersion: 27, minorVersion: 3, patchVersion: 0)
+        return ProcessInfo.processInfo.isOperatingSystemAtLeast(renamed)
+            ? "System & App Protection Override" : "Accessibility"
+    }
+
+    /// Ask macOS, then open System Settings, because macOS shows its own request only once.
+    static func requestScreen() {
+        if !CGRequestScreenCaptureAccess() { settings("Privacy_ScreenCapture") }
+    }
+
+    static func requestControl() {
+        let prompt = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
+        let trusted = AXIsProcessTrustedWithOptions([prompt: true] as CFDictionary)
+        if !trusted || !CGRequestPostEventAccess() { settings("Privacy_Accessibility") }
+    }
+
+    private static func settings(_ pane: String) {
+        NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?\(pane)")!)
+    }
+}
+
+/// Lock, sleep and user switching. macOS has no public API for the lock state, so this reads the session
+/// dictionary and listens for the notifications macOS posts.
+@MainActor final class Desktop {
+    private let access: Access
+    private var observers: [(NotificationCenter, NSObjectProtocol)] = []
+
+    init(_ access: Access) {
+        self.access = access
+        let workspace = NSWorkspace.shared.notificationCenter
+        let distributed = DistributedNotificationCenter.default()
+        let locked = Notification.Name("com.apple.screenIsLocked")
+        let unlocked = Notification.Name("com.apple.screenIsUnlocked")
+        pause(workspace, NSWorkspace.willSleepNotification, "Asleep")
+        pause(workspace, NSWorkspace.sessionDidResignActiveNotification, "Another user is active")
+        pause(distributed, locked, "Locked")
+        resume(workspace, NSWorkspace.didWakeNotification)
+        resume(workspace, NSWorkspace.sessionDidBecomeActiveNotification)
+        resume(distributed, unlocked)
+    }
+
+    static func blocked() -> String? {
+        blocked(CGSessionCopyCurrentDictionary() as? [String: Any])
+    }
+
+    static func blocked(_ session: [String: Any]?) -> String? {
+        guard let session else { return "No desktop session" }
+        if session["kCGSSessionOnConsoleKey"] as? Bool != true { return "Another user is active" }
+        // Present only while locked.
+        if let locked = session["CGSSessionScreenIsLocked"], locked as? Bool != false { return "Locked" }
+        return nil
+    }
+
+    private func pause(_ center: NotificationCenter, _ name: Notification.Name, _ reason: String) {
+        observe(center, name) { access in
+            if access.grant != nil { access.stop(reason, keep: true) }
+        }
+    }
+
+    private func resume(_ center: NotificationCenter, _ name: Notification.Name) {
+        observe(center, name) { access in
+            access.open()
+            // The session dictionary can still say locked when the notification arrives.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { MainActor.assumeIsolated { access.open() } }
+        }
+    }
+
+    private func observe(_ center: NotificationCenter, _ name: Notification.Name,
+                         _ body: @escaping @MainActor (Access) -> Void) {
+        let access = access
+        // Delivered on the main queue, before macOS finishes going to sleep.
+        observers.append((center, center.addObserver(forName: name, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { body(access) }
+        }))
+    }
+}
+
+/// Hash of the running code. macOS records an ad hoc-signed app's permissions against it.
+func codeIdentity() throws -> String {
+    if Bundle.main.bundlePath.contains("/AppTranslocation/") {
+        throw Failure("Move Bitter Computer to the Applications folder, then open it again.")
+    }
+    // A process started from a shell uses the permissions of the terminal.
+    guard getppid() == 1 else {
+        throw Failure("Open Bitter Computer from Finder. macOS ties permissions to the app that starts it.")
+    }
+    var code: SecCode?
+    var file: SecStaticCode?
+    var info: CFDictionary?
+    guard SecCodeCopySelf([], &code) == errSecSuccess, let code,
+          SecCodeCheckValidity(code, [], nil) == errSecSuccess,
+          SecCodeCopyStaticCode(code, [], &file) == errSecSuccess, let file,
+          SecCodeCopySigningInformation(file, [], &info) == errSecSuccess,
+          let info = info as? [String: Any],
+          let identifier = info[kSecCodeInfoIdentifier as String] as? String,
+          identifier == Bundle.main.bundleIdentifier,
+          let hash = info[kSecCodeInfoUnique as String] as? Data else {
+        throw Failure("This copy of Bitter Computer isn’t signed correctly. Install it again.")
+    }
+    return hash.map { String(format: "%02x", $0) }.joined()
+}

@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Bitter Computer
+Exec=AppRun
+Icon=io.github.zenworr.BitterComputer
+Categories=Utility;
+Terminal=false
