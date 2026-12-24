@@ -260,7 +260,7 @@ test('opaque IDs with slashes are not parents: use Pi nested-call events for his
   registerHistory(pi, ctx, { current: async owner => ({ path: owner || 'direct', count: owner.length }) });
   sm.getLeafEntry = () => ({ type: 'message', id: 'request', message: { role: 'assistant', content: [{ type: 'toolCall', id: 'a/b' }] } });
   sm.getLeafId = () => 'later';
-  await emit('tool_call', { toolCallId: 'a/b' });
+  await emit('tool_execution_start', { toolCallId: 'a/b' });
   const nested = { input: {}, toolName: 'history', toolCallId: 'a/b/1', parentToolCallId: 'a/b' };
   await emit('tool_execution_start', nested);
   await emit('tool_call', nested);
@@ -274,16 +274,30 @@ test('opaque IDs with slashes are not parents: use Pi nested-call events for his
   await emit('turn_start');
   const previous = sm.getLeafEntry();
   sm.getLeafEntry = () => ({ ...previous, id: 'next-turn' });
-  await emit('tool_call', { toolCallId: 'a/b' });
+  await emit('tool_execution_start', { toolCallId: 'a/b' });
+  await emit('tool_execution_start', nested);
   await emit('tool_call', nested);
   assert.equal(hub.position('a/b'), 'next-turn');
   assert.equal(hub.position('a/b/1'), 'next-turn');
-  await emit('tool_call', { toolCallId: 'a/b/1/1', parentToolCallId: 'a/b/1' });
+  await emit('tool_execution_start', { toolCallId: 'a/b/1/1', parentToolCallId: 'a/b/1' });
   assert.equal(hub.position('a/b/1/1'), 'next-turn');
+  await emit('tool_execution_end', nested);
   for (const id of ['a/1', 'a/b/1']) {
     const direct = await tools.history.execute(id, {});
     assert.equal(JSON.parse(direct.content[0].text).path, 'direct');
   }
+});
+
+test('an empty parent ID still marks a temporary nested process anchor', async t => {
+  const { hub, sm, emit } = fixture(t);
+  sm.getLeafEntry = () => ({ type: 'message', id: 'request', message: { role: 'assistant', content: [{ type: 'toolCall', id: '' }] } });
+  sm.getLeafId = () => 'later';
+  await emit('tool_execution_start', { toolCallId: '' });
+  const nested = { toolCallId: '/1', parentToolCallId: '' };
+  await emit('tool_execution_start', nested);
+  assert.equal(hub.position('/1'), 'request');
+  await emit('tool_execution_end', nested);
+  assert.equal(hub.position('/1'), 'later');
 });
 
 test('a pending reader leaves mail from another branch queued until navigation', async () => {

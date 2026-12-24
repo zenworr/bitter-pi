@@ -437,23 +437,30 @@ it.each([false, true])('shares only permitted parent snapshots (isolated: %s)', 
   await check(false, ['--tools', '+history'], [], 'restricted');
 });
 
-it('keeps the child’s parent-history file across automatic retry, until settlement', async () => {
+it('keeps the child’s parent-history and process files across automatic retry, until settlement', async () => {
   const { session, sessionManager, agentDir, faux } = await setup();
   writeFileSync(agentDir + '/settings.json', JSON.stringify({ retry: { enabled: true, baseDelayMs: 1 } }));
   sessionManager.appendMessage({ role: 'user', content: 'parent text', timestamp: 0 });
-  let path = '', contents = '';
+  let path = '', contents = '', processes = '', peers = '';
   faux.setResponses([
-    callTool('history', { id: sessionManager.getSessionId() }),
+    reply([fauxToolCall('history', { id: sessionManager.getSessionId() }), fauxToolCall('processes', {})], { stopReason: 'toolUse' }),
     ctx => {
       path = JSON.parse(toolResults(ctx, 'history')[0]).path;
+      processes = JSON.parse(toolResults(ctx, 'processes')[0]).path;
       return reply([], { stopReason: 'error', errorMessage: '529 overloaded' });
     },
-    () => { contents = readFileSync(path, 'utf8'); return reply('checked'); },
+    () => {
+      contents = readFileSync(path, 'utf8');
+      peers = readFileSync(processes, 'utf8');
+      return reply('checked');
+    },
   ]);
   const result = await runAgent(session, { ...task, inherit_context: true });
   expect(result).toMatchObject({ result: 'checked' });
   expect(contents).toContain('parent text');
+  expect(peers).toContain(result.id);
   expect(existsSync(path)).toBe(false);
+  expect(existsSync(processes)).toBe(false);
 });
 
 it('describes a shared parent snapshot only for a child that received one', async () => {
