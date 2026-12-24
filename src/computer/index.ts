@@ -118,16 +118,13 @@ export default function computer(pi: ExtensionAPI) {
   const temp = (name: string) => join((dir ??= privateDir('computer')), name);
   const record = (data: string | Buffer) => { if (events !== undefined) writeFileSync(events, data); };
 
-  // Provider IDs are opaque. Consume Pi's parent marker at execution, or
-  // discard it on ID reuse or run cleanup if validation or a hook blocked the call.
-  const nestedCalls = new Set<string>();
-  pi.on('tool_execution_start', e => {
-    if (e.toolName !== 'computer') return;
-    if (e.parentToolCallId !== undefined) nestedCalls.add(e.toolCallId);
-    else nestedCalls.delete(e.toolCallId);
+  // Parallel direct and nested calls can share an ID. Pi passes tool_call's
+  // validated input object to execute; blocked calls need no strong reference.
+  const nestedInputs = new WeakSet<object>();
+  pi.on('tool_call', e => {
+    if (e.toolName === 'computer' && e.parentToolCallId !== undefined) nestedInputs.add(e.input);
   });
   function cleanup() {
-    nestedCalls.clear();
     const reason = Error('Run ended');
     generation++;
     shared?.close(reason);
@@ -244,8 +241,9 @@ export default function computer(pi: ExtensionAPI) {
       'Other timeouts do not cancel the request.',
     parameters,
     outputSchema: Type.Unknown(),
-    async execute(call, { method, params, file, timeoutMs }, signal, _update, ctx) {
-      const nested = nestedCalls.delete(call);
+    async execute(_call, args, signal, _update, ctx) {
+      const nested = nestedInputs.delete(args);
+      const { method, params, file, timeoutMs } = args;
       const sessionId = ctx.sessionManager.getSessionId();
       let outcome = 'ok';
       try {
