@@ -229,7 +229,7 @@ export default function history(pi: ExtensionAPI) {
     });
   });
   pi.on('session_tree', files.reset);
-  pi.on('agent_end', () => files.close(''));
+  pi.on('agent_settled', () => files.close(''));
   pi.on('tool_execution_start', (e) => {
     if (e.toolName === 'codemode') files.start(e.toolCallId);
   });
