@@ -14,11 +14,14 @@ const window = app => tree.slice(0, 256).map(node => ({ ...node, ref: [app, node
 const image = Buffer.alloc(imageBytes, 'Bitter'), data = image.toString('base64');
 const batches = {}; // Marker → how often it arrived.
 const logs = new Map(), kinds = { input: 0, shared: 0 };
-let shots = 0, held, wrong = 0;
+let shots = 0, wrong = 0;
+const inputClosed = Promise.withResolvers();
 const views = new Map();
 
 serve(process.argv[2], socket => {
-  let kind, log, app;
+  let kind, log, app, stalled = false;
+  // Closing before the second request arrives can give the client EPIPE instead of EOF.
+  const pendingRead = Promise.withResolvers();
   const batch = count => log.batch(count, n =>
     ({ method: 'atspi.event', params: { event: 'object:state-changed:focused', ref: [app, '/' + n], detail1: 1, detail2: 0, data: 'é' } }));
   return {
@@ -41,7 +44,11 @@ serve(process.argv[2], socket => {
           logs.set(app, log = new Log());
           return socket.write(Buffer.concat([batch(1), line({ id, result: { events: params.events } })])); // May precede the reply.
         case 'atspi.tree':
-          if (params?.depth === 0) return void (held = () => socket.reply(id, JSON.stringify([tree[0]])));
+          if (params?.depth === 0) {
+            await inputClosed.promise;
+            return socket.reply(id, JSON.stringify([tree[0]]));
+          }
+          if (params?.depth === 1) return pendingRead.resolve();
           for (let sent = 0; log && sent < (params?.ref ? BATCH : events / 2); sent += BATCH) await socket.write(batch(BATCH));
           return socket.reply(id, params?.ref ? JSON.stringify(window(params.ref[0])) : json);
         case 'atspi.watch':
@@ -52,6 +59,7 @@ serve(process.argv[2], socket => {
           }
           return;
         case 'atspi.drop':
+          await pendingRead.promise;
           await socket.write(`{"id":${id},"result":{"cut`);
           report('dropped', Date.now());
           return socket.end();
@@ -69,6 +77,7 @@ serve(process.argv[2], socket => {
           } else if (params.events.length !== 1) wrong++;
           if (params.events.at(-1).type !== 'text' || (params.view && views.get(params.view.geometry) !== JSON.stringify(params.view))) wrong++;
           // A stalled batch holds up the ones sent with it, but not a batch that arrives a second time.
+          if (text === 'stall') stalled = true;
           if (batches[text] === 1 && /^(stall|sibling)/.test(text)) return;
           return socket.reply(id, JSON.stringify({ submitted: params.events.length }));
         }
@@ -78,7 +87,7 @@ serve(process.argv[2], socket => {
     closed() {
       report('closed ' + kind);
       // A read that outlives the input connection is answered only now.
-      if (kind === 'input') { held?.(); held = undefined; }
+      if (stalled) inputClosed.resolve();
     },
   };
 }, {

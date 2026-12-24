@@ -46,6 +46,8 @@ The standard check doesn’t drive Bitter’s commands. Its “Not tested” lis
 | `agents` | Compare 6 vs 35 concurrent agents plus jobs. Verify replies, files, cancellation, input and an unrelated edit while measuring the main chat before, during and after the work. |
 | `swarm` | Overlap generations of agents editing files. Check cancellation of descendant jobs, wakes, memory use and resumption after reload. |
 
+In `swarm` and `soak`, nested agents keep their conversations in memory so their parents can resume them. Both scenarios check that `/reload` frees more than half the added heap after garbage collection and that a saved top-level agent still resumes with its full conversation.
+
 Run timing checks on a quiet host, one at a time. The checker judges limits across rounds; a single visible stall can exceed a limit even if the run passes. Inspect the longest blocks as well as typical delays. See [sample delays during and after the work](../benchmarks/README.md#typing-during-a-run) and [host requirements](../benchmarks/README.md#run-the-benchmarks).
 
 ## Known regressions
