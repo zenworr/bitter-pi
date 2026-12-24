@@ -52,6 +52,9 @@ function resolve(dir) {
   }
 }
 
+/** @param {string} name */
+const included = (name) => name !== 'tasks' && name !== 'subagents';
+
 /** @param {string} dir @returns {Generator<string>} */
 function* files(dir) {
   let entries;
@@ -63,7 +66,7 @@ function* files(dir) {
   }
   for (const entry of entries) {
     const path = join(dir, entry.name);
-    if (entry.isDirectory() && entry.name !== 'tasks' && entry.name !== 'subagents') yield* files(path);
+    if (entry.isDirectory() && included(entry.name)) yield* files(path);
     else if (entry.isFile() && entry.name.endsWith('.jsonl')) yield path;
   }
 }
@@ -503,6 +506,16 @@ function local(roots, work) {
   return publish(temp, path, { host: roots.host, policy, inputs: /** @type {Saved[]} */ (list), count });
 }
 
+// A different profile may have indexed a directory that files() skips under this root.
+// Also reject links or non-files swapped in since the scan. Only check the one cached hint.
+/** @param {string} root @param {string} path */
+function listed(root, path) {
+  const prefix = root.endsWith(sep) ? root : root + sep;
+  return path.startsWith(prefix) && path.endsWith('.jsonl') &&
+    path.slice(prefix.length).split(sep).every(included) &&
+    resolve(path) === path && statSync(path, { throwIfNoEntry: false })?.isFile();
+}
+
 // Treat the cached path as a hint. documents() checks the ID even after an append or move.
 /** @param {Roots} roots @param {Source} source @param {string} id @returns {Generator<Input>} */
 function* candidates(roots, source, id) {
@@ -516,9 +529,7 @@ function* candidates(roots, source, id) {
   const known = index && 'inputs' in index
     ? index.inputs.find((x) => x.source === source && x.id === id)
     : undefined;
-  // Like files(), don't follow a link introduced below the root since the last scan.
-  if (known && known.path.startsWith(root + sep) && resolve(known.path) === known.path)
-    yield { source, path: known.path };
+  if (known && listed(root, known.path)) yield { source, path: known.path };
   for (const path of files(root)) if (path !== known?.path) yield { source, path };
 }
 

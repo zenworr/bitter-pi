@@ -110,11 +110,11 @@ For a quick check, run `npm run bench:terminal -- smoke` (six agents and eight j
 
 ### With pi-extcheck
 
-The scenarios in [`extcheck`](../extcheck) run the same workload through `pi-extcheck`, which also looks for passes over the session history, errors and constant redraws. `agents` compares 6 with 35 subagents. `stress` is the full load and needs 9 GiB of free memory and disk.
+Follow the [separate setup instructions](../extcheck/README.md) to run `pi-extcheck` with Pi installed outside the checkout. The checker also looks for passes over the session history, errors and constant redraws. `agents` compares 6 with 35 subagents. `stress` is the full load and needs 9 GiB of free memory and disk.
 
 ```sh
-pi-extcheck . --scenario agents
-TMPDIR=/var/tmp pi-extcheck . --scenario stress
+pi-extcheck . --pi "$PI_CLI" --scenario agents
+TMPDIR=/var/tmp pi-extcheck . --pi "$PI_CLI" --scenario stress
 ```
 
 #### Typing during a run
