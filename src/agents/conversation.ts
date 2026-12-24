@@ -96,7 +96,7 @@ export async function conversation(ctx: Context, job: Run): Promise<void> {
       parts.push(`[${role}]: ${text}`);
       size += text.length;
     }
-    await ctx.ui.editor(`${name} · Conversation · long tool results truncated · changes here are not saved`, parts.reverse().join('\n\n'));
+    await ctx.ui.editor(`${name} · Conversation · snapshot · edits not saved · long tool results truncated`, parts.reverse().join('\n\n'));
     return;
   }
 

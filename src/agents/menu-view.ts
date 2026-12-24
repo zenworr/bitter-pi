@@ -47,7 +47,7 @@ function ordered(jobs: RecordData[]) {
   return out;
 }
 export const statusLabel = (job: RecordData) => job.status === 'completed' && job.limit ? 'completed after time warning'
-  : job.status === 'aborted' ? 'stopped at time limit' : job.status;
+  : job.status === 'aborted' ? 'timed out' : job.status;
 const reasons: Record<string, string> = {
   caller: 'stop requested', owner_end: 'the agent or program that started it ended',
   session_end: 'Pi session ended or moved to another branch', time: 'time limit reached',
@@ -90,9 +90,11 @@ function details(ctx: Context, item: Item | undefined, settings: Settings, width
   if (!item) {
     rows.push(theme.bold('Current settings') + theme.fg('dim', ' · read-only'));
     for (const [k, v] of Object.entries(settings)) field(k, v);
-    rows.push(theme.bold('Settings files'), theme.fg('muted',
-      'To change settings, update these files. When no agents or jobs are running, run /reload in Pi to apply the changes.'));
-    for (const path of settingsPaths(ctx)) rows.push(theme.fg('muted', clean(path)));
+    const paths = settingsPaths(ctx);
+    rows.push(theme.bold('Settings files'), theme.fg('muted', 'To change settings, create or change '
+      + (paths.length > 1 ? 'these files. Project settings (second file) override global settings.' : 'this file.')
+      + ' When no agents or jobs are running, run /reload in Pi to apply the changes.'));
+    for (const path of paths) rows.push(theme.fg('muted', clean(path)));
   } else if (!('status' in item)) {
     const { name, description, prompt, path, enabled, ...fields } = item;
     rows.push(theme.fg('text', clean(description)));

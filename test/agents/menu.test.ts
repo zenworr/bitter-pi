@@ -86,7 +86,7 @@ describe('/agents', () => {
     expect(text()).toContain('2m 0s, then 1m 0s to finish');
     Object.assign(first, { status: 'aborted', completedAt: 60000, limit: 'time', sessionFile: 'unread', settled: false });
     refresh();
-    expect(text()).toContain('◷ stopped at time limit');
+    expect(text()).toContain('◷ timed out');
     expect(text()).not.toContain('Resume');
     first.settled = true;
     refresh();

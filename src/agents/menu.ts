@@ -40,7 +40,7 @@ async function inspect(ctx: Context, app: API, job: RecordData, action: string) 
   if (action === 'Conversation') {
     await conversation(ctx, job);
   } else if (action === 'Details & usage') {
-    await ctx.ui.editor(`${name} · ${action} · changes here are not saved`, stripTerminalSequences(snapshot(job)));
+    await ctx.ui.editor(`${name} · ${action} · snapshot · edits not saved`, stripTerminalSequences(snapshot(job)));
   } else if (action === 'Stop') {
     if (await ctx.ui.confirm('Stop this agent and all agents and jobs it started?', line(`${name} · ${job.description.slice(0, 512)}`)) && (!current() || !app.stop(job.id)))
       ctx.ui.notify('Nothing was stopped. This run already ended or changed.');
