@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { Worker } from 'node:worker_threads';
-import { once } from 'node:events';
+import { addAbortListener } from 'node:events';
 import { onSessionClose } from '../shared/session-close.ts';
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { Type } from 'typebox';
@@ -69,18 +69,19 @@ export default function archive(pi: ExtensionAPI) {
           execArgv: [],
         });
         current.worker = worker;
-        let result: View;
-        try {
-          const stopped = new AbortController();
+        // Abort terminates the worker, not its error listener: an error can already be queued.
+        const cancel = signal && addAbortListener(signal, () => { void worker.terminate(); });
+        const result = await new Promise<View>((resolve, reject) => {
+          let view: View | undefined, failure: Error | undefined;
+          worker.once('message', value => { view = value; });
+          worker.once('error', error => { failure = error; });
           worker.once('exit', () => {
             current.worker = undefined;
-            stopped.abort();
+            cancel?.[Symbol.dispose]();
+            if (failure || !view) reject(failure ?? Error('Archive worker exited without a result.'));
+            else resolve(view);
           });
-          const wait = signal ? AbortSignal.any([signal, stopped.signal]) : stopped.signal;
-          [result] = await once(worker, 'message', { signal: wait });
-        } finally {
-          await current.worker?.terminate();
-        }
+        });
         signal?.throwIfAborted();
         if (!active.has(current)) throw Error('Archive request expired.');
         pi.events.emit('bitter-pi:archive:exported', {
@@ -94,6 +95,7 @@ export default function archive(pi: ExtensionAPI) {
       } catch (error) {
         if (!active.delete(current)) throw Error('Archive request expired.');
         await remove(work);
+        signal?.throwIfAborted();
         throw error;
       }
     },

@@ -10,6 +10,7 @@ import fs, {
   renameSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
@@ -52,12 +53,20 @@ function fixture(t) {
   return { roots, peer, view, start };
 }
 
+// Swapping a regular file changes ctime. Move only the link so restoring the
+// original peer really does restore its exact source version.
+function linkedPeer(peer) {
+  renameSync(peer, peer + '.source');
+  symlinkSync(peer + '.source', peer);
+}
+
 for (const layer of ['local', 'global']) {
   test(layer + ' publication recovers after a writer dies between data and metadata renames', async (t) => {
     const { roots, peer, view, start } = fixture(t);
     const path = join(roots.cache, layer + '.jsonl');
     const local = layer === 'local';
     if (local) writeFileSync(roots.exclude, JSON.stringify({ sessions: ['pi:one'] }));
+    if (!local) linkedPeer(peer);
     const pinned = view();
     const expected = local ? ['peer'] : ['local', 'peer'];
     const before = meta(path);
@@ -134,6 +143,7 @@ test('a policy swap cannot cache unrestricted rows under an earlier exclusion po
 
 test('a peer swapped between lookup and open cannot poison a later rollback', (t) => {
   const { peer, view } = fixture(t);
+  linkedPeer(peer);
   duringSwap(t, peer, peerRow('temporary'), () => {
     assert.deepEqual(texts(view().path), ['local', 'temporary']);
   });
