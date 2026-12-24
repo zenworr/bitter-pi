@@ -136,10 +136,11 @@ function* lines(buffer, file, offset = 0, peerOutput) {
 // A rule that cannot match would silently export what it was meant to hide.
 /** @param {unknown} rules @returns {{ sessions: string[]; labels: string[] }} */
 function checked(rules) {
-  const { sessions = [], labels = [], ...rest } = /** @type {Record<string, unknown>} */ (rules ?? { rules });
+  if (!rules || typeof rules !== 'object' || Array.isArray(rules)) throw Error('Invalid exclude.json: expected an object.');
+  const { sessions = [], labels = [], ...rest } = /** @type {Record<string, unknown>} */ (rules);
   /** @param {unknown} list */
   const strings = (list) => Array.isArray(list) && list.every((x) => typeof x === 'string');
-  if (typeof rules !== 'object' || Array.isArray(rules) || Object.keys(rest).length || !strings(sessions) || !strings(labels))
+  if (Object.keys(rest).length || !strings(sessions) || !strings(labels))
     throw Error('Invalid exclude.json: expected an object with only "sessions" and "labels", each an array of strings.');
   const ids = /** @type {string[]} */ (sessions);
   if (!ids.every((id) => /^(?:[^:]+:)?(?:pi|claude|codex|opencode):./s.test(id)))
@@ -549,17 +550,19 @@ export function materialize(roots, work, session) {
   try {
     let count = 0, damaged;
     for (const input of candidates(roots, /** @type {Source} */ (source), id)) {
+      let result;
       try {
-        const result = render(input, host, out, buffer, batch, excluded, id);
-        if (!result.count) continue;
-        if (count) throw Error('Ambiguous ' + source + ' session ID: ' + id);
-        count = result.count;
+        result = render(input, host, out, buffer, batch, excluded, id);
       } catch (e) {
         const error = unreadable(input, e);
         if (input.id || !(e instanceof SyntaxError)) throw error;
         // Without an ID this may be unrelated. Report it only if nothing matches.
         damaged ??= error;
+        continue;
       }
+      if (!result.count) continue;
+      if (count) throw Error('Ambiguous ' + source + ' session ID: ' + id);
+      count = result.count;
     }
     if (!count) throw damaged ?? Error('Session not found.');
     return { path, count };
