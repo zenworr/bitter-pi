@@ -15,7 +15,7 @@ function mac(t) {
     rmSync(home, { recursive: true, force: true });
   });
   const app = join(home, 'Applications/Bitter Computer.app');
-  const fake = { calls: [], running: false, fail: undefined, during: undefined };
+  const fake = { calls: [], progress: [], running: false, fail: undefined, during: undefined };
   function bundle(path, source) {
     mkdirSync(join(path, 'Contents/Resources'), { recursive: true });
     if (source !== undefined) writeFileSync(join(path, 'Contents/Resources/bitter-pi-source'), source);
@@ -39,7 +39,7 @@ function mac(t) {
   }
   function setup(action) {
     fake.calls = [];
-    return macSetup(action, run);
+    return macSetup(action, run, message => fake.progress.push(message));
   }
   const state = join(home, 'Library/Application Support/bitter-computer');
   function grant() {
@@ -60,6 +60,7 @@ test('install, reopen without a rebuild and uninstall', async t => {
   grant();
   await setup('open');
   assert(!fake.calls.includes('make'));
+  assert.equal(fake.progress.length, 1);
 
   await assert.rejects(setup('uninstall'), /turn Desktop access off and quit/);
   fake.running = false;

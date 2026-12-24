@@ -117,9 +117,12 @@ export default function computer(pi: ExtensionAPI) {
       if (!ctx.hasUI || ctx.mode !== 'tui') throw Error('Run /computer in interactive Pi or use bitter-pi computer on the desktop.');
       try {
         const { run } = await import('./setup.mjs');
-        ctx.ui.notify(await run(args.trim() ? args.trim().split(/\s+/) : []), 'info');
+        const text = args.trim();
+        ctx.ui.notify(await run(text ? [text] : [], message => ctx.ui.setStatus('computer', message)), 'info');
       } catch (error) {
         ctx.ui.notify(error instanceof Error ? error.message : String(error), 'error');
+      } finally {
+        ctx.ui.setStatus('computer', undefined);
       }
     },
   });

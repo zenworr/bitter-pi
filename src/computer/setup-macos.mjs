@@ -5,7 +5,6 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { digest, installedSource, replace, root } from './install.mjs';
 
-
 /** @typedef {(file: string, args: string[]) => Promise<string>} Run */
 
 /** Use Apple's tools, whatever else is on the user's PATH. @type {Run} */
@@ -14,7 +13,6 @@ export async function system(file, args) {
   return (await promisify(execFile)(file, args, { env, maxBuffer: 2 ** 28 })).stdout.trim();
 }
 
-/** Identify the helper by its sources, not the package version. macOS ties permissions to the exact build. */
 function sourceDigest() {
   const files = globSync(['LICENSE', 'src/browser/extension/icons/{128,16,32,on-16,on-32,off-16,off-32}.png',
     'computer/macos/{Info.plist,Makefile,Package.swift}', 'computer/macos/Sources/**/*.swift'], { cwd: root }).sort();
@@ -25,9 +23,10 @@ function sourceDigest() {
  * Install, update and open the helper in ~/Applications, or remove it. Nothing here grants access.
  * @param {'open' | 'uninstall'} action
  * @param {Run} run Tests replace the system commands.
+ * @param {(message: string) => void} [progress]
  * @returns {Promise<string>}
  */
-export async function macSetup(action, run = system) {
+export async function macSetup(action, run = system, progress = message => { if (process.stderr.isTTY) console.error(message); }) {
   const home = realpathSync(homedir());
   const applications = join(home, 'Applications');
   const app = join(applications, 'Bitter Computer.app');
@@ -69,6 +68,7 @@ export async function macSetup(action, run = system) {
     throw Error('Bitter Computer is built on this Mac and needs Apple’s Command Line Tools. Run xcode-select --install, then open Computer again.');
   }
 
+  progress('Building Bitter Computer on this Mac. This can take a few minutes…');
   mkdirSync(applications, { recursive: true });
   // On the same volume as the app, so replacing it is a rename.
   const stage = mkdtempSync(join(applications, '.bitter-computer-'));
