@@ -65,7 +65,7 @@ The first run has `invocation: 1`. Resuming increments `invocation` and keeps th
 
 Notices and results use `state`. An agent that finishes during the warning minute has `state: "completed"` and `limit: "time"`. Notices over 4 KiB omit the answer text and set `truncated: true`.
 
-This [Code Mode](../README.md#enabling-code-mode) example uses the built-in profile. If you have custom profiles, substitute one of their names.
+This [Code Mode](setup.md#enabling-code-mode) example uses the built-in profile. If you have custom profiles, substitute one of their names.
 
 ```js
 const agent = await tools.agent_run({

@@ -2,13 +2,15 @@
 
 On the **graphical desktop** you want Pi to use, set up [Computer](computer.md), [Browser](browser.md) or both. Install the corresponding extensions on the machine running Pi, called the **Pi host**. You don’t need a graphical session there.
 
+The desktop needs Node.js 24 or later, Git and OpenSSH 8.7 or later, but not Pi. [Set up the helpers without Pi](setup.md#without-pi-on-the-desktop) if necessary.
+
 In a terminal on the desktop, run this command. Replace `HOST` with the SSH destination you normally use to reach the account running Pi, such as `dev` or `alex@dev`:
 
 ```sh
 npx --allow-git=root github:zenworr/bitter-pi connect HOST
 ```
 
-See [Desktop setup](../README.md#desktop-setup) for other ways to run `bitter-pi`. To forward just one tool, append `computer` or `browser`.
+To forward just one tool, append `computer` or `browser`. From a checkout, you can [run `bitter-pi` with Node.js](setup.md#running-bitter-pi-commands) instead.
 
 Leave the command running. When you’re ready, turn on **Desktop access** in Bitter Computer or **Browser access** in the Bitter Browser popup, both on the desktop. You can run `connect` before turning them on. After you turn on **Desktop access** on Linux, KDE or GNOME [may ask which screens to share](computer.md#turn-access-on-and-off) on the desktop, not on the Pi host. **Anyone who can reach a forwarded socket can use that tool while it’s on**, including other programs running under your remote account. Only connect to a host you trust.
 
@@ -16,7 +18,7 @@ To disconnect, press **Ctrl+C** in the desktop terminal running `connect`. This 
 
 ## What Pi connects to
 
-The desktop needs OpenSSH 8.7 or later. The Pi host needs a shell account with `sh` and an SSH server that allows remote Unix socket forwarding (`AllowStreamLocalForwarding`). Use your usual SSH login and host key checks. The command doesn’t open a TCP port or change SSH settings.
+The Pi host needs a shell account with `sh` and an SSH server that allows remote Unix socket forwarding (`AllowStreamLocalForwarding`). Use your usual SSH login and host key checks. The command doesn’t open a TCP port or change SSH settings.
 
 Each machine uses its own paths:
 

@@ -52,6 +52,8 @@ Find the current Pi session ID with `/session`. For ID `abc`, enter `pi:abc`, no
 
 Each rule list must be an array of strings. Changes apply when the next export reads the rules, not to existing copies. Run `archive()` to refresh the cache. Forks have their own IDs and may contain copies of excluded text.
 
+Exclusions don’t affect [History](context.md#history).
+
 Archive skips recognized subagents. For example, it skips Pi child sessions named `subagent-…` or `name#` followed by eight hexadecimal digits, and OpenCode child sessions with titles ending in `(@name subagent)`. Renamed or unrecognized sessions may appear in exports. Review them before sharing.
 
 ## Importing conversations from another machine

@@ -30,7 +30,7 @@ Bitter Browser uses four Chromium permissions: `tabs` to read tab details such a
 
 On the computer where you browse, open Chrome, Chromium, Brave or Edge once. Then run `/browser` in interactive Pi on that computer, with Browser loaded.
 
-Without Pi on that computer, run [`bitter-pi browser`](../README.md#desktop-setup) in a terminal. Both commands install or update the helper and extension in `~/.local/share/bitter-browser` and register the helper with the browsers they find. Neither command loads the extension or turns on access.
+Without Pi on that computer, run [`bitter-pi browser`](setup.md#without-pi-on-the-desktop) in a terminal. Both commands install or update the helper and extension in `~/.local/share/bitter-browser` and register the helper with the browsers they find. Neither command loads the extension or turns on access.
 
 1. In the browser’s address bar, open `chrome://extensions` (`brave://extensions` or `edge://extensions`). On that page, enable **Developer mode**.
 2. On the same page, select **Load unpacked**. In the folder picker, choose the **extension** folder printed by setup. On macOS, press Shift+Command+G in the picker to enter the path.
@@ -71,7 +71,7 @@ To check the local connection without reading any tabs, run this in a terminal o
 
 Browser is included in Bitter Pi. If you [load selected extensions](../README.md#loading-selected-extensions), include `extensions/browser.ts`. Disabling Browser in Pi doesn’t turn off access for other programs.
 
-The model can call `browser` directly when [Code Mode](../README.md#enabling-code-mode) is off. In Code Mode, `await api('browser')` describes the tool and `await tools.browser({ method: 'ping' })` checks the connection.
+The model can call `browser` directly when [Code Mode](setup.md#enabling-code-mode) is off. In Code Mode, `await api('browser')` describes the tool and `await tools.browser({ method: 'ping' })` checks the connection.
 
 Pi connects on the first command that needs the browser and reuses the connection across turns in the same run, including queued follow-ups. Subagents and JavaScript jobs use their own connections.
 
@@ -140,7 +140,7 @@ Keep each request line within 1 MiB. Native messages, including routing metadata
 
 ## Updating and removing
 
-After [updating Bitter Pi](../README.md#updating-and-removing), restart Pi (not just `/reload`) and run `/browser` again on the computer where you browse. Without Pi there, repeat `bitter-pi browser` in a terminal with the updated package. Use the same `--dir` if you specified one. Then open `chrome://extensions` in the browser and click **Reload** for Bitter Browser. Keep the same extension directory: Chromium uses the path to identify it.
+After [updating Bitter Pi](setup.md#updating), restart Pi (not just `/reload`) and run `/browser` again on the computer where you browse. Without Pi there, repeat `bitter-pi browser` in a terminal with the updated package. Use the same `--dir` if you specified one. Then open `chrome://extensions` in the browser and click **Reload** for Bitter Browser. Keep the same extension directory: Chromium uses the path to identify it.
 
 To uninstall Bitter Browser, open `chrome://extensions` in the browser and remove it there. On the same computer, delete `NativeMessagingHosts/org.bitter_browser.host.json` from the [registration directory](#installing-bitter-browser) when no other profile uses it. On macOS, keep the file under `Google/Chrome` if you still use Bitter Browser in Chrome or Brave.
 

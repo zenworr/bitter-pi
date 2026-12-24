@@ -1,0 +1,104 @@
+# Setup and maintenance
+
+Start with the [installation commands](../README.md#installation) in the README. This guide covers extension selection, the desktop helpers, updates, removal and Code Mode.
+
+## Loading selected extensions
+
+Pi uses npm or its configured package manager when installing a Git package. After installing, run `pi config` in a terminal to turn individual extensions on or off.
+
+To choose extensions by filename instead, edit `~/.pi/agent/settings.json`. This example loads only Agents and Jobs. If you already have settings, keep them and replace only the Bitter Pi entry in `packages`:
+
+```json
+{
+  "packages": [
+    {
+      "source": "git:github.com/zenworr/bitter-pi",
+      "extensions": ["extensions/agents.ts", "extensions/jobs.ts"]
+    }
+  ]
+}
+```
+
+The [`extensions` directory](../extensions) contains all the filenames. Start a new session to apply your changes.
+
+## Desktop setup
+
+Bitter Pi includes the helpers for [Browser](browser.md) and [Computer](computer.md). Installing Bitter Pi or loading the extensions doesn’t start the helpers or turn on access.
+
+In interactive Pi on the desktop, type the command for the access you want:
+
+| Command | What happens |
+| --- | --- |
+| [`/computer`](computer.md#open-bitter-computer) | Opens Bitter Computer. In its window, choose a duration and turn on **Desktop access**. |
+| [`/browser`](browser.md#installing-bitter-browser) | Registers the Bitter Browser helper. Follow the printed instructions to load the extension in your browser. Then choose a duration and turn on **Browser access** in its popup. |
+
+### Without Pi on the desktop
+
+You need Node.js 24 or later and Git on the desktop. Run the command for the helper you want in a terminal there.
+
+**Computer:**
+
+```sh
+npx --allow-git=root github:zenworr/bitter-pi computer
+```
+
+**Browser:** Open your browser once before running setup. Then [load the extension](browser.md#installing-bitter-browser).
+
+```sh
+npx --allow-git=root github:zenworr/bitter-pi browser
+```
+
+If Pi runs on another machine, [connect the desktop to it](connect.md) next. Turn on access in Bitter Computer or the Bitter Browser popup when you’re ready.
+
+### Running `bitter-pi` commands
+
+Some guides shorten these commands to `bitter-pi computer`, `bitter-pi browser` and `bitter-pi connect`. Replace `bitter-pi` with either:
+
+- `npx --allow-git=root github:zenworr/bitter-pi`
+- `node bin/bitter-pi.mjs` from a checkout of the repository
+
+Add `--help` after a command to see its options.
+
+## Updating
+
+Let running subagents and jobs finish and save any job logs you need. Restarting Pi stops that work and clears the logs.
+
+1. In a terminal on each machine where you installed Bitter Pi, run:
+
+   ```sh
+   pi update git:github.com/zenworr/bitter-pi
+   ```
+
+2. Restart Pi to make sure all changes take effect. Don’t rely on `/reload`.
+3. Update the helpers you use on the desktop:
+   - **[Bitter Computer](computer.md#updating-and-removing):** Choose **Quit** in the app, then run `/computer` in Pi on the desktop.
+   - **[Bitter Browser](browser.md#updating-and-removing):** Run `/browser` in Pi on the desktop. Then open `chrome://extensions` in the browser and click **Reload** for Bitter Browser.
+
+If the desktop doesn’t have Pi, repeat the [`npx` command](#without-pi-on-the-desktop) instead of the slash command. If both the desktop and a remote machine run Bitter Pi, update both.
+
+## Removing
+
+**Sessions with [encrypted OpenAI checkpoints](context.md#switching-models) still need Checkpoints.** If you remove Bitter Pi or disable Checkpoints and reopen one, Pi sees only a placeholder for the earlier history stored in the checkpoint. This also applies to sessions saved during a trial.
+
+1. Remove the desktop helpers you no longer want:
+   - **Bitter Computer:** Choose **Quit** in the app, then run `/computer uninstall` in Pi on the desktop. Without Pi there, run `npx --allow-git=root github:zenworr/bitter-pi computer uninstall` in a terminal.
+   - **Bitter Browser:** Remove the extension from the browser, then [delete its registration and files](browser.md#updating-and-removing).
+2. In a terminal on each machine where you want to remove Bitter Pi, run:
+
+   ```sh
+   pi remove git:github.com/zenworr/bitter-pi
+   ```
+
+`pi remove` alone doesn’t remove the desktop helpers or turn off access. Archive’s [local cache](archive.md#data-locations) also stays until you delete it.
+
+## Enabling Code Mode
+
+Pi’s [Code Mode](https://pi.dev/docs/latest/codemode) lets the model call tools from JavaScript and return just the results it needs. [JavaScript jobs](jobs.md#javascript-and-mcp) and saving values with [`store()`](context.md#store) require it.
+
+To enable it for one session, run `pi --tools +codemode`. To enable it by default, add `"+codemode"` to the `defaultTools` array in `~/.pi/agent/settings.json`:
+
+```json
+{ "defaultTools": ["+codemode"] }
+```
+
+If `defaultTools` is intentionally empty (`[]`), use `["codemode"]` instead. `["+codemode"]` also enables Pi’s default tools.

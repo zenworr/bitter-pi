@@ -3,7 +3,7 @@
 The Jobs extension runs Bash commands and JavaScript programs in the background. Each job has an ID, a log and a result. Pi can continue working while the job runs and receive a notification when it finishes.
 
 - **Bash** requires a Unix-like environment with Bash, including Linux, macOS and WSL. Output streams to the log as the command runs.
-- **JavaScript** requires [Code Mode](../README.md#enabling-code-mode). Programs can call Pi tools and connected MCP servers. Output is available when the program finishes.
+- **JavaScript** requires [Code Mode](setup.md#enabling-code-mode). Programs can call Pi tools and connected Model Context Protocol (MCP) servers without a model request for each step. Output is available when the program finishes.
 
 ## Usage
 

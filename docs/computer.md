@@ -51,7 +51,7 @@ On Linux, if your desktop has a system tray, closing the Bitter Computer window 
 
 ## Updating and removing
 
-After [updating Bitter Pi](../README.md#updating-and-removing), restart Pi (not just `/reload`) and run `/computer` in Pi on the desktop. Without Pi there, repeat the [`npx` command](#open-bitter-computer) in a desktop terminal. If the command reports that an update is waiting, choose **Quit** in Bitter Computer and run the command again. On Linux, access and its original deadline carry over. On macOS, a changed app signature ends access. If the app was rebuilt, remove the old Bitter Computer entries in **System Settings → Privacy & Security**, then [approve the new build](#turn-access-on-and-off).
+After [updating Bitter Pi](setup.md#updating), restart Pi (not just `/reload`) and run `/computer` in Pi on the desktop. Without Pi there, repeat the [`npx` command](#open-bitter-computer) in a desktop terminal. If the command reports that an update is waiting, choose **Quit** in Bitter Computer and run the command again. On Linux, access and its original deadline carry over. On macOS, a changed app signature ends access. If the app was rebuilt, remove the old Bitter Computer entries in **System Settings → Privacy & Security**, then [approve the new build](#turn-access-on-and-off).
 
 To remove the helper and its saved access, choose **Quit** in Bitter Computer, then run `/computer uninstall` in Pi on the desktop before removing Bitter Pi. If the desktop doesn’t have Pi, append `uninstall` to the [first `npx` command](#open-bitter-computer) instead. OS packages and permissions are separate.
 
@@ -59,7 +59,7 @@ To remove the helper and its saved access, choose **Quit** in Bitter Computer, t
 
 Computer is included in Bitter Pi. If you [load selected extensions](../README.md#loading-selected-extensions), include `extensions/computer.ts`. Browser isn’t required.
 
-With [Code Mode](../README.md#enabling-code-mode) off, the model can call `computer` directly. In Code Mode, `await api('computer')` describes the tool. To check the connection and available operations without taking a screenshot or inspecting applications:
+With [Code Mode](setup.md#enabling-code-mode) off, the model can call `computer` directly. In Code Mode, `await api('computer')` describes the tool. To check the connection and available operations without taking a screenshot or inspecting applications:
 
 ```js
 return await tools.computer({ method: 'capabilities' });

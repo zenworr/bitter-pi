@@ -2,7 +2,7 @@
 
 Pi stores the conversation in a session file. The model sees only the messages in its current context window. When the window fills, Pi condenses earlier messages to make room. This is called *compaction*.
 
-[History](#history) exports the conversation transcript. [Session](#session) reports usage and lets the model request compaction. [Checkpoints](#checkpoints) adds provider-native compaction. [Store](#store) lists saved Code Mode values.
+[History](#history) exports the conversation transcript. [Session](#session) reports usage and lets the model request compaction. [Checkpoints](#checkpoints) adds provider-native compaction. [Store](#store) lists the keys and sizes of saved [Code Mode](setup.md#enabling-code-mode) values.
 
 ## History
 
