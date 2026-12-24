@@ -33,7 +33,7 @@ import XCTest
             if method == "ax.subscribe", !Task.isCancelled { client.listening() }
             return method
         case "cancelled": throw CancellationError()
-        case "hang":
+        case "ax.hang":
             started?.fulfill()
             do {
                 try await Task.sleep(for: .seconds(60))
@@ -262,7 +262,7 @@ private final class Peer: @unchecked Sendable {
         session.cancelled = expectation(description: "cancelled")
         let other = try Peer(socket.path)
         var peer: Peer? = try Peer(socket.path)
-        await peer?.send(#"{"id":1,"method":"hang"}"# + "\n")
+        await peer?.send(#"{"id":1,"method":"ax.hang"}"# + "\n")
         await fulfillment(of: [session.started!], timeout: 10)
         peer = nil
         await fulfillment(of: [session.cancelled!], timeout: 10)
@@ -292,7 +292,7 @@ private final class Peer: @unchecked Sendable {
 
         session.started = expectation(description: "pending on both channels")
         session.started!.expectedFulfillmentCount = 2
-        for peer in [first, second] { await peer.send(#"{"id":2,"method":"hang"}"# + "\n") }
+        for peer in [first, second] { await peer.send(#"{"id":2,"method":"ax.hang"}"# + "\n") }
         await fulfillment(of: [session.started!], timeout: 10)
         XCTAssertEqual(run.pending, 2)
         session.cancelled = expectation(description: "cancelled both requests")
