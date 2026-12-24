@@ -22,7 +22,7 @@ import {
   route,
 } from './native.ts';
 import { ancestors } from '../shared/branch.ts';
-import { addHistoryNote, branchHistory } from '../shared/history-note.ts';
+import { addHistoryNote } from '../shared/history-note.ts';
 import { onDispose } from '../shared/session-close.ts';
 
 type Checkpoint = NonNullable<ReturnType<typeof checkpoint>>;
@@ -159,9 +159,7 @@ function nativePrefix(
     for (const name of hidden ?? []) active.delete(name);
     projectTools(registry, prefix, all, active);
   }
-  // Agents can provide history(id) without access to the current branch.
-  if (summary && registry.some(t => t.name === 'history' && t.description.startsWith(branchHistory)))
-    addHistoryNote(pi, prefix);
+  if (summary) addHistoryNote(pi, prefix, registry);
   return { messages: prefix, firstKeptEntryId: entries[cut].sourceEntry.id };
 }
 
