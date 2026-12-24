@@ -6,6 +6,7 @@ import { once } from 'node:events';
 import { onSessionClose } from '../shared/session-close.ts';
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { Type } from 'typebox';
+import { ours } from '../shared/loadout.ts';
 import { transcriptCard } from '../shared/activity.ts';
 
 type View = { path: string; count: number };
@@ -35,14 +36,14 @@ export default function archive(pi: ExtensionAPI) {
     label: 'Global history',
     description:
       'Export saved conversations across projects to a read-only JSONL file. Omits excluded and recognized subagent sessions. Returns path and count. File expires at run end. Without session: user and assistant text, session (host:source:id), source, timestamp and role.',
-    parameters: Type.Object({
+    parameters: ours(Type.Object({
       session: Type.Optional(
         Type.String({
           minLength: 1,
           description: 'Full session field. On the original host, includes tool calls, results and Pi compaction boundaries.',
         }),
       ),
-    }),
+    })),
     outputSchema: Type.Object({ path: Type.String(), count: Type.Integer() }),
     async execute(_call, { session }, signal, _update, ctx) {
       signal?.throwIfAborted();

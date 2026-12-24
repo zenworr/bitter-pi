@@ -1,4 +1,5 @@
 import { Type } from 'typebox';
+import { ours } from './loadout.ts';
 import type { ExtensionAPI, ExtensionContext, ExtensionToolContext } from '@earendil-works/pi-coding-agent';
 import { transcriptCard } from './activity.ts';
 import { branchHistory } from './history-note.ts';
@@ -57,7 +58,7 @@ export function registerHistory(pi: ExtensionAPI, ctx: ExtensionContext, source:
       name: 'history',
       label: 'History',
       description,
-      parameters: Type.Object(agent ? { id: current ? Type.Optional(id) : id } : {}, { additionalProperties: false }),
+      parameters: ours(Type.Object(agent ? { id: current ? Type.Optional(id) : id } : {}, { additionalProperties: false })),
       outputSchema: Type.Object({ path: Type.String(), count: Type.Integer() }),
       async execute(_call, args, signal, _update, context) {
         const { id } = args as { id?: string };

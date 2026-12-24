@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import { resolve } from 'node:path';
 import { test } from 'node:test';
-import { codeLoadout } from '../../src/shared/loadout.ts';
+import { codeLoadout, ours } from '../../src/shared/loadout.ts';
 
 const root = resolve(import.meta.dirname, '../..');
 const tool = (name, path = `${root}/extensions/${name}.ts`) =>
-  ({ name, description: name, sourceInfo: { path }, reachesTools: name === 'codemode' ? () => [] : undefined });
+  ({ name, description: name, sourceInfo: { path }, parameters: path === `${root}/extensions/${name}.ts` ? ours({}) : {},
+    reachesTools: name === 'codemode' ? () => [] : undefined });
 
 function hints(registered, active = registered.map(t => t.name), mode) {
   const pi = { getAllTools: () => registered, getSettings: () => ({ codemode: { mode } }) };
