@@ -84,31 +84,19 @@ jobs:
     # 17 April 2027: https://github.com/actions/runner-images/issues/14254
     runs-on: ubuntu-22.04
     timeout-minutes: 40
+    outputs:
+      slow: ${{ steps.slow.outputs.names }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           path: bitter-pi
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          repository: zenworr/pi-extcheck
-          ref: 785453255ee2d5d3fae760153e5875647daa4a62
-          path: pi-extcheck
-      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
-        with:
-          python-version: '3.12'
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
-        with:
-          node-version: 24
-      # pi-extcheck counts everything inside the package as the extension's own work, even Pi.
-      - name: Install the locked Pi beside the package
+      - uses: ./bitter-pi/.github/actions/pi-extcheck
+      - name: List the slow scenarios
+        id: slow
         run: |
-          cp bitter-pi/package.json bitter-pi/package-lock.json .
-          npm ci --ignore-scripts
-          test -x /usr/bin/rg || { sudo apt-get update && sudo apt-get install -y ripgrep; }
-          echo "$GITHUB_WORKSPACE/pi-extcheck" >> "$GITHUB_PATH"
-          echo "PI_CLI=$GITHUB_WORKSPACE/node_modules/.bin/pi" >> "$GITHUB_ENV"
+          names=$(node bitter-pi/extcheck/slow.mjs)
+          echo "names=$names" >> "$GITHUB_OUTPUT"
       - name: Check all scenarios not marked slow
         working-directory: bitter-pi
         run: |
@@ -117,11 +105,38 @@ jobs:
       - name: Check that they notice known regressions
         if: ${{ !cancelled() }}
         working-directory: bitter-pi
-        run: node extcheck/controls.mjs
+        run: |
+          ulimit -Sn 16384
+          node extcheck/controls.mjs
+
+  # Daily or by hand. A failed scenario doesn't stop the others.
+  slow-scenarios:
+    needs: scenarios
+    if: ${{ !cancelled() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: ${{ fromJSON(needs.scenarios.outputs.slow) }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          path: bitter-pi
+      - uses: ./bitter-pi/.github/actions/pi-extcheck
+      - working-directory: bitter-pi
+        env:
+          SCENARIO: ${{ matrix.scenario }}
+        run: |
+          free -h
+          df -h /var/tmp
+          ulimit -Sn 16384
+          pi-extcheck . --pi "$PI_CLI" --scenario "$SCENARIO"
 
   # Only this job may write an issue. It executes no checkout or dependency code.
   alert:
-    needs: [check, latest, performance, scenarios]
+    needs: [check, latest, performance, scenarios, slow-scenarios]
     if: github.event_name == 'schedule' && failure()
     runs-on: ubuntu-latest
     permissions:
@@ -188,7 +203,7 @@ jobs:
 
   # Give the updater one stable result for all required checks.
   integration:
-    needs: [check, latest, platform, performance, scenarios]
+    needs: [check, latest, platform, performance, scenarios, slow-scenarios]
     if: ${{ !cancelled() && github.event_name != 'schedule' }}
     runs-on: ubuntu-latest
     steps:
@@ -198,3 +213,6 @@ jobs:
           test "${{ needs.platform.result }}" = success
           test "${{ needs.performance.result }}" = success
           test "${{ needs.scenarios.result }}" = success
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            test "${{ needs.slow-scenarios.result }}" = success
+          fi
