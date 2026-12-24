@@ -52,7 +52,7 @@ serve(process.argv[2], socket => {
           if (++clicks < actions) return;
           dropped = true;
           await socket.write(`{"id":${id},"result":{"cut`);
-          report('dropped', Date.now());
+          stats.droppedAt = Date.now();
           return socket.end();
         case 'Overlay.watch':
           report('watching');

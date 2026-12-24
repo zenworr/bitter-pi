@@ -12,7 +12,7 @@ const EVENTS = 64;
 const focus = ['object:state-changed:focused'];
 
 export function computerLoad({ load, ...options }: Options): Scenario {
-  let peer: Peer, dropped: Promise<number>, checkedAgents = 0;
+  let peer: Peer, checkedAgents = 0;
   const files: string[] = [];
   const value = (messages: any[]) => JSON.parse(messages.at(-1).content.at(-1).text);
   const computer = (request: object) => `tools.computer(${JSON.stringify(request)})`;
@@ -94,7 +94,8 @@ export function computerLoad({ load, ...options }: Options): Scenario {
           log: ${JSON.stringify(got.log)}, team: done.slice(0, -1).map(r => r.result), job: done.at(-1).output};`);
     }
     if (turn === 3) {
-      const got = value(messages), { batches: arrived, wrong } = await peer.ask('stats');
+      const got = value(messages), { batches: arrived, wrong, droppedAt } = await peer.ask('stats');
+      t.check(Number.isFinite(droppedAt) && droppedAt <= got.at, 'peer cut the connection before recovery');
       t.check(got.team.length === agents && got.team.every((r: string, i: number) => r === 'checked-' + i), 'agent answers');
       t.check(got.job.includes('job:' + nodes), 'job read the tree');
       t.check(got.stalled.length === 2 && got.stalled[0].startsWith('No reply within 100 ms') && got.stalled.every((e: string) => e.includes('may have been delivered')) && !got.stalled[1].includes('No reply'), 'stalled input and its siblings reported as uncertain');
@@ -107,7 +108,7 @@ export function computerLoad({ load, ...options }: Options): Scenario {
       t.check(wrong === 0, 'ordered input with unchanged views on its own connection');
       t.check(await peer.ask('cut', { file: got.log, app: ':1.7' }) === true, 'log ends with the disconnect');
       t.value('input recovery ms', got.recovery);
-      t.value('reconnect ms', got.at - await dropped);
+      t.value('reconnect ms', got.at - droppedAt);
       return t.reply('Loaded.');
     }
     if (turn === 4) return script(`
@@ -129,8 +130,6 @@ export function computerLoad({ load, ...options }: Options): Scenario {
     model: (request, t) => request.agent ? agent(request, t) : lead(request, t),
     async run(t) {
       peer = await startPeer('./computer-peer.mjs', path, load(t.size));
-      dropped = peer.heard('dropped');
-      dropped.catch(() => {}); // An earlier failure says more.
       try {
         await t.sleep(200);
         t.check((await peer.ask('stats')).connections === 0, 'nothing connects before the first call');
