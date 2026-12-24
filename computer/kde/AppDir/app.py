@@ -93,7 +93,8 @@ async def main():
         try:
             await Desktop(access).start()
         except GLib.Error as error:
-            access.reason = f'Can’t watch for locking and sleep. Quit and reopen to try again. {error.message}'
+            failure = f'Can’t watch for locking and sleep. Quit and reopen to try again. {error.message}'
+            access.reason = ' '.join(filter(None, (access.reason, failure)))
         changed()
         await done.wait()
     finally:
