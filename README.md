@@ -69,7 +69,7 @@ The `bitter-pi` commands in the guides are also available as `node bin/bitter-pi
 
 - Update just Bitter Pi: `pi update git:github.com/zenworr/bitter-pi`
 - Remove Bitter Pi: `pi remove git:github.com/zenworr/bitter-pi`
-- After an update, run `/computer` or `/browser` again to refresh the desktop copy. [Computer](docs/computer.md) and [Browser](docs/browser.md#updating-and-removing) explain how to remove the helpers.
+- After an update, restart Pi (not just `/reload`) and run `/computer` or `/browser` again to refresh the desktop copy. [Computer](docs/computer.md) and [Browser](docs/browser.md#updating-and-removing) explain how to remove the helpers.
 
 ### Enabling Code Mode
 

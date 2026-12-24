@@ -126,7 +126,7 @@ Keep each request line within 1 MiB. Native messages, including routing metadata
 
 ## Updating and removing
 
-After [updating Bitter Pi](../README.md#installation), run `/browser` again, or repeat `bitter-pi browser` on the desktop with the updated package. Use the same `--dir` if you specified one. Click **Reload** for Bitter Browser in `chrome://extensions`. Keep the same extension directory: Chromium uses the path to identify it.
+After [updating Bitter Pi](../README.md#updating-and-removing), restart Pi (not just `/reload`) and run `/browser` again. On a standalone desktop, repeat `bitter-pi browser` with the updated package. Use the same `--dir` if you specified one. Click **Reload** for Bitter Browser in `chrome://extensions`. Keep the same extension directory: Chromium uses the path to identify it.
 
 To uninstall Bitter Browser, remove it from `chrome://extensions`. Delete `NativeMessagingHosts/org.bitter_browser.host.json` from the [registration directory](#installing-bitter-browser) when no other profile uses it. On macOS, keep the file under `Google/Chrome` if you still use Bitter Browser in Chrome or Brave.
 
