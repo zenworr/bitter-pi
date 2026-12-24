@@ -202,7 +202,7 @@ async function transport(t, method = 'debugger.events') {
     });
   }
   const { default: browser } = await import(`../../src/browser/index.ts?${encodeURIComponent(path)}`);
-  browser({ on(name, fn) { hooks[name] = fn; }, registerTool(def) { tool = def; }, events: { emit() {} } });
+  browser({ registerCommand() {}, on(name, fn) { hooks[name] = fn; }, registerTool(def) { tool = def; }, events: { emit() {} } });
   const run = Object.assign(new AbortController(), { sessionManager: { getSessionId: () => 'test' } });
   // Earlier listeners on the shared signal must not prevent run cleanup.
   run.signal.addEventListener('abort', e => e.stopImmediatePropagation());

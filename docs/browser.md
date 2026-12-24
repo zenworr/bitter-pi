@@ -18,21 +18,21 @@ Bitter Browser uses four Chromium permissions: `tabs` to read tab details such a
 
 ## Installing Bitter Browser
 
-Use a Chromium-based browser that supports native messaging and [`chrome.debugger`](https://developer.chrome.com/docs/extensions/reference/api/debugger). The helper requires Python 3.9 or later. Run `/usr/bin/python3 --version` to check.
+On the computer where you browse, open Chrome, Chromium, Brave or Edge once. In interactive Pi with Browser loaded, run `/browser`.
 
-- **macOS:** If prompted, install Apple’s Command Line Tools.
-- **Linux:** If `/usr/bin/python3` is missing, install Python 3 with your distribution’s package manager.
+Without Pi on that computer, run [`bitter-pi browser`](../README.md#desktop-setup) in a terminal. Both commands install or update the helper and extension in `~/.local/share/bitter-browser` and register the helper with the browsers they find. Neither command loads the extension or turns on access.
 
-If you [installed Bitter Pi](../README.md#installation), run `pi list` and change to the directory shown under `bitter-pi`. Otherwise, download `bitter-browser-<version>.tar.gz` from the [latest release](https://github.com/zenworr/bitter-pi/releases/latest), extract it and change to the extracted directory.
+1. Open `chrome://extensions` (`brave://extensions` or `edge://extensions`) and enable **Developer mode**.
+2. Select **Load unpacked** and choose the **extension** folder printed by setup. On macOS, press Shift+Command+G to enter the path.
+3. Open **Bitter Browser** from the extensions menu, choose a duration and turn access on. You can pin Bitter Browser to the toolbar. A green dot means access is on. A red dot means it’s off.
 
-Copy the helper and extension to a permanent location:
+If Pi runs on another computer, [forward Browser over SSH](connect.md) from the desktop. Over SSH, `/browser` prints the desktop commands instead of configuring the remote machine. An explicit `--dir` always selects a directory on the machine running the command.
 
-```sh
-mkdir -p ~/.local/share/bitter-browser
-cp -R src/browser/bitter-browser src/browser/extension ~/.local/share/bitter-browser/
-```
+### Registration and troubleshooting
 
-The `register` command puts a file in `NativeMessagingHosts` under the directory you specify. These are the default registration directories for stable releases:
+The helper requires `/usr/bin/python3` (Python 3.9 or later). On macOS, install Apple’s Command Line Tools if prompted. On Linux, install Python 3 with your distribution’s package manager if it’s missing.
+
+Setup finds the stable browsers you’ve opened and registers the helper in these directories. On Linux, `$XDG_CONFIG_HOME` replaces `~/.config` when set.
 
 | Browser | macOS, under `~/Library/Application Support/` | Linux, under `~/.config/` |
 | --- | --- | --- |
@@ -41,30 +41,13 @@ The `register` command puts a file in `NativeMessagingHosts` under the directory
 | Brave | `Google/Chrome` | `BraveSoftware/Brave-Browser` |
 | Microsoft Edge | `Microsoft Edge` | `microsoft-edge` |
 
-For Chrome, Chromium and Edge, check `chrome://version` (`edge://version` in Edge). Use the parent of **Profile Path**, leaving off the last component (usually `Default` or `Profile 1`).
+Without Node.js, extract the [Browser release archive](https://github.com/zenworr/bitter-pi/releases/latest) to a permanent location. From there run `src/browser/bitter-browser register "PATH"` with the registration directory above, then load `src/browser/extension` as described above.
 
-**Brave** uses the default registration directory even with a custom profile path. On macOS, Brave shares Google Chrome’s registration even if Chrome isn’t installed. The `mkdir` command below creates the directory if needed.
+For a custom Chrome, Chromium or Edge directory, open `chrome://version` (`edge://version` in Edge). Use the parent of **Profile Path**, leaving off the last component (usually `Default` or `Profile 1`). Run `/browser --dir /full/path to/user data` in Pi or `bitter-pi browser --dir "/full/path to/user data"` in a shell.
 
-Run the commands for your system, substituting your registration directory for the one shown.
+For Brave, open it once with its default profile location, then run setup without `--dir`. Even with a custom profile, Brave uses the registration directory in the table. On macOS, setup detects Brave under `BraveSoftware/Brave-Browser` and registers it under `Google/Chrome`.
 
-**macOS (Chrome and Brave)**
-
-```sh
-mkdir -p "$HOME/Library/Application Support/Google/Chrome"
-~/.local/share/bitter-browser/bitter-browser register "$HOME/Library/Application Support/Google/Chrome"
-```
-
-**Linux (Chrome)**
-
-```sh
-~/.local/share/bitter-browser/bitter-browser register ~/.config/google-chrome
-```
-
-Registration tells the browser where the helper is and which extension can launch it. Keep the `extension` directory next to the helper. If the registration points to an old copy, run `register` from the new copy with the same registration directory. It replaces only a matching Bitter Browser registration. If it reports `Registration already exists`, it leaves the file at the printed path untouched.
-
-1. Open `chrome://extensions` (`brave://extensions` or `edge://extensions`) and enable **Developer mode**.
-2. Select **Load unpacked** and choose `~/.local/share/bitter-browser/extension`. On macOS, press Shift+Command+G to enter the path.
-3. Open **Bitter Browser** from the extensions menu, choose a duration and turn access on. You can pin Bitter Browser to the toolbar. A green dot means access is on. A red dot means it’s off.
+If a registration points to another installed helper, setup leaves it alone. Update that copy at its original location. To switch from a previous Bitter Browser installation, remove its extension and its registration as described [below](#updating-and-removing), then repeat setup and load the printed folder.
 
 To check the local connection without reading any tabs, run:
 
@@ -133,7 +116,7 @@ Programs can use Bitter Browser without Pi. The helper listens on a local socket
 - **macOS:** `~/Library/Caches/bitter-browser/control.sock`
 - **Linux:** `$XDG_RUNTIME_DIR/bitter-browser/control.sock`, using `/run/user/<uid>` if `XDG_RUNTIME_DIR` is unset or empty.
 
-If you forward the socket to a computer running Pi, set `BITTER_BROWSER_SOCKET` there to the forwarded path. Anyone who can use that socket has the same browser access as a local client. Paths in browser commands refer to the browser’s computer. Pi writes result and event files on the computer running Pi.
+Use [Connect](connect.md) for remote Pi. For a manual forward, set `BITTER_BROWSER_SOCKET` on the Pi host to the forwarded path. Anyone who can use that socket has the same browser access as a local client. Paths in browser commands refer to the browser’s computer. Pi writes result and event files on the computer running Pi.
 
 Send and receive one JSON object per line. Include a unique JavaScript-safe integer `id` with each [command](#commands). For example, `{"id":1,"method":"ping"}` returns `{"id":1,"result":"connected"}`.
 
@@ -145,7 +128,7 @@ Keep each request line within 1 MiB. Native messages, including routing metadata
 
 ## Updating and removing
 
-To update, repeat the [file copy](#installing-bitter-browser) with the new files, then click **Reload** for Bitter Browser in `chrome://extensions`. Keep the same directory: Chromium uses its path to identify the extension. You don’t need to register it again. If you also updated Bitter Pi, [reload Pi](../README.md#installation) after active jobs and agents finish.
+After [updating Bitter Pi](../README.md#updating-and-removing), restart Pi (not just `/reload`) and run `/browser` again. On a standalone desktop, repeat `bitter-pi browser` with the updated package. Use the same `--dir` if you specified one. Click **Reload** for Bitter Browser in `chrome://extensions`. Keep the same extension directory: Chromium uses the path to identify it.
 
 To uninstall Bitter Browser, remove it from `chrome://extensions`. Delete `NativeMessagingHosts/org.bitter_browser.host.json` from the [registration directory](#installing-bitter-browser) when no other profile uses it. On macOS, keep the file under `Google/Chrome` if you still use Bitter Browser in Chrome or Brave.
 

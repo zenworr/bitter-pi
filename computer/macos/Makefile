@@ -1,43 +1,48 @@
-.PHONY: check app zip smoke
+.PHONY: check app zip smoke setup
 
 OUT = $(abspath ../../.cache/macos)
 APP = $(OUT)/Bitter Computer.app
 ID = io.github.zenworr.BitterComputer
 ICONS = ../../src/browser/extension/icons
-BUILD = swift build -c release --arch arm64 --arch x86_64 --scratch-path $(OUT)/release
+# Building for one architecture needs only the Command Line Tools.
+ARCHS = --arch arm64 --arch x86_64
+# Identifies the sources of an installed copy.
+SOURCE =
+BUILD = swift build -c release $(ARCHS) --scratch-path "$(OUT)/release"
 
 # Offline. No macOS permissions, desktop access or window.
 check:
-	swift test --scratch-path $(OUT)/test
+	swift test --scratch-path "$(OUT)/test"
 
 app:
 	$(BUILD) --product BitterComputer
-	rm -rf "$(APP)" $(OUT)/icon.iconset
-	mkdir -p "$(APP)/Contents/MacOS" "$(APP)/Contents/Resources" $(OUT)/icon.iconset
+	rm -rf "$(APP)" "$(OUT)/icon.iconset"
+	mkdir -p "$(APP)/Contents/MacOS" "$(APP)/Contents/Resources" "$(OUT)/icon.iconset"
 	cp "$$($(BUILD) --show-bin-path)/BitterComputer" "$(APP)/Contents/MacOS/"
 	cp Info.plist "$(APP)/Contents/"
 	version=$$(plutil -extract version raw -o - ../../package.json); \
 	  plutil -replace CFBundleShortVersionString -string "$$version" "$(APP)/Contents/Info.plist"; \
 	  plutil -replace CFBundleVersion -string "$$version" "$(APP)/Contents/Info.plist"
-	cp $(ICONS)/16.png $(OUT)/icon.iconset/icon_16x16.png
-	cp $(ICONS)/32.png $(OUT)/icon.iconset/icon_16x16@2x.png
-	cp $(ICONS)/32.png $(OUT)/icon.iconset/icon_32x32.png
-	cp $(ICONS)/128.png $(OUT)/icon.iconset/icon_128x128.png
-	iconutil -c icns -o "$(APP)/Contents/Resources/BitterComputer.icns" $(OUT)/icon.iconset
+	cp $(ICONS)/16.png "$(OUT)/icon.iconset/icon_16x16.png"
+	cp $(ICONS)/32.png "$(OUT)/icon.iconset/icon_16x16@2x.png"
+	cp $(ICONS)/32.png "$(OUT)/icon.iconset/icon_32x32.png"
+	cp $(ICONS)/128.png "$(OUT)/icon.iconset/icon_128x128.png"
+	iconutil -c icns -o "$(APP)/Contents/Resources/BitterComputer.icns" "$(OUT)/icon.iconset"
 	cp $(ICONS)/128.png "$(APP)/Contents/Resources/logo.png"
 	for state in on off; do \
 	  cp $(ICONS)/$$state-16.png "$(APP)/Contents/Resources/$$state.png"; \
 	  cp $(ICONS)/$$state-32.png "$(APP)/Contents/Resources/$$state@2x.png"; done
 	cp ../../LICENSE "$(APP)/Contents/Resources/"
+	printf %s "$(SOURCE)" > "$(APP)/Contents/Resources/bitter-pi-source"
 	codesign --force --options runtime --identifier $(ID) --sign - "$(APP)"
 
 # Verify the archive, not the build directory.
 zip: app
-	rm -f $(OUT)/BitterComputer.zip
-	ditto -c -k --keepParent "$(APP)" $(OUT)/BitterComputer.zip
-	cd $(OUT) && shasum -a 256 BitterComputer.zip > BitterComputer.zip.sha256 && shasum -a 256 -c BitterComputer.zip.sha256
+	rm -f "$(OUT)/BitterComputer.zip"
+	ditto -c -k --keepParent "$(APP)" "$(OUT)/BitterComputer.zip"
+	cd "$(OUT)" && shasum -a 256 BitterComputer.zip > BitterComputer.zip.sha256 && shasum -a 256 -c BitterComputer.zip.sha256
 	set -e; dir=$$(mktemp -d); trap 'rm -rf "$$dir"' EXIT; \
-	  ditto -x -k $(OUT)/BitterComputer.zip "$$dir"; app="$$dir/Bitter Computer.app"; \
+	  ditto -x -k "$(OUT)/BitterComputer.zip" "$$dir"; app="$$dir/Bitter Computer.app"; \
 	  codesign --verify --strict --verbose=2 "$$app"; \
 	  codesign -d --verbose=2 "$$app" 2>&1 | grep -qx 'Identifier=$(ID)'; \
 	  plutil -lint "$$app/Contents/Info.plist"; \
@@ -45,4 +50,8 @@ zip: app
 
 # Opens the packaged app. Use a disposable account without a running copy.
 smoke: zip
-	sh smoke.sh $(OUT)/BitterComputer.zip
+	sh smoke.sh "$(OUT)/BitterComputer.zip"
+
+# Installs, updates and removes a native build in a temporary home. Doesn't open the app.
+setup:
+	node ../../test/computer/setup-macos-live.mjs

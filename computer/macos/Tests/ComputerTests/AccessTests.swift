@@ -6,6 +6,7 @@ import XCTest
     var closed = false
     var cancelled = false
     var started: XCTestExpectation?
+    var left: XCTestExpectation?
 
     func dispatch(_ client: Client, _ method: String, _ params: [String: Any]) async throws -> Any {
         switch method {
@@ -36,6 +37,7 @@ import XCTest
     func release(_ client: Client) {
         XCTAssertThrowsError(try client.lease.check())
         released += 1
+        left?.fulfill()
     }
 
     func close() { closed = true }
@@ -69,6 +71,15 @@ private final class Peer: @unchecked Sendable {
         let data = Data(text.utf8)
         await Task.detached { [fd] in
             _ = data.withUnsafeBytes { Darwin.write(fd, $0.baseAddress!, data.count) }
+        }.value
+    }
+
+    /// Wait until something can be read, without reading it.
+    func ready() async throws {
+        try await Task.detached { [fd] in
+            var byte: UInt8 = 0
+            let count = Darwin.recv(fd, &byte, 1, MSG_PEEK)
+            guard count > 0 else { throw POSIXError(count == 0 ? .ECONNRESET : POSIXErrorCode(rawValue: errno)!) }
         }.value
     }
 
@@ -208,11 +219,15 @@ private final class Peer: @unchecked Sendable {
     func testOffDiscardsRepliesToARejectedClient() async throws {
         let access = makeAccess()
         access.enable(until: nil)
+        defer { access.stop("Off") }
+        let session = sessions[0]
+        session.left = expectation(description: "rejected")
         let peer = try Peer(socket.path)
         await peer.send(#"{"id":1,"method":"large"}"# + "\n")
-        try await Task.sleep(for: .seconds(1))
+        // The reply has started and is larger than the socket buffer, so the rest of it is waiting.
+        try await peer.ready()
         await peer.send("{\n")
-        try await Task.sleep(for: .milliseconds(200))
+        await fulfillment(of: [session.left!], timeout: 10)
         access.stop("Off")
         let end = try await peer.next()
         XCTAssertNil(end)

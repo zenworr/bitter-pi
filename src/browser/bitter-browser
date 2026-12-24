@@ -29,6 +29,7 @@ if len(sys.argv) == 3 and sys.argv[1] == "register":
             "allowed_origins": [f"chrome-extension://{extension_id}/"],
         }, extension_id
 
+    manifest, extension_id = registration(host)
     # The old helper may have moved. Match its entire registration, including the origin.
     if target.is_file() and not target.is_symlink():
         try:
@@ -37,9 +38,11 @@ if len(sys.argv) == 3 and sys.argv[1] == "register":
         except (ValueError, KeyError, TypeError):
             pass
         else:
+            if old == manifest:
+                print(f"Already registered {target} for {extension_id}")
+                sys.exit()
             if previous.is_absolute() and previous.name == host.name and old == registration(previous)[0]:
                 target.unlink()
-    manifest, extension_id = registration(host)
     try:
         with target.open("x") as out:
             json.dump(manifest, out, indent=2)

@@ -32,11 +32,20 @@ test('the bundled Pi CLI loads the packed suite without a build or node_modules'
       assert.equal(png.readUInt32BE(20), Number(size));
     }
   }
+  // The desktop launcher runs without Pi. Exercise all three lazy imports from the tarball.
+  const launcher = join(source, pkg.bin['bitter-pi']);
+  for (const command of ['computer', 'browser', 'connect']) {
+    const help = execFileSync(launcher, [command, '--help'], {
+      cwd, encoding: 'utf8', env: { HOME: cwd, PATH: process.env.PATH },
+    });
+    assert(help.includes(`bitter-pi ${command}`), help);
+  }
   const cli = join(root, 'node_modules/.bin/pi');
   const probe = join(cwd, 'probe.ts');
   writeFileSync(probe, `import {writeFileSync} from 'node:fs';
     export default pi => pi.on('session_shutdown', () => {
-      writeFileSync('loaded.json', JSON.stringify({ active: pi.getActiveTools(), tools: pi.getAllTools().map(t => [t.name,t.exposure]) }));
+      writeFileSync('loaded.json', JSON.stringify({ active: pi.getActiveTools(),
+        commands: pi.getCommands().map(c => c.name), tools: pi.getAllTools().map(t => [t.name,t.exposure]) }));
     });`);
   const tools = ['agent_run', 'job_run', 'processes', 'send', 'wait', 'stop',
     'history', 'archive', 'store_keys', 'session', 'compact', 'browser', 'computer'];
@@ -58,9 +67,13 @@ test('the bundled Pi CLI loads the packed suite without a build or node_modules'
       cwd, input: '', timeout: 25000,
       env: { HOME: cwd, PATH: process.env.PATH, PI_CODING_AGENT_DIR: cwd, PI_OFFLINE: '1' },
     });
-    const loaded = new Map(JSON.parse(readFileSync(result)).tools);
+    const { commands, tools: registered } = JSON.parse(readFileSync(result));
+    const loaded = new Map(registered);
     assert.deepEqual(tools.filter(k => loaded.has(k)), expected);
-    for (const name of ['browser', 'computer']) if (expected.includes(name)) assert.equal(loaded.get(name), 'direct');
+    for (const name of ['browser', 'computer']) {
+      assert.equal(commands.includes(name), expected.includes(name), name);
+      if (expected.includes(name)) assert.equal(loaded.get(name), 'direct');
+    }
     if (expected.includes('session')) {
       assert.equal(loaded.get('session'), 'direct');
       assert.equal(loaded.get('compact'), 'model-only');
@@ -189,7 +202,7 @@ test('the bundled Pi CLI loads the packed suite without a build or node_modules'
     assert(existsSync(schema[key]), file);
   }
 
-  // Computer's references ship too. The native helper is a separate download.
+  // Computer's references and desktop sources ship too.
   const desktop = parseOutput(parseOutput(runJob("return await tools.computer({ method: 'schema' });",
     ['extensions/jobs.ts', 'extensions/computer.ts'])).output);
   const manuals = join(source, 'src/computer/reference');
@@ -199,7 +212,8 @@ test('the bundled Pi CLI loads the packed suite without a build or node_modules'
   assert(readdirSync(desktop.accessibility['at-spi2']).includes('Action.xml'));
   assert.equal(desktop.accessibility.ax, join(manuals, 'ax.md'));
   assert.match(desktop.socket, /bitter-computer\/control\.sock$/);
-  assert(!existsSync(join(source, 'computer')));
+  assert(existsSync(join(source, 'computer/kde/AppDir/AppRun')));
+  assert(existsSync(join(source, 'computer/macos/Sources/App/main.swift')));
 
   // Cross the model -> Code Mode -> Jobs -> Code Mode boundary with a real
   // late stdio MCP registration. No development dependencies in the package.

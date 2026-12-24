@@ -1,6 +1,6 @@
 # ![Bitter Pi](src/browser/extension/bitter-pi.svg)
 
-Bitter Pi lets you keep talking to the [Pi coding agent](https://pi.dev) while subagents and background jobs run. A completion notice can wake an idle conversation. Pi can also look up earlier tool results, search saved conversations across projects and work in the browser you already use.
+Bitter Pi lets you keep talking to the [Pi coding agent](https://pi.dev) while subagents and background jobs run. A completion notice can wake an idle conversation. Pi can also look up earlier tool results, search saved conversations across projects and work in your browser or on your desktop.
 
 Each extension works on its own. [Try them for one session](#installation) or [choose which ones to load](#loading-selected-extensions).
 
@@ -17,7 +17,7 @@ Each extension works on its own. [Try them for one session](#installation) or [c
 | [Store](docs/context.md#store) | List the keys and sizes of values saved in Pi’s [Code Mode](#enabling-code-mode). |
 | [System](docs/system.md) | Replace Pi’s default system prompt with instructions based on the active tools. |
 | [Browser](docs/browser.md) | Inspect pages, run JavaScript and capture screenshots in your browser. |
-| [Computer](docs/computer.md) | See and operate a KDE Plasma desktop through a separate helper. The helper has no release yet. |
+| [Computer](docs/computer.md) | See and operate your Wayland desktop or Mac (experimental). |
 
 Building a Pi extension? [Subscribe to Bitter Pi events](docs/events.md) to follow subagents and jobs, check whether a session is busy or react to a saved checkpoint.
 
@@ -41,15 +41,36 @@ pi install git:github.com/zenworr/bitter-pi
 
 Use `pi config` to choose which extensions to load, then start `pi` without `-e`. For later changes, run `/reload`. **Reloading stops running subagents and jobs and clears job logs.**
 
-Browser access is available on **macOS (Apple Silicon and Intel)** and **Linux**. [Set up Bitter Browser](docs/browser.md#installing-bitter-browser) separately with a Chromium-based browser and Python 3.9 or later.
+### Desktop setup
+
+Bitter Pi includes the desktop helpers. Installing or loading Pi doesn't start them or grant access. In interactive Pi on the desktop, type the command for the access you want:
+
+| Command | What happens |
+| --- | --- |
+| [`/computer`](docs/computer.md) | Opens Bitter Computer. Choose a duration and turn on desktop access. Linux requires Wayland; macOS support is experimental. |
+| [`/browser`](docs/browser.md#installing-bitter-browser) | Registers the Browser helper for supported Chromium browsers. Follow the instructions to load the extension and turn on browser access. |
+
+**If Pi runs elsewhere**, run these commands in a terminal **on the desktop**. You need Node.js 24 or later and Git there, but not Pi. Replace `dev` with your SSH destination. For example, to share only Computer:
+
+```sh
+npx --allow-git=root github:zenworr/bitter-pi computer
+npx --allow-git=root github:zenworr/bitter-pi connect dev computer
+```
+
+For Browser, replace `computer` with `browser` in both commands. Leave the second command running. [Remote setup](docs/connect.md) explains how to share both, disconnect and handle a remote machine that already has a helper.
+
+Anyone who can reach a forwarded socket can use that access while it’s on. Connect only to a machine and account you trust.
+
+The `bitter-pi` commands in the guides are also available as `node bin/bitter-pi.mjs` from a checkout or `npx --allow-git=root github:zenworr/bitter-pi` without one.
 
 ### Updating and removing
 
 **Removing Bitter Pi or disabling Checkpoints affects sessions with [encrypted OpenAI checkpoints](docs/context.md#switching-models).** If you reopen one without Checkpoints, Pi sees only a placeholder for the earlier history stored in the checkpoint. This also applies to sessions saved during a trial.
 
 - Update just Bitter Pi: `pi update git:github.com/zenworr/bitter-pi`
+- After an update, restart Pi (not just `/reload`) and run `/computer` or `/browser` again to refresh the desktop copy.
+- To remove desktop helpers, quit [Computer](docs/computer.md#updating-and-removing) and run `/computer uninstall`, or [remove Browser](docs/browser.md#updating-and-removing).
 - Remove Bitter Pi: `pi remove git:github.com/zenworr/bitter-pi`
-- [Update or remove Bitter Browser](docs/browser.md#updating-and-removing) separately.
 
 ### Enabling Code Mode
 
@@ -108,6 +129,8 @@ Open **Bitter Browser** in the browser toolbar, choose a duration and switch on 
 **Give the model capabilities, not strategies.**
 
 Bitter Pi takes its name from Rich Sutton’s [The Bitter Lesson](http://www.incompleteideas.net/IncIdeas/BitterLesson.html). The model decides when to delegate, what to run in parallel, which messages to retrieve and how to inspect a page.
+
+**Keep setup out of the way.** Automate installation and discovery. Leave access decisions to the person at the desktop. An extension you aren’t using shouldn’t start a service or poll for changes.
 
 Bitter Pi is designed for frontier models. Smaller models may need more direction from you.
 

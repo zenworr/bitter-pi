@@ -28,6 +28,8 @@ jobs:
       - run: npm ci --ignore-scripts
       - name: Check locked Pi
         run: npm run check
+      - run: node --test test/shared/connect-live.mjs
+        timeout-minutes: 2
       - run: python3 -W error test/browser/host.py
         timeout-minutes: 2
       - name: Browser helper on Python 3.9.6
@@ -169,7 +171,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-26, macos-26-intel, windows-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 22
+    timeout-minutes: 32
     # POSIX job control is not available on native Windows.
     continue-on-error: ${{ matrix.os == 'windows-latest' }}
     steps:
@@ -194,10 +196,10 @@ jobs:
                 gir1.2-gst-plugins-base-1.0 gstreamer1.0-plugins-base gstreamer1.0-pipewire
               make -C computer/kde appimage SOURCE_DATE_EPOCH="$SOURCE_DATE_EPOCH"
             '
-      - name: Computer on macOS (native tests and packaged app with access off)
+      - name: Computer on macOS (native tests, user installation and packaged app with access off)
         if: runner.os == 'macOS'
-        timeout-minutes: 6
-        run: make -C computer/macos check smoke
+        timeout-minutes: 12
+        run: make -C computer/macos check setup smoke
       - name: Browser with Chrome for Testing
         timeout-minutes: 6
         if: runner.os == 'macOS'
