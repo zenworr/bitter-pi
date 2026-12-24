@@ -2,7 +2,7 @@
 
 The System extension replaces Pi’s default system prompt. It describes the available tools and leaves decisions about delegation, tool use and context management to the model.
 
-System keeps project instructions, skills and guidance from other extensions. Tool changes take effect immediately. System refreshes the prompt the next time Pi starts a run.
+System keeps project instructions, skills and guidance from other extensions. If the tool set changes during a run, Pi updates the tool declarations on the next model request. System’s capability summary and tool-specific guidance refresh at the start of the next run. Until then, the summary can still mention removed tools, and tools loaded by `tool_search` can lack their prompt instructions.
 
 Tool definitions carry their own instructions. For example, the `edit` tool specifies how text must match and which edits can be combined in one call.
 
