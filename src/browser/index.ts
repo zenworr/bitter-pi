@@ -21,6 +21,12 @@ const schema = {
   socket: process.env.BITTER_BROWSER_SOCKET || `${runtime}/bitter-browser/control.sock`,
 };
 
+const runEnded = 'Run ended. Commands may have run.';
+function cancelled(cause: unknown) {
+  const message = cause instanceof Error ? cause.message : String(cause);
+  return Object.assign(Error(message + '. Commands may have run.', { cause }), { name: 'AbortError' });
+}
+
 export default function browser(pi: ExtensionAPI) {
   pi.registerCommand('browser', {
     description: 'Install or update Bitter Browser on this computer',
@@ -59,15 +65,15 @@ export default function browser(pi: ExtensionAPI) {
   }
   // Parallel direct and nested calls can share an ID. Pi passes tool_call's
   // validated input object to execute; blocked calls need no strong reference.
-  let run: AbortSignal | undefined, generation = 0;
-  const inputs = new WeakMap<object, { run?: AbortSignal; nested: boolean }>();
+  let run: { signal?: AbortSignal } = {};
+  const inputs = new WeakMap<object, { run: typeof run; nested: boolean }>();
   pi.on('tool_call', e => {
     if (e.toolName === 'browser') inputs.set(e.input, { run, nested: e.parentToolCallId !== undefined });
   });
   function cleanup() {
-    run = undefined;
-    generation++;
-    if (socket) disconnect(Error('Run ended'), 'ended');
+    const { signal } = run;
+    run = {};
+    if (socket) disconnect(signal?.aborted ? cancelled(signal.reason) : Error(runEnded), 'ended');
     const fd = events, folder = dir;
     dir = events = recordingError = undefined;
     try {
@@ -78,8 +84,9 @@ export default function browser(pi: ExtensionAPI) {
   }
   // A cancelled tool can delay settlement indefinitely. Stop recording on abort.
   pi.on('agent_start', (_, ctx) => {
-    run = ctx.signal;
-    if (run) addAbortListener(run, cleanup);
+    const signal = ctx.signal;
+    const owner = run = { signal };
+    if (signal) addAbortListener(signal, () => { if (run === owner) cleanup(); });
   });
   // Pi can compact after agent_end or inside an earlier agent_settled handler.
   pi.on('agent_end', cleanup);
@@ -182,7 +189,7 @@ export default function browser(pi: ExtensionAPI) {
       'debugger.getTargets lists targets (id = targetId). tabs.* and windows.* take a positional params array. ' +
       'CDP takes tabId or targetId, object params and an optional child sessionId. ' +
       'CDP and debugger.events auto-attach. debugger.events returns a shared live JSONL path. debugger.detach detaches all clients from the target. ' +
-      'Page.captureScreenshot returns an image block. file:true or large direct JSON results return {path}. Connection and result/event files end with the run; the last client releases the debugger. ' +
+      'Page.captureScreenshot returns an image block. file:true or large direct JSON results return {path}. Connection and files end with the run. Debugger attachments are shared. ' +
       'timeoutMs defaults to 30000; 0 waits indefinitely. A timeout does not cancel the command.',
     parameters,
     outputSchema: Type.Unknown(),
@@ -190,8 +197,8 @@ export default function browser(pi: ExtensionAPI) {
       // A nested tool can supply its own signal and wait in another hook past run cleanup.
       const input = inputs.get(args);
       inputs.delete(args);
-      if (input && (!run || input.run !== run || run.aborted)) throw Error('Run ended');
-      const started = generation, nested = input?.nested;
+      const started = input?.run ?? run, nested = input?.nested;
+      if (input && (!started.signal || started.signal.aborted || started !== run)) throw Error('Run ended');
       signal?.throwIfAborted();
       const { file, timeoutMs = 30000, ...request } = args;
       const id = ++sequence;
@@ -205,7 +212,7 @@ export default function browser(pi: ExtensionAPI) {
         const timer = timeoutMs ? setTimeout(() => {
           reply.reject(new DOMException(`No reply within ${timeoutMs} ms. The command may still be running.`, 'TimeoutError'));
         }, timeoutMs).unref() : undefined;
-        const abort = signal && addAbortListener(signal, () => reply.reject(signal.reason));
+        const abort = signal && addAbortListener(signal, () => reply.reject(cancelled(signal.reason)));
         pending.set(id, reply);
         try {
           if (method === 'debugger.events') {
@@ -226,8 +233,8 @@ export default function browser(pi: ExtensionAPI) {
           pending.delete(id);
         }
       }
-      if (started !== generation) throw Error('Run ended. Commands may have run.');
-      signal?.throwIfAborted();
+      if (started !== run) throw Error(runEnded);
+      if (signal?.aborted) throw cancelled(signal.reason);
       let output: { path: string } | undefined;
       if (method === 'debugger.events') {
         if (recordingError) throw recordingError;

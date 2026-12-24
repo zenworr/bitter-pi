@@ -4,16 +4,9 @@ const access = $('access'),
   hours = $('hours'),
   state = $('state'),
   remaining = $('remaining');
-let grant;
 duration.onchange = () => {
   $('custom').hidden = duration.value !== 'custom';
   if (!$('custom').hidden) hours.focus();
-};
-duration.onkeydown = hours.onkeydown = (event) => {
-  if (grant && duration.value && event.key === 'Enter' && !event.repeat) {
-    event.preventDefault();
-    apply('renew');
-  }
 };
 let timer;
 function countdown(until) {
@@ -30,11 +23,7 @@ function render({ status, until }) {
   access.checked = !!until;
   access.disabled = false;
   access.hidden = false;
-  $('options').hidden = status === 'connecting';
-  $('prompt').textContent = until ? 'Press Enter to change duration from now' : 'Allow access for';
-  duration.value = until ? '' : '15';
-  $('custom').hidden = true;
-  grant = until;
+  $('options').hidden = !!until;
   remaining.textContent = '';
   if (status === 'connecting') {
     state.textContent = 'Connecting…';
@@ -55,7 +44,7 @@ async function update(action = 'get', ms) {
   clearTimeout(timer);
   const id = ++latest;
   try {
-    const data = await chrome.runtime.sendMessage({ action, ms, until: grant });
+    const data = await chrome.runtime.sendMessage({ action, ms });
     if (!Number.isSafeInteger(data?.until)) throw Error('Missing access state');
     if (id === latest) render(data);
   } catch {
@@ -67,16 +56,16 @@ async function update(action = 'get', ms) {
     state.textContent = 'Unknown. Reopen this menu.';
   }
 }
-function apply(action) {
+access.onchange = () => {
+  if (!access.checked) return update('off');
   const value = duration.value;
-  if (!value || (value === 'custom' && !hours.reportValidity())) {
-    access.checked = !!grant;
+  if (value === 'custom' && !hours.reportValidity()) {
+    access.checked = false;
     return;
   }
   const minutes = value === 'custom' ? hours.valueAsNumber * 60 : Number(value);
-  update(action, minutes === -1 ? -1 : Math.round(minutes * 60000));
-}
-access.onchange = () => access.checked ? apply('on') : update('off');
+  update('on', minutes === -1 ? -1 : Math.round(minutes * 60000));
+};
 chrome.storage.onChanged.addListener((changes) => {
   if (changes.debugUntil && !changes.debugUntil.newValue) update();
 });
