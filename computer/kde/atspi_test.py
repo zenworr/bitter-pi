@@ -295,6 +295,14 @@ class Bus(unittest.IsolatedAsyncioTestCase):
         for node in nodes[1:]:
             self.assertEqual(node['errors'], {text: 'Timeout was reached'})
 
+    async def test_one_slow_member_does_not_hide_healthy_children(self):
+        app = await self.app({'0': ['1'], '1': []})
+        self.expire(lambda name, path, member: path == APP + '0' and member == 'GetRoleName')
+        root, child = await self.request('atspi.tree', ref=app.ref('0'))
+        self.assertEqual(root['errors'], {A11Y + 'Accessible.GetRoleName': 'Timeout was reached'})
+        self.assertEqual(child['name'], 'Object 1')
+        self.assertNotIn('errors', child)
+
     async def test_hung_app_reports_only_calls_that_were_made(self):
         app = await self.app({'0': [str(n) for n in range(1, 41)], **{str(n): [] for n in range(1, 41)}})
         bus = app.bus.get_unique_name()

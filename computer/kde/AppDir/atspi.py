@@ -51,7 +51,7 @@ def marshal(method, args=()):
         if name not in properties:
             raise Failure(f'Unknown property: {name}')
     try:
-        if member == 'Set':
+        if interface == PROPS and member == 'Set':
             signature = f'ss{properties[name]}'
             return interface, member, V('(ssv)', (*args[:2], V(properties[name], args[2])))
         return interface, member, V(f'({signature})', tuple(args)) if signature else None
@@ -172,8 +172,8 @@ class Atspi:
                 prop(node, 'name', 'Name'), read(node, 'role', accessible, 'GetRoleName'),
                 read(node, 'states', accessible, 'GetState'), read(node, 'interfaces', accessible, 'GetInterfaces'),
                 read(node, 'children', accessible, 'GetChildren') if expand else prop(node, 'childCount', 'ChildCount'))
-            # Every object answers these, so a timeout stops the application. A slow `get` read doesn't.
-            if any(timeouts):
+            # Stop scheduling an application only if none of its basic reads answered.
+            if all(timeouts):
                 hung.add(ref[0])
             interfaces = node.get('interfaces', ())
             await asyncio.gather(*(read(node, field, *native) for field, (needs, native) in reads.items()

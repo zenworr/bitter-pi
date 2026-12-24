@@ -186,7 +186,7 @@ jobs:
         timeout-minutes: 8
         run: |
           git archive HEAD computer/kde src/browser/extension/icons src/computer/reference LICENSE package.json |
-            docker run --rm -i -w /build -e SOURCE_DATE_EPOCH="$(git log -1 --format=%ct -- computer/kde/AppDir src/browser/extension/icons)" debian:trixie-slim bash -euc '
+            docker run --rm -i -w /build -e SOURCE_DATE_EPOCH="$(git log -1 --format=%ct -- computer/kde/AppDir src/browser/extension/icons src/computer/reference/atspi)" debian:trixie-slim bash -euc '
               tar xf -
               apt-get update -qq
               apt-get install -y --no-install-recommends make curl ca-certificates file \

@@ -48,7 +48,7 @@ class Input:
         self.held = {}
         self.pressing = None
 
-    async def dispatch(self, owner, check, **params):
+    async def dispatch(self, owner, check, params):
         async with self.lock:
             submitted, sending = 0, False
             try:

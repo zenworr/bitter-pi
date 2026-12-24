@@ -161,7 +161,7 @@ class Portal:
         if method == 'capture':
             return await capture(self, client.check, **params)
         if method == 'input':
-            return await self.input.dispatch(client, client.check, **params)
+            return await self.input.dispatch(client, client.check, params)
         if '.' in method:
             if client.atspi is None:
                 client.atspi = Atspi(self.bus, client.send, lambda reason: client.abort())

@@ -6,4 +6,4 @@
 
 It leaves out `DeviceEventController.xml`, `DeviceEventListener.xml`, `Registry.xml` and `Socket.xml`, which the helper doesn’t offer.
 
-To refresh, replace the files in `atspi/` with the same ones from a newer tag and copy `COPYING` to the linked license path. Update the version here. `computer/kde/atspi_test.py` checks the files against the helper.
+To refresh, replace the files in `atspi/` with the same ones from a newer tag and copy `COPYING` to the linked license path. Update the version here. The Linux helper reads method and property signatures directly from these files.

@@ -269,8 +269,27 @@ test('an unavailable helper is distinguished from a lost request', async t => {
   await assert.rejects(call('input', { params: { events: [] } }), {
     message: 'Can’t connect (ENOENT). Check that Bitter Computer is running and switched on.',
   });
-  await assert.rejects(call('input', { params: { events: ['x'.repeat(1024 * 1024)] } }), { message: 'Computer request exceeds 1 MiB' });
-  assert.deepEqual(used, ['input error', 'input error']);
+  assert.deepEqual(used, ['input error']);
+});
+
+test('a large input batch crosses the socket intact exactly once', async t => {
+  const { call, requests } = await client(t, desktop);
+  const params = { events: [{ type: 'text', text: '雪'.repeat(400000) }] };
+  assert.deepEqual(await call('input', { params }), { submitted: 1 });
+  assert.equal(requests.length, 1);
+  assert.deepEqual(requests[0].params, params);
+});
+
+test('file results preserve native tuples and empty arrays; only trees use JSONL', async t => {
+  const { call } = await client(t, ({ method }, { reply }) => reply(method === 'org.a11y.atspi.Component.GetPosition' ? [10, 42] : []));
+  for (const [method, expected] of [['org.a11y.atspi.Component.GetPosition', [10, 42]], ['ax.applications', []]]) {
+    const { path } = await call(method, { file: true });
+    assert.match(path, /\.json$/);
+    assert.deepEqual(JSON.parse(readFileSync(path, 'utf8')), expected);
+  }
+  const { path } = await call('ax.tree', { file: true });
+  assert.match(path, /\.jsonl$/);
+  assert.equal(readFileSync(path, 'utf8'), '');
 });
 
 test('disposing an SDK session during a call keeps the tool error', async t => {
