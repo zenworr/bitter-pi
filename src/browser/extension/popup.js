@@ -4,9 +4,14 @@ const access = $('access'),
   hours = $('hours'),
   state = $('state'),
   remaining = $('remaining');
+let grant;
 duration.onchange = () => {
   $('custom').hidden = duration.value !== 'custom';
   if (!$('custom').hidden) hours.focus();
+  else if (grant) apply('renew');
+};
+hours.onkeydown = (event) => {
+  if (grant && event.key === 'Enter' && !event.repeat) apply('renew');
 };
 let timer;
 function countdown(until) {
@@ -23,13 +28,19 @@ function render({ status, until }) {
   access.checked = !!until;
   access.disabled = false;
   access.hidden = false;
-  $('options').hidden = !!until;
+  $('options').hidden = status === 'connecting';
+  $('prompt').textContent = until ? 'Change duration (starts now)' : 'Allow access for';
+  $('enter').hidden = !until;
+  duration.value = until ? '' : '15';
+  $('custom').hidden = true;
+  grant = until;
   remaining.textContent = '';
   if (status === 'connecting') {
     state.textContent = 'Connecting…';
     timer = setTimeout(update, 350);
   } else if (status === 'unsaved')
     state.textContent = 'Off, but the setting couldn’t be saved. Disable Bitter Browser to keep it off after a restart.';
+  else if (status === 'saveError') state.textContent = 'Off. Couldn’t save the duration.';
   else if (status === 'error') state.textContent = 'Can’t connect. Check the browser registration and make sure Bitter Browser is off in other profiles.';
   else if (!until) state.textContent = 'Off';
   else if (until === -1) state.textContent = 'On until you turn it off';
@@ -43,7 +54,7 @@ async function update(action = 'get', ms) {
   clearTimeout(timer);
   const id = ++latest;
   try {
-    const data = await chrome.runtime.sendMessage({ action, ms });
+    const data = await chrome.runtime.sendMessage({ action, ms, until: grant });
     if (!Number.isSafeInteger(data?.until)) throw Error('Missing access state');
     if (id === latest) render(data);
   } catch {
@@ -55,16 +66,16 @@ async function update(action = 'get', ms) {
     state.textContent = 'Unknown. Reopen this menu.';
   }
 }
-access.onchange = () => {
-  if (!access.checked) return update('off');
+function apply(action) {
   const value = duration.value;
-  if (value === 'custom' && !hours.reportValidity()) {
-    access.checked = false;
+  if (!value || (value === 'custom' && !hours.reportValidity())) {
+    access.checked = !!grant;
     return;
   }
   const minutes = value === 'custom' ? hours.valueAsNumber * 60 : Number(value);
-  update('on', minutes === -1 ? -1 : Math.round(minutes * 60000));
-};
+  update(action, minutes === -1 ? -1 : Math.round(minutes * 60000));
+}
+access.onchange = () => access.checked ? apply('on') : update('off');
 chrome.storage.onChanged.addListener((changes) => {
   if (changes.debugUntil && !changes.debugUntil.newValue) update();
 });
