@@ -48,7 +48,7 @@ export default {
       return t.call('archive', {});
     }
     if (turn === 7) {
-      assert(last.isError && /original host only/i.test(text), 'peer excerpts are not local transcripts');
+      assert(last.isError && /only available on the original host/i.test(text), 'peer excerpts are not local transcripts');
       return t.reply('Archive verified.');
     }
     const { path, count } = JSON.parse(text);
