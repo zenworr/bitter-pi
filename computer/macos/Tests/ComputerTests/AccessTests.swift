@@ -30,6 +30,7 @@ import XCTest
                 stopped.append(method)
                 if method == "ax.tree" { throw CancellationError() }
             }
+            if method == "ax.subscribe", !Task.isCancelled { client.listening() }
             return method
         case "cancelled": throw CancellationError()
         case "hang":
@@ -324,7 +325,7 @@ private final class Peer: @unchecked Sendable {
         defer { access.stop("Off") }
         let session = sessions[0], peer = try Peer(socket.path)
         var second: Peer? = try Peer(socket.path)
-        let client = #"{"id":"ae21189b-3114-45f1-b924-6944cc2a285c"}"#
+        let client = #"{"id":"ae21189b-3114-45f1-b924-6944cc2a285c","session":"ffffffff","name":"Worker","project":"demo","host":"dev"}"#
         try await peer.ping(client: client)
         try await second?.ping(client: client)
         let run = try XCTUnwrap(access.monitor.rows.first)
@@ -332,29 +333,62 @@ private final class Peer: @unchecked Sendable {
         let events = #"[{"type":"text","text":"private"},{"type":"wait","ms":1},{"type":"key","keycode":3}]"#
         await peer.send(#"{"id":2,"method":"input","params":{"events":\#(events)}}"# + "\n")
         await fulfillment(of: [session.started!], timeout: 10)
-        for method in ["capabilities", "private.method"] {
+        for method in ["capabilities", "private.method", "ax.private"] {
             await second?.send(#"{"id":3,"method":"\#(method)"}"# + "\n")
             let reply = try await second?.next()
             XCTAssertNotNil(reply?["error"])
         }
+        session.started = expectation(description: "second channel busy")
+        await second?.send(#"{"id":4,"method":"capture"}"# + "\n")
+        await fulfillment(of: [session.started!], timeout: 10)
+        XCTAssertEqual(run.pending, 2)
         session.left = expectation(description: "one channel left")
         second = nil
         await fulfillment(of: [session.left!], timeout: 10)
         session.left = nil
         XCTAssertEqual(access.monitor.rows.map(\.id), [run.id])
-        XCTAssertEqual(run.calls, 2)
+        XCTAssertEqual(run.calls, 4)
+        XCTAssertEqual(run.tooltip, "Worker · demo · dev\nSession ffffffff · Run ae21189b\n1 capture · 2 inputs · 1 accessibility call")
         XCTAssertEqual(run.pending, 1)
-        let active = run.activity(now: Date() + 60)
+        let active = run.activity(now: .now + .seconds(60))
         XCTAssertTrue(active.active)
         XCTAssertEqual(active.action, "Keyboard input")
         XCTAssertEqual(active.age, "now")
         for held in session.held { held.resume() }
         _ = try await peer.next()
         XCTAssertEqual(run.pending, 0)
-        let idle = run.activity(now: Date() + 125)
+        let idle = run.activity(now: .now + .seconds(125))
         XCTAssertFalse(idle.active)
         XCTAssertEqual(idle.action, "Idle")
         XCTAssertEqual(idle.age, "2m ago")
+    }
+
+    func testListeningEndsWithSubscribedChannel() async throws {
+        let access = makeAccess()
+        access.enable(until: nil)
+        defer { access.stop("Off") }
+        let session = sessions[0], peer = try Peer(socket.path)
+        var subscriber: Peer? = try Peer(socket.path)
+        let client = #"{"id":"ae21189b-3114-45f1-b924-6944cc2a285c"}"#
+        try await peer.ping(client: client)
+        try await subscriber?.ping(client: client)
+        session.started = expectation(description: "subscribe")
+        await subscriber?.send(#"{"id":2,"method":"ax.subscribe"}"# + "\n")
+        await fulfillment(of: [session.started!], timeout: 10)
+        for held in session.held { held.resume() }
+        let reply = try await subscriber?.next()
+        XCTAssertEqual(reply?["result"] as? String, "ax.subscribe")
+        let run = try XCTUnwrap(access.monitor.rows.first)
+        let later = ContinuousClock.now + .seconds(60)
+        XCTAssertFalse(run.activity(now: later).active)
+        XCTAssertEqual(run.activity(now: later).action, "Listening")
+        session.left = expectation(description: "subscriber left")
+        subscriber = nil
+        await fulfillment(of: [session.left!], timeout: 10)
+        session.left = nil
+        try await peer.ping()
+        XCTAssertEqual(access.monitor.rows.map(\.id), [run.id])
+        XCTAssertEqual(run.activity(now: later).action, "Idle")
     }
 
     func testMonitorRejectsUnsafeIdentityAndKeepsUnknownClientsSeparate() {
@@ -367,6 +401,11 @@ private final class Peer: @unchecked Sendable {
             }
         }
         XCTAssertEqual(Set(monitor.rows.map(\.id)).count, 8)
+        for alias in ["FFFFFFFA", "fffffff", "fffffffff", "abcdefg0"] {
+            let run = monitor.join(["id": id, "session": alias, "name": "Worker"])
+            XCTAssertTrue(run.tooltip.hasPrefix("Worker\nRun ae21189b\n"))
+            monitor.leave(run)
+        }
         let row = monitor.join(["id": id, "name": "fake\u{202e}name", "project": "/home/demo", "host": "a\nb"])
         XCTAssertEqual([row.name, row.project, row.host], ["Unknown client", "", ""])
         monitor.leave(row)
@@ -377,7 +416,7 @@ private final class Peer: @unchecked Sendable {
 
     func testMonitorUsesOnlyCoarseActionLabels() throws {
         let monitor = Monitor()
-        let row = monitor.join(nil)
+        let row = monitor.join(["session": "ffffffff"])
         for (method, events, label) in [
             ("capture", [], "Capturing screen"),
             ("ax.subscribe", [], "Listening"),
@@ -395,6 +434,7 @@ private final class Peer: @unchecked Sendable {
             row.finish(key)
             XCTAssertEqual(row.activity().action, label)
         }
+        XCTAssertEqual(row.tooltip, "Unknown client\n1 capture · 3 inputs · 3 accessibility calls")
     }
 
     func testMonitorKeepsConnectionOrderDuringChurn() {

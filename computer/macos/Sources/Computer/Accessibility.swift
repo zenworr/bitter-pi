@@ -76,12 +76,14 @@ final class Targets: @unchecked Sendable {
 
 extension Targets {
     /// Register one notification at a time, so none follows the end of access. Returns those that failed.
+    @MainActor
     func register(_ notifications: [String], _ element: AXUIElement, _ lease: Lease,
-                  add: @escaping (String) -> AXError) async throws -> [(String, AXError)] {
+                  registered: () -> Void = {}, add: @escaping (String) -> AXError) async throws -> [(String, AXError)] {
         var failures: [(String, AXError)] = []
         for name in notifications {
             let error = try await run(element, lease) { try bulkCall { add(name) } }
-            if error != .success, error != .notificationAlreadyRegistered { failures.append((name, error)) }
+            if error == .success || error == .notificationAlreadyRegistered { registered() }
+            else { failures.append((name, error)) }
         }
         return failures
     }
@@ -443,7 +445,7 @@ struct AXTree {
         let observer = observation.observer
         // Unretained: closing the observation on the main thread ends its callbacks first.
         let context = Unmanaged.passUnretained(observation).toOpaque()
-        let failures = try await targets.register(notifications, element, client.lease) {
+        let failures = try await targets.register(notifications, element, client.lease, registered: client.listening) {
             AXObserverAddNotification(observer, element, $0 as CFString, context)
         }
         if failures.count == notifications.count { try verify(failures[0].1) }

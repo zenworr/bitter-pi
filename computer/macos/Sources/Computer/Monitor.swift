@@ -52,18 +52,22 @@ import Foundation
     fileprivate let wire: UUID?
     fileprivate var connections = 1
     private weak var monitor: Monitor?
+    private let identifiers: String
+    private var listeners: Set<ObjectIdentifier> = []
+    private var captures = 0, inputs = 0
     private var running: [Int: String] = [:]
     private var last = "Idle"
-    private var updated = Date()
+    private var updated = ContinuousClock.now
     private(set) var calls = 0
     var pending: Int { running.count }
 
     fileprivate init(_ monitor: Monitor, _ wire: UUID?, _ metadata: [String: Any]?) {
         func label(_ key: String, fallback: String = "") -> String {
-            guard let value = metadata?[key] as? String else { return fallback }
+            guard let value = metadata?[key] as? String, value.utf16.prefix(1025).count <= 1024 else { return fallback }
             let unsafe = CharacterSet.controlCharacters.union(.newlines).union(CharacterSet(charactersIn: "/\\"))
             guard value.rangeOfCharacter(from: unsafe) == nil else { return fallback }
-            let short = String(value.trimmingCharacters(in: .whitespaces).unicodeScalars.prefix(64))
+            let trimmed = value.trimmingCharacters(in: .whitespaces)
+            let short = String(trimmed.unicodeScalars.prefix(64)).trimmingCharacters(in: .whitespaces)
             return short.isEmpty ? fallback : short
         }
         self.monitor = monitor
@@ -71,10 +75,39 @@ import Foundation
         name = label("name", fallback: "Unknown client")
         project = label("project")
         host = label("host")
+        let session = metadata?["session"] as? String ?? ""
+        let valid = session.utf8.count == 8 && session.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+        let run = wire.map { "Run \($0.uuidString.lowercased().prefix(8))" } ?? ""
+        identifiers = valid ? "Session \(session) · \(run)" : run
+    }
+
+    var tooltip: String {
+        func count(_ n: Int, _ unit: String) -> String { "\(n) \(unit)" + (n == 1 ? "" : "s") }
+        let who = [name, project, host].filter { !$0.isEmpty }.joined(separator: " · ")
+        let counts = [count(captures, "capture"), count(inputs, "input"),
+                      count(calls - captures - inputs, "accessibility call")].joined(separator: " · ")
+        return [who, identifiers, counts].filter { !$0.isEmpty }.joined(separator: "\n")
+    }
+
+    func listening(_ client: Client, _ enabled: Bool) {
+        if enabled { listeners.insert(ObjectIdentifier(client)) }
+        else { listeners.remove(ObjectIdentifier(client)) }
+        monitor?.changed()
     }
 
     func start(_ request: Request) -> Int? {
-        guard let action = request.action else { return nil }
+        let action: String
+        switch request.method {
+        case "ping", "capabilities", "cancel": return nil
+        case "capture":
+            captures += 1
+            action = "Capturing screen"
+        case "ax.subscribe": action = "Listening"
+        case let method where method.hasPrefix("ax.") || method.hasPrefix("AX"): action = "Accessibility"
+        default:
+            inputs += 1
+            action = request.inputAction
+        }
         calls += 1
         running[calls] = action
         monitor?.changed()
@@ -84,39 +117,32 @@ import Foundation
     func finish(_ key: Int?) {
         guard let key, let action = running.removeValue(forKey: key) else { return }
         last = action
-        updated = Date()
+        updated = .now
         monitor?.changed()
     }
 
-    func activity(now: Date = Date()) -> (active: Bool, action: String, age: String) {
+    func activity(now: ContinuousClock.Instant = .now) -> (active: Bool, action: String, age: String) {
         if let key = running.keys.max(), let action = running[key] { return (true, action, "now") }
-        let seconds = Int(now.timeIntervalSince(updated))
+        let seconds = updated.duration(to: now).components.seconds
         if seconds < 2 { return (calls > 0, last, "now") }
         let age = seconds < 60 ? "\(seconds)s" : seconds < 3600 ? "\(seconds / 60)m" : "\(seconds / 3600)h"
-        return (false, "Idle", age + " ago")
+        return (false, listeners.isEmpty ? "Idle" : "Listening", age + " ago")
     }
 }
 
 private extension Request {
-    var action: String? {
-        switch method {
-        case "ping", "capabilities", "cancel": return nil
-        case "capture": return "Capturing screen"
-        case "ax.subscribe": return "Listening"
-        case _ where method.hasPrefix("ax.") || method.hasPrefix("AX"): return "Accessibility"
-        case "input":
-            var keyboard = false, pointer = false
-            for event in params["events"] as? [[String: Any]] ?? [] {
-                switch event["type"] as? String {
-                case "key", "text": keyboard = true
-                case "move", "button", "scroll": pointer = true
-                case "wait": continue
-                default: return "Desktop input"
-                }
+    var inputAction: String {
+        guard method == "input", let events = params["events"] as? [[String: Any]] else { return "Desktop input" }
+        var keyboard = false, pointer = false
+        for event in events {
+            switch event["type"] as? String {
+            case "key", "text": keyboard = true
+            case "move", "button", "scroll": pointer = true
+            case "wait": continue
+            default: return "Desktop input"
             }
-            if keyboard != pointer { return keyboard ? "Keyboard input" : "Pointer input" }
-            return "Desktop input"
-        default: return "Desktop input"
         }
+        if keyboard == pointer { return "Desktop input" }
+        return keyboard ? "Keyboard input" : "Pointer input"
     }
 }

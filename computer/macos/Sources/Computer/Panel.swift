@@ -160,37 +160,38 @@ struct Panel: View {
     }
 }
 
-private struct Agents: View {
-    /// Three rows fit in the list's height. More scroll.
-    private static let fit = 3
+private enum AgentFocus: Hashable {
+    case heading, disconnect(UUID)
+}
 
+private struct Agents: View {
+    @FocusState private var focus: AgentFocus?
     /// Each refresh updates the ages.
     @ObservedObject var access: Access
     @ObservedObject var monitor: Monitor
 
     var body: some View {
         let rows = monitor.rows
-        let now = Date()
+        let now = ContinuousClock.now
         VStack(alignment: .leading, spacing: 8) {
             Text(rows.isEmpty ? "No agents connected" : rows.count == 1 ? "1 agent connected"
                 : "\(rows.count) agents connected")
                 .font(.system(size: 14, weight: .semibold)).accessibilityAddTraits(.isHeader)
+                .focusable().focused($focus, equals: .heading)
             if !rows.isEmpty {
-                if rows.count > Self.fit {
-                    ScrollView { list(rows, now) }.frame(height: 200)
-                } else {
-                    list(rows, now)
+                ScrollView {
+                    LazyVStack(spacing: 0) {
+                        ForEach(rows) { usage in
+                            AgentRow(usage: usage, now: now, focus: $focus) {
+                                focus = .heading
+                                access.disconnect(usage.id)
+                            }
+                        }
+                    }
                 }
+                .frame(height: rows.count > 3 ? 168 : CGFloat(rows.count * 67))
                 Text("Clients identify themselves and can reconnect.")
                     .font(.system(size: 12)).foregroundStyle(Palette.muted)
-            }
-        }
-    }
-
-    private func list(_ rows: [Usage], _ now: Date) -> some View {
-        VStack(spacing: 0) {
-            ForEach(rows, id: \.id) { usage in
-                AgentRow(usage: usage, now: now) { access.disconnect(usage.id) }
             }
         }
     }
@@ -199,13 +200,14 @@ private struct Agents: View {
 @MainActor private struct AgentRow: View {
     let usage: Usage
     /// Usage changes in place, so a new time is what redraws the row.
-    let now: Date
+    let now: ContinuousClock.Instant
+    @FocusState.Binding var focus: AgentFocus?
     let disconnect: () -> Void
-    @FocusState private var focused: Bool
 
     var body: some View {
         let activity = usage.activity(now: now)
         let identity = usage.project.isEmpty ? usage.name : "\(usage.name) · \(usage.project)"
+        let tooltip = Text(verbatim: usage.tooltip)
         let count = usage.calls == 1 ? "1 action" : "\(usage.calls) actions"
         VStack(alignment: .leading, spacing: 0) {
             Palette.divider.frame(height: 1).padding(.bottom, 8)
@@ -215,18 +217,24 @@ private struct Agents: View {
                     .frame(width: 8, height: 8).accessibilityHidden(true)
                 // Clients choose these labels, so show them verbatim.
                 Text(verbatim: identity).font(.system(size: 13, weight: .semibold))
-                    .lineLimit(1).truncationMode(.tail).help(Text(verbatim: identity))
+                    .lineLimit(1).truncationMode(.tail).help(tooltip).accessibilityLabel(tooltip)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 Button(action: disconnect) {
                     Text("Disconnect").font(.system(size: 12, weight: .semibold)).foregroundStyle(Palette.accent)
                         .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain).focused($focused).focusEffectDisabled()
+                .buttonStyle(.plain).focused($focus, equals: .disconnect(usage.id)).focusEffectDisabled()
                 .overlay {
-                    if focused { RoundedRectangle(cornerRadius: 3).stroke(Palette.accent, lineWidth: 2).padding(-3) }
+                    if focus == .disconnect(usage.id) {
+                        RoundedRectangle(cornerRadius: 3).stroke(Palette.accent, lineWidth: 2).padding(-3)
+                    }
                 }
                 .fixedSize()
                 .accessibilityLabel(Text(verbatim: "Disconnect \(identity)"))
+                .accessibilityHint(tooltip)
+                .onDisappear {
+                    if focus == .disconnect(usage.id) { focus = .heading }
+                }
             }
             .frame(height: 17)
             HStack(spacing: 8) {
@@ -236,7 +244,7 @@ private struct Agents: View {
             .font(.system(size: 13)).frame(height: 17).padding(.leading, 16)
             Text(verbatim: usage.host.isEmpty ? count : "\(usage.host) · \(count)")
                 .font(.system(size: 12)).monospacedDigit().foregroundStyle(Palette.muted)
-                .lineLimit(1).truncationMode(.tail).frame(height: 16).padding(.leading, 16)
+                .lineLimit(1).truncationMode(.middle).frame(height: 16).padding(.leading, 16)
         }
         .padding(.bottom, 8)
         // Room for the focus ring, which the scroll view would otherwise clip.

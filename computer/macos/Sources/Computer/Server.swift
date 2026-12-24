@@ -99,6 +99,10 @@ private func prepare(_ fd: Int32) {
         reader.resume()
     }
 
+    func listening() {
+        if active { usage?.listening(self, true) }
+    }
+
     /// Send an event unless access has ended.
     func event(_ method: String, _ params: [String: Any]) {
         guard active, (try? lease.check()) != nil, (try? check()) != nil else { return }
@@ -222,6 +226,7 @@ private func prepare(_ fd: Int32) {
         }
         tasks.removeAll()
         session.release(self)
+        usage?.listening(self, false)
     }
 
     private func send(_ data: Data) {
