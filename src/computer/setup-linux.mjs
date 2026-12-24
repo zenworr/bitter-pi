@@ -158,6 +158,7 @@ export async function linuxSetup(action) {
   } finally {
     rmSync(temp, { recursive: true });
   }
-  if (!current && busy) return 'Bitter Computer is open, but an update is waiting. Choose Quit in the app, then run this command again to update.';
-  return `Bitter Computer is ${current ? '' : installed ? 'updated and ' : 'installed and '}open. Its window shows whether access is on.`;
+  const request = 'Asked Bitter Computer to show its window.';
+  if (!current && busy) return request + ' An update is waiting. Choose Quit in the app, then run this command again to update.';
+  return (current ? '' : installed ? 'Updated. ' : 'Installed. ') + request + ' Check the switch for access status.';
 }
