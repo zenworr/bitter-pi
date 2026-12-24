@@ -10,6 +10,7 @@ import {
 import {
   convertToLlm,
   DEFAULT_COMPACTION_SETTINGS,
+  SettingsManager,
   sessionEntryToContextMessages,
   type CompactionEntry,
   type ContextWithSystemEvent,
@@ -33,6 +34,7 @@ type Request = {
   model?: string;
   api?: string;
   frames?: { message: Turn }[];
+  tools?: (string | { name?: string })[];
   messages?: Turn[];
   betas?: string[];
   input?: Input;
@@ -99,9 +101,11 @@ function isUser(item: object): item is User {
 
 // Signed changes must be replayed verbatim. Keep Pi's text if the current
 // loadout cannot substantiate the references, removals or inline definitions.
-function compatible(pi: ExtensionAPI, block: Block) {
+function compatible({ tools }: Request, block: Block) {
   if (!block.tool_changes?.length) return true;
-  const active = new Set(pi.getActiveTools());
+  // Active tools may be callable only through Code Mode. Check the actual declarations.
+  if (!Array.isArray(tools)) return false;
+  const active = new Set(tools.map(t => typeof t === 'string' ? t : t?.name));
   return block.tool_changes.every(({ type, tool }) =>
     type === 'tool_addition' && tool?.name && (!tool.server_name || tool.server_name === 'pi') &&
     active.has(tool.name.replace(/^mcp__pi__/, '')));
@@ -122,7 +126,7 @@ export function rejected(message: AssistantMessage, saved: Details) {
 }
 
 // Match Pi's summary, not a user message another extension may have prepended.
-export function restore(pi: ExtensionAPI, payload: unknown, model: Model<Api>, saved: ReturnType<typeof checkpoint>) {
+export function restore(ctx: ExtensionContext, payload: unknown, model: Model<Api>, saved: ReturnType<typeof checkpoint>) {
   if (!saved || saved.disabled || saved.native !== route(model)) return;
   if (!payload || typeof payload !== 'object') return 'item' in saved.window ? false : undefined;
   const body = payload as Request;
@@ -131,7 +135,7 @@ export function restore(pi: ExtensionAPI, payload: unknown, model: Model<Api>, s
   const { window, text } = saved;
   if ('block' in window) {
     const content = (api === model.api ? frames?.[0]?.message : messages?.[0])?.content;
-    if (content?.[0]?.text !== text || !compatible(pi, window.block)) return;
+    if (content?.[0]?.text !== text || !nativeModel(ctx) || !compatible(body, window.block)) return;
     content[0] = window.block;
     if (messages) addCompactionBeta(body);
     return saved;
@@ -191,14 +195,19 @@ function recentUsers(messages: Messages, previous: User[], budget: number) {
 const handoffPrompt =
   'Write a concise handoff so another agent can continue without the original conversation. Preserve exact details, what is uncertain, and what the user still expects. Do not execute tasks.';
 
+type Operation = Pick<ExtensionAPI, 'appendUsage'> & { signal: AbortSignal };
+
 async function request(
   pi: ExtensionAPI,
+  op: Operation,
   ctx: ExtensionContext,
   model: Model<Api>,
   messages: Message[],
   options: SimpleStreamOptions,
 ) {
-  options.signal?.throwIfAborted();
+  op.signal.throwIfAborted();
+  const { httpIdleTimeoutMs, retry } = pi.getSettings();
+  const idle = SettingsManager.inMemory({ httpIdleTimeoutMs }).getHttpIdleTimeoutMs();
   const expected = route(model);
   let finalUsage: Partial<Iteration> | undefined;
   let iterations: Iteration[] | undefined;
@@ -207,11 +216,14 @@ async function request(
     { messages },
     {
       transport: 'sse',
+      signal: op.signal,
+      // Match Pi's stream options, including the disabled idle timeout.
+      timeoutMs: retry?.provider?.timeoutMs ?? (idle === 0 ? 2147483647 : idle),
       maxRetries: 0,
       disableContinuation: true,
       ...options,
       onPayload(payload, target) {
-        options.signal?.throwIfAborted();
+        op.signal.throwIfAborted();
         const wireModel = (payload as Request).model;
         if (route(target) !== expected || (wireModel !== undefined && wireModel !== model.id))
           throw new Error('Checkpoint route changed');
@@ -228,7 +240,6 @@ async function request(
     },
   );
   const result = await stream.result();
-  options.signal?.throwIfAborted();
   const { usage, provider } = result;
   const id = result.responseModel ?? result.model;
   // Pi 1.10 stops processing the compaction message_delta at its unknown stop
@@ -259,8 +270,9 @@ async function request(
       model.compat.allowedFallbackModels?.find(m => m.provider === provider && m.model === id)?.cost;
     calculateCost(cost ? { ...model, id, cost } : model, usage);
   }
-  if (usage.totalTokens) pi.appendUsage({ kind: 'native-compaction', provider, model: id, usage });
-  if (provider !== model.provider || result.api !== model.api || result.model !== model.id || id !== model.id || route(model) !== expected)
+  if (usage.totalTokens) op.appendUsage({ kind: 'native-compaction', provider, model: id, usage });
+  op.signal.throwIfAborted();
+  if (provider !== model.provider || result.api !== model.api || result.model !== model.id || route(model) !== expected)
     throw new Error('Checkpoint route changed');
   return result;
 }
@@ -270,7 +282,7 @@ export async function handoff(
   pi: ExtensionAPI,
   ctx: ExtensionContext,
   { native, window }: NonNullable<ReturnType<typeof checkpoint>>,
-  signal?: AbortSignal,
+  op: Operation,
 ) {
   const [provider, , , id] = JSON.parse(native);
   if (provider !== 'openai-codex' && provider !== 'openai') throw new Error('Unknown checkpoint provider');
@@ -280,11 +292,11 @@ export async function handoff(
   if (!ctx.modelRegistry.hasConfiguredAuth(model)) return;
   const result = await request(
     pi,
+    op,
     ctx,
     model,
     [{ role: 'user', timestamp: Date.now(), content: handoffPrompt }],
     {
-      signal,
       reasoning: 'low',
       onPayload(payload) {
         const body = payload as Request;
@@ -293,6 +305,7 @@ export async function handoff(
       },
     },
   );
+  if (result.responseModel !== undefined && result.responseModel !== model.id) throw new Error('Checkpoint route changed');
   if (rejected(result, { native, window })) return { rejected: result.errorMessage };
   const summary = contentText(result.content, '').trim();
   if (result.stopReason !== 'stop' || !readable(summary) || result.content.some((c) => c.type === 'toolCall'))
@@ -307,7 +320,7 @@ export async function compact(
   messages: Messages,
   previous: ReturnType<typeof checkpoint>,
   keep: number,
-  signal: AbortSignal,
+  op: Operation,
 ) {
   let item: Item | undefined;
   let block: Block | undefined;
@@ -319,13 +332,12 @@ export async function compact(
   const allowance = Math.min(2 * keep, DEFAULT_COMPACTION_SETTINGS.keepRecentTokens, Math.floor(model.contextWindow / 10));
   const users = keep > 0 && (model.provider === 'openai' || model.provider === 'openai-codex')
     ? recentUsers(prefix, earlier, Math.max(keep, allowance)) : [];
-  const result = await request(pi, ctx, model, convertToLlm(prefix), {
-    signal,
+  const result = await request(pi, op, ctx, model, convertToLlm(prefix), {
     reasoning: ctx.thinkingLevel === 'off' ? undefined : ctx.thinkingLevel,
     sessionId: ctx.sessionManager.getSessionId(),
     onPayload(payload) {
       const body = payload as Request;
-      inserted = restore(pi, payload, model, previous);
+      inserted = restore(ctx, payload, model, previous);
       if (inserted === false) throw new Error('Missing checkpoint position');
       if (body.messages) addCompactionBeta(body);
       if (body.frames || body.messages) return { ...body, compaction: { type: 'summarize' } };
@@ -356,12 +368,12 @@ export async function compact(
       if (response?.status === 'completed' && response.output?.length === 1) item = response.output[0];
     },
   });
-  if (billingStop(result)) {
-    ctx.abort(); // Cancelling only the compaction still allows the active tool loop to continue.
-    ctx.ui.notify(result.errorMessage!, 'error');
-    return { cancel: true as const };
-  }
-  if (inserted && rejected(result, inserted)) return { rejected: true as const };
+  if (billingStop(result)) throw new Error(result.errorMessage);
+  const routed = result.responseModel !== undefined && result.responseModel !== model.id;
+  if (!routed && inserted && rejected(result, inserted)) return { rejected: result.errorMessage! };
+  if (result.stopReason === 'aborted' || (result.stopReason === 'error' && result.rawStopReason !== 'compaction'))
+    throw new Error(result.errorMessage || `Provider returned ${result.stopReason}`);
+  if (routed) return { routed: `Compaction answered by ${result.responseModel} instead of ${model.id}` };
   const native = route(model);
   // Pi 1.10 reports Anthropic's compaction stop reason as an error.
   if (result.rawStopReason === 'compaction') {

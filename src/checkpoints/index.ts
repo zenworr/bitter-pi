@@ -76,19 +76,22 @@ function matches(saved: Checkpoint | null, summary?: string) {
 }
 
 // Only inspect new entries. Ordinary turns can follow the snapshot, but edits,
-// another cut, system changes or leaving the branch invalidate its prefix.
-function unchanged(sm: ExtensionContext['sessionManager'], anchor: string, allowSystem = false) {
-  if (sm.getLeafId() === anchor) return true;
+// another cut, route changes or leaving the branch invalidate its prefix.
+function changesSince(sm: ExtensionContext['sessionManager'], anchor: string, allowSystem = false, cut?: string) {
+  if (sm.getLeafId() === anchor) return;
+  let modelChanged = false;
   for (const e of ancestors(sm)) {
-    if (e.id === anchor) return true;
+    if (e.id === anchor) return modelChanged ? 'model' : undefined;
+    // Same-ID endpoint switches are persisted but do not emit model_select.
+    if (e.type === 'model_change') modelChanged = true;
     if (
-      e.type === 'compaction' ||
+      (e.type === 'compaction' && e.id !== cut) ||
       e.type === 'context_edit' ||
       (!allowSystem && e.type === 'message' && e.message.role === 'system')
     )
-      return false;
+      return 'branch';
   }
-  return false;
+  return 'branch';
 }
 
 // Pi's transcript may refer to extensions that disappeared or changed schema.
@@ -117,12 +120,13 @@ function projectTools(registry: ToolInfo[], messages: Messages, all = messages, 
   }
 }
 
+type Loadout = { hiddenTools: string[]; forceSystemPrompt?: string };
 function nativePrefix(
   pi: ExtensionAPI,
   path: SessionEntry[],
   keep: number,
   previousSummary?: string,
-  hidden?: string[],
+  loadout?: Loadout,
 ) {
   // Project only the active range, not months of archived messages.
   const last = path.findLast(e => e.type === 'compaction');
@@ -149,14 +153,19 @@ function nativePrefix(
   // Pi already flattened the projection. Count back over the short retained tail.
   let end = all.length;
   for (let i = cut; i < entries.length; i++) end -= entries[i].messages.length;
-  const prefix = all.slice(0, end);
+  let prefix = all.slice(0, end);
   if (!prefix.some((m) => m.role === 'user' || m.role === 'toolResult')) return;
 
+  // Pi projects a forced prompt onto one head without recording it in the journal.
+  if (loadout?.forceSystemPrompt !== undefined) {
+    prefix = prefix.filter(m => m.role !== 'system');
+    prefix.unshift({ role: 'system', content: loadout.forceSystemPrompt, timestamp: Date.now() });
+  }
   const system = prefix.some(m => m.role === 'system');
   const registry = system || summary ? pi.getAllTools() : [];
   if (system) {
     const active = new Set(pi.getActiveTools());
-    for (const name of hidden ?? []) active.delete(name);
+    for (const name of loadout?.hiddenTools ?? []) active.delete(name);
     projectTools(registry, prefix, all, active);
   }
   // Agents can provide history(id) without access to the current branch.
@@ -164,6 +173,8 @@ function nativePrefix(
     addHistoryNote(pi, prefix);
   return { messages: prefix, firstKeptEntryId: entries[cut].sourceEntry.id };
 }
+
+const invalidBranch = 'Native checkpoint unavailable on this branch. Use /tree to resume before this compaction.';
 
 function unavailable(error?: Error) {
   const reason = error ? `: ${error.message}\n` : '. ';
@@ -174,15 +185,17 @@ function unavailable(error?: Error) {
 // session manager outlives this module, so carry that turn's route and branch over.
 // A prompt can start during the reload; its turn must not inherit them.
 const key = Symbol.for('bitter-pi:checkpoints:reload');
-const turns: WeakMap<object, { route?: string; leaf: string | null; end: string | null }> = Reflect.get(process, key) ?? new WeakMap();
+type Turn = { route?: string; leaf: string | null; end: string | null; loadout?: Loadout };
+const turns: WeakMap<object, Turn> = Reflect.get(process, key) ?? new WeakMap();
 Reflect.set(process, key, turns);
 
 export default function checkpoints(pi: ExtensionAPI) {
   // Pi applies loadout visibility (e.g. Code Mode only) after context hooks,
   // not in the stored transcript used by a direct compaction request.
-  let hidden: string[] | undefined;
+  let loadout: Loadout | undefined;
   pi.on('before_agent_start', ({ systemPromptOptions }) => {
-    hidden = systemPromptOptions.hiddenTools;
+    // Pi finalizes this object after all before_agent_start listeners return.
+    loadout = systemPromptOptions;
   });
   let active: Replay | undefined;
   let lifetime = new AbortController();
@@ -203,14 +216,15 @@ export default function checkpoints(pi: ExtensionAPI) {
     cancel();
     active = undefined;
   }
-  function resetBranch() {
-    hidden = undefined;
+  pi.on('session_tree', reset);
+  pi.on('session_compact', ({ fromExtension, reason }, ctx) => {
     reset();
-  }
-  pi.on('session_start', resetBranch);
-  pi.on('session_tree', resetBranch);
-  pi.on('session_compact', ({ fromExtension }, ctx) => {
-    reset();
+    // Pi checks a virtual model's physical threshold after turn_start and
+    // rebuilds the request. Accept just that text cut on the prepared branch.
+    if (!fromExtension && reason === 'threshold' && ctx.model?.api === 'pi-virtual' && preparedLeaf) {
+      const cut = ctx.sessionManager.getLeafEntry();
+      if (cut?.type === 'compaction' && !changesSince(ctx.sessionManager, preparedLeaf, true, cut.id)) preparedLeaf = cut.id;
+    }
     if (!fromExtension) return;
     // Pi finds the event's entry by summary, which every encrypted checkpoint shares.
     for (const e of ancestors(ctx.sessionManager)) {
@@ -219,8 +233,16 @@ export default function checkpoints(pi: ExtensionAPI) {
       return;
     }
   });
-  pi.on('session_shutdown', cancel);
-  pi.on('model_select', cancel);
+  let owner = {};
+  function close() {
+    owner = {};
+    cancel();
+  }
+  pi.on('session_shutdown', close);
+  pi.on('model_select', () => {
+    turnRoute = undefined;
+    cancel();
+  });
 
   function changed(ctx: ExtensionContext, id: string, state: 'saved' | 'summarized') {
     pi.events.emit('bitter-pi:checkpoints:changed', { sessionId: ctx.sessionManager.getSessionId(), id, state });
@@ -235,9 +257,18 @@ export default function checkpoints(pi: ExtensionAPI) {
   // A disposed SDK session need not emit session_shutdown. Never let a late
   // response publish a handoff or commit a cut after disposal or navigation.
   function operation(ctx: ExtensionContext, signal?: AbortSignal) {
-    const controller = lifetime;
-    const release = onDispose(pi, ctx.sessionManager.getSessionId(), () => controller.abort());
-    return { signal: signal ? AbortSignal.any([controller.signal, signal]) : controller.signal, release };
+    const session = owner, sm = ctx.sessionManager;
+    const id = sm.getSessionId(), leaf = sm.getLeafId();
+    const release = onDispose(pi, id, close);
+    // A cancelled request can still report usage. Pi can only append it to
+    // the selected branch, never to the original branch while it is inactive.
+    const appendUsage: ExtensionAPI['appendUsage'] = record => {
+      if (session !== owner || sm.getSessionId() !== id) return;
+      for (const e of ancestors(sm)) {
+        if (e.id === leaf) return pi.appendUsage(record);
+      }
+    };
+    return { signal: signal ? AbortSignal.any([lifetime.signal, signal]) : lifetime.signal, appendUsage, release };
   }
 
   // Share work only between readers of the same branch snapshot.
@@ -250,7 +281,7 @@ export default function checkpoints(pi: ExtensionAPI) {
     // Escape can be followed by a resubmission before the cancelled transport settles.
     const op = operation(ctx, signal);
     ctx.ui.setWorkingMessage('Summarizing native checkpoint…');
-    const task = generate(ctx, saved, op.signal).finally(() => {
+    const task = generate(ctx, saved, op).finally(() => {
       op.release();
       if (pending.get(saved)?.task !== task) return;
       pending.delete(saved);
@@ -259,11 +290,11 @@ export default function checkpoints(pi: ExtensionAPI) {
     pending.set(saved, { signal: op.signal, task });
     return task;
   }
-  async function generate(ctx: ExtensionContext, saved: Checkpoint, signal: AbortSignal) {
+  async function generate(ctx: ExtensionContext, saved: Checkpoint, op: ReturnType<typeof operation>) {
     const target = ctx.model && route(ctx.model);
     try {
-      const summary = await handoff(pi, ctx, saved, signal);
-      if (signal.aborted || !ctx.model || route(ctx.model) !== target || current(ctx) !== saved) return;
+      const summary = await handoff(pi, ctx, saved, op);
+      if (op.signal.aborted || !ctx.model || route(ctx.model) !== target || current(ctx) !== saved) return;
       if (!summary) return;
       if (typeof summary !== 'string') {
         pi.appendEntry(rejectedType, { id: saved.id });
@@ -288,7 +319,9 @@ export default function checkpoints(pi: ExtensionAPI) {
     return true;
   }
   function branchChanged(ctx: ExtensionContext) {
-    if (!preparedLeaf || unchanged(ctx.sessionManager, preparedLeaf, true)) return false;
+    const change = preparedLeaf && changesSince(ctx.sessionManager, preparedLeaf, true);
+    if (change === 'model') turnRoute = undefined;
+    if (change !== 'branch') return false;
     ctx.ui.notify('Branch changed during request preparation. Retry on the selected branch.', 'warning');
     ctx.abort();
     return true;
@@ -307,30 +340,36 @@ export default function checkpoints(pi: ExtensionAPI) {
     if (refresh) projectTools(pi.getAllTools(), messages);
     const saved = current(ctx);
     if (saved === false || !matches(saved, message?.summary) || (saved && !ctx.model)) {
-      ctx.ui.notify(unavailable(), 'error');
+      ctx.ui.notify(invalidBranch, 'error');
       return ctx.abort();
     }
     if (!saved || !message || !ctx.model || (ctx.signal && routeChanged(ctx))) return;
     if (!('item' in saved.window)) return;
     if (saved.disabled || saved.native !== route(ctx.model)) {
+      const controller = lifetime;
       const summary = await portable(ctx, saved, ctx.signal);
       if (typeof summary !== 'string') {
-        if (!ctx.signal?.aborted) ctx.ui.notify(unavailable(summary), 'error');
+        if (!controller.signal.aborted && !ctx.signal?.aborted) ctx.ui.notify(unavailable(summary), 'error');
         return ctx.abort();
       }
       message.summary = summary;
     }
   });
-  pi.on('agent_settled', clearRetry);
+  pi.on('agent_settled', () => {
+    clearRetry();
+    if (loadout) loadout = { hiddenTools: loadout.hiddenTools };
+  });
   pi.on('session_shutdown', ({ reason }, ctx) => {
     if (reason !== 'reload') return;
-    turns.set(ctx.sessionManager, { route: turnRoute, leaf: preparedLeaf, end: ctx.sessionManager.getLeafId() });
+    turns.set(ctx.sessionManager, { route: turnRoute, leaf: preparedLeaf, end: ctx.sessionManager.getLeafId(), loadout });
   });
   pi.on('session_start', ({ reason }, ctx) => {
+    reset();
+    loadout = undefined;
     const turn = turns.get(ctx.sessionManager);
     turns.delete(ctx.sessionManager);
     if (reason === 'reload' && turn && !ctx.signal && turn.end === ctx.sessionManager.getLeafId())
-      ({ route: turnRoute, leaf: preparedLeaf } = turn);
+      ({ route: turnRoute, leaf: preparedLeaf, loadout } = turn);
   });
   pi.on('turn_start', (_, ctx) => {
     inserted = undefined;
@@ -341,11 +380,11 @@ export default function checkpoints(pi: ExtensionAPI) {
     if (!ctx.model || ctx.signal?.aborted || branchChanged(ctx)) return;
     const saved = current(ctx);
     if (saved === false) {
-      ctx.ui.notify(unavailable(), 'error');
+      ctx.ui.notify(invalidBranch, 'error');
       return ctx.abort();
     }
     if (!saved || routeChanged(ctx)) return;
-    const sent = restore(pi, payload, ctx.model, saved);
+    const sent = restore(ctx, payload, ctx.model, saved);
     if (sent === false) {
       ctx.ui.notify('Checkpoint position changed. Cannot send an incomplete request.', 'error');
       return ctx.abort();
@@ -402,8 +441,10 @@ export default function checkpoints(pi: ExtensionAPI) {
     // Pi checks the threshold before it allows the failed turn to settle.
     if (reason === 'threshold' && offRetry && inserted) return { cancel: true };
     if (signal.aborted) return { cancel: true };
-    function stop(error?: Error) {
-      if (!signal.aborted) ctx.ui.notify(unavailable(error), 'error');
+    const controller = lifetime;
+    function stop(message = invalidBranch) {
+      if (controller.signal.aborted) return { cancel: true };
+      if (!signal.aborted) ctx.ui.notify(message, 'error');
       // Cancelling just pre-prompt compaction lets the same prompt request a second handoff.
       if (reason !== 'manual') ctx.abort();
       return { cancel: true };
@@ -414,12 +455,12 @@ export default function checkpoints(pi: ExtensionAPI) {
     if (!anchor || saved === false || !matches(saved, preparation.previousSummary)) return stop();
 
     const op = operation(ctx, signal);
-    const valid = () => !op.signal.aborted && unchanged(ctx.sessionManager, anchor);
+    const valid = () => !op.signal.aborted && !changesSince(ctx.sessionManager, anchor);
     // Pi's text summarizer reads preparation directly, not the context hook.
     async function prepareText() {
       if (!saved || preparation.previousSummary !== deferred) return;
       const summary = await portable(ctx, saved, op.signal);
-      if (typeof summary !== 'string') return stop(summary);
+      if (typeof summary !== 'string') return stop(unavailable(summary));
       if (!valid()) return stop();
       preparation.previousSummary = summary;
     }
@@ -433,23 +474,25 @@ export default function checkpoints(pi: ExtensionAPI) {
         if (!valid() || !ctx.model || route(ctx.model) !== route(model)) return { cancel: true };
       }
       const keep = preparation.settings.keepRecentTokens;
-      const prefix = nativePrefix(pi, event.branchEntries, keep, preparation.previousSummary, hidden);
+      const prefix = nativePrefix(pi, event.branchEntries, keep, preparation.previousSummary, loadout);
       if (!prefix) return await prepareText();
-      const value = await compact(pi, ctx, model, prefix.messages, replay, keep, op.signal);
-      if (!valid() || !ctx.model || route(ctx.model) !== route(model) || value?.cancel) return { cancel: true };
-      if (!value || 'rejected' in value) {
+      const value = await compact(pi, ctx, model, prefix.messages, replay, keep, op);
+      if (!valid() || !ctx.model || route(ctx.model) !== route(model)) return { cancel: true };
+      if (!value?.details) {
+        if (value?.routed && saved) return stop(value.routed);
         if (value?.rejected && saved) {
           pi.appendEntry(rejectedType, { id: saved.id });
-          if (!readable(saved.summary)) return stop();
+          if (!readable(saved.summary)) return stop(`${value.rejected} No saved text summary is available. Use /tree to resume before this compaction.`);
         }
-        ctx.ui.notify('Native compaction unavailable; using Pi summary.', 'warning');
+        const reason = value?.rejected || value?.routed || 'Native compaction unavailable';
+        ctx.ui.notify(`${reason}; using Pi summary.`, 'warning');
         return await prepareText();
       }
       return { compaction: { ...value, firstKeptEntryId: prefix.firstKeptEntryId, tokensBefore: preparation.tokensBefore } };
-    } catch {
+    } catch (error) {
       // Pi logs thrown extension errors and otherwise proceeds with its default
       // summarizer, which must never see a placeholder or an unverified route.
-      return stop();
+      return stop(`Native compaction failed: ${error instanceof Error ? error.message : String(error)}`);
     } finally {
       op.release();
     }

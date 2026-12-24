@@ -47,7 +47,7 @@ async function run(events, usage, model = anthropic) {
       }),
     },
   };
-  const result = await compact(pi, ctx, model, [], null, 0, new AbortController().signal);
+  const result = await compact(pi, ctx, model, [], null, 0, { signal: new AbortController().signal, appendUsage: pi.appendUsage });
   return { result, charges };
 }
 
