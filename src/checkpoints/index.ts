@@ -208,6 +208,8 @@ export default function checkpoints(pi: ExtensionAPI) {
   // this checkpoint without paying for another attempt until the run settles.
   // A failed standalone compact() keeps this through its settlement and resumed turn.
   let postponed: { id: string; resuming: boolean } | undefined;
+  // A model or tree change cancels the proof, not the obligation to check it.
+  let verifyNext: (() => boolean) | undefined;
 
   function cancel() {
     postponed = undefined;
@@ -226,6 +228,7 @@ export default function checkpoints(pi: ExtensionAPI) {
   }
   pi.on('session_tree', reset);
   pi.on('session_compact', ({ fromExtension, reason }, ctx) => {
+    verifyNext = undefined;
     reset();
     // Pi checks a virtual model's physical threshold after turn_start and
     // rebuilds the request. Accept just that text cut on the prepared branch.
@@ -275,6 +278,30 @@ export default function checkpoints(pi: ExtensionAPI) {
     const leaf = ctx.sessionManager.getLeafId();
     if (active?.leaf !== leaf) active = { leaf, saved: lookup(ancestors(ctx.sessionManager), active) };
     return active.saved;
+  }
+
+  function replayable(ctx: ExtensionContext, id: string, tokens: number) {
+    const now = current(ctx), live = nativeModel(ctx);
+    return !!now && now.id === id && !now.disabled && !!live && now.native === route(live) && tokens < live.contextWindow;
+  }
+
+  // Keep only the cut and branch IDs, not the compaction preparation. Pi can
+  // update the system prompt and prune visible tool results before the turn.
+  function replayGuard(ctx: ExtensionContext, id: string, anchor: string, signal: AbortSignal, tokens: number) {
+    return () => {
+      if (signal.aborted || !replayable(ctx, id, tokens)) return false;
+      for (const e of ancestors(ctx.sessionManager)) {
+        if (e.id === anchor) return true;
+        if (e.type === 'model_change' || e.type === 'compaction' || e.type === 'branch_summary' ||
+            (e.type === 'message' && e.message.role !== 'system' && e.message.role !== 'bashExecution')) return false;
+        if (e.type === 'context_edit') {
+          const target = ctx.sessionManager.getEntry(e.targetId);
+          // Replacing a visible result preserves the tool pair; deleting it does not.
+          if (!e.replacement || target?.type !== 'message' || target.message.role !== 'toolResult') return false;
+        }
+      }
+      return false;
+    };
   }
 
   // A disposed SDK session need not emit session_shutdown. Never let a late
@@ -379,6 +406,7 @@ export default function checkpoints(pi: ExtensionAPI) {
     }
   });
   pi.on('agent_settled', event => {
+    verifyNext = undefined;
     clearRetry();
     if (event.aborted || !postponed?.resuming) postponed = undefined;
     if (loadout) loadout = { hiddenTools: loadout.hiddenTools };
@@ -388,6 +416,7 @@ export default function checkpoints(pi: ExtensionAPI) {
     turns.set(ctx.sessionManager, { route: turnRoute, leaf: preparedLeaf, end: ctx.sessionManager.getLeafId(), loadout });
   });
   pi.on('session_start', ({ reason }, ctx) => {
+    verifyNext = undefined;
     reset();
     loadout = undefined;
     const turn = turns.get(ctx.sessionManager);
@@ -397,6 +426,13 @@ export default function checkpoints(pi: ExtensionAPI) {
   });
   pi.on('turn_start', (_, ctx) => {
     inserted = undefined;
+    const check = verifyNext;
+    verifyNext = undefined;
+    if (check && !check()) {
+      turnRoute = undefined;
+      if (!ctx.signal?.aborted) ctx.ui.notify('Pi stopped before resuming with the previous checkpoint. Check the current branch and model, then resend any missing instructions.', 'warning');
+      return ctx.abort();
+    }
     if (postponed) postponed.resuming = false;
     preparedLeaf = ctx.sessionManager.getLeafId();
     turnRoute = ctx.model && route(ctx.model);
@@ -482,28 +518,24 @@ export default function checkpoints(pi: ExtensionAPI) {
 
     // Chat can still replay this checkpoint, so a skipped cut loses nothing.
     function canPostpone() {
-      const now = current(ctx), live = nativeModel(ctx);
       return (reason === 'threshold' || (reason === 'manual' && compactRequested(ctx))) &&
-        !willRetry && !customInstructions && !!saved && 'item' in saved.window &&
-        !!now && now.id === saved.id && !now.disabled && !!live && now.native === route(live) &&
-        preparation.tokensBefore < live.contextWindow;
+        !willRetry && !customInstructions && !!saved && 'item' in saved.window && replayable(ctx, saved.id, preparation.tokensBefore);
     }
 
     // Pi reports every veto as a cancellation. Tell Session this one is a failure
     // it can resume from, for as long as the checkpoint stays usable.
-    function postpone(id: string) {
+    const postpone = (id: string) => {
       const resuming = compactRequested(ctx);
       postponed = { id, resuming };
-      if (resuming) pi.events.emit('bitter-pi:checkpoints:retained', {
-        sessionId: ctx.sessionManager.getSessionId(),
-        // Preparing the resumed turn can add a system message. Chat allows that too.
-        valid: () => valid(true) && canPostpone(),
-      });
+      const check = replayGuard(ctx, id, anchor, op.signal, preparation.tokensBefore);
+      // Steering can supersede Session before the next turn is bound.
+      if (reason === 'threshold') verifyNext = check;
+      if (resuming) pi.events.emit('bitter-pi:checkpoints:retained', { sessionId: ctx.sessionManager.getSessionId(), valid: check });
       return { cancel: true };
-    }
+    };
 
     const op = operation(ctx, signal);
-    const valid = (allowSystem = false) => !op.signal.aborted && !changesSince(ctx.sessionManager, anchor, allowSystem);
+    const valid = () => !op.signal.aborted && !changesSince(ctx.sessionManager, anchor);
     // Pi's text summarizer reads preparation directly, not the context hook.
     async function prepareText(mayPostpone: boolean) {
       if (!saved || preparation.previousSummary !== deferred) return;

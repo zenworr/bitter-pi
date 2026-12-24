@@ -23,6 +23,7 @@ function standalone(ctx: ExtensionContext, id: string) {
 type Result = { outcome: 'success' | 'error'; content: string; valid?: () => boolean };
 const success: Result = { outcome: 'success', content: 'Context compacted.' };
 const failure = (content: string, valid?: Result['valid']): Result => ({ outcome: 'error', content, valid });
+const cancelled = 'Compaction cancelled.';
 const retained = 'Compaction failed because of a temporary provider or network error. The earlier context is unchanged. Continue the task without retrying compact right away.';
 const usable = (result?: Result | null): result is Result => !!result && (!result.valid || result.valid());
 
@@ -73,14 +74,19 @@ export function registerCompact(pi: ExtensionAPI) {
     },
   });
 
-  pi.on('turn_start', (_, ctx) => {
-    // Pi starts this turn even if the user aborted, or the branch or model changed,
-    // after the last check. The failure no longer describes this context.
-    if (pending?.result?.valid && (ctx.signal?.aborted || !pending.result.valid())) {
-      ctx.abort();
-      return end();
-    }
+  pi.on('turn_start', () => {
+    // Steering can supersede the continuation. Check a sent failure at message_end.
+    if (pending?.sent && pending.result?.valid) return;
     end(pending?.sent ? pending.result?.outcome : 'cancelled');
+  });
+  pi.on('message_end', ({ message }, ctx) => {
+    if (!pending?.sent || !pending.result?.valid || message.role !== 'custom' || message.customType !== 'bitter-pi:compact') return;
+    if (!ctx.signal?.aborted && pending.result.valid()) return end(pending.result.outcome);
+    // Pi persists even an aborted turn's initial messages. Never leave a stale
+    // instruction to continue on a different branch.
+    ctx.abort();
+    end();
+    return { message: { ...message, content: cancelled } };
   });
   pi.on('session_tree', () => end());
   // Pi may already compact at the threshold before reaching agent_settled,
@@ -100,7 +106,7 @@ export function registerCompact(pi: ExtensionAPI) {
   });
   pi.on('before_agent_start', event => {
     if (pending?.sent && event.messageType === 'custom' && event.message.customType === 'bitter-pi:compact')
-      event.message.content = pending.result?.content ?? 'Compaction cancelled.';
+      event.message.content = pending.result?.content ?? cancelled;
   });
   // Pi resolves deferred commands again after settlement. If ours became
   // ambiguous, consume it rather than submitting control text as a user prompt.

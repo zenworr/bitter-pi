@@ -252,7 +252,7 @@ async function unavailableHandoff(t, { sessionFirst = false, onHandoff, last = [
   const outcomes = [];
   const options = {
     checkpoints: !sessionFirst, replies: [], onHandoff,
-    after: [...(sessionFirst ? [checkpointsExtension] : []), observe(outcomes), ...last],
+    after: [observe(outcomes), ...last, ...(sessionFirst ? [checkpointsExtension] : [])],
   };
   const f = await compactFixture(t, options);
   await f.run();
@@ -405,25 +405,114 @@ for (const sessionFirst of [false, true]) {
   });
 }
 
-// Pi rechecks the threshold after Session sends the continuation, then starts
-// the turn whatever that recheck reported.
 const lateChanges = {
   cancel: f => { void f.session.abort(); },
   abort: f => f.session.abortCompaction(),
   branch: f => f.session.sessionManager.branch(f.cuts[0].id),
   model: f => f.session.setModel({ ...f.session.model, id: 'other' }),
+  input: f => f.session.sessionManager.appendMessage({ role: 'user', content: 'Unrelated', timestamp: Date.now() }),
 };
+
+// No standalone compact() request: Pi itself would continue after this veto.
+const ordinaryTurn = () => ({ ...batch(fauxToolCall('session', {})), tokens: 9200 });
+for (const stage of ['tool loop', 'pre-prompt']) {
+  for (const change of ['branch', 'model', 'input']) {
+    test(`Checkpoints: ${change} change after a postponed ${stage} cut stops ordinary work`, async t => {
+      let failures = 0;
+      const f = await unavailableHandoff(t, { last: [pi => pi.on('session_compact_failed', async () => {
+        if (++failures === 1) await lateChanges[change](f);
+      })] });
+      if (stage === 'tool loop') f.replies.push(ordinaryTurn());
+      else {
+        const reply = f.messages.findLast(m => m.role === 'assistant');
+        f.session.sessionManager.appendMessage({ role: 'user', content: task, timestamp: Date.now() });
+        f.session.sessionManager.appendMessage({ ...reply, timestamp: Date.now() + 1,
+          usage: { ...reply.usage, input: 9195, totalTokens: 9200 } });
+        f.session.refreshContext();
+      }
+      await f.run('Next: ' + task);
+      assert.equal(failures, 1);
+      assert.equal(f.handoffs.length, 1);
+      assert.equal(f.chats.length, stage === 'tool loop' ? 2 : 1);
+      assert.equal(f.events.findLast(e => e.type === 'agent_settled').aborted, true);
+      if (change === 'branch') {
+        await f.run('Fresh task');
+        assert.equal(text(f.chats.at(-1).at(-1)), 'Fresh task');
+        assert.equal(f.session.getLastAssistantText(), 'Finished.');
+      }
+    });
+  }
+}
+
+test('Checkpoints: ordinary tool loop delivers steering after a postponed cut', async t => {
+  const f = await unavailableHandoff(t, { onHandoff: () => f.session.steer('Revision') });
+  f.replies.push(ordinaryTurn());
+  await f.run('Next: ' + task);
+  assert.equal(f.handoffs.length, 1);
+  assert.equal(f.chats.length, 3);
+  assert.equal(text(f.chats.at(-1).at(-1)), 'Revision');
+  assert.equal(f.session.pendingMessageCount, 0);
+  assert.equal(f.session.getLastAssistantText(), 'Finished.');
+});
+
+test('Checkpoints: Bash output and an extension note do not replace the pending turn', async t => {
+  let api;
+  const f = await unavailableHandoff(t, {
+    last: [pi => { api = pi; }],
+    onHandoff() {
+      f.session.recordBashResult('pwd', { output: 'Fixture output', exitCode: 0, cancelled: false, truncated: false });
+      api.sendMessage({ customType: 'note', content: 'Fixture note', display: false });
+    },
+  });
+  f.replies.push(batch(compact()));
+  await f.run('Next: ' + task);
+  assert.deepEqual(f.outcomes, ['error']);
+  assert.equal(f.handoffs.length, 1);
+  assert.equal(f.chats.length, 3);
+  assert.match(JSON.stringify(f.chats.at(-1)), /Fixture output/);
+  assert.match(JSON.stringify(f.chats.at(-1)), /Fixture note/);
+});
+
+test('Checkpoints: pruning a tool result preserves the postponed standalone continuation', async t => {
+  const f = await unavailableHandoff(t, { last: [pi => pi.on('agent_before_settle', ({ context, entries }) => {
+    if (context.contextMessages.at(-1)?.role !== 'toolResult') return;
+    const result = context.contextEntries.findLast(e => e.messages.at(-1)?.role === 'toolResult');
+    const replacement = { content: [{ type: 'text', text: 'pruned' }] };
+    return { entries: [...entries, { type: 'context_edit', targetId: result.sourceEntry.id, replacement }] };
+  })] });
+  f.replies.push(threshold());
+  await f.run('Next: ' + task);
+  assert.deepEqual(f.outcomes, ['error']);
+  assert.equal(f.handoffs.length, 1);
+  assert.equal(f.chats.length, 3);
+  assert.equal(text(f.chats.at(-1).findLast(m => m.role === 'toolResult')), 'pruned');
+  assert.equal(f.session.getLastAssistantText(), 'Finished.');
+});
+
+// Pi rechecks the threshold after Session sends the continuation, then starts
+// the turn whatever that recheck reported.
 for (const [stage, change] of [
   ['session_compact_failed', 'abort'], ['session_compact_failed', 'branch'], ['session_compact_failed', 'model'],
   ['before_agent_start', 'cancel'], ['before_agent_start', 'branch'], ['before_agent_start', 'model'],
+  ['turn_start', 'model'], ['turn_start', 'branch'], ['message_start', 'branch'],
 ]) {
   test(`Checkpoints: late ${change} change in ${stage} stops the continuation`, async t => {
     let failures = 0, changed = 0;
-    const f = await unavailableHandoff(t, { last: [pi => pi.on(stage, async event => {
-      if (stage === 'session_compact_failed' ? ++failures !== 2 : event.messageType !== 'custom') return;
+    const between = stage === 'turn_start';
+    const observer = pi => pi.on(stage, async event => {
+      if (stage === 'session_compact_failed' && ++failures !== 2) return;
+      if (stage === 'before_agent_start' && event.messageType !== 'custom') return;
+      if (stage === 'message_start' && event.message.customType !== 'bitter-pi:compact') return;
+      if (!armed || changed) return;
       changed++;
       await lateChanges[change](f);
-    })] });
+    });
+    let armed = false;
+    // Exercise a turn_start listener between Session and Checkpoints as well.
+    const f = await unavailableHandoff(t, {
+      onHandoff() { armed = true; },
+      sessionFirst: between, last: [observer],
+    });
     f.replies.push(threshold());
     await f.run('Next: ' + task);
     assert.equal(changed, 1);
@@ -432,8 +521,29 @@ for (const [stage, change] of [
     assert.equal(f.handoffs.length, 1);
     assert.equal(f.chats.length, 2);
     assert.equal(f.events.findLast(e => e.type === 'agent_settled').aborted, true);
+    if (change === 'branch') {
+      await f.run('Unrelated.');
+      assert.equal(f.chats.length, 3);
+      assert.deepEqual(f.chats.at(-1).filter(m => m.role === 'user').map(text).slice(-2),
+        ['Compaction cancelled.', 'Unrelated.']);
+    }
+    assert.deepEqual(f.continuations.map(m => m.content), ['Compaction cancelled.']);
   });
 }
+
+test('Checkpoints: a steer cannot bypass a late switch between Session and Checkpoints', async t => {
+  let armed = false;
+  const f = await unavailableHandoff(t, {
+    sessionFirst: true,
+    onHandoff() { armed = true; return f.session.steer('Revision'); },
+    last: [pi => pi.on('turn_start', () => { if (armed) lateChanges.branch(f); })],
+  });
+  f.replies.push(threshold());
+  await f.run('Next: ' + task);
+  assert.equal(f.handoffs.length, 1);
+  assert.equal(f.chats.length, 2);
+  assert.deepEqual(f.outcomes, ['cancelled']);
+});
 
 for (const action of ['user abort', 'change branch', 'branch at manual compaction_end']) {
   test(`Checkpoints: ${action} still cancels standalone work`, async t => {
