@@ -209,7 +209,8 @@ class Access:
             link = self.path.lstat()
             if not stat.S_ISLNK(link.st_mode):
                 return
-            if not (re.fullmatch(r'/tmp/bitter-pi\.\w+/computer/control\.sock', os.readlink(self.path), re.ASCII)
+            # connect uses mktemp -d /tmp/bitter-pi.XXXXXX.
+            if not (re.fullmatch(r'/tmp/bitter-pi\.[A-Za-z0-9]{6}/computer/control\.sock', os.readlink(self.path))
                     and os.path.samestat(link, self.path.lstat())):
                 raise RuntimeError(f'Check the symbolic link at {self.path} before reconnecting.')
             self.path.unlink()

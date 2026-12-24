@@ -3,6 +3,7 @@ import asyncio
 import json
 import os
 from pathlib import Path
+import shutil
 import socket
 import stat
 import sys
@@ -107,9 +108,12 @@ class Boundaries(unittest.IsolatedAsyncioTestCase):
 
     async def test_local_socket_replaces_only_connect_links(self):
         self.access.stop('Off')
-        with (tempfile.TemporaryDirectory(dir='/tmp', prefix='bitter-pi.') as folder,
+        folder = Path('/tmp') / f'bitter-pi.{os.urandom(3).hex()}'
+        folder.mkdir(mode=0o700)
+        self.addCleanup(shutil.rmtree, folder)
+        with (tempfile.TemporaryDirectory(dir='/tmp', prefix='bitter-pi.dev') as unrelated,
               socket.socket(socket.AF_UNIX) as forward):
-            target = Path(folder) / 'computer/control.sock'
+            target = folder / 'computer/control.sock'
             target.parent.mkdir()
             for live in (False, True):
                 if live:
@@ -123,7 +127,7 @@ class Boundaries(unittest.IsolatedAsyncioTestCase):
                 self.access.stop('Off')
 
             # asyncio would remove even a user-created link to a live socket.
-            other = target.rename(target.with_name('other.sock'))
+            other = target.parent.rename(Path(unrelated) / 'computer') / 'control.sock'
             self.path.symlink_to(other)
             await self.access.enable(self.until)
             self.assertIsNone(self.access.server)
