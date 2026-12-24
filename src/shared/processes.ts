@@ -176,9 +176,7 @@ export class Processes {
       const cleanup = this.jobs?.navigate(path);
       // A letter can outlive the sender's live record in any inbox, including
       // a program that was launched before the branches diverged.
-      for (const line of subtree(this.root)) {
-        if (line.box) for (const { source } of line.box.queued) source.away = !!source.anchor && !path.has(source.anchor);
-      }
+      for (const line of subtree(this.root)) line.box?.navigate(path);
       for (const check of this.moves) check();
       this.root.box?.refresh();
       this.delivery.schedule();
