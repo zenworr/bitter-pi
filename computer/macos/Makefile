@@ -19,7 +19,7 @@ app:
 	rm -rf "$(APP)" "$(OUT)/icon.iconset"
 	mkdir -p "$(APP)/Contents/MacOS" "$(APP)/Contents/Resources" "$(OUT)/icon.iconset"
 	cp "$$($(BUILD) --show-bin-path)/BitterComputer" "$(APP)/Contents/MacOS/"
-	cp Info.plist "$(APP)/Contents/"
+	install -m 0644 Info.plist "$(APP)/Contents/Info.plist"
 	version=$$(plutil -extract version raw -o - ../../package.json); \
 	  plutil -replace CFBundleShortVersionString -string "$$version" "$(APP)/Contents/Info.plist"; \
 	  plutil -replace CFBundleVersion -string "$$version" "$(APP)/Contents/Info.plist"
