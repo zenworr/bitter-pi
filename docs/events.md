@@ -48,6 +48,7 @@ Every notification includes `sessionId`. An extension that isn’t loaded emits 
 | [`bitter-pi:session:continuation`](#compaction-and-checkpoints) | A `compact` request finishes or is dropped | `outcome` |
 | [`bitter-pi:checkpoints:changed`](#compaction-and-checkpoints) | A checkpoint or its readable summary is saved | `id`, `state` |
 | [`bitter-pi:browser:connection`](#browser) | The browser connection opens or closes | `connected`, `reason?` |
+| [`bitter-pi:computer:used`](#computer) | A `computer` call finishes | `action`, `outcome` |
 | [`bitter-pi:system:prepared`](#system) | System’s decision about the prompt changes | `policy` |
 
 ### Agents
@@ -114,6 +115,12 @@ A cancelled compaction may not cause a second `agent_settled`. Don’t use `ctx.
 `browser:connection` reports Pi’s connection to the Bitter Browser helper, not individual commands. `connected: true` doesn’t mean that a command succeeded or that access is switched on.
 
 When the connection closes, `reason` is `ended` if the run or session finished, or `lost` if it dropped unexpectedly. A failed connection attempt sends nothing.
+
+### Computer
+
+`computer:used` fires once per tool call, after the action settles and before the tool returns. Calls that Pi rejects for invalid arguments send nothing. Desktop activity, connections and cleanup don’t send events either.
+
+`action` is `schema`, `ping`, `capabilities`, `capture`, `input`, `accessibility`, `subscribe` or `unknown`. `outcome` is `ok`, `error`, `timeout` or `cancelled`. The event never contains typed text, coordinates, window titles or screenshots.
 
 ### System
 

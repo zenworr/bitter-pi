@@ -8,7 +8,7 @@ const channels = [
   'jobs:start', 'jobs:end', 'jobs:changed',
   'archive:exported', 'history:exported', 'store:listed',
   'session:continuation', 'checkpoints:changed',
-  'browser:connection', 'system:prepared',
+  'browser:connection', 'computer:used', 'system:prepared',
 ];
 
 // Set BITTER_EVENTS_FILE to an absolute path. There is no default: a fixture
