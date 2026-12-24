@@ -163,5 +163,5 @@ export async function linuxSetup(action) {
   if (!current && busy) return request + ' To install the copy bundled with Bitter Pi, choose Quit in the app and run this command again.';
   return (current ? '' : installed ? 'Updated. ' : 'Installed. ') + request + (current || installed
     ? ' Check Desktop access in the app to see whether sharing is on.'
-    : ' If Desktop access is off, choose a duration in Bitter Computer and turn on Desktop access. KDE or GNOME may then ask which screens to share and whether to allow mouse and keyboard control. Your screen choice limits screenshots. Agents may still control apps on other screens.');
+    : ' If Desktop access is off, choose a duration in Bitter Computer and turn on Desktop access. KDE or GNOME may then ask which screens to share and whether to allow mouse and keyboard control. Only shared screens appear in screenshots. Agents may still control apps on other screens.');
 }

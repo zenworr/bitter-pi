@@ -598,7 +598,7 @@ test('a fork ending at a running checkpoint cannot recover a later private conve
   assert.equal((await f.get(id)).state, 'stopped');
   await assert.rejects(f.run('history', { id }), /unavailable/);
   await f.run('agent_run', { ...ask, resume: id });
-  assert.match((await f.get(id)).error, /branch changed/);
+  assert.match((await f.get(id)).error, /Saved agent conversation changed and cannot be resumed from this point/);
   await assert.rejects(f.run('history', { id }), /unavailable/);
   assert.equal(turns, 2);
 });
