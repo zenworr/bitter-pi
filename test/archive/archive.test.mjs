@@ -673,7 +673,7 @@ test('large appended ranges retain prior edits and restart on a late edit or mis
   assert.deepEqual(view().rows.map((r) => r.id), ['v', 'line:11']);
 });
 
-function onePass(t, file, read) {
+function checkReads(t, file, read, passes = 1) {
   const { readSync } = fs, { ino } = statSync(file);
   let bytes = 0;
   const hook = t.mock.method(fs, 'readSync', (fd, ...args) => {
@@ -684,7 +684,7 @@ function onePass(t, file, read) {
   syncBuiltinESMExports();
   try {
     const result = read();
-    assert.equal(bytes, statSync(file).size);
+    assert.equal(bytes, passes * statSync(file).size);
     return result;
   } finally {
     hook.mock.restore();
@@ -703,8 +703,8 @@ test('Claude streams large tool results and prose once even with Pi and OpenCode
     { type: 'user', message: { role: 'user', content: [{ type: 'tool_result', content: result }] } },
     { type: 'user', message: { role: 'user', content: large } },
   ));
-  assert.deepEqual(onePass(t, file, view).texts, ['first', 'main', large]);
-  assert.deepEqual(onePass(t, file, () => view(session)).texts, ['main', result, large]);
+  assert.deepEqual(checkReads(t, file, view).texts, ['first', 'main', large]);
+  assert.deepEqual(checkReads(t, file, () => view(session)).texts, ['main', result, large]);
   writeFileSync(roots.exclude, JSON.stringify({ sessions: [session] }));
   assert.deepEqual(view().texts, ['first']);
   assert.throws(() => view(session), /not found/i);
@@ -735,10 +735,10 @@ test('a large tool log with sparse prose needs one pass, including late edits an
   ] } };
   appendFileSync(file, lines({ type: 'session_info', name: 'Blocked' }, { ...row, id: 'hidden' }, row,
     { type: 'context_edit', targetId: 'hidden' }, { type: 'session_info', name: 'visible' }));
-  assert.deepEqual(onePass(t, file, view).rows.map(r => [r.id, r.text]), [['u', 'first'], ['line:5:2', 'résumé']]);
+  assert.deepEqual(checkReads(t, file, view).rows.map(r => [r.id, r.text]), [['u', 'first'], ['line:5:2', 'résumé']]);
   appendFileSync(file, lines({ ...row, id: 'later' }));
   // One prefix verification plus one tail scan.
-  assert.deepEqual(onePass(t, file, view).texts, ['first', 'résumé', 'résumé']);
+  assert.deepEqual(checkReads(t, file, view).texts, ['first', 'résumé', 'résumé']);
 });
 
 test('a different projection pass cannot publish under the metadata pass CRC', (t) => {
@@ -895,6 +895,21 @@ test('colon-bearing IDs retain both source and host matching', (t) => {
     assert.deepEqual(view().rows, []);
     assert.throws(() => view(session), /not found/i);
   }
+});
+
+test('warm detail skips unrelated bodies but detects IDs rewritten in place', t => {
+  const { roots, view } = fixture(t);
+  const file = join(roots.pi, 'other.jsonl');
+  const rewrite = id => {
+    writeFileSync(file, lines({ ...header, id }, message('v', 'other')));
+    fs.utimesSync(file, 1000000000, 1000000000);
+  };
+  rewrite('two');
+  view();
+  const read = () => view('local:pi:one');
+  assert.deepEqual(checkReads(t, file, read, 0).texts, ['first']);
+  rewrite('one');
+  assert.throws(read, /Ambiguous pi session ID/);
 });
 
 test('Pi detail distinguishes eligible duplicate IDs across projects before and after indexing', async (t) => {
