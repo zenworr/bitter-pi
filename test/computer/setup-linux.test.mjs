@@ -41,8 +41,13 @@ async function fixture(t, check = { missing: [], outdated: [] }) {
   }
   writeFileSync(join(appdir, 'AppRun'), helper, { mode: 0o755 });
   writeFileSync(join(appdir, 'check.py'), `print(${JSON.stringify(JSON.stringify(check))})`);
-  t.mock.property(process, 'env', { PATH: process.env.PATH, XDG_RUNTIME_DIR: join(base, 'run'),
-    XDG_DATA_HOME: join(base, 'data'), XDG_STATE_HOME: join(base, 'state'), APPIMAGE: '/opt/terminal.AppImage' });
+  // execFile inherits the native environment, not a replacement process.env object.
+  for (const [key, value] of Object.entries({ XDG_RUNTIME_DIR: join(base, 'run'),
+    XDG_DATA_HOME: join(base, 'data'), XDG_STATE_HOME: join(base, 'state'), APPIMAGE: '/opt/terminal.AppImage' })) {
+    const old = process.env[key];
+    process.env[key] = value;
+    t.after(() => { if (old === undefined) delete process.env[key]; else process.env[key] = old; });
+  }
   const lock = join(runtime, 'lock');
   async function quit() {
     if (!existsSync(lock)) return;
@@ -91,15 +96,17 @@ linux('an update waits for the running helper to quit', async t => {
 });
 
 linux('a helper opened during dependency checks also keeps its installed files', async t => {
-  const { app, appdir, quit, linuxSetup } = await fixture(t);
+  const { app, appdir, runtime, quit, linuxSetup } = await fixture(t);
   await linuxSetup('open');
   await quit();
   writeFileSync(join(appdir, 'new.py'), '');
-  writeFileSync(join(appdir, 'check.py'), `import subprocess
+  writeFileSync(join(appdir, 'check.py'), `import os, subprocess
+assert os.environ['XDG_RUNTIME_DIR'] == ${JSON.stringify(process.env.XDG_RUNTIME_DIR)}
 child = subprocess.Popen([${JSON.stringify(join(app, 'AppRun'))}], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
 assert child.stdout.readline().strip() == b'open'
 print('{"missing": [], "outdated": []}')`);
   assert.match(await linuxSetup('open'), /update is waiting/);
+  assert(existsSync(join(runtime, 'shown')));
   assert(!existsSync(join(app, 'new.py')));
 });
 
