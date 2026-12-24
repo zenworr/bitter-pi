@@ -16,7 +16,7 @@ export default function catalog(pi: ExtensionAPI) {
     options = event.systemPromptOptions;
     if (event.messageType === 'user' && event.prompt === 'temporary override') options.customPrompt = 'Temporary policy.';
   });
-  // Every handler has run by now. Time what System adds to the prompt, without Pi's own rendering.
+  // Microbenchmark only: reread the last request's sections after dispatch. Excludes eager preparation.
   pi.registerCommand('describe-tools', { handler: async () => {
     const from = performance.now();
     let chars = 0;
