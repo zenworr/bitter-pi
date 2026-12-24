@@ -128,7 +128,9 @@ final class InputTests: XCTestCase {
     func testCancellationReleasesAndLetsTheNextBatchRun() async throws {
         let first = Task { try await run([["type": "button", "button": 0, "down": true], ["type": "wait", "ms": 60000],
                                           ["type": "move", "dx": 9, "dy": 9]]) }
-        while events.isEmpty { try await Task.sleep(nanoseconds: 1_000_000) }
+        defer { first.cancel() }
+        for _ in 0..<2000 where events.isEmpty { try await Task.sleep(nanoseconds: 1_000_000) }
+        XCTAssertEqual(types, [.leftMouseDown])
         let second = Task { try await run([["type": "move", "dx": 1, "dy": 1]], owner: b) }
         try await Task.sleep(nanoseconds: 5_000_000)
         XCTAssertEqual(events.count, 1)
