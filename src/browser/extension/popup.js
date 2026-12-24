@@ -73,3 +73,70 @@ chrome.runtime.onMessage.addListener((message) => {
   if (message.action === 'unsaved') update();
 });
 update();
+
+const monitor = chrome.runtime.connect({ name: 'monitor' });
+const rows = new Map();
+let aging;
+function ageRows() {
+  const now = Date.now();
+  for (const { row, client } of rows.values()) {
+    const seconds = Math.max(0, Math.floor((now - client.at) / 1000));
+    const active = client.active || (client.actions > 0 && seconds < 2);
+    row.classList.toggle('active', active);
+    row.querySelector('span').textContent = active ? client.action : client.listening ? 'Listening' : 'Idle';
+    row.querySelector('time').textContent = client.active || seconds < 2 ? 'now'
+      : seconds < 60 ? `${seconds}s ago`
+      : seconds < 3600 ? `${Math.floor(seconds / 60)}m ago` : `${Math.floor(seconds / 3600)}h ago`;
+  }
+}
+function count(n, unit) {
+  if (n == null) return '';
+  return `${n} ${unit}${n === 1 ? '' : 's'}`;
+}
+function tooltip({ name, project, host, session, run, captures, inputs, calls }) {
+  const identity = [name, project, host].filter(Boolean).join(' · ');
+  const ids = [session && `Session ${session}`, run && `Run ${run}`].filter(Boolean).join(' · ');
+  const totals = [count(captures, 'capture'), count(inputs, 'input'), count(calls, 'browser call')].filter(Boolean).join(' · ');
+  return [identity, ids, totals].filter(Boolean).join('\n');
+}
+function showClients({ on, canDisconnect, clients }) {
+  $('monitor').hidden = !on;
+  const n = clients.length;
+  $('count').textContent = n === 1 ? '1 agent connected' : (n || 'No') + ' agents connected';
+  // Keep the focused button and scroll position across activity updates.
+  const live = new Set(clients.map(c => c.id));
+  for (const [id, { row }] of rows) {
+    if (live.has(id)) continue;
+    if (row.contains(document.activeElement)) $('count').focus();
+    row.remove();
+    rows.delete(id);
+  }
+  for (const client of clients) {
+    const { id, name, project, host, actions } = client;
+    let row = rows.get(id)?.row;
+    if (!row) {
+      row = $('row').content.firstElementChild.cloneNode(true);
+      const label = [name, project].filter(Boolean).join(' · ');
+      row.querySelector('b').textContent = label;
+      const button = row.querySelector('button');
+      button.setAttribute('aria-label', 'Disconnect ' + label);
+      button.onclick = () => monitor.postMessage({ disconnect: id });
+      $('clients').append(row);
+    }
+    const details = tooltip(client);
+    row.querySelector('b').title = details;
+    const button = row.querySelector('button');
+    button.hidden = !canDisconnect;
+    button.setAttribute('aria-description', details);
+    row.querySelector('small').textContent = [host, count(actions, 'action')].filter(Boolean).join(' · ');
+    rows.set(id, { row, client });
+  }
+  ageRows();
+  if (n) aging ??= setInterval(ageRows, 1000);
+  else {
+    clearInterval(aging);
+    aging = undefined;
+  }
+}
+monitor.onMessage.addListener(showClients);
+monitor.onDisconnect.addListener(() => showClients({ on: false, clients: [] }));

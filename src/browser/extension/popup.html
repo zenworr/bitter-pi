@@ -18,6 +18,32 @@
   #state, #remaining { color: #bafb81; font-variant-numeric: tabular-nums; }
   #access:not(:checked) + div #state { color: #faf9ea; }
   p { margin: 14px 0 0; font-size: 13px; }
+  #monitor { margin-top: 14px; --muted: light-dark(#48665c, #afc5bb); --accent: light-dark(#00674f, #bafb81); }
+  #count { font: 600 14px/20px system-ui; margin: 0; }
+  #clients { list-style: none; padding: 0; margin: 8px 0 0; overflow-y: auto; }
+  #clients:has(li:nth-child(4)) { max-height: 168px; }
+  #clients:empty, #clients:empty + p { display: none; }
+  #clients li {
+    display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 8px;
+    padding: 8px 0 8px 16px; border-top: 1px solid light-dark(#ccd9d3, #355047);
+    font: 13px/17px system-ui; position: relative; font-variant-numeric: tabular-nums;
+  }
+  #clients li::before {
+    content: ''; position: absolute; top: 13px; left: 0; width: 8px; height: 8px;
+    box-sizing: border-box; border-radius: 50%; border: 1px solid light-dark(#59796e, #9db5ac);
+  }
+  #clients li.active::before { background: var(--accent); border: none; }
+  #clients b, #clients small { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #clients b { font-weight: 600; }
+  #clients button {
+    background: none; border: 0; color: var(--accent); cursor: pointer; padding: 0;
+    font: 600 12px/17px system-ui; outline-offset: -1px;
+  }
+  #clients button:hover { text-decoration: underline; }
+  #clients span { grid-column: 1; }
+  #clients time { color: var(--muted); text-align: right; }
+  #clients small, #monitor p { grid-column: 1 / -1; color: var(--muted); font: 12px/16px system-ui; }
+  #monitor p { margin-top: 8px; }
   #options { margin-top: 16px; }
   #options label { display: block; font-weight: 600; }
   #custom { margin-top: 10px; }
@@ -44,6 +70,14 @@
     <span id="state" role="status">Checking…</span><span id="remaining" role="timer"></span>
   </div>
 </header>
+<section id="monitor" aria-labelledby="count" hidden>
+  <h2 id="count" tabindex="-1"></h2>
+  <ul id="clients"></ul>
+  <p>Clients identify themselves and can reconnect.</p>
+</section>
+<template id="row">
+  <li><b></b><button>Disconnect</button><span></span><time></time><small></small></li>
+</template>
 <p id="notice">While access is on, any program running under your account can read private pages, run JavaScript and act on sites where you’re signed in.</p>
 <section id="options" hidden>
   <label for="duration">Allow access for</label>
