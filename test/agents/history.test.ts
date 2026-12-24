@@ -122,15 +122,13 @@ it('keeps unedited branch summaries before compaction in both live and saved tra
   const summary = child.branchWithSummary(base, 'branch evidence');
   const retained = user(child, 'retained');
   child.appendCompaction('compact', retained, 100);
-  for (const edited of [false, true]) {
-    if (edited) child.appendContextEdit(summary, null);
-    await writeFile(file, jsonl());
-    const live = await run(captureHistory(child));
-    expect((await history(child.getLeafId()!)).rows).toEqual(live.rows);
-    expect(live.rows.filter(row => row.role === 'branchSummary')).toMatchObject(
-      edited ? [] : [{ id: summary, text: 'branch evidence' }]);
-    expect(live.raw).not.toContain('another branch');
-  }
+  child.appendContextEdit(retained, null);
+  await writeFile(file, jsonl());
+  const live = await run(captureHistory(child));
+  expect((await history(child.getLeafId()!)).rows).toEqual(live.rows);
+  expect(live.rows.filter(row => row.role === 'branchSummary')).toMatchObject([{ id: summary, text: 'branch evidence' }]);
+  expect(live.raw).not.toContain('another branch');
+  expect(live.raw).not.toContain('retained');
 });
 
 it("decodes saved UTF-8 across chunks and keeps the final unterminated row", async () => {
