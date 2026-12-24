@@ -45,17 +45,16 @@ module.exports = function panelFactory({ truncateToWidth }, maxRows) {
       if (key === 'agents') agents = sections; else background = sections;
       const mounted = parts.length > 0;
       parts = [...agents, ...background];
+      if (!parts.length) {
+        detach();
+        if (mounted) screen.setWidget('bitter:activity', undefined);
+        return;
+      }
       const timed = parts.some(p => p.timed);
       if (timed && !clock) {
         epoch = Date.now();
         clock = setInterval(() => { if (second !== tickAt(Date.now())) redraw?.(); }, 1000).unref();
       } else if (!timed && clock) { clearInterval(clock); clock = undefined; }
-      if (!parts.length) {
-        if (mounted) screen.setWidget('bitter:activity', undefined);
-        redraw = undefined;
-        focused = () => true;
-        return;
-      }
       if (mounted) { redraw?.(); return; }
       screen.setWidget('bitter:activity', (tui, theme) => {
         const focus = 'getFocusedComponent' in tui && tui.getFocusedComponent;
@@ -77,7 +76,14 @@ module.exports = function panelFactory({ truncateToWidth }, maxRows) {
         };
       }, { placement: 'aboveEditor' });
     }
-    return { update, focused: () => focused(), ticking: () => !!clock };
+    function detach() {
+      clearInterval(clock);
+      clock = undefined;
+      agents = background = parts = [];
+      redraw = undefined;
+      focused = () => true;
+    }
+    return { update, detach, focused: () => focused(), ticking: () => !!clock };
   }
 
   // Pi loads extensions independently. Rendezvous once on this runner's synchronous
@@ -93,6 +99,11 @@ module.exports = function panelFactory({ truncateToWidth }, maxRows) {
     const off = shared ? undefined : pi.events?.on(channel, map => {
       if (map instanceof WeakMap) WeakMap.prototype.set.call(map, screen, view);
     });
-    return { ...view, release: () => off?.() };
+    function release(stale = false) {
+      // Direct SDK disposal invalidates the entire screen, including both sections.
+      if (stale) view.detach();
+      else off?.();
+    }
+    return { ...view, release };
   }
 };

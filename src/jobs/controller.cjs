@@ -59,8 +59,8 @@ function controller(pi, programTools, install) {
   }
   function releasePanel() {
     if (!panel) return;
-    try { panel.update([]); } catch { /* The host may have disposed the UI. */ }
-    panel.release(); panel = undefined;
+    try { if (!disposed) panel.update([]); } catch { /* The host may have disposed the UI. */ }
+    panel.release(disposed); panel = undefined;
   }
   function changed() {
     if (scheduled) return;
@@ -238,7 +238,7 @@ function controller(pi, programTools, install) {
     }
     disposed = true; // Pi rejects events from a job that outlives this drain.
     await files.clear();
-    if (uncertain) hub.ctx.ui.notify('Job cleanup could not be confirmed.', 'warning');
+    if (uncertain && offDispose) hub.ctx.ui.notify('Job cleanup could not be confirmed.', 'warning');
     offStatus?.();
   }
   /** @type {(() => void) | undefined} */ let offDispose;
@@ -276,6 +276,7 @@ function controller(pi, programTools, install) {
     offDispose?.();
     offDispose = onDispose(pi, sessionId, () => {
       disposed = true; // SDK disposal invalidates Pi before cleanup.
+      offDispose = undefined;
       void shutdown().catch(console.error);
     });
     if (ctx.mode === 'tui' && ctx.hasUI && !panel) {

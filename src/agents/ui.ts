@@ -112,15 +112,15 @@ export function ui(pi: ExtensionAPI, app: API) {
     refresh();
   }
   pi.registerCommand('agents', { description: 'Manage agent runs and view profiles and settings', handler: (_, ctx) => open(ctx) });
-  function dispose() {
+  function dispose(stale = false) {
     pending = false;
-    unsubscribe?.();
+    try { unsubscribe?.(); } catch (error) { if (!stale) throw error; }
     unsubscribe = undefined;
     updateMenu = undefined;
-    render([]);
+    if (!stale) render([]);
     screen = undefined;
-    view?.release();
+    view?.release(stale);
     view = undefined;
   }
-  return { refresh, schedule, dispose, cancel: () => { pending = false; } };
+  return { refresh, schedule, dispose };
 }

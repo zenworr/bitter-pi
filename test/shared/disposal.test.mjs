@@ -8,7 +8,7 @@ import { createAgentSession, createEventBus, DefaultResourceLoader, ModelRuntime
 
 const extensions = ['agents', 'jobs', 'session', 'history'].map(name => resolve(import.meta.dirname, `../../extensions/${name}.ts`));
 
-async function fixture(t) {
+async function fixture(t, tui = false) {
   const cwd = mkdtempSync(join(tmpdir(), 'same-id-')), agentDir = join(cwd, 'home');
   mkdirSync(agentDir);
   const env = { HOME: cwd, XDG_CACHE_HOME: cwd, PI_CODING_AGENT_DIR: agentDir, PI_CODING_AGENT_SESSION_DIR: cwd, PI_OFFLINE: '1',
@@ -32,19 +32,34 @@ async function fixture(t) {
   modelRuntime.registerNativeProvider(faux.provider);
   await modelRuntime.setRuntimeApiKey('faux', 'test');
   faux.setResponses(Array.from({ length: 4 }, () => () => answer.promise));
-  async function open(sessionManager) {
+  async function open(sessionManager, additionalExtensionPaths = extensions) {
     const eventBus = createEventBus(), events = [];
     for (const name of ['agents:end', 'jobs:end', 'session:continuation'])
       eventBus.on(`bitter-pi:${name}`, data => events.push({ name, data }));
     const settingsManager = SettingsManager.inMemory({ cacheWarming: 'off', retry: { enabled: false } });
     const resourceLoader = new DefaultResourceLoader({ cwd, agentDir, settingsManager, eventBus, noExtensions: true,
-      noSkills: true, noThemes: true, noContextFiles: true, noPromptTemplates: true, additionalExtensionPaths: extensions });
+      noSkills: true, noThemes: true, noContextFiles: true, noPromptTemplates: true, additionalExtensionPaths });
     await resourceLoader.reload();
     assert.deepEqual(resourceLoader.getExtensions().errors, []);
     const { session } = await createAgentSession({ cwd, agentDir, sessionManager, settingsManager, resourceLoader,
       modelRuntime, model: faux.getModel() });
     sessions.add(session);
-    await session.bindExtensions({ onError: e => errors.push(e.error) });
+    const panel = { mounts: 0, renders: 0, inputs: new Set() };
+    const uiContext = tui ? {
+      onTerminalInput(listener) {
+        panel.inputs.add(listener);
+        return () => {
+          panel.inputs.delete(listener);
+          if (panel.closed) throw Error('terminal already closed');
+        };
+      },
+      setWidget(name, factory) {
+        if (name !== 'bitter:activity' || !factory) return;
+        panel.mounts++;
+        factory({ requestRender() { panel.renders++; } }, {});
+      },
+    } : undefined;
+    await session.bindExtensions({ mode: tui ? 'tui' : undefined, uiContext, onError: e => errors.push(e.error) });
     const run = async (name, args = {}, id = 'sdk') => (await session.getToolDefinition(name).execute(id, args, undefined, undefined,
       session.extensionRunner.createToolContext(id))).structuredContent;
     function status(name) {
@@ -52,14 +67,43 @@ async function fixture(t) {
       eventBus.emit(`bitter-pi:${name}:status`, { sessionId: session.sessionId, respond: value => replies.push(value) });
       return replies.map(({ sessionId, ...state }) => { assert.equal(sessionId, session.sessionId); return state; });
     }
-    return { session, eventBus, events, run, status, dispose() { sessions.delete(session); session.dispose(); } };
+    return { session, eventBus, events, run, status, panel, dispose() { sessions.delete(session); session.dispose(); } };
   }
   const sm = SessionManager.create(cwd, cwd);
   sm.appendMessage({ role: 'user', content: 'hello', timestamp: Date.now() });
   sm.appendMessage(reply('ready'));
-  return { cwd, sm, answer, errors, live: await open(sm), duplicate: () => open(SessionManager.open(sm.getSessionFile(), cwd)) };
+  return { cwd, sm, answer, errors, live: await open(sm), duplicate: paths => open(SessionManager.open(sm.getSessionFile(), cwd), paths) };
 }
 const task = { prompt: 'work', description: 'work', subagent_type: 'general-purpose', notify: false };
+
+test('direct SDK disposal releases the shared activity clock and terminal input only for its own TUI', async t => {
+  const { live, duplicate, errors } = await fixture(t, true);
+  const [agents, jobs] = extensions;
+  await live.run('agent_run', task);
+  const stopped = [];
+  for (const paths of [[agents, jobs], [jobs, agents], [agents], [jobs]]) {
+    const host = await duplicate(paths);
+    assert.equal(host.session.sessionId, live.session.sessionId);
+    if (paths.includes(agents)) await host.run('agent_run', task);
+    if (paths.includes(jobs)) await host.run('job_run', { command: 'exec sleep 60' });
+    assert.equal(host.panel.mounts, 1);
+    assert.equal(host.panel.inputs.size, Number(paths.includes(agents)));
+    host.panel.closed = paths.length === 1;
+    stopped.push([host.panel, host.panel.renders]);
+    host.dispose();
+  }
+  const running = live.panel.renders;
+  await new Promise(resolve => setTimeout(resolve, 1100));
+  for (const [panel, renders] of stopped) {
+    assert.equal(panel.renders, renders);
+    assert.equal(panel.inputs.size, 0);
+  }
+  assert.ok(live.panel.renders > running);
+  assert.equal(live.panel.inputs.size, 1);
+  live.dispose();
+  assert.equal(live.panel.inputs.size, 0);
+  assert.deepEqual(errors, []);
+});
 
 // Two SDK sessions can open one saved session. Pi broadcasts disposal by ID to both,
 // even when each has its own event bus.

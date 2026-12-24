@@ -51,7 +51,7 @@ export default function agents(pi: ExtensionAPI) {
     offDispose?.();
     offDispose = onDispose(pi, ctx.sessionManager.getSessionId(), () => {
       clearTimeout(cleanup);
-      panel.cancel(); // SDK disposal invalidates the UI before invoking cleanup.
+      panel.dispose(true); // SDK disposal invalidates the UI before invoking cleanup.
       app.records.disposed = true;
       app.refresh = () => {};
       void app.close().catch(console.error);
