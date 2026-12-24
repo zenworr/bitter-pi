@@ -19,7 +19,8 @@ export async function run(args, progress) {
   const { SSH_CONNECTION, SSH_CLIENT, SSH_TTY, WAYLAND_DISPLAY } = process.env;
   if (action === 'open' && (SSH_CONNECTION || SSH_CLIENT || SSH_TTY || (process.platform === 'linux' && !WAYLAND_DISPLAY))) {
     return `Nothing was set up on this machine.
-Bitter Computer needs a desktop with Linux and Wayland or macOS 14 or later.
+Use a Mac with macOS 14 or later, or a Linux desktop running KDE Plasma
+or GNOME on Wayland with system Python 3.13 or later.
 
 1. On the desktop you want to control, run /computer in Pi.
    Or use a terminal there (Node.js 24 or later and Git):
