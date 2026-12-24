@@ -217,7 +217,7 @@ async function transport(t, method = 'debugger.events') {
     const [socket] = await connected;
     const [data] = await once(socket, 'data');
     socket.write(JSON.stringify({ id: JSON.parse(data).id, result: { tabId: 7 } }) + '\n');
-    return { cwd, run, call, socket, server, log: (await first).structuredContent.path };
+    return { cwd, run, call, socket, server, hooks, tool, log: (await first).structuredContent.path };
   }
   return method ? start(method) : { call, start };
 }
@@ -354,14 +354,47 @@ test('cancellation between reply and publication leaves no result or subscriptio
   }
 });
 
+test('bare SDK calls cannot publish a file after cleanup', async t => {
+  const { hooks, tool, socket, run, cwd } = await transport(t, 'ping');
+  const { signal } = new AbortController();
+  signal.removeEventListener = () => hooks.agent_settled();
+  const result = tool.execute('bare', { method: 'tabs.get', file: true }, signal, undefined, run);
+  socket.write('{"id":2,"result":true}\n');
+  await assert.rejects(result, /Run ended.*Commands may have run/);
+  assert(!existsSync(resolve(cwd, 'bitter-pi')));
+});
+
+test('an earlier run abort cannot clean up the new run', async t => {
+  const { hooks, run, call } = await transport(t, 'ping');
+  hooks.agent_end();
+  const current = new AbortController();
+  hooks.agent_start({}, current);
+  run.abort();
+  const result = await call('schema', { file: true }, 'a', current.signal);
+  assert(existsSync(result.structuredContent.path));
+  current.abort();
+  assert(!existsSync(result.structuredContent.path));
+});
+
+test('ending the run distinguishes a submitted command from one never sent', async t => {
+  const { hooks, call, socket } = await transport(t, 'ping');
+  const pending = call('tabs.get');
+  await once(socket, 'data');
+  hooks.agent_end();
+  await assert.rejects(pending, /Run ended.*Commands may have run/);
+  await assert.rejects(call('tabs.get'), { message: 'Run ended' });
+});
+
 test('another listener cannot suppress tool cancellation', async (t) => {
   const { socket, call } = await transport(t);
   const ctrl = new AbortController();
   ctrl.signal.addEventListener('abort', e => e.stopImmediatePropagation());
   const pending = call('Runtime.evaluate', {}, 'a', ctrl.signal);
-  ctrl.abort();
+  await once(socket, 'data');
+  const cause = Error('Cancelled by caller');
+  ctrl.abort(cause);
   const next = call('ping');
   socket.write('{"id":2,"result":true}\n{"id":3,"result":"connected"}\n');
-  await assert.rejects(pending, { name: 'AbortError' });
+  await assert.rejects(pending, { name: 'AbortError', cause, message: /Cancelled by caller.*Commands may have run/ });
   assert.equal((await next).structuredContent, 'connected');
 });

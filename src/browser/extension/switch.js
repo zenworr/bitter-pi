@@ -106,7 +106,7 @@ chrome.runtime.onMessage.addListener((m, s, respond) => {
   ready
     .then(async () => {
       if (m.action === 'off') await stop();
-      if (m.action === 'on' || (m.action === 'renew' && m.until === until && valid(until))) {
+      if (m.action === 'on') {
         const ms = m.ms;
         if (ms !== -1 && (!Number.isSafeInteger(ms) || ms < 1000 || ms > 315360000000))
           throw Error('Invalid duration');
@@ -117,7 +117,7 @@ chrome.runtime.onMessage.addListener((m, s, respond) => {
         } catch {
           if (revision === current) await stop('saveError');
         }
-        if (revision === current && (m.action === 'on' || valid(until))) connect(deadline);
+        if (revision === current) connect(deadline);
       }
       if (port && !valid(until)) await stop();
       respond({ status, until });

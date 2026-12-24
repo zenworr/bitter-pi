@@ -10,7 +10,7 @@
 
 Bitter Browser doesn’t run in incognito windows. Chrome can still open one at a requested URL without returning the window’s details to the extension.
 
-Choose a duration or **Indefinitely**. To change it without disconnecting, choose a new duration and press **Enter**. It starts from now. Access stays on across browser restarts until the deadline or until you switch it off.
+Choose a duration or **Indefinitely**. To change the duration, switch access off, choose a new duration and switch it back on. Access stays on across browser restarts until the deadline or until you switch it off.
 
 Turning access off or clicking **Cancel** on Chrome’s debugging bar ends access for the entire profile. Bitter Browser disconnects clients and asks Chrome to detach the debugger. This can’t undo commands or stop JavaScript already running on a page.
 
@@ -94,7 +94,7 @@ await tools.browser({ method: 'Runtime.evaluate', tabId: 7, params: { expression
 The first CDP command attaches the debugger. Commands can run concurrently on the same tab. Clients share the attachment, so enabling a domain or detaching affects everyone using that target. Chromium determines which [domains and targets](https://developer.chrome.com/docs/extensions/reference/api/debugger#restricted_domains) are available.
 
 - `debugger.events` attaches if needed and subscribes to events from the target and its child sessions. Subscribing doesn’t enable CDP domains. Network events, for instance, require `Network.enable`.
-- `debugger.detach` detaches all clients from the target and ends their subscriptions. Otherwise, Bitter Browser releases the debugger when the last connection using that target closes.
+- `debugger.detach` detaches all clients from the target and ends their subscriptions. Otherwise, Bitter Browser asks Chrome to detach when the last connection using that target closes.
 - `ping` returns `"connected"` without inspecting tabs.
 
 ### Results and events
@@ -105,7 +105,7 @@ Direct calls automatically return a file path for JSON results over Pi’s outpu
 
 In Pi, `debugger.events` returns a target identifier and the `path` to a live JSONL file. All subscriptions on the connection share this file. `debugger.onDetach` means the debugger detached from a target. If the connection breaks, Pi records `debugger.onDisconnect`. If any event or disconnect write fails, the next subscription reports the error and subsequent subscriptions use a new file. Reconnecting doesn’t restore subscriptions or replay events.
 
-When a run ends or you cancel it, Browser closes the connection and deletes its result and event files. The last client leaving a target releases the debugger, so debugger settings and child sessions may not survive. This happens before manual or end-of-run compaction. Automatic compaction between turns in the same run keeps the connection and files. If Pi starts another run to retry or continue, it connects again on demand. This doesn’t delete conversation history, job logs or separate files Pi’s Code Mode saves for displayed images and long text output.
+When a run ends or you cancel it, Browser closes the connection and deletes its result and event files. This happens before manual or end-of-run compaction. Debugger settings and child sessions may not survive detachment. Automatic compaction between turns in the same run keeps the connection and files. If Pi starts another run to retry or continue, it connects again on demand. This doesn’t delete conversation history, job logs or separate files Pi’s Code Mode saves for displayed images and long text output.
 
 Pi runs extension callbacks in load order. If you load extensions individually, put Browser before Agents and Jobs. Otherwise, in print and JSON modes, Browser can keep recording events while Pi waits for subagents.
 
