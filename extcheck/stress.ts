@@ -13,6 +13,7 @@ export default workload({
     'typing afterwards': { ms: 20, worstMs: 500, why },
     'work ms': { max: 60_000, why },
     'start ms': { max: 35_000, why },
+    'session ms': { max: 1250, why: 'allow 1.5 times a hosted stock Pi reply on the same 475,000-entry session (811 ms)' },
     'archive ms': { max: 10_000, why },
     'browser ms': { max: 1000, why },
     'CPU ms': { max: 85_000, why },
