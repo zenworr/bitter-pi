@@ -264,6 +264,23 @@ test('fragmented UTF-8 events stay in order and a break is recorded', async t =>
   assert.equal(readFileSync(path, 'utf8'), bytes.toString() + '{"method":"disconnect"}\n');
 });
 
+test('complete events survive a malformed frame in the same read before disconnect', async t => {
+  const events = JSON.stringify(focused) + '\n{ "method": "ax.event", "params": {"ref":"雪"} }\n';
+  for (const [frame, error] of [['not json', SyntaxError], ['{"error":{"message":"Expected an id"}}', /Expected an id/]]) {
+    const { call, run, connections } = await client(t, ({ method }, { reply, socket }) => {
+      if (method === 'atspi.subscribe') reply({ events: [] });
+      else socket.end(events + frame + '\n');
+    });
+    const { path } = await call('atspi.subscribe');
+    const closed = once(connections[0], 'close');
+    await assert.rejects(call('ping'), error);
+    await closed;
+    assert.equal(readFileSync(path, 'utf8'), events + '{"method":"disconnect"}\n');
+    run.abort();
+    assert(!existsSync(path));
+  }
+});
+
 test('partial delivery and malformed replies reach the caller', async t => {
   const { call, connections } = await client(t, (request, { send, socket }) => {
     if (request.method === 'input') send({ id: request.id, error: { message: 'Portal failed', submitted: 3, uncertain: true } });

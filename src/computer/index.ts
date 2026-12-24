@@ -76,17 +76,20 @@ class Connection {
 
   private receive(data: Buffer) {
     const events: Buffer[] = [];
-    for (let start = 0, end; start < data.length; start = end) {
-      end = data.indexOf(10, start) + 1;
-      const line = data.subarray(start, end);
-      const { id, error, result, method }: Reply = JSON.parse(line.toString());
-      if (method) events.push(line);
-      else if (id == null) throw failure(error ?? 'Invalid reply');
-      else if (error) this.pending.get(id)?.reject(failure(error));
-      else this.pending.get(id)?.resolve(result ?? null);
+    try {
+      for (let start = 0, end; start < data.length; start = end) {
+        end = data.indexOf(10, start) + 1;
+        const line = data.subarray(start, end);
+        const { id, error, result, method }: Reply = JSON.parse(line.toString());
+        if (method) events.push(line);
+        else if (id == null) throw failure(error ?? 'Invalid reply');
+        else if (error) this.pending.get(id)?.reject(failure(error));
+        else this.pending.get(id)?.resolve(result ?? null);
+      }
+    } finally {
+      // Record complete events before callers resume, even if a later frame was invalid.
+      if (events.length) this.onEvents(events);
     }
-    // Callers resume in a later microtask, after these events are on disk.
-    if (events.length) this.onEvents(events);
   }
 
   private async listen() {
