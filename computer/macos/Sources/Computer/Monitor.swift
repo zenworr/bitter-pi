@@ -3,7 +3,7 @@ import Foundation
 
 /// Live groups only. Wire IDs are untrusted hints, never handles for Disconnect.
 @MainActor final class Monitor: ObservableObject {
-    let objectWillChange = ObservableObjectPublisher()
+    @Published private var revision = 0
     private(set) var rows: [Usage] = []
     var visible = false { didSet { changed() } }
     private var scheduled = false
@@ -14,7 +14,7 @@ import Foundation
         DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(50)) { [weak self] in
             guard let self else { return }
             scheduled = false
-            if visible { objectWillChange.send() }
+            if visible { revision &+= 1 }
         }
     }
 

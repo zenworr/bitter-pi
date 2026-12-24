@@ -41,6 +41,7 @@ enum Palette {
     static let muted = rgb(0xafc5bb)
     static let idle = rgb(0x9db5ac)
     static let accent = rgb(0xbafb81)
+    static let off = rgb(0x78918a)
 
     private static func rgb(_ value: Int) -> Color {
         Color(red: Double(value >> 16) / 255, green: Double(value >> 8 & 255) / 255, blue: Double(value & 255) / 255)
@@ -66,8 +67,7 @@ struct Panel: View {
                         Text("Bitter Pi").font(.title.bold())
                     }
                     Spacer()
-                    Toggle("Desktop access", isOn: Binding(get: { access.grant != nil }, set: toggle))
-                        .toggleStyle(.switch).labelsHidden().controlSize(.large).tint(Palette.accent)
+                    accessSwitch
                 }
                 let state = Text(access.status).foregroundStyle(access.on ? Palette.accent : Palette.text)
                 Text("\(Text("Desktop access:").fontWeight(.semibold)) \(state)")
@@ -151,6 +151,20 @@ struct Panel: View {
                 .accessibilityLabel("Allow \(name)")
             }
         }
+    }
+
+    private var accessSwitch: some View {
+        let grant = Binding(get: { access.grant != nil }, set: toggle)
+        let on = grant.wrappedValue
+        return Button { grant.wrappedValue.toggle() } label: {
+            Circle().fill(on ? Palette.header : Color.white)
+                .frame(width: 20, height: 20).padding(3)
+                .frame(width: 44, height: 26, alignment: on ? .trailing : .leading)
+                .background(on ? Palette.accent : Palette.off, in: Capsule())
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityRepresentation { Toggle("Desktop access", isOn: grant).toggleStyle(.switch) }
     }
 
     private func toggle(_ wanted: Bool) {
