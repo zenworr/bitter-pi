@@ -1,11 +1,15 @@
 """D-Bus calls on the GLib asyncio loop."""
 import asyncio
+import os
 
 DESKTOP = 'org.freedesktop.portal.Desktop'
 ROOT = '/org/freedesktop/portal/desktop'
 REMOTE = 'org.freedesktop.portal.RemoteDesktop'
 SCREEN = 'org.freedesktop.portal.ScreenCast'
-LOCK = 'org.freedesktop.ScreenSaver'
+GNOME = 'GNOME' in os.environ.get('XDG_CURRENT_DESKTOP', '').split(':')
+# GNOME owns the freedesktop name too, but its GetActive only returns NotSupported.
+LOCK, LOCK_PATH = (('org.gnome.ScreenSaver', '/org/gnome/ScreenSaver') if GNOME else
+                   ('org.freedesktop.ScreenSaver', '/ScreenSaver'))
 LOGIN = 'org.freedesktop.login1'
 PROPS = 'org.freedesktop.DBus.Properties'
 

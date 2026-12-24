@@ -20,7 +20,7 @@ class Batches(unittest.IsolatedAsyncioTestCase):
         self.calls = []
         self.fail_at = self.replies = None
         released = lambda name, path, iface, method, args, *_: self.record(method, args, 'released')
-        self.portal = SimpleNamespace(bus=SimpleNamespace(call_sync=released), session='/session', geometry='now',
+        self.portal = SimpleNamespace(bus=SimpleNamespace(call_sync=released), session='/session', geometry='now', absolute_error='',
                                       devices=3, streams={42: {'size': (800, 600)}})
         self.input = module.Input(self.portal)
         for name, value in ('call', self.call), ('KDE', False):
@@ -97,6 +97,14 @@ class Batches(unittest.IsolatedAsyncioTestCase):
                 await self.run_batch(click, view=view)
             self.assertEqual(raised.exception.data, {'submitted': 0, 'uncertain': False})
             self.assertEqual(self.calls, [('KeyboardKeysym', SHIFT, 1), ('KeyboardKeysym', SHIFT, 0, 'released')])
+
+    async def test_unproven_coordinate_mapping_refuses_only_absolute_moves(self):
+        self.portal.absolute_error = 'Scaled display'
+        click = {'type': 'button', 'button': LEFT}
+        with self.assertRaisesRegex(Failure, 'Scaled display') as raised:
+            await self.run_batch(click, {'type': 'move', 'x': 1, 'y': 1}, view=VIEW)
+        self.assertEqual((raised.exception.data, self.calls), ({'submitted': 0, 'uncertain': False}, []))
+        self.assertEqual(await self.run_batch({'type': 'move', 'dx': 1, 'dy': 1}, click, view=VIEW), {'submitted': 2})
 
     async def test_failure_reports_progress_and_releases(self):
         self.fail_at = 2

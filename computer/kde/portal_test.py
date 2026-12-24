@@ -16,7 +16,7 @@ from gi.repository import GdkPixbuf, Gio, GLib
 sys.path.insert(0, sys.argv[1] if len(sys.argv) > 1 else str(Path(__file__).parent / 'AppDir'))
 import capture
 from access import Access
-from bus import DESKTOP, LOCK, LOGIN, PROPS, REMOTE, ROOT, SCREEN, call
+from bus import DESKTOP, LOCK, LOCK_PATH, LOGIN, PROPS, REMOTE, ROOT, SCREEN, call
 from portal import APP, Portal
 V = GLib.Variant
 
@@ -74,7 +74,7 @@ async def test(root, address):
         bus.register_object(path, info.interfaces[0], reply, None, None)
 
     register(ROOT, PROPS, {'Get': 's s +v'})
-    register('/ScreenSaver', LOCK, {'GetActive': '+b'})
+    register(LOCK_PATH, LOCK, {'GetActive': '+b'})
     register(ROOT, 'org.freedesktop.host.portal.Registry', {'Register': 's a{sv}'})
     register(ROOT, SCREEN, {'SelectSources': 'o a{sv} +o', 'OpenPipeWireRemote': 'o a{sv} +h'})
     register(ROOT, REMOTE, {
@@ -82,6 +82,7 @@ async def test(root, address):
         'NotifyPointerMotion': 'o a{sv} d d', 'NotifyPointerMotionAbsolute': 'o a{sv} u d d', 'NotifyPointerButton': 'o a{sv} i u',
         'NotifyKeyboardKeysym': 'o a{sv} i u'})
     access = Access(root / 'socket', root / 'state', lambda: None, Portal)
+    access.ready = True
     await access.enable(None)
     assert access.server, access.reason
     assert calls[0] == ('Register', (APP, {}))
@@ -109,7 +110,8 @@ async def test(root, address):
 
     found = await request('capabilities')
     assert found['capture'] == {'available': True, 'sources': [{'source': 42, 'size': [800, 600], 'position': [10, 20]}]}
-    assert found['input'] == {'available': True, 'devices': ['pointer', 'keyboard']}
+    assert found['input'] == {'available': True, 'devices': ['pointer', 'keyboard'],
+                              'absoluteMotion': {'available': True}}
     assert not found['accessibility']['available'] and found['accessibility']['reason']
     assert all(method != 'OpenPipeWireRemote' for method, _ in calls)
     capture.frame = pixels
@@ -153,7 +155,7 @@ async def test(root, address):
     writer.write(move + move)
     pending = await motion
     locked = True
-    bus.emit_signal(None, '/ScreenSaver', LOCK, 'ActiveChanged', V('(b)', (True,)))
+    bus.emit_signal(None, LOCK_PATH, LOCK, 'ActiveChanged', V('(b)', (True,)))
     writer.write(b'{"id":3,"method":"ping"}\n')
     assert await reader.read() == b''
     pending.return_value(None)

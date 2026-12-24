@@ -25,7 +25,7 @@ sys.path.insert(0, sys.argv[1])
 import app
 from access import Refused
 from gi.repository import Gio, GLib, Gtk, Gdk
-from bus import LOCK, LOGIN, PROPS, call
+from bus import LOCK, LOCK_PATH, LOGIN, PROPS, call
 import tray, window
 
 V, state = GLib.Variant, Path(os.environ['XDG_STATE_HOME']) / 'bitter-computer/grant'
@@ -34,7 +34,7 @@ socket = Path(os.environ['XDG_RUNTIME_DIR']) / 'bitter-computer/control.sock'
 
 class Fake:
     streams, devices = {42: {'size': (800, 600)}}, 3
-    gate, refuse, tokens, apps_listed = None, False, [], False
+    gate, refuse, tokens, apps_listed, absolute_error = None, False, [], False, ''
 
     def __init__(self, access):
         self.access = access
@@ -76,6 +76,7 @@ async def drive(task):
     win, item = window.Window.last, tray.Tray.last
     bus = item.bus
     access = win.access
+    await until(lambda: access.ready and win.switch.get_sensitive())
     assert not socket.exists() and not state.exists() and not win.switch.get_active()
     await asyncio.sleep(.3)
     shot(win, 'off')
@@ -107,7 +108,7 @@ async def drive(task):
 
     # Lock and sleep suspend the original deadline. Waking while locked does not resume.
     deadline = access.until
-    def lock(on): FAKE.emit_signal(None, '/ScreenSaver', LOCK, 'ActiveChanged', V('(b)', (on,)))
+    def lock(on): FAKE.emit_signal(None, LOCK_PATH, LOCK, 'ActiveChanged', V('(b)', (on,)))
     def sleep(on): FAKE.emit_signal(None, '/org/freedesktop/login1', LOGIN + '.Manager', 'PrepareForSleep', V('(b)', (on,)))
     lock(True)
     await until(lambda: not access.portal)
@@ -123,6 +124,15 @@ async def drive(task):
     sleep(True)
     await until(lambda: not access.portal)
     sleep(False)
+    await until(lambda: access.server)
+
+    # A lost portal waits for Reconnect, even across a lock.
+    access.stop('Desktop service disconnected', keep=True)
+    assert win.reconnect.get_visible() and 'by itself' not in win.detail.get_label()
+    lock(True); lock(False)
+    await asyncio.sleep(.1)
+    assert not access.portal
+    win.reconnect.emit('clicked')
     await until(lambda: access.server)
 
     # The switch clears the grant. Refusal explains why it is off.
@@ -162,8 +172,10 @@ async def main():
     for name in (LOCK, LOGIN, tray.WATCHER):
         await call(FAKE, 'org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus', 'RequestName', V('(su)', (name, 0)))
     def reply(conn, sender, path, interface, method, args, invocation):
-        invocation.return_value(V('(b)', (False,)) if method == 'GetActive' else None)
-    for path, name, body in (('/ScreenSaver', LOCK, '<method name="GetActive"><arg type="b" direction="out"/></method>'),
+        invocation.return_value(V('(b)', (False,)) if method == 'GetActive' else
+                                V('(v)', (V('b', False),)) if method == 'Get' else None)
+    for path, name, body in ((LOCK_PATH, LOCK, '<method name="GetActive"><arg type="b" direction="out"/></method>'),
+            ('/org/freedesktop/login1', PROPS, '<method name="Get"><arg type="s" direction="in"/><arg type="s" direction="in"/><arg type="v" direction="out"/></method>'),
             ('/StatusNotifierWatcher', tray.WATCHER, '<method name="RegisterStatusNotifierItem"><arg type="s" direction="in"/></method>')):
         FAKE.register_object(path, Gio.DBusNodeInfo.new_for_xml(f'<node><interface name="{name}">{body}</interface></node>').interfaces[0], reply, None, None)
     task = asyncio.create_task(app.main())
@@ -174,38 +186,40 @@ with asyncio.Runner(loop_factory=lambda: gi.events.GLibEventLoop(GLib.MainContex
     runner.run(main())
 '''
 
-with tempfile.TemporaryDirectory() as directory:
-    root = Path(directory)
-    config = root / 'bus.xml'
-    config.write_text(f'''<busconfig><listen>unix:tmpdir={root}</listen>
-      <policy context="default"><allow user="*"/><allow own="*"/>
-      <allow send_destination="*"/><allow receive_sender="*"/></policy></busconfig>''')
-    ready, display = os.pipe()
-    server = subprocess.Popen(['Xvfb', '-displayfd', str(display), '-screen', '0', '1024x768x24', '-nolisten', 'tcp'],
-                              pass_fds=[display], stderr=subprocess.DEVNULL)
-    os.close(display)
-    daemon = subprocess.Popen(['dbus-daemon', '--config-file=' + str(config), '--nofork', '--print-address=1'],
-                              stdout=subprocess.PIPE, text=True)
-    try:
-        address = daemon.stdout.readline().strip()
-        assert address.startswith('unix:')
-        number = os.read(ready, 16).decode().strip()
-        env = {'PATH': os.environ['PATH'], 'DISPLAY': ':' + number, 'GDK_BACKEND': 'x11', 'GSK_RENDERER': 'cairo',
-               'GTK_A11Y': 'none', 'GSETTINGS_BACKEND': 'memory', 'LC_ALL': 'C.UTF-8',
-               'DBUS_SESSION_BUS_ADDRESS': address, 'DBUS_SYSTEM_BUS_ADDRESS': address, 'HOME': str(root)}
-        for name in ('RUNTIME_DIR', 'STATE_HOME', 'DATA_HOME', 'CONFIG_HOME', 'CACHE_HOME'):
-            (root / name).mkdir(mode=0o700)
-            env['XDG_' + name] = str(root / name)
-        if SHOTS:
-            env['BITTER_COMPUTER_SHOTS'] = SHOTS
-        script = root / 'inner.py'
-        script.write_text(textwrap.dedent(INNER))
-        subprocess.run(['/usr/bin/python3', '-I', str(script), str(APPDIR)], env=env, check=True, timeout=60)
-        grant = json.loads((root / 'STATE_HOME/bitter-computer/grant').read_text())
-        assert grant['token'] == 'token'
-    finally:
-        daemon.terminate()
-        server.terminate()
-        daemon.wait()
-        server.wait()
+for desktop in 'KDE', 'ubuntu:GNOME':
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        config = root / 'bus.xml'
+        config.write_text(f'''<busconfig><listen>unix:tmpdir={root}</listen>
+          <policy context="default"><allow user="*"/><allow own="*"/>
+          <allow send_destination="*"/><allow receive_sender="*"/></policy></busconfig>''')
+        ready, display = os.pipe()
+        server = subprocess.Popen(['Xvfb', '-displayfd', str(display), '-screen', '0', '1024x768x24', '-nolisten', 'tcp'],
+                                  pass_fds=[display], stderr=subprocess.DEVNULL)
+        os.close(display)
+        daemon = subprocess.Popen(['dbus-daemon', '--config-file=' + str(config), '--nofork', '--print-address=1'],
+                                  stdout=subprocess.PIPE, text=True)
+        try:
+            address = daemon.stdout.readline().strip()
+            assert address.startswith('unix:')
+            number = os.read(ready, 16).decode().strip()
+            env = {'PATH': os.environ['PATH'], 'XDG_CURRENT_DESKTOP': desktop,
+                   'DISPLAY': ':' + number, 'GDK_BACKEND': 'x11', 'GSK_RENDERER': 'cairo',
+                   'GTK_A11Y': 'none', 'GSETTINGS_BACKEND': 'memory', 'LC_ALL': 'C.UTF-8',
+                   'DBUS_SESSION_BUS_ADDRESS': address, 'DBUS_SYSTEM_BUS_ADDRESS': address, 'HOME': str(root)}
+            for name in ('RUNTIME_DIR', 'STATE_HOME', 'DATA_HOME', 'CONFIG_HOME', 'CACHE_HOME'):
+                (root / name).mkdir(mode=0o700)
+                env['XDG_' + name] = str(root / name)
+            if SHOTS:
+                env['BITTER_COMPUTER_SHOTS'] = SHOTS
+            script = root / 'inner.py'
+            script.write_text(textwrap.dedent(INNER))
+            subprocess.run(['/usr/bin/python3', '-I', str(script), str(APPDIR)], env=env, check=True, timeout=60)
+            grant = json.loads((root / 'STATE_HOME/bitter-computer/grant').read_text())
+            assert grant['token'] == 'token'
+        finally:
+            daemon.terminate()
+            server.terminate()
+            daemon.wait()
+            server.wait()
 print('Window and tray OK')

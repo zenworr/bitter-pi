@@ -7,7 +7,7 @@ from gi.repository import Gio, GLib
 
 from access import Refused
 from atspi import Atspi
-from bus import DESKTOP, LOCK, PROPS, REMOTE, ROOT, SCREEN, call, pending
+from bus import DESKTOP, LOCK, LOCK_PATH, PROPS, REMOTE, ROOT, SCREEN, call, pending
 from capture import capture
 from input import Input
 
@@ -24,6 +24,7 @@ class Portal:
         self.devices, self.streams = 0, {}
         self.geometry = uuid4().hex
         self.apps_listed = True
+        self.absolute_error = ''  # Why positions from a capture can't be used, if they can't.
         self.input = Input(self)
 
     def close(self):
@@ -44,15 +45,15 @@ class Portal:
             client.atspi.close()
             client.atspi = None
 
-    def stop(self, reason, keep=False):
+    def stop(self, reason, **options):
         if self.access.portal is self:
-            self.access.stop(reason, keep)
+            self.access.stop(reason, **options)
 
     async def check(self):
         self.access.check()
-        active, = (await call(self.bus, LOCK, '/ScreenSaver', LOCK, 'GetActive')).unpack()
+        active, = (await call(self.bus, LOCK, LOCK_PATH, LOCK, 'GetActive')).unpack()
         if active:
-            self.stop('Locked', keep=True)
+            self.stop('Locked', keep=True, resume=True)
         self.access.check()
 
     async def request(self, interface, method, prefix='', args=(), **options):
@@ -76,7 +77,7 @@ class Portal:
             if code == 1:
                 raise Refused('Permission declined')
             if code:
-                raise RuntimeError(f'KDE could not start sharing ({method}, portal response {code})')
+                raise RuntimeError(f'The desktop could not start sharing ({method}, portal response {code})')
             return values
         finally:
             self.bus.signal_unsubscribe(sub)
@@ -113,7 +114,7 @@ class Portal:
         self.devices = result.get('devices', 0)
         self.streams = dict(result.get('streams', ()))
         if not self.devices & 3 and not self.streams:
-            raise Refused('KDE shared no screen, pointer or keyboard')
+            raise Refused('No screen, pointer or keyboard was shared')
         # Many apps hide from AT-SPI until the user enables this setting. Report it, never change it.
         bus.signal_subscribe(None, PROPS, 'PropertiesChanged', '/org/a11y/bus', 'org.a11y.Status', 0,
                              lambda *args: self.accessibility(args[5].unpack()[1]))
@@ -142,8 +143,10 @@ class Portal:
         except Exception as error:
             accessibility = part(False, str(error))
         return {'platform': 'linux', 'desktop': os.environ.get('XDG_CURRENT_DESKTOP', ''), 'version': VERSION,
-                'capture': part(sources, 'KDE shared no screen', sources=sources),
-                'input': part(devices, 'KDE shared no pointer or keyboard', devices=devices),
+                'capture': part(sources, 'No screen was shared', sources=sources),
+                'input': part(devices, 'No pointer or keyboard was shared', devices=devices,
+                              absoluteMotion=part(self.devices & 2 and not self.absolute_error,
+                                                  self.absolute_error or 'No pointer was shared')),
                 'accessibility': accessibility}
 
     async def dispatch(self, client, method, params):
@@ -157,10 +160,6 @@ class Portal:
             return await self.input.dispatch(client, client.check, **params)
         if '.' in method:
             if client.atspi is None:
-                def closed(reason):
-                    client.leave()
-                    client.transport.abort()
-
-                client.atspi = Atspi(self.bus, client.send, closed)
+                client.atspi = Atspi(self.bus, client.send, lambda reason: client.abort())
             return await client.atspi.dispatch(method, params, client.check)
         raise ValueError(f'Unknown method: {method}')
