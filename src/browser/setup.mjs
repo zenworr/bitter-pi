@@ -47,11 +47,13 @@ export async function run(args) {
   if (process.platform !== 'darwin' && process.platform !== 'linux') throw Error('Bitter Browser supports macOS and Linux.');
   const custom = args[1] && resolve(args[1].replace(/^~(?=\/|$)/, homedir()));
   if (custom && !statSync(custom, { throwIfNoEntry: false })?.isDirectory()) throw Error('Browser data directory not found: ' + custom);
+  const { SSH_CONNECTION, SSH_CLIENT, SSH_TTY } = process.env;
+  const remote = 'On the desktop, run (HOST is the Pi machine):\n' +
+    'npx --allow-git=root github:zenworr/bitter-pi browser\nnpx --allow-git=root github:zenworr/bitter-pi connect HOST browser';
+  if (!custom && (SSH_CONNECTION || SSH_CLIENT || SSH_TTY)) return remote;
   const roots = custom ? new Map([[custom, [custom]]]) : discover();
   if (!roots.size) {
-    throw Error('No browser profile found. Open Chrome, Chromium, Brave or Edge once and run setup on that desktop. ' +
-      'For a custom user data directory, add --dir PATH. If Pi runs elsewhere, run these on the desktop (HOST is the Pi machine):\n' +
-      'npx --allow-git=root github:zenworr/bitter-pi browser\nnpx --allow-git=root github:zenworr/bitter-pi connect HOST browser');
+    throw Error('No browser profile found. Open Chrome, Chromium, Brave or Edge once and run setup again, or add --dir PATH.\n' + remote);
   }
 
   const install = join(homedir(), '.local/share/bitter-browser');

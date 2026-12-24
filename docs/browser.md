@@ -26,7 +26,7 @@ Without Pi on that computer, run [`bitter-pi browser`](../README.md#desktop-setu
 2. Select **Load unpacked** and choose the **extension** folder printed by setup. On macOS, press Shift+Command+G to enter the path.
 3. Open **Bitter Browser** from the extensions menu, choose a duration and turn access on. You can pin Bitter Browser to the toolbar. A green dot means access is on. A red dot means it’s off.
 
-If Pi runs on another computer, [forward Browser over SSH](connect.md) from the desktop. Running `/browser` on the Pi machine sets up that machine, not your desktop.
+If Pi runs on another computer, [forward Browser over SSH](connect.md) from the desktop. Over SSH, `/browser` prints the desktop commands instead of configuring the remote machine. An explicit `--dir` always selects a directory on the machine running the command.
 
 ### Registration and troubleshooting
 
@@ -40,6 +40,8 @@ Setup finds the stable browsers you’ve opened and registers the helper in thes
 | Chromium | `Chromium` | `chromium` |
 | Brave | `Google/Chrome` | `BraveSoftware/Brave-Browser` |
 | Microsoft Edge | `Microsoft Edge` | `microsoft-edge` |
+
+Without Node.js, extract the [Browser release archive](https://github.com/zenworr/bitter-pi/releases/latest) to a permanent location. From there run `src/browser/bitter-browser register "PATH"` with the registration directory above, then load `src/browser/extension` as described above.
 
 For a custom Chrome, Chromium or Edge directory, open `chrome://version` (`edge://version` in Edge). Use the parent of **Profile Path**, leaving off the last component (usually `Default` or `Profile 1`). Run `/browser --dir /full/path to/user data` in Pi or `bitter-pi browser --dir "/full/path to/user data"` in a shell.
 
@@ -114,7 +116,7 @@ Programs can use Bitter Browser without Pi. The helper listens on a local socket
 - **macOS:** `~/Library/Caches/bitter-browser/control.sock`
 - **Linux:** `$XDG_RUNTIME_DIR/bitter-browser/control.sock`, using `/run/user/<uid>` if `XDG_RUNTIME_DIR` is unset or empty.
 
-If you forward the socket to a computer running Pi, set `BITTER_BROWSER_SOCKET` there to the forwarded path. Anyone who can use that socket has the same browser access as a local client. Paths in browser commands refer to the browser’s computer. Pi writes result and event files on the computer running Pi.
+Use [Connect](connect.md) for remote Pi. For a manual forward, set `BITTER_BROWSER_SOCKET` on the Pi host to the forwarded path. Anyone who can use that socket has the same browser access as a local client. Paths in browser commands refer to the browser’s computer. Pi writes result and event files on the computer running Pi.
 
 Send and receive one JSON object per line. Include a unique JavaScript-safe integer `id` with each [command](#commands). For example, `{"id":1,"method":"ping"}` returns `{"id":1,"result":"connected"}`.
 

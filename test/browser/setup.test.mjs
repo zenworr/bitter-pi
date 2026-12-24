@@ -88,6 +88,16 @@ test('Linux: honours XDG_CONFIG_HOME', async t => {
   registered(root, s);
 });
 
+test('SSH points to the desktop without changing a local profile unless explicitly selected', async t => {
+  const s = sandbox(t, 'linux'), root = s.profile('chromium');
+  const ssh = { SSH_CONNECTION: 'ssh' };
+  const before = files(s.home);
+  assert.match((await s.setup([], ssh)).text, /connect HOST browser/);
+  assert.deepEqual(files(s.home), before);
+  await s.setup(['--dir', root], ssh);
+  registered(root, s);
+});
+
 test('without a used browser, writes nothing and points to --dir', async t => {
   const s = sandbox(t);
   // Other apps leave registration directories behind for browsers that aren't installed.
