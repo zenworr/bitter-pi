@@ -22,7 +22,7 @@ Screenshots and application content sent to the model go to your model provider 
 
 ## Turn access on and off
 
-1. Access starts **Off**. On macOS, use **Allow…** in the app to request Screen Recording and Accessibility (System & App Protection Override on macOS 27.3 or later). Grant permissions to Bitter Computer, not Pi or the terminal.
+1. Access starts **Off**. On Linux, choose **Enable accessibility** if offered so Pi can find controls by name. On macOS, use **Allow…** to request Screen Recording and Accessibility (System & App Protection Override on macOS 27.3 or later). If macOS doesn’t prompt, use **Open Accessibility Settings…**, enable Bitter Computer and choose **Recheck**. Grant permissions to Bitter Computer, not Pi or the terminal.
 2. Choose 5 or 15 minutes (default 15), 1, 4 or 16 hours, **Custom hours** or **Indefinitely**. Turn on **Desktop access**. On Linux the helper installs a launcher entry and icon so the desktop can identify it.
 3. On Linux, choose what to share when prompted. On macOS, Screen Recording covers all available displays. Wait for **On**. Neither a saved OS permission nor a Pi command can create or extend a grant.
 
@@ -70,13 +70,7 @@ On Plasma 6.8.4, typing a character outside the current keyboard layout can rele
 
 ### Accessibility
 
-On Linux, [AT-SPI](../src/computer/reference/protocol.md#accessibility-on-linux) exposes application controls, actions and events. Don’t use its bounds as screen positions on Wayland. Qt applications can be missing when desktop accessibility is off. Capture and input don’t depend on this setting. The helper never changes it. To enable it yourself, run this in the desktop session:
-
-```sh
-gdbus call --session -d org.a11y.Bus -o /org/a11y/bus -m org.freedesktop.DBus.Properties.Set org.a11y.Status IsEnabled '<true>'
-```
-
-The setting persists. A running Qt application appeared without restarting in a Plasma 6.3 and Qt 6.8 test session.
+On Linux, [AT-SPI](../src/computer/reference/protocol.md#accessibility-on-linux) exposes application controls, actions and events. Don’t use its bounds as screen positions on Wayland. Qt applications can be missing when desktop accessibility is off. Capture and input don’t depend on this setting. Choose **Enable accessibility** in Bitter Computer, before or during sharing. This turns on the desktop-wide AT-SPI setting, not a screen reader. It stays on after sharing stops and does not itself start sharing. The window checks the result. If an app still doesn’t appear, try reopening that app.
 
 On macOS, [AX](../src/computer/reference/ax.md) uses connection-specific element references and screen points, not image pixels. Notifications are per application or element. Neither platform guarantees that an application exposes a particular control or accepts an action.
 

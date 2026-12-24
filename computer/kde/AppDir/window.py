@@ -1,8 +1,12 @@
 """The access switch, using Bitter Browser's artwork and wording."""
+import asyncio
 from pathlib import Path
 import time
 
 from gi.repository import Gdk, GLib, Gtk, Pango
+
+from atspi import Atspi
+from bus import PROPS, call
 
 HERE = Path(__file__).resolve().parent
 MINUTES = (5, 15, 60, 240, 960, None)
@@ -59,10 +63,6 @@ def describe(access, now=None):
         detail = f'Sharing {", ".join(shared)}.'
         if portal.devices & 2 and portal.absolute_error:
             detail += f' {portal.absolute_error}'
-        if not portal.apps_listed:
-            detail += (' Couldn’t check whether accessibility is on. If it’s off,' if portal.apps_listed is None
-                       else ' Accessibility is off in this desktop, so')
-            detail += ' many apps can’t be inspected or operated by name. Capture and input don’t need it.'
         return True, status, detail
     if portal:
         return False, 'Waiting for permission…', 'Choose what to share if your desktop asks.'
@@ -103,6 +103,15 @@ class Window(Gtk.ApplicationWindow):
         self.detail = Gtk.Label(xalign=0, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR, max_width_chars=44)
         self.reconnect = Gtk.Button(label='Reconnect')
         self.reconnect.connect('clicked', lambda *_: access.resume())
+        # Desktop-wide AT-SPI is independent of the screen share. Only a local button requests a change.
+        self.bus = app.get_dbus_connection()
+        self.a11y = Gtk.Label(xalign=0, wrap=True, max_width_chars=44)
+        self.enable = Gtk.Button(visible=False)
+        self.enable.connect('clicked', lambda *_: self.check_accessibility(enable=self.listed is False))
+        self.listed = self.checking = None
+        self.bus.signal_subscribe('org.a11y.Bus', PROPS, 'PropertiesChanged', '/org/a11y/bus', 'org.a11y.Status',
+                                  0, lambda *_: self.check_accessibility())
+        self.connect('map', lambda *_: self.check_accessibility())
         notice = Gtk.Label(label=NOTICE, xalign=0, wrap=True, max_width_chars=44)
         self.options = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         self.duration = Gtk.DropDown.new_from_strings(LABELS)
@@ -119,11 +128,38 @@ class Window(Gtk.ApplicationWindow):
             self.options.append(widget)
         leave = Gtk.Button(label='Quit', halign=Gtk.Align.END)
         leave.connect('clicked', lambda *_: quit())
-        for widget in (self.detail, self.reconnect, notice, self.options, leave):
+        for widget in (self.detail, self.reconnect, self.a11y, self.enable, notice, self.options, leave):
             body.append(widget)
         # Count down only while somebody can see it.
         self.connect('map', lambda *_: self.render())
         self.connect('unmap', lambda *_: self.render())
+
+    def check_accessibility(self, enable=False):
+        if not self.checking or self.checking.done():
+            self.enable.set_sensitive(False)
+            self.checking = asyncio.create_task(self.accessibility(enable))
+
+    async def accessibility(self, enable):
+        try:
+            if enable:
+                await call(self.bus, 'org.a11y.Bus', '/org/a11y/bus', PROPS, 'Set', GLib.Variant(
+                    '(ssv)', ('org.a11y.Status', 'IsEnabled', GLib.Variant('b', True))))
+            self.listed = (await Atspi.status(self.bus)).get('IsEnabled')
+        except GLib.Error:
+            self.listed = None
+        if self.listed:
+            message = 'Accessibility is on.'
+        elif self.listed is False:
+            message = ('Couldn’t enable accessibility. ' if enable else '') + (
+                'Accessibility is off. Let apps expose controls by name across your desktop. '
+                'This stays on after sharing stops.')
+        else:
+            message = ('Couldn’t check accessibility. Check your desktop’s Accessibility settings, '
+                       'then try again. Screen capture and input still work independently.')
+        self.a11y.set_label(message)
+        self.enable.set_label('Enable accessibility' if self.listed is False else 'Check again')
+        self.enable.set_visible(not self.listed)
+        self.enable.set_sensitive(True)
 
     def toggled(self, switch, wanted):
         access = self.access

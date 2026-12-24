@@ -27,7 +27,6 @@ class Portal:
         self.bus = None
         self.devices, self.streams = 0, {}
         self.geometry = uuid4().hex
-        self.apps_listed = None  # Whether the desktop's accessibility setting is on, once known.
         self.absolute_error = ''  # Why positions from a capture can't be used, if they can't.
         self.input = Input(self)
 
@@ -119,20 +118,7 @@ class Portal:
         self.streams = dict(result.get('streams', ()))
         if not self.devices & 3 and not self.streams:
             raise Refused('No screen, pointer or keyboard was shared')
-        # Many apps hide from AT-SPI until the user enables this setting. Report it, never change it.
-        bus.signal_subscribe(None, PROPS, 'PropertiesChanged', '/org/a11y/bus', 'org.a11y.Status', 0,
-                             lambda *args: self.accessibility(args[5].unpack()[1]))
-        try:
-            self.accessibility(await Atspi.status(bus))
-        except GLib.Error:
-            pass  # Still unknown.
         return result.get('restore_token')
-
-    def accessibility(self, status):
-        listed = status.get('IsEnabled', self.apps_listed)
-        if listed != self.apps_listed:
-            self.apps_listed = listed
-            self.access.changed()
 
     async def capabilities(self):
         def part(available, reason, **values):

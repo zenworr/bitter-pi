@@ -127,7 +127,7 @@ Each tree node is `{ ref, parent, name, role, states, interfaces, childCount, er
 
 `GetExtents` with coordinate type 1 is relative to the window. On Wayland, type 0 doesn’t give a usable screen position, and capture pixels have their own coordinate space. The end offset 2147483647 reads all text; GTK 4 returns an empty string for -1.
 
-KDE and Qt applications are missing from the tree while `IsEnabled` is false in `capabilities.accessibility`. The helper doesn’t change it.
+If `capabilities.accessibility.IsEnabled` is false, KDE and Qt apps may be missing. The user can choose **Enable accessibility** in Bitter Computer. This desktop-wide setting is independent of the sharing session.
 
 An error with `timedOut: true` means the application didn’t answer within 25 seconds. An action may still have run. If all basic reads of one object time out, the tree marks remaining objects from that application as not read under `errors["atspi.tree"]`. A single slow field doesn’t suppress other reads.
 
