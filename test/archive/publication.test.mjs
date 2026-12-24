@@ -53,6 +53,27 @@ function fixture(t) {
   return { roots, peer, view, start };
 }
 
+test('a busy writer yields during admission and resumes after release', t => {
+  const { roots, view } = fixture(t);
+  const writer = new DatabaseSync(join(roots.cache, 'refresh.lock'));
+  t.after(() => writer.close());
+  writer.exec('BEGIN IMMEDIATE');
+  const { exec } = DatabaseSync.prototype;
+  let attempts = 0, started;
+  t.mock.method(DatabaseSync.prototype, 'exec', function (sql) {
+    if (sql === 'BEGIN IMMEDIATE') {
+      if (++attempts === 1) started = performance.now();
+      else {
+        assert(performance.now() - started >= 25, 'polled the busy writer too frequently');
+        writer.exec('ROLLBACK');
+      }
+    }
+    return exec.call(this, sql);
+  });
+  assert.deepEqual(texts(view().path), ['local', 'peer']);
+  assert.equal(attempts, 2);
+});
+
 // Swapping a regular file changes ctime. Move only the link so restoring the
 // original peer really does restore its exact source version.
 function linkedPeer(peer) {

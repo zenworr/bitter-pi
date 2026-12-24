@@ -582,18 +582,16 @@ export function materialize(roots, work, session) {
 /** @overload @param {Roots} roots @param {string} work @param {false} [includePeer] @returns {Local & Meta} */
 /** @param {Roots} roots @param {string} work */
 export function refresh(roots, work, includePeer = false) {
-  const lock = new DatabaseSync(join(roots.cache, 'refresh.lock'));
+  // SQLite sleeps between lock probes. Keep native waits short for worker cancellation;
+  // retry only admission, with no deadline or replay of a refresh.
+  const lock = new DatabaseSync(join(roots.cache, 'refresh.lock'), { timeout: 50 });
   try {
-    // SQLite's busy timeout blocks worker termination. Wait only for admission,
-    // never replay any part of a refresh.
-    const wait = new Int32Array(new SharedArrayBuffer(4));
     for (;;) {
       try {
         lock.exec('BEGIN IMMEDIATE');
         break;
       } catch (e) {
         if (!(e instanceof Error && 'errcode' in e && e.errcode === 5)) throw e; // SQLITE_BUSY
-        Atomics.wait(wait, 0, 0, 10);
       }
     }
     const index = local(roots, work);
