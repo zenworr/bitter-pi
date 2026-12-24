@@ -20,7 +20,7 @@ export type Entry = {
     role: string; content?: string | Block[]; model?: string; toolName?: string; toolCallId?: string;
     isError?: boolean; excludeFromContext?: boolean; command?: string; output?: string;
     exitCode?: number; cancelled?: boolean; truncated?: boolean;
-stopReason?: string; errorMessage?: string; fullOutputPath?: string; fullOutputError?: string;
+    stopReason?: string; errorMessage?: string; fullOutputPath?: string; fullOutputError?: string;
   };
   payload?: Item & {
     cwd?: string; timestamp?: string; session_id?: string; thread_source?: string;
@@ -48,4 +48,4 @@ export type Local = { host: string; policy?: string; inputs: Saved[]; count: num
 export type Combined = { local: string; peer: string; count: number };
 export type Meta = { stamp: string; version: number };
 export type Snapshot = { fd: number; size: number; crc: number };
-export type ExcludeRow = ((source: string, id: string, title?: string | null) => boolean) & { labels?: number };
+export type ExcludeRow = (source: string, id: string, title?: string | null) => boolean;
