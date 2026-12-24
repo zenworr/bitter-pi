@@ -52,6 +52,8 @@ export default function browser(pi: ExtensionAPI) {
   }
   // A cancelled tool can delay settlement indefinitely. Stop recording on abort.
   pi.on('agent_start', (_, ctx) => { if (ctx.signal) addAbortListener(ctx.signal, cleanup); });
+  // Pi can compact after agent_end or inside an earlier agent_settled handler.
+  pi.on('agent_end', cleanup);
   pi.on('agent_settled', cleanup);
   onSessionClose(pi, cleanup);
 

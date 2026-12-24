@@ -36,7 +36,9 @@ return await tools.computer({ method: 'capabilities' });
 
 `method: 'schema'` works offline. It returns the configured socket path and local paths to the [protocol reference](../src/computer/reference/protocol.md), AT-SPI definitions and macOS AX reference.
 
-Pi connects on demand. Sessions, subagents and JavaScript jobs have separate connections but share your pointer and keyboard. Ending or cancelling a run closes its connections, not the desktop grant.
+Pi connects on demand and reuses connections across turns in the same run. Sessions, subagents and JavaScript jobs have separate connections but share your pointer and keyboard.
+
+When a run ends or you cancel it, Computer closes its connections so the helper can release held input. This happens before compaction and doesn’t change the desktop grant. If Pi starts another run to retry or continue, it connects again on demand.
 
 ### Screens and input
 
