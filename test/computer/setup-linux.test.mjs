@@ -79,6 +79,16 @@ linux('installs a complete copy that outlives the package, and a second open sho
   assert(existsSync(join(app, 'AppRun')));
 });
 
+linux('reopening an unchanged install skips dependency checks', async t => {
+  const { appdir, app, quit, linuxSetup } = await fixture(t);
+  writeFileSync(join(appdir, 'check.py'), `from pathlib import Path
+if Path(${JSON.stringify(app)}).exists(): raise SystemExit('probe ran twice')
+print('{"missing": [], "outdated": []}')`);
+  await linuxSetup('open');
+  await quit();
+  assert.match(await linuxSetup('open'), /^Bitter Computer is open/);
+});
+
 linux('an update waits for the running helper to quit', async t => {
   const { base, app, appdir, grant, quit, linuxSetup } = await fixture(t);
   writeFileSync(join(appdir, 'old.py'), '');
@@ -121,8 +131,9 @@ print('{"missing": [], "outdated": []}')`);
 linux('uninstall refuses while running, then clears the saved grant and only its own installation', async t => {
   const { base, app, appdir, grant, quit, linuxSetup } = await fixture(t);
   assert.match(await linuxSetup('uninstall'), /isn’t installed/);
-  mkdirSync(join(base, 'real%'));
-  symlinkSync(join(base, 'real%'), join(base, 'data'));
+  const directory = join(base, "real%$`\"\\");
+  mkdirSync(directory);
+  symlinkSync(directory, join(base, 'data'));
   await linuxSetup('open');
   mkdirSync(join(base, 'state/bitter-computer'), { recursive: true });
   writeFileSync(grant, '{"until":null,"token":"restore"}');
@@ -145,7 +156,8 @@ linux('uninstall refuses while running, then clears the saved grant and only its
   assert(!existsSync(grant));
   writeFileSync(grant, '{"until":1}');
   rmSync(join(appdir, 'check.py')); // No working dependency probe is required to uninstall.
-  register(realpathSync(join(app, 'AppRun')).replaceAll('%', '%%'));
+  // app.py quotes Exec metacharacters, then doubles every backslash for the desktop file.
+  register(join(realpathSync(base), "real%%\\\\$\\\\`\\\\\"\\\\\\\\", 'bitter-computer/AppDir/AppRun'));
   await linuxSetup('uninstall');
   assert(!existsSync(entry) && !existsSync(icon) && !existsSync(grant));
   assert.match(await linuxSetup('uninstall'), /isn’t installed/);

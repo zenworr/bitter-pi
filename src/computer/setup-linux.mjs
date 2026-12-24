@@ -111,7 +111,9 @@ export async function linuxSetup(action) {
     const id = 'io.github.zenworr.BitterComputer';
     const entry = join(data, `applications/${id}.desktop`);
     // Another copy, such as an AppImage, may have registered itself since.
-    if (existsSync(entry) && readFileSync(entry, 'utf8').includes(`Exec="${realpathSync(app).replaceAll('%', '%%')}/AppRun"`)) {
+    // Match app.py’s Exec quoting and desktop-file escaping, including resolved home links.
+    const path = realpathSync(app).replace(/["`$\\]/g, '\\$&').replaceAll('\\', '\\\\').replaceAll('%', '%%');
+    if (existsSync(entry) && readFileSync(entry, 'utf8').split('\n').includes(`Exec="${path}/AppRun"`)) {
       rmSync(join(data, `icons/hicolor/128x128/apps/${id}.png`), { force: true });
       rmSync(entry);
     }
@@ -123,10 +125,10 @@ export async function linuxSetup(action) {
   const files = sources();
   const source = digest(files);
   const current = installed === source;
-  if (!busy) {
+  if (!current && !busy) {
     const found = await problems();
     if (found) throw Error(`Bitter Computer can’t open here.\n${found}`);
-    if (!current) busy = !await install(app, installed, files, source, lock);
+    busy = !await install(app, installed, files, source, lock);
   }
   const env = { ...process.env };
   delete env.APPIMAGE; // Set by a terminal that is itself an AppImage. The helper would register that path as its own.
