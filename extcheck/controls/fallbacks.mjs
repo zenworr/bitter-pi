@@ -4,7 +4,7 @@ export default [
     file: 'src/checkpoints/index.ts',
     from: 'pi.appendEntry(handoffType, { id: saved.id, summary });',
     to: '',
-    expect: /made other requests/,
+    expect: /did not reuse the saved handoff/,
   },
   {
     breaks: 'Pi summarizes a placeholder instead of the earlier history',

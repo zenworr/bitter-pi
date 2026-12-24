@@ -13,7 +13,8 @@ const logs = new Map();
 let dropped = false;
 
 serve(process.argv[2], socket => {
-  let log, held = [], clicks = 0;
+  let log, clicks = 0;
+  const held = [], allTabs = Promise.withResolvers();
   const batch = (tab, count) => log.batch(count, n =>
     ({ tabId: tab, method: 'Network.dataReceived', params: { requestId: '7.1', sequence: n, name: 'é' } }));
   return {
@@ -30,15 +31,18 @@ serve(process.argv[2], socket => {
           return socket.reply(id, page(tabId));
         case 'Accessibility.getFullAXTree': return socket.reply(id, tree);
         case 'Page.captureScreenshot': return socket.reply(id, image);
-        case 'tabs.get': held.push([id, params[0]]); return; // Answered in reverse, after all events.
+        case 'tabs.get':
+          held.push([id, params[0]]);
+          if (held.length === 32) allTabs.resolve();
+          return;
         case 'Network.getResponseBody': {
           const batches = Math.ceil(events / BATCH);
           for (let i = 0; i < batches; i++) {
             if (i === batches >> 1) await socket.reply(id, body);
             await socket.write(batch(tabId, BATCH));
           }
+          await allTabs.promise; // A fast event burst can finish before the last request arrives.
           for (const [get, tab] of held.reverse()) await socket.reply(get, JSON.stringify({ id: tab }));
-          held = [];
           return;
         }
         case 'Input.dispatchMouseEvent':
@@ -48,7 +52,7 @@ serve(process.argv[2], socket => {
           if (++clicks < actions) return;
           dropped = true;
           await socket.write(`{"id":${id},"result":{"cut`);
-          report('dropped', Date.now());
+          stats.droppedAt = Date.now();
           return socket.end();
         case 'Overlay.watch':
           report('watching');

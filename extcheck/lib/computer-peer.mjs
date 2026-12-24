@@ -61,7 +61,7 @@ serve(process.argv[2], socket => {
         case 'atspi.drop':
           await pendingRead.promise;
           await socket.write(`{"id":${id},"result":{"cut`);
-          report('dropped', Date.now());
+          stats.droppedAt = Date.now();
           return socket.end();
         case 'input': {
           const { text } = params.events.at(-1);

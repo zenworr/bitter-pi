@@ -9,7 +9,7 @@ export interface Load { agents: number; events: number; nodes: number; bodyBytes
 type Options = Pick<Scenario, 'grows' | 'sizes' | 'slow' | 'timeout'> & { limits: Record<string, Limit>; load(size: number): Load };
 
 export function browserLoad({ load, ...options }: Options): Scenario {
-  let peer: Peer, dropped: Promise<number>, checkedAgents = 0;
+  let peer: Peer, checkedAgents = 0;
   const files: string[] = [];
   const value = (messages: any[]) => JSON.parse(messages.at(-1).content.at(-1).text);
   const browser = (request: object) => `tools.browser(${JSON.stringify(request)})`;
@@ -75,16 +75,16 @@ export function browserLoad({ load, ...options }: Options): Scenario {
           team: done.slice(0, -1).map(r => r.result), job: done.at(-1).output};`);
     }
     if (turn === 3) {
-      const got = value(messages), { acted } = await peer.ask('stats');
+      const got = value(messages), { acted, droppedAt } = await peer.ask('stats');
+      t.check(Number.isFinite(droppedAt) && droppedAt <= got.settled && got.settled <= got.at, 'peer cut the connection before recovery');
       t.check(got.team.length === agents && got.team.every((r: string, i: number) => r === 'checked-' + (100 + i)), 'agent answers');
       t.check(got.job.includes('job:4001'), 'job read its page');
       t.check(got.count === actions && got.lost.length === 1 && got.lost[0] === 'Browser disconnected. Commands may have run.', 'all pending clicks rejected');
       t.check(Object.keys(acted).length === actions && Array.from({ length: actions }, (_, i) => acted[i]).every(n => n === 1), 'no click replayed');
       t.check(got.back === 'connected' && await peer.ask('cut', { file: got.log, tab: 7 }) === true, 'log ends with the disconnect, without the cut reply');
-      const drop = await dropped;
-      t.value('settle clicks ms', got.settled - drop);
+      t.value('settle clicks ms', got.settled - droppedAt);
       t.value('reconnect ms', got.at - got.settled);
-      t.value('drop to ready ms', got.at - drop);
+      t.value('drop to ready ms', got.at - droppedAt);
       return t.reply('Loaded.');
     }
     if (turn === 4) return script(`
@@ -106,8 +106,6 @@ export function browserLoad({ load, ...options }: Options): Scenario {
     model: (request, t) => request.agent ? agent(request, t) : lead(request, t),
     async run(t) {
       peer = await startPeer('./browser-peer.mjs', path, load(t.size));
-      dropped = peer.heard('dropped');
-      dropped.catch(() => {}); // An earlier failure says more.
       try {
         await t.typing('typing while Browser works', () => t.prompt('Read the tabs'));
         t.check(checkedAgents === load(t.size).agents, 'every agent checked its page');
