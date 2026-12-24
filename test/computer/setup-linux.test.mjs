@@ -89,6 +89,23 @@ print('{"missing": [], "outdated": []}')`);
   assert.match(await linuxSetup('open'), /^Bitter Computer is open/);
 });
 
+linux('a failed reopen diagnoses missing packages without masking the launch error', async t => {
+  const { base, appdir, app, quit, linuxSetup } = await fixture(t);
+  const probes = join(base, 'probes');
+  writeFileSync(join(appdir, 'check.py'), `from pathlib import Path
+with open(${JSON.stringify(probes)}, 'a') as f: f.write('x')
+missing = Path(${JSON.stringify(join(app, 'broken.py'))}).exists()
+print('{"missing":["GTK"],"outdated":[]}' if missing else '{"missing":[],"outdated":[]}')`);
+  await linuxSetup('open');
+  await quit();
+  writeFileSync(join(app, 'broken.py'), '');
+  await assert.rejects(linuxSetup('open'), /No module named broken\nMissing: GTK\.\nInstall /);
+  assert.equal(readFileSync(probes, 'utf8'), 'xx');
+  rmSync(join(app, 'broken.py'));
+  writeFileSync(join(app, 'AppRun'), '#!/bin/sh\necho other failure >&2\nexit 1');
+  await assert.rejects(linuxSetup('open'), /stopped while opening \(1\)\.\nother failure$/);
+});
+
 linux('an update waits for the running helper to quit', async t => {
   const { base, app, appdir, grant, quit, linuxSetup } = await fixture(t);
   writeFileSync(join(appdir, 'old.py'), '');

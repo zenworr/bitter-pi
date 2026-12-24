@@ -1,18 +1,22 @@
 // Builds, installs, updates and removes the real app with Apple's tools. Run by `make -C computer/macos setup`.
 // The home and package are temporary, with spaces in their paths. The app is never opened.
 import assert from 'node:assert/strict';
-import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const temp = realpathSync(mkdtempSync(join(tmpdir(), 'bitter setup ')));
+const pack = join(temp, 'package');
 try {
-  const pack = join(temp, 'package');
-  for (const path of ['package.json', 'LICENSE', 'src', 'computer/macos']) cpSync(join(root, path), join(pack, path), { recursive: true });
   process.env.HOME = join(temp, 'home');
   mkdirSync(process.env.HOME);
+  const archive = execFileSync('npm', ['pack', '--silent', '--ignore-scripts', '--offline', '--pack-destination', temp],
+    { cwd: root, encoding: 'utf8' }).trim();
+  execFileSync('tar', ['-xzf', join(temp, archive), '-C', temp]);
+  execFileSync('chmod', ['-R', 'a-w', pack]);
   const { macSetup, system } = await import(pathToFileURL(join(pack, 'src/computer/setup-macos.mjs')).href);
   const app = join(process.env.HOME, 'Applications/Bitter Computer.app');
   let opened = 0;
@@ -29,7 +33,10 @@ try {
   console.log(await macSetup('open', run));
   assert.equal(statSync(app).ino, ino, 'An unchanged helper must not be rebuilt');
 
-  appendFileSync(join(pack, 'computer/macos/Sources/App/main.swift'), '// Changed\n');
+  const main = join(pack, 'computer/macos/Sources/App/main.swift');
+  chmodSync(main, 0o644);
+  appendFileSync(main, '// Changed\n');
+  chmodSync(main, 0o444);
   assert.match(await macSetup('open', run), /updated/);
   await system('/usr/bin/codesign', ['--verify', '--strict', app]);
   assert.notEqual(statSync(app).ino, ino);
@@ -39,5 +46,6 @@ try {
   console.log(await macSetup('uninstall', run));
   assert(!existsSync(app));
 } finally {
+  if (existsSync(pack)) execFileSync('chmod', ['-R', 'u+w', pack]);
   rmSync(temp, { recursive: true, force: true });
 }

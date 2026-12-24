@@ -13,7 +13,8 @@ function hints(registered, active = registered.map(t => t.name), mode) {
   return ['browser', 'computer'].filter(name => active.includes(name))
     .map(name => codeLoadout(pi, name)({ declared })?.descriptions.codemode.split('\n').slice(1));
 }
-const code = tool('codemode'), browser = tool('browser'), computer = tool('computer');
+const code = { ...tool('codemode'), exposure: 'model-only', parameters: { properties: { code: { type: 'string' } } } };
+const browser = tool('browser'), computer = tool('computer');
 const cdp = 'tools.browser (CDP)', desktop = 'tools.computer (desktop)';
 
 test('Code Mode hints name exactly the active Bitter tools, whichever hook runs last', () => {

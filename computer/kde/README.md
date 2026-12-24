@@ -2,7 +2,7 @@
 
 A Wayland desktop helper for [Computer](../../docs/computer.md). It shows the access switch and, while access is on, serves screen capture, input and accessibility on a Unix socket. The [protocol reference](../../src/computer/reference/protocol.md) describes the socket. KDE Plasma is the main target. It uses the desktop's own portal for permission and needs no root access.
 
-`/computer` in Pi, or `bitter-pi computer` in a terminal, copies [AppDir](AppDir) from the package to `~/.local/share/bitter-computer/AppDir` and opens it. It needs no build. If packages are missing, it names them and shows the install command for Debian, Ubuntu, Fedora, Arch, openSUSE and systems based on them. A newer version replaces the copy the next time you open it after quitting.
+`/computer` in Pi, or `bitter-pi computer` in a terminal, copies [AppDir](AppDir) from the package to `~/.local/share/bitter-computer/AppDir` and opens it. It needs no build. Before installing or updating, or if opening fails, it checks for missing packages and, if needed, shows the install command for Debian, Ubuntu, Fedora, Arch, openSUSE and systems based on them. A newer version replaces the copy the next time you open it after quitting.
 
 ## Build the AppImage
 

@@ -51,10 +51,10 @@ export async function macSetup(action, run = system, progress = message => { if 
   const source = sourceDigest();
   if (source === installed) {
     await run('/usr/bin/open', [app]);
-    return 'Bitter Computer is open. Its window shows whether access is on.';
+    return 'Asked macOS to open Bitter Computer. Its window shows whether access is on.';
   }
 
-  const deferred = 'Bitter Computer is open, but an update is waiting. Choose Quit in the app, then run this command again to update.';
+  const deferred = 'Bitter Computer is running, so an update is waiting. Choose Quit in the app, then run this command again to update.';
   if (await running()) {
     if (!installed) throw Error('Another copy of Bitter Computer is running. Quit it first.');
     await run('/usr/bin/open', [app]);
@@ -91,7 +91,7 @@ export async function macSetup(action, run = system, progress = message => { if 
     rmSync(stage, { recursive: true, force: true });
   }
   await run('/usr/bin/open', [app]);
-  return `Bitter Computer is ${installed ? 'updated' : 'installed'} and open. `
+  return `Bitter Computer is ${installed ? 'updated' : 'installed'}. Asked macOS to open it. `
     + `Allow its macOS permissions in the window, then choose a duration and turn on Desktop access.`
     + (installed ? ' macOS ties these permissions to the exact build. If System Settings already lists Bitter Computer, remove that entry first.' : '');
 }
