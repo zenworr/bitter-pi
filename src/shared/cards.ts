@@ -20,10 +20,12 @@ function mark(r: Row): Icon {
   return '✓';
 }
 function outcome(r: Row) {
-  const state = r.reason === 'exit' ? `exit ${r.exitCode}` : r.signal || r.reason || r.state;
+  const state = r.reason === 'exit' ? `exit ${r.exitCode}` : r.reason || r.state;
   return [
     label(r.name || r.label || r.kind || r.id),
     label(state).replaceAll('_', ' '),
+    label(r.signal),
+    r.settling && 'settling',
     r.truncated && 'truncated',
     r.outputIncomplete && 'incomplete',
   ]
@@ -54,6 +56,7 @@ function message(m: Row, expanded: boolean, theme: Theme, sender?: string) {
     theme.fg('dim', details({ id: from, invocation: m.invocation })),
     plain(m.input ?? r?.result ?? r?.output),
     plain(r?.error),
+    plain(r?.outputFileError),
     earlier(r),
   ]
     .filter(Boolean)
@@ -101,7 +104,7 @@ function collected(value: Row, poll: boolean, expanded: boolean, theme: Theme, s
   const rows = (value.results ?? []) as Row[];
   const timeout = value.event === 'timeout';
   const parts: string[] = timeout && !poll ? ['Wait timed out'] : [];
-  let icon: Icon = !timeout ? '✓' : poll ? '○' : '◷';
+  let icon: Icon = timeout && !poll ? '◷' : timeout || !rows.length ? '○' : '✓';
   if (rows.length === 1) {
     parts.push(outcome(rows[0]));
     if (!timeout) icon = mark(rows[0]);
@@ -110,6 +113,8 @@ function collected(value: Row, poll: boolean, expanded: boolean, theme: Theme, s
       failed = 0,
       stopped = 0;
     for (const r of rows) {
+      // A bounded stop can have a final receipt while late cleanup is still running.
+      if (r.settling && r.completedAt == null) continue;
       if (['starting', 'running', 'queued', 'stopping', 'draining'].includes(String(r.state))) continue;
       done++;
       const symbol = mark(r);

@@ -161,7 +161,10 @@ test('large wait batches preserve JSON normalization, duplicates, isolation and 
   const over = await call(['a','b']);
   assert.equal(over.text.truncated, true);
   assert.equal(over.text.results[0].output, undefined);
+  Object.assign(b, { state: 'stopped', settling: true, completedAt: 123 });
   const repeated = await call(['b','a','b']);
+  assert.equal(repeated.text.results[0].settling, true);
+  assert.equal(repeated.text.results[0].completedAt, 123);
   repeated.full.results[0].usage.cost.total = 1;
   assert.equal(repeated.full.results[2].usage.cost.total, null);
   assert(Number.isNaN(b.usage.cost.total));
