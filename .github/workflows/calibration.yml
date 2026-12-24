@@ -1,0 +1,29 @@
+name: Verify sustained extension scenarios
+on:
+  push:
+    branches: [ci/lessons-render]
+permissions:
+  contents: read
+env:
+  PI_OFFLINE: '1'
+jobs:
+  trial:
+    strategy:
+      max-parallel: 8
+      fail-fast: false
+      matrix:
+        scenario: ["archive-churn-stress", "browser-stress", "compactions-stress", "computer-stress", "events-sustained", "history-branches-stress", "soak", "store-sustained", "stress", "system-sustained"]
+    runs-on: ubuntu-22.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          path: bitter-pi
+      - uses: ./bitter-pi/.github/actions/pi-extcheck
+      - working-directory: bitter-pi
+        env:
+          SCENARIO: ${{ matrix.scenario }}
+        run: |
+          ulimit -Sn 16384
+          pi-extcheck . --pi "$PI_CLI" --scenario "$SCENARIO"
