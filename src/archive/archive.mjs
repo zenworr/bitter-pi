@@ -17,7 +17,8 @@ import { crc32 } from 'node:zlib';
 import { hash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { homedir, hostname } from 'node:os';
-import { join, sep } from 'node:path';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import * as pi from './pi.mjs';
 import * as claude from './claude.mjs';
 import * as codex from './codex.mjs';
@@ -29,8 +30,15 @@ import { sessions } from './opencode.mjs';
 const adapters = { pi, claude, codex };
 export function locations(home = homedir(), env = process.env) {
   const data = env.XDG_DATA_HOME || join(home, '.local/share');
+  // Expand Pi's own variables as Pi does.
+  /** @param {string} path */
+  const expand = (path) => path === '~' || path.startsWith('~/') ? join(home, path.slice(1))
+    : path.startsWith('file://') ? fileURLToPath(path) : path;
+  const custom = env.PI_CODING_AGENT_SESSION_DIR;
   return {
-    pi: join(env.PI_CODING_AGENT_DIR || join(home, '.pi/agent'), 'sessions'),
+    pi: custom ? expand(custom) : join(expand(env.PI_CODING_AGENT_DIR || join(home, '.pi/agent')), 'sessions'),
+    // Pi reads a custom session directory without descending into it.
+    flat: !!custom,
     claude: join(env.CLAUDE_CONFIG_DIR || join(home, '.claude'), 'projects'),
     codex: join(env.CODEX_HOME || join(home, '.codex'), 'sessions'),
     opencode: join(data, 'opencode/opencode.db'),
@@ -52,11 +60,8 @@ function resolve(dir) {
   }
 }
 
-/** @param {string} name */
-const included = (name) => name !== 'tasks' && name !== 'subagents';
-
-/** @param {string} dir @returns {Generator<string>} */
-function* files(dir) {
+/** @param {string} dir @param {boolean} [flat] @returns {Generator<string>} */
+function* files(dir, flat) {
   let entries;
   try {
     entries = readdirSync(dir, { withFileTypes: true });
@@ -66,32 +71,33 @@ function* files(dir) {
   }
   for (const entry of entries) {
     const path = join(dir, entry.name);
-    if (entry.isDirectory() && included(entry.name)) yield* files(path);
-    else if (entry.isFile() && entry.name.endsWith('.jsonl')) yield path;
+    if (entry.isDirectory()) {
+      if (!flat && entry.name !== 'tasks' && entry.name !== 'subagents') yield* files(path);
+    } else if (entry.isFile() && entry.name.endsWith('.jsonl')) yield path;
   }
 }
+// A rewrite can preserve size and mtime. Only omit ctime for published files:
+// adding or removing a reader's hard link changes their ctime.
 /** @overload @param {number} path @returns {string} */
-/** @overload @param {string} path @returns {string | undefined} */
+/** @overload @param {string} path @param {boolean} [published] @returns {string | undefined} */
 /** @param {string | number} path */
-function stamp(path) {
-  const s =
-    typeof path === 'number'
-      ? fstatSync(path, { bigint: true })
-      : statSync(path, { bigint: true, throwIfNoEntry: false });
-  return s && `${s.dev}:${s.ino}:${s.size}:${s.mtimeNs}`;
+function stamp(path, published = false) {
+  const s = typeof path === 'number'
+    ? fstatSync(path, { bigint: true })
+    : statSync(path, { bigint: true, throwIfNoEntry: false });
+  return s && `${s.dev}:${s.ino}:${s.size}:${s.mtimeNs}` + (published ? '' : ':' + s.ctimeNs);
 }
 
 // A writer can be partway through its final record. Keep a complete unterminated line.
 /** @param {Buffer} buffer @param {Snapshot} file */
 function* lines(buffer, file, offset = 0) {
   const { fd, size: limit } = file;
-  const pinned = limit !== Infinity;
   let rest = [];
   for (;;) {
     // Most excluded sessions can be identified in the first few KiB.
     const length = Math.min(offset ? buffer.length : 8192, limit - offset);
     const n = length && readSync(fd, buffer, 0, length, offset);
-    if (!n && pinned && offset < limit) throw Error('Session shortened during read.');
+    if (!n && offset < limit) throw Error('Session shortened during read.');
     offset += n;
     if (!n) {
       if (rest.length) {
@@ -106,7 +112,7 @@ function* lines(buffer, file, offset = 0) {
       return;
     }
     const chunk = buffer.subarray(0, n);
-    if (pinned) file.crc = crc32(chunk, file.crc);
+    file.crc = crc32(chunk, file.crc);
     let start = 0,
       end;
     while ((end = chunk.indexOf(10, start)) !== -1) {
@@ -123,12 +129,25 @@ function* lines(buffer, file, offset = 0) {
   }
 }
 
+// A rule that cannot match would silently export what it was meant to hide.
+/** @param {unknown} rules @returns {{ sessions: string[]; labels: string[] }} */
+function checked(rules) {
+  const { sessions = [], labels = [], ...rest } = /** @type {Record<string, unknown>} */ (rules ?? { rules });
+  /** @param {unknown} list */
+  const strings = (list) => Array.isArray(list) && list.every((x) => typeof x === 'string');
+  if (typeof rules !== 'object' || Array.isArray(rules) || Object.keys(rest).length || !strings(sessions) || !strings(labels))
+    throw Error('Invalid exclude.json: expected an object with only "sessions" and "labels", each an array of strings.');
+  const ids = /** @type {string[]} */ (sessions);
+  if (!ids.every((id) => /^(?:[^:]+:)?(?:pi|claude|codex|opencode):./s.test(id)))
+    throw Error('Invalid exclude.json: each "sessions" entry must be source:id or host:source:id.');
+  return { sessions: ids, labels: /** @type {string[]} */ (labels) };
+}
+
 /** @param {Roots} roots @returns {{excluded: ExcludeRow; policy?: string}} */
 function exclusions({ exclude: path, host }) {
   const before = path && stamp(path);
   if (!before) return { excluded: () => false };
   const fd = openSync(path, 'r');
-  /** @type {{ sessions?: string[]; labels?: string[] }} */
   let rules;
   let policy;
   try {
@@ -143,7 +162,7 @@ function exclusions({ exclude: path, host }) {
   } finally {
     closeSync(fd);
   }
-  const { sessions = [], labels = [] } = rules;
+  const { sessions, labels } = checked(rules);
   const ids = new Set(sessions);
   /** @param {string} s */
   const normalize = (s) => s.normalize('NFKC').trim().toLowerCase();
@@ -152,21 +171,11 @@ function exclusions({ exclude: path, host }) {
   const excluded = (source, id, title) =>
     ids.has(`${source}:${id}`) || ids.has(`${host}:${source}:${id}`) ||
     (typeof title === 'string' && names.has(normalize(title)));
-  excluded.labels = names.size;
   return { excluded, policy };
 }
 
 /** @param {Buffer} line @returns {Entry} */
 const decode = (line) => JSON.parse(line.toString());
-
-// In a label scan retain renames, but not Claude's tool-only messages.
-/** @param {Buffer} line */
-function claudeProse(line) {
-  const entry = decode(line);
-  const content = entry?.message?.content;
-  if (entry?.type !== 'session_info' && Array.isArray(content) && !content.some((b) => b?.type === 'text')) return null;
-  return entry;
-}
 
 /** @param {Entry | undefined} first @param {Iterable<Buffer>} stream @param {(line: Buffer) => Entry | null} parse */
 function* records(first, stream, parse) {
@@ -235,13 +244,10 @@ function* documents(input, buffer, target, excluded, saved) {
   }
   // Pin the same descriptor and byte range across metadata, projection and
   // prefix validation. Concurrent appends belong to the next view.
-  const pinned = source === 'pi' || (source === 'claude' && excluded.labels);
-  const file = { fd: openSync(path, 'r'), crc: 0, size: Infinity };
+  const fd = openSync(path, 'r');
   try {
-    if (pinned) {
-      input.version = stamp(file.fd);
-      file.size = Number(input.version.split(':')[2]);
-    }
+    const version = input.version = stamp(fd);
+    const file = { fd, crc: 0, size: Number(version.split(':')[2]) };
     const tail = source === 'pi' ? appended(input, saved, buffer, file) : undefined;
     let expected = tail?.expected;
     if (tail) yield tail;
@@ -265,25 +271,18 @@ function* documents(input, buffer, target, excluded, saved) {
       input.id = id;
       if (excluded(source, id)) return;
       const cwd = first.cwd ?? first.payload?.cwd;
-      const parse = source === 'pi'
-        ? (target ? pi.decode : pi.prose)
-        : (pinned && !target ? claudeProse : decode);
-      /** @type {Iterable<Entry | null>} */
-      let entries;
-      let title = first.type === 'session_info' ? first.name : undefined;
-      let edited, projected, hidden = false;
-      if (pinned) {
-        const fork = source === 'pi' && first.parentSession && !target;
+      if (source !== 'pi') yield { id, cwd, rows: adapters[source].rows(records(first, stream, decode), !!target) };
+      else {
+        const parse = target ? pi.decode : pi.prose;
+        const fork = first.parentSession && !target;
         const replay = skipped || fork || (target && file.size > buffer.length);
-        const budget = parse === pi.prose ? allowance(file.size) : buffer.length;
+        const budget = target ? buffer.length : allowance(file.size);
         const info = inspect(first, stream, parse, replay ? 0 : budget);
-        projected = info.rows;
         if (fork && info.child) return;
-        title = info.title;
-        if (source === 'pi') {
-          edited = info.edited;
-          if (edited.size) input.edited = [...edited];
-        }
+        const { title, edited } = info;
+        if (edited.size) input.edited = [...edited];
+        /** @type {Iterable<Entry | null>} */
+        let entries;
         if (info.pending) entries = info.pending;
         else {
           expected = file.crc;
@@ -293,21 +292,27 @@ function* documents(input, buffer, target, excluded, saved) {
           if (!skipped) again.next();
           entries = records(skipped ? undefined : first, again, parse);
         }
-        hidden = (source === 'pi' && info.child) || excluded(source, id, title);
-      } else entries = records(first, stream, parse);
-      if (hidden) {
-        for (const _ of entries) { /* Validate excluded records and the pinned range too. */ }
-      } else yield { id, cwd, title, rows: projected ?? adapters[source].rows(entries, !!target, edited) };
+        if (info.child || excluded(source, id, title)) {
+          for (const _ of entries) { /* Validate excluded records and the pinned range too. */ }
+        } else yield { id, cwd, title, rows: info.rows ?? pi.rows(entries, !!target, edited) };
+      }
     }
-    if (!pinned || !input.version) return;
     if (expected !== undefined && expected !== file.crc) throw Error('Session rewritten during read.');
     const after = stamp(path);
-    if (after !== input.version && !unchangedPrefix(file, buffer, input.version, after, file.crc))
+    if (after !== version && !unchangedPrefix(file, buffer, version, after, file.crc))
       throw Error('Session rewritten during read.');
     if (source === 'pi') input.crc = file.crc;
   } finally {
-    closeSync(file.fd);
+    closeSync(fd);
   }
+}
+
+// JSON.parse errors can quote transcript contents.
+/** @param {Input} input @param {unknown} error */
+function unreadable(input, error) {
+  const cause = error instanceof SyntaxError ? 'SyntaxError: Invalid session record.' : error instanceof Error ? error.message : error;
+  const Failure = error instanceof SyntaxError ? SyntaxError : Error;
+  return Failure(`Cannot read ${input.source} session: ${input.path} (${cause})`);
 }
 
 /** @param {Roots} roots */
@@ -317,13 +322,14 @@ function inputs(roots) {
   for (const source of /** @type {(keyof typeof adapters)[]} */ (Object.keys(adapters))) {
     const root = resolve(roots[source]);
     if (!root) continue;
-    for (const path of files(root)) {
+    for (const path of files(root, source === 'pi' && roots.flat)) {
       const version = stamp(path);
       if (version) list.push({ source, path, version });
     }
   }
-  const { opencode: path } = roots,
-    db = stamp(path);
+  // SQLite keeps the WAL beside the real database, not beside a link to it.
+  const path = resolve(roots.opencode);
+  const db = path && stamp(path);
   if (db) list.push({ source: 'opencode', path, version: db + ':' + stamp(path + '-wal') });
   return list;
 }
@@ -423,7 +429,7 @@ function render(input, host, out, buffer, batch, excluded, target, saved, prior)
   return { size, count };
 }
 
-const cacheVersion = 10;
+const cacheVersion = 11;
 
 // The index holds source metadata, edit IDs and byte ranges. Never reuse offsets from
 // an interrupted/concurrent refresh against a different output inode.
@@ -432,14 +438,14 @@ function readIndex(path) {
   try {
     /** @type {(Local | Combined) & Meta} */
     const index = JSON.parse(readFileSync(path + '.meta', 'utf8'));
-    if (index.version === cacheVersion && index.stamp && index.stamp === stamp(path)) return index;
+    if (index.version === cacheVersion && index.stamp && index.stamp === stamp(path, true)) return index;
   } catch {
     /* Missing or stale cache. */
   }
 }
 /** @template {Local | Combined} T @param {string} temp @param {string} path @param {T} index */
 function publish(temp, path, index) {
-  const meta = { ...index, version: cacheVersion, stamp: stamp(temp) };
+  const meta = { ...index, version: cacheVersion, stamp: stamp(temp, true) };
   writeFileSync(temp + '.meta', JSON.stringify(meta), { mode: 0o600 });
   renameSync(temp, path);
   renameSync(temp + '.meta', path + '.meta');
@@ -491,8 +497,7 @@ function local(roots, work) {
           entry = Object.assign(input, render(input, roots.host, out, buffer, batch, excluded, undefined, saved, prior));
         }
       } catch (e) {
-        const cause = e instanceof Error ? ('code' in e && e.code) || e.name : 'Error';
-        throw Error(`Cannot read ${input.source} session: ${input.path} (${cause})`);
+        throw unreadable(input, e);
       }
       input.offset = offset;
       offset += entry.size;
@@ -506,31 +511,23 @@ function local(roots, work) {
   return publish(temp, path, { host: roots.host, policy, inputs: /** @type {Saved[]} */ (list), count });
 }
 
-// A different profile may have indexed a directory that files() skips under this root.
-// Also reject links or non-files swapped in since the scan. Only check the one cached hint.
-/** @param {string} root @param {string} path */
-function listed(root, path) {
-  const prefix = root.endsWith(sep) ? root : root + sep;
-  return path.startsWith(prefix) && path.endsWith('.jsonl') &&
-    path.slice(prefix.length).split(sep).every(included) &&
-    resolve(path) === path && statSync(path, { throwIfNoEntry: false })?.isFile();
-}
-
-// Treat the cached path as a hint. documents() checks the ID even after an append or move.
+// IDs can repeat across projects, so every file counts. An unchanged file's indexed
+// ID saves opening it; documents() checks the rest.
 /** @param {Roots} roots @param {Source} source @param {string} id @returns {Generator<Input>} */
 function* candidates(roots, source, id) {
-  if (source === 'opencode') {
-    if (stamp(roots.opencode)) yield { source, path: roots.opencode };
-    return;
-  }
   const root = resolve(roots[source]);
   if (!root) return;
+  if (source === 'opencode') {
+    yield { source, path: root };
+    return;
+  }
   const index = readIndex(join(roots.cache, 'local.jsonl'));
-  const known = index && 'inputs' in index
-    ? index.inputs.find((x) => x.source === source && x.id === id)
-    : undefined;
-  if (known && listed(root, known.path)) yield { source, path: known.path };
-  for (const path of files(root)) if (path !== known?.path) yield { source, path };
+  const known = new Map(index && 'inputs' in index ? index.inputs.map((x) => [x.path, x]) : []);
+  for (const path of files(root, source === 'pi' && roots.flat)) {
+    const saved = known.get(path);
+    if (saved?.source === source && saved.id !== id && saved.version === stamp(path)) continue;
+    yield { source, path };
+  }
 }
 
 /** @param {Roots} roots @param {string} work @param {string} [session] @returns {View} */
@@ -546,12 +543,22 @@ export function materialize(roots, work, session) {
   const path = join(work, 'session.jsonl'),
     out = openSync(path, 'wx', 0o400);
   try {
+    let count = 0, damaged;
     for (const input of candidates(roots, /** @type {Source} */ (source), id)) {
-      const { count } = render(input, host, out, buffer, batch, excluded, id);
-      if (count) return { path, count };
-      if (input.id === id) break;
+      try {
+        const result = render(input, host, out, buffer, batch, excluded, id);
+        if (!result.count) continue;
+        if (count) throw Error('Ambiguous ' + source + ' session ID: ' + id);
+        count = result.count;
+      } catch (e) {
+        const error = unreadable(input, e);
+        if (input.id || !(e instanceof SyntaxError)) throw error;
+        // Without an ID this may be unrelated. Report it only if nothing matches.
+        damaged ??= error;
+      }
     }
-    throw Error('Session not found.');
+    if (!count) throw damaged ?? Error('Session not found.');
+    return { path, count };
   } finally {
     closeSync(out);
   }
