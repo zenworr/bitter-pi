@@ -123,6 +123,7 @@ class Calls(unittest.TestCase):
     def test_states(self):
         self.assertEqual(atspi.states([1 << 12, 1 << 11]), ['focused', 'read-only'])
         self.assertEqual(atspi.states([0, 1 << 31]), [63])
+        self.assertEqual(atspi.states([0, (1 << 11) | (1 << 31)]), ['read-only', 63])
 
     def test_packs_arguments_with_the_declared_signatures(self):
         rule = [[1, 2], 1, {'toolkit': 'Qt'}, 1, [7], 1, [A11Y + 'Text'], 1, False]
