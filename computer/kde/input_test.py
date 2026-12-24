@@ -2,6 +2,7 @@
 import asyncio
 from pathlib import Path
 import sys
+import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -110,6 +111,23 @@ class Batches(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(asyncio.CancelledError):
             await first
         self.assertEqual(self.calls[1:], [('PointerButton', LEFT, 0, 'released'), ('PointerMotion', 1, 1)])
+
+    async def test_queued_batch_sends_nothing_after_its_session_ends(self):
+        first = asyncio.create_task(self.run_batch({'type': 'wait', 'ms': 60000}))
+        second = asyncio.create_task(self.run_batch({'type': 'move', 'x': 1, 'y': 1}, owner='b', view=VIEW))
+        for _ in range(5):
+            await asyncio.sleep(0)
+        # Access.stop cancels every request in one turn.
+        first.cancel()
+        second.cancel()
+        await asyncio.gather(first, second, return_exceptions=True)
+        self.assertEqual(self.calls, [])
+
+    async def test_large_batches_are_not_packed_up_front(self):
+        started = time.perf_counter()
+        steps = self.input.prepare([{'type': 'text', 'text': 'aé' * 500_000}] + [{'type': 'button', 'button': LEFT}] * 30_000, None)
+        self.assertLess(time.perf_counter() - started, 0.5)
+        self.assertEqual([args for _, _, args, _ in next(iter(steps[0]))], [(97, 1), (97, 0)])
 
 
 if __name__ == '__main__':

@@ -19,14 +19,14 @@ def number(value, name):
 
 
 def integer(value, name):
-    if type(value) is not int:
-        raise ValueError(f'{name} must be an integer')
+    if type(value) is not int or not -2 ** 31 <= value < 2 ** 31:
+        raise ValueError(f'{name} must be a 32-bit integer')
     return value
 
 
 def symbol(value):
     if type(value) is int:
-        return value
+        return integer(value, 'keysym')
     if type(value) is not str or not value:
         raise ValueError('keysym must be an XKB name, one character or an integer')
     if len(value) == 1:
@@ -68,7 +68,7 @@ class Input:
         return {'submitted': submitted}
 
     def prepare(self, events, view):
-        """Return one list per event. Items are a delay or calls sent without a gap."""
+        """Return one iterable per event. Items are a delay or calls sent without a gap."""
         if type(events) is not list:
             raise ValueError('events must be an array')
         kinds = {'move': self.move, 'button': self.button, 'key': self.key,
@@ -90,13 +90,17 @@ class Input:
     def notify(self, device, method, signature, *args, hold=None):
         if not self.portal.devices & device:
             raise ValueError(f'{"Keyboard" if device == KEYBOARD else "Pointer"} access was not granted')
-        return method, GLib.Variant(f'(oa{{sv}}{signature})', (self.portal.session, {}, *args)), hold
+        return method, signature, args, hold
+
+    def variant(self, signature, args):
+        # Built only when sent: packing a large batch up front would block the Off button.
+        return GLib.Variant(f'(oa{{sv}}{signature})', (self.portal.session, {}, *args))
 
     def press(self, device, method, signature, code, down):
         if down is not None and type(down) is not bool:
             raise ValueError('down must be a boolean')
         states = (True, False) if down is None else (down,)
-        return [self.notify(device, method, signature, code, int(state), hold=(device, method, signature, code, state))
+        return [self.notify(device, method, signature, code, int(state), hold=(method, signature, code, state))
                 for state in states]
 
     def move(self, view, x=None, y=None, dx=None, dy=None):
@@ -134,8 +138,10 @@ class Input:
         if type(text) is not str:
             raise ValueError('text must be a string')
         special = {'\n': 'Return', '\t': 'Tab'}
-        return [item for char in text.replace('\r\n', '\n')
-                for item in self.key(keysym=special.get(char, char))]
+        text = text.replace('\r\n', '\n')
+        for char in set(text):
+            self.key(keysym=special.get(char, char))
+        return (item for char in text for item in self.key(keysym=special.get(char, char)))
 
     def scroll(self, dx=None, dy=None, steps=None):
         if steps is None:
@@ -154,7 +160,7 @@ class Input:
     async def send(self, owner, calls):
         # Queue a press with its release before yielding, so cancellation cannot split them.
         replies = []
-        for method, args, hold in calls:
+        for method, signature, args, hold in calls:
             if hold:
                 *press, down = hold
                 held = self.held.setdefault(owner, {})
@@ -162,13 +168,13 @@ class Input:
                     held[tuple(press)] = None
                 else:
                     held.pop(tuple(press), None)
-            replies.append(call(self.portal.bus, DESKTOP, ROOT, REMOTE, method, args))
+            replies.append(call(self.portal.bus, DESKTOP, ROOT, REMOTE, method, self.variant(signature, args)))
         await asyncio.gather(*replies)
 
     def release(self, owner=None):
         """Queue releases without waiting. With no owner, release for every connection."""
         owners = tuple(self.held) if owner is None else (owner,)
         for each in owners:
-            for device, method, signature, code in reversed(self.held.pop(each, {})):
-                _, args, _ = self.notify(device, method, signature, code, 0)
-                self.portal.bus.call(DESKTOP, ROOT, REMOTE, method, args, None, 0, -1, None, lambda *_: None)
+            for method, signature, code in reversed(self.held.pop(each, {})):
+                self.portal.bus.call(DESKTOP, ROOT, REMOTE, method, self.variant(signature, (code, 0)),
+                                     None, 0, -1, None, lambda *_: None)

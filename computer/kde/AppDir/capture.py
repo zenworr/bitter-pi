@@ -27,9 +27,10 @@ async def capture(portal, check, source=None, region=None, size=None, format='pn
         pixels = await frame(fd, source)
     finally:
         os.close(fd)
-    await check()
     # Encoding a large frame takes long enough to delay the Off button.
     data, view = await asyncio.to_thread(image, pixels, portal.streams[source]['size'], region, size, format)
+    # A layout change or lock ends the session, so this view cannot outlive its geometry.
+    await check()
     return {'data': data, 'mimeType': 'image/' + format,
             'view': {'source': source, 'geometry': portal.geometry, **view}}
 
