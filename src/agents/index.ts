@@ -44,6 +44,8 @@ export default function agents(pi: ExtensionAPI) {
     app.cwd = ctx.cwd;
     if (reload) Object.assign(app.settings, settings(ctx.cwd, trusted));
     app.hub = join(pi, ctx);
+    // Register after Processes so it closes the shared inbox before we await children.
+    if (!app.ctx) pi.on('session_shutdown', shutdown);
     app.hub.agents = app;
     app.records.moving = () => app.hub.moved();
     app.restore(ctx);
@@ -79,11 +81,11 @@ export default function agents(pi: ExtensionAPI) {
   pi.on('before_agent_start', () => app.records.lostMessage());
   pi.on('agent_end', () => app.files.reset());
   pi.on('agent_settled', () => app.settled());
-  pi.on('session_shutdown', async () => {
+  async function shutdown() {
     clearTimeout(cleanup);
     offProgram?.(); panel.dispose();
     // An end listener can dispose the SDK session while other agents stop.
     try { await app.close(); }
     finally { offDispose?.(); offStatus?.(); }
-  });
+  }
 }

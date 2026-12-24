@@ -8,7 +8,7 @@ import { createAgentSession, createEventBus, DefaultResourceLoader, ModelRuntime
 
 const extensions = ['agents', 'jobs', 'session', 'history'].map(name => resolve(import.meta.dirname, `../../extensions/${name}.ts`));
 
-async function fixture(t, tui = false) {
+async function fixture(t, tui = false, paths = extensions) {
   const cwd = mkdtempSync(join(tmpdir(), 'same-id-')), agentDir = join(cwd, 'home');
   mkdirSync(agentDir);
   const env = { HOME: cwd, XDG_CACHE_HOME: cwd, PI_CODING_AGENT_DIR: agentDir, PI_CODING_AGENT_SESSION_DIR: cwd, PI_OFFLINE: '1',
@@ -72,7 +72,7 @@ async function fixture(t, tui = false) {
   const sm = SessionManager.create(cwd, cwd);
   sm.appendMessage({ role: 'user', content: 'hello', timestamp: Date.now() });
   sm.appendMessage(reply('ready'));
-  return { cwd, sm, answer, errors, live: await open(sm), duplicate: paths => open(SessionManager.open(sm.getSessionFile(), cwd), paths) };
+  return { cwd, sm, answer, errors, live: await open(sm, paths), duplicate: paths => open(SessionManager.open(sm.getSessionFile(), cwd), paths) };
 }
 const task = { prompt: 'work', description: 'work', subagent_type: 'general-purpose', notify: false };
 
@@ -172,4 +172,31 @@ for (const [kind, tool, args] of [['agents', 'agent_run', task], ['jobs', 'job_r
     assert.deepEqual([...rejections, ...errors], []);
     assert.equal(live.events.length, 1);
     assert.ok(Date.now() - began < 5000, 'shutdown must not reach the 9-second job fallback');
+  });
+
+for (const jobsFirst of [false, true]) for (const notify of [false, true])
+  test(`shutdown disconnects delivery before agent cleanup: jobsFirst=${jobsFirst}, notify=${notify}`, { timeout: 15000 }, async t => {
+    const [agents, jobs] = extensions;
+    const { cwd, live, errors } = await fixture(t, false, jobsFirst ? [jobs, agents] : [agents, jobs]);
+    const { session, eventBus, events, run, status } = live;
+    const manager = session.extensionRunner.createToolContext('shutdown').sessionManager;
+    let hub;
+    eventBus.emit('bitter-pi:processes', { manager, accept: value => { hub = value; } });
+    const changes = [], mail = [], snapshots = [];
+    session.sendCustomMessage = async (message, options) => mail.push([message.customType, options.triggerTurn]);
+    const { id } = await run('job_run', { command: 'until test -d release; do sleep .01; done', notify });
+    await t.waitFor(() => assert.ok(hub.jobs.target(id, hub.root).view(false).startedAt));
+    const off = hub.root.box.listen(undefined, () => { off(); snapshots.push(status('agents')[0].busy); });
+    eventBus.on('bitter-pi:jobs:changed', s => changes.push(s.busy));
+    eventBus.on('bitter-pi:jobs:end', () => snapshots.push(status('jobs')[0].busy));
+    // Hold agent cleanup while Bash finishes, unless Jobs already drained first.
+    hub.agents.waitForAll = async () => {
+      mkdirSync(join(cwd, 'release'));
+      await t.waitFor(() => assert.equal(events.length, 1));
+      await new Promise(resolve => setImmediate(resolve));
+    };
+    await session.extensionRunner.emit({ type: 'session_shutdown', reason: 'quit' });
+    assert.deepEqual(errors, []);
+    assert.deepEqual(events.map(e => e.data.id), [id]);
+    assert.deepEqual({ changes, mail, snapshots }, { changes: [], mail: [], snapshots: [true, true] });
   });
