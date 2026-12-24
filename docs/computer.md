@@ -20,6 +20,12 @@ npx --allow-git=root github:zenworr/bitter-pi computer
 
 Screenshots and application content sent to the model go to your model provider and can remain in conversation history. Code Mode can also leave [separate copies on disk](#results-and-retention).
 
+Open the desktop app while access is on to see connected agents. Each row shows the latest activity and action count. A Pi run using separate input and screen connections counts as one agent. Hover over the name for session and run aliases and counts by action type.
+
+Pi sends a display name, project folder name, short hostname and random identifiers to the Computer helper, including over forwarded connections. The list shows categories, not typed text, screenshots or page content. It keeps no history. Older clients can appear as separate **Unknown client** rows.
+
+**Disconnect** closes that row’s current connections. Clients identify themselves and can reconnect. To stop everyone, turn access off.
+
 ## Turn access on and off
 
 1. Access starts **Off**. On Linux, choose **Enable accessibility** if offered so Pi can find controls by name. On macOS, use **Allow…** to request Screen Recording and Accessibility (System & App Protection Override on macOS 27.3 or later). If macOS doesn’t prompt, use **Open Accessibility Settings…**, enable Bitter Computer and choose **Recheck**. Grant permissions to Bitter Computer, not Pi or the terminal.

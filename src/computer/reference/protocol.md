@@ -7,9 +7,11 @@ One JSON object per line over a Unix socket. The socket exists only while access
 
 | Message | Shape |
 | --- | --- |
-| Request | `{ id, method, params? }`. `id` is a unique safe integer and `params` is an object. |
+| Request | `{ id, method, params?, client? }`. `id` is a unique safe integer and `params` is an object. |
 | Reply | `{ id, result }` or `{ id, error: { message, ... } }`, possibly out of order. |
 | Event | `{ method, params }`, without an `id`. |
+
+The first request on a connection can include a top-level `client: { id, session?, name?, project?, host? }` for the live list. Use a random lowercase UUIDv4 per run, shared by its connections, and an optional random eight-character lowercase hex session alias. Labels are display hints, not credentials. Omit private details and paths.
 
 A malformed request gets an error without an `id`, then the connection closes. Turning access off, expiry, locking, sleep and losing an operating system permission also close every connection. Access can be enabled only at the desktop.
 

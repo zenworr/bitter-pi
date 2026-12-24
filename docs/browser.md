@@ -14,6 +14,12 @@ Choose a duration or **Indefinitely**. To change the duration, switch access off
 
 Turning access off or clicking **Cancel** on Chrome’s debugging bar ends access for the entire profile. Bitter Browser disconnects clients and asks Chrome to detach the debugger. This can’t undo commands or stop JavaScript already running on a page.
 
+Open the toolbar popup while access is on to see connected agents. Each row shows the latest activity and action count. Hover over the name for session and run aliases and counts by action type.
+
+Pi sends a display name, project folder name, short hostname and random identifiers to the Browser helper, including over forwarded connections. The list shows categories, not typed text, screenshots or page content. It keeps no history. Older clients can appear as separate **Unknown client** rows.
+
+**Disconnect** closes that row’s current connections. Clients identify themselves and can reconnect. To stop everyone, turn access off.
+
 Bitter Browser uses four Chromium permissions: `tabs` to read tab details such as titles and URLs, `debugger` to inspect and control pages, `nativeMessaging` to communicate with the helper and `storage` to remember when access expires. Chrome’s [permission warning](https://developer.chrome.com/docs/extensions/reference/permissions-list) for `tabs` reads “Read your browsing history.” Bitter Browser doesn’t request the `history` permission.
 
 <a id="installing-bitter-browser-on-linux"></a>
@@ -121,6 +127,8 @@ Programs can use Bitter Browser without Pi. The helper listens on a local socket
 Use [Connect](connect.md) for remote Pi. For a manual forward, set `BITTER_BROWSER_SOCKET` on the Pi host to the forwarded path. Anyone who can use that socket has the same browser access as a local client. Paths in browser commands refer to the browser’s computer. Pi writes result and event files on the computer running Pi.
 
 Send and receive one JSON object per line. Include a unique JavaScript-safe integer `id` with each [command](#commands). For example, `{"id":1,"method":"ping"}` returns `{"id":1,"result":"connected"}`.
+
+The first request on a connection can include a top-level `client: { id, session?, name?, project?, host? }` for the live list. Use a random lowercase UUIDv4 per run, shared by its connections, and an optional random eight-character lowercase hex session alias. Labels are display hints, not credentials. Omit private details and paths.
 
 Replies arrive as `{ id, result }` or `{ id, error: { message } }`, possibly out of order. JavaScript exceptions reported in a successful CDP result remain part of that result. Malformed requests can produce an error without an ID and close the connection.
 
