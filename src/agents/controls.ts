@@ -76,7 +76,7 @@ export function launch(app: Agents, initial?: Owner): ToolDefinition {
         notify: bool('Notify the caller on completion (default true).'),
         resume: Type.Optional(
           field(
-            'ID of a finished agent. Preserves its conversation, profile, model and reasoning effort. Reopening from disk does not restore parent history access.'
+            'ID of a finished agent. Keeps its conversation, profile, model and unpinned effort. Reopening from disk does not restore parent history access.'
           )
         ),
         isolated: bool('New agents only. Built-in tools, shared filesystem. No extensions, skills, delegation or peer messaging. Default false.'),
