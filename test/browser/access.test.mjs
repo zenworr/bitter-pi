@@ -475,7 +475,7 @@ test('the monitor counts calls, keeps the running action and hides content', asy
   const [{ id, ...busy }] = view();
   assert.deepEqual(busy, {
     name: 'Pi', project: 'app', host: 'dev', session: 'abcdef01', run: '00000000',
-    captures: 1, inputs: 1, calls: 0, actions: 2, action: 'Capturing screen', active: true, listening: false, at: 11000,
+    captures: 1, inputs: 1, calls: 0, actions: 2, action: 'Capturing page', active: true, listening: false, at: 11000,
   });
   t.mock.timers.setTime(12000);
   resolve({ data: 'secret' });
@@ -544,16 +544,16 @@ test('closing one connection clears only its own calls in flight', async (t) => 
   assert.deepEqual(state(), [['Keyboard input', true, 2, 10000]]);
   t.mock.timers.setTime(11000);
   await port.onMessage.fire([2]);
-  assert.deepEqual(state(), [['Capturing screen', true, 2, 11000]]);
+  assert.deepEqual(state(), [['Capturing page', true, 2, 11000]]);
   t.mock.timers.setTime(12000);
   pending[0].resolve({});
   await shot;
-  assert.deepEqual(state(), [['Capturing screen', false, 2, 12000]]);
+  assert.deepEqual(state(), [['Capturing page', false, 2, 12000]]);
   // A late result from the closed connection isn't new activity.
   t.mock.timers.setTime(13000);
   pending[1].resolve({});
   await input;
-  assert.deepEqual(state(), [['Capturing screen', false, 2, 12000]]);
+  assert.deepEqual(state(), [['Capturing page', false, 2, 12000]]);
   await send('off');
 });
 

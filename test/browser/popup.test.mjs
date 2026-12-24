@@ -69,6 +69,66 @@ test('only the switch grants access and the duration picker cannot renew it', as
   assert.equal(view.port.opens, 2);
 });
 
+test('connecting is not On and the same switch cancels the request', async (t) => {
+  const { elements: { access, duration, state, options }, port } = await popup(t);
+  const actions = [];
+  chrome.runtime.sendMessage = async ({ action }) => {
+    actions.push(action);
+    if (action === 'off') return { status: 'off', until: 0 };
+    return { status: action === 'on' ? 'connecting' : 'on', until: -1 };
+  };
+  duration.value = '-1';
+  access.checked = true;
+  access.onchange();
+  assert.equal(access.checked, false);
+  await setImmediate();
+  assert.match(state.textContent, /^Connecting/);
+  assert.equal(access.checked, false);
+  assert.equal(access.disabled, false);
+  assert.equal(options.hidden, true);
+  assert.equal(port.opens, undefined);
+  access.checked = true;
+  access.onchange();
+  assert.equal(state.textContent, 'Cancelling…');
+  access.checked = true;
+  access.onchange();
+  assert.equal(access.checked, false);
+  await setImmediate();
+  t.mock.timers.tick(1000);
+  assert.deepEqual(actions, ['on', 'off']);
+  assert.equal(state.textContent, 'Off');
+  access.checked = true;
+  access.onchange();
+  await setImmediate();
+  t.mock.timers.tick(1000);
+  await setImmediate();
+  assert.equal(state.textContent, 'On until you turn it off');
+  assert.equal(access.checked, true);
+  assert.equal(port.opens, 1);
+});
+
+test('a stale response cannot override a failed save warning after cancel', async (t) => {
+  const { elements: { access, duration, state, problem } } = await popup(t);
+  const grant = Promise.withResolvers();
+  chrome.runtime.sendMessage = ({ action }) => action === 'on' ? grant.promise : { status: 'unsaved', until: 0 };
+  duration.value = '15';
+  access.checked = true;
+  access.onchange();
+  access.checked = true;
+  access.onchange();
+  await setImmediate();
+  grant.resolve({ status: 'on', until: 910000 });
+  await setImmediate();
+  assert.equal(access.checked, false);
+  assert.equal(state.textContent, 'Off for now');
+  assert.match(problem.textContent, /may turn back on/);
+  access.checked = true;
+  access.onchange();
+  await setImmediate();
+  assert.equal(state.textContent, 'On');
+  assert.equal(problem.textContent, '');
+});
+
 test('monitor updates details and quiet subscriptions without replacing focused rows', async (t) => {
   const { elements, port, messages } = await popup(t);
   elements.access.checked = true;

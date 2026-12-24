@@ -19,24 +19,41 @@ function countdown(until) {
   remaining.textContent = ` · ${parts.filter(Boolean).join(' ')} left`;
   timer = setTimeout(() => countdown(until), ms % 1000 || 1000);
 }
-function render({ status, until }) {
-  if (until && !monitor) watch();
-  access.checked = !!until;
-  access.disabled = false;
-  access.hidden = false;
-  $('options').hidden = !!until;
+// Turning access on isn't instant. Until it's confirmed, the switch stays off and cancels.
+let pending = false;
+function show(status, problem = '') {
+  // Setting the same text again could make a screen reader repeat it.
+  if (state.textContent !== status) state.textContent = status;
+  if ($('problem').textContent !== problem) $('problem').textContent = problem;
   remaining.textContent = '';
+}
+function connecting() {
+  pending = true;
+  access.checked = false;
+  $('options').hidden = true;
+  show('Connecting… Use the switch to cancel.');
+}
+function render({ status, until }) {
+  access.disabled = false;
+  access.ariaDisabled = null;
+  access.hidden = false;
   if (status === 'connecting') {
-    state.textContent = 'Connecting…';
+    connecting();
     timer = setTimeout(update, 350);
-  } else if (status === 'unsaved')
-    state.textContent = 'Off for now, but your browser couldn’t save this setting, so access may turn back on. To prevent that, turn off Bitter Browser on your browser’s extensions page.';
-  else if (status === 'saveError') state.textContent = 'Off. Your browser couldn’t save this setting. Turn access on to try again.';
-  else if (status === 'error') state.textContent = 'Off. Bitter Browser can’t reach its helper program on this computer. If access is on in another browser or profile, turn it off there and try again. Otherwise, run /browser in Pi and follow its steps.';
-  else if (!until) state.textContent = 'Off';
-  else if (until === -1) state.textContent = 'On until you turn it off';
+    return;
+  }
+  if (until && !monitor) watch();
+  pending = false;
+  access.checked = !!until;
+  $('options').hidden = !!until;
+  if (status === 'unsaved')
+    show('Off for now', 'Your browser couldn’t save this setting, so access may turn back on. To prevent that, turn off Bitter Browser on your browser’s extensions page.');
+  else if (status === 'saveError') show('Off', 'Your browser couldn’t save this setting. Turn access on to try again.');
+  else if (status === 'error') show('Off', 'Can’t reach the browser helper. If access is on in another browser or profile, turn it off there and retry. Otherwise, repeat setup on this computer (in Pi, run /browser).');
+  else if (!until) show('Off');
+  else if (until === -1) show('On until you turn it off');
   else {
-    state.textContent = 'On';
+    show('On');
     countdown(until);
   }
 }
@@ -50,21 +67,31 @@ async function update(action = 'get', ms) {
     if (id === latest) render(data);
   } catch {
     if (id !== latest) return;
+    pending = false;
+    access.checked = false;
     access.disabled = true;
     access.hidden = true;
     $('options').hidden = true;
-    remaining.textContent = '';
-    state.textContent = 'Can’t tell whether access is on. Close this popup, then click the Bitter Browser icon in your browser’s toolbar or extensions menu.';
+    show('Can’t tell if access is on', 'Close this popup, then click the Bitter Browser icon in your browser’s toolbar or extensions menu.');
   }
 }
 access.onchange = () => {
-  if (!access.checked) return update('off');
+  if (pending || !access.checked) {
+    access.checked = false;
+    // Keep keyboard focus, but don't let repeated clicks grant access again.
+    if (access.ariaDisabled === 'true') return;
+    access.ariaDisabled = 'true';
+    show(pending ? 'Cancelling…' : 'Turning off…');
+    pending = true;
+    return update('off');
+  }
   const value = duration.value;
   if (value === 'custom' && !hours.reportValidity()) {
     access.checked = false;
     return;
   }
   const minutes = value === 'custom' ? hours.valueAsNumber * 60 : Number(value);
+  connecting();
   update('on', minutes === -1 ? -1 : Math.round(minutes * 60000));
 };
 chrome.storage.onChanged.addListener((changes) => {

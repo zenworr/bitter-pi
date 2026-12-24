@@ -100,6 +100,17 @@ test('Bitter Browser: toolbar → native helper → Pi → page', { timeout: 180
     ? document.querySelector('#monitor').innerText : ''`);
   await state('Off');
   await until('monitor hidden', async () => !(await monitor()));
+  assert.equal(await ui(`document.getElementById('access').labels[0].textContent.trim()`), 'Browser access');
+  assert.ok(await ui(`(() => {
+    const control = document.getElementById('access');
+    const label = control.labels[0].getBoundingClientRect();
+    const toggle = control.getBoundingClientRect();
+    const duration = document.getElementById('duration').getBoundingClientRect();
+    const privacy = document.getElementById(control.getAttribute('aria-describedby'));
+    return label.left < toggle.left && label.top < toggle.bottom && label.bottom > toggle.top &&
+      document.getElementById('state').getBoundingClientRect().top >= label.bottom &&
+      duration.bottom <= privacy.getBoundingClientRect().top && privacy.checkVisibility();
+  })()`), 'Switch beside its label, state below it, privacy visible after duration');
   console.log('Enabling access');
   await ui(`document.getElementById('access').click()`);
   await state('On');

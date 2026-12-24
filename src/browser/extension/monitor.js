@@ -19,7 +19,7 @@ export function identify(client) {
 // Show only these fixed labels, never the caller's method or parameters.
 const labels = [
   [/^debugger\.events$/, 'Listening'],
-  [/^(Page\.(captureScreenshot|startScreencast)|tabs\.captureVisibleTab)$/, 'Capturing screen'],
+  [/^(Page\.(captureScreenshot|startScreencast)|tabs\.captureVisibleTab)$/, 'Capturing page'],
   [/^Input\.(dispatchKeyEvent|insertText|imeSetComposition)$/, 'Keyboard input'],
   [/^Input\.(dispatch(Mouse|Touch|Drag)Event|emulateTouchFromMouseEvent|synthesize\w+Gesture)$/, 'Pointer input'],
   [/^Input\./, 'Browser input'],
@@ -28,4 +28,4 @@ const labels = [
 ];
 export const describe = (method) => labels.find(([pattern]) => pattern.test(method))?.[1] ?? 'Browser action';
 export const counter = (action) =>
-  action === 'Capturing screen' ? 'captures' : action.endsWith(' input') ? 'inputs' : 'calls';
+  action === 'Capturing page' ? 'captures' : action.endsWith(' input') ? 'inputs' : 'calls';
