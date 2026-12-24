@@ -84,6 +84,7 @@ test('JavaScript setup and script failures agree across events, notices and coll
   for (const [body, code, reason, error] of [
     [`throw Error('init broke');`, 'return 42', 'start_error', /init broke/],
     [`pi.on('session_start', () => { throw Error('bind broke'); });`, 'return 42', 'start_error', /session_start: bind broke/],
+    [`pi.on('tool_execution_start', () => { throw Error('early broke'); });`, 'return 42', 'start_error', /tool_execution_start: early broke/],
     [`pi.on('tool_call', () => ({ block: true, reason: 'gate closed' }));`, 'return 42', 'start_error', /gate closed/],
     ['', `throw Error('script broke')`, 'script_error', /script broke/],
     [`pi.on('agent_end', () => { throw Error('late broke'); });`, 'return 42', 'script_error', /agent_end: late broke/],

@@ -145,7 +145,7 @@ async function drive(session: AgentSession, { signal, code }: Options) {
   let failure: string | undefined;
   let observerFailure: string | undefined;
   function unexpected(): never {
-    failure = 'Unexpected JavaScript job driver step.';
+    failure ??= 'Unexpected JavaScript job driver step.';
     throw Error(failure);
   }
   // Set these before binding. Even a session_start hook could otherwise run
@@ -197,7 +197,8 @@ async function drive(session: AgentSession, { signal, code }: Options) {
       // End observers cannot veto or filter a result. Still fail the job,
       // but only after logging the validated result, unlike failed gates.
       const message = `${e.event}: ${e.error}`;
-      if (e.event === 'tool_execution_end' || e.event === 'turn_end' || e.event === 'agent_end') observerFailure ??= message;
+      if (e.event === 'tool_execution_end' || e.event === 'turn_end' || e.event === 'agent_end' ||
+          (called && e.event === 'message_start')) observerFailure ??= message;
       else failure ??= message;
     },
   });
