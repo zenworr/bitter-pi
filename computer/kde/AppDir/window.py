@@ -193,6 +193,9 @@ class Window(Gtk.ApplicationWindow):
         # Until the lock watcher is ready, GTK would otherwise give initial focus to Quit.
         self.set_focus(self.header)
         self.header.append(Gtk.Box(height_request=55, css_classes=['bitter-brand']))
+        # GtkSwitch waits for its animation before emitting state-set. A countdown update
+        # can cancel it, and busy clients can starve the frame clock. Off must work immediately.
+        self.get_settings().set_property('gtk-enable-animations', False)  # Only in this app.
         self.switch = Gtk.Switch(valign=Gtk.Align.CENTER)
         self.switch.update_property([Gtk.AccessibleProperty.LABEL], ['Desktop access'])
         self.handler = self.switch.connect('state-set', self.toggled)

@@ -371,6 +371,11 @@ async def drive(task, service):
     assert not any(widget.get_visible() for widget in (win.prompt, win.change, win.leaving))
     await asyncio.sleep(.3)
     await shot(win, 'waiting')
+    # Activation also cancels a pending permission request, before the next frame.
+    starting = access.starting
+    assert win.switch.activate()
+    assert not access.portal and not win.switch.get_active() and starting.cancelling()
+    assert win.switch.activate()
     Fake.gate.set()
     await until(lambda: access.server)
     assert win.switch.get_state() and socket.exists()
@@ -431,7 +436,7 @@ async def drive(task, service):
     assert not access.portal
     lock(False)
     await until(lambda: access.server)
-    assert access.until == deadline and Fake.tokens == [None, 'token']
+    assert access.until == deadline and Fake.tokens == [None, None, 'token']
     sleep(True)
     await until(lambda: not access.portal)
     sleep(False)
@@ -450,8 +455,10 @@ async def drive(task, service):
     win.reconnect.emit('clicked')
     await until(lambda: access.server)
 
-    # The switch clears the grant. Refusal explains why it is off.
-    win.switch.set_active(False)
+    # Unlike set_active(), activation normally animates. Even a countdown render in the
+    # same turn must not swallow Off or leave a grant that can resume automatically.
+    assert win.switch.activate()
+    win.render()
     assert not state.exists() and not socket.exists() and not win.switch.get_active()
     access.stop('Expired')
     for text in win.detail.get_label(), item.detail:
