@@ -21,10 +21,10 @@ export default [
     expect: /queued despite spare slots|Concurrent subagent limit reached/,
   },
   {
-    breaks: 'every update looks at all finished agents',
+    breaks: 'amplified fleet scan: every update serializes each agent’s usage 50 times',
     file: 'src/agents/ui.ts',
     from: '    render(app.active?.() ?? app.list().filter(active));\n',
     to: '    for (const j of app.list()) for (let i = 0; i < 50; i++) JSON.stringify(j.usage);\n    render(app.active?.() ?? app.list().filter(active));\n',
-    expect: /gets slower as it grows/,
+    expect: /^swarm: "(?:one more generation|fix while agents edit)" gets slower as it grows/,
   },
 ];
