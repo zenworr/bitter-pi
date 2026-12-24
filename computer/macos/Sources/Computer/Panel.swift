@@ -107,7 +107,7 @@ struct Panel: View {
             VStack(alignment: .leading, spacing: 6) {
                 heading("Privacy")
                 Group {
-                    Text("Any program connected to Bitter Computer can use this access, including over SSH.")
+                    Text("Programs under your account can use these permissions. If you forward access over SSH, programs in the remote account can too.")
                     Text("Pi can send screenshots and app text to your AI provider. "
                         + "They may stay in chat history.")
                 }

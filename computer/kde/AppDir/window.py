@@ -14,7 +14,7 @@ HERE = Path(__file__).resolve().parent
 MINUTES = (5, 15, 60, 240, 960, None)
 LABELS = ['5 minutes', '15 minutes', '1 hour', '4 hours', '16 hours', 'Indefinitely', 'Custom hours']
 DESKTOP = 'GNOME' if GNOME else 'KDE' if 'KDE' in os.environ.get('XDG_CURRENT_DESKTOP', '').split(':') else 'your desktop'
-PRIVACY = ('Any program connected to Bitter Computer can use this access, including over SSH.',
+PRIVACY = ('Programs under your account can use these permissions. If you forward access over SSH, programs in the remote account can too.',
            'Pi can send screenshots and app text to your AI provider. They may stay in chat history.')
 CSS = '''
 .bitter-header { background: #0c332a; color: #faf9ea; padding: 5px 18px 13px 3px; }
