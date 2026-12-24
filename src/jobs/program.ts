@@ -114,6 +114,14 @@ function launch({ ctx, rootEvents, models, customTools, bind, signal, pending = 
   };
 }
 
+// Pi reports failed bus listeners like failed hooks. Nothing depends on listeners
+// to these documented notifications, so they can't fail the job. Keep every other
+// channel fatal: another extension may use one to set up a permission gate.
+const observed = new Set([
+  'system:prepared', 'store:listed', 'history:exported', 'archive:exported', 'session:continuation',
+  'checkpoints:changed', 'browser:connection', 'computer:used',
+].map(name => `events:bitter-pi:${name}`));
+
 function report(result: ToolResultMessage, { output, signal }: Options) {
   const text = contentText(result.content);
   const details = result.details as CodemodeToolDetails | undefined;
@@ -182,7 +190,7 @@ async function drive(session: AgentSession, { signal, code }: Options) {
   await session.bindExtensions({
     uiContext: { ...extensionRunner.getUIContext(), confirm: deny, select: deny, input: deny, editor: deny, custom: deny },
     abortHandler: abort, shutdownHandler: abort,
-    onError: e => { failure ??= `${e.event}: ${e.error}`; },
+    onError: e => { if (!observed.has(e.event)) failure ??= `${e.event}: ${e.error}`; },
   });
   signal.throwIfAborted();
   // In particular, Pi's MCP extension waits for direct servers here. Indirect
