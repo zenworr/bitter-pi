@@ -174,6 +174,8 @@ Subscribe with `pi.events.on` on the **root session** to observe delegated work,
 
 Start and end carry `{ sessionId, id, invocation, parentId, parentInvocation?, state }`. `sessionId` identifies the root, `id` matches the launch receipt and `invocation` increments on resume. The immediate parent can be the root, a job or another agent; `parentInvocation` identifies the parent’s current invocation when the parent is an agent. No prompts, names, results or error messages are included. These events are live, not replayed from history. Clear tracking on session shutdown or disposal.
 
+See [Extension events](events.md) for examples, shared event buses and the events other extensions send.
+
 ### Root-only extensions
 
 A trusted extension on the root Pi bus can keep a user extension out of new subagent and JavaScript job loaders, including nested work. For example, to keep a terminal display hook in the root:

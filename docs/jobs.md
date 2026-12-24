@@ -169,3 +169,5 @@ JavaScript jobs honor the same [root-only extension exclusions](agents.md#root-o
 Emit `bitter-pi:jobs:status` with `{ sessionId, respond }` to check job activity. Pi calls `respond({ sessionId, running, busy, visibleCount })`. Listen for `bitter-pi:jobs:changed` for the same snapshot when activity changes.
 
 `running` counts active jobs, including those still draining after a branch change. Use `busy` for maintenance checks: it also includes pending notices, visible root inbox messages and shutdown. `visibleCount` counts jobs to display, including finished jobs with pending notices. It’s zero when the panel already shows them. A `cleanup_error` warning alone doesn’t keep the session busy.
+
+To follow individual jobs, listen for `bitter-pi:jobs:start` and `bitter-pi:jobs:end`. See [Extension events](events.md#jobs).
