@@ -96,12 +96,15 @@ class Worker:
             output = bytearray()
             while chunk := await loop.sock_recv(client, 256 * 1024):
                 output.extend(chunk)
-        if not output:
+        # Base64 contains no newlines. Require a complete JSON trailer before
+        # returning any pixels, even if the worker died mid-write.
+        split = output.find(b'\n')
+        if split < 0:
             raise RuntimeError('Capture process stopped unexpectedly')
-        result = json.loads(output)
-        if isinstance(result, str):
-            raise RuntimeError(result)
-        return result
+        view = json.loads(output[split + 1:])
+        if isinstance(view, str):
+            raise RuntimeError(view)
+        return str(memoryview(output)[:split], 'ascii'), view
 
 
 def stop_capture(portal):
@@ -212,7 +215,9 @@ def serve(client, fd):
         pixels, frame = read_frame(rgb_pipeline(f'pipewiresrc fd={fd} path={int(source)}'), region)
     finally:
         os.close(fd)
-    client.sendall(json.dumps(image(pixels, frame, logical, region, size, format)).encode())
+    data, view = image(pixels, frame, logical, region, size, format)
+    client.sendall(data.encode('ascii'))
+    client.sendall(b'\n' + json.dumps(view).encode())
 
 
 if __name__ == '__main__':
@@ -238,5 +243,5 @@ if __name__ == '__main__':
                 try:
                     serve(client, remote)
                 except Exception as error:
-                    client.sendall(json.dumps(str(error)).encode())
+                    client.sendall(b'\n' + json.dumps(str(error)).encode())
                     sys.exit(1)
