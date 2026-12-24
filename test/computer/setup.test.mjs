@@ -25,7 +25,9 @@ test('/computer sends setup help and errors only to the human', async () => {
   computer({ on() {}, registerTool(tool) { tools.push(tool.name); },
     registerCommand(name, command) { commands[name] = command; } });
   assert.deepEqual(tools, ['computer']);
-  const ctx = { ui: { notify: (...args) => messages.push(args) } };
+  const ctx = { hasUI: true, mode: 'tui', ui: { notify: (...args) => messages.push(args) } };
+  await assert.rejects(commands.computer.handler('', { ...ctx, mode: 'rpc' }), /interactive Pi/);
+  await assert.rejects(commands.computer.handler('', { ...ctx, hasUI: false }), /interactive Pi/);
   await commands.computer.handler(' --help ', ctx);
   await commands.computer.handler('open   on', ctx);
   const usage = await run(['--help']);

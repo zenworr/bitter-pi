@@ -114,6 +114,7 @@ export default function computer(pi: ExtensionAPI) {
   pi.registerCommand('computer', {
     description: 'Open Bitter Computer or manage local setup',
     async handler(args, ctx) {
+      if (!ctx.hasUI || ctx.mode !== 'tui') throw Error('Run /computer in interactive Pi or use bitter-pi computer on the desktop.');
       try {
         const { run } = await import('./setup.mjs');
         ctx.ui.notify(await run(args.trim() ? args.trim().split(/\s+/) : []), 'info');
