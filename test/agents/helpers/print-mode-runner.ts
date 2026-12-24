@@ -149,8 +149,8 @@ export async function runPrintMode(options: RunOptions) {
     process.chdir(cwd);
     vi.stubEnv('HOME', agentDir).stubEnv('PI_CODING_AGENT_DIR', agentDir)
       .stubEnv('PI_CODING_AGENT_SESSION_DIR', sessionDir).stubEnv('PI_OFFLINE', '1');
-    const models = [{ id: 'faux-1', contextWindow: 200_000 }];
-    if (options.codemode) models.push({ id: 'creator', contextWindow: 200_000 });
+    const models = [{ id: 'faux-1', contextWindow: 200_000, reasoning: false }];
+    if (options.codemode) models.push({ id: 'creator', contextWindow: 200_000, reasoning: true });
     const faux = fauxProvider({ models });
     // All sessions share a provider. Route each request by its own transcript, not FIFO order.
     faux.setResponses(Array.from({ length: 32 }, () => async (ctx, request) => {
