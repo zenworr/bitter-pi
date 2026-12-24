@@ -72,16 +72,18 @@ private final class Peer: @unchecked Sendable {
     /// The next message, or nil once disconnected.
     func next() async throws -> [String: Any]? {
         let line: Data? = try await Task.detached { [self] in
+            var scanned = 0
+            var chunk = [UInt8](repeating: 0, count: 1024 * 1024)
             while true {
-                if let end = buffer.firstIndex(of: 10) {
+                if let end = buffer[scanned...].firstIndex(of: 10) {
                     let line = Data(buffer[..<end])
                     buffer = Data(buffer[(end + 1)...])
                     return line
                 }
-                var chunk = [UInt8](repeating: 0, count: 1024 * 1024)
                 let count = Darwin.read(fd, &chunk, chunk.count)
                 if count == 0 || count < 0 && errno == ECONNRESET { return nil }
                 guard count > 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno)!) }
+                scanned = buffer.count
                 buffer.append(contentsOf: chunk[..<count])
             }
         }.value
@@ -321,8 +323,8 @@ private final class Peer: @unchecked Sendable {
         XCTAssertEqual(Desktop.blocked(nil), "No desktop session")
         XCTAssertEqual(Desktop.blocked([:]), "Another user is active")
         XCTAssertNil(Desktop.blocked(["kCGSSessionOnConsoleKey": true]))
-        XCTAssertEqual(Desktop.blocked(["kCGSSessionOnConsoleKey": true, "CGSSessionScreenIsLocked": 1]), "Locked")
-        XCTAssertNil(Desktop.blocked(["kCGSSessionOnConsoleKey": true, "CGSSessionScreenIsLocked": 0]))
+        XCTAssertEqual(Desktop.blocked(["kCGSSessionOnConsoleKey": true, "CGSSessionScreenIsLocked": true]), "Locked")
+        XCTAssertNil(Desktop.blocked(["kCGSSessionOnConsoleKey": true, "CGSSessionScreenIsLocked": false]))
     }
 
     func testRemaining() {
