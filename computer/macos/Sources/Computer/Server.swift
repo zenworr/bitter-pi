@@ -64,7 +64,6 @@ private func prepare(_ fd: Int32) {
 
 /// One connection. Its requests run concurrently and end with it.
 @MainActor final class Client {
-    static let line = 1024 * 1024
     static let unread = 64 * 1024 * 1024
 
     let lease: Lease
@@ -130,11 +129,9 @@ private func prepare(_ fd: Int32) {
         }
         guard active else { return }
         input.append(contentsOf: chunk[start..<count])
-        if input.count > Client.line { reject("Request exceeds 1 MiB") }
     }
 
     private func receive(_ line: Data) {
-        guard line.count <= Client.line else { return reject("Request exceeds 1 MiB") }
         let request: Request
         do { request = try Request(line) } catch { return reject(error.localizedDescription) }
         sequence += 1

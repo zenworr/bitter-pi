@@ -7,13 +7,13 @@ One JSON object per line over a Unix socket. The socket exists only while access
 
 | Message | Shape |
 | --- | --- |
-| Request | `{ id, method, params? }`. `id` is a unique safe integer and `params` is an object. At most 1 MiB. |
+| Request | `{ id, method, params? }`. `id` is a unique safe integer and `params` is an object. |
 | Reply | `{ id, result }` or `{ id, error: { message, ... } }`, possibly out of order. |
 | Event | `{ method, params }`, without an `id`. |
 
 A malformed request gets an error without an `id`, then the connection closes. Turning access off, expiry, locking, sleep and losing an operating system permission also close every connection. Access can be enabled only at the desktop.
 
-In Pi, call `computer({ method, params?, file?, timeoutMs? })`. `schema`, `file`, `timeoutMs` and result files are Pi features, not socket messages.
+In Pi, call `computer({ method, params?, file?, timeoutMs? })`. `schema`, `file`, `timeoutMs` and result files are Pi features, not socket messages. Saved trees use JSONL, captures use image files, and other values use JSON, including arrays.
 
 ## General
 
@@ -115,7 +115,7 @@ Objects are referenced as `[busName, objectPath]`. Omitting `ref` selects the de
 | Method | Parameters and result |
 | --- | --- |
 | `org.a11y.atspi.<Interface>.<Member>` | `{ ref?, args? }`. Calls a method defined in `atspi`, for example `org.a11y.atspi.Action.DoAction` with `args: [0]`. Returns its value, an array when there are several or `null` when there are none. |
-| `org.freedesktop.DBus.Properties.Get`, `Set` | `{ ref?, args }`, for example `args: ["org.a11y.atspi.Accessible", "Name"]`. `Set` accepts a number, boolean or string. |
+| `org.freedesktop.DBus.Properties.Get`, `Set` | `{ ref?, args }`, for example `args: ["org.a11y.atspi.Accessible", "Name"]`. `Set` uses the property type declared in the XML. |
 | `atspi.tree` | `{ ref?, depth?, get? }`. Returns the subtree as an array in preorder. |
 | `atspi.subscribe` | `{ events, app? }`, for example `events: ["object:state-changed:focused"]`. `app` is a bus name. Returns `{ events }`. |
 
@@ -125,11 +125,11 @@ Each tree node is `{ ref, parent, name, role, states, interfaces, childCount, er
 { get: { extents: ["org.a11y.atspi.Component.GetExtents", 1], text: ["org.a11y.atspi.Text.GetText", 0, 2147483647] } }
 ```
 
-`GetExtents` with coordinate type 1 is relative to the window. On Wayland, type 0 doesn’t give a usable screen position, so use a capture to find where to click. The end offset 2147483647 reads all text; GTK 4 returns an empty string for -1.
+`GetExtents` with coordinate type 1 is relative to the window. On Wayland, type 0 doesn’t give a usable screen position, and capture pixels have their own coordinate space. The end offset 2147483647 reads all text; GTK 4 returns an empty string for -1.
 
 KDE and Qt applications are missing from the tree while `IsEnabled` is false in `capabilities.accessibility`. The helper doesn’t change it.
 
-An error with `timedOut: true` means the application didn’t answer within 25 seconds. An action may still have run. Reading one application’s subtree avoids waiting for others that don’t respond.
+An error with `timedOut: true` means the application didn’t answer within 25 seconds. An action may still have run. If all basic reads of one object time out, the tree marks remaining objects from that application as not read under `errors["atspi.tree"]`. A single slow field doesn’t suppress other reads.
 
 Subscribed events arrive as `{ method: "atspi.event", params: { event, ref, detail1, detail2, data, properties? } }` until the connection closes. They can precede the subscription’s reply. Overlapping subscriptions each send the event.
 

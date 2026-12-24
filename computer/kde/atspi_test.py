@@ -8,7 +8,6 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from xml.etree import ElementTree
 
 sys.path.insert(0, sys.argv.pop(1) if len(sys.argv) > 1 else str(Path(__file__).parent / 'AppDir'))
 import gi.events
@@ -20,7 +19,6 @@ from bus import PROPS, Failure, call, pending
 V = GLib.Variant
 A11Y = atspi.PREFIX
 APP = '/org/a11y/atspi/accessible/'
-REFERENCE = Path(__file__).parents[2] / 'src/computer/reference'
 
 
 async def private(address):
@@ -107,7 +105,15 @@ class Calls(unittest.TestCase):
                 (PROPS + '.GetAll', [A11Y + 'Text']),
                 (A11Y + 'Action.DoAction', []), (A11Y + 'Action.DoAction', ['x']), (A11Y + 'Action.DoAction', [1, 2]),
                 (A11Y + 'Action.Do Action', []), (A11Y + 'Accessible.GetRole', [1]),
-                (PROPS + '.Set', [A11Y + 'Value', 'CurrentValue', [1]])):
+                (A11Y + 'Accessible.Missing', []), (A11Y + 'Event.Object.StateChanged', []),
+                (A11Y + 'Component.Contains', [2 ** 31, 0, 0]), (A11Y + 'Component.Contains', [0, 0, -1]),
+                (A11Y + 'Collection.GetMatches', [[[1, 2]], 0, 0, True]),
+                (PROPS + '.Get', [A11Y + 'Value', 'Missing']), (PROPS + '.Get', [A11Y + 'Registry', 'Name']),
+                (PROPS + '.Get', [[A11Y + 'Value'], 'CurrentValue']),
+                (PROPS + '.Set', [A11Y + 'Value', 'CurrentValue']), (PROPS + '.Set', [A11Y + 'Value', 'Missing', 1]),
+                (PROPS + '.Set', [A11Y + 'Value', 'CurrentValue', [1]]),
+                (PROPS + '.Set', [A11Y + 'Value', 'CurrentValue', '1']),
+                (PROPS + '.Set', [A11Y + 'Application', 'Id', 2 ** 31])):
             with self.subTest(method=method, args=args), self.assertRaises(Failure):
                 atspi.marshal(method, args)
         for ref in (['org.kde.KWin', '/KWin'], [':1.2'], [':1.2', 'nope'], [1, 2], []):
@@ -118,17 +124,25 @@ class Calls(unittest.TestCase):
         self.assertEqual(atspi.states([1 << 12, 1 << 11]), ['focused', 'read-only'])
         self.assertEqual(atspi.states([0, 1 << 31]), [63])
 
-    @unittest.skipUnless(list(REFERENCE.rglob('Accessible.xml')), 'no bundled interface XML')
-    def test_signatures_match_the_reference(self):
-        found = {}
-        for file in REFERENCE.rglob('*.xml'):
-            for interface in ElementTree.parse(file).getroot().iter('interface'):
-                name = interface.get('name').removeprefix(A11Y)
-                if not name.startswith('Event.'):  # Signals, not calls.
-                    found[name] = {method.get('name'): signature for method in interface.findall('method') if (
-                        signature := ''.join(arg.get('type') for arg in method.findall('arg')
-                                             if arg.get('direction') != 'out'))}
-        self.assertEqual(found, atspi.INPUTS)
+    def test_packs_arguments_with_the_declared_signatures(self):
+        rule = [[1, 2], 1, {'toolkit': 'Qt'}, 1, [7], 1, [A11Y + 'Text'], 1, False]
+        for method, args, signature, values in (
+                (A11Y + 'Accessible.GetChildren', [], None, None),
+                (A11Y + 'Action.DoAction', [3], '(i)', (3,)),
+                (A11Y + 'Component.GetAccessibleAtPoint', [-4, 5, 1], '(iiu)', (-4, 5, 1)),
+                (A11Y + 'EditableText.InsertText', [0, 'hé', 3], '(isi)', (0, 'hé', 3)),
+                (A11Y + 'Collection.GetMatches', [rule, 1, 0, True], '((aiia{ss}iaiiasib)uib)', (tuple(rule), 1, 0, True)),
+                (A11Y + 'Document.SetTextSelections', [[[[':1.2', '/a'], 0, [':1.2', '/b'], 4, True]]],
+                 '(a((so)i(so)ib))', ([((':1.2', '/a'), 0, (':1.2', '/b'), 4, True)],)),
+                (PROPS + '.Get', [A11Y + 'Accessible', 'Name'], '(ss)', (A11Y + 'Accessible', 'Name'))):
+            with self.subTest(method=method):
+                interface, member, packed = atspi.marshal(method, args)
+                self.assertEqual(f'{interface}.{member}', method)
+                self.assertEqual(packed and (packed.get_type_string(), packed.unpack()), signature and (signature, values))
+        for interface, name, kind in (('Application', 'Id', 'i'), ('Value', 'CurrentValue', 'd')):
+            packed = atspi.marshal(PROPS + '.Set', [A11Y + interface, name, 7])[2]
+            value = packed.get_child_value(2).get_variant()
+            self.assertEqual((packed.get_type_string(), value.get_type_string(), value.unpack()), ('(ssv)', kind, 7))
 
 
 class Bus(unittest.IsolatedAsyncioTestCase):
@@ -186,6 +200,23 @@ class Bus(unittest.IsolatedAsyncioTestCase):
             pass
         result = await (client or self.client).dispatch(method, params, check)
         return json.loads(json.dumps(result, allow_nan=False))
+
+    def expire(self, matches):
+        """Stand in for GDBus's 25-second timeout. Returns the calls that got it."""
+        original, expired = atspi.call, []
+
+        def call(bus, name, path, interface, member, args=None):
+            if not matches(name, path, member):
+                return original(bus, name, path, interface, member, args)
+            expired.append((path, member))
+            future = asyncio.get_running_loop().create_future()
+            future.set_exception(GLib.Error.new_literal(Gio.io_error_quark(), 'Timeout was reached',
+                                                        Gio.IOErrorEnum.TIMED_OUT))
+            return future
+
+        atspi.call = call
+        self.addCleanup(setattr, atspi, 'call', original)
+        return expired
 
     async def test_native_calls_keep_values_and_errors(self):
         app = await self.app({'0': []})
@@ -245,25 +276,46 @@ class Bus(unittest.IsolatedAsyncioTestCase):
         pid = asyncio.create_task(self.request('atspi.tree'))
         while len(bad.held) < 5:
             await asyncio.sleep(.001)
-        # Stand in for GDBus's 25-second timeout.
-        original = atspi.call
         self.assertFalse(pid.done())
         pid.cancel()
         await asyncio.gather(pid, return_exceptions=True)
 
-        def expiring(bus, name, *rest):
-            if name == bad.bus.get_unique_name():
-                future = asyncio.get_running_loop().create_future()
-                future.set_exception(GLib.Error.new_literal(Gio.io_error_quark(), 'Timeout was reached',
-                                                            Gio.IOErrorEnum.TIMED_OUT))
-                return future
-            return original(bus, name, *rest)
-
-        atspi.call = expiring
-        self.addCleanup(setattr, atspi, 'call', original)
+        self.expire(lambda name, path, member: name == bad.bus.get_unique_name())
         nodes = await self.request('atspi.tree')
         self.assertEqual([node.get('name') for node in nodes], ['main', 'Object 0', 'Object 1', None])
         self.assertEqual(nodes[-1]['errors'][A11Y + 'Accessible.GetChildren'], 'Timeout was reached')
+
+    async def test_optional_timeout_is_reported_once_and_reads_continue(self):
+        app = await self.app({'0': [str(n) for n in range(1, 41)], **{str(n): [] for n in range(1, 41)}})
+        text = A11Y + 'Text.GetText'
+        self.expire(lambda name, path, member: member == 'GetText')
+        nodes = await self.request('atspi.tree', ref=app.ref('0'), get={'text': [text, 0, -1]})
+        self.assertEqual([node['name'] for node in nodes], [f'Object {n}' for n in range(41)])
+        self.assertNotIn('errors', nodes[0])
+        for node in nodes[1:]:
+            self.assertEqual(node['errors'], {text: 'Timeout was reached'})
+
+    async def test_one_slow_member_does_not_hide_healthy_children(self):
+        app = await self.app({'0': ['1'], '1': []})
+        self.expire(lambda name, path, member: path == APP + '0' and member == 'GetRoleName')
+        root, child = await self.request('atspi.tree', ref=app.ref('0'))
+        self.assertEqual(root['errors'], {A11Y + 'Accessible.GetRoleName': 'Timeout was reached'})
+        self.assertEqual(child['name'], 'Object 1')
+        self.assertNotIn('errors', child)
+
+    async def test_hung_app_reports_only_calls_that_were_made(self):
+        app = await self.app({'0': [str(n) for n in range(1, 41)], **{str(n): [] for n in range(1, 41)}})
+        bus = app.bus.get_unique_name()
+        calls = self.expire(lambda name, path, member: name == bus and path != APP + '0')
+        nodes = await self.request('atspi.tree', ref=app.ref('0'))
+        self.assertEqual(len(nodes), 41)
+        self.assertEqual(nodes[0]['childCount'], 40)
+        unread = [node for node in nodes if 'atspi.tree' in node.get('errors', ())]
+        failed = [node for node in nodes[1:] if node not in unread]
+        # Only the visits already under way wait for the application.
+        self.assertEqual((len(failed), len(unread), len(calls)), (16, 24, 16 * 5))
+        self.assertTrue(all(len(node['errors']) == 5 for node in failed))
+        self.assertTrue(all(node.keys() == {'ref', 'parent', 'errors'} and len(node['errors']) == 1 for node in unread))
 
     async def test_events_are_filtered_and_end_with_the_client(self):
         app, other = await self.app({'0': []}), await self.app({'0': []})

@@ -1,6 +1,8 @@
 """AT-SPI calls, bulk tree reads and events on a private accessibility bus connection."""
 import asyncio
 from collections import Counter, defaultdict
+from functools import cache
+from pathlib import Path
 import re
 
 from gi.repository import Gio, GLib
@@ -12,52 +14,6 @@ PREFIX = 'org.a11y.atspi.'
 REGISTRY = PREFIX + 'Registry'
 ROOT = (REGISTRY, '/org/a11y/atspi/accessible/root')
 NULL = '/org/a11y/atspi/null'
-# Input signatures from at-spi2-core. Members not listed take no arguments.
-# Registry, Socket and DeviceEventController are not offered.
-INPUTS = {
-    'Accessible': {'GetChildAtIndex': 'i'},
-    'Action': dict.fromkeys(('GetDescription', 'GetName', 'GetLocalizedName', 'GetKeyBinding', 'DoAction'), 'i'),
-    'Application': {'GetLocale': 'u'},
-    'Cache': {},
-    'Collection': {
-        'GetMatches': '(aiia{ss}iaiiasib)uib',
-        'GetMatchesTo': 'o(aiia{ss}iaiiasib)uubib',
-        'GetMatchesFrom': 'o(aiia{ss}iaiiasib)uuib',
-    },
-    'Component': {
-        'Contains': 'iiu', 'GetAccessibleAtPoint': 'iiu', 'GetExtents': 'u', 'GetPosition': 'u',
-        'SetExtents': 'iiiiu', 'SetPosition': 'iiu', 'SetSize': 'ii', 'ScrollTo': 'u', 'ScrollToPoint': 'uii',
-    },
-    'Document': {'GetAttributeValue': 's', 'SetTextSelections': 'a((so)i(so)ib)'},
-    'EditableText': {
-        'SetTextContents': 's', 'InsertText': 'isi', 'CopyText': 'ii', 'CutText': 'ii', 'DeleteText': 'ii',
-        'PasteText': 'i',
-    },
-    'Hyperlink': {'GetObject': 'i', 'GetURI': 'i'},
-    'Hypertext': {'GetLink': 'i', 'GetLinkIndex': 'i'},
-    'Image': {'GetImageExtents': 'u', 'GetImagePosition': 'u'},
-    'Selection': dict.fromkeys(('GetSelectedChild', 'SelectChild', 'DeselectSelectedChild', 'IsChildSelected',
-                                'DeselectChild'), 'i'),
-    'Table': {
-        **dict.fromkeys(('GetAccessibleAt', 'GetIndexAt', 'GetRowExtentAt', 'GetColumnExtentAt', 'IsSelected'), 'ii'),
-        **dict.fromkeys(('GetRowAtIndex', 'GetColumnAtIndex', 'GetRowDescription', 'GetColumnDescription',
-                         'GetRowHeader', 'GetColumnHeader', 'IsRowSelected', 'IsColumnSelected', 'AddRowSelection',
-                         'AddColumnSelection', 'RemoveRowSelection', 'RemoveColumnSelection',
-                         'GetRowColumnExtentsAtIndex'), 'i'),
-    },
-    'TableCell': {},
-    'Text': {
-        'GetStringAtOffset': 'iu', 'GetText': 'ii', 'SetCaretOffset': 'i', 'GetTextBeforeOffset': 'iu',
-        'GetTextAtOffset': 'iu', 'GetTextAfterOffset': 'iu', 'GetCharacterAtOffset': 'i', 'GetAttributeValue': 'is',
-        'GetAttributes': 'i', 'GetCharacterExtents': 'iu', 'GetOffsetAtPoint': 'iiu', 'GetSelection': 'i',
-        'AddSelection': 'ii', 'RemoveSelection': 'i', 'SetSelection': 'iii', 'GetRangeExtents': 'iiu',
-        'GetBoundedRanges': 'iiiiuuu', 'GetAttributeRun': 'ib', 'ScrollSubstringTo': 'iiu',
-        'ScrollSubstringToPoint': 'iiuii',
-    },
-    'Value': {},
-}
-# No GetAll: on Qt 6.8 it never returns data and can crash the application.
-PROPERTIES = {'Get': 'ss', 'Set': 'ssv'}
 # AtspiStateType, in bit order.
 STATES = '''invalid active armed busy checked collapsed defunct editable enabled expandable expanded focusable focused
 has-tooltip horizontal iconified modal multi-line multiselectable opaque pressed resizable selectable selected
@@ -66,28 +22,38 @@ animated invalid-entry supports-autocompletion selectable-text is-default visite
 read-only'''.split()
 
 
+@cache
+def declared():
+    """Input signatures of the methods, and types of the properties, in the bundled interface files."""
+    # No GetAll: on Qt 6.8 it never returns data and can crash the application.
+    methods, properties = {f'{PROPS}.Get': 'ss', f'{PROPS}.Set': 'ssv'}, {}
+    for file in Path(__file__).with_name('atspi').glob('*.xml'):
+        for interface in Gio.DBusNodeInfo.new_for_xml(file.read_text('utf-8')).interfaces:
+            for method in interface.methods or ():
+                methods[f'{interface.name}.{method.name}'] = ''.join(arg.signature for arg in method.in_args or ())
+            for prop in interface.properties or ():
+                properties[f'{interface.name}.{prop.name}'] = prop.signature
+    return methods, properties
+
+
 def marshal(method, args=()):
     """Resolve a native method and pack its arguments: (interface, member, variant)."""
+    methods, properties = declared()
+    if method not in methods:
+        raise Failure(f'Unknown method: {method}')
     interface, _, member = method.rpartition('.')
-    if interface == PROPS and member in PROPERTIES:
-        signature = PROPERTIES[member]
-        if not args or not str(args[0]).startswith(PREFIX):
-            raise Failure(f'{method}: expected an {PREFIX}* interface')
-        if member == 'Set' and len(args) == 3:
-            kind = {bool: 'b', int: 'd', float: 'd', str: 's'}.get(type(args[2]))
-            if kind is None:
-                raise Failure(f'{method}: expected a number, boolean or string')
-            args = [*args[:2], V(kind, args[2])]
-    elif interface.startswith(PREFIX) and interface.removeprefix(PREFIX) in INPUTS:
-        signature = INPUTS[interface.removeprefix(PREFIX)].get(member, '')
-    else:
-        raise Failure(f'Unknown method: {method}')
-    if not Gio.dbus_is_member_name(member):
-        raise Failure(f'Unknown method: {method}')
-    kind = GLib.VariantType.new(f'({signature})')
-    if len(args) != kind.n_items():
-        raise Failure(f'{method}: expected {kind.n_items()} arguments ({signature}), got {len(args)}')
+    signature = methods[method]
+    count = GLib.VariantType.new(f'({signature})').n_items()
+    if len(args) != count:
+        raise Failure(f'{method}: expected {count} arguments ({signature}), got {len(args)}')
+    if interface == PROPS:
+        name = f'{args[0]}.{args[1]}'
+        if name not in properties:
+            raise Failure(f'Unknown property: {name}')
     try:
+        if interface == PROPS and member == 'Set':
+            signature = f'ss{properties[name]}'
+            return interface, member, V('(ssv)', (*args[:2], V(properties[name], args[2])))
         return interface, member, V(f'({signature})', tuple(args)) if signature else None
     except (TypeError, ValueError, OverflowError) as error:
         raise Failure(f'{method}: expected ({signature}): {error}') from None
@@ -183,31 +149,32 @@ class Atspi:
                 raise Failure(f'get: {field} is already a node field')
             reads[field] = args[0] if interface == PROPS else interface, (interface, member, packed)
         accessible = PREFIX + 'Accessible'
-        unresponsive = {}
-        seen = set()
+        hung, seen = set(), set()
 
         async def read(node, field, interface, member, args=None, label=None):
-            name = node['ref'][0]
             try:
-                if name in unresponsive:
-                    raise unresponsive[name]
                 node[field] = await self.invoke(node['ref'], interface, member, args)
             except Failure as error:
-                if error.data.get('timedOut'):
-                    unresponsive[name] = error
                 node.setdefault('errors', {})[label or f'{interface}.{member}'] = str(error)
+                return error.data.get('timedOut')
 
         def prop(node, field, name):
             return read(node, field, PROPS, 'Get', V('(ss)', (accessible, name)), f'{accessible}.{name}')
 
         async def visit(node, below, left):
             ref = node['ref']
+            if ref[0] in hung:
+                node['errors'] = {'atspi.tree': 'Not read: the application timed out on another object'}
+                return
             expand = left != 0 and ref not in seen
             seen.add(ref)
-            await asyncio.gather(
+            timeouts = await asyncio.gather(
                 prop(node, 'name', 'Name'), read(node, 'role', accessible, 'GetRoleName'),
                 read(node, 'states', accessible, 'GetState'), read(node, 'interfaces', accessible, 'GetInterfaces'),
                 read(node, 'children', accessible, 'GetChildren') if expand else prop(node, 'childCount', 'ChildCount'))
+            # Stop scheduling an application only if none of its basic reads answered.
+            if all(timeouts):
+                hung.add(ref[0])
             interfaces = node.get('interfaces', ())
             await asyncio.gather(*(read(node, field, *native) for field, (needs, native) in reads.items()
                                    if needs in interfaces))

@@ -75,11 +75,11 @@ Errors from macOS are `{ message, code, name }`, for example `-25204` and `kAXEr
 - `kAXErrorAPIDisabled`: Bitter Computer has no accessibility permission. This applies to every method on this page.
 - `kAXErrorInvalidUIElement`: the element no longer exists.
 
-Calls to one application run one at a time. If it stops answering during `ax.tree`, its remaining elements are returned with the same error.
+Calls to one application run one at a time. A `kAXErrorCannotComplete` that reaches the native five-second deadline ends the tree read or subscription request with that error. Earlier registrations may still deliver events. Faster failures apply only to the call that failed.
 
 ## Common names
 
-Names are defined by applications, so list them with the functions above when in doubt.
+Applications define their own names.
 
 - Attributes: `AXRole`, `AXSubrole`, `AXTitle`, `AXDescription`, `AXHelp`, `AXIdentifier`, `AXValue`, `AXPlaceholderValue`, `AXSelectedText`, `AXSelectedTextRange`, `AXNumberOfCharacters`, `AXEnabled`, `AXFocused`, `AXSelected`, `AXPosition`, `AXSize`, `AXParent`, `AXChildren`, `AXWindow`, `AXWindows`, `AXMainWindow`, `AXFocusedWindow`, `AXFocusedUIElement`, `AXMenuBar`, `AXMinimized`, `AXRows`, `AXSelectedRows`, `AXURL`
 - Parameterized attributes: `AXStringForRange`, `AXAttributedStringForRange`, `AXBoundsForRange`, `AXRangeForPosition`, `AXLineForIndex`, `AXRangeForLine`

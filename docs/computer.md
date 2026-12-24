@@ -68,7 +68,7 @@ On macOS, [AX](../src/computer/reference/ax.md) uses connection-specific element
 
 ### Results and retention
 
-Computer writes files on the **Pi host**. `file: true` saves a capture as an image with its `view` returned separately, or saves data as JSON (JSONL for lists). Large direct JSON results also go to files. Code Mode can filter structured results before returning them to the model.
+Computer writes files on the **Pi host**. `file: true` saves a capture as an image with its `view` returned separately, or saves data as JSON (JSONL for accessibility trees). Large direct JSON results also go to files. Code Mode can filter structured results before returning them to the model.
 
 `atspi.subscribe` and `ax.subscribe` return the path to a shared live JSONL file for the run. A lost connection adds `{"method":"disconnect"}`. Reconnecting doesn’t restore subscriptions.
 

@@ -46,7 +46,7 @@ class Batches(unittest.IsolatedAsyncioTestCase):
         await asyncio.sleep(0)
 
     def run_batch(self, *events, owner='a', view=None):
-        return self.input.dispatch(owner, self.check, events=list(events), view=view)
+        return self.input.dispatch(owner, self.check, {'events': list(events), 'view': view})
 
     async def test_image_pixels_map_through_crop_and_scale(self):
         await self.run_batch({'type': 'move', 'x': 0, 'y': 0}, {'type': 'move', 'x': 199, 'y': 149}, view=VIEW)
@@ -97,6 +97,13 @@ class Batches(unittest.IsolatedAsyncioTestCase):
                 await self.run_batch(click, view=view)
             self.assertEqual(raised.exception.data, {'submitted': 0, 'uncertain': False})
             self.assertEqual(self.calls, [('KeyboardKeysym', SHIFT, 1), ('KeyboardKeysym', SHIFT, 0, 'released')])
+
+    async def test_unexpected_params_cannot_bypass_release(self):
+        await self.run_batch({'type': 'key', 'keysym': 'Shift_L', 'down': True})
+        with self.assertRaises(Failure) as raised:
+            await self.input.dispatch('a', self.check, {'owner': 'b', 'events': []})
+        self.assertEqual(raised.exception.data, {'submitted': 0, 'uncertain': False})
+        self.assertEqual(self.calls[-1], ('KeyboardKeysym', SHIFT, 0, 'released'))
 
     async def test_unproven_coordinate_mapping_refuses_only_absolute_moves(self):
         self.portal.absolute_error = 'Scaled display'
