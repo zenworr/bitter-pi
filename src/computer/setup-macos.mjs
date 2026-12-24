@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { existsSync, globSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { globSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { homedir, release } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -39,11 +39,11 @@ export async function macSetup(action, run = system, progress = message => { if 
     throw error;
   });
   const grant = join(home, 'Library/Application Support/bitter-computer/grant');
-  const busy = async () => await running() || existsSync(grant);
 
   if (action === 'uninstall') {
     if (!installed) return 'Bitter Computer isn’t installed.';
-    if (await busy()) throw Error('Bitter Computer is running or has a saved access grant. Open it, turn Desktop access off and quit, then uninstall again.');
+    if (await running()) throw Error('Quit Bitter Computer, then uninstall again.');
+    rmSync(grant, { force: true });
     rmSync(app, { recursive: true });
     return 'Bitter Computer is uninstalled. If System Settings still lists it under Privacy & Security, remove it there.';
   }
@@ -51,12 +51,12 @@ export async function macSetup(action, run = system, progress = message => { if 
   const source = sourceDigest();
   if (source === installed) {
     await run('/usr/bin/open', [app]);
-    return 'Bitter Computer is open. Choose a duration and turn on Desktop access.';
+    return 'Bitter Computer is open. Its window shows whether access is on.';
   }
 
-  const deferred = 'Bitter Computer is open, but an update is waiting. Turn Desktop access off and quit the app, then open Computer again to update.';
-  if (await busy()) {
-    if (!installed) throw Error(`Another copy of Bitter Computer is running or has a saved access grant. Turn its access off and quit it first. If that copy is gone, delete ${grant}`);
+  const deferred = 'Bitter Computer is open, but an update is waiting. Choose Quit in the app, then run this command again to update.';
+  if (await running()) {
+    if (!installed) throw Error('Another copy of Bitter Computer is running. Quit it first.');
     await run('/usr/bin/open', [app]);
     return deferred;
   }
@@ -82,7 +82,7 @@ export async function macSetup(action, run = system, progress = message => { if 
     const next = join(stage, 'Bitter Computer.app');
     await run('/usr/bin/codesign', ['--verify', '--strict', next]);
     // Someone may have opened a copy during the build.
-    if (await busy()) {
+    if (await running()) {
       if (installed) return deferred;
       throw Error('Another copy of Bitter Computer was opened during the build. Quit it, then open Computer again.');
     }

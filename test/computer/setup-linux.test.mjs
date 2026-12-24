@@ -70,7 +70,7 @@ linux('installs a complete copy that outlives the package, and a second open sho
   const [pid, from, appimage, session] = started();
   assert.deepEqual([from, appimage, session], [app, 'None', 'True']);
   for (const name of ['icons/128.png', 'icons/off-16.png', 'atspi/Accessible.xml', 'COPYING.at-spi2-core']) assert(statSync(join(app, name)).size);
-  assert.match(await linuxSetup('open'), /^Bitter Computer is open\. Choose/);
+  assert.doesNotMatch(await linuxSetup('open'), /turn on/i);
   assert(existsSync(join(runtime, 'shown')));
   assert.equal(started()[0], pid);
   // npx can delete the package at any time.
@@ -80,18 +80,26 @@ linux('installs a complete copy that outlives the package, and a second open sho
 });
 
 linux('an update waits for the running helper to quit', async t => {
-  const { app, appdir, quit, linuxSetup } = await fixture(t);
+  const { base, app, appdir, grant, quit, linuxSetup } = await fixture(t);
   writeFileSync(join(appdir, 'old.py'), '');
   await linuxSetup('open');
+  mkdirSync(join(base, 'state/bitter-computer'), { recursive: true });
+  const saved = '{"until":null,"token":"restore"}';
+  writeFileSync(grant, saved);
   rmSync(join(appdir, 'old.py'));
   writeFileSync(join(appdir, 'broken.py'), '');
-  assert.match(await linuxSetup('open'), /update is waiting/);
+  const message = await linuxSetup('open');
+  assert.match(message, /update is waiting/);
+  assert.doesNotMatch(message, /turn .*off/i);
   rmSync(join(appdir, 'broken.py'));
   writeFileSync(join(appdir, 'new.py'), '');
   assert.match(await linuxSetup('open'), /update is waiting/);
   assert(existsSync(join(app, 'old.py')) && !existsSync(join(app, 'new.py')));
   await quit();
-  assert.match(await linuxSetup('open'), /updated and open/);
+  const updated = await linuxSetup('open');
+  assert.match(updated, /updated and open/);
+  assert.doesNotMatch(updated, /turn on/i);
+  assert.equal(readFileSync(grant, 'utf8'), saved);
   assert(!existsSync(join(app, 'old.py')) && existsSync(join(app, 'new.py')));
 });
 
@@ -110,20 +118,17 @@ print('{"missing": [], "outdated": []}')`);
   assert(!existsSync(join(app, 'new.py')));
 });
 
-linux('uninstall refuses while running or granted, then removes only what it installed', async t => {
-  const { base, app, grant, quit, linuxSetup } = await fixture(t);
+linux('uninstall refuses while running, then clears the saved grant and only its own installation', async t => {
+  const { base, app, appdir, grant, quit, linuxSetup } = await fixture(t);
   assert.match(await linuxSetup('uninstall'), /isn’t installed/);
   mkdirSync(join(base, 'real%'));
   symlinkSync(join(base, 'real%'), join(base, 'data'));
   await linuxSetup('open');
-  await assert.rejects(linuxSetup('uninstall'), /turn Desktop access off and quit/);
-  await quit();
   mkdirSync(join(base, 'state/bitter-computer'), { recursive: true });
-  writeFileSync(grant, '{}');
-  await assert.rejects(linuxSetup('uninstall'), /turn Desktop access off and quit/);
+  writeFileSync(grant, '{"until":null,"token":"restore"}');
+  await assert.rejects(linuxSetup('uninstall'), /Quit Bitter Computer/);
   assert(existsSync(grant) && existsSync(app));
-  rmSync(grant);
-
+  await quit();
   const entry = join(base, 'data/applications/io.github.zenworr.BitterComputer.desktop');
   const icon = join(base, 'data/icons/hicolor/128x128/apps/io.github.zenworr.BitterComputer.png');
   const register = path => {
@@ -133,13 +138,16 @@ linux('uninstall refuses while running or granted, then removes only what it ins
   };
   register('/opt/BitterComputer.AppImage');
   assert.match(await linuxSetup('uninstall'), /is uninstalled/);
-  assert(existsSync(entry) && existsSync(icon) && !existsSync(app));
+  assert(existsSync(entry) && existsSync(icon) && !existsSync(app) && !existsSync(grant));
 
   await linuxSetup('open');
   await quit();
+  assert(!existsSync(grant));
+  writeFileSync(grant, '{"until":1}');
+  rmSync(join(appdir, 'check.py')); // No working dependency probe is required to uninstall.
   register(realpathSync(join(app, 'AppRun')).replaceAll('%', '%%'));
   await linuxSetup('uninstall');
-  assert(!existsSync(entry) && !existsSync(icon));
+  assert(!existsSync(entry) && !existsSync(icon) && !existsSync(grant));
   assert.match(await linuxSetup('uninstall'), /isn’t installed/);
 });
 

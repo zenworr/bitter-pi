@@ -106,7 +106,8 @@ export async function linuxSetup(action) {
 
   if (action === 'uninstall') {
     if (!installed) return 'Bitter Computer isn’t installed.';
-    if (busy || existsSync(join(state, 'grant'))) throw Error('Bitter Computer is running or has a saved access grant. Open it, turn Desktop access off and quit, then uninstall again.');
+    if (busy) throw Error('Quit Bitter Computer, then uninstall again.');
+    rmSync(join(state, 'grant'), { force: true });
     const id = 'io.github.zenworr.BitterComputer';
     const entry = join(data, `applications/${id}.desktop`);
     // Another copy, such as an AppImage, may have registered itself since.
@@ -146,6 +147,6 @@ export async function linuxSetup(action) {
   } finally {
     rmSync(temp, { recursive: true });
   }
-  if (!current && busy) return 'Bitter Computer is open, but an update is waiting. Turn Desktop access off and quit the app, then open Computer again to update.';
-  return `Bitter Computer is ${current ? '' : installed ? 'updated and ' : 'installed and '}open. Choose a duration and turn on Desktop access.`;
+  if (!current && busy) return 'Bitter Computer is open, but an update is waiting. Choose Quit in the app, then run this command again to update.';
+  return `Bitter Computer is ${current ? '' : installed ? 'updated and ' : 'installed and '}open. Its window shows whether access is on.`;
 }

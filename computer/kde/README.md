@@ -53,7 +53,7 @@ The package and AppImage contain only the application. The desktop provides the 
 
 The grant is one file, `$XDG_STATE_HOME/bitter-computer/grant`, normally under `~/.local/state`. The socket is `$XDG_RUNTIME_DIR/bitter-computer/control.sock`, readable only by its owner. It is there only while access is on. Clients are disconnected if they send a malformed request or leave more than 64 MiB unread.
 
-To remove the helper, turn access off, quit, then run `/computer uninstall`. If you used the AppImage, delete it, the launcher entry, the icon and the state directory yourself.
+To remove the helper and clear its saved grant, quit and run `/computer uninstall`. If you used the AppImage, delete it, the launcher entry, the icon and the state directory yourself.
 
 ## What the tests cover
 

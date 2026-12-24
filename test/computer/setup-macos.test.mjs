@@ -44,7 +44,7 @@ function mac(t) {
   const state = join(home, 'Library/Application Support/bitter-computer');
   function grant() {
     mkdirSync(state, { recursive: true });
-    writeFileSync(join(state, 'grant'), '{}');
+    writeFileSync(join(state, 'grant'), '{"until":1}');
   }
   const source = () => readFileSync(join(app, 'Contents/Resources/bitter-pi-source'), 'utf8');
   return { home, app, state, fake, bundle, setup, grant, source };
@@ -58,33 +58,27 @@ test('install, reopen without a rebuild and uninstall', async t => {
   assert.deepEqual(readdirSync(join(home, 'Applications')), ['Bitter Computer.app']);
 
   grant();
-  await setup('open');
+  assert.doesNotMatch(await setup('open'), /turn on/i);
   assert(!fake.calls.includes('make'));
   assert.equal(fake.progress.length, 1);
 
-  await assert.rejects(setup('uninstall'), /turn Desktop access off and quit/);
-  fake.running = false;
-  await assert.rejects(setup('uninstall'), /turn Desktop access off and quit/);
+  await assert.rejects(setup('uninstall'), /Quit Bitter Computer/);
   assert(existsSync(app) && existsSync(join(state, 'grant')));
-  rmSync(join(state, 'grant'));
+  fake.running = false;
   assert.match(await setup('uninstall'), /uninstalled/);
-  assert(!existsSync(app) && existsSync(state));
+  assert(!existsSync(app) && existsSync(state) && !existsSync(join(state, 'grant')));
   assert.equal(await setup('uninstall'), 'Bitter Computer isn’t installed.');
 });
 
-test('update only after the old app is off and closed', async t => {
+test('a saved grant without a running app does not block install or update', async t => {
   const { app, state, fake, bundle, setup, grant, source } = mac(t);
   bundle(app, 'old');
-  for (const [running, saved] of [[true, true], [true, false], [false, true]]) {
-    rmSync(state, { recursive: true, force: true });
-    fake.running = running;
-    if (saved) grant();
-    assert.match(await setup('open'), /update is waiting/);
-    assert(fake.calls.includes('open') && !fake.calls.includes('make'));
-    assert.equal(existsSync(join(state, 'grant')), saved);
-  }
+  grant();
+  fake.running = true;
+  assert.match(await setup('open'), /update is waiting/);
+  assert(fake.calls.includes('open') && !fake.calls.includes('make'));
+  assert(existsSync(join(state, 'grant')));
 
-  rmSync(state, { recursive: true });
   fake.running = false;
   fake.during = () => { fake.running = true; };
   assert.match(await setup('open'), /update is waiting/, 'Opened during the build');
@@ -94,6 +88,11 @@ test('update only after the old app is off and closed', async t => {
   fake.during = undefined;
   assert.match(await setup('open'), /updated and open.*remove that entry first/);
   assert.notEqual(source(), 'old');
+  fake.running = false;
+  rmSync(app, { recursive: true });
+  assert.match(await setup('uninstall'), /isn’t installed/);
+  assert(existsSync(join(state, 'grant')));
+  assert.match(await setup('open'), /installed and open/);
 });
 
 test('a failed build or signature check leaves the old app alone', async t => {

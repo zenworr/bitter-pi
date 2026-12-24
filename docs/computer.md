@@ -34,9 +34,9 @@ With a tray, closing the window leaves the helper running. Click the tray icon o
 
 ## Updating and removing
 
-After [updating Bitter Pi](../README.md#updating-and-removing), open `/computer` in a fresh Pi session. On a standalone desktop, repeat the `npx` command above. If an update is waiting for the running app, turn access **Off**, choose **Quit** and open it again. A new macOS build can require fresh OS approvals.
+After [updating Bitter Pi](../README.md#updating-and-removing), restart Pi (not just `/reload`) and run `/computer`. On a standalone desktop, repeat the `npx` command above. If an update is waiting, choose **Quit** in the app and run the command again. Linux keeps the original grant and deadline. A changed macOS signature invalidates the grant and can require fresh OS approvals.
 
-To remove the helper, turn access **Off**, choose **Quit**, then run `/computer uninstall` before removing Bitter Pi. From a terminal, append `uninstall` to the same `npx` command. OS packages and permissions are separate.
+To remove the helper and clear its saved grant, choose **Quit**, then run `/computer uninstall` before removing Bitter Pi. From a terminal, append `uninstall` to the same `npx` command. OS packages and permissions are separate.
 
 ## Using Computer in Pi
 
