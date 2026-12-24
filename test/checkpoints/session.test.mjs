@@ -1140,6 +1140,52 @@ test('a routed response is billed to the responder but cannot create a native ch
   assert.ok(f.sent.length > 0);
 });
 
+for (const mode of ['authorized handoff', 'threshold', 'unapproved responder', 'failed response', 'native replay', 'disabled replay']) {
+  test('routed compaction after a previous checkpoint: ' + mode, async t => {
+    const cost = { input: 3, output: 17, cacheRead: 1, cacheWrite: 5 };
+    const target = { provider: 'anthropic', model: 'alternative', cost };
+    const model = { ...anthropic, compat: { ...anthropic.compat, allowedFallbackModels: [target] } };
+    const options = { handoff: m => assistant(m, 'Verified source summary') };
+    const replay = mode === 'native replay';
+    const source = replay || mode === 'disabled replay' ? model : codex;
+    const f = await fixture(t, source, options);
+    await prepareSecondCut(f, source);
+    if (mode === 'disabled replay') f.sm.appendCustomEntry('native-compaction:rejected', {
+      id: getLatestCompactionEntry(f.sm.getBranch()).id,
+    });
+    options.responseModel = mode === 'unapproved responder' ? 'unknown' : target.model;
+    if (mode === 'failed response') Object.assign(options, {
+      rejectSecondCut: '529 Overloaded', cutFailure: { responseModel: target.model },
+    });
+    if (mode === 'threshold') {
+      f.sm.appendMessage(user('Recent work.'));
+      f.sm.appendMessage({ ...assistant(model, 'Large reply.', 9900), timestamp: Date.now() + 1 });
+    }
+    const next = await f.reopen(model);
+    if (mode === 'authorized handoff' || mode === 'threshold') {
+      if (mode !== 'threshold') await next.compact();
+      await next.prompt('Continue after switch.');
+      const cut = getLatestCompactionEntry(next.sessionManager.getBranch());
+      assert.equal(cut.details?.native, undefined);
+      assert.match(cut.summary, /new response/);
+      assert.match(JSON.stringify(f.sent), /Verified source summary.*After first cut/);
+      assert.equal(JSON.stringify(f.sent).match(/Continue after switch/g)?.length, 1);
+      assert.match(JSON.stringify(f.sent.at(-1)), /new response.*Continue after switch/);
+      assert.doesNotMatch(JSON.stringify(f.sent), /encrypted-test|signed-test|portable handoff|native checkpoint|Old evidence A820/);
+      const charge = next.sessionManager.getBranch().find(e => e.kind === 'native-compaction' && e.model === target.model);
+      assert.ok(Math.abs(charge.usage.cost.total - (95 * 3 + 5 * 17) / 1e6) < 1e-10);
+    } else {
+      await assert.rejects(next.compact(), /cancelled/i);
+      assert.equal(f.sent.length, 0);
+    }
+    assert.equal(f.handoffs.length, source === codex ? 1 : 0);
+    assert.equal(f.native.length, 2);
+    assert.equal(JSON.stringify(f.native[1].request).includes('signed-test'), replay);
+    assert.match(JSON.stringify(f.native[1].request), source === codex ? /Verified source summary/ : /portable handoff/);
+    assert.doesNotMatch(JSON.stringify(f.native[1].request), /encrypted-test|native checkpoint|Old evidence A820/);
+  });
+}
+
 for (const model of [codex, anthropic]) {
   test(`${model.provider}: invalid replay metadata cannot block verified text`, async t => {
     const f = await fixture(t, model, { enabled: false });

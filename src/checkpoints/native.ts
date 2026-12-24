@@ -210,6 +210,11 @@ const handoffPrompt =
 
 type Operation = Pick<ExtensionAPI, 'appendUsage'> & { signal: AbortSignal };
 
+function fallback(model: Model<Api>, provider: string, id?: string) {
+  if (model.compat && 'allowedFallbackModels' in model.compat)
+    return model.compat.allowedFallbackModels?.find(m => m.provider === provider && m.model === id);
+}
+
 async function request(
   pi: ExtensionAPI,
   op: Operation,
@@ -279,8 +284,7 @@ async function request(
     }
     usage.totalTokens = usage.input + usage.output + usage.cacheRead + usage.cacheWrite;
     // Match Pi’s billing model when Anthropic routed the call to a different responder.
-    const cost = id !== model.id && model.compat && 'allowedFallbackModels' in model.compat &&
-      model.compat.allowedFallbackModels?.find(m => m.provider === provider && m.model === id)?.cost;
+    const cost = id !== model.id && fallback(model, provider, id)?.cost;
     calculateCost(cost ? { ...model, id, cost } : model, usage);
   }
   if (usage.totalTokens) op.appendUsage({ kind: 'native-compaction', provider, model: id, usage });
@@ -419,7 +423,11 @@ export async function compact(
     if (inserted && rejected(result, inserted)) return { rejected: result.errorMessage! };
     return { failed, transient: transient(result, status) };
   }
-  if (routed) return { routed: `${result.responseModel} handled compaction instead of ${model.id}` };
+  if (routed) {
+    const authorized = prepared && (result.stopReason === 'stop' || result.rawStopReason === 'compaction') &&
+      !!fallback(model, result.provider, result.responseModel);
+    return { authorized, routed: `${result.responseModel} handled compaction instead of ${model.id}` };
+  }
   const native = route(model);
   // Pi 1.10 reports Anthropic's compaction stop reason as an error.
   if (result.rawStopReason === 'compaction') {

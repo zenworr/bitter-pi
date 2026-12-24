@@ -516,7 +516,10 @@ export default function checkpoints(pi: ExtensionAPI) {
       const value = await compact(pi, ctx, model, prefix.messages, replay, keep, op);
       if (!valid() || !ctx.model || route(ctx.model) !== route(model)) return { cancel: true };
       if (!value?.details) {
-        if (value?.routed && saved) return stop(`${value.routed}. The earlier checkpoint was kept. Try again or switch models.`);
+        // After a model switch, an allowed responder saw only the verified
+        // text handoff. Discard its output and let Pi summarize that text.
+        if (value?.routed && saved && (saved.native === route(model) || !value.authorized || !readable(preparation.previousSummary)))
+          return stop(`${value.routed}. The earlier checkpoint was kept. Try again or switch models.`);
         const rejection = value?.rejected && `The provider rejected the earlier checkpoint: ${value.rejected}`;
         if (value?.rejected && saved) {
           pi.appendEntry(rejectedType, { id: saved.id });
