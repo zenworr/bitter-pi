@@ -110,7 +110,11 @@ class Connection {
       let reason = !this.connected
         ? Error(`Can’t connect (${(e as NodeJS.ErrnoException).code}). Check that Bitter Computer is running and switched on.`)
         : this.socket.errored === e ? Error(`${disconnected} ${(e as Error).message}`) : e;
-      try { this.onLost(); } catch (writeError) { reason = writeError; }
+      if (this.connected) {
+        try { this.onLost(); } catch (writeError) {
+          if (reason !== writeError) reason = Error(`${reason} ${writeError}`);
+        }
+      }
       this.close(reason);
     }
   }
@@ -134,24 +138,45 @@ export default function computer(pi: ExtensionAPI) {
   });
 
   let shared: Connection | undefined, input: Connection | undefined;
-  let dir: string | undefined, events: number | undefined;
-  let sequence = 0, generation = 0;
+  let dir: string | undefined, events: { fd: number; path: string; error?: Error } | undefined;
+  let sequence = 0, run: { signal?: AbortSignal } = {};
   const temp = (name: string) => join((dir ??= privateDir('computer')), name);
-  const record = (data: string | Buffer) => { if (events !== undefined) writeFileSync(events, data); };
+  function record(data: string | Buffer) {
+    if (!events) return;
+    try { writeFileSync(events.fd, data); } catch (e) {
+      events.error ??= Error(`Computer event log incomplete. Requests may have taken effect. ${e}`);
+      throw events.error;
+    }
+  }
+  function subscription() {
+    // Unsolicited events can fail with no caller waiting. Report the gap before
+    // accepting another subscription; never append across it without a marker.
+    if (events?.error) {
+      const { fd, error } = events;
+      events = undefined;
+      closeSync(fd);
+      throw Error('Subscription not sent. ' + error.message);
+    }
+    if (!events) {
+      const path = temp(`events-${++sequence}.jsonl`);
+      events = { path, fd: openSync(path, 'wx', 0o400) };
+    }
+    return events;
+  }
 
   // Parallel direct and nested calls can share an ID. Pi passes tool_call's
   // validated input object to execute; blocked calls need no strong reference.
-  const nestedInputs = new WeakSet<object>();
+  const calls = new WeakMap<object, { run: typeof run; nested: boolean }>();
   pi.on('tool_call', e => {
-    if (e.toolName === 'computer' && e.parentToolCallId !== undefined) nestedInputs.add(e.input);
+    if (e.toolName === 'computer') calls.set(e.input, { run, nested: e.parentToolCallId !== undefined });
   });
   function cleanup() {
     const reason = Error(runEnded);
-    generation++;
+    run = {};
     shared?.close(reason);
     input?.close(reason);
     shared = input = undefined;
-    const fd = events, folder = dir;
+    const fd = events?.fd, folder = dir;
     dir = events = undefined;
     try {
       if (fd !== undefined) closeSync(fd);
@@ -160,7 +185,11 @@ export default function computer(pi: ExtensionAPI) {
     }
   }
   // A cancelled tool can delay settlement indefinitely. Release input on abort.
-  pi.on('agent_start', (_, ctx) => { if (ctx.signal) addAbortListener(ctx.signal, cleanup); });
+  pi.on('agent_start', (_, ctx) => {
+    const signal = ctx.signal;
+    run = { signal };
+    if (signal) addAbortListener(signal, () => { if (run.signal === signal) cleanup(); });
+  });
   // Mid-run compaction can pause a drag or key hold. Keep observations and files.
   pi.on('session_before_compact', () => {
     input?.close(Error('Input connection closed for compaction. Some events may have been delivered.'));
@@ -183,8 +212,6 @@ export default function computer(pi: ExtensionAPI) {
   async function send(method: string, params: object | undefined, timeoutMs: number, signal?: AbortSignal) {
     const id = ++sequence;
     const line = JSON.stringify({ id, method, params }) + '\n';
-    signal?.throwIfAborted();
-    if (subscribes(method)) events ??= openSync(temp('events.jsonl'), 'wx', 0o400);
     const target = connection(method);
     const reply = target.request(id, line);
     const stop = (reason: unknown) => {
@@ -195,7 +222,11 @@ export default function computer(pi: ExtensionAPI) {
       `No reply within ${timeoutMs} ms. ` + (method === 'input'
         ? 'Input connection closed. Some events may have been delivered.'
         : 'The request may still take effect.'), 'TimeoutError')), timeoutMs).unref() : undefined;
-    const abort = signal && addAbortListener(signal, () => stop(signal.reason));
+    const abort = signal && addAbortListener(signal, () => {
+      const cause = signal.reason;
+      const message = cause instanceof Error ? cause.message : String(cause);
+      stop(Object.assign(Error(message + '. Requests may have taken effect.', { cause }), { name: 'AbortError' }));
+    });
     try {
       return await reply.promise;
     } finally {
@@ -234,18 +265,25 @@ export default function computer(pi: ExtensionAPI) {
     parameters,
     outputSchema: Type.Unknown(),
     async execute(_call, args, signal, _update, ctx) {
-      const nested = nestedInputs.delete(args);
+      const call = calls.get(args);
+      calls.delete(args);
+      const nested = call?.nested;
       const { method, params, file, timeoutMs } = args;
       const sessionId = ctx.sessionManager.getSessionId();
-      const started = generation;
+      const started = call?.run ?? run;
       function output(value: JsonValue, text?: string) {
         return { content: nested ? [] : [{ type: 'text' as const, text: text ?? JSON.stringify(value) }], details: {}, structuredContent: value };
       }
       let outcome = 'ok';
       try {
+        signal?.throwIfAborted();
+        // A nested tool can supply a fresh signal or wait in another tool_call hook.
+        // Bare SDK definition calls have no tool_call; disposal still invalidates their replies.
+        if (call && (!started.signal || started.signal.aborted || started !== run)) throw Error('Run ended');
+        const log = subscribes(method) ? subscription() : undefined;
         const result = method === 'schema' ? schema : await send(method, params, timeoutMs ?? 30000, signal);
         // Cleanup can run between the reply and this continuation. Don't create files after it.
-        if (generation !== started) throw Error(runEnded);
+        if (run !== started) throw Error(runEnded);
         if (method === 'capture') {
           const { data, mimeType, view } = result as unknown as Capture;
           if (file) {
@@ -256,7 +294,10 @@ export default function computer(pi: ExtensionAPI) {
           return { content: nested ? [] : [image, { type: 'text' as const, text: JSON.stringify({ view }) }],
             details: {}, structuredContent: { ...image, view } };
         }
-        if (subscribes(method)) return output({ ...result as object, path: temp('events.jsonl') });
+        if (log) {
+          if (log.error) throw log.error;
+          return output({ ...result as object, path: log.path });
+        }
         if (nested && !file) return output(result);
         if ((method === 'atspi.tree' || method === 'ax.tree') && Array.isArray(result)) {
           const rows = result.map(item => JSON.stringify(item));
@@ -269,7 +310,7 @@ export default function computer(pi: ExtensionAPI) {
         if (!file && Buffer.byteLength(text) <= DEFAULT_MAX_BYTES) return output(result, text);
         return output({ path: save(`${++sequence}.json`, text) });
       } catch (e) {
-        outcome = signal?.aborted ? 'cancelled' : e instanceof DOMException && e.name === 'TimeoutError' ? 'timeout' : 'error';
+        outcome = signal?.aborted || started.signal?.aborted ? 'cancelled' : e instanceof DOMException && e.name === 'TimeoutError' ? 'timeout' : 'error';
         throw e;
       } finally {
         // Pi rejects events from a disposed session. Keep the tool's own result or error.

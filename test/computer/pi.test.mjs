@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import fs, { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+import { Type } from 'typebox';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
@@ -41,7 +43,7 @@ async function peer(t, answer) {
     server.close();
     rmSync(cwd, { recursive: true, force: true });
   });
-  return { cwd, path, connections, requests };
+  return { cwd, path, server, connections, requests };
 }
 
 function desktop({ id, method }, { send, reply }) {
@@ -178,7 +180,8 @@ test('cancelling one input call closes its connection but keeps other work', asy
   while (connections.length < 2) await new Promise(setImmediate);
   const closed = once(connections[1], 'close');
   cancel.abort();
-  await assert.rejects(input, { name: 'AbortError' });
+  await assert.rejects(input, { name: 'AbortError', cause: cancel.signal.reason,
+    message: 'This operation was aborted. Requests may have taken effect.' });
   await closed;
   assert.equal(await call('ping'), 'connected');
   assert.equal(connections.length, 2);
@@ -282,11 +285,12 @@ test('an unavailable helper is distinguished from a lost request', async t => {
   assert.deepEqual(used, ['input error']);
 });
 
+const lost = e => e.message === disconnected || (e.message.startsWith(disconnected) && /EPIPE|ECONNRESET/.test(e.message));
+
 test('a peer that accepts and closes, as SSH does while access is off, points to the switch', async t => {
   const { call, connections } = await client(t, null);
   for (const method of ['ping', 'input', 'ping']) {
-    await assert.rejects(call(method), e => e.message === disconnected ||
-      (e.message.startsWith(disconnected) && /EPIPE|ECONNRESET/.test(e.message)));
+    await assert.rejects(call(method), lost);
   }
   assert.equal(connections.length, 3);
 });
@@ -427,4 +431,123 @@ test('coordinates from a preview Pi resized reach the edge of the original view'
   assert(x > W - 2 && x <= W - 1 && y > H - 2 && y <= H - 1, `${x}, ${y}`);
   assert.match(agent.agent.state.tools.find(tool => tool.name === 'computer').description,
     /absolute moves require the capture's view; x\/y are zero-based in view\.pixels, not a resized preview\./);
+});
+
+for (const stage of ['abort', 'settlement', 'next run'])
+  test(`a nested Computer call with a fresh signal cannot outlive its run: ${stage}`, { timeout: 10000 }, async t => {
+    const entered = Promise.withResolvers(), release = Promise.withResolvers();
+    let nested;
+    const { agent, cwd, connections, requests } = await sdkSession(t, desktop,
+      [toolUse('parent', {}), ai.fauxAssistantMessage('Done'), ai.fauxAssistantMessage('Done')], [pi => {
+        pi.registerTool({
+          name: 'parent', label: 'Parent', description: 'Parent', parameters: Type.Object({}),
+          async execute(_id, _args, _signal, _update, ctx) {
+            nested = ctx.executeTool('computer', { method: stage === 'abort' ? 'input' : 'atspi.subscribe' },
+              { signal: new AbortController().signal });
+            await entered.promise;
+            if (stage === 'abort') await nested;
+            return { content: [{ type: 'text', text: 'done' }], details: {} };
+          },
+        });
+        pi.on('tool_call', async (e, ctx) => {
+          if (e.toolName !== 'computer') return;
+          entered.resolve();
+          if (stage === 'abort') ctx.abort();
+          else await release.promise;
+        });
+        pi.on('agent_start', async () => {
+          if (nested) { release.resolve(); await nested; }
+        });
+      }]);
+    await agent.prompt('fixture');
+    if (stage === 'next run') await agent.prompt('next');
+    else release.resolve();
+    const result = await nested;
+    assert.deepEqual([requests.length, connections.length], [0, 0]);
+    assert.equal(result.isError, true);
+    assert.deepEqual(existsSync(`${cwd}/bitter-pi`) ? readdirSync(`${cwd}/bitter-pi`) : [], []);
+  });
+
+test('failed connections do not add disconnects before the first subscription', async t => {
+  const { call, server, path } = await client(t, desktop);
+  server.close();
+  await once(server, 'close');
+  await assert.rejects(call('atspi.subscribe'), /ENOENT/);
+  await assert.rejects(call('ping'), /ENOENT/);
+  server.listen(path);
+  await once(server, 'listening');
+  const log = await call('atspi.subscribe');
+  assert.deepEqual(JSON.parse(readFileSync(log.path)), focused);
+});
+
+function failEventWrites(t) {
+  const { writeFileSync } = fs;
+  const fail = t.mock.method(fs, 'writeFileSync', (fd, data, options) => {
+    if (typeof fd === 'number' && String(data).includes('"method"')) throw Error('ENOSPC: fixture');
+    return writeFileSync(fd, data, options);
+  });
+  syncBuiltinESMExports();
+  return () => { fail.mock.restore(); syncBuiltinESMExports(); };
+}
+
+for (const pending of [false, true])
+  test(`a failed event and disconnect write cannot silently join logs (pending: ${pending})`, async t => {
+    const { call, connections } = await client(t, (request, peer) => {
+      if (request.method === 'ax.tree') peer.send(focused);
+      else desktop(request, peer);
+    });
+    const first = await call('atspi.subscribe');
+    const restore = failEventWrites(t);
+    try {
+      const closed = once(connections[0], 'close');
+      if (pending) await assert.rejects(call('ax.tree'), /ENOSPC/);
+      else connections[0].write(JSON.stringify(focused) + '\n');
+      await closed;
+    } finally {
+      restore();
+    }
+    await call('input');
+    await assert.rejects(call('atspi.subscribe'), /Subscription not sent.*ENOSPC/);
+    const next = await call('atspi.subscribe');
+    assert.notEqual(first.path, next.path);
+    for (const { path } of [first, next]) assert.deepEqual(JSON.parse(readFileSync(path)), focused);
+  });
+
+test('independent cancellation distinguishes an unsent call from a submitted action', async t => {
+  const received = Promise.withResolvers();
+  const { call, requests, used } = await client(t, received.resolve);
+  const cancel = new AbortController();
+  const result = call('AXUIElementPerformAction', {}, cancel.signal);
+  await received.promise;
+  const cause = Error('Stopped by parent');
+  cancel.abort(cause);
+  await assert.rejects(result, { name: 'AbortError', cause, message: 'Stopped by parent. Requests may have taken effect.' });
+  await assert.rejects(call('input', {}, cancel.signal), e => e === cause);
+  assert.equal(requests.length, 1);
+  assert.deepEqual(used, ['accessibility cancelled', 'input cancelled']);
+});
+
+test('concurrent subscription replies share their failed log; a pending action remains uncertain', async t => {
+  const replies = [];
+  const { call } = await client(t, ({ method, id }, { socket }) => {
+    if (method === 'atspi.subscribe') replies.push({ id, result: { events: [] } });
+    else socket.write([...replies, focused].map(row => JSON.stringify(row) + '\n').join(''));
+  });
+  const restore = failEventWrites(t);
+  try {
+    await Promise.all([
+      assert.rejects(call('atspi.subscribe'), /event log incomplete.*ENOSPC/),
+      assert.rejects(call('atspi.subscribe'), /event log incomplete.*ENOSPC/),
+      assert.rejects(call('org.a11y.atspi.Action.DoAction'), /Requests may have taken effect.*ENOSPC/),
+    ]);
+  } finally { restore(); }
+});
+
+test('a break after receiving an action keeps both pending requests uncertain without replay', async t => {
+  const { call, requests } = await client(t, (_, { socket }) => socket.destroy());
+  await Promise.all([
+    assert.rejects(call('AXUIElementPerformAction'), lost),
+    assert.rejects(call('ax.tree', { params: { data: 'x'.repeat(1024 * 1024) } }), lost),
+  ]);
+  assert.deepEqual(requests.map(r => r.method), ['AXUIElementPerformAction']);
 });
