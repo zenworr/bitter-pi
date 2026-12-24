@@ -81,6 +81,8 @@ async function work(t: Tools) {
   await ask('switch', { ends: 'aborted' }); // The other provider must not see a request without its history.
   await ask('switch');
   await ask('again');
+  // Stop here: a missing handoff would also abort the next rejection recovery.
+  if (requests.filter(r => r === 'handoff').length !== 1) throw Error(`cycle ${cycle}: did not reuse the saved handoff`);
   await t.prompt('/model openai/gpt-5.4');
   await ask('reject');
   await t.prompt('/model faux/bench');
