@@ -73,10 +73,10 @@ Nested agents and agents started by JavaScript jobs are included. `parentId` is 
 | --- | --- |
 | `exit` | Bash exited. Check `exitCode`; it can be nonzero. |
 | `signal` | A signal ended Bash. |
-| `completed`, `script_error` | The JavaScript program returned or threw. |
+| `completed`, `script_error` | The JavaScript program completed or execution failed, including in an extension hook. |
 | `cancelled`, `timeout` | The job was stopped or reached its deadline. |
 | `start_error` | The job couldn’t start. |
-| `cleanup_error` | Pi couldn’t confirm that everything the job started has stopped. |
+| `cleanup_error` | Pi couldn’t confirm cleanup of the Bash process group or JavaScript session. |
 
 `exitCode` and `signal` are always present and can be `null`. Both are `null` for JavaScript.
 
