@@ -168,6 +168,75 @@ final class AccessibilityTests: XCTestCase {
         await fulfillment(of: [acted], timeout: 0.1)
     }
 
+    func testNoNotificationIsAddedAfterTheConnectionEnds() async throws {
+        let lease = Lease()
+        var added: [String] = []
+        do {
+            _ = try await Targets().register(["a", "b", "c"], element(), lease) {
+                added.append($0)
+                lease.close()
+                return .success
+            }
+            XCTFail("Subscribed after the connection ended")
+        } catch is CancellationError {}
+        XCTAssertEqual(added, ["a"])
+    }
+
+    func testNotificationFailures() async throws {
+        let failures = try await Targets().register(["a", "b", "c"], element(), Lease()) {
+            $0 == "a" ? .notificationUnsupported : $0 == "b" ? .notificationAlreadyRegistered : .success
+        }
+        XCTAssertEqual(failures.map(\.0), ["a"])
+        var asked = 0
+        let hung = try await Targets().register(["a", "b", "c"], element(), Lease()) { _ in
+            asked += 1
+            Thread.sleep(forTimeInterval: 1.1)
+            return .cannotComplete
+        }
+        XCTAssertEqual(asked, 1)
+        XCTAssertEqual(hung.map(\.0), ["a", "b", "c"])
+    }
+
+    func testElementReadStopsWithTheConnection() {
+        let lease = Lease()
+        lease.close()
+        for expand in [true, false] {
+            XCTAssertThrowsError(try AXNode.read(element(), [], actions: true, expand: expand, lease: lease)) {
+                XCTAssertTrue($0 is CancellationError)
+            }
+        }
+    }
+
+    /// Screen access without accessibility permission must not reveal running applications.
+    @MainActor func testEveryMethodNeedsPermission() async throws {
+        final class NoSession: Session {
+            func dispatch(_: Client, _: String, _: [String: Any]) async throws -> Any { NSNull() }
+            func release(_: Client) {}
+            func close() {}
+        }
+        var sockets: [Int32] = [0, 0]
+        XCTAssertEqual(socketpair(AF_UNIX, SOCK_STREAM, 0, &sockets), 0)
+        let client = Client(fd: sockets[0], session: NoSession(), lease: Lease(), check: {}, left: { _ in })
+        defer {
+            client.close()
+            Darwin.close(sockets[1])
+        }
+        let accessibility = Accessibility(trusted: { false })
+        XCTAssertEqual(accessibility.capabilities()["available"] as? Bool, false)
+        for method in ["ax.applications", "ax.tree", "ax.subscribe", "AXUIElementGetPid"] {
+            do {
+                _ = try await accessibility.dispatch(client, method, [:])
+                XCTFail("\(method) ran without permission")
+            } catch let error as Failure {
+                XCTAssertEqual(error.data["name"] as? String, "kAXErrorAPIDisabled", method)
+            }
+        }
+        let allowed = Accessibility(trusted: { true })
+        let applications = try await allowed.dispatch(client, "ax.applications", [:])
+        XCTAssertTrue(JSONSerialization.isValidJSONObject(applications))
+        allowed.release(client)
+    }
+
     func testAnswerAfterAccessEndsIsDropped() async throws {
         let lease = Lease()
         do {

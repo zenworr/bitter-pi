@@ -18,12 +18,15 @@ func describe(_ error: AXError) -> String { "\(names[error] ?? "AXError") (\(err
 private func json(_ value: Any?) -> Any { value ?? NSNull() }
 
 private func verify(_ error: AXError, acts: Bool = false) throws {
-    if error == .success { return }
+    if error != .success { throw failure(error, acts: acts) }
+}
+
+private func failure(_ error: AXError, acts: Bool = false) -> Failure {
     var data: [String: Any] = ["code": Int(error.rawValue)]
     data["name"] = names[error]
     // The application may have acted without answering in time.
     if acts, error == .cannotComplete { data["uncertain"] = true }
-    throw Failure(describe(error), data)
+    return Failure(describe(error), data)
 }
 
 /// AX calls block until the application answers. Each application has its own serial queue, so an
@@ -57,6 +60,27 @@ final class Targets: @unchecked Sendable {
                 })
             }
         }
+    }
+}
+
+extension Targets {
+    /// Register one notification at a time, so none follows the end of access. Returns those that failed.
+    func register(_ notifications: [String], _ element: AXUIElement, _ lease: Lease,
+                  add: @escaping (String) -> AXError) async throws -> [(String, AXError)] {
+        var failures: [(String, AXError)] = []
+        for (index, name) in notifications.enumerated() {
+            let (error, elapsed) = try await run(element, lease) {
+                let start = ContinuousClock.now
+                return (add(name), start.duration(to: .now))
+            }
+            if error == .success || error == .notificationAlreadyRegistered { continue }
+            failures.append((name, error))
+            if AXNode.timedOut(error, elapsed) {
+                // Don't wait again for each remaining name.
+                return failures + notifications[(index + 1)...].map { ($0, error) }
+            }
+        }
+        return failures
     }
 }
 
@@ -174,18 +198,29 @@ struct AXNode {
     static let defaults = ["AXRole", "AXSubrole", "AXTitle", "AXDescription", "AXEnabled", "AXFocused"]
     private static let children = "AXChildren"
 
+    /// An immediate failure can concern one element. A timeout concerns the application.
+    static func timedOut(_ error: AXError, _ elapsed: Duration) -> Bool {
+        error == .cannotComplete && elapsed > .seconds(1)
+    }
+
     /// One message for the attributes and children, plus one for the actions if requested.
-    static func read(_ element: AXUIElement, _ attributes: [String], actions: Bool, expand: Bool) -> AXNode {
+    /// Each can block, so `lease` is checked before every one.
+    static func read(_ element: AXUIElement, _ attributes: [String], actions: Bool, expand: Bool,
+                     lease: Lease) throws -> AXNode {
         var node = AXNode()
-        let start = ContinuousClock.now
+        var start = ContinuousClock.now
+        func begin() throws {
+            try lease.check()
+            start = .now
+        }
         func failed(_ error: AXError, _ name: String) {
             node.errors[name] = describe(error)
-            // An immediate failure can concern one element. A timeout concerns the application.
-            if error == .cannotComplete, start.duration(to: .now) > .seconds(1) { node.unresponsive = true }
+            if timedOut(error, start.duration(to: .now)) { node.unresponsive = true }
         }
         let names = attributes + (expand ? [children] : [])
         if !names.isEmpty {
             var values: CFArray?
+            try begin()
             let error = AXUIElementCopyMultipleAttributeValues(element, names as CFArray, [], &values)
             if error == .success {
                 node.fill(names, (values as NSArray? ?? []).map { $0 as CFTypeRef }, expand: expand)
@@ -195,6 +230,7 @@ struct AXNode {
         }
         if !expand, !node.unresponsive {
             var count: CFIndex = 0
+            try begin()
             let error = AXUIElementGetAttributeValueCount(element, children as CFString, &count)
             switch error {
             case .success: node.childCount = count
@@ -204,6 +240,7 @@ struct AXNode {
         }
         if actions, !node.unresponsive {
             var names: CFArray?
+            try begin()
             let error = AXUIElementCopyActionNames(element, &names)
             if error == .success { node.actions = names as? [String] ?? [] } else { failed(error, "AXUIElementCopyActionNames") }
         }
@@ -235,7 +272,7 @@ struct AXTree {
     let targets: Targets
     let handles: Handles
     let lease: Lease
-    var read: (AXUIElement, _ expand: Bool) -> AXNode
+    var read: (AXUIElement, _ expand: Bool) throws -> AXNode
 
     func nodes(_ root: AXUIElement, depth: Int?) async throws -> [[String: Any]] {
         var result: [[String: Any]] = []
@@ -254,7 +291,7 @@ struct AXTree {
             }
             let expand = left != 0 && seen.insert(ref).inserted
             let (node, attributes) = try await targets.run(element, lease) {
-                let node = read(element, expand)
+                let node = try read(element, expand)
                 return (node, node.attributes.mapValues(handles.encode))
             }
             fields["attributes"] = attributes
@@ -317,19 +354,24 @@ struct AXTree {
     private let targets = Targets()
     private var connections: [ObjectIdentifier: Connection] = [:]
 
-    init() {
+    private let trusted: () -> Bool
+
+    init(trusted: @escaping () -> Bool = { Permissions.accessibility }) {
+        self.trusted = trusted
         // On the system-wide element this applies to the whole process.
         AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), Accessibility.timeout)
     }
 
     func capabilities() -> [String: Any] {
-        let trusted = Permissions.accessibility
+        let trusted = trusted()
         var result: [String: Any] = ["available": trusted, "api": "ax"]
         if !trusted { result["reason"] = "macOS permission is missing" }
         return result
     }
 
     func dispatch(_ client: Client, _ method: String, _ params: [String: Any]) async throws -> Any {
+        // Screen or input permission alone must not list applications.
+        guard trusted() else { throw failure(.apiDisabled) }
         let id = ObjectIdentifier(client)
         let connection = connections[id] ?? Connection()
         connections[id] = connection
@@ -346,8 +388,9 @@ struct AXTree {
                   let depth = (params["depth"] ?? Int.max) as? Int, depth >= 0 else {
                 throw Failure("ax.tree: expected {ref, depth?: integer, attributes?: [string], actions?: boolean}")
             }
-            let tree = AXTree(targets: targets, handles: handles, lease: client.lease) {
-                AXNode.read($0, attributes, actions: actions, expand: $1)
+            let lease = client.lease
+            let tree = AXTree(targets: targets, handles: handles, lease: lease) {
+                try AXNode.read($0, attributes, actions: actions, expand: $1, lease: lease)
             }
             return try await tree.nodes(element, depth: depth)
         case "ax.subscribe":
@@ -411,13 +454,8 @@ struct AXTree {
         let observer = observation.observer
         // Unretained: closing the observation on the main thread ends its callbacks first.
         let context = Unmanaged.passUnretained(observation).toOpaque()
-        let failures = try await targets.run(element, client.lease) {
-            var failures: [(String, AXError)] = []
-            for name in notifications {
-                let error = AXObserverAddNotification(observer, element, name as CFString, context)
-                if error != .success, error != .notificationAlreadyRegistered { failures.append((name, error)) }
-            }
-            return failures
+        let failures = try await targets.register(notifications, element, client.lease) {
+            AXObserverAddNotification(observer, element, $0 as CFString, context)
         }
         if failures.count == notifications.count { try verify(failures[0].1) }
         let failed = Dictionary(failures.map { ($0.0, describe($0.1)) }, uniquingKeysWith: { first, _ in first })
