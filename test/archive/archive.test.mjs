@@ -423,6 +423,19 @@ test('a retargeted, dangling or separate root never serves another profile’s s
   assert.throws(() => view('local:pi:one', profile), { code: 'ELOOP' });
 });
 
+test('detail lookup skips a link swapped in below a cached profile root, just like a scan', (t) => {
+  const { roots, file, view } = fixture(t);
+  const profile = { ...roots, pi: join(roots.cache, 'profile') };
+  symlinkSync(roots.pi, profile.pi);
+  assert.deepEqual(view().texts, ['first']);
+  const elsewhere = join(roots.cache, 'elsewhere.jsonl');
+  writeFileSync(elsewhere, lines(header, message('u', 'outside')));
+  unlinkSync(file);
+  symlinkSync(elsewhere, file);
+  assert.throws(() => view('local:pi:one', profile), /not found/i);
+  assert.deepEqual(view(undefined, profile).rows, []);
+});
+
 test('concurrent cold readers share one pinned snapshot across a later refresh', async (t) => {
   const { roots, file, view } = fixture(t);
   const peer = join(roots.cache, 'peer.jsonl');

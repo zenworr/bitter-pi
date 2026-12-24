@@ -79,6 +79,8 @@ export function swarm({ leads, workers, heapMiB, ...options }: Options): Scenari
 
   function lead({ messages }: Request, t: Tools): Reply | string | Reply[] {
     const { task, numbers: [n, own], results, step, last } = conversation(messages);
+    const failed = results.find(m => m.toolName === 'agent_run' && m.isError);
+    if (failed) throw Error(contentText(failed.content));
     if (task === 'Stray') return step
       ? t.call('wait', { completionOf: JSON.parse(last).id }, { mayFail: true })
       : t.call('agent_run', delegate(`Block ${n}`, 'worker'));
@@ -137,13 +139,25 @@ export function swarm({ leads, workers, heapMiB, ...options }: Options): Scenari
         const [id, blocked] = last.trim().split('\n').at(-1)!.split(' ');
         steward = id;
         // Everyone of this generation is at work before the previous one may finish.
-        await Promise.all([t.arrived(`go-${n}`, leads * workers), stray(n).promise]);
+        // Diagnose a leaked slot before the scenario times out. Don't list the whole
+        // fleet on every generation: that would add a growing cost to the benchmark.
+        const ready = Promise.all([t.arrived(`go-${n}`, leads * workers), stray(n).promise]);
+        let timer: NodeJS.Timeout;
+        const stalled = new Promise<false>(resolve => { timer = setTimeout(() => resolve(false), 10_000); });
+        try {
+          if (!await Promise.race([ready, stalled])) return t.call('processes', {});
+        } finally { clearTimeout(timer!); }
         t.signal(`go-${n - 1}`);
         return script(t, collect(n - 1, `const extra = ['${blocked}', '${id}'];
           await tools.stop({ id: extra[0] });`) + `
           if (results[0].state !== 'stopped') throw Error('not cancelled: ' + results[0].state);
           if (results[1].invocation !== ${n} || results[1].result !== 'Record ${n} noted') throw Error('bad record');
           store('gen-${n - 1}', undefined);`);
+      }
+      if (results.at(-1)?.toolName === 'processes') {
+        const rows = readFileSync(JSON.parse(last).path, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+        must(!rows.some(r => r.kind === 'agent' && r.state === 'queued'), `Generation ${n} queued despite spare slots`);
+        throw Error(`Generation ${n} failed to start`);
       }
       return `Generation ${n} is at work`;
     }
@@ -222,7 +236,7 @@ export function swarm({ leads, workers, heapMiB, ...options }: Options): Scenari
         await t.prompt(`Generation ${n}`);
         const pid = await stray(n).promise, end = performance.now() + 2000;
         while (existsSync(`/proc/${pid}`) && performance.now() < end) await t.sleep(2);
-        t.check(!existsSync(`/proc/${pid}`), `the job of generation ${n} outlived its agent`);
+        must(!existsSync(`/proc/${pid}`), `the job of generation ${n} outlived its agent`);
       };
       const fix = () => t.prompt(`Fix ${++fixes}`);
       const watch = async () => {
