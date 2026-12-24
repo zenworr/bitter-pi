@@ -34,7 +34,7 @@ socket = Path(os.environ['XDG_RUNTIME_DIR']) / 'bitter-computer/control.sock'
 
 class Fake:
     streams, devices = {42: {'size': (800, 600)}}, 3
-    gate, refuse, tokens, apps_listed, absolute_error = None, False, [], False, ''
+    gate, refuse, tokens, absolute_error = None, False, [], ''
 
     def __init__(self, access):
         self.access = access
@@ -71,13 +71,74 @@ def shot(win, name):
     win.get_renderer().render_texture(snapshot.to_node(), None).save_to_png(f'{folder}/{name}.png')
 
 
-async def drive(task):
+class Accessibility:
+    path, interface = '/org/a11y/bus', 'org.a11y.Status'
+    enabled, ignore = None, True
+
+    def __init__(self, bus):
+        self.bus, self.calls = bus, []
+        info = Gio.DBusNodeInfo.new_for_xml(f"""<node><interface name="{PROPS}">
+          <method name="GetAll"><arg type="s"/><arg type="a{{sv}}" direction="out"/></method>
+          <method name="Set"><arg type="s"/><arg type="s"/><arg type="v"/></method>
+        </interface></node>""")
+        bus.register_object(self.path, info.interfaces[0], self.reply, None, None)
+
+    def reply(self, conn, sender, path, interface, method, args, invocation):
+        status, *values = args.unpack()
+        if status != self.interface:
+            return invocation.return_dbus_error('org.example.Failed', 'Unknown interface')
+        if method == 'GetAll':
+            self.calls.append('read')
+            props = {'ScreenReaderEnabled': V('b', False)}
+            if self.enabled is not None:
+                props['IsEnabled'] = V('b', self.enabled)
+            return invocation.return_value(V('(a{sv})', (props,)))
+        self.calls.append(tuple(values))
+        if not self.ignore:
+            self.enabled = values[1]
+        invocation.return_value(None)  # No signal: the window must read back the setting.
+
+    def external(self, enabled):
+        self.enabled = enabled
+        self.bus.emit_signal(None, self.path, PROPS, 'PropertiesChanged',
+            V('(sa{sv}as)', (self.interface, {'IsEnabled': V('b', enabled)}, [])))
+
+
+async def accessibility(win, service):
+    assert isinstance(win.a11y, Gtk.Label) and isinstance(win.enable, Gtk.Button)
+    def button(text):
+        return win.enable.get_visible() and win.enable.get_sensitive() and win.enable.get_label() == text
+
+    await until(lambda: service.calls and button('Check again'))
+    assert 'Couldn’t' in win.a11y.get_label()
+    service.enabled = False
+    win.enable.emit('clicked')
+    await until(lambda: 'Accessibility is off' in win.a11y.get_label() and button('Enable accessibility'))
+    assert service.calls == ['read', 'read']
+
+    for ignored, text in (True, 'Couldn’t'), (False, 'Accessibility is on'):
+        service.ignore = ignored
+        service.calls.clear()
+        win.enable.emit('clicked')
+        await until(lambda: text in win.a11y.get_label())
+        assert service.calls == [('IsEnabled', True), 'read'], service.calls
+        assert not win.access.grant and not Fake.tokens and not socket.exists() and not state.exists()
+        if ignored:
+            assert button('Enable accessibility')
+    assert not win.enable.get_visible()
+    service.calls.clear()
+    service.external(False)
+    await until(lambda: 'Accessibility is off' in win.a11y.get_label() and button('Enable accessibility'))
+
+
+async def drive(task, service):
     await until(lambda: hasattr(window.Window, 'last') and tray.Tray.last.visible)
     win, item = window.Window.last, tray.Tray.last
     bus = item.bus
     access = win.access
     await until(lambda: access.ready and win.switch.get_sensitive())
     assert not socket.exists() and not state.exists() and not win.switch.get_active()
+    await accessibility(win, service)
     await asyncio.sleep(.3)
     shot(win, 'off')
     Fake.gate = asyncio.Event()
@@ -88,12 +149,6 @@ async def drive(task):
     Fake.gate.set()
     await until(lambda: access.server)
     assert win.switch.get_state() and socket.exists()
-    assert 'Accessibility is off' in win.detail.get_label()
-    for listed, text in (None, 'Couldn’t check whether accessibility is on'), (True, ''), (False, 'Accessibility is off'):
-        access.portal.apps_listed = listed
-        access.changed()
-        label = win.detail.get_label()
-        assert text in label and ('accessibility' in label.lower()) == bool(text), label
     access.portal.absolute_error = 'Scaled display. Relative motion still works.'
     for devices in (0, 1, 2):
         access.portal.devices = devices
@@ -206,7 +261,8 @@ async def main():
     flags = Gio.DBusConnectionFlags
     FAKE = await Gio.DBusConnection.new_for_address(os.environ['DBUS_SESSION_BUS_ADDRESS'],
         flags.AUTHENTICATION_CLIENT | flags.MESSAGE_BUS_CONNECTION, None)
-    for name in (LOCK, LOGIN, tray.WATCHER):
+    service = Accessibility(FAKE)
+    for name in (LOCK, LOGIN, tray.WATCHER, 'org.a11y.Bus'):
         await call(FAKE, 'org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus', 'RequestName', V('(su)', (name, 0)))
     broken = sys.argv[2] != 'normal'
     if broken:
@@ -222,7 +278,8 @@ async def main():
             ('/StatusNotifierWatcher', tray.WATCHER, '<method name="RegisterStatusNotifierItem"><arg type="s" direction="in"/></method>')):
         FAKE.register_object(path, Gio.DBusNodeInfo.new_for_xml(f'<node><interface name="{name}">{body}</interface></node>').interfaces[0], reply, None, None)
     task = asyncio.create_task(app.main())
-    await asyncio.wait_for((unwatched if broken else drive)(task), 30)
+    await asyncio.wait_for(unwatched(task) if broken else drive(task, service), 30)
+    assert all(method == 'read' for method in service.calls), service.calls
 
 import gi.events
 with asyncio.Runner(loop_factory=lambda: gi.events.GLibEventLoop(GLib.MainContext.default())) as runner:

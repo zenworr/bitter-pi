@@ -117,12 +117,6 @@ async def test(root, address):
     assert found['input'] == {'available': True, 'devices': ['pointer', 'keyboard'],
                               'absoluteMotion': {'available': True}}
     assert not found['accessibility']['available'] and found['accessibility']['reason']
-    # Nothing answers for accessibility on this bus. That isn't the same as the setting being off.
-    portal = access.portal
-    assert portal.apps_listed is None
-    for status, listed in ({'ScreenReaderEnabled': False}, None), ({'IsEnabled': False}, False), ({'IsEnabled': True}, True):
-        portal.accessibility(status)
-        assert portal.apps_listed is listed
     assert all(method != 'OpenPipeWireRemote' for method, _ in calls)
     capture.frame = pixels
     crop = await request('capture', region=[30, 60, 150, 300], size=[25, 50])
