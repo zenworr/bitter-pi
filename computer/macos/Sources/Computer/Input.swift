@@ -28,7 +28,8 @@ final class Input {
     private let capture: Capture
     private let source = CGEventSource(stateID: .privateState)
     private var held: [ObjectIdentifier: [Held]] = [:]
-    private var last: Task<Void, Never>?
+    private var busy = false
+    private var queue: [(id: UUID, turn: CheckedContinuation<Void, Error>)] = []
     /// The pointer position after this batch's own moves, which the system may not report yet.
     private var position: CGPoint?
     private var click = (button: -1, count: 0, time: 0.0, point: CGPoint.zero)
@@ -54,14 +55,44 @@ final class Input {
 
     func dispatch(_ owner: ObjectIdentifier, _ params: [String: Any],
                   check: @escaping () throws -> Void) async throws -> [String: Any] {
-        let previous = last
-        let batch = Task { () async throws -> Int in
-            await previous?.value
-            return try await self.run(params, owner: owner, check: check)
+        try await waitForTurn()
+        defer { finishTurn() }
+        return ["submitted": try await run(params, owner: owner, check: check)]
+    }
+
+    /// Batches run in arrival order. A cancelled one leaves the queue without waiting for those ahead.
+    private func waitForTurn() async throws {
+        try Task.checkCancellation()
+        guard busy else {
+            busy = true
+            return
         }
-        last = Task { _ = await batch.result }
-        let submitted = try await withTaskCancellationHandler { try await batch.value } onCancel: { batch.cancel() }
-        return ["submitted": submitted]
+        let id = UUID()
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { turn in
+                if Task.isCancelled {
+                    turn.resume(throwing: CancellationError())
+                } else {
+                    queue.append((id, turn))
+                }
+            }
+        } onCancel: {
+            Task { @MainActor in self.leaveQueue(id) }
+        }
+    }
+
+    private func leaveQueue(_ id: UUID) {
+        // Absent if its turn came first. The batch then stops at its first check.
+        guard let index = queue.firstIndex(where: { $0.id == id }) else { return }
+        queue.remove(at: index).turn.resume(throwing: CancellationError())
+    }
+
+    private func finishTurn() {
+        if queue.isEmpty {
+            busy = false
+        } else {
+            queue.removeFirst().turn.resume()
+        }
     }
 
     /// Post releases for everything this connection holds. Needs no access, because it runs after access ends.
@@ -91,6 +122,7 @@ final class Input {
         }
 
         do {
+            try await pause()
             // Reject a malformed or outdated batch before posting any of it.
             try JSON.fields(params, ["events", "view"])
             let events = try parse(params["events"], view: params["view"])

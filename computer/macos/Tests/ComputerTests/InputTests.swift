@@ -187,6 +187,27 @@ final class InputTests: XCTestCase {
         XCTAssertEqual(types, [.leftMouseDown, .leftMouseUp, .mouseMoved])
     }
 
+    func testCancelledQueuedBatchLeavesWithoutLettingTheNextOneOvertake() async throws {
+        let first = Task { try await run([["type": "button", "button": 0, "down": true], ["type": "wait", "ms": 60000]]) }
+        defer { first.cancel() }
+        for _ in 0..<2000 where events.isEmpty { try await Task.sleep(nanoseconds: 1_000_000) }
+        let second = Task { try await run([["type": "button", "button": 1]], owner: b) }
+        try await Task.sleep(nanoseconds: 5_000_000)
+        let third = Task { try await run([["type": "move", "dx": 1, "dy": 1]], owner: b) }
+        try await Task.sleep(nanoseconds: 5_000_000)
+        second.cancel()
+        // Returns while the first batch still waits.
+        do {
+            _ = try await second.value
+            XCTFail("Finished after cancellation")
+        } catch is CancellationError {}
+        try await Task.sleep(nanoseconds: 5_000_000)
+        XCTAssertEqual(types, [.leftMouseDown])
+        first.cancel()
+        _ = try await third.value
+        XCTAssertEqual(types, [.leftMouseDown, .leftMouseUp, .mouseMoved])
+    }
+
     func testEndedAccessStopsBetweenCharacters() async throws {
         do {
             try await run([["type": "text", "text": "abc"]]) { [unowned self] in
