@@ -68,13 +68,19 @@ async def until(test):
             await asyncio.sleep(.01)
 
 
-def shot(win, name):
+async def shot(win, name):
     if not (folder := os.environ.get('BITTER_COMPUTER_SHOTS')):
         return
     paint = Gtk.WidgetPaintable.new(win)
-    snapshot = Gtk.Snapshot()
-    paint.snapshot(snapshot, win.get_width(), win.get_height())
-    win.get_renderer().render_texture(snapshot.to_node(), None).save_to_png(f'{folder}/{name}.png')
+    # A timer can invalidate layout between a state assertion and the next frame.
+    async with asyncio.timeout(5):
+        while True:
+            snapshot = Gtk.Snapshot()
+            paint.snapshot(snapshot, win.get_width(), win.get_height())
+            if node := snapshot.to_node():
+                win.get_renderer().render_texture(node, None).save_to_png(f'{folder}/{name}.png')
+                return
+            await asyncio.sleep(.02)
 
 
 class Accessibility:
@@ -171,7 +177,7 @@ async def agents(win):
     assert win.agents.get_visible() and win.heading.get_label() == 'No agents connected'
     assert not win.scroller.get_visible() and not win.footer.get_visible()
     width = win.get_width()
-    shot(win, 'agents-none')
+    await shot(win, 'agents-none')
 
     pi = await connect(id=uuid(1), name='Pi', project='bitter-pi', host='dev', session='12345678')
     await settle(1)
@@ -180,8 +186,8 @@ async def agents(win):
     assert shown()[0].has_css_class('active')
     assert shown()[0].button.get_label() == 'Disconnect'
     assert shown()[0].identity.get_tooltip_text() == ('Pi · bitter-pi · dev\nSession 12345678 · Run 00000000\n'
-                                             '0 captures · 1 input · 0 accessibility calls')
-    shot(win, 'agents-one')
+                                                       '0 captures · 1 input · 0 accessibility calls')
+    await shot(win, 'agents-one')
 
     # A second socket joins its agent. Markup is plain text, and long names don't widen the window.
     again = await connect(id=uuid(1), name='Other')
@@ -201,7 +207,7 @@ async def agents(win):
     assert not shown()[0].has_css_class('active')
     assert text(shown()[1])[1::2] == ['Capturing screen', 'now'] and shown()[1].has_css_class('active')
     await asyncio.sleep(.1)  # Lay out the new text before drawing it.
-    shot(win, 'agents-mixed')
+    await shot(win, 'agents-mixed')
     peer = next(iter(monitor.rows[uuid(1)].clients))
     peer.atspi = SimpleNamespace(listening=True)
     await until(lambda: text(shown()[0])[1] == 'Listening')
@@ -222,7 +228,7 @@ async def agents(win):
     assert shown() == [second, third] and access.server
     win.set_focus_visible(True)
     await asyncio.sleep(.1)
-    shot(win, 'agents-disconnected')
+    await shot(win, 'agents-disconnected')
     win.child_focus(Gtk.DirectionType.TAB_FORWARD)
     assert win.get_focus() is second.button
     assert win.switch.get_state()
@@ -238,14 +244,14 @@ async def agents(win):
     await settle(123)
     assert win.heading.get_label() == '123 agents connected' and win.scroller.get_height() == 168
     assert win.get_width() == width, (win.get_width(), width)
-    shot(win, 'agents-many')
+    await shot(win, 'agents-many')
     # Focusing a row outside the view scrolls to it.
     win.set_focus_visible(True)
     shown()[-1].button.grab_focus()
     bar = win.scroller.get_vadjustment()
     await until(lambda: bar.get_value() + bar.get_page_size() > bar.get_upper() - 60)
     await asyncio.sleep(.3)
-    shot(win, 'agents-focus')
+    await shot(win, 'agents-focus')
 
     # A burst redraws the list a few times, not once per call.
     draws, refresh = [], win.refresh
@@ -256,6 +262,7 @@ async def agents(win):
         await reader.readline()
     await until(lambda: text(shown()[2])[2] == '501 actions')
     assert len(draws) < 20, len(draws)
+    assert shown()[-1].button.has_focus()
 
     # Nothing is drawn or kept while the window is hidden.
     win.set_visible(False)
@@ -283,12 +290,12 @@ async def drive(task, service):
     assert not socket.exists() and not state.exists() and not win.switch.get_active()
     await accessibility(win, service)
     await asyncio.sleep(.3)
-    shot(win, 'off')
+    await shot(win, 'off')
     Fake.gate = asyncio.Event()
     win.switch.set_active(True)
     assert access.portal and win.switch.get_active() and not win.switch.get_state()
     await asyncio.sleep(.3)
-    shot(win, 'waiting')
+    await shot(win, 'waiting')
     Fake.gate.set()
     await until(lambda: access.server)
     assert win.switch.get_state() and socket.exists()
@@ -301,7 +308,7 @@ async def drive(task, service):
     access.changed()
     assert 899 - 5 < access.until - time.time() <= 900
     await asyncio.sleep(.3)
-    shot(win, 'on')
+    await shot(win, 'on')
     await agents(win)
     entry = Path(os.environ['XDG_DATA_HOME']) / f'applications/{app.APP}.desktop'
     info = Gio.DesktopAppInfo.new_from_filename(str(entry))
@@ -328,7 +335,7 @@ async def drive(task, service):
     # Nothing redraws a paused tooltip, so it must not count down.
     assert time.strftime('%c', time.localtime(deadline)) in item.detail and ' left' not in item.detail, item.detail
     await asyncio.sleep(.3)
-    shot(win, 'locked')
+    await shot(win, 'locked')
     sleep(True); sleep(False)
     await asyncio.sleep(.1)
     assert not access.portal
@@ -362,7 +369,7 @@ async def drive(task, service):
     await until(lambda: not access.portal)
     assert win.detail.get_label() == 'Permission declined' and not win.switch.get_active()
     await asyncio.sleep(.3)
-    shot(win, 'refused')
+    await shot(win, 'refused')
     Fake.refuse = False
     win.duration.set_selected(6)
     win.hours.set_value(2)
@@ -381,7 +388,7 @@ async def unwatched(task):
     access = win.access
     await asyncio.sleep(.3)
     assert win.status.get_layout().get_pixel_size()[0] <= win.status.get_width()
-    shot(win, 'unwatched')
+    await shot(win, 'unwatched')
     assert access.grant and access.resumes and not access.ready and not access.portal
     for text in win.status.get_label() + win.detail.get_label(), tray.Tray.last.detail:
         assert 'Quit and reopen' in text and 'no lock service' in text and 'by itself' not in text, text
