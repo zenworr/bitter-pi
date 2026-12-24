@@ -15,7 +15,7 @@ Each extension works on its own. [Try them for one session](#installation) or [c
 | [Session](docs/context.md#session) | Track context usage, tokens and costs, and let the model ask Pi to condense earlier messages. |
 | [Checkpoints](docs/context.md#checkpoints) | Let OpenAI or Anthropic condense earlier messages in the provider’s own format when available. |
 | [Store](docs/context.md#store) | List the keys and sizes of values saved in Pi’s [Code Mode](#enabling-code-mode). |
-| [System](docs/system.md) | Replace Pi’s default system prompt with instructions based on the active tools. |
+| [System](docs/system.md) | Replace Pi’s default system prompt with instructions based on the tools active when a run starts. |
 | [Browser](docs/browser.md) | Inspect pages, run JavaScript and capture screenshots in your browser. |
 | [Computer](docs/computer.md) | See and operate your Wayland desktop or Mac (experimental). |
 
