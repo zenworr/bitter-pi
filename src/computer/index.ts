@@ -143,6 +143,11 @@ export default function computer(pi: ExtensionAPI) {
   }
   // A cancelled tool can delay settlement indefinitely. Release input on abort.
   pi.on('agent_start', (_, ctx) => { if (ctx.signal) addAbortListener(ctx.signal, cleanup); });
+  // Mid-run compaction can pause a drag or key hold. Keep observations and files.
+  pi.on('session_before_compact', () => {
+    input?.close(Error('Input connection closed for compaction. Some events may have been delivered.'));
+    input = undefined;
+  });
   // Pi can compact after agent_end or inside an earlier agent_settled handler.
   pi.on('agent_end', cleanup);
   pi.on('agent_settled', cleanup);
@@ -230,7 +235,7 @@ export default function computer(pi: ExtensionAPI) {
       'capture ({source?, region?, size?, format?}) returns an image block and its view. ' +
       'input ({view?, events}) delivers an ordered batch of move, button, scroll, key, text and wait events. ' +
       'Move coordinates are pixels in the captured image identified by view. ' +
-      'submitted counts events handed to the OS, not their effect. Buttons and keys left down stay held until released or the run ends. ' +
+      'submitted counts events handed to the OS, not their effect. Buttons and keys can stay down across batches. Run end or compaction can release them. ' +
       'Accessibility calls are native and take {ref, args}: AT-SPI members such as org.a11y.atspi.Action.DoAction on Linux, ' +
       'functions such as AXUIElementPerformAction on macOS. atspi.tree and ax.tree return a subtree. ' +
       'atspi.subscribe and ax.subscribe return a shared live JSONL path. ' +
