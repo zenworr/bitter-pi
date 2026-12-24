@@ -1,5 +1,6 @@
 import { stripTerminalSequences } from '@earendil-works/pi-tui';
 import { short } from '../shared/activity.ts';
+import { steeringSession } from './agents.ts';
 import { active, isLive, resumable } from './records.ts';
 import { conversation } from './conversation.ts';
 import { duration, pick, settingsPaths, snapshot, statusLabel, type Choice, type Watch } from './menu-view.ts';
@@ -23,7 +24,8 @@ function actions(item: RecordData | Profile) {
   const choices = ['Conversation'];
   if (live?.owner) return choices;
   if (live && active(live)) {
-    choices.push('Message', 'Stop');
+    if (!live.isolated || steeringSession(live)) choices.push('Message');
+    choices.push('Stop');
   } else if (!live?.abandoned && live?.settled !== false && resumable(item)) {
     choices.push('Resume');
   }
@@ -42,9 +44,11 @@ async function inspect(ctx: Context, app: API, job: RecordData, action: string) 
     if (await ctx.ui.confirm('Stop agent and descendants?', line(`${name} · ${job.description.slice(0, 512)}`)) && (!current() || !app.stop(job.id)))
       ctx.ui.notify('Agent no longer running');
   } else {
+    const available = () => current() && actions(job).includes(action);
+    if (!available()) return ctx.ui.notify('Agent changed. Nothing was sent.');
     const message = (await ctx.ui.editor(`${action} ${name}`))?.trim();
     if (!message) return;
-    if (!current() || !actions(job).includes(action)) return ctx.ui.notify('Agent changed. Nothing was sent.');
+    if (!available()) return ctx.ui.notify('Agent changed. Nothing was sent.');
     if (action === 'Resume') launch(ctx, app, job, message);
     else ctx.ui.notify(app.steer(job.id, message) ? 'Message sent' : 'Agent no longer running');
   }

@@ -505,6 +505,32 @@ describe('fleet', () => {
     for (const fn of [app.launch, app.stop, app.steer]) expect(fn).not.toHaveBeenCalled();
   });
 
+  it('offers isolated Message only during streaming and rechecks after both dialogs', async () => {
+    const live = job({ status: 'queued', isolated: true });
+    const { app, screen, dialogs } = setup([live], 'rpc');
+    const session = { isStreaming: false };
+    for (const status of ['queued', 'running'] as const) {
+      live.status = status;
+      if (status === 'running') live.session = session as Job['session'];
+      await dialogs('1.', 'Message');
+      expect(screen.select.mock.calls.at(-1)?.[1]).toEqual(['Conversation', 'Details & usage', 'Stop']);
+    }
+    session.isStreaming = true;
+    screen.select.mockImplementationOnce(async (_, rows) => rows[0]).mockImplementationOnce(async () => {
+      session.isStreaming = false;
+      return 'Message';
+    });
+    await dialogs();
+    expect(screen.select.mock.calls.at(-1)?.[1]).toContain('Message');
+    expect(screen.editor).not.toHaveBeenCalled();
+    session.isStreaming = true;
+    screen.editor.mockImplementationOnce(async () => { session.isStreaming = false; return 'late'; });
+    await dialogs('1.', 'Message');
+    expect(screen.editor).toHaveBeenCalledOnce();
+    expect(screen.notify).toHaveBeenCalledWith('Agent changed. Nothing was sent.');
+    expect(app.steer).not.toHaveBeenCalled();
+  });
+
   it('does not send a stale menu action to a replacement with the same ID', async () => {
     const live = job();
     const { app, screen, dialogs: menu } = setup([live]);
