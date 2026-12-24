@@ -238,11 +238,16 @@ export function pick(ctx: Context, app: API, actions: (item: Item) => string[],
         const j = runs[pos], cost = (j.ownUsage ?? j.usage)?.cost?.total;
         const live = isLive(j) ? j : undefined;
         const tools = j.toolUses;
-        rows.push(theme.fg('muted', '  ' + [statusLabel(j), j.error, live?.owner && label(live.owner), live?.lastTool,
+        // Name the run this line describes, unless that would crowd out its status or error.
+        const name = width >= 36 && truncateToWidth(clean(label(j)), Math.min(24, Math.floor(width * 0.3)), '…');
+        const state = j.error ? statusLabel(j) + ' · ' + clean(j.error) : statusLabel(j);
+        const prefix = name && visibleWidth(name) + visibleWidth(state) + 5 <= width && name;
+        rows.push(theme.fg('muted', '  ' + [prefix, state, live?.lastTool,
           app.settings.showModel && live?.model && `${live.model.id}:${live.thinking ?? 'off'}`,
           live && countOf(live.turns, 'turn'), tools != null && countOf(tools, 'total tool call'),
           live?.contextPercent != null && Math.round(live.contextPercent) + '% context',
           app.settings.showCost && cost && money(cost), j.invocation && `run ${j.invocation}`,
+          live?.owner && `started by ${label(live.owner)}`,
           width < 40 && j.description].filter(Boolean).map(s => clean(String(s))).join(' · ')));
       }
       return rows;

@@ -199,7 +199,7 @@ export async function conversation(ctx: Context, job: Run): Promise<void> {
         const position = index ? `${index} from latest` : paused ? 'paused' : 'latest';
         const title = theme.bold(theme.fg('accent', name)) + theme.fg('muted', live ? ' · Conversation' : ' · Conversation snapshot')
           + (items.length || paused ? theme.fg('dim', `  ${position}`) : '');
-        const help = !items.length ? paused ? 'End latest  Esc close' : 'Esc close' : w >= 64 ? '↑↓ scroll  ←→ message  PgUp/Dn page  Home/End  c copy  Esc close'
+        const help = !items.length ? paused ? 'End latest  Esc back' : 'Esc back' : w >= 64 ? '↑↓ scroll  ←→ message  PgUp/Dn page  Home/End  c copy  Esc back'
           : w >= 37 ? '↑↓ scroll  ←→ message  c copy  Esc' : '↑↓  ←→  c copy  Esc';
         if (h >= 4) body.unshift(title);
         if (h >= 3) body.push(theme.fg('dim', notice || hint(help)));

@@ -529,4 +529,23 @@ describe('/agents', () => {
     await failed.done;
     expect(failed.ui.notify).toHaveBeenCalledWith('Error: Unavailable now', 'error');
   });
+
+  it('names the selected run in its summary without crowding out the error', async () => {
+    const parent = job('parent');
+    const { key, text, done } = setup([parent, job('child', { owner: parent }),
+      job('a-very-long-agent-name-indeed', { status: 'error', error: 'Overloaded', completedAt: 2 }),
+      job('another-long-agent-name', { status: 'error', error: 'Provider overloaded: 529', completedAt: 1 })]);
+    const summary = (width: number) => text(width).split('\n').at(-2);
+    expect(summary(80)).toMatch(/^  parent · running · 2 turns/);
+    key(down);
+    expect(summary(80)).toMatch(/^  child · running · .*started by parent/);
+    key(down);
+    expect(summary(80)).toMatch(/^  a-very-long-agent-name-…? ?· error · Overloaded/);
+    expect(summary(38)).toMatch(/^  a-very-lon… · error · Overloaded/);
+    expect(summary(24)).toMatch(/^  error · Overloaded/);
+    key(down);
+    for (const width of [35, 36, 40]) expect(summary(width)).toMatch(/^  error · Provider overloaded: 529/);
+    key(esc);
+    await done;
+  });
 });

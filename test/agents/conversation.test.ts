@@ -160,9 +160,9 @@ it('follows new leaves and edits, pins the selected preview while reading and ca
 it('shows when an empty conversation is paused and how to resume it', async () => {
   const sm = SessionManager.inMemory();
   const view = await open({ status: 'running', session: live(sm) });
-  expect(view.text()).toMatch(/No messages yet\s+Esc close/);
+  expect(view.text()).toMatch(/No messages yet\s+Esc back/);
   view.key('\x1b[H');
-  expect(view.text()).toMatch(/Conversation  paused\s+No messages yet\s+End latest  Esc close/);
+  expect(view.text()).toMatch(/Conversation  paused\s+No messages yet\s+End latest  Esc back/);
   user(sm, 'new task');
   expect(view.text()).not.toContain('new task');
   expect(view.text()).toContain('End latest');
@@ -175,7 +175,7 @@ it('sees a queued session start, requests redraws without a panel clock, and sto
   const sm = SessionManager.inMemory(), off = vi.fn();
   const subscribe = vi.fn((_listener: (event: { type: string }) => void) => off);
   const view = await open({ status: 'queued' });
-  expect(view.text()).toMatch(/No messages yet\s+Esc close/);
+  expect(view.text()).toMatch(/No messages yet\s+Esc back/);
   Object.assign(view.job, { status: 'running', session: { sessionManager: sm, subscribe } });
   user(sm, 'new task');
   expect(view.text()).toContain('new task');
