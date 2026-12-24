@@ -88,6 +88,7 @@ export class Agents {
     };
     let cleanup: Promise<void> | undefined;
     return { tools: allowed ? [launch(this, owner)] : [],
+inherit: creator => { owner.creator = creator; },
       bind: pi => { if (allowed) pi.on('session_start', (_, ctx) => agentHistory(pi, ctx, this, owner)); },
       close: () => cleanup ??= close() };
   }
@@ -155,6 +156,7 @@ export class Agents {
     // A program carries the creator's selected model, but its scripted prompt,
     // transcript and SDK session must never become the agent's parent context.
     const ctx = owner?.program ? this.ctx : caller;
+const creator = owner?.program ? owner.creator : undefined;
     if (!ctx) throw Error('Agent owner is no longer active.');
     const old = a.resume !== undefined ? this.find(a.resume, owner) : undefined;
     if (a.resume !== undefined && !old) throw Error(`Agent not found: ${a.resume}`);
@@ -207,7 +209,7 @@ export class Agents {
         box: isolated ? undefined : new Inbox(), anchor: parent.anchor },
       get anchor() { return this.lineage.anchor; }, isolated, inheritContext,
       parentHistory: live?.parentHistory ?? (!old && inheritContext ? captureHistory(ctx.sessionManager) : undefined),
-      model, thinking: old?.thinking ?? p.thinking ?? (!old ? a.thinking : undefined) ?? ctx.thinkingLevel ?? this.pi.getThinkingLevel(),
+      model, thinking: old?.thinking ?? p.thinking ?? (!old ? a.thinking : undefined) ?? creator?.thinking ?? ctx.thinkingLevel ?? this.pi.getThinkingLevel(),
       maxMinutes: a.max_minutes,
       files: live?.files ?? historyFiles(), delivery: live?.delivery, session: live?.session, sessionFile: old?.sessionFile, sessionLeaf: old?.sessionLeaf,
       turns: 0, runTools: 0, runTokens: 0, toolUses: old?.toolUses ?? 0,
@@ -217,7 +219,7 @@ export class Agents {
     // Capture append policy at launch: a queued child may start after the parent run ends.
     let parentPrompt: string | undefined;
     if (!j.session && p.promptMode === 'append') {
-      parentPrompt = ctx.getSystemPrompt();
+      parentPrompt = creator?.prompt ?? ctx.getSystemPrompt();
       if (fromMenu && ctx.isIdle() && 'getSystemPromptOptions' in ctx && typeof ctx.getSystemPromptOptions === 'function') {
         const base = ctx.getSystemPromptOptions();
         if (base.customPrompt === undefined && base.forceSystemPrompt === undefined) {
@@ -307,7 +309,7 @@ export class Agents {
           if (j.profile.extensions !== false) this.hub.jobs?.install(pi, line);
           if (delegate || j.parentHistory) pi.on('session_start', (_, ctx) => agentHistory(pi, ctx, this, j));
         },
-        parentTools: !j.session && j.profile.promptMode === 'append' ? parent.getAllTools() : undefined,
+        parentTools: !j.session && j.profile.promptMode === 'append' ? (j.owner?.program ? parent.getAllTools() : undefined,? parent.getAllTools() : undefined, j.owner.creator ? j.owner.creator.tools : parent.getAllTools()) : undefined,
         customTools: customTools.filter(t => !j.profile.disallowedTools?.includes(t.name)), resetHistory: j.files.reset,
       }, text, {
         ready: () => { if (j.sessionFile) this.records.save(j); this.refresh(); },
