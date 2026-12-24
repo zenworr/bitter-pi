@@ -230,6 +230,14 @@ test('a job shows how it ended only after it has stopped', async () => {
     assert.match(f.draw(), new RegExp(status));
     assert.match(f.draw(), /Reason: [A-Z]/);
   }
+  f.press('esc', 'esc');
+  Object.assign(j, { reason: 'signal', signal: 'SIGKILL' });
+  f.change();
+  assert.match(f.draw(48), /Build .*ended by SIGKILL/);
+  assert.match(f.draw(47), /Build +SIGKILL\n/);
+  j.reason = 'start_error';
+  f.change();
+  assert.match(f.draw(24), /Build +not started\n/);
 });
 
 test('finished jobs expose output errors and notice status but no rearming action', async () => {

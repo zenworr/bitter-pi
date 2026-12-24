@@ -36,15 +36,16 @@ function group(items) {
   return { rows: active.concat(pending, history), count: active.length };
 }
 
-/** @param {Job} x @param {Theme} theme */
-function status(x, theme) {
+// Compact rows need the space for the job name.
+/** @param {Job} x @param {Theme} theme @param {boolean} compact */
+function status(x, theme, compact) {
   const { reason } = x;
   // A JavaScript job records why it is stopping before it has stopped.
   if (live(x)) return [theme.fg("accent", "▶"), stateLabel(x.state)];
   if (reason === "cancelled") return [theme.fg("muted", "○"), "stopped"];
   if (reason === "timeout") return [theme.fg("warning", "◷"), "timed out"];
-  if (reason === "signal") return [theme.fg("error", "✗"), "ended by " + (x.signal || "signal")];
-  if (reason === "start_error") return [theme.fg("error", "✗"), "failed to start"];
+  if (reason === "signal") return [theme.fg("error", "✗"), compact && x.signal ? x.signal : "ended by " + (x.signal || "signal")];
+  if (reason === "start_error") return [theme.fg("error", "✗"), compact ? "not started" : "failed to start"];
   if (reason === "script_error") return [theme.fg("error", "✗"), "script failed"];
   if (reason === "cleanup_error") return [theme.fg("error", "✗"), "cleanup failed"];
   if (reason === "completed" || x.exitCode === 0) return [theme.fg("success", "✓"), "done"];
@@ -90,7 +91,7 @@ function info(x, width, readError) {
   if (parent) fields.push("Started by: " + (parent.parent ? "" : "main session ") + parent.id + (parent.invocation ? ` · run ${parent.invocation}` : ""));
   if (x.deadlineAt) fields.push(`Time limit: ${elapsed(x.deadlineAt - (x.createdAt ?? x.startedAt ?? 0))}`);
   fields.push("Completion notice: " + notices[x.wake]);
-  if (x.file) fields.push("Output file", x.file, "This file is temporary. Copy it if you need it after the session closes, reloads or changes branches.");
+  if (x.file) fields.push("Output file", x.file, "Temporary file. Copy it to keep it after closing Pi, reloading or changing branches.");
   if (x.reason && !live(x)) fields.push("Reason: " + reasons[x.reason]);
   if (x.exitCode != null) fields.push("Exit code: " + x.exitCode);
   if (x.signal) fields.push("Signal: " + x.signal);
@@ -209,7 +210,7 @@ async function inspect(ctx, c, events) {
         }
         /** @param {Job} x @param {boolean} selected */
         function row(x, selected) {
-          const [mark, state] = status(x, theme);
+          const [mark, state] = status(x, theme, compact);
           const label = line(x.label || "") || shortId(x.id) || "Job";
           const prefix = detail ? "" : selected ? theme.fg("accent", "› ") : "  ";
           const name = theme.fg(selected ? "accent" : "text", label);
