@@ -277,7 +277,8 @@ async def agents(win):
     await settle(123)
     row = shown()[0].measure(Gtk.Orientation.VERTICAL, -1).natural
     assert win.heading.get_label() == '123 agents connected'
-    assert win.scroller.get_height() == max(168, row * 5 // 2), (win.scroller.get_height(), row)
+    assert win.scroller.get_height() == row * 3, (win.scroller.get_height(), row)
+    assert win.scroller.get_vscrollbar().get_mapped() and not win.scroller.get_overlay_scrolling()
     assert win.get_width() == width, (win.get_width(), width)
     await shot(win, 'agents-many')
     # Focusing a row outside the view scrolls to it.

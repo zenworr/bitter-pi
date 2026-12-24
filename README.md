@@ -57,7 +57,7 @@ Run the command you need **in Pi on the desktop**. If Pi runs elsewhere, use [re
 | In Pi | Where to turn on access |
 | --- | --- |
 | [`/browser`](docs/browser.md#installing-bitter-browser) | Follow the printed steps to load the extension. In the **Bitter Browser** popup, choose a duration and switch on **Browser access**. |
-| [`/computer`](docs/computer.md#open-bitter-computer) | In **Bitter Computer**, choose a duration and switch on **Desktop access**. On Linux, KDE or GNOME may then ask which screens to share. |
+| [`/computer`](docs/computer.md#open-bitter-computer) | The command installs and opens **Bitter Computer**. Choose a duration and switch on **Desktop access**. On Linux, KDE or GNOME may then ask which screens to share. |
 
 <a id="before-you-use-it"></a>
 

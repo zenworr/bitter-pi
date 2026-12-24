@@ -218,7 +218,8 @@ class Window(Gtk.ApplicationWindow):
         self.rows = {}
         self.list = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         self.scroller = Gtk.ScrolledWindow(child=self.list, hscrollbar_policy=Gtk.PolicyType.NEVER,
-                                           propagate_natural_height=True)
+                                           propagate_natural_height=True, overlay_scrolling=False,
+                                           css_classes=['bitter-scroll'])
         self.footer = Gtk.Label(label='Names aren’t verified. Agents can reconnect.', xalign=0, wrap=True,
                                 css_classes=['footer'])
         for widget in (self.heading, self.scroller, self.footer):
@@ -285,7 +286,7 @@ class Window(Gtk.ApplicationWindow):
         except GLib.Error:
             self.listed = None
         if self.listed:
-            message = 'On. During sharing, agents may read text and use controls across your desktop.'
+            message = 'On. Agents can read app text and use controls while you share. Accessibility stays on after sharing stops.'
         elif self.listed is False:
             message = ('Couldn’t enable accessibility. ' if enable else '') + (
                 'Off. Turning it on can let agents read text and use controls in more apps. '
@@ -372,10 +373,10 @@ class Window(Gtk.ApplicationWindow):
                 self.list.append(self.rows[row])
             self.rows[row].update(now)
         self.heading.set_label(f'{len(current) or "No"} agent' + 's' * (len(current) != 1) + ' connected')
-        # Cut a row in half when there are more, so the list looks scrollable.
+        # Keep three complete rows visible and let the scrollbar indicate overflow.
         if len(current) > 3:
             row_height = self.list.get_first_child().measure(Gtk.Orientation.VERTICAL, -1).natural
-            self.scroller.set_max_content_height(max(168, row_height * 5 // 2))
+            self.scroller.set_max_content_height(row_height * 3)
         else:
             self.scroller.set_max_content_height(-1)
         self.scroller.set_visible(bool(current))

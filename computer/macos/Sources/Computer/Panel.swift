@@ -322,7 +322,8 @@ private struct Agents: View {
                         }
                     }
                 }
-                .frame(height: rows.count > 3 ? 168 : CGFloat(rows.count * 67))
+                .frame(height: CGFloat(min(rows.count, 3) * 67))
+                .scrollIndicators(.visible, axes: .vertical)
                 Text("Names aren’t verified. Agents can reconnect.")
                     .font(.system(size: 12)).foregroundStyle(Palette.muted)
             }
