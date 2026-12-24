@@ -14,12 +14,13 @@ export type Entry = {
   type: string; id?: string; parentId?: string | null; timestamp?: string; cwd?: string;
   parentSession?: string; name?: string; targetId?: string; display?: boolean; content?: unknown;
   uuid?: string; parentUuid?: string; sessionId?: string; agentId?: string; isSidechain?: boolean;
-  tokensBefore?: number; details?: unknown;
+  tokensBefore?: number; details?: unknown; summary?: string;
   isMeta?: boolean; isCompactSummary?: boolean; isApiErrorMessage?: boolean;
   message?: {
     role: string; content?: string | Block[]; model?: string; toolName?: string; toolCallId?: string;
     isError?: boolean; excludeFromContext?: boolean; command?: string; output?: string;
     exitCode?: number; cancelled?: boolean; truncated?: boolean;
+stopReason?: string; errorMessage?: string; fullOutputPath?: string; fullOutputError?: string;
   };
   payload?: Item & {
     cwd?: string; timestamp?: string; session_id?: string; thread_source?: string;
