@@ -52,10 +52,13 @@ test('Bash-only, stale, and restored declarations enforce the current Code Mode 
   assert.deepEqual(tool().parameters.required, ['command']);
   assert.equal(tool().parameters.properties.code, undefined);
   assert.doesNotMatch(tool().description, /Code Mode/);
+  assert.match(tool().description, /Print and JSON runs don't wait/);
   session.setActiveToolsByName([...names, 'codemode']);
   await setImmediate();
   const enabled = tool();
   assert.ok(enabled.parameters.properties.code);
+  assert.match(enabled.description, /Print and JSON runs don't wait/);
+  await assert.rejects(start('return 1', { stdin: true }), /stdin/);
   for (const p of [{}, { command: '' }, { code: ' ' }, { command: 'true', code: 'return 1' }])
     await assert.rejects(call('job_run', p), /exactly one/);
   session.setActiveToolsByName(names);
@@ -65,7 +68,7 @@ test('Bash-only, stale, and restored declarations enforce the current Code Mode 
   assert.equal((await read(await call('job_run', { command: 'printf ok' }))).output, 'ok');
   session.setActiveToolsByName([...names, 'codemode']);
   await setImmediate();
-  assert.match((await read(await start('return 6 * 7'))).output, /42$/);
+  assert.match((await read(await start('return 6 * 7', { stdin: false }))).output, /42$/);
 });
 
 for (const mode of ['on', 'only']) test(`job logs, errors and isolated storage in Code Mode ${mode}`, async t => {

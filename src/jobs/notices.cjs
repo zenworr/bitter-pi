@@ -29,4 +29,10 @@ function render(j) {
   return data;
 }
 
-module.exports = { clean, render };
+/** @param {import('@earendil-works/pi-coding-agent').ExtensionContext} ctx @param {string} text @param {'info' | 'warning'} type */
+function report(ctx, text, type) {
+  if (ctx.hasUI) ctx.ui.notify(text, type);
+  else process.stderr.write(text + '\n');
+}
+
+module.exports = { clean, render, report };

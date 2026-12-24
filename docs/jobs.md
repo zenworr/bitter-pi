@@ -9,7 +9,7 @@ The Jobs extension runs Bash commands and JavaScript programs in the background.
 
 Ask Pi to run a command or program in the background and notify you when it finishes. Closing the main Pi session stops all its jobs, even JavaScript programs running in separate temporary sessions.
 
-Open `/jobs` and press Enter on a job to inspect recent output. Outside the terminal UI, `/jobs` prints an activity summary.
+Open `/jobs` and press Enter on a job to inspect recent output. Outside the terminal UI, the summary and cleanup warnings go to RPC notifications or to stderr in print and JSON modes.
 
 | Key | Action |
 | --- | --- |
@@ -33,7 +33,7 @@ Starts a job in the caller’s working directory and returns `{ id }` immediatel
 | `label` | Plain-text label visible in the terminal and to peers on this branch. |
 | `notify` | Send a completion notice with a short output preview. Default: `false`. |
 | `timeoutSeconds` | Positive integer. Stop the job after this many seconds, including startup. No deadline by default. |
-| `stdin` | Bash only. Open an input pipe for `send` (default: `false`). JavaScript rejects even `stdin: false`. |
+| `stdin` | Bash only. Open an input pipe for `send` (default: `false`). |
 
 Pi can call `job_run` directly or from Code Mode. This script waits up to five seconds for a Bash job:
 
@@ -75,7 +75,9 @@ The listing expires at the end of the caller’s run. Job logs stay in `$XDG_CAC
 
 Each Bash job runs without a terminal in its own process group. Stopping a Bash job or reaching its timeout kills the group immediately. Shell traps don’t run.
 
-Starting a child with `&` doesn’t detach it. After Bash exits normally, Pi lets the group finish writing until the output pipes close, 100 ms pass without output or 500 ms pass in total. Pi then kills the remaining group members. If the pipes are still open at either cutoff, the result reports `outputIncomplete: true`.
+A background command normally stays in the group. Processes that change groups (for example, GNU `timeout` or Bash with job control enabled) or start new sessions can survive a stop or timeout. Cancellation reports the job’s status, not that those processes exited.
+
+After Bash exits normally, Pi lets the group finish writing until the output pipes close, 100 ms pass without output or 500 ms pass in total. Pi then kills the remaining group members. If the pipes are still open at either cutoff, the result reports `outputIncomplete: true`.
 
 Bash jobs inherit Pi’s environment except for the [calculated worker limit](#code-mode-workers). As in Pi’s Bash tool, `PATH` includes Pi’s `bin` directory. `PI_SESSION_ID`, `PI_SESSION_FILE`, `PI_PROVIDER`, `PI_MODEL` and `PI_REASONING_LEVEL` describe the caller’s session. Unavailable values are unset. Pi’s interactive Bash settings and command prefix don’t apply.
 

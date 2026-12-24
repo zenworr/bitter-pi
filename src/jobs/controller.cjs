@@ -3,7 +3,7 @@ const { randomUUID } = require('node:crypto');
 const { bashEnv, onDispose, launchTurns, loadActivity, processes, mail } = require('./host.cjs');
 const { CHANGED, REQUEST, START, END } = require('./status.cjs');
 const { roster } = require('./roster.cjs');
-const { render } = require('./notices.cjs');
+const { render, report } = require('./notices.cjs');
 const { snapshots } = require('../shared/snapshots.cjs');
 const { readOutput, capResult } = require('./output.cjs');
 const { outputFiles } = require('./files.cjs');
@@ -105,7 +105,7 @@ function controller(pi, programTools, install) {
     if (('code' in p) === ('command' in p) || !(p.code ?? p.command)?.trim())
       throw Error('invalid: supply exactly one non-empty command or code');
     if (p.command && process.platform === 'win32') throw Error('invalid: Bash jobs require POSIX');
-    if (p.code && 'stdin' in p) throw Error('invalid: stdin requires a Bash command');
+    if (p.code && p.stdin) throw Error('invalid: stdin requires a Bash command');
     const api = caller?.pi ?? pi;
     if (p.code && !api.getActiveTools?.().includes('codemode')) throw Error('unavailable: Code Mode is disabled');
     const script = p.code ? require('./javascript.cjs').capture(ctx, api, caller?.program) : undefined;
@@ -238,7 +238,7 @@ function controller(pi, programTools, install) {
     }
     disposed = true; // Pi rejects events from a job that outlives this drain.
     await files.clear();
-    if (uncertain && offDispose) hub.ctx.ui.notify('Job cleanup could not be confirmed.', 'warning');
+    if (uncertain && offDispose) report(hub.ctx, 'Job cleanup could not be confirmed.', 'warning');
     offStatus?.();
   }
   /** @type {(() => void) | undefined} */ let offDispose;
