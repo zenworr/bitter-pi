@@ -42,6 +42,7 @@ The AppImage contains only the application. The desktop provides the rest:
 - **Closing the window** leaves access on if the desktop has a tray. The tray icon, or opening the application again, brings the window back. Without a tray, closing the window quits.
 - **Off, expiry, Stop Sharing or declining permission** clears the grant and disconnects every client. Held keys and buttons are released where possible. Actions already delivered can't be undone.
 - **Locking, sleep and display changes** disconnect every client. Access resumes by itself if the desktop issued a restore token, although the desktop may ask again. Otherwise the window offers **Reconnect**. The deadline doesn't move, and time locked or asleep counts.
+- **Locking on GNOME** may turn access off instead. GNOME can end the sharing session as it locks, which looks the same as Stop Sharing. Turn access on again after unlocking.
 - **Quitting** disconnects every client. Opening the application again resumes a grant that hasn't expired. It never starts at login by itself.
 - **Accessibility.** KDE and other Qt apps can be missing until accessibility is enabled for the desktop. The window reports this. The helper never changes the setting.
 - **Scaled displays on GNOME.** Clicking a position from a capture is refused, because GNOME puts the pointer elsewhere. `capabilities` gives the reason. Relative motion, keys and capture remain available.
