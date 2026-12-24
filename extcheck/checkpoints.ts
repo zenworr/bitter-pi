@@ -1,10 +1,14 @@
+import { readFileSync } from 'node:fs';
+import { deepStrictEqual } from 'node:assert/strict';
 import type { Scenario } from 'pi-extcheck';
+import { notifications, observe } from './lib/notifications.ts';
 import { native, say, serve } from './lib/responses.ts';
 
 const checkpoint = { type: 'compaction', id: 'cmp_1', encrypted_content: 'opaque-A820' };
 
 export default {
   session: 0,
+  files: () => observe('bitter-pi:checkpoints:changed'),
   pi: {
     env: { OPENAI_API_KEY: 'offline-fixture' },
     settings: { compaction: { enabled: false, keepRecentTokens: 40 } },
@@ -50,11 +54,20 @@ export default {
     try {
       await t.prompt('/model openai/gpt-5.4');
       await t.prompt('/compact');
+      const [header, ...entries] = readFileSync(t.session, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+      const cuts = entries.filter(entry => entry.type === 'compaction');
+      t.check(cuts.length === 1 && cuts[0].details.window.item.id === checkpoint.id, 'expected one saved checkpoint');
+      const saved = { sessionId: header.id, id: cuts[0].id, state: 'saved' };
+      deepStrictEqual(notifications(t.project), [saved], 'checkpoint saved');
       await t.prompt('continue-here');
       await t.prompt('/model faux/bench');
+      deepStrictEqual(notifications(t.project), [saved], 'native replay must not save a summary');
       await t.prompt('switch-away');
       await t.sees(/Portable reply/);
+      const changes = [saved, { ...saved, state: 'summarized' }];
+      deepStrictEqual(notifications(t.project), changes, 'checkpoint summarized');
       await t.prompt('reuse-handoff');
+      deepStrictEqual(notifications(t.project), changes, 'handoff reuse must not report another summary');
       t.check(requests === 3, `expected one cut, replay and handoff, got ${requests} requests`);
     } finally {
       stop();
