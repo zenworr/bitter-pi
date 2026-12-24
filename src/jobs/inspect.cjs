@@ -91,7 +91,7 @@ function info(x, width, readError) {
   if (x.exitCode != null) fields.push("Exit code: " + x.exitCode);
   if (x.signal) fields.push("Signal: " + x.signal);
   for (const error of [x.error, outputError(x, readError)]) if (error) fields.push(line(error));
-  if (x.file) fields.push("Output file", x.file, temporary);
+  if (x.file) fields.push("Output file", x.file, ...(readError ? [] : [temporary]));
   fields.push("Job ID: " + x.id);
   if (x.kind) fields.push("Type: " + (x.kind === "bash" ? "Bash" : "JavaScript"));
   const parent = x.line?.parent;
@@ -256,7 +256,7 @@ async function inspect(ctx, c, events) {
             const result = c.read({ id: item.id });
             stamp = version;
             readAt = now;
-            truncated = !!result.truncated;
+            truncated = !!result.truncated && !!result.output;
             readError = result.outputFileError;
             // Escape sequences can span lines. Strip those first, but process
             // Unicode controls only for rows that actually reach the viewport.
@@ -271,7 +271,8 @@ async function inspect(ctx, c, events) {
             const issues = [];
             if (item.incomplete) issues.push("Output is incomplete");
             if (truncated) issues.push("Showing only the latest output");
-            rows.push(clip(theme.fg("warning", issues.join(" · "))));
+            const notice = issues.join(" · "), more = notice + " · i shows the log path";
+            rows.push(clip(theme.fg("warning", truncated && item.file && visibleWidth(more) <= w ? more : notice)));
           }
           page = Math.max(1, budget - rows.length - 2);
           const content = showInfo ? (infoRows ??= info(item, w, readError)) : body.length ? body

@@ -223,6 +223,30 @@ test('an empty live job shows when following is paused and keeps its controls re
   assert.match(f.draw(), /\nFollowing +1–1\/1\nready\n/);
 });
 
+test('cut output points to the log only when Info can show its path', async () => {
+  const j = job('Build', { output: 'end', truncated: true, file: '/tmp/build.log' });
+  const f = await fixture(j);
+  f.press('enter');
+  assert.match(f.draw(), /\nShowing only the latest output · i shows the log path\n/);
+  assert.match(f.draw(40), /\nShowing only the latest output\n/);
+  f.press('i');
+  assert.match(f.draw(), /Output file\n\/tmp\/build\.log\nTemporary file\./);
+  f.press('i');
+  Object.assign(j, { file: undefined, fileError: 'disk full' });
+  f.change();
+  assert.match(f.draw(), /\nShowing only the latest output\n/);
+});
+
+test('info does not suggest copying a log it could not read', async () => {
+  const f = await fixture(job('Build', { state: 'finished', reason: 'exit', exitCode: 0, bytes: 5,
+    file: '/tmp/build.log', truncated: true, outputFileError: 'ENOENT' }));
+  f.press('enter');
+  assert.doesNotMatch(f.draw(), /Showing only the latest output/);
+  assert.match(f.draw(), /Could not read output: ENOENT[\s\S]*Output unavailable/);
+  f.press('i');
+  assert.match(f.draw(), /Could not read output: ENOENT\nOutput file\n\/tmp\/build\.log\nJob ID/);
+});
+
 test('info keeps the whole file note even when a word is wider than the terminal', async () => {
   const f = await fixture(job('Build', { file: '/t' }));
   f.terminal.rows = 60;
