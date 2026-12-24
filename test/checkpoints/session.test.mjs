@@ -1514,12 +1514,14 @@ test('a failed first cut reports the provider error without starting a text summ
   assert.doesNotMatch(notices.at(-1), /restore access|tree/i);
 });
 
-for (const [error, cached] of [
+for (const [error, cached, model = codex] of [
   ['402 Payment Required', false], ['401 Unauthorized', true], ['Request timed out', false], [rejected, true],
+  ['503 compaction service unavailable', false, anthropic],
+  ["400 Invalid schema for function 'compaction': missing required property", false, claude],
 ]) {
   test(`direct cut stops on ${error} (cached: ${cached})`, async t => {
     const notices = [];
-    const f = await fixture(t, codex, {
+    const f = await fixture(t, model, {
       rejectSecondCut: error, ui: { setWorkingMessage() {}, notify: message => notices.push(message) },
       extraInput: error === rejected ? [{ type: 'reasoning', encrypted_content: 'also encrypted' }] : [],
     });
@@ -1528,9 +1530,10 @@ for (const [error, cached] of [
       id: getLatestCompactionEntry(f.sm.getBranch()).id, summary: 'portable handoff',
     });
     f.sm.appendMessage(user('After first cut'));
-    f.sm.appendMessage(assistant(codex, 'Another answer. '.repeat(24)));
+    f.sm.appendMessage(assistant(model, 'Another answer. '.repeat(24)));
     await assert.rejects(f.session.compact(), /cancelled/i);
     assert.equal(f.native.length, 2);
+    if (model !== codex) assert.match(JSON.stringify(f.native[1].request), /signed-test/);
     assert.equal(f.handoffs.length + f.sent.length, 0);
     assert(notices.at(-1).includes(error));
     assert(!f.sm.getBranch().some(e => e.customType === 'native-compaction:rejected'));
