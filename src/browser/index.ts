@@ -60,9 +60,9 @@ export default function browser(pi: ExtensionAPI) {
   // Parallel direct and nested calls can share an ID. Pi passes tool_call's
   // validated input object to execute; blocked calls need no strong reference.
   let run: AbortSignal | undefined, generation = 0;
-  const inputs = new WeakMap<object, { generation: number; nested: boolean }>();
+  const inputs = new WeakMap<object, { run?: AbortSignal; nested: boolean }>();
   pi.on('tool_call', e => {
-    if (e.toolName === 'browser') inputs.set(e.input, { generation, nested: e.parentToolCallId !== undefined });
+    if (e.toolName === 'browser') inputs.set(e.input, { run, nested: e.parentToolCallId !== undefined });
   });
   function cleanup() {
     run = undefined;
@@ -182,7 +182,7 @@ export default function browser(pi: ExtensionAPI) {
       // A nested tool can supply its own signal and wait in another hook past run cleanup.
       const input = inputs.get(args);
       inputs.delete(args);
-      if (input && (!run || input.generation !== generation || run.aborted)) throw Error('Run ended');
+      if (input && (!run || input.run !== run || run.aborted)) throw Error('Run ended');
       const started = generation, nested = input?.nested;
       signal?.throwIfAborted();
       const { file, timeoutMs = 30000, ...request } = args;
