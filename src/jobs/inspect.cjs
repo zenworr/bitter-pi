@@ -6,7 +6,7 @@ const { CHANGED } = require("./status.cjs");
 
 /** @import { EventBus, ExtensionContext, Theme } from "@earendil-works/pi-coding-agent" */
 /** @import { Job } from "./types.ts" */
-/** @typedef {Pick<ReturnType<typeof import('./controller.cjs').controller>, 'inspectAll' | 'inspectItem' | 'read' | 'cancel'>} Inspector */
+/** @typedef {Pick<ReturnType<typeof import('./controller.cjs').controller>, 'warning' | 'inspectAll' | 'inspectItem' | 'read' | 'cancel'>} Inspector */
 
 /** @param {string} s */
 const printable = s => s.replace(/[\x00-\x09\x0b-\x1f\x7f-\x9f\p{Bidi_Control}\p{Cs}\u2028\u2029]/gu, " ");
@@ -49,8 +49,8 @@ function status(x, theme) {
 
 // Only the explicitly opened info page wraps. Don't ellipsize a copyable ID
 // or path, or segment a whole output tail on every resize.
-/** @param {Job} x @param {number} width */
-function info(x, width) {
+/** @param {Job} x @param {number} width @param {string} [readError] */
+function info(x, width, readError) {
   const fields = [x.id];
   if (x.kind) fields.push("Type: " + (x.kind === "bash" ? "Bash" : "JavaScript"));
   const parent = x.line?.parent;
@@ -61,7 +61,7 @@ function info(x, width) {
   if (x.reason) fields.push("Reason: " + x.reason);
   if (x.exitCode != null) fields.push("Exit code: " + x.exitCode);
   if (x.signal) fields.push("Signal: " + x.signal);
-  for (const error of [x.error, x.fileError]) if (error) fields.push(line(error));
+  for (const error of [x.error, x.fileError ?? readError]) if (error) fields.push(line(error));
   const rows = [], segments = new Intl.Segmenter(undefined, { granularity: "grapheme" });
   for (const field of fields) {
     let row = "", used = 0;
@@ -83,6 +83,7 @@ async function inspect(ctx, c, events) {
     const hint = hints(keys);
     /** @type {Job[]} */ let items = [];
     /** @type {string | undefined} */ let warning;
+    /** @type {string | undefined} */ let readError;
     /** @type {string[] | undefined} */ let lines;
     /** @type {string[]} */ let body = [];
     /** @type {string[] | undefined} */ let infoRows;
@@ -93,7 +94,7 @@ async function inspect(ctx, c, events) {
     let showInfo = false, confirm = false, follow = true, disposed = false;
     /** @type {number | undefined} */ let stamp;
     let truncated = false, saved = 0, length = 0, column = 0, tick = 0, readAt = 0;
-    const current = () => items[index] && c.inspectItem(items[index].id);
+    const current = () => detail ? c.inspectItem(detail) : items[index] && c.inspectItem(items[index].id);
     function invalidate() { lines = infoRows = undefined; cache.clear(); }
     function paint() { lines = undefined; tui.requestRender(); }
     /** @param {string} [id] */
@@ -101,7 +102,7 @@ async function inspect(ctx, c, events) {
       detail = id;
       showInfo = confirm = truncated = false;
       follow = true;
-      stamp = infoRows = undefined;
+      stamp = infoRows = readError = undefined;
       scroll = column = 0;
       body = [];
     }
@@ -111,15 +112,25 @@ async function inspect(ctx, c, events) {
     function update() {
       if (!dirty) return;
       dirty = false;
-      const id = detail ?? items[index]?.id;
+      // Detail needs only the selected record, even when other jobs change.
+      invalidate();
+      const item = detail && c.inspectItem(detail);
+      if (item) {
+        // Drop stale rows (including logs from abandoned branches).
+        items.length = 0;
+        warning = c.warning().warning;
+        if (confirm && !stoppable(item)) confirm = false;
+        return;
+      }
+      list(detail ?? items[index]?.id);
+    }
+    /** @param {string} [id] */
+    function list(id) {
       const snapshot = c.inspectAll();
       warning = snapshot.warning;
       ({ rows: items, count } = group(snapshot.items));
       index = id ? items.findIndex(x => x.id === id) : 0;
       if (index < 0) { index = 0; open(); }
-      const item = current();
-      if (confirm && (!item || !stoppable(item))) confirm = false;
-      invalidate();
     }
     function dispose() {
       if (disposed) return;
@@ -209,13 +220,14 @@ async function inspect(ctx, c, events) {
             stamp = version;
             readAt = now;
             truncated = !!result.truncated;
+            readError = result.outputFileError;
             // Escape sequences can span lines. Strip those first, but process
             // Unicode controls only for rows that actually reach the viewport.
             body = stripTerminalSequences(result.output || "").split("\n");
             if (body.at(-1) === "") body.pop();
           }
           if (!showInfo) {
-            const errors = [item.error, item.fileError];
+            const errors = [item.error, item.fileError ?? readError];
             for (const error of errors) if (error) rows.push(clip(theme.fg("error", line(error))));
           }
           if (!showInfo && (truncated || item.incomplete)) {
@@ -225,8 +237,8 @@ async function inspect(ctx, c, events) {
             rows.push(clip(theme.fg("warning", issues.join(" · "))));
           }
           page = Math.max(1, budget - rows.length - 2);
-          const content = showInfo ? (infoRows ??= info(item, w)) : body.length ? body
-            : [live(item) && item.kind === "javascript" ? "Output appears when the program finishes" : "(no output)"];
+          const content = showInfo ? (infoRows ??= info(item, w, readError)) : body.length ? body
+            : [readError ? "(output unavailable)" : live(item) && item.kind === "javascript" ? "Output appears when the program finishes" : "(no output)"];
           length = content.length;
           const end = Math.max(0, length - page);
           scroll = follow && !showInfo ? end : Math.min(scroll, end);
@@ -259,7 +271,10 @@ async function inspect(ctx, c, events) {
           if (data === "y" && item && stoppable(item)) c.cancel({ id: item.id });
         } else if (keys.matches(data, "tui.select.cancel")) {
           if (showInfo) { showInfo = false; scroll = saved; }
-          else if (detail) open();
+          else if (detail) {
+            if (!items.length) list(detail);
+            open();
+          }
           else { dispose(); return done(); }
         } else if (item) {
           const delta = keys.matches(data, "tui.select.up") ? -1 : keys.matches(data, "tui.select.down") ? 1
