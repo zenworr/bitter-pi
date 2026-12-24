@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
@@ -272,6 +272,20 @@ test('late and incomplete file replies never create storage', async (t) => {
   assert.equal((await waiting).structuredContent, true);
   await assert.rejects(incomplete, /Browser disconnected/);
   assert(!existsSync(resolve(cwd, 'bitter-pi')));
+});
+
+test('cancellation between reply and publication leaves no result or subscription files', async t => {
+  for (const method of ['debugger.events', 'tabs.get']) {
+    const { call, run, socket, cwd } = await transport(t, 'ping');
+    const { signal } = new AbortController();
+    signal.removeEventListener = () => run.abort();
+    const pending = call(method, { file: true }, 'a', signal);
+    socket.write('{"id":2,"result":{"tabId":7}}\n');
+    await assert.rejects(pending, /Run ended/);
+    const cache = resolve(cwd, 'bitter-pi');
+    assert.deepEqual(existsSync(cache) ? readdirSync(cache) : [], []);
+    await assert.rejects(call('schema', { file: true }, 'b', signal), /Run ended/);
+  }
 });
 
 test('another listener cannot suppress tool cancellation', async (t) => {
