@@ -76,16 +76,18 @@ async function fixture(t, { listen = true, extension, onRequest = (id, socket) =
   };
 }
 
-for (const end of ['abort', 'settle']) test(`nested Browser call cannot start after run ${end}`, async t => {
+for (const end of ['abort', 'settlement', 'idle between runs']) test(`nested Browser call cannot start after ${end}`, { timeout: 10000 }, async t => {
   const paused = Promise.withResolvers(), resume = Promise.withResolvers();
-  let nested;
+  let start, nested;
   const f = await fixture(t, { extension(pi) {
     pi.registerTool({
       name: 'parent', label: 'Parent', description: 'Parent', parameters: Type.Object({}),
       async execute(_id, _args, _signal, _update, ctx) {
-        nested = ctx.executeTool('browser', { method: 'debugger.events', tabId: 7 }, { signal: new AbortController().signal });
-        if (end === 'abort') await nested;
-        else await paused.promise;
+        start = () => ctx.executeTool('browser', { method: 'debugger.events', tabId: 7 }, { signal: new AbortController().signal });
+        if (end !== 'idle between runs') {
+          nested = start();
+          await (end === 'abort' ? nested : paused.promise);
+        }
         return { content: [{ type: 'text', text: 'done' }], details: {} };
       },
     });
@@ -97,7 +99,15 @@ for (const end of ['abort', 'settle']) test(`nested Browser call cannot start af
     });
   } });
   await f.run(reply(fauxToolCall('parent', {}), { stopReason: 'toolUse' }));
-  resume.resolve();
+  if (end === 'idle between runs') {
+    nested = start();
+    await paused.promise;
+    await f.run(async () => {
+      resume.resolve();
+      await nested;
+      return reply('done');
+    });
+  } else resume.resolve();
   assert.equal((await nested).isError, true);
   assert.equal(f.connections(), 0);
   assert.deepEqual(f.seen, []);
