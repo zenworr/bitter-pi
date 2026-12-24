@@ -43,7 +43,8 @@ for tool in $tools; do
   fi
 done
 if [ -n "$fallback" ]; then
-  echo "Left unavailable paths unchanged. To use the forwarded sockets, start Pi on the remote host with:"
+  echo "Existing paths or helper locks left in place. Pi may still reach another desktop."
+  echo "To use this connection, start Pi on the remote host with:"
   # Pin every requested tool, even if Pi inherits overrides for another desktop.
   for tool in $tools; do
     printf ' BITTER_%s_SOCKET=%s/control.sock' "$(echo $tool | tr a-z A-Z)" "$dir/$tool"
