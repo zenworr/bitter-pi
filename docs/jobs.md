@@ -90,7 +90,7 @@ await tools.send({ to: job.id, input: null })
 return (await tools.wait({ completionOf: job.id })).results[0]
 ```
 
-Concurrent writes queue in order. Interrupting a pending send stops waiting for it, but the input may still arrive.
+Accepted writes queue in order. While the pipe is full, new writes are rejected without submission. Interrupting a pending send stops waiting for it, but its input may still arrive.
 
 ## JavaScript and MCP
 

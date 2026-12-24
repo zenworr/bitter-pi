@@ -77,6 +77,7 @@ function run(j, command, cwd, timeout, onChange, onDone, out, input = false, env
       signal?.throwIfAborted();
       if (!pipe.writable) throw Error('Bash input is closed.');
       if (text === null) { closed(); pipe.end(); return; }
+      if (pipe.writableNeedDrain) throw Error('Bash input is full. Input was not submitted.');
       await new Promise((resolve, reject) => {
         const abort = () => reject(Error('Interrupted. The input may still be delivered.'));
         signal?.addEventListener('abort', abort, { once: true });
