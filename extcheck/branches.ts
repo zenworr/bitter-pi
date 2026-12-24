@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { Scenario, Tools } from 'pi-extcheck';
 import { native, say, serve, textOf, type Answer, type Sent } from './lib/responses.ts';
 
@@ -5,32 +6,40 @@ import { native, say, serve, textOf, type Answer, type Sent } from './lib/respon
 // checkpoint of the branch it is on, and a handoff written on one branch stays there.
 type Side = 'left' | 'right';
 const VISITS = 16, ROUNDS = 4, WARMUP = 3;
-const state = {
-  left: { id: 'cmp-left', turns: [] as string[], handoffs: 0 },
-  right: { id: 'cmp-right', turns: [] as string[], handoffs: 0 },
-};
+// Match the two encrypted items seeded by checkpoint-session.mjs, not just their IDs.
+function initial(name: Side, bytes: number) {
+  const opaque = createHash('shake256', { outputLength: bytes * 3 / 4 }).update(name).digest('base64');
+  return { id: `cmp-${name}`, opaque, prompt: `${name} request: compare the samples.`, turns: [] as string[], handoffs: 0 };
+}
+const state = { left: initial('left', 80_000), right: initial('right', 142_000) };
 let side: Side = 'left', turn = 0, requests = 0, cuts = 0;
 const other = () => side === 'left' ? 'right' : 'left';
 
 /** Turns since this branch's cut, and none from the other branch. */
 function belongs(t: Tools, body: string, what: string) {
   const { turns } = state[side];
-  t.check(turns.every(text => body.includes(text)), `${what}: lost messages on the ${side} branch`);
-  t.check(!new RegExp(`${other()}-(turn|text)-\\d+|"cmp-${other()}|${other()} tail`).test(body), `${what}: the ${side} branch saw the ${other()} one`);
+  if (what !== 'handoff') t.check(turns.every(text => body.includes(text)), `${what}: lost messages on the ${side} branch`);
+  t.check(!new RegExp(`${other()}-(turn|text)-\\d+|"cmp-${other()}|${other()} (tail|request:)`).test(body), `${what}: the ${side} branch saw the ${other()} one`);
 }
 
 function answer(t: Tools, { input, body, cut, checkpoints }: Sent): Answer {
   requests++;
   const branch = state[side], handoff = textOf(input.at(-1)!).startsWith('Write a concise handoff');
   t.check(checkpoints.length === 1 && checkpoints[0].id === branch.id, `the ${side} branch replayed ${checkpoints.map(c => c.id)}, not ${branch.id}`);
+  const before = input[input.indexOf(checkpoints[0]) - 1];
+  t.check(checkpoints[0]?.encrypted_content === branch.opaque && before?.role === 'user' && textOf(before) === branch.prompt,
+    `the ${side} branch replayed the wrong encrypted state or retained prompt`);
   if (handoff) {
+    belongs(t, body, 'handoff');
     branch.handoffs++;
     return say(`${side}-text-${cuts}`);
   }
   if (cut) {
     belongs(t, body, 'cut');
     branch.id = `cmp-${side}-${++cuts}`;
-    return native(branch.id, `${side}-state-${cuts}`.padEnd(80_000, 'x'));
+    branch.opaque = `${side}-state-${cuts}`.padEnd(80_000, 'x');
+    branch.prompt = branch.turns.at(-1)!;
+    return native(branch.id, branch.opaque);
   }
   belongs(t, body, 'turn');
   return say(`${side}-turn-${turn} answer. `.repeat(24));
