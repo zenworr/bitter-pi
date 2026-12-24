@@ -88,7 +88,9 @@ Select a job in `/jobs` and press **Enter** to follow its output. Press **f** to
 
 **Who gets access?** While the switch is on, other programs under your account can control your [browser profile](docs/browser.md#access-and-privacy) or [desktop](docs/computer.md#access-and-privacy). If you forward access, programs running under your remote account can use it too.
 
-Run the command you need **in Pi on the desktop**. If Pi runs elsewhere, [set up the helper on the desktop and connect over SSH](docs/connect.md) instead.
+If Pi can run shell commands in your desktop session, **ask it to [set up the helper](docs/setup.md#without-pi-on-the-desktop)**. You still load the browser extension, approve any system permissions and turn on access yourself. If Pi runs elsewhere, [connect over SSH](docs/connect.md).
+
+Or use a shortcut in Pi on the desktop:
 
 - [`/browser`](docs/browser.md#installing-bitter-browser): Follow the printed steps to load the extension. Open **Bitter Browser** from your browser’s extensions menu.
 - [`/computer`](docs/computer.md#open-bitter-computer): Installs and opens **Bitter Computer**. On macOS, [allow just the permissions you need](docs/computer.md#turn-on-access-on-macos).
