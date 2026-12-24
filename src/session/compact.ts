@@ -1,4 +1,4 @@
-import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
+import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from '@earendil-works/pi-coding-agent';
 import { Type } from 'typebox';
 import { ours } from '../shared/loadout.ts';
 import { sessionCards } from '../shared/activity.ts';
@@ -25,32 +25,29 @@ const failure = (content: string): Result => ({ outcome: 'error', content });
 
 export function registerCompact(pi: ExtensionAPI) {
   const dispatch = 'bitter-session-continue';
-  let pending: { result?: Result } | undefined;
-  let ready: Result | undefined;
-  // A host may not bind command waitForIdle, and Pi can become idle between
-  // consecutive cuts. Keep the dispatch alive through the final settled run.
-  let chain: PromiseWithResolvers<void> | undefined;
-  // Set from acceptance until a turn starts or the request is dropped. The value
-  // is what listeners will hear; it stays cancelled until Pi dispatches the result.
-  let outcome: Result['outcome'] | 'cancelled' | undefined;
+  const available = () => pi.getCommands().some(c => c.source === 'extension' && c.name === dispatch);
+  let pending: { result?: Result | null; sent?: boolean } | undefined;
+  // The queued command may still arrive after a newer prompt ended the request.
+  let queued = false;
   let sessionId: string | undefined;
-  function end() {
-    if (!outcome) return;
-    const event = { sessionId, outcome };
-    outcome = undefined; // A status query from a listener must already see the end.
-    pi.events.emit('bitter-pi:session:continuation', event);
+  function end(outcome: Result['outcome'] | 'cancelled' = 'cancelled') {
+    if (!pending) return;
+    pending = undefined; // A status query from a listener must already see the end.
+    pi.events.emit('bitter-pi:session:continuation', { sessionId, outcome });
   }
   const off = pi.events.on('bitter-pi:session:status', data => {
     const request = data as { sessionId?: unknown; respond?: unknown } | undefined;
     if (sessionId && request?.sessionId === sessionId && typeof request.respond === 'function')
-      request.respond({ sessionId, continuing: !!outcome });
+      request.respond({ sessionId, continuing: !!pending });
   });
   pi.on('session_start', (_, ctx) => { sessionId = ctx.sessionManager.getSessionId(); });
-  function finish() { chain?.resolve(); chain = undefined; }
-  function clear() {
-    pending = undefined;
-    if (ready) { ready = undefined; finish(); end(); }
-  }
+  // Keep the command open through the *last* run, even if a prompt replaces
+  // the continuation. A bound idle wait also covers later settlement listeners
+  // and their deferred work. Unbound SDK hosts only have agent_settled.
+  let chain: (PromiseWithResolvers<void> & { ctx: ExtensionCommandContext; idle?: Promise<void> }) | undefined;
+  pi.on('agent_start', () => { if (chain) chain.idle = chain.ctx.waitForIdle(); });
+  function finish() { chain?.resolve(chain.idle); chain = undefined; }
+  onSessionClose(pi, () => { off(); sessionId = pending = undefined; chain?.resolve(); chain = undefined; });
   pi.registerTool({
     ...compactCard,
     name: 'compact', label: 'Compact session', exposure: 'model-only',
@@ -60,59 +57,72 @@ export function registerCompact(pi: ExtensionAPI) {
       signal?.throwIfAborted();
       if (pending || !standalone(ctx, id)) throw new Error('Call compact alone, not in a batch or script.');
       if (ctx.hasPendingMessages()) throw new Error('Handle pending messages before compacting.');
-      if (!pi.getCommands().some(c => c.source === 'extension' && c.name === dispatch))
-        throw new Error('Session continuation command unavailable or ambiguous.');
+      if (!available()) throw new Error('Session continuation command unavailable or ambiguous.');
+      queued = false;
       pending = {};
-      outcome = 'cancelled';
       return { content: [{ type: 'text', text: 'Compaction requested at the end of this run.' }], details: {}, terminate: true };
     },
   });
 
-  // A new turn (including steering) supersedes a request that hasn't run yet.
-  pi.on('turn_start', () => { clear(); end(); });
-  pi.on('session_before_switch', clear);
-  pi.on('session_before_fork', clear);
-  pi.on('session_before_tree', clear);
-  onSessionClose(pi, () => { off(); sessionId = outcome = undefined; clear(); finish(); });
-  // Pi may already compact at the threshold before reaching agent_settled.
+  pi.on('turn_start', () => end(pending?.sent ? pending.result?.outcome : 'cancelled'));
+  pi.on('session_tree', () => end());
+  // Pi may already compact at the threshold before reaching agent_settled,
+  // or recheck before starting the resumed turn. Report the final result.
   pi.on('session_compact', () => { if (pending) pending.result = success; });
-  pi.on('session_compact_failed', event => {
-    if (event.aborted) clear();
-    else if (pending) pending.result = failure(event.errorMessage || 'Compaction failed.');
+  pi.on('session_compact_failed', (event, ctx) => {
+    if (!pending) return;
+    if (!event.aborted) pending.result = failure(event.errorMessage || 'Compaction failed.');
+    else {
+      pending.result = null;
+      if (pending.sent) ctx.abort();
+    }
   });
-  // Prompts submitted at compaction_end are deferred until after agent_settled.
-  // Queue a guarded command behind them, not an irrevocable model request. Pi
-  // dispatches extension commands before input processing, without a user entry.
+  pi.on('before_agent_start', event => {
+    if (pending?.sent && event.messageType === 'custom' && event.message.customType === 'bitter-pi:compact')
+      event.message.content = pending.result?.content ?? 'Compaction cancelled.';
+  });
+  // Pi resolves deferred commands again after settlement. If ours became
+  // ambiguous, consume it rather than submitting control text as a user prompt.
+  // Real input supersedes it even if preflight fails before turn_start.
+  pi.on('input', event => {
+    if (!queued) return;
+    end();
+    if (event.source === 'extension' && event.text === `/${dispatch}`) {
+      queued = false;
+      finish();
+      return { action: 'handled' };
+    }
+  });
   pi.registerCommand(dispatch, {
     description: 'Internal: deliver a pending compaction result if not superseded.',
     async handler(_args, ctx) {
-      const result = ready;
-      if (!result) return;
-      ready = undefined;
-      if (!ctx.isIdle() || ctx.hasPendingMessages()) { finish(); return end(); }
-      const final = chain ??= Promise.withResolvers<void>();
-      outcome = result.outcome;
-      pi.sendMessage({ customType: 'bitter-pi:compact', content: result.content, display: false }, { triggerTurn: true });
+      if (!queued) return;
+      queued = false;
+      if (!pending) return finish();
+      if (!ctx.isIdle()) await ctx.waitForIdle(); // A /tree veto leaves the same branch.
+      if (!pending?.result || !ctx.isIdle()) { finish(); return end(); }
+      pending.sent = true;
+      const final = chain ??= { ...Promise.withResolvers<void>(), ctx };
+      pi.sendMessage({ customType: 'bitter-pi:compact', content: pending.result.content, display: false }, { triggerTurn: true });
       await final.promise;
     },
   });
   pi.on('agent_settled', async (event, ctx) => {
     const request = pending;
-    if (!request) { finish(); return end(); }
+    if (!request) return finish();
     try {
-      if (event.aborted || !ctx.isIdle() || ctx.hasPendingMessages()) return;
-      // Manual compaction waits for idle. Here Pi is idle but still defers a
-      // triggered message until all settlement handlers return (also in print).
-      const result = request.result ?? await new Promise<Result>(resolve => {
-        ctx.compact({ onComplete: () => resolve(success), onError: error => resolve(failure(`Compaction failed: ${error.message.slice(0, 1000)}`)) });
+      if (event.aborted || !ctx.isIdle()) return;
+      if (request.result === undefined) await new Promise<void>(resolve => {
+        ctx.compact({ onComplete: () => resolve(), onError: () => resolve() });
       });
-      if (pending === request && ctx.isIdle() && !ctx.hasPendingMessages()) {
-        ready = result;
+      // Queue behind prompts submitted at compaction_end. Steering and follow-ups
+      // queued during manual compaction need this turn for Pi to deliver them.
+      if (pending === request && request.result && available()) {
+        queued = true;
         pi.sendUserMessage(`/${dispatch}`, { expandPromptTemplates: true });
       }
     } finally {
-      if (pending === request) pending = undefined;
-      if (!ready) { finish(); end(); }
+      if (!queued) { finish(); end(); }
     }
   });
 }
