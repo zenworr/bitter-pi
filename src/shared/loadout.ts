@@ -1,6 +1,13 @@
 import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import type { ExtensionAPI, ToolDefinition } from '@earendil-works/pi-coding-agent';
+import type { ExtensionAPI, ToolDefinition, ToolInfo } from '@earendil-works/pi-coding-agent';
+
+// Callers check selection separately; SDK factories need not have a file path.
+export function isCodeMode(tool: ToolInfo | undefined): boolean {
+  if (tool?.name !== 'codemode' || tool.exposure !== 'model-only' || typeof tool.reachesTools !== 'function') return false;
+  const schema = tool.parameters as { properties?: { code?: { type?: string } } };
+  return schema.properties?.code?.type === 'string';
+}
 
 // Pi loads the real file but reports the configured path, which can include symlinks.
 const paths = new Map<string, string>();
