@@ -36,7 +36,7 @@ export interface Lineage {
   stop?: () => void;
   done?: boolean;
   away?: boolean;
-  listeners?: Set<(source: Lineage) => void>;
+  listeners?: Set<(source?: Lineage) => void>; // No source when shutdown abandons the work.
   cancelled?: boolean;
   depth: number;
   allowedSubagents?: 'all' | string[];

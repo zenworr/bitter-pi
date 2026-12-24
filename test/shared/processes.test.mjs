@@ -184,3 +184,29 @@ test('bulk admission yields between groups without waiting for launched tasks', 
   assert.deepEqual(seen, [0, 1, 2, 3, 4]); // no stale admission from the previous group
   await fresh;
 });
+
+test('draining completions still honor cancellation, deadlines, navigation and child disconnection', async t => {
+  const { hub, emit } = fixture(t);
+  const line = { id: 'target' };
+  const lookup = () => ({ controlled: true, line, view: () => ({ state: 'running' }) });
+  const collect = (caller, args, signal) => wait(caller, { completionOf: line.id, ...args }, lookup, hub.moves, signal);
+  const child = { parent: hub.root, box: new Inbox(), depth: 0 };
+  const controller = new AbortController();
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const disconnected = assert.rejects(collect(child), /Caller disconnected/);
+  const aborted = assert.rejects(collect(hub.root, {}, controller.signal), { name: 'AbortError' });
+  const timeout = collect(hub.root, { timeout_ms: 10 });
+  const moved = assert.rejects(collect(hub.root), /left the selected branch/);
+  child.box.close();
+  await emit('session_shutdown');
+  await disconnected;
+  controller.abort();
+  await aborted;
+  t.mock.timers.tick(10);
+  assert.deepEqual(await timeout, { event: 'timeout', results: [{ state: 'running' }] });
+  line.away = true;
+  for (const check of hub.moves) check();
+  await moved;
+  assert.equal(hub.moves.size, 0);
+  assert.equal(line.listeners.size, 0);
+});

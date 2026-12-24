@@ -184,7 +184,10 @@ export class Processes {
       this.outer = undefined;
       return this.files.reset();
     });
-    const release = onDispose(pi, id, () => { void close().catch(console.error); });
+    const release = onDispose(pi, id, () => {
+      this.root.done = true; // Direct SDK disposal skips the shutdown drain.
+      void close().catch(console.error);
+    });
     const close = async () => {
       if (this.closed) return;
       this.closed = true;
