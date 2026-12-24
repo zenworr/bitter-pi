@@ -33,18 +33,22 @@ exec >&2
 `;
 
 const publish = `
-overrides=
+fallback=
 for tool in $tools; do
   target=$runtime/bitter-$tool
   if [ ! -e "$target/lock" ] && mkdir -p "$target" && ln -s "$dir/$tool/control.sock" "$target/"; then
-    echo "Remote Pi can use the $tool tool with this desktop while access is on."
+    echo "Forwarded $tool to the remote default path: $target/control.sock"
   else
-    overrides="$overrides BITTER_$(echo $tool | tr a-z A-Z)_SOCKET=$dir/$tool/control.sock"
+    fallback=yes
   fi
 done
-if [ -n "$overrides" ]; then
+if [ -n "$fallback" ]; then
   echo "Left unavailable paths unchanged. To use the forwarded sockets, start Pi on the remote host with:"
-  echo " $overrides pi"
+  # Pin every requested tool, even if Pi inherits overrides for another desktop.
+  for tool in $tools; do
+    printf ' BITTER_%s_SOCKET=%s/control.sock' "$(echo $tool | tr a-z A-Z)" "$dir/$tool"
+  done
+  echo " pi"
 fi
 echo "Keep this running. Press Ctrl+C to disconnect."
 `;
