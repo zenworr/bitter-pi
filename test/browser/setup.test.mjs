@@ -66,7 +66,7 @@ for (const [platform, browsers] of [
     assert.deepEqual(readFileSync(s.helper), readFileSync(join(source, 'bitter-browser')));
     assert.ok(statSync(s.helper).mode & 0o100, 'The browser must be able to execute the helper');
     assert.ok(text.includes(s.extension), 'The Load unpacked path is shown');
-    assert.match(text, /Load unpacked/);
+    assert.match(text, /Load unpacked.*Reload/s);
     assert.match(text, /turn on Browser access/);
   });
 }
@@ -92,7 +92,7 @@ test('SSH points to the desktop without changing a local profile unless explicit
   const s = sandbox(t, 'linux'), root = s.profile('chromium');
   const ssh = { SSH_CONNECTION: 'ssh' };
   const before = files(s.home);
-  assert.match((await s.setup([], ssh)).text, /connect HOST browser/);
+  assert.match((await s.setup([], ssh)).text, /Browser access is on.*immediately.*connect HOST browser/s);
   assert.deepEqual(files(s.home), before);
   await s.setup(['--dir', root], ssh);
   registered(root, s);
@@ -128,6 +128,23 @@ test('--dir reports a missing directory and writes nothing', async t => {
   assert.deepEqual(files(s.home), []);
 });
 
+test('--dir points from a profile to its browser data directory and writes nothing', async t => {
+  const s = sandbox(t), root = s.profile('custom browser'), profile = join(root, 'Profile 1');
+  mkdirSync(profile);
+  writeFileSync(join(profile, 'Preferences'), '{}');
+  const before = files(s.home);
+  const { error } = await s.setup(['--dir', profile]);
+  assert.ok(error.includes(profile) && error.endsWith('\n' + root));
+  assert.deepEqual(files(s.home), before);
+  assert.equal((await s.setup(['--dir', root])).error, undefined);
+  registered(root, s);
+
+  // Its own Local State identifies a nested data directory, not a profile.
+  writeFileSync(join(profile, 'Local State'), '{}');
+  assert.equal((await s.setup(['--dir', profile])).error, undefined);
+  registered(profile, s);
+});
+
 test('--help and invalid arguments write nothing', async t => {
   const s = sandbox(t);
   s.profile('google-chrome');
@@ -149,7 +166,9 @@ test('running again updates the files and keeps the extension ID', async t => {
   const manifest = join(s.extension, 'manifest.json');
   writeFileSync(manifest, JSON.stringify({ name: 'Bitter Browser' }));
   writeFileSync(s.helper, 'old');
-  assert.match((await s.setup(['--dir', root])).text, /Reload/);
+  const { text } = await s.setup(['--dir', root]);
+  assert.match(text, /Reload.*access was on.*can resume/s);
+  assert.ok(text.includes(s.extension));
   assert.deepEqual(json(manifest), json(join(source, 'extension/manifest.json')));
   assert.deepEqual(readFileSync(s.helper), readFileSync(join(source, 'bitter-browser')));
   assert.deepEqual(registered(root, s), first);

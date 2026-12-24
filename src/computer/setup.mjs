@@ -3,6 +3,7 @@ const usage = `Usage: bitter-pi computer [uninstall] or /computer [uninstall]
 Open Bitter Computer on this desktop.
 Setup installs or updates the app if needed.
 Use Desktop access in the app to start or stop sharing.
+Quit disconnects everyone. Reopening the app can resume saved access.
 
 While sharing is on, any program that can use the connection can see and
 control your desktop, subject to your system permissions.
@@ -20,16 +21,18 @@ export async function run(args, progress) {
     return `Nothing was set up on this machine.
 Bitter Computer needs a desktop with Linux and Wayland or macOS 14 or later.
 
-1. On the desktop you want to control, run /computer in Pi or use a terminal:
+1. On the desktop you want to control, run /computer in Pi.
+   Or use a terminal there (Node.js 24 or later and Git):
 
    npx --allow-git=root github:zenworr/bitter-pi computer
 
-2. If Pi runs on another machine, also run this on the desktop:
+2. If Pi runs elsewhere, connect from the desktop.
+   Replace HOST with the SSH destination for the account running Pi.
+   If Desktop access is on, that account can use your desktop immediately.
 
    npx --allow-git=root github:zenworr/bitter-pi connect HOST computer
 
-   Replace HOST with the SSH destination for the account running Pi.
-   Leave the connect command running.`;
+   Leave this command running. Press Ctrl+C to disconnect.`;
   }
   if (process.platform === 'linux') return (await import('./setup-linux.mjs')).linuxSetup(action);
   if (process.platform === 'darwin') return (await import('./setup-macos.mjs')).macSetup(action, undefined, progress);

@@ -12,7 +12,7 @@ test('setup accepts only explicit local actions; help does not require a desktop
 
 test('SSH takes precedence over a display; headless Linux points back to the desktop', async t => {
   t.mock.property(process, 'env', { SSH_CONNECTION: 'ssh', WAYLAND_DISPLAY: 'wayland-0' });
-  assert.match(await run([]), /bitter-pi connect HOST computer/);
+  assert.match(await run([]), /Desktop access is on.*immediately.*bitter-pi connect HOST computer/s);
   if (process.platform === 'linux') {
     delete process.env.SSH_CONNECTION;
     delete process.env.WAYLAND_DISPLAY;

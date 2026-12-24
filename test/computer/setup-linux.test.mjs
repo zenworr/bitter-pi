@@ -67,7 +67,7 @@ async function fixture(t, check = { missing: [], outdated: [] }) {
 
 linux('installs a complete copy that outlives the package, and a second open asks the running one to show its window', async t => {
   const { base, pack, app, runtime, started, linuxSetup } = await fixture(t);
-  assert.match(await linuxSetup('open'), /^Installed\. Asked Bitter Computer.*choose a duration and turn on Desktop access if it’s off.*KDE or GNOME may then ask.*screens.*Only shared screens appear.*control apps on other screens/s);
+  assert.match(await linuxSetup('open'), /^Installed\. Asked Bitter Computer.*To share your desktop, choose a duration.*turn on Desktop access.*KDE or GNOME may then ask.*screens.*Only shared screens appear.*control apps on other screens/s);
   assert.equal(readFileSync(join(app, 'VERSION'), 'utf8').trim(), '2.3.4');
   const [pid, from, appimage, session] = started();
   assert.deepEqual([from, appimage, session], [app, 'None', 'True']);

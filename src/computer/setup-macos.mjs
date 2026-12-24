@@ -104,7 +104,7 @@ export async function macSetup(action, run = system, progress = message => { if 
    Accessibility (or System & App Protection Override) lets agents
    read app text, click and type.
    With Desktop access switched on, permissions can take effect immediately.`,
-    'If Desktop access is off, choose a duration and turn it on.',
+    'To start sharing, choose a duration and turn on Desktop access.',
   ];
   return `Bitter Computer is ${installed ? 'updated' : 'installed'}. Asked macOS to open it.\n\n`
     + steps.map((step, i) => `${i + 1}. ${step}`).join('\n\n');

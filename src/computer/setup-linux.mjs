@@ -164,7 +164,8 @@ export async function linuxSetup(action) {
   if (current || installed) return `${current ? '' : 'Updated. '}${request}\nCheck Desktop access in the app to see whether sharing is on.`;
   return `Installed. ${request}
 
-1. In Bitter Computer, choose a duration and turn on Desktop access if it’s off.
+1. To share your desktop, choose a duration in Bitter Computer
+   and turn on Desktop access.
 
 2. KDE or GNOME may then ask which screens to share.
    They may also ask whether to allow mouse and keyboard control.

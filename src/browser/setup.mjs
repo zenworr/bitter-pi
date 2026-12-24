@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
@@ -36,7 +36,8 @@ const usage = `Usage: bitter-pi browser [--dir PATH] or /browser [--dir PATH]
 
 Install or update Bitter Browser on this computer.
 Works with Chrome, Chromium, Brave and Edge.
-Then load the extension and turn on Browser access in your browser.
+Load the extension in your browser, or click Reload to update it.
+Use Browser access in the extension to start or stop sharing.
 
 --dir PATH  Set up only this browser data directory, even over SSH.`;
 
@@ -50,17 +51,24 @@ export async function run(args) {
   if (process.platform !== 'darwin' && process.platform !== 'linux') throw Error('Bitter Browser supports macOS and Linux.');
   const custom = args[1] && resolve(args[1].replace(/^~(?=\/|$)/, homedir()));
   if (custom && !statSync(custom, { throwIfNoEntry: false })?.isDirectory()) throw Error('Browser data directory not found: ' + custom);
+  // Browsers ignore registrations inside a profile such as Default. New data directories may not have Local State yet.
+  if (custom && !existsSync(join(custom, 'Local State')) &&
+      existsSync(join(custom, 'Preferences')) && existsSync(join(dirname(custom), 'Local State'))) {
+    throw Error(`This is a browser profile, not the browser data directory: ${custom}\n\nFor Brave, run setup without --dir.\nFor Chrome, Chromium or Edge, use --dir with the parent folder:\n\n${dirname(custom)}`);
+  }
   const { SSH_CONNECTION, SSH_CLIENT, SSH_TTY } = process.env;
-  const remote = `1. On the computer where you browse, run /browser in Pi or use a terminal:
+  const remote = `1. On the computer where you browse, run /browser in Pi.
+   Or use a terminal there (Node.js 24 or later and Git):
 
    npx --allow-git=root github:zenworr/bitter-pi browser
 
-2. If Pi runs on another machine, also run this on the desktop:
+2. If Pi runs elsewhere, connect from the desktop.
+   Replace HOST with the SSH destination for the account running Pi.
+   If Browser access is on, that account can use your browser immediately.
 
    npx --allow-git=root github:zenworr/bitter-pi connect HOST browser
 
-   Replace HOST with the SSH destination for the account running Pi.
-   Leave the connect command running.`;
+   Leave this command running. Press Ctrl+C to disconnect.`;
   if (!custom && (SSH_CONNECTION || SSH_CLIENT || SSH_TTY)) return 'Nothing was set up on this machine.\n\n' + remote;
   const roots = custom ? new Map([[custom, [custom]]]) : discover();
   if (!roots.size) {
@@ -77,7 +85,7 @@ export async function run(args) {
     try { current = json(target).path; } catch { /* Missing or unreadable. The helper decides. */ }
     // An extension loaded from another copy works only while its registration stays.
     if (typeof current === 'string' && existsSync(current) && !(existsSync(helper) && realpathSync(current) === realpathSync(helper))) {
-      notes.push(`${names.join(' and ')}: setup kept the existing registration at ${target}. Update the copy at ${current}.`);
+      notes.push(`${names.join(' and ')}: setup kept the existing registration at ${target}. After updating the copy at ${current}, click Reload on Bitter Browser.`);
     } else ready.push([root, names]);
   }
   if (!ready.length) throw Error(notes.join('\n'));
@@ -135,12 +143,14 @@ export async function run(args) {
     '1. Open chrome://extensions, brave://extensions or edge://extensions.',
     '   Turn on Developer mode.',
     '',
-    '2. Click Load unpacked and choose this folder:',
+    '2. First time? Click Load unpacked and choose this folder:',
     '   ' + extension,
     ...(process.platform === 'darwin' ? ['   Press Shift+Command+G to enter the path.'] : []),
-    '   Already loaded it? Click Reload on Bitter Browser instead.',
+    '',
+    '   Already loaded this folder? Click Reload on Bitter Browser.',
+    '   If Browser access was on, it can resume automatically.',
     '',
     '3. Open Bitter Browser from the extensions menu.',
-    '   If access is off, choose a duration and turn on Browser access.',
+    '   To start sharing, choose a duration and turn on Browser access.',
   ].join('\n');
 }

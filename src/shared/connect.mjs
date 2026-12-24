@@ -33,12 +33,12 @@ exec >&2
 `;
 
 const publish = `
-echo "SSH forwarding on the remote host"
+echo "SSH forwarding from the remote Pi host to this desktop"
 fallback=
 for tool in $tools; do
   target=$runtime/bitter-$tool
   if [ ! -e "$target/lock" ] && mkdir -p "$target" && ln -s "$dir/$tool/control.sock" "$target/"; then
-    echo "  $tool: forwarded from Pi’s default path"
+    echo "  $tool: using Pi’s default path on the remote host"
     echo "    $target/control.sock"
   else
     echo "  $tool: couldn’t use Pi’s default path"
@@ -58,13 +58,14 @@ if [ -n "$fallback" ]; then
   echo " pi"
 fi
 echo
-echo "On this desktop, turn on access for the tools you want to share:"
+echo "Control sharing on this desktop:"
 for tool in $tools; do
   case $tool in
     computer) echo "  Desktop access in Bitter Computer" ;;
     browser) echo "  Browser access in the Bitter Browser extension" ;;
   esac
 done
+echo "If access is already on, sharing starts immediately."
 echo "While access is on, any program in the remote account can use that tool."
 echo
 echo "Leave this command running. Press Ctrl+C to disconnect."
@@ -79,7 +80,8 @@ running Pi. By default, SSH forwards both tools. To forward just one:
   computer   Forward only Bitter Computer (Desktop access)
   browser    Forward only Bitter Browser (Browser access)
 
-Turn on the corresponding access switch on this desktop to start sharing.
+Check the access switches on this desktop before connecting.
+If access is already on, sharing starts immediately.
 While access is on, any program in the remote account can use that tool.
 
 Leave this command running. Press Ctrl+C to disconnect.
@@ -139,6 +141,11 @@ export async function run(args) {
     const [code, signal] = await once(ssh, 'close');
     if (stopped) return 'Disconnected.';
     throw Error(`SSH connection to ${host} ended (${signal ?? `exit ${code}`}). Run the connect command again on the desktop to reconnect.`);
+  } catch (e) {
+    if (/** @type {NodeJS.ErrnoException} */ (e).code === 'ENOENT') {
+      throw Error('Can’t find ssh. Install the OpenSSH client (8.7 or later) on this desktop, then run connect again.');
+    }
+    throw e;
   } finally {
     for (const signal of signals) process.off(signal, stop);
     cleanup();
