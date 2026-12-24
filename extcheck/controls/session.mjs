@@ -13,4 +13,11 @@ export default [
     to: 'window',
     expect: /remaining context/,
   },
+  {
+    breaks: 'a successful compaction loses the resumed turn',
+    file: 'src/session/compact.ts',
+    from: 'pi.sendUserMessage(',
+    to: 'if (false) pi.sendUserMessage(',
+    expect: /expected one summary and one resumed inspection: 1\/1/,
+  },
 ];
