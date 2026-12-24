@@ -223,14 +223,18 @@ describe('fleet', () => {
 
   it('cancels a pending paint without touching an already invalidated SDK screen', async () => {
     const jobs = [job()];
-    const { schedule, cancel, screen, app } = setup(jobs);
+    vi.useFakeTimers();
+    const { schedule, dispose, screen, app, unsubscribe } = setup(jobs);
     schedule();
+    expect(vi.getTimerCount()).toBe(1);
     jobs.length = 0;
     schedule();
     screen.setWidget.mockClear();
     app.list.mockClear();
-    cancel();
+    dispose(true);
     await Promise.resolve();
+    expect(vi.getTimerCount()).toBe(0);
+    expect(unsubscribe).toHaveBeenCalledOnce();
     expect(app.list).not.toHaveBeenCalled();
     expect(screen.setWidget).not.toHaveBeenCalled();
   });
