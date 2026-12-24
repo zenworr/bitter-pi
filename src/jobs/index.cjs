@@ -1,7 +1,7 @@
 'use strict';
 const { Type: T, processCard } = require('./host.cjs');
 const { controller } = require('./controller.cjs');
-const { clean } = require('./notices.cjs');
+const { clean, report } = require('./notices.cjs');
 /** @import { ExtensionAPI, ToolDefinition } from '@earendil-works/pi-coding-agent' */
 /** @import { Caller } from './types.ts' */
 /** @import { Static } from 'typebox' */
@@ -18,7 +18,7 @@ const options = {
 const bash = T.Object({ command, ...options }, strict);
 const both = T.Object({ command: opt(command), code: opt(code), ...options }, strict);
 const output = T.Object({ id: str });
-const lifetime = 'Reloading, quitting or branching before launch stops the job and removes its log.';
+const lifetime = "Reloading, quitting or branching before launch stops the job and removes its log. Print and JSON runs don't wait for jobs.";
 const scriptDescription = `Start a background job in the current directory. Returns its ID immediately. Supply command or code, not both. ${lifetime}`;
 /** @typedef {Static<typeof both>} Params */
 
@@ -30,7 +30,6 @@ function definition(c, caller, program = false) {
     description: program ? scriptDescription : `Start a background Bash command in the current directory. Returns its ID immediately. ${lifetime}`,
     ...processCard('job_run'),
     async execute(id, p, signal, _update, ctx) {
-      if (p.label && clean(p.label) !== p.label) throw Error('invalid: plain text label required');
       const value = await c.start(id, p, ctx, signal, caller);
       return { content: [{ type: 'text', text: JSON.stringify(value) }], details: {}, structuredContent: value };
     },
@@ -77,8 +76,7 @@ function background(pi) {
       const { items, warning } = c.activity();
       const rows = items.map(x => `${x.state} ${x.label ? clean(x.label) + ' ' : ''}${x.id}`);
       const text = [warning, rows.length ? rows.join('\n') : 'No activity on this branch'].filter(Boolean).join('\n');
-      if (ctx.mode === 'print') process.stdout.write(text + '\n');
-      else ctx.ui.notify(text, 'info');
+      report(ctx, text, 'info');
     },
   });
 }
