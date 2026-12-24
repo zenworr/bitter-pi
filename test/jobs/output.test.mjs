@@ -2,9 +2,8 @@ import assert from 'node:assert/strict';
 import { rename, stat, writeFile } from 'node:fs/promises';
 import test from 'node:test';
 import { DEFAULT_MAX_BYTES } from '@earendil-works/pi-coding-agent';
-import '../../extensions/jobs.ts';
-import { outputFiles } from '../../src/jobs/files.cjs';
-import { capResult, readOutput } from '../../src/jobs/output.cjs';
+import { setup } from './harness.mjs';
+import { capResult } from '../../src/jobs/output.cjs';
 
 const size = value => Buffer.byteLength(JSON.stringify(value));
 // What `wait` returns for one job.
@@ -30,25 +29,25 @@ test('escaped output keeps the longest tail that fits, with or without a log', (
 });
 
 test('a failed read reports its error without losing the log', async t => {
-  const files = outputFiles();
-  t.after(() => files.clear());
-  const job = { id: 'build', bytes: 9, tail: Buffer.alloc(0), incomplete: false };
-  const out = files.stream(job);
-  out.write(Buffer.from('important'));
-  await out.close();
-  const { file } = job;
-  const good = { output: 'important', outputFile: file, outputIncomplete: false };
-  assert.deepEqual(readOutput(job), good);
+  const f = await setup(t);
+  const before = f.manager.appendCustomEntry('before', {});
+  f.manager.appendCustomEntry('launch', {});
+  const id = await f.start('printf important');
+  const { outputFile: file } = await f.end(id);
   await rename(file, file + '.away');
-  const { outputFileError, ...failed } = readOutput(job);
-  assert.match(outputFileError, /ENOENT/);
-  assert.deepEqual(failed, { ...good, output: '' });
+  const failed = await f.read(id);
+  assert.match(failed.outputFileError, /ENOENT/);
+  assert.equal(failed.outputFile, file);
+  assert.equal(failed.outputIncomplete, false);
   await rename(file + '.away', file);
-  assert.deepEqual(readOutput(job), good);
+  const restored = await f.read(id);
+  assert.equal(restored.output, 'important');
+  assert.equal(restored.outputFileError, undefined);
+  assert.equal(restored.outputIncomplete, false);
 
   await writeFile(file, 'short');
-  assert.match(readOutput(job).outputFileError, /Short job log/);
-  // Branch navigation removes the log using the path retained on the job.
-  await files.remove(job.file);
+  assert.match((await f.read(id)).outputFileError, /Short job log/);
+  f.manager.branch(before);
+  await f.emit('session_tree');
   await assert.rejects(stat(file), { code: 'ENOENT' });
 });
