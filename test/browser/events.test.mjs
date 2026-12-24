@@ -16,13 +16,14 @@ const call = (...methods) => reply(methods.map(method => fauxToolCall('browser',
   { stopReason: 'toolUse' });
 
 // Pi's own loader, bus and tool dispatch. Script only the helper and the model.
-async function fixture(t, { listen = true, onRequest = (id, socket) => socket.write(`{"id":${id},"result":"PRIVATE"}\n`) } = {}) {
+async function fixture(t, { listen = true, extension, onRequest = (id, socket) => socket.write(`{"id":${id},"result":"PRIVATE"}\n`) } = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'be-'));
   const old = process.env.BITTER_BROWSER_SOCKET;
   const path = process.env.BITTER_BROWSER_SOCKET = join(dir, 'socket');
   let connections = 0;
   const server = createServer(socket => {
     connections++;
+    socket.once('close', () => server.emit('fixture:closed'));
     createInterface({ input: socket }).on('line', line => {
       const { id, method } = JSON.parse(line);
       onRequest(id, socket, method);
@@ -40,7 +41,7 @@ async function fixture(t, { listen = true, onRequest = (id, socket) => socket.wr
     cwd: dir, agentDir: dir, settingsManager, eventBus, noExtensions: true, noSkills: true, noThemes: true,
     noPromptTemplates: true, noContextFiles: true,
     additionalExtensionPaths: [join(import.meta.dirname, '../../extensions/browser.ts')],
-    extensionFactories: [pi => {
+    extensionFactories: [...(extension ? [extension] : []), pi => {
       // A broken consumer cannot affect the tool or other consumers.
       pi.events.on(channel, () => { throw Error('consumer'); });
       pi.events.on(channel, e => order.push(e.connected ? 'connected' : e.reason));
@@ -64,7 +65,7 @@ async function fixture(t, { listen = true, onRequest = (id, socket) => socket.wr
   });
   const { sessionId } = session;
   return {
-    session, seen, order, faux, errors, connections: () => connections,
+    session, server, seen, order, faux, errors, connections: () => connections,
     on: { sessionId, connected: true },
     off: reason => ({ sessionId, connected: false, reason }),
     run(...steps) {
@@ -114,5 +115,20 @@ for (const how of ['abort', 'dispose']) test(`${how} during a call ends the conn
   if (how === 'abort') await f.session.abort();
   else f.session.dispose();
   await run.catch(e => { if (how === 'abort') throw e; });
+  assert.deepEqual(f.seen, [f.on, f.off('ended')]);
+});
+
+test('a listener that aborts on connection cannot reverse the events for later listeners', { timeout: 10000 }, async t => {
+  let closed;
+  const f = await fixture(t, { extension(pi) {
+    let ctx;
+    pi.on('agent_start', (_, c) => { ctx = c; });
+    pi.events.on(channel, e => { if (e.connected) ctx.abort(); });
+    // The socket must close on abort, not wait for settlement.
+    pi.on('agent_end', () => closed);
+  } });
+  closed = once(f.server, 'fixture:closed');
+  await f.run(call('ping'));
+  assert.deepEqual(f.order, ['connected', 'ended', 'error', 'settled']);
   assert.deepEqual(f.seen, [f.on, f.off('ended')]);
 });

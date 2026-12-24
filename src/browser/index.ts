@@ -23,7 +23,7 @@ const schema = {
 export default function browser(pi: ExtensionAPI) {
   let socket: Socket | undefined, dir: string | undefined, events: number | undefined;
   let sequence = 0;
-  let connected: string | undefined; // Session ID while the helper socket is open.
+  let connected: string | undefined; // Session ID once the open connection is announced.
   const pending = new Map<number, PromiseWithResolvers<string | Buffer>>();
   const temp = (name: string) => join((dir ??= privateDir('browser')), name);
   function emit(data: { sessionId: string; connected: boolean; reason?: 'ended' | 'lost' }) {
@@ -80,8 +80,10 @@ export default function browser(pi: ExtensionAPI) {
     const s = socket = createConnection(schema.socket);
     s.once('connect', () => {
       if (s !== socket) return;
-      connected = sessionId;
       emit({ sessionId, connected: true });
+      // A listener can abort the run. Report the end after every listener sees the start.
+      if (s === socket) connected = sessionId;
+      else emit({ sessionId, connected: false, reason: 'ended' });
     });
     void listen(s);
   }
