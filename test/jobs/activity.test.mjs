@@ -84,7 +84,7 @@ test('discarding a pending notice during shutdown never announces idle', async t
   assert.deepEqual({ status, changes }, { status: { sessionId, busy: true, running: false, visibleCount: 0 }, changes: [] });
 });
 
-test('private snapshots expire together at agent end without affecting logs, branch or the next run', async t => {
+test('private snapshots expire together at settlement without affecting logs, branch or the next run', async t => {
   const f = await setup(t);
   const id = await f.start('printf private', { label: 'build' });
   const { outputFile } = await f.end(id);
@@ -94,6 +94,8 @@ test('private snapshots expire together at agent end without affecting logs, bra
   assert.equal(statSync(list.path).mode & 0o777, 0o400);
   assert.equal(statSync(list.path.slice(0,list.path.lastIndexOf('/'))).mode & 0o777, 0o700);
   await f.emit('agent_end');
+  assert.ok(existsSync(list.path) && existsSync(second.path));
+  await f.emit('agent_settled');
   assert.equal(existsSync(list.path) || existsSync(second.path), false);
   assert.ok(existsSync(outputFile));
   assert.equal((await f.rows()).length, 2);

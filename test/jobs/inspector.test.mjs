@@ -194,6 +194,13 @@ test("process countdown uses existing redraws and wide output pans without re-re
   assert.equal(f.calls.reads.length, 1);
 });
 
+test('a signal does not hide a cleanup failure in the job list', async () => {
+  const f = await fixture(job('Build', { state: 'finished', reason: 'cleanup_error', signal: 'SIGKILL' }));
+  assert.match(f.draw(), /Build +cleanup error/);
+  f.press('enter', 'i');
+  assert.match(f.draw(), /Reason: cleanup_error\nSignal: SIGKILL/);
+});
+
 test('finished jobs expose output errors and notice status but no rearming action', async () => {
   const f = await fixture(job('Build', { state:'finished', endedAt:5000, reason:'signal', signal:'SIGINT',
     wake:'pending', fileError:'disk full', output:'failed' }));

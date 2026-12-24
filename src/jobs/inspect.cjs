@@ -41,7 +41,7 @@ function status(x, theme) {
   const { reason } = x;
   if (reason === "cancelled") return [theme.fg("muted", "○"), "cancelled"];
   if (reason === "timeout") return [theme.fg("warning", "◷"), "timeout"];
-  if (reason?.endsWith("_error") || reason === "signal") return [theme.fg("error", "✗"), x.signal || reason.replace("_", " ")];
+  if (reason?.endsWith("_error") || reason === "signal") return [theme.fg("error", "✗"), reason === "signal" ? x.signal || reason : reason.replace("_", " ")];
   if (live(x)) return [theme.fg("accent", "▶"), x.state];
   if (reason === "completed" || x.exitCode === 0) return [theme.fg("success", "✓"), "done"];
   return [theme.fg("error", "✗"), x.exitCode == null ? "failed" : `exit ${x.exitCode}`];

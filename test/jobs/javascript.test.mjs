@@ -159,6 +159,8 @@ test('a program snapshot survives root settlement but not program cancellation',
   await t.waitFor(() => assert.equal(get().count, 2), { timeout: 5000 });
   const root = await call('processes', {});
   await session.extensionRunner.emit({ type: 'agent_end', messages: [] });
+  assert.ok(existsSync(root.path));
+  await session.extensionRunner.emit({ type: 'agent_settled', messages: [] });
   assert.ok(!existsSync(root.path));
   assert.ok(jobRows(get()).some(row => row.id === job.id));
   await call('stop', job);

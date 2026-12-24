@@ -54,7 +54,7 @@ return { event, result: results[0] }
 | `output` | End of the combined Bash output and error streams, or the formatted JavaScript output and return value. |
 | `outputFile` | Path to the captured log, if available. Code Mode may shorten large values before logging. |
 | `exitCode`, `signal` | Bash exit status or termination signal. A stop or timeout during draining sets `exitCode` to `null`, even if Bash exited successfully. Both are `null` for JavaScript. |
-| `reason` | How the job ended. A JavaScript program normally reports `completed` or `script_error`. |
+| `reason` | How the job ended. JavaScript reports `start_error` for setup failures and `script_error` for execution failures, including failed extension hooks after dispatch. |
 | `truncated` | The `output` preview omits part of the log. |
 | `outputIncomplete` | The log itself may be missing data. |
 | `outputFileError` | Error accessing the log file. |
@@ -134,7 +134,7 @@ Pi validates arguments and runs the hooks installed in the job session. Parent-o
 
 ### Delegation
 
-With [Agents](agents.md#tools-and-delegation) installed, a program inherits its creator’s delegation permissions and depth. The job itself doesn’t consume an agent slot. When the program ends, Pi stops its running and queued subagents. Jobs it launched separately can keep running.
+With [Agents](agents.md#tools-and-delegation) installed, a program inherits its creator’s delegation permissions and depth. Agents with append profiles inherit instructions from the program’s creator at launch, not from a later conversation. The job itself doesn’t consume an agent slot. When the program ends, Pi stops its running and queued subagents. Jobs it launched separately can keep running.
 
 ## Sessions and branches
 
