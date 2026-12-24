@@ -847,7 +847,20 @@ it.each(['running', 'completed'])('never exports a legacy %s record lacking a le
   expect(await t.result(id)).toMatchObject({ id, result: 'answer one', saved: true });
 });
 
-it.each(['deleted', 'empty', 'truncated', 'malformed tail', 'malformed message', 'advanced leaf'])(
+it('recovers the saved leaf before a torn tail without modifying the original', async () => {
+  const t = await setup();
+  const { id } = await t.agent();
+  const file = t.saved().sessionFile!;
+  const damaged = read(file) + '{"type":"message"';
+  await t.restart();
+  writeFileSync(file, damaged);
+  expect(texts(await t.history(id))).toContain('answer one');
+  expect(await t.agent('resume', id)).toMatchObject({ state: 'completed', result: 'answer two' });
+  expect(t.saved().sessionFile).not.toBe(file);
+  expect(read(file)).toEqual(damaged);
+});
+
+it.each(['deleted', 'empty', 'truncated', 'malformed message', 'advanced leaf'])(
   'refuses damaged child sessions (%s) without rewriting or dispatching and reports a new failure', async damage => {
     const t = await setup();
     const { id } = await t.agent();
@@ -857,7 +870,6 @@ it.each(['deleted', 'empty', 'truncated', 'malformed tail', 'malformed message',
     if (damage === 'deleted') rmSync(file);
     if (damage === 'empty') writeFileSync(file, '');
     if (damage === 'truncated') writeFileSync(file, original.slice(0, -20));
-    if (damage === 'malformed tail') writeFileSync(file, original + '{"type":"message"');
     if (damage === 'malformed message') writeFileSync(file, original.replace('"first task"', '???'));
     if (damage === 'advanced leaf') user(SessionManager.open(file), 'unrelated continuation');
     const bytes = () => existsSync(file) ? read(file) : undefined;

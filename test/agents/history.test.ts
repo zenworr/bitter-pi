@@ -155,6 +155,15 @@ it('keeps unedited branch summaries before compaction in both live and saved tra
   expect(live.raw).not.toContain('retained');
 });
 
+it('recovers a saved leaf before a partial final write, but not a missing recorded entry', async () => {
+  const { file, child, jsonl, history } = await savedChild();
+  const leaf = user(child, 'saved');
+  await expect(history(leaf)).rejects.toThrow('ENOENT');
+  await writeFile(file, jsonl() + '\n{"type":"message"');
+  expect((await history(leaf)).rows.map(row => row.text)).toEqual(['saved']);
+  await expect(history('missing')).rejects.toThrow('unavailable');
+});
+
 it("decodes saved UTF-8 across chunks and keeps the final unterminated row", async () => {
   const { file, child, jsonl, history } = await savedChild();
   // Three-byte characters span multiple 256 KiB reads and exceed the write buffer.
