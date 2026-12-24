@@ -54,7 +54,7 @@ for (const [name, register] of Object.entries({ browser, computer })) {
     let tool;
     register({
       on(event, handler) { hooks[event] = handler; },
-      registerTool(definition) { tool = definition; },
+      registerCommand() {}, registerTool(definition) { tool = definition; },
       events: { emit() {} },
     });
     const ctx = { sessionManager: { getSessionId: () => 's' } };
