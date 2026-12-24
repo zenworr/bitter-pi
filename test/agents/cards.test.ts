@@ -1,6 +1,8 @@
-import { initTheme, Theme, ToolExecutionComponent } from '@earendil-works/pi-coding-agent';
+import { DEFAULT_MAX_BYTES, initTheme, Theme, ToolExecutionComponent } from '@earendil-works/pi-coding-agent';
 import { stripTerminalSequences, visibleWidth } from '@earendil-works/pi-tui';
 import { expect, it, vi } from 'vitest';
+import * as tui from '@earendil-works/pi-tui';
+import * as display from '../../src/shared/activity.ts';
 import { processCard } from '../../src/shared/cards.ts';
 
 const theme = { fg: (_: string, s: string) => s };
@@ -165,11 +167,12 @@ it.each([3824, 4096])('previews each earlier answer independently of a %i-charac
 
 it('keeps the log tail and later failures visible in a bounded expanded wait', () => {
   const build = { id: 'j', name: 'Build', state: 'finished', reason: 'exit', exitCode: 0,
-    outputFile: '/tmp/build.log', output: 'START' + '\x1b[31mx'.repeat(4500) + '\n\x1b[32mBuild completed.\x1b[0m' };
+    outputFile: '/tmp/build.log', output: 'START' + '\x1b[31mxxx'.repeat(1500) + '\n\x1b[32mBuild completed.\x1b[0m' };
   const review = { id: 'a', name: 'Review', state: 'completed', result: 'Verdict: ' + 'y'.repeat(8000) };
   const failure = { id: 'b', name: 'Tests', state: 'finished', reason: 'exit', exitCode: 2, output: 'Missing fixture' };
   for (const results of [[build], [build, review, failure]]) {
     const content = [{ type: 'text', text: JSON.stringify({ event: 'ready', results }) }];
+    expect(Buffer.byteLength(content[0].text)).toBeLessThan(DEFAULT_MAX_BYTES - 64);
     const card = processCard('wait').renderResult!({ content } as never, { expanded: true } as never, theme as never, {} as never);
     for (const width of [20, 40, 100]) {
       const lines = card.render(width);
@@ -181,6 +184,36 @@ it('keeps the log tail and later failures visible in a bounded expanded wait', (
       if (results.length > 1) expect(text).toMatch(/Verdict:y+…Tests·exit2ID:bMissingfixture/);
     }
   }
+});
+
+it('bounds answer sanitizing and never shows a hyperlink target across a preview cut', () => {
+  const make: typeof import('../../src/shared/cards.cjs') = display.fresh('./cards.cjs');
+  const plain = vi.fn(display.plain), strip = vi.fn(stripTerminalSequences);
+  const tool = make({ ...tui, stripTerminalSequences: strip }, { ...display, plain }).processCard('wait');
+  const result = 'Start \x1b(BFinding: ' + 'x'.repeat(4000) + '\x1b]8;;private-' + 'y'.repeat(20000) + '\x07link';
+  const content = [{ type: 'text', text: JSON.stringify({ event: 'ready', results: [{ id: 'a', result }] }) }];
+  const card = tool.renderResult!({ content } as never, { expanded: true } as never, theme as never, {} as never);
+  expect(card.render(80).join('').replace(/\s/g, '')).toMatch(/Finding:x+…$/);
+  expect(plain).toHaveBeenCalled();
+  expect([...plain.mock.calls, ...strip.mock.calls].every(([s]) => String(s).length <= 4096)).toBe(true);
+});
+
+it('does not let an unfinished log escape hide another job', () => {
+  const results = [
+    { id: 'a', state: 'finished', output: 'before\x1b]0;title\nCause' },
+    { id: 'b', state: 'error', error: 'Important failure' },
+    { id: 'c', state: 'finished', output: '\x07after' },
+  ];
+  expect(draw('wait', {}, { event: 'ready', results }).expanded).toMatch(/Cause[\s\S]*Important failure/);
+});
+
+it('shares the preview between verbose errors and later failed jobs', () => {
+  const results = [
+    { id: 'a', state: 'error', error: 'First: ' + 'x'.repeat(4200), outputFileError: 'Disk full' },
+    { id: 'b', name: 'Tests', state: 'finished', reason: 'exit', exitCode: 2, output: 'Missing fixture' },
+  ];
+  const { expanded } = draw('wait', {}, { event: 'ready', results });
+  expect(expanded.replace(/\s/g, '')).toMatch(/First:x+…DiskfullTests·exit2ID:bMissingfixture/);
 });
 
 it('leaves room for diagnostics when other processes have little or no output', () => {

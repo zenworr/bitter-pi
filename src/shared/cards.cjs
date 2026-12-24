@@ -172,26 +172,53 @@ module.exports = function cards(tui, display) {
     if (!expanded) return title;
     // Reserve room for later outcomes before a verbose job takes the whole
     // preview. Logs end with diagnostics; agent answers start with the answer.
-    let answers = '', room = 4096;
-    const sections = [];
+    let answers = '', room = 4096, needed = 0;
+    /** @type {string[]} */ const lines = [];
+    /** @type {{ index: number, log: boolean }[]} */ const previews = [];
+    /** @param {unknown} value @param {boolean} [log] */
+    function add(value, log = false) {
+      if (!value || typeof value !== 'string') return;
+      // Job output is already byte-capped. Strip codes before taking its tail;
+      // an answer can be arbitrarily long, so only inspect its prefix.
+      const cut = !log && value.length > 4096;
+      let text = cut ? value.slice(0, 4096) : value;
+      if (text.includes('\x1b')) {
+        // Don't expose a cut hyperlink target or let an escape in one field
+        // swallow later results when the joined preview is sanitized.
+        text = tui.stripTerminalSequences(text);
+        if (cut) text = text.replace(/\x1b(?:[\]P^_X][^]*|\[[0-?]*)?$/u, '');
+        text = text.replaceAll('\x1b', ' ');
+      }
+      if (cut) text += '…';
+      if (!text) return;
+      room--; // newline
+      needed += text.length;
+      previews.push({ index: lines.length, log });
+      lines.push(text);
+    }
     for (const r of rows) {
       if (r.earlierAnswers) answers += '\n\n' + (rows.length > 1 ? details(r) + '\n' : '') + earlier(r);
       if (room < 0) continue;
-      const head = (rows.length > 1 ? '\n\n' : '\n') +
-        [rows.length > 1 && outcome(r), details(r), r.error, r.outputFileError, r.outputFile && 'Log: ' + r.outputFile]
-          .filter(Boolean).join('\n');
-      const text = plain(r.result || r.output);
-      room -= head.length + (text ? 1 : 0);
-      sections.push({ head, text, log: !!r.output });
+      const head = [rows.length > 1 && '\n' + outcome(r), details(r), r.outputFile && 'Log: ' + preview(r.outputFile)]
+        .filter(Boolean).join('\n');
+      room -= head.length + 1;
+      lines.push(head);
+      add(r.error);
+      add(r.outputFileError);
+      add(r.result);
+      add(r.output, true);
     }
     // Fit short bodies first so they leave their unused space to longer ones.
-    const previews = sections.filter(s => s.text).sort((a, b) => a.text.length - b.text.length);
-    for (const [i, s] of previews.entries()) {
-      const n = Math.max(1, Math.floor(room / (previews.length - i)));
-      if (s.text.length > n) s.text = s.log ? '…' + s.text.slice(s.text.length - n + 1) : s.text.slice(0, n - 1) + '…';
-      room -= s.text.length;
+    if (needed > room) {
+      previews.sort((a, b) => lines[a.index].length - lines[b.index].length);
+      for (const [i, { index, log }] of previews.entries()) {
+        const n = Math.max(1, Math.floor(room / (previews.length - i)));
+        const text = lines[index];
+        if (text.length > n) lines[index] = log ? '…' + text.slice(text.length - n + 1) : text.slice(0, n - 1) + '…';
+        room -= lines[index].length;
+      }
     }
-    const body = sections.map(({ head, text }) => text ? head + '\n' + text : head).join('');
+    const body = lines.length ? '\n' + lines.join('\n') : '';
     return title + preview(body || (value.details ? '\n' + value.details : '')) + answers;
   }
 
