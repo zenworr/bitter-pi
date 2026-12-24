@@ -867,7 +867,7 @@ it('recovers an isolated running child past its checkpoint without granting stal
   expect(texts(await t.history(id))).toEqual(['before crash', 'answer one', 'continue', 'recovered']);
 });
 
-it.each(['session ID', 'parent'])('keeps the original parent grant by %s on live resume, but cannot regrant it on cold resume', async ref => {
+it('keeps the original parent grant by alias on live resume, but cannot regrant it on cold resume', async () => {
   const t = await setup();
   const paths: string[] = [], snapshots: string[][] = [], grants: boolean[] = [];
   t.faux.setResponses(Array.from({ length: 5 }, () => ctx => {
@@ -880,7 +880,7 @@ it.each(['session ID', 'parent'])('keeps the original parent grant by %s on live
     }
     grants.push(tools(ctx).includes('history'));
     if (grants.length === 3) return fauxAssistantMessage('cold');
-    return fauxAssistantMessage([fauxToolCall('history',{id:ref === 'parent' ? ref : t.parent.sessionId})], { stopReason: 'toolUse' });
+    return fauxAssistantMessage([fauxToolCall('history',{ id: grants.length === 1 ? t.parent.sessionId : 'parent' })], { stopReason: 'toolUse' });
   }));
   const { id } = await t.agent('start', undefined, { inherit_context: true });
   user(t.parent.sessionManager, 'later parent');

@@ -40,6 +40,7 @@ it('delivers mail posted during a child reply gate exactly once before completio
   } finally { gate.resolve(); await done; }
   expect(job.error).toBeUndefined();
   expect(job.result).toBe('received');
-  // Mail can miss the tool-result checkpoint, but must reach the child before it settles.
-  expect(deliveries.filter(Boolean)).toEqual([1]);
+  // The tool-result inbox check precedes the gate. Late mail may cost one more
+  // request, but must arrive exactly once before the child settles.
+  expect([[0, 1], [0, 0, 1]]).toContainEqual(deliveries);
 });
