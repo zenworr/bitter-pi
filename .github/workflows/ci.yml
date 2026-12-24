@@ -28,6 +28,8 @@ jobs:
       - run: npm ci --ignore-scripts
       - name: Check locked Pi
         run: npm run check
+      - run: node --test test/shared/connect-live.mjs
+        timeout-minutes: 2
       - run: python3 -W error test/browser/host.py
         timeout-minutes: 2
       - name: Browser helper on Python 3.9.6
