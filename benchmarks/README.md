@@ -3,7 +3,7 @@
 - [Everyday work](#stock-pi-vs-bitter-pi): how much time and memory do all nine extensions add?
 - [Stress tests](#stress-tests): can you keep typing while 1,000 subagents and 240 jobs run? What happens when Pi processes a million browser events or compacts the same session 128 times?
 
-We ran Pi 1.11.0 and Bitter Pi 1.5.0 on CachyOS with Node.js 24.22.3, a Core i7-13700K (24 threads) and 32 GiB of RAM. Both setups used Code Mode and scripted model replies.
+We ran Pi 1.11.0 and Bitter Pi 1.5.0, which had nine extensions, on CachyOS with Node.js 24.22.3, a Core i7-13700K (24 threads) and 32 GiB of RAM. Both setups used Code Mode and scripted model replies.
 
 ## Stock Pi vs. Bitter Pi
 
@@ -110,15 +110,26 @@ For a quick check, run `npm run bench:terminal -- smoke` (six agents and eight j
 
 ### With pi-extcheck
 
-The scenarios in [`extcheck`](../extcheck) run the same workload through `pi-extcheck`, which also looks for passes over the session history, errors and constant redraws. `agents` compares 6 with 60 subagents. `stress` is the full load and needs 9 GiB of free memory and disk.
+The scenarios in [`extcheck`](../extcheck) run the same workload through `pi-extcheck`, which also looks for passes over the session history, errors and constant redraws. `agents` compares 6 with 35 subagents. `stress` is the full load and needs 9 GiB of free memory and disk.
 
 ```sh
 pi-extcheck . --scenario agents
 TMPDIR=/var/tmp pi-extcheck . --scenario stress
 ```
 
-CI still uses the terminal test.
+#### Typing during a run
+
+Here are two passing `pi-extcheck` runs with Pi 1.11.0. Each cell shows the typical delay and the longest block in milliseconds. These are different workloads on different hosts, not a speed comparison.
+
+| Scenario | Before | During | After |
+| --- | ---: | ---: | ---: |
+| `agents` · 35 subagents, 37 jobs | 1.7 (44) | 6.8 (417) | 1.9 (39) |
+| `stress` · 1,000 subagents, 240 jobs | 1.5 (37) | 2.5 (3,700) | 1.5 (37) |
+
+`agents` ran three rounds on a shared Debian container (Core i7-9700T, Node 24.22.3). `stress` ran one round on a GitHub-hosted Ubuntu 22.04 runner (four CPUs, Node 24.24.0). Pi took 18.04 s to start and 39.77 s to finish the work, peaking at 5,280 MiB. The **3.7-second pause** passed because the [limit during the burst](../extcheck/stress.ts) is 4.5 seconds. Afterward the limit drops to 500 ms.
 
 ### What CI checks
 
 [CI](../.github/workflows/ci.yml) runs both terminal tests with the 8 GiB setting. It checks startup, foreground turns, CPU time, memory and screen updates against stock Pi on the same runner. The stress test has separate [limits](processes/terminal.py) for completion time, responsiveness and memory. It verifies results and checks for leftover files, workers and open descriptors. CI also runs the checkpoint and Browser tests.
+
+CI also runs the [`pi-extcheck` scenarios](../extcheck/README.md#in-ci) and checks that they notice known regressions. Pull requests run `agents`. Daily and manual runs add `stress` and the other slow scenarios, each on a separate runner.
