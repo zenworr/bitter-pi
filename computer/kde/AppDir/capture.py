@@ -2,6 +2,7 @@
 import base64
 import json
 import os
+import socket
 import sys
 
 import gi
@@ -17,6 +18,7 @@ if __name__ != '__main__':
 
     # Allow another capture during a stall without starting a process for every queued request.
     slots = asyncio.Semaphore(2)
+    workers = {}
 
 
 async def capture(portal, check, source=None, region=None, size=None, format='png'):
@@ -41,7 +43,7 @@ async def take_frame(portal, check, source, region, size, format):
         None, 0, -1, None))
     fd = fds.get(reply.unpack()[0])
     try:
-        data, view = await frame(fd, source, portal.streams[source]['size'], region, size, format)
+        data, view = await frame(portal, fd, source, portal.streams[source]['size'], region, size, format)
     finally:
         os.close(fd)
     # A layout change or lock ends the session, so this view cannot outlive its geometry.
@@ -57,24 +59,68 @@ def rgb_pipeline(source):
                             'appsink name=sink wait-on-eos=false sync=false')
 
 
-async def frame(fd, source, logical, region, size, format):
-    # PipeWire can block even in set_state(NULL). A process lets Off stop it without
-    # waiting on GStreamer or closing a descriptor still in use by another thread.
-    launcher = Gio.SubprocessLauncher.new(Gio.SubprocessFlags.STDIN_PIPE | Gio.SubprocessFlags.STDOUT_PIPE)
-    launcher.take_fd(os.dup(fd), 3)
+class Worker:
+    # PipeWire can block even in set_state(NULL). Reuse Python and Gst, never the
+    # remote or pipeline. One outstanding request per process; cancel kills it.
+    def __init__(self):
+        self.busy = False
+        self.channel, child = socket.socketpair()
+        self.channel.setblocking(False)
+        launcher = Gio.SubprocessLauncher.new(Gio.SubprocessFlags.NONE)
+        launcher.take_fd(child.detach(), 3)
+        try:
+            self.process = launcher.spawnv([sys.executable, '-I', __file__, str(os.getpid())])
+        except BaseException:
+            self.channel.close()
+            raise
+        finally:
+            launcher.close()
+
+    def stop(self):
+        self.process.force_exit()
+        self.channel.close()
+
+    async def request(self, fd, args):
+        loop = asyncio.get_running_loop()
+        # A separate reply socket gives every request its own EOF boundary.
+        client, child = socket.socketpair()
+        with client, child:
+            client.setblocking(False)
+            socket.send_fds(self.channel, [b'!'], [fd, child.fileno()])
+            child.close()
+            await loop.sock_sendall(client, json.dumps(args).encode())
+            client.shutdown(socket.SHUT_WR)
+            output = bytearray()
+            while chunk := await loop.sock_recv(client, 256 * 1024):
+                output.extend(chunk)
+        if not output:
+            raise RuntimeError('Capture process stopped unexpectedly')
+        result = json.loads(output)
+        if isinstance(result, str):
+            raise RuntimeError(result)
+        return result
+
+
+def stop_capture(portal):
+    for worker in workers.pop(portal, ()):
+        worker.stop()
+
+
+async def frame(portal, fd, source, logical, region, size, format):
+    pool = workers.setdefault(portal, set())
+    worker = next((w for w in pool if not w.busy), None)
+    if worker is None:
+        worker = Worker()
+        pool.add(worker)
+    worker.busy = True
     try:
-        process = launcher.spawnv([sys.executable, '-I', __file__, str(os.getpid())])
-    finally:
-        launcher.close()
-    try:
-        args = json.dumps([source, logical, region, size, format])
-        _, output, _ = await pending(process.communicate_utf8_async(args, None))
+        return await worker.request(fd, [source, logical, region, size, format])
     except BaseException:
-        process.force_exit()
+        pool.discard(worker)
+        worker.stop()
         raise
-    if not process.get_successful():
-        raise RuntimeError(output or 'Capture process stopped unexpectedly')
-    return json.loads(output)
+    finally:
+        worker.busy = False
 
 
 def read_frame(pipeline):
@@ -94,7 +140,14 @@ def read_frame(pipeline):
         stride = layout.stride[0]
         # Own the RGB bytes after releasing the sample and stopping the pipeline.
         length = (info.height - 1) * stride + info.width * 3
-        data = GLib.Bytes.new(buffer.extract_dup(layout.offset[0], length))
+        ok, mapping = buffer.map(Gst.MapFlags.READ)
+        if not ok:
+            raise RuntimeError('Cannot map captured frame')
+        try:
+            offset = layout.offset[0]
+            data = GLib.Bytes.new(bytes(mapping.data[offset:offset + length]))
+        finally:
+            buffer.unmap(mapping)
         return GdkPixbuf.Pixbuf.new_from_bytes(data, GdkPixbuf.Colorspace.RGB, False, 8,
                                                info.width, info.height, stride)
     finally:
@@ -125,6 +178,16 @@ def image(pixels, logical, region, size, format):
         'logical': [x * width / w, y * height / h, cw * width / w, ch * height / h]}
 
 
+def serve(client, fd):
+    try:
+        with client.makefile('rb') as request:
+            source, logical, region, size, format = json.load(request)
+        pixels = read_frame(rgb_pipeline(f'pipewiresrc fd={fd} path={int(source)}'))
+    finally:
+        os.close(fd)
+    client.sendall(json.dumps(image(pixels, logical, region, size, format)).encode())
+
+
 if __name__ == '__main__':
     import ctypes
     import signal
@@ -132,13 +195,18 @@ if __name__ == '__main__':
     # Linux PR_SET_PDEATHSIG. Check for a parent exit before prctl took effect too.
     if ctypes.CDLL(None).prctl(1, signal.SIGKILL, 0, 0, 0) or os.getppid() != int(sys.argv[1]):
         sys.exit(1)
-    try:
-        source, logical, region, size, format = json.load(sys.stdin)
-        gi.require_version('Gst', '1.0')
-        from gi.repository import Gst
-        Gst.init(None)
-        pixels = read_frame(rgb_pipeline(f'pipewiresrc fd=3 path={int(source)}'))
-        json.dump(image(pixels, logical, region, size, format), sys.stdout)
-    except Exception as error:
-        sys.stdout.write(str(error))
-        sys.exit(1)
+    gi.require_version('Gst', '1.0')
+    from gi.repository import Gst
+    Gst.init(None)
+    with socket.socket(fileno=3) as channel:
+        while True:
+            message, fds, _, _ = socket.recv_fds(channel, 1, 2, socket.MSG_CMSG_CLOEXEC)
+            if not message:
+                break
+            remote, reply = fds
+            with socket.socket(fileno=reply) as client:
+                try:
+                    serve(client, remote)
+                except Exception as error:
+                    client.sendall(json.dumps(str(error)).encode())
+                    sys.exit(1)

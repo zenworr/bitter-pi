@@ -9,7 +9,7 @@ from gi.repository import Gio, GLib
 from access import Refused
 from atspi import Atspi
 from bus import DESKTOP, LOCK, LOCK_PATH, PROPS, REMOTE, ROOT, SCREEN, call, pending
-from capture import capture
+from capture import capture, stop_capture
 from input import Input
 
 APP = 'io.github.zenworr.BitterComputer'
@@ -31,6 +31,7 @@ class Portal:
         self.input = Input(self)
 
     def close(self):
+        stop_capture(self)
         if self.bus is None or self.bus.is_closed():
             return
         self.input.release()

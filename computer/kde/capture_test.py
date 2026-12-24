@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import socket
 import sys
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -13,7 +14,8 @@ import gi.events
 
 sys.path.insert(0, sys.argv.pop(1) if len(sys.argv) > 1 else str(Path(__file__).parent / 'AppDir'))
 from bus import Failure
-from capture import capture, frame, image, read_frame, rgb_pipeline
+from capture import __file__ as capture_script
+from capture import capture, frame, image, read_frame, rgb_pipeline, stop_capture
 from gi.repository import GdkPixbuf, GLib
 
 try:
@@ -70,7 +72,8 @@ class Watchdog(unittest.IsolatedAsyncioTestCase):
         portal.bus.call_with_unix_fd_list.side_effect = [opening, ready, ready]
         descriptors = []
 
-        async def stalled(fd, *args):
+        async def stalled(owner, fd, *args):
+            self.assertIs(owner, portal)
             descriptors.append(fd)
             if len(descriptors) == 1:
                 await reading
@@ -113,6 +116,40 @@ class Frames(unittest.TestCase):
             start = y * decoded.get_rowstride()
             self.assertEqual(decoded.get_pixels()[start:start + len(row)], row)
 
+    def test_reuses_child_but_not_the_frame_or_remote(self):
+        if not Gst.ElementFactory.find('videotestsrc'):
+            self.skipTest('GStreamer test source is not installed')
+        with TemporaryDirectory() as directory:
+            script = Path(directory) / 'capture.py'
+            code = Path(capture_script).read_text()
+            code = code.replace('pipewiresrc fd={fd} path={int(source)}', 'videotestsrc pattern={int(source)}')
+            script.write_text(code.replace("'frame': [w, h]", "'pid': os.getpid(), 'frame': [w, h]"))
+            with patch('capture.__file__', str(script)), \
+                    asyncio.Runner(loop_factory=lambda: gi.events.GLibEventLoop(GLib.MainContext.default())) as runner:
+                runner.run(asyncio.wait_for(self.reuse(), 5))
+
+    async def reuse(self):
+        pids = set()
+        portal = Mock()
+        try:
+            for source, color in [(4, b'\xff\x00\x00'), (6, b'\x00\x00\xff')]:  # red, blue
+                client, peer = socket.socketpair()
+                with client, peer:
+                    peer.setblocking(False)
+                    data, view = await frame(portal, client.fileno(), source, [320, 240], None, None, 'png')
+                    pids.add(view['pid'])
+                    self.assertEqual(decode(data).get_pixels()[:3], color)
+                    client.close()
+                    self.assertEqual(await asyncio.get_running_loop().sock_recv(peer, 1), b'')
+            self.assertEqual(len(pids), 1)
+            self.assertNotIn(os.getpid(), pids)
+            process = Path(f'/proc/{pids.pop()}')
+            self.assertTrue(process.exists())
+        finally:
+            stop_capture(portal)
+        while process.exists():
+            await asyncio.sleep(.01)
+
     def test_disconnect_during_pipewire_startup(self):
         if not Gst.ElementFactory.find('pipewiresrc'):
             self.skipTest('GStreamer PipeWire plugin is not installed')
@@ -124,7 +161,9 @@ class Frames(unittest.TestCase):
         client, peer = socket.socketpair()
         with client, peer:
             peer.setblocking(False)
-            task = asyncio.create_task(frame(client.fileno(), 42, [640, 480], None, None, 'png'))
+            portal = Mock()
+            self.addCleanup(stop_capture, portal)
+            task = asyncio.create_task(frame(portal, client.fileno(), 42, [640, 480], None, None, 'png'))
             # Never answer the PipeWire handshake. Off and connection_lost both cancel.
             self.assertTrue(await loop.sock_recv(peer, 65536))
             client.close()
