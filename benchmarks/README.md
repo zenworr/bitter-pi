@@ -130,6 +130,10 @@ These `pi-extcheck` runs used Pi 1.11.0 and Node 24.24.0 on GitHub-hosted Ubuntu
 
 ### What CI checks
 
+For each of the normal and big sessions, CI starts three pairs with empty TypeScript caches, alternating which setup goes first. It reports each difference and flags overhead above the one-second target. The check fails if the median paired overhead exceeds 1.1 seconds. The extra 100 ms allows for variation on hosted runners; any single cold start above 35 seconds still fails. The five warm launches, the 4.12 GB session and the stress test keep their own budgets.
+
+Pull requests test macOS on Intel. Pushes to `main` and manual runs also require Apple silicon. Before release, run the full CI workflow manually on the candidate commit and require a successful `integration` result, including both Macs and the slow scenarios.
+
 [CI](../.github/workflows/ci.yml) runs both terminal tests with the 8 GiB setting. It checks startup, foreground turns, CPU time, memory and screen updates against stock Pi on the same runner. The stress test has separate [limits](processes/terminal.py) for completion time, responsiveness and memory. It verifies results and checks for leftover files, workers and open descriptors. CI also runs the checkpoint and Browser tests.
 
 CI also runs the [`pi-extcheck` scenarios](../extcheck/README.md#in-ci) and checks that they notice known regressions. Pull requests run `agents`. Daily and manual runs add `stress` and the other slow scenarios, each on a separate runner.
