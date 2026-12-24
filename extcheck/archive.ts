@@ -18,7 +18,7 @@ let snapshot: string;
 export default {
   session: 0,
   pi: { env: {
-    CLAUDE_CONFIG_DIR: '$PROJECT/claude', CODEX_HOME: '$PROJECT/codex',
+    PI_CODING_AGENT_SESSION_DIR: '', CLAUDE_CONFIG_DIR: '$PROJECT/claude', CODEX_HOME: '$PROJECT/codex',
     XDG_CONFIG_HOME: '$PROJECT', XDG_CACHE_HOME: '$PROJECT/cache', XDG_DATA_HOME: '$PROJECT/data',
   } },
   files: () => ({

@@ -9,27 +9,32 @@ import { Type } from 'typebox';
 import { transcriptCard } from '../shared/activity.ts';
 
 type View = { path: string; count: number };
+type Export = { work: string; worker?: Worker };
 const remove = (path: string) => rm(path, { recursive: true, force: true });
 
 export default function archive(pi: ExtensionAPI) {
-  const active = new Set<string>();
+  const active = new Set<Export>();
   let generation = 0;
   const reset = async () => {
     generation++;
-    const paths = [...active];
+    const exports = [...active];
     active.clear();
-    await Promise.all(paths.map(remove));
+    await Promise.all(exports.map(async ({ work, worker }) => {
+      // A running worker holds the shared refresh lock and writes to this directory.
+      await worker?.terminate();
+      await remove(work);
+    }));
   };
   onSessionClose(pi, reset);
   pi.on('session_tree', reset);
-  pi.on('agent_end', reset);
+  // agent_end also fires before an automatic retry or queued message continues the run.
+  pi.on('agent_settled', reset);
   pi.registerTool({
     ...transcriptCard('Archive'),
     name: 'archive',
     label: 'Global history',
-    promptGuidelines: ['Archive result paths expire at the end of the run.'],
     description:
-      'Export saved conversations across projects to a read-only JSONL file. Returns path and count. Without session: user and assistant text, session (host:source:id), source, timestamp and role.',
+      'Export saved conversations across projects to a read-only JSONL file. Omits excluded and recognized subagent sessions. Returns path and count. File expires at run end. Without session: user and assistant text, session (host:source:id), source, timestamp and role.',
     parameters: Type.Object({
       session: Type.Optional(
         Type.String({
@@ -42,7 +47,10 @@ export default function archive(pi: ExtensionAPI) {
     async execute(_call, { session }, signal, _update, ctx) {
       signal?.throwIfAborted();
       const started = generation;
-      const cache = join(process.env.XDG_CACHE_HOME || join(homedir(), '.cache'), 'pi-global-memory');
+      // Capture the profile before awaiting. Worker homedir() still reads the parent environment.
+      const env = { ...process.env };
+      const home = homedir();
+      const cache = join(env.XDG_CACHE_HOME || join(home, '.cache'), 'pi-global-memory');
       await mkdir(cache, { recursive: true, mode: 0o700 });
       const work = await mkdtemp(join(cache, 'read-'));
       // A reset during the awaits above couldn't see this directory.
@@ -50,23 +58,30 @@ export default function archive(pi: ExtensionAPI) {
         await remove(work);
         throw Error('Archive request expired.');
       }
-      active.add(work);
+      const current: Export = { work };
+      active.add(current);
       try {
+        signal?.throwIfAborted();
         const worker = new Worker(new URL('./worker.mjs', import.meta.url), {
-          workerData: { work, session },
+          env,
+          workerData: { work, session, home },
           execArgv: [],
         });
+        current.worker = worker;
         let result: View;
         try {
           const stopped = new AbortController();
-          worker.once('exit', () => stopped.abort());
+          worker.once('exit', () => {
+            current.worker = undefined;
+            stopped.abort();
+          });
           const wait = signal ? AbortSignal.any([signal, stopped.signal]) : stopped.signal;
           [result] = await once(worker, 'message', { signal: wait });
         } finally {
-          await worker.terminate();
+          await current.worker?.terminate();
         }
         signal?.throwIfAborted();
-        if (!active.has(work)) throw Error('Archive request expired.');
+        if (!active.has(current)) throw Error('Archive request expired.');
         pi.events.emit('bitter-pi:archive:exported', {
           sessionId: ctx.sessionManager.getSessionId(), source: session ? 'session' : 'index', count: result.count,
         });
@@ -76,7 +91,7 @@ export default function archive(pi: ExtensionAPI) {
           structuredContent: result,
         };
       } catch (error) {
-        active.delete(work);
+        if (!active.delete(current)) throw Error('Archive request expired.');
         await remove(work);
         throw error;
       }

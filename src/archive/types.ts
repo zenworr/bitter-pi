@@ -45,7 +45,7 @@ export type Input = {
 export type Saved = Input & { version: string; offset: number; size: number; count: number }
   & ({ crc: number; id: string } | { crc?: undefined });
 export type Local = { host: string; policy?: string; inputs: Saved[]; count: number };
-export type Combined = { local: string; peer: string; count: number };
+export type Combined = { local: string; peer: string; peerCount: number };
 export type Meta = { stamp: string; version: number };
 export type Snapshot = { fd: number; size: number; crc: number };
 export type ExcludeRow = (source: string, id: string, title?: string | null) => boolean;

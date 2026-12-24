@@ -9,6 +9,7 @@ import {
   readdirSync,
   realpathSync,
   renameSync,
+  rmSync,
   statSync,
   writeFileSync,
   writeSync,
@@ -89,8 +90,9 @@ function stamp(path, published = false) {
 }
 
 // A writer can be partway through its final record. Keep a complete unterminated line.
-/** @param {Buffer} buffer @param {Snapshot} file */
-function* lines(buffer, file, offset = 0) {
+// A peer is a completed export: copy the bytes we validate, including empty or partial lines.
+/** @param {Buffer} buffer @param {Snapshot} file @param {number} [peerOutput] */
+function* lines(buffer, file, offset = 0, peerOutput) {
   const { fd, size: limit } = file;
   let rest = [];
   for (;;) {
@@ -102,6 +104,7 @@ function* lines(buffer, file, offset = 0) {
     if (!n) {
       if (rest.length) {
         const final = Buffer.concat(rest);
+        if (peerOutput !== undefined) { yield final; return; }
         try {
           JSON.parse(final.toString());
         } catch {
@@ -112,7 +115,8 @@ function* lines(buffer, file, offset = 0) {
       return;
     }
     const chunk = buffer.subarray(0, n);
-    file.crc = crc32(chunk, file.crc);
+    if (peerOutput !== undefined) write(peerOutput, chunk);
+    else file.crc = crc32(chunk, file.crc);
     let start = 0,
       end;
     while ((end = chunk.indexOf(10, start)) !== -1) {
@@ -122,7 +126,7 @@ function* lines(buffer, file, offset = 0) {
         line = Buffer.concat(rest);
         rest = [];
       }
-      if (line.length) yield line;
+      if (line.length || peerOutput !== undefined) yield line;
       start = end + 1;
     }
     if (start < n) rest.push(Buffer.from(chunk.subarray(start)));
@@ -132,10 +136,11 @@ function* lines(buffer, file, offset = 0) {
 // A rule that cannot match would silently export what it was meant to hide.
 /** @param {unknown} rules @returns {{ sessions: string[]; labels: string[] }} */
 function checked(rules) {
-  const { sessions = [], labels = [], ...rest } = /** @type {Record<string, unknown>} */ (rules ?? { rules });
+  if (!rules || typeof rules !== 'object' || Array.isArray(rules)) throw Error('Invalid exclude.json: expected an object.');
+  const { sessions = [], labels = [], ...rest } = /** @type {Record<string, unknown>} */ (rules);
   /** @param {unknown} list */
   const strings = (list) => Array.isArray(list) && list.every((x) => typeof x === 'string');
-  if (typeof rules !== 'object' || Array.isArray(rules) || Object.keys(rest).length || !strings(sessions) || !strings(labels))
+  if (Object.keys(rest).length || !strings(sessions) || !strings(labels))
     throw Error('Invalid exclude.json: expected an object with only "sessions" and "labels", each an array of strings.');
   const ids = /** @type {string[]} */ (sessions);
   if (!ids.every((id) => /^(?:[^:]+:)?(?:pi|claude|codex|opencode):./s.test(id)))
@@ -545,17 +550,19 @@ export function materialize(roots, work, session) {
   try {
     let count = 0, damaged;
     for (const input of candidates(roots, /** @type {Source} */ (source), id)) {
+      let result;
       try {
-        const result = render(input, host, out, buffer, batch, excluded, id);
-        if (!result.count) continue;
-        if (count) throw Error('Ambiguous ' + source + ' session ID: ' + id);
-        count = result.count;
+        result = render(input, host, out, buffer, batch, excluded, id);
       } catch (e) {
         const error = unreadable(input, e);
         if (input.id || !(e instanceof SyntaxError)) throw error;
         // Without an ID this may be unrelated. Report it only if nothing matches.
         damaged ??= error;
+        continue;
       }
+      if (!result.count) continue;
+      if (count) throw Error('Ambiguous ' + source + ' session ID: ' + id);
+      count = result.count;
     }
     if (!count) throw damaged ?? Error('Session not found.');
     return { path, count };
@@ -570,9 +577,20 @@ export function materialize(roots, work, session) {
 /** @overload @param {Roots} roots @param {string} work @param {false} [includePeer] @returns {Local & Meta} */
 /** @param {Roots} roots @param {string} work */
 export function refresh(roots, work, includePeer = false) {
-  const lock = new DatabaseSync(join(roots.cache, 'refresh.lock'), { timeout: 30000 });
+  const lock = new DatabaseSync(join(roots.cache, 'refresh.lock'));
   try {
-    lock.exec('BEGIN IMMEDIATE');
+    // SQLite's busy timeout blocks worker termination. Wait only for admission,
+    // never replay any part of a refresh.
+    const wait = new Int32Array(new SharedArrayBuffer(4));
+    for (;;) {
+      try {
+        lock.exec('BEGIN IMMEDIATE');
+        break;
+      } catch (e) {
+        if (!(e instanceof Error && 'errcode' in e && e.errcode === 5)) throw e; // SQLITE_BUSY
+        Atomics.wait(wait, 0, 0, 10);
+      }
+    }
     const index = local(roots, work);
     if (!includePeer) return index;
     const result = combinedView(roots, work, index);
@@ -588,16 +606,21 @@ export function refresh(roots, work, includePeer = false) {
 function combinedView(roots, work, index) {
   const localPath = join(roots.cache, 'local.jsonl'),
     peer = join(roots.cache, 'peer.jsonl');
-  let other = stamp(peer);
-  if (!other) return { path: localPath, count: index.count };
   const path = join(roots.cache, 'global.jsonl'),
     temp = join(work, 'global.jsonl');
-  const combined = readIndex(path);
-  if (combined && 'local' in combined && combined.local === index.stamp && combined.peer === other)
-    return { path, count: combined.count };
+  let other = stamp(peer);
+  if (!other) {
+    rmSync(path, { force: true });
+    rmSync(path + '.meta', { force: true });
+    return { path: localPath, count: index.count };
+  }
+  const cached = readIndex(path);
+  const combined = cached && 'local' in cached ? cached : undefined;
+  if (combined?.local === index.stamp && combined.peer === other)
+    return { path, count: index.count + combined.peerCount };
   const buffer = Buffer.allocUnsafe(512 * 1024);
   const out = openSync(temp, 'wx', 0o400);
-  let count = index.count;
+  let peerCount = 0;
   try {
     const from = openSync(localPath, 'r');
     try {
@@ -609,20 +632,28 @@ function combinedView(roots, work, index) {
     try {
       // An atomic peer replacement can race the cache lookup above.
       other = stamp(remote);
-      let unterminated = false;
-      for (let n; (n = readSync(remote, buffer)); ) {
-        const part = buffer.subarray(0, n);
-        write(out, part);
-        for (let i = part.indexOf(10); i !== -1; i = part.indexOf(10, i + 1)) count++;
-        unterminated = part[n - 1] !== 10;
+      const size = Number(other.split(':')[2]);
+      if (combined?.peer === other) {
+        copy(remote, out, buffer, 0, size);
+        peerCount = combined.peerCount;
+      } else {
+        const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+        for (const line of lines(buffer, { fd: remote, size, crc: 0 }, 0, out)) {
+          try {
+            JSON.parse(utf8.decode(line));
+          } catch {
+            throw Error('Invalid peer.jsonl row ' + (peerCount + 1) + '.');
+          }
+          peerCount++;
+        }
       }
-      if (unterminated) count++;
+      if (stamp(remote) !== other) throw Error('peer.jsonl changed during refresh.');
     } finally {
       closeSync(remote);
     }
   } finally {
     closeSync(out);
   }
-  publish(temp, path, { local: index.stamp, peer: other, count });
-  return { path, count };
+  publish(temp, path, { local: index.stamp, peer: other, peerCount });
+  return { path, count: index.count + peerCount };
 }

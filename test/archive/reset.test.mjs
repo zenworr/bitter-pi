@@ -1,8 +1,11 @@
 // A run can end while the tool is still creating its private directory.
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { once } from 'node:events';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { setTimeout as sleep } from 'node:timers/promises';
 import test, { after } from 'node:test';
 
 // Redirect every location Archive can read or write, and nothing else. Assign to
@@ -13,7 +16,7 @@ const roots = {
   XDG_CACHE_HOME: join(home, 'cache'), XDG_CONFIG_HOME: join(home, 'config'), XDG_DATA_HOME: join(home, 'data'),
   PI_CODING_AGENT_DIR: join(home, 'pi'), CLAUDE_CONFIG_DIR: join(home, 'claude'), CODEX_HOME: join(home, 'codex'),
 };
-const original = Object.keys(roots).map(key => [key, process.env[key]]);
+const original = [...Object.keys(roots), 'PI_CODING_AGENT_SESSION_DIR'].map(key => [key, process.env[key]]);
 after(() => {
   for (const [key, value] of original) {
     if (value === undefined) delete process.env[key];
@@ -22,22 +25,43 @@ after(() => {
   rmSync(home, { recursive: true, force: true });
 });
 Object.assign(process.env, roots);
+delete process.env.PI_CODING_AGENT_SESSION_DIR;
 assert.equal(homedir(), home, 'must never read real conversations');
 // Load Pi and Archive only once the check above has passed.
 const { createEventBus, SessionManager } = await import('@earendil-works/pi-coding-agent');
 const { default: archive } = await import('../../extensions/archive.ts');
 
-for (const event of ['session_tree', 'agent_end', 'session_shutdown']) {
+function load(name) {
+  process.env.XDG_CACHE_HOME = join(home, name); // Start each case with an empty cache.
+  const handlers = {}, events = createEventBus(), exported = [];
+  let tool;
+  events.on('bitter-pi:archive:exported', e => { exported.push(e); });
+  archive({ events, on(name, fn) { (handlers[name] ??= []).push(fn); }, registerTool(t) { tool = t; } });
+  const ctx = { sessionManager: SessionManager.inMemory(home) };
+  return {
+    exported,
+    cache: join(home, name, 'pi-global-memory'),
+    emit: event => Promise.all(handlers[event].map(fn => fn({}, {}))),
+    execute: signal => tool.execute('call', {}, signal, undefined, ctx),
+  };
+}
+function lock(path) {
+  const db = new DatabaseSync(path, { timeout: 0 });
+  try { db.exec('BEGIN EXCLUSIVE'); } catch (e) { db.close(); throw e; }
+  return db;
+}
+function locked(path) {
+  try { lock(path).close(); return false; }
+  catch (error) {
+    if (error.errcode === 5) return true; // SQLITE_BUSY
+    throw error;
+  }
+}
+
+for (const event of ['session_tree', 'agent_settled', 'session_shutdown']) {
   test(`${event} before the export directory exists expires the call without starting a worker`, async () => {
-    process.env.XDG_CACHE_HOME = join(home, event); // Start each case with an empty cache.
-    const cache = join(home, event, 'pi-global-memory');
-    const handlers = {}, exported = [], events = createEventBus();
-    let tool;
-    events.on('bitter-pi:archive:exported', e => { exported.push(e); });
-    archive({ events, on(name, fn) { (handlers[name] ??= []).push(fn); }, registerTool(t) { tool = t; } });
-    const reset = () => Promise.all(handlers[event].map(fn => fn({}, {})));
-    const ctx = { sessionManager: SessionManager.inMemory(home) };
-    const execute = () => tool.execute('call', {}, undefined, undefined, ctx);
+    const { cache, emit, execute, exported } = load(event);
+    const reset = () => emit(event);
 
     const pending = assert.rejects(execute(), /Archive request expired/);
     await reset();
@@ -54,3 +78,109 @@ for (const event of ['session_tree', 'agent_end', 'session_shutdown']) {
     assert.equal(existsSync(dirname(structuredContent.path)), false);
   });
 }
+
+test('caller abort before directory creation does not launch a worker', async (t) => {
+  const { cache, execute, exported } = load('cancel');
+  const started = t.mock.fn();
+  process.on('worker', started);
+  t.after(() => process.off('worker', started));
+  const abort = new AbortController();
+  const pending = assert.rejects(execute(abort.signal), { name: 'AbortError' });
+  abort.abort();
+  await pending;
+  assert.equal(started.mock.callCount(), 0);
+  assert.deepEqual(readdirSync(cache), []);
+  assert.deepEqual(exported, []);
+});
+
+test('a reset stops a running worker before returning, and leaves other sessions alone', async (t) => {
+  const { cache, emit, execute, exported } = load('running');
+  const other = load('running');
+  const kept = (await other.execute()).structuredContent.path;
+  // A locked OpenCode database holds the worker inside its refresh.
+  mkdirSync(join(roots.XDG_DATA_HOME, 'opencode'), { recursive: true });
+  const database = join(roots.XDG_DATA_HOME, 'opencode/opencode.db');
+  const seed = new DatabaseSync(database);
+  seed.exec('CREATE TABLE seed (id)');
+  seed.close();
+  const held = lock(database);
+  try {
+    const pending = assert.rejects(execute(), /^Error: Archive request expired\.$/);
+    const refresh = join(cache, 'refresh.lock');
+    await t.waitFor(() => assert(locked(refresh)), { interval: 5, timeout: 5000 });
+    await emit('session_shutdown');
+    assert.equal(locked(refresh), false, 'the stopped worker released the shared lock');
+    assert.deepEqual(readdirSync(cache).filter(name => name.startsWith('read-')), [basename(dirname(kept))]);
+    await pending;
+    assert.deepEqual(exported, []);
+  } finally {
+    held.close();
+    rmSync(database);
+  }
+  assert(existsSync(kept));
+  assert.equal((await execute()).structuredContent.count, 0);
+  await Promise.all([emit('session_shutdown'), other.emit('session_shutdown')]);
+});
+
+test('caller abort stops a worker waiting for admission without releasing the other writer', async () => {
+  const { cache, execute, exported } = load('waiting');
+  mkdirSync(cache, { recursive: true });
+  const held = lock(join(cache, 'refresh.lock'));
+  const abort = new AbortController();
+  try {
+    const started = once(process, 'worker');
+    const pending = assert.rejects(execute(abort.signal), { name: 'AbortError' });
+    const [worker] = await started;
+    await once(worker, 'online');
+    await sleep(100); // Let the worker enter BEGIN IMMEDIATE.
+    abort.abort();
+    await once(worker, 'exit', { signal: AbortSignal.timeout(2000) });
+    await pending;
+    assert.deepEqual(readdirSync(cache).filter(name => name.startsWith('read-')), []);
+    assert.deepEqual(exported, []);
+  } finally {
+    held.close();
+  }
+});
+
+test('a malformed peer does not publish an export or emit success', async () => {
+  const { cache, execute, exported } = load('malformed');
+  mkdirSync(cache, { recursive: true });
+  writeFileSync(join(cache, 'peer.jsonl'), '{"private peer text":');
+  await assert.rejects(execute(), error => {
+    assert.match(error.message, /peer/i);
+    assert.doesNotMatch(error.message, /private peer text/);
+    return true;
+  });
+  assert.deepEqual(readdirSync(cache).filter(name => name.startsWith('read-')), []);
+  assert.deepEqual(exported, []);
+});
+
+test('an export reads the profile that was active when it was called', async () => {
+  const { cache, emit, execute } = load('profile');
+  for (const name of ['pi', 'later/.pi/agent']) {
+    const dir = join(home, name, 'sessions');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'one.jsonl'), [
+      { type: 'session', id: 'one' }, { type: 'message', id: 'u', message: { role: 'user', content: name } },
+    ].map(r => JSON.stringify(r) + '\n').join(''));
+  }
+  const later = { HOME: join(home, 'later'), USERPROFILE: join(home, 'later') };
+  try {
+    process.env.PI_CODING_AGENT_SESSION_DIR = join(roots.PI_CODING_AGENT_DIR, 'sessions');
+    process.env.PI_CODING_AGENT_DIR = join(home, 'later/.pi/agent');
+    const pending = execute();
+    delete process.env.PI_CODING_AGENT_SESSION_DIR;
+    Object.assign(process.env, later, { XDG_CACHE_HOME: join(home, 'later/cache') });
+    const { path } = (await pending).structuredContent;
+    assert(path.startsWith(cache));
+    assert.equal(JSON.parse(readFileSync(path, 'utf8')).text, 'pi');
+    delete process.env.PI_CODING_AGENT_DIR;
+    const next = execute();
+    Object.assign(process.env, roots);
+    assert.equal(JSON.parse(readFileSync((await next).structuredContent.path, 'utf8')).text, 'later/.pi/agent');
+  } finally {
+    Object.assign(process.env, roots);
+    await emit('session_shutdown');
+  }
+});

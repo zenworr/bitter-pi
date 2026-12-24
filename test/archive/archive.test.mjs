@@ -15,7 +15,9 @@ import { syncBuiltinESMExports } from 'node:module';
 import { crc32 } from 'node:zlib';
 import { Worker } from 'node:worker_threads';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, relative } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { pathToFileURL } from 'node:url';
 import test from 'node:test';
 import { locations, materialize, refresh } from '../../src/archive/archive.mjs';
 
@@ -41,7 +43,7 @@ function fixture(t) {
     const { ino, mtimeNs } = statSync(path, { bigint: true });
     return { rows, stamp: [ino, mtimeNs], texts: rows.map((r) => r.text) };
   }
-  return { roots, file, view };
+  return { home, roots, file, view };
 }
 
 test('reuse unchanged output, finish a partial line, apply edits and drop deleted files', (t) => {
@@ -351,7 +353,7 @@ test('replacement or rewrite plus growth cannot publish a stale projection', (t)
     writeFileSync(file + '.new', replacement);
     fs.renameSync(file + '.new', file);
   };
-  assert.throws(() => duringRead(file, replace, view), /session/i);
+  assert.throws(() => duringRead(file, replace, view), /Session rewritten during read/);
   assert.deepEqual(view().texts, []);
 });
 
@@ -522,17 +524,75 @@ test('Pi uses the first parseable record as the header and skips files without o
 });
 
 for (const source of ['claude', 'codex']) {
-  test(`malformed complete ${source} records fail without publishing partial output`, (t) => {
+  const meta = (id) => source === 'claude' ? { sessionId: id } : { type: 'session_meta', payload: { id } };
+  const user = (content) => source === 'claude' ? { type: 'user', message: { role: 'user', content } }
+    : { type: 'response_item', payload: { type: 'message', role: 'user', content } };
+  const session = `local:${source}:open`;
+
+  test(`malformed complete ${source} records fail without quoting or publishing partial output`, (t) => {
     const { roots, view } = fixture(t);
-    view();
+    mkdirSync(roots[source], { recursive: true });
+    const bad = join(roots[source], 'a.jsonl');
+    const good = join(roots[source], 'z.jsonl');
+    writeFileSync(good, lines(meta('open'), user('good')));
+    writeFileSync(bad, 'private record\n');
+    assert.deepEqual(view(session).texts, ['good']);
+    assert.throws(() => view(`local:${source}:bad`), /Invalid session record/);
+    unlinkSync(bad);
+    assert.deepEqual(view().texts, ['first', 'good']);
     const cache = join(roots.cache, 'local.jsonl');
     const before = readFileSync(cache);
-    mkdirSync(roots[source], { recursive: true });
-    writeFileSync(join(roots[source], 'bad.jsonl'), '{}\ninvalid record\n');
-    assert.throws(() => view(), /SyntaxError/);
-    assert.throws(() => view(`local:${source}:bad`), SyntaxError);
+    writeFileSync(bad, 'private record\n');
+    assert.deepEqual(view(session).texts, ['good']);
+    writeFileSync(bad, lines(meta('bad'), user('partial')) + 'private record\n');
+    assert.deepEqual(view(session).texts, ['good']);
+    for (const id of [undefined, `local:${source}:bad`]) {
+      assert.throws(() => view(id), (e) => {
+        if (id) assert.ok(e instanceof SyntaxError);
+        assert.match(String(e), /SyntaxError.*Invalid session record/);
+        assert.doesNotMatch(e.message, /private/);
+        return true;
+      });
+    }
     assert.deepEqual(readFileSync(cache), before);
   });
+
+  for (const id of [undefined, session]) {
+    test(`${source} ${id ? 'detail' : 'index'} pins appends and rejects mixed sessions`, (t) => {
+      const { roots, view, file } = fixture(t);
+      unlinkSync(file);
+      mkdirSync(roots[source], { recursive: true });
+      writeFileSync(roots.exclude, JSON.stringify({ sessions: [`${source}:hide`] }));
+      const path = join(roots[source], 'chat.jsonl');
+      const log = (key, text) => lines(meta(key), { padding: 'x'.repeat(9000) }, user(text));
+      const original = log('open', 'public');
+      const replacement = log('hide', 'secret');
+      writeFileSync(path, original);
+      const read = () => view(id);
+      const pinned = duringRead(path, () => appendFileSync(path, lines(user('later'))), read);
+      assert.deepEqual(pinned.rows.map(r => [r.session, r.text]), [[session, 'public']]);
+      assert.deepEqual(read().texts, ['public', 'later']);
+      view();
+      const cache = join(roots.cache, 'local.jsonl');
+      const before = readFileSync(cache);
+      for (const [reason, mutate] of [
+        [/Session shortened during read/, () => fs.truncateSync(path, 0)],
+        [/Session rewritten during read/, () => writeFileSync(path, replacement)],
+        [/Session rewritten during read/, () => writeFileSync(path, replacement + lines(user('extra')))],
+        [/Session rewritten during read/, () => {
+          writeFileSync(path + '.new', replacement);
+          fs.renameSync(path + '.new', path);
+        }],
+      ]) {
+        writeFileSync(path, original);
+        fs.utimesSync(path, 1000000000, 1000000000);
+        assert.throws(() => duringRead(path, mutate, read), reason);
+        assert.deepEqual(readFileSync(cache), before);
+      }
+      assert.deepEqual(view().rows, []);
+      assert.throws(() => view(session), /not found/i);
+    });
+  }
 }
 
 test('changing exclusions invalidates cached prose and blocks direct expansion', (t) => {
@@ -613,25 +673,41 @@ test('large appended ranges retain prior edits and restart on a late edit or mis
   assert.deepEqual(view().rows.map((r) => r.id), ['v', 'line:11']);
 });
 
-test('large Claude transcripts use the last normalized label in prose and detail', (t) => {
+function onePass(t, file, read) {
+  const { readSync } = fs, { ino } = statSync(file);
+  let bytes = 0;
+  const hook = t.mock.method(fs, 'readSync', (fd, ...args) => {
+    const n = readSync(fd, ...args);
+    if (fs.fstatSync(fd).ino === ino) bytes += n;
+    return n;
+  });
+  syncBuiltinESMExports();
+  try {
+    const result = read();
+    assert.equal(bytes, statSync(file).size);
+    return result;
+  } finally {
+    hook.mock.restore();
+    syncBuiltinESMExports();
+  }
+}
+
+test('Claude streams large tool results and prose once even with Pi and OpenCode labels', (t) => {
   const { roots, view } = fixture(t);
   writeFileSync(roots.exclude, JSON.stringify({ labels: ['private'] }));
   const file = join(roots.claude, 'chat.jsonl');
   const session = 'local:claude:chat';
+  const result = 'x'.repeat(600000), large = 'y'.repeat(600000);
   writeFileSync(file, lines(
     { sessionId: 'chat', type: 'user', message: { role: 'user', content: 'main' } },
-    { type: 'user', message: { role: 'user', content: [{ type: 'tool_result', content: 'x'.repeat(600000) }] } },
+    { type: 'user', message: { role: 'user', content: [{ type: 'tool_result', content: result }] } },
+    { type: 'user', message: { role: 'user', content: large } },
   ));
-  assert.deepEqual(view().texts, ['first', 'main']);
-  assert.equal(view(session).texts[1].length, 600000);
-  const large = 'y'.repeat(600000);
-  appendFileSync(file, lines({ type: 'user', message: { role: 'user', content: large } }));
-  appendFileSync(file, String.raw`{"type":"session_\u0069nfo","name":" Ｐrivate "}`);
+  assert.deepEqual(onePass(t, file, view).texts, ['first', 'main', large]);
+  assert.deepEqual(onePass(t, file, () => view(session)).texts, ['main', result, large]);
+  writeFileSync(roots.exclude, JSON.stringify({ sessions: [session] }));
   assert.deepEqual(view().texts, ['first']);
   assert.throws(() => view(session), /not found/i);
-  appendFileSync(file, '\n' + lines({ type: 'session_info', name: 'open' }));
-  assert.deepEqual(view().texts, ['first', 'main', large]);
-  assert.equal(view(session).texts[0], 'main');
 });
 
 test('copying adjacent cached ranges skips deletions and preserves subsequent offsets', (t) => {
@@ -659,25 +735,10 @@ test('a large tool log with sparse prose needs one pass, including late edits an
   ] } };
   appendFileSync(file, lines({ type: 'session_info', name: 'Blocked' }, { ...row, id: 'hidden' }, row,
     { type: 'context_edit', targetId: 'hidden' }, { type: 'session_info', name: 'visible' }));
-  const { readSync } = fs, { ino } = statSync(file);
-  let bytes = 0;
-  const hook = t.mock.method(fs, 'readSync', (fd, ...args) => {
-    const n = readSync(fd, ...args);
-    if (fs.fstatSync(fd).ino === ino) bytes += n;
-    return n;
-  });
-  syncBuiltinESMExports();
-  try {
-    assert.deepEqual(view().rows.map(r => [r.id, r.text]), [['u', 'first'], ['line:5:2', 'résumé']]);
-    assert.equal(bytes, statSync(file).size);
-    bytes = 0;
-    appendFileSync(file, lines({ ...row, id: 'later' }));
-    assert.deepEqual(view().texts, ['first', 'résumé', 'résumé']);
-    assert.equal(bytes, statSync(file).size); // one prefix verification plus one tail scan
-  } finally {
-    hook.mock.restore();
-    syncBuiltinESMExports();
-  }
+  assert.deepEqual(onePass(t, file, view).rows.map(r => [r.id, r.text]), [['u', 'first'], ['line:5:2', 'résumé']]);
+  appendFileSync(file, lines({ ...row, id: 'later' }));
+  // One prefix verification plus one tail scan.
+  assert.deepEqual(onePass(t, file, view).texts, ['first', 'résumé', 'résumé']);
 });
 
 test('a different projection pass cannot publish under the metadata pass CRC', (t) => {
@@ -700,7 +761,7 @@ test('a different projection pass cannot publish under the metadata pass CRC', (
   });
   syncBuiltinESMExports();
   try {
-    assert.throws(() => view(), /session/i);
+    assert.throws(() => view(), /Session rewritten during read/);
   } finally {
     hook.mock.restore();
     syncBuiltinESMExports();
@@ -718,7 +779,7 @@ test('a label-excluded Pi session still verifies its pinned input before publica
     writeFileSync(file + '.new', lines(header, message('v', 'replacement')));
     fs.renameSync(file + '.new', file);
   };
-  assert.throws(() => duringRead(file, replace, view), /session/i);
+  assert.throws(() => duringRead(file, replace, view), /Session rewritten during read/);
   assert.deepEqual(view().texts, ['replacement']);
 });
 
@@ -738,4 +799,160 @@ test('same-size exclusion edits invalidate both cached and appended prose despit
   exclude('one');
   appendFileSync(file, lines(message('big', 'x'.repeat(600000))));
   assert.deepEqual(view().rows, []);
+});
+
+test('same-inode Pi title rewrite with restored mtime invalidates the warm index', (t) => {
+  const { roots, file, view } = fixture(t);
+  writeFileSync(roots.exclude, JSON.stringify({ labels: ['blocked'] }));
+  function title(name) {
+    writeFileSync(file, lines(header, message('u', 'first'), { type: 'session_info', name }));
+    fs.utimesSync(file, 1000000000, 1000000000);
+    const { ino, size, mtimeNs } = statSync(file, { bigint: true });
+    return [ino, size, mtimeNs];
+  }
+  const original = title('Neutral');
+  const before = view();
+  assert.deepEqual(before.texts, ['first']);
+  assert.deepEqual(view().stamp, before.stamp);
+  assert.deepEqual(title('Blocked'), original);
+  assert.throws(() => view('local:pi:one'), /not found/i);
+  assert.deepEqual(view().rows, []);
+  unlinkSync(join(roots.cache, 'local.jsonl.meta'));
+  assert.deepEqual(view().rows, []);
+});
+
+test('OpenCode tracks committed WAL changes through database and directory links', (t) => {
+  const { roots, view } = fixture(t);
+  const path = roots.opencode;
+  mkdirSync(dirname(path), { recursive: true });
+  const db = new DatabaseSync(path);
+  try {
+    db.exec(`PRAGMA journal_mode=WAL;
+      CREATE TABLE session (id, directory, title, parent_id, time_created);
+      CREATE TABLE message (id, session_id, data, time_created);
+      CREATE TABLE part (id, message_id, data, time_created);
+      INSERT INTO session VALUES ('s', NULL, 'open', NULL, 0);
+      INSERT INTO message VALUES ('m', 's', '{"role":"user"}', 1);
+      INSERT INTO part VALUES ('p', 'm', '{"type":"text","text":"visible"}', 2);`);
+    writeFileSync(roots.exclude, JSON.stringify({ labels: ['blocked'] }));
+    const link = join(roots.cache, 'file.db'), dir = join(roots.cache, 'dir');
+    symlinkSync(path, link);
+    symlinkSync(dirname(path), dir);
+    const session = 'local:opencode:s';
+    for (const opencode of [link, join(dir, 'opencode.db'), path]) {
+      const profile = { ...roots, opencode };
+      db.exec("UPDATE session SET title = 'open'");
+      const before = view(undefined, profile);
+      assert.deepEqual(before.texts, ['first', 'visible']);
+      assert.deepEqual(view(undefined, profile).stamp, before.stamp);
+      assert.deepEqual(view(session, profile).texts, ['visible']);
+      db.exec("UPDATE session SET title = ' Blocked '");
+      assert.throws(() => view(session, profile), /not found/i);
+      const after = view(undefined, profile);
+      assert.deepEqual(after.texts, ['first']);
+      unlinkSync(join(roots.cache, 'local.jsonl.meta'));
+      assert.deepEqual(view(undefined, profile).rows, after.rows);
+    }
+    db.exec('ALTER TABLE session DROP COLUMN title');
+    for (const id of [undefined, session]) assert.throws(() => view(id), /opencode.*no such column: title/i);
+  } finally {
+    db.close();
+  }
+});
+
+test('invalid exclusion shapes fail before cold or warm publication and direct lookup', (t) => {
+  const { roots, view } = fixture(t);
+  const session = 'local:pi:one';
+  const policy = (rules) => writeFileSync(roots.exclude, JSON.stringify(rules));
+  for (const warm of [false, true]) {
+    policy({});
+    const before = warm && view();
+    for (const rules of [null, [], { session: [session] }, { sessions: 'pi:one' }, { labels: 'private' },
+      { labels: [1] }, { sessions: [null] }, { sessions: ['one'] }, { sessions: ['pi:'] }, { sessions: ['private:one'] }]) {
+      policy(rules);
+      for (const id of [session, undefined]) {
+        assert.throws(() => view(id), (e) => /exclude\.json/.test(e.message) && !/private/.test(e.message));
+      }
+    }
+    if (!warm) assert.equal(fs.existsSync(join(roots.cache, 'local.jsonl')), false);
+    else {
+      policy({});
+      assert.deepEqual(view(), before);
+      assert.deepEqual(view(session).texts, ['first']);
+    }
+  }
+});
+
+test('colon-bearing IDs retain both source and host matching', (t) => {
+  const { file, roots, view } = fixture(t);
+  writeFileSync(file, lines({ ...header, id: 'one:two' }, message('u', 'first')));
+  const session = 'local:pi:one:two';
+  writeFileSync(roots.exclude, JSON.stringify({ sessions: ['remote:pi:one:two', 'claude:one:two'] }));
+  assert.equal(view().rows[0].session, session);
+  assert.deepEqual(view(session).texts, ['first']);
+  for (const rule of [session, 'pi:one:two']) {
+    writeFileSync(roots.exclude, JSON.stringify({ sessions: [rule] }));
+    assert.deepEqual(view().rows, []);
+    assert.throws(() => view(session), /not found/i);
+  }
+});
+
+test('Pi detail distinguishes eligible duplicate IDs across projects before and after indexing', async (t) => {
+  const { SessionManager } = await import('@earendil-works/pi-coding-agent');
+  const { roots, file, view, home } = fixture(t);
+  unlinkSync(file);
+  function save(name) {
+    const manager = SessionManager.create(join(home, name), join(roots.pi, name), { id: 'daily' });
+    manager.appendSessionInfo(name);
+    manager.appendMessage({ role: 'user', content: name, timestamp: 0 });
+    manager.appendMessage({ role: 'assistant', timestamp: 1, stopReason: 'toolUse',
+      content: [{ type: 'toolCall', id: name, name: 'demo', arguments: { name } }] });
+    return manager.getSessionFile();
+  }
+  const a = save('a'), b = save('b');
+  const session = 'local:pi:daily';
+  const ambiguous = () => assert.throws(() => view(session), /Ambiguous pi session ID/i);
+  ambiguous();
+  assert.deepEqual(view().rows.map(r => [r.session, r.text]).sort(), [[session, 'a'], [session, 'b']]);
+  ambiguous();
+  for (const [hidden, visible] of [['a', 'b'], ['b', 'a']]) {
+    const detail = () => view(session).rows.map(r => r.text ?? r.arguments);
+    writeFileSync(roots.exclude, JSON.stringify({ labels: [hidden] }));
+    assert.deepEqual(detail(), [visible, { name: visible }]);
+    assert.deepEqual(view().texts, [visible]);
+    assert.deepEqual(detail(), [visible, { name: visible }]);
+  }
+  unlinkSync(roots.exclude);
+  unlinkSync(a);
+  assert.deepEqual(view().texts, ['b']);
+  assert.equal(view(session).rows[1].callId, 'b');
+  save('c');
+  ambiguous();
+  unlinkSync(b);
+  assert.equal(view(session).rows[1].callId, 'c');
+});
+
+test('Pi session override replaces recursive discovery with a flat store, including linked profiles', (t) => {
+  const { roots, home, view } = fixture(t);
+  const custom = join(home, 'custom');
+  mkdirSync(custom);
+  symlinkSync(custom, join(home, 'alias'));
+  const profile = (env) => ({ ...locations(home, env), host: roots.host });
+  const env = { PI_CODING_AGENT_DIR: '~/.pi/agent' };
+  const flat = profile({ ...env, PI_CODING_AGENT_SESSION_DIR: '~/alias' });
+  const relativeRoot = profile({ PI_CODING_AGENT_SESSION_DIR: relative(process.cwd(), custom) });
+  assert.deepEqual(view(undefined, profile(env)).texts, ['first']);
+  assert.deepEqual(view(undefined, flat).rows, []);
+  assert.throws(() => view('local:pi:one', flat), /not found/i);
+  mkdirSync(join(custom, 'nested'));
+  writeFileSync(join(custom, 'nested', 'n.jsonl'), lines({ ...header, id: 'nested' }, message('n', 'nested')));
+  writeFileSync(join(custom, 'flat.jsonl'), lines({ ...header, id: 'direct' }, message('d', 'direct')));
+  assert.deepEqual(view(undefined, { ...roots, pi: custom }).texts.sort(), ['direct', 'nested']);
+  assert.throws(() => view('local:pi:nested', flat), /not found/i);
+  const direct = view(undefined, flat);
+  assert.deepEqual(direct.texts, ['direct']);
+  assert.deepEqual(view(undefined, relativeRoot), direct);
+  assert.deepEqual(view(undefined, profile({ PI_CODING_AGENT_SESSION_DIR: pathToFileURL(custom).href })), direct);
+  assert.deepEqual(view('local:pi:direct', relativeRoot).texts, ['direct']);
+  assert.deepEqual(view().texts, ['first']);
 });
