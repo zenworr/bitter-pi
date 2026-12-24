@@ -2,7 +2,11 @@
 
 A Wayland desktop helper for [Computer](../../docs/computer.md). It shows the access switch and, while access is on, serves screen capture, input and accessibility on a Unix socket. The [protocol reference](../../src/computer/reference/protocol.md) describes the socket. KDE Plasma is the main target. It uses the desktop's own portal for permission and needs no root access.
 
-## Build
+`/computer` in Pi, or `bitter-pi computer` in a terminal, copies [AppDir](AppDir) from the package to `~/.local/share/bitter-computer/AppDir` and opens it. It needs no build. If packages are missing, it names them and shows the install command for Debian, Ubuntu, Fedora, Arch, openSUSE and systems based on them. A newer version replaces the copy the next time you open it after quitting.
+
+## Build the AppImage
+
+The AppImage is a standalone alternative with the same requirements.
 
 On x86-64 Linux, from the repository root:
 
@@ -24,7 +28,7 @@ Missing GStreamer bindings skip the frame tests. Without `pipewiresrc`, the stal
 
 ## Requirements
 
-The AppImage contains only the application. The desktop provides the rest:
+The package and AppImage contain only the application. The desktop provides the rest:
 
 - A Wayland session with xdg-desktop-portal, including its host app Registry, and a backend with RemoteDesktop and ScreenCast
 - `/usr/bin/python3` 3.13 or later with PyGObject 3.50 or later
@@ -38,7 +42,7 @@ The AppImage contains only the application. The desktop provides the rest:
 **Any program that can reach the socket can see and operate the desktop while access is on.** Sharing one screen limits pixels, not input or accessibility.
 
 - **Turning on.** Choose a duration and use the switch. The desktop then asks what to share. The socket appears only after it grants something. No socket command can turn on or extend access.
-- **Launcher entry.** Portals identify an app by its installed desktop entry. Turning access on therefore writes `io.github.zenworr.BitterComputer.desktop` under `~/.local/share/applications` and an icon under `~/.local/share/icons`. They are updated if the AppImage moves.
+- **Launcher entry.** Portals identify an app by its installed desktop entry. Turning access on therefore writes `io.github.zenworr.BitterComputer.desktop` under `~/.local/share/applications` and an icon under `~/.local/share/icons`. They are updated if the helper moves.
 - **Closing the window** leaves access on if the desktop has a tray. The tray icon, or opening the application again, brings the window back. Without a tray, closing the window quits.
 - **Off, expiry, Stop Sharing or declining permission** clears the grant and disconnects every client. Held keys and buttons are released where possible. Actions already delivered can't be undone.
 - **Locking, sleep and detected display changes** disconnect every client. Access resumes by itself if the desktop issued a restore token, although the desktop may ask again. Otherwise the window offers **Reconnect**. The deadline doesn't move, and time locked or asleep counts.
@@ -49,7 +53,7 @@ The AppImage contains only the application. The desktop provides the rest:
 
 The grant is one file, `$XDG_STATE_HOME/bitter-computer/grant`, normally under `~/.local/state`. The socket is `$XDG_RUNTIME_DIR/bitter-computer/control.sock`, readable only by its owner. It is there only while access is on. Clients are disconnected if they send a malformed request or leave more than 64 MiB unread.
 
-To remove the helper, turn access off, quit, then delete the AppImage, the launcher entry, the icon and the state directory.
+To remove the helper, turn access off, quit, then run `/computer uninstall`. If you used the AppImage, delete it, the launcher entry, the icon and the state directory yourself.
 
 ## What the tests cover
 

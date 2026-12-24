@@ -114,7 +114,7 @@ async function client(t, answer) {
   const hooks = {}, used = [];
   let tool;
   computer({
-    on(name, fn) { hooks[name] = fn; }, registerTool(definition) { tool = definition; },
+    on(name, fn) { hooks[name] = fn; }, registerCommand() {}, registerTool(definition) { tool = definition; },
     events: { emit: (_, event) => used.push(`${event.action} ${event.outcome}`) },
   });
   const run = new AbortController();

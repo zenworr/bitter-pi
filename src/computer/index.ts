@@ -111,6 +111,19 @@ class Connection {
 }
 
 export default function computer(pi: ExtensionAPI) {
+  pi.registerCommand('computer', {
+    description: 'Open Bitter Computer or manage local setup',
+    async handler(args, ctx) {
+      if (!ctx.hasUI || ctx.mode !== 'tui') throw Error('Run /computer in interactive Pi or use bitter-pi computer on the desktop.');
+      try {
+        const { run } = await import('./setup.mjs');
+        ctx.ui.notify(await run(args.trim() ? args.trim().split(/\s+/) : []), 'info');
+      } catch (error) {
+        ctx.ui.notify(error instanceof Error ? error.message : String(error), 'error');
+      }
+    },
+  });
+
   let shared: Connection | undefined, input: Connection | undefined;
   let dir: string | undefined, events: number | undefined;
   let sequence = 0, generation = 0;

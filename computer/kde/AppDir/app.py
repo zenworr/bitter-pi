@@ -14,6 +14,7 @@ for namespace, version in (('Gtk', '4.0'), ('Gdk', '4.0'), ('GdkPixbuf', '2.0'))
 from gi.repository import Gio, GLib, Gtk
 
 from access import Access
+from check import gstreamer
 from desktop import Desktop, absolute_error
 from portal import APP, Portal
 from tray import Tray
@@ -38,20 +39,11 @@ def register():
             partial.replace(path)
 
 
-def check_gstreamer():
-    for namespace in ('Gst', 'GstVideo'):
-        gi.require_version(namespace, '1.0')
-    from gi.repository import Gst
-    Gst.init(None)
-    for element in ('pipewiresrc', 'videoconvert', 'appsink'):
-        if not Gst.ElementFactory.find(element):
-            raise RuntimeError(f'Missing GStreamer element: {element}')
-
-
 class Registered(Portal):
     async def start(self, token):
         # Raised here, a missing package is explained in the window.
-        check_gstreamer()
+        if missing := gstreamer():
+            raise RuntimeError('Missing ' + ', '.join(missing))
         register()
         self.absolute_error = absolute_error()
         return await super().start(token)
@@ -97,6 +89,7 @@ async def main():
     window.connect('close-request', close)
     app.connect('activate', lambda *_: window.present())
     window.present()
+    print('open', flush=True)  # Setup waits for this.
     loop = asyncio.get_running_loop()
     for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         loop.add_signal_handler(number, done.set)

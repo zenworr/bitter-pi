@@ -4,6 +4,14 @@
 
 **Any program that can reach the socket, including over SSH, can see and operate the desktop while access is on**, subject to macOS permissions. Screenshots and application content sent to a model can leave the Mac and remain in conversation history. See [Computer](../../docs/computer.md) for Pi setup and file lifetimes.
 
+## Install
+
+Run `/computer` in Pi on the Mac. The first run builds the app from the sources in this package, installs it in `~/Applications` and opens it. This needs Apple’s Command Line Tools. If they’re missing, run `xcode-select --install`. Nothing is downloaded by Bitter Pi, and access stays **Off** until you turn it on in the app.
+
+After a package update, the next `/computer` replaces the app only if its sources changed. If the app is running or has a saved grant, `/computer` opens the installed copy instead. Turn access off, quit the app and run `/computer` again to update. macOS ties permissions to the exact build, so remove the old entries in System Settings and allow them again.
+
+To uninstall, turn access off and quit the app first. Uninstalling deletes only the app. Remove its entries under **Privacy & Security** yourself. `/computer` only replaces or deletes a copy that it installed in `~/Applications`.
+
 ## Build and test
 
 With Xcode and Swift 5.9 or later, from the repository root:
@@ -17,11 +25,13 @@ make -C computer/macos zip
 
 `make -C computer/macos smoke` opens the packaged app, checks that it starts **Off** without a socket or saved grant, and terminates it. Run this only on a disposable account.
 
+`make -C computer/macos setup` builds with the installed tools, then installs, updates and removes the app in a temporary home. It doesn’t open the app or touch your own copy.
+
 Hosted macOS 26 runners on Apple Silicon and Intel each passed 50 offline tests, universal packaging and the startup check. Neither run tested an enabled desktop or installation from a download.
 
 ## Testing access locally
 
-Use a test account with the desktop owner’s consent. Move **Bitter Computer** to Applications and open it from Finder. The app refuses to enable access when launched directly from a shell or when macOS runs it from a temporary location. If Gatekeeper blocks a trusted build, use Apple’s [per-app approval](https://support.apple.com/en-us/102445#openanyway) where available. Don’t disable Gatekeeper.
+Use a test account with the desktop owner’s consent. [Install the app](#install), or move a packaged build to Applications and open it from Finder. The app refuses to enable access when launched directly from a shell or when macOS runs it from a temporary location. If Gatekeeper blocks a trusted build, use Apple’s [per-app approval](https://support.apple.com/en-us/102445#openanyway) where available. Don’t disable Gatekeeper.
 
 Choose **Allow…** for **Screen Recording** or **Accessibility** in the app. The control pane is called **System & App Protection Override** on macOS 27.3 and later. Grant permission to Bitter Computer, not Pi or the terminal. macOS may require reopening the app. Choose a duration and turn on **Desktop access**.
 

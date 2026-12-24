@@ -2,9 +2,17 @@
 
 **Computer** lets Pi see and operate your existing desktop. A separate application, **Bitter Computer**, runs in the graphical session. Pi can run there or on another computer. Loading the extension doesn’t install the helper, connect to it or request permissions.
 
-**In development.** There’s no desktop release yet. The [Linux helper](../computer/kde/README.md) targets KDE Plasma on Wayland. GNOME has [input limitations](#screens-and-input). The [macOS helper](../computer/macos/README.md) is experimental and available as source only, not for production.
+## Open Bitter Computer
 
-In isolated Wayland sessions, the AppImage from `a89224b` ran in extract-and-run mode with desktop consent. On Plasma 6.8.4, clicks from resized crops landed within half a pixel of their targets on two screens at 150% and one at 125%. On GNOME 48.7, a click landed on target at 100%. These tests don’t verify locking, sleep or wake on a physical desktop.
+In interactive Pi on the desktop, type **`/computer`**. The first open sets up the app for your account. Opening it again brings back the access switch. No Pi on the desktop? With Node.js 24 or later and Git, run:
+
+```sh
+npx github:zenworr/bitter-pi computer
+```
+
+- **Linux:** Use a Wayland session on KDE Plasma or GNOME. The package includes the [helper](../computer/kde/README.md#requirements). No build, AppImage or FUSE is needed. If desktop dependencies are missing, the command explains what to install. GNOME has [input limitations](#screens-and-input).
+- **macOS 14 or later (experimental):** The first open builds [Bitter Computer](../computer/macos/README.md) locally in `~/Applications`. Install Apple’s Command Line Tools with `xcode-select --install` if prompted. The app is signed locally, not notarized. Lock detection is **unverified**. Turn access off before leaving a test session unattended.
+- **Pi over SSH:** Open the app on the desktop as above. From the same desktop, [connect to the Pi host](connect.md) with `npx github:zenworr/bitter-pi connect HOST computer`. Keep it running. Replace `HOST` with the SSH destination for the Pi machine.
 
 ## Access and privacy
 
@@ -12,10 +20,10 @@ In isolated Wayland sessions, the AppImage from `a89224b` ran in extract-and-run
 
 Screenshots and application content sent to the model go to your model provider and can remain in conversation history. Code Mode can also leave [separate copies on disk](#results-and-retention).
 
-## Trying the Linux helper
+## Turn access on and off
 
-1. Check the [desktop requirements and build instructions](../computer/kde/README.md#build). The x86-64 AppImage needs libraries and services from the desktop. To run it without FUSE, use `APPIMAGE_EXTRACT_AND_RUN=1 .cache/kde/BitterComputer-x86_64.AppImage` from the repository root.
-2. Access starts **Off**. Choose 5 or 15 minutes (default 15), 1, 4 or 16 hours, **Custom hours** or **Indefinitely**. Turn on **Desktop access**. The helper installs a launcher entry and icon so the desktop can identify it.
+1. Access starts **Off**. On macOS, use **Allow…** in the app to request Screen Recording and Accessibility (System & App Protection Override on macOS 27.3 or later). Grant permissions to Bitter Computer, not Pi or the terminal.
+2. Choose 5 or 15 minutes (default 15), 1, 4 or 16 hours, **Custom hours** or **Indefinitely**. Turn on **Desktop access**. On Linux the helper installs a launcher entry and icon so the desktop can identify it.
 3. Choose what to share when the desktop asks. Wait for **On** and check which screens and devices are shared. Neither a saved OS permission nor a Pi command can turn on or extend a grant.
 
 With a tray, closing the window leaves the helper running. Click the tray icon or open the app again to see the switch. Without a tray, closing the window quits.
@@ -23,6 +31,12 @@ With a tray, closing the window leaves the helper running. Click the tray icon o
 - **Off**, expiry and **Stop Sharing** clear the grant and disconnect everyone. Already delivered actions can’t be undone.
 - Lock, sleep and detected display changes disconnect clients. The helper tries to resume if the desktop supplied a restore token. You may see another chooser or need to click **Reconnect**. GNOME can end sharing on lock, requiring a new grant.
 - **Quit** disconnects clients but keeps the grant. Reopening the app can restore it. The original deadline still applies, including time locked, asleep or away. The helper doesn’t start at login by itself.
+
+## Updating and removing
+
+After [updating Bitter Pi](../README.md#updating-and-removing), open `/computer` in a fresh Pi session. On a standalone desktop, repeat the `npx` command above. If an update is waiting for the running app, turn access **Off**, choose **Quit** and open it again. A new macOS build can require fresh OS approvals.
+
+To remove the helper, turn access **Off**, choose **Quit**, then run `/computer uninstall` before removing Bitter Pi. From a terminal, append `uninstall` to the same `npx` command. OS packages and permissions are separate.
 
 ## Using Computer in Pi
 
@@ -74,7 +88,7 @@ Computer writes files on the **Pi host**. `file: true` saves a capture as an ima
 
 Computer deletes its own files when the run ends or is cancelled. **Code Mode’s `image(shot)` also saves a separate temporary image** and reports its path. Computer doesn’t delete that copy or remove images from conversation history.
 
-## Forwarding over SSH
+## Manual SSH forwarding
 
 By default, Pi looks for `$XDG_RUNTIME_DIR/bitter-computer/control.sock` on Linux (falling back to `/run/user/<uid>/bitter-computer/control.sock`) or `~/Library/Caches/bitter-computer/control.sock` on macOS.
 
