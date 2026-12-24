@@ -266,7 +266,8 @@ test("every tool result stays within Pi's 50 KB, even with escaping and long lab
     label: "L".repeat(200000),
   });
   const read = await p.end(id);
-  assert.ok(Buffer.byteLength(JSON.stringify(read)) <= 50 * 1024);
+  assert.ok(read.output.endsWith('"'));
+  assert.ok(Buffer.byteLength(JSON.stringify({ event: 'ready', results: [read] })) <= 50 * 1024);
   assert.equal(read.truncated, true);
   assert.ok(read.outputFile);
   assert.equal((await readFile(read.outputFile, "utf8")).length, 51200);
