@@ -220,8 +220,13 @@ export default function checkpoints(pi: ExtensionAPI) {
     // Pi checks a virtual model's physical threshold after turn_start and
     // rebuilds the request. Accept just that text cut on the prepared branch.
     if (!fromExtension && reason === 'threshold' && ctx.model?.api === 'pi-virtual' && preparedLeaf) {
-      const cut = ctx.sessionManager.getLeafEntry();
-      if (cut?.type === 'compaction' && !changesSince(ctx.sessionManager, preparedLeaf, true, cut.id)) preparedLeaf = cut.id;
+      // An earlier observer may already have appended entries after the cut.
+      for (const cut of ancestors(ctx.sessionManager)) {
+        if (cut.id === preparedLeaf) break;
+        if (cut.type !== 'compaction') continue;
+        if (!changesSince(ctx.sessionManager, preparedLeaf, true, cut.id)) preparedLeaf = cut.id;
+        break;
+      }
     }
     if (!fromExtension) return;
     // Pi finds the event's entry by summary, which every encrypted checkpoint shares.
@@ -403,10 +408,10 @@ export default function checkpoints(pi: ExtensionAPI) {
       // before disabling replay, but before Pi drains any queued steering.
       offRetry = pi.on('turn_end', (event, ctx) => {
         clearRetry();
-        const last = event.context.contextEntries.findLast((e) => e.messages.length)?.sourceEntry;
+        const { message: persisted, messageEntryId } = event;
+        const failed = event.context.contextEntries.findLast(e => e.sourceEntry.id === messageEntryId);
         const saved = current(ctx);
-        const persisted = event.message;
-        if (event.outcome !== 'error' || persisted.role !== 'assistant' || last?.id !== event.messageEntryId ||
+        if (event.outcome !== 'error' || persisted.role !== 'assistant' || failed?.messages[0] !== persisted ||
             ctx.signal?.aborted || branchChanged(ctx) || !ctx.model || route(ctx.model) !== turnRoute ||
             !saved || saved.id !== id || !rejected(persisted, saved)) return;
         const entries = [...event.entries, { type: 'custom' as const, customType: rejectedType, data: { id } }];
@@ -421,12 +426,12 @@ export default function checkpoints(pi: ExtensionAPI) {
           clearRetry();
           const saved = current(ctx);
           if (!ctx.model || route(ctx.model) !== turnRoute || !saved || saved.id !== id || !saved.disabled) return;
-          const failed = event.context.contextEntries.findLast(e => e.sourceEntry.id === last.id);
+          const failed = event.context.contextEntries.findLast(e => e.sourceEntry.id === messageEntryId);
           if (failed?.messages[0] !== persisted) return;
           const retry = event.outcome === 'error' && inserted?.id === id;
           if (retry) ctx.ui.notify('Provider rejected the checkpoint. Retrying once with text.', 'warning');
           return {
-            entries: [...event.entries, { type: 'context_edit', targetId: last.id, replacement: null }],
+            entries: [...event.entries, { type: 'context_edit', targetId: messageEntryId, replacement: null }],
             continue: retry || event.continue,
           };
         });
@@ -440,10 +445,10 @@ export default function checkpoints(pi: ExtensionAPI) {
     // Pi checks the threshold before it allows the failed turn to settle.
     if (reason === 'threshold' && offRetry && inserted) return { cancel: true };
     if (signal.aborted) return { cancel: true };
-    const controller = lifetime;
+    const session = owner, controller = lifetime;
     function stop(message = invalidBranch) {
-      if (controller.signal.aborted) return { cancel: true };
-      if (!signal.aborted) ctx.ui.notify(message, 'error');
+      if (session !== owner) return { cancel: true };
+      if (!controller.signal.aborted && !signal.aborted) ctx.ui.notify(message, 'error');
       // Cancelling just pre-prompt compaction lets the same prompt request a second handoff.
       if (reason !== 'manual') ctx.abort();
       return { cancel: true };
