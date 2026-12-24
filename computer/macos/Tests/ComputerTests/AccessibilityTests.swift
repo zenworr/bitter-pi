@@ -86,18 +86,12 @@ final class AccessibilityTests: XCTestCase {
     }
 
     /// Pids stand in for elements: 1 has children 2 and 5, 2 has 3 and 4, and 5 points back to 1.
-    private func tree(_ handles: Handles, _ lease: Lease, read: ((pid_t) -> Void)? = nil,
-                      hung: Set<pid_t> = []) -> AXTree {
+    private func tree(_ handles: Handles, _ lease: Lease, read: ((pid_t) -> Void)? = nil) -> AXTree {
         let children: [pid_t: [pid_t]] = [1: [2, 5], 2: [3, 4], 5: [1]]
         return AXTree(targets: Targets(), handles: handles, lease: lease) { element, expand in
             let pid = Targets.pid(element)
             read?(pid)
             var node = AXNode()
-            if hung.contains(pid) {
-                node.errors = ["AXUIElementCopyMultipleAttributeValues": describe(.cannotComplete)]
-                node.unresponsive = true
-                return node
-            }
             node.attributes = ["AXTitle": "\(pid)" as NSString]
             node.childCount = children[pid]?.count ?? 0
             if expand { node.children = (children[pid] ?? []).map { AXUIElementCreateApplication($0) } }
@@ -125,13 +119,27 @@ final class AccessibilityTests: XCTestCase {
         XCTAssertEqual(root.count, 1)
     }
 
-    func testUnresponsiveApplicationIsAskedOnceAndReported() async throws {
-        var asked: [pid_t] = []
-        let tree = tree(Handles(), Lease(), read: { asked.append($0) }, hung: [2])
-        let nodes = try await tree.nodes(element(1), depth: nil)
-        XCTAssertEqual(titles(nodes), ["1", nil, "5", "1"])
-        XCTAssertNotNil(nodes[1]["errors"])
-        XCTAssertEqual(asked, [1, 2, 5, 1])
+    func testTreeRecoversAfterATransientFailure() async throws {
+        // Every element belongs to one application. Only the second read fails.
+        let app = element()
+        var reads = 0
+        let tree = AXTree(targets: Targets(), handles: Handles(), lease: Lease()) { _, _ in
+            reads += 1
+            var node = AXNode()
+            if reads == 2 {
+                node.errors = ["AXUIElementCopyMultipleAttributeValues": describe(.cannotComplete)]
+                return node
+            }
+            node.attributes = ["AXTitle": "\(reads)" as NSString]
+            if reads == 1 { node.children = [app, app, app] }
+            return node
+        }
+        let nodes = try await tree.nodes(app, depth: nil)
+        XCTAssertEqual(reads, 4)
+        XCTAssertEqual(titles(nodes), ["1", nil, "3", "4"])
+        XCTAssertEqual(nodes[1]["errors"] as? [String: String],
+                       ["AXUIElementCopyMultipleAttributeValues": "kAXErrorCannotComplete (-25204)"])
+        for index in [0, 2, 3] { XCTAssertNil(nodes[index]["errors"]) }
     }
 
     func testNothingRunsAfterTheConnectionEnds() async throws {
@@ -187,14 +195,23 @@ final class AccessibilityTests: XCTestCase {
             $0 == "a" ? .notificationUnsupported : $0 == "b" ? .notificationAlreadyRegistered : .success
         }
         XCTAssertEqual(failures.map(\.0), ["a"])
-        var asked = 0
-        let hung = try await Targets().register(["a", "b", "c"], element(), Lease()) { _ in
-            asked += 1
-            Thread.sleep(forTimeInterval: 1.1)
-            return .cannotComplete
+    }
+
+    func testNotificationsRecoverAfterATransientFailure() async throws {
+        var asked: [String] = []
+        let failures = try await Targets().register(["a", "b", "c"], element(), Lease()) {
+            asked.append($0)
+            switch $0 {
+            case "a":
+                Thread.sleep(forTimeInterval: 1.1) // A slow failure says nothing about the next call.
+                return .cannotComplete
+            case "b": return .success
+            default: return .notificationUnsupported
+            }
         }
-        XCTAssertEqual(asked, 1)
-        XCTAssertEqual(hung.map(\.0), ["a", "b", "c"])
+        XCTAssertEqual(asked, ["a", "b", "c"])
+        XCTAssertEqual(failures.map(\.0), ["a", "c"])
+        XCTAssertEqual(failures.map(\.1), [.cannotComplete, .notificationUnsupported])
     }
 
     func testElementReadStopsWithTheConnection() {

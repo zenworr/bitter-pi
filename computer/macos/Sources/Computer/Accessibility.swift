@@ -68,17 +68,9 @@ extension Targets {
     func register(_ notifications: [String], _ element: AXUIElement, _ lease: Lease,
                   add: @escaping (String) -> AXError) async throws -> [(String, AXError)] {
         var failures: [(String, AXError)] = []
-        for (index, name) in notifications.enumerated() {
-            let (error, elapsed) = try await run(element, lease) {
-                let start = ContinuousClock.now
-                return (add(name), start.duration(to: .now))
-            }
-            if error == .success || error == .notificationAlreadyRegistered { continue }
-            failures.append((name, error))
-            if AXNode.timedOut(error, elapsed) {
-                // Don't wait again for each remaining name.
-                return failures + notifications[(index + 1)...].map { ($0, error) }
-            }
+        for name in notifications {
+            let error = try await run(element, lease) { add(name) }
+            if error != .success, error != .notificationAlreadyRegistered { failures.append((name, error)) }
         }
         return failures
     }
@@ -193,56 +185,45 @@ struct AXNode {
     var children: [AXUIElement] = []
     var childCount: Int?
     var errors: [String: String] = [:]
-    var unresponsive = false
 
     static let defaults = ["AXRole", "AXSubrole", "AXTitle", "AXDescription", "AXEnabled", "AXFocused"]
     private static let children = "AXChildren"
-
-    /// An immediate failure can concern one element. A timeout concerns the application.
-    static func timedOut(_ error: AXError, _ elapsed: Duration) -> Bool {
-        error == .cannotComplete && elapsed > .seconds(1)
-    }
 
     /// One message for the attributes and children, plus one for the actions if requested.
     /// Each can block, so `lease` is checked before every one.
     static func read(_ element: AXUIElement, _ attributes: [String], actions: Bool, expand: Bool,
                      lease: Lease) throws -> AXNode {
         var node = AXNode()
-        var start = ContinuousClock.now
-        func begin() throws {
-            try lease.check()
-            start = .now
-        }
-        func failed(_ error: AXError, _ name: String) {
-            node.errors[name] = describe(error)
-            if timedOut(error, start.duration(to: .now)) { node.unresponsive = true }
-        }
         let names = attributes + (expand ? [children] : [])
         if !names.isEmpty {
             var values: CFArray?
-            try begin()
+            try lease.check()
             let error = AXUIElementCopyMultipleAttributeValues(element, names as CFArray, [], &values)
             if error == .success {
                 node.fill(names, (values as NSArray? ?? []).map { $0 as CFTypeRef }, expand: expand)
             } else {
-                failed(error, "AXUIElementCopyMultipleAttributeValues")
+                node.errors["AXUIElementCopyMultipleAttributeValues"] = describe(error)
             }
         }
-        if !expand, !node.unresponsive {
+        if !expand {
             var count: CFIndex = 0
-            try begin()
+            try lease.check()
             let error = AXUIElementGetAttributeValueCount(element, children as CFString, &count)
             switch error {
             case .success: node.childCount = count
             case .noValue, .attributeUnsupported: node.childCount = 0
-            default: failed(error, children)
+            default: node.errors[children] = describe(error)
             }
         }
-        if actions, !node.unresponsive {
+        if actions {
             var names: CFArray?
-            try begin()
+            try lease.check()
             let error = AXUIElementCopyActionNames(element, &names)
-            if error == .success { node.actions = names as? [String] ?? [] } else { failed(error, "AXUIElementCopyActionNames") }
+            if error == .success {
+                node.actions = names as? [String] ?? []
+            } else {
+                node.errors["AXUIElementCopyActionNames"] = describe(error)
+            }
         }
         return node
     }
@@ -278,17 +259,9 @@ struct AXTree {
         var result: [[String: Any]] = []
         var stack: [(element: AXUIElement, parent: String?, left: Int?)] = [(root, nil, depth)]
         var seen: Set<String> = []
-        var unresponsive: [pid_t: [String: String]] = [:]
         while let (element, parent, left) = stack.popLast() {
             let ref = handles.ref(element)
             var fields: [String: Any] = ["ref": ref, "parent": json(parent)]
-            let pid = Targets.pid(element)
-            if let errors = unresponsive[pid] {
-                try lease.check()
-                fields["errors"] = errors
-                result.append(fields)
-                continue
-            }
             let expand = left != 0 && seen.insert(ref).inserted
             let (node, attributes) = try await targets.run(element, lease) {
                 let node = try read(element, expand)
@@ -298,7 +271,6 @@ struct AXTree {
             if let count = node.childCount { fields["childCount"] = count }
             if let actions = node.actions { fields["actions"] = actions }
             if !node.errors.isEmpty { fields["errors"] = node.errors }
-            if node.unresponsive { unresponsive[pid] = node.errors }
             result.append(fields)
             for child in node.children.reversed() { stack.append((child, ref, left.map { $0 - 1 })) }
         }
