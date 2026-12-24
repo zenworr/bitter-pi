@@ -50,7 +50,8 @@ export async function run(args) {
   const roots = custom ? new Map([[custom, [custom]]]) : discover();
   if (!roots.size) {
     throw Error('No browser profile found. Open Chrome, Chromium, Brave or Edge once and run setup on that desktop. ' +
-      'For a custom user data directory, add --dir PATH. If Pi runs elsewhere, run bitter-pi connect HOST browser on the desktop after setup.');
+      'For a custom user data directory, add --dir PATH. If Pi runs elsewhere, run these on the desktop (HOST is the Pi machine):\n' +
+      'npx github:zenworr/bitter-pi browser\nnpx github:zenworr/bitter-pi connect HOST browser');
   }
 
   const install = join(homedir(), '.local/share/bitter-browser');
