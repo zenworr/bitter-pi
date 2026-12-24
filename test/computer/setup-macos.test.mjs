@@ -15,8 +15,7 @@ function mac(t) {
     rmSync(home, { recursive: true, force: true });
   });
   const app = join(home, 'Applications/Bitter Computer.app');
-  const own = join(app, 'Contents/MacOS/BitterComputer');
-  const fake = { calls: [], running: undefined, fail: undefined, during: undefined };
+  const fake = { calls: [], running: false, fail: undefined, during: undefined };
   function bundle(path, source) {
     mkdirSync(join(path, 'Contents/Resources'), { recursive: true });
     if (source !== undefined) writeFileSync(join(path, 'Contents/Resources/source'), source);
@@ -27,10 +26,9 @@ function mac(t) {
     if (fake.fail === name) throw Object.assign(Error(`${name} failed`), { code: 2, stdout: 'error: real reason' });
     if (name === 'pgrep') {
       if (!fake.running) throw Object.assign(Error('no match'), { code: 1 });
-      return '42';
+      return '42\n43';
     }
-    if (name === 'ps') return fake.running;
-    if (name === 'open') { assert.deepEqual(args, [app]); fake.running ??= own; }
+    if (name === 'open') { assert.deepEqual(args, [app]); fake.running = true; }
     if (name === 'make') {
       const value = key => args.find(a => a.startsWith(`${key}=`)).slice(key.length + 1);
       bundle(join(value('OUT'), 'Bitter Computer.app'), value('SOURCE'));
@@ -50,11 +48,11 @@ function mac(t) {
     writeFileSync(join(state, 'grant'), '{}');
   }
   const source = () => readFileSync(join(app, 'Contents/Resources/source'), 'utf8');
-  return { home, app, own, state, fake, bundle, setup, grant, source };
+  return { home, app, state, fake, bundle, setup, grant, source };
 }
 
 test('install, reopen without a rebuild and uninstall', async t => {
-  const { home, app, own, state, fake, setup, grant, source } = mac(t);
+  const { home, app, state, fake, setup, grant, source } = mac(t);
   assert.match(await setup('status'), /isn’t installed.*\nNot running\.\nDesktop access is off\./);
   assert.match(await setup('open'), /installed and open/);
   assert.match(source(), /^[0-9a-f]{64}$/);
@@ -64,23 +62,23 @@ test('install, reopen without a rebuild and uninstall', async t => {
   grant();
   await setup('open');
   assert(!fake.calls.includes('make'));
-  assert.equal(await setup('status'), `Bitter Computer is installed: ${app}\nRunning: ${own}\nDesktop access is paused. Its grant is saved.`);
+  assert.equal(await setup('status'), `Bitter Computer is installed: ${app}\nRunning.\nDesktop access is paused. Its grant is saved.`);
 
   await assert.rejects(setup('uninstall'), /turn Desktop access off and quit/);
-  fake.running = undefined;
+  fake.running = false;
   await assert.rejects(setup('uninstall'), /turn Desktop access off and quit/);
   assert(existsSync(app) && existsSync(join(state, 'grant')));
   rmSync(join(state, 'grant'));
   assert.match(await setup('uninstall'), /uninstalled/);
-  assert(!existsSync(app) && !existsSync(state));
+  assert(!existsSync(app) && existsSync(state));
   assert.equal(await setup('uninstall'), 'Bitter Computer isn’t installed.');
 });
 
 test('update only after the old app is off and closed', async t => {
-  const { app, own, state, fake, bundle, setup, grant, source } = mac(t);
+  const { app, state, fake, bundle, setup, grant, source } = mac(t);
   bundle(app, 'old');
   assert.match(await setup('status'), /update is ready/);
-  for (const [running, saved] of [[own, true], [own, false], [undefined, true]]) {
+  for (const [running, saved] of [[true, true], [true, false], [false, true]]) {
     rmSync(state, { recursive: true, force: true });
     fake.running = running;
     if (saved) grant();
@@ -90,12 +88,13 @@ test('update only after the old app is off and closed', async t => {
   }
 
   rmSync(state, { recursive: true });
-  fake.running = undefined;
-  fake.during = () => { fake.running = own; };
+  fake.running = false;
+  fake.during = () => { fake.running = true; };
   assert.match(await setup('open'), /update is waiting/, 'Opened during the build');
   assert.equal(source(), 'old');
 
-  fake.running = fake.during = undefined;
+  fake.running = false;
+  fake.during = undefined;
   assert.match(await setup('open'), /updated and open.*remove that entry first/);
   assert.notEqual(source(), 'old');
 });
@@ -114,10 +113,9 @@ test('a failed build or signature check leaves the old app alone', async t => {
 
 test('copies from elsewhere are left alone', async t => {
   const { home, app, fake, bundle, setup } = mac(t);
-  fake.running = '/Applications/Bitter Computer.app/Contents/MacOS/BitterComputer';
+  fake.running = true;
   await assert.rejects(setup('open'), /Another copy/);
-  assert.match(await setup('status'), /Running: \/Applications/);
-  fake.running = undefined;
+  fake.running = false;
 
   // No marker, an empty marker from `make app`, and a link.
   const target = join(home, 'elsewhere');

@@ -10,7 +10,7 @@ Run `/computer` in Pi on the Mac. The first run builds the app from the sources 
 
 After a package update, the next `/computer` replaces the app only if its sources changed. If the app is running or has a saved grant, `/computer` opens the installed copy instead. Turn access off, quit the app and run `/computer` again to update. macOS ties permissions to the exact build, so remove the old entries in System Settings and allow them again.
 
-To uninstall, turn access off and quit the app first. Uninstalling deletes the app and its runtime files. Remove its entries under **Privacy & Security** yourself. `/computer` only replaces or deletes a copy that it installed in `~/Applications`.
+To uninstall, turn access off and quit the app first. Uninstalling deletes only the app. Remove its entries under **Privacy & Security** yourself. `/computer` only replaces or deletes a copy that it installed in `~/Applications`.
 
 ## Build and test
 
