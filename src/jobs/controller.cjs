@@ -234,13 +234,7 @@ function controller(pi, programTools, install) {
       await end.promise;
       clearTimeout(timer);
       drained = undefined;
-      // A job that outlives the drain may never finish. Release its waits
-      // without claiming a final result or disconnecting unrelated work.
-      for (const { line } of [...active, ...detached]) {
-        uncertain = true;
-        for (const notify of line.listeners ?? []) notify();
-        line.listeners = undefined;
-      }
+      if (active.size || detached.size) uncertain = true;
     }
     disposed = true; // Pi rejects events from a job that outlives this drain.
     await files.clear();
@@ -251,7 +245,7 @@ function controller(pi, programTools, install) {
   pi.on('session_start', async (_, ctx) => {
     sessionId = ctx.sessionManager.getSessionId();
     hub = processes(pi, ctx);
-    // Disconnect mail before draining jobs. A shutdown isn't a branch change:
+    // Disconnect waiters before draining jobs. A shutdown isn't a branch change:
     // final usage still belongs to the selected path.
     // An end listener can dispose the SDK session while other jobs drain.
     pi.on('session_shutdown', () => shutdown().finally(() => offDispose?.()));
