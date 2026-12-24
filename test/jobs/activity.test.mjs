@@ -51,6 +51,24 @@ test('maintenance status counts active and pending work only; exports do not con
   for (const s of snapshots) assert.deepEqual(Object.keys(s).sort(), ['busy', 'running', 'sessionId', 'visibleCount']);
 });
 
+test('ordinary inbox occupancy publishes the current status without a Jobs transition', async t => {
+  const f = await setup(t);
+  const changes = [];
+  f.events.on(CHANGED, s => changes.push(s));
+  const box = f.hub.root.box;
+  box.post({ id: 'hidden', away: true }, { input: 'parked' });
+  await Promise.resolve();
+  assert.equal(changes.length, 0);
+  for (const input of ['one', 'two']) box.post({ id: 'peer' }, { input });
+  await Promise.resolve();
+  assert.deepEqual(changes, [f.snapshot()]);
+  assert.equal(changes[0].busy, true);
+  for (const input of ['one', 'two']) assert.equal((await f.call('wait', { timeout_ms: 0 })).message.input, input);
+  assert.equal(changes.length, 2);
+  assert.deepEqual(changes[1], f.snapshot());
+  assert.equal(changes[1].busy, false);
+});
+
 test('discarding a pending notice during shutdown never announces idle', async t => {
   const f = await setup(t);
   await f.start('true', { notify: true });

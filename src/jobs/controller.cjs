@@ -245,6 +245,7 @@ function controller(pi, programTools, install) {
   pi.on('session_start', async (_, ctx) => {
     sessionId = ctx.sessionManager.getSessionId();
     hub = processes(pi, ctx);
+    if (hub.root.box) hub.root.box.occupied = changed;
     // Disconnect waiters before draining jobs. A shutdown isn't a branch change:
     // final usage still belongs to the selected path.
     // An end listener can dispose the SDK session while other jobs drain.
