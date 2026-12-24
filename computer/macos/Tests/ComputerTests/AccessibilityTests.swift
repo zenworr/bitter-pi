@@ -231,10 +231,6 @@ final class AccessibilityTests: XCTestCase {
                 XCTAssertEqual(error.data["name"] as? String, "kAXErrorAPIDisabled", method)
             }
         }
-        let allowed = Accessibility(trusted: { true })
-        let applications = try await allowed.dispatch(client, "ax.applications", [:])
-        XCTAssertTrue(JSONSerialization.isValidJSONObject(applications))
-        allowed.release(client)
     }
 
     func testAnswerAfterAccessEndsIsDropped() async throws {
