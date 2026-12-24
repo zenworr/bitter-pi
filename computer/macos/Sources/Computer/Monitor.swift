@@ -132,10 +132,11 @@ import Foundation
 
 private extension Request {
     var inputAction: String {
-        guard let events = params["events"] as? [[String: Any]] else { return "Desktop input" }
+        // Bound work before casting individual events in a potentially large batch.
+        guard let events = params["events"] as? [Any], events.count <= 64 else { return "Desktop input" }
         var keyboard = false, pointer = false
         for event in events {
-            switch event["type"] as? String {
+            switch (event as? [String: Any])?["type"] as? String {
             case "key", "text": keyboard = true
             case "move", "button", "scroll": pointer = true
             case "wait": continue

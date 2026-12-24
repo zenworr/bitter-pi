@@ -66,9 +66,13 @@ class Client(asyncio.Protocol):
             return True
         task = asyncio.create_task(self.reply(rid, method, params))
         self.pending[task] = rid if method in ('capture', 'atspi.tree') else None
-        task.add_done_callback(self.pending.pop)
+        task.add_done_callback(self.finished)
         self.access.monitor.track(self.row, task, method, params)
         return True
+
+    def finished(self, task):
+        self.pending.pop(task)
+        self.access.monitor.finish(self.row, task)
 
     def reject(self, message):
         self.cancel()

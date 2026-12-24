@@ -22,7 +22,8 @@ def describe(method, params):
         return 'Accessibility'
     events = params.get('events')
     device = None
-    if method == 'input' and isinstance(events, list):
+    # Never scan a large batch twice just to refine its label.
+    if method == 'input' and isinstance(events, list) and len(events) <= 64:
         for event in events:
             kind = event.get('type') if isinstance(event, dict) else None
             if kind == 'wait':
@@ -115,11 +116,6 @@ class Monitor:
         if method not in ('input', 'capture') and not method.startswith(('atspi.', 'org.a11y.atspi.', 'org.freedesktop.DBus.Properties.')):
             return
 
-        def finish(task):
-            row.finished = row.running.pop(task)
-            row.last = time.monotonic()
-            self.changed()
-
         row.running[task] = describe(method, params)
         if method == 'capture':
             row.captures += 1
@@ -128,7 +124,13 @@ class Monitor:
         else:
             row.inputs += 1
         row.last = time.monotonic()
-        task.add_done_callback(finish)
+
+    def finish(self, row, task):
+        action = row.running.pop(task, None)
+        if action:
+            row.finished = action
+            row.last = time.monotonic()
+            self.changed()
         self.changed()
 
     def disconnect(self, row):

@@ -314,6 +314,7 @@ class Boundaries(unittest.IsolatedAsyncioTestCase):
                 ('capture', {}, 'Capturing screen'), ('atspi.subscribe', {}, 'Listening'),
                 ('atspi.tree', {}, 'Accessibility'), ('org.a11y.atspi.Secret.Do', {}, 'Accessibility'),
                 ('input', events('key', 'wait', 'text'), 'Keyboard input'),
+                ('input', events(*(['key'] * 1000)), 'Desktop input'),
                 ('input', events('move', 'button', 'scroll'), 'Pointer input'),
                 ('input', events('move', 'text'), 'Desktop input'), ('input', events('wait'), 'Desktop input'),
                 ('input', events('secret', []), 'Desktop input'), ('input', {'events': 5}, 'Desktop input'),

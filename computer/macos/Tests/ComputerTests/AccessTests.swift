@@ -347,8 +347,8 @@ private final class Peer: @unchecked Sendable {
         await fulfillment(of: [session.left!], timeout: 10)
         session.left = nil
         XCTAssertEqual(access.monitor.rows.map(\.id), [run.id])
-        XCTAssertEqual(run.calls, 4)
-        XCTAssertEqual(run.tooltip, "Worker · demo · dev\nSession ffffffff · Run ae21189b\n1 capture · 2 inputs · 1 accessibility call")
+        XCTAssertEqual(run.calls, 3)
+        XCTAssertEqual(run.tooltip, "Worker · demo · dev\nSession ffffffff · Run ae21189b\n1 capture · 1 input · 1 accessibility call")
         XCTAssertEqual(run.pending, 1)
         let active = run.activity(now: .now + .seconds(60))
         XCTAssertTrue(active.active)
@@ -424,6 +424,7 @@ private final class Peer: @unchecked Sendable {
             ("AXPrivate", [], "Accessibility"),
             ("input", ["move", "scroll"], "Pointer input"),
             ("input", ["button", "text"], "Desktop input"),
+            ("input", Array(repeating: "key", count: 1000), "Desktop input"),
         ] as [(String, [String], String)] {
             let params = ["events": events.map { ["type": $0] }]
             let data = try JSONSerialization.data(withJSONObject: ["id": 1, "method": method, "params": params])
@@ -435,7 +436,7 @@ private final class Peer: @unchecked Sendable {
         }
         let unknown = try Request(Data(#"{"id":1,"method":"private.method"}"#.utf8)) { _ in }
         XCTAssertNil(row.start(unknown))
-        XCTAssertEqual(row.tooltip, "Unknown client\n1 capture · 2 inputs · 3 accessibility calls")
+        XCTAssertEqual(row.tooltip, "Unknown client\n1 capture · 3 inputs · 3 accessibility calls")
     }
 
     func testMonitorKeepsConnectionOrderDuringChurn() {
