@@ -419,13 +419,15 @@ test('failed hooks and listeners on every other channel still fail the job', asy
       pi.on('session_start', () => pi.events.emit(channel, {}));
     } }), { message: `events:${channel}: gate broke` });
   }
-  for (const hook of ['session_start', 'before_agent_start'])
+  for (const hook of ['session_start', 'before_agent_start', 'message_start'])
     await assert.rejects(run('return 42', { bind(pi) { pi.on(hook, fail); } }), { message: `${hook}: gate broke` });
 });
 
-for (const hook of ['tool_execution_end', 'turn_end', 'agent_end']) test(`a late ${hook} failure keeps the program’s output`, async t => {
+for (const hook of ['tool_execution_end', 'message_start', 'turn_end', 'agent_end']) test(`a late ${hook} failure keeps the program’s output`, async t => {
   const { run, output } = await fixture(t);
-  const bind = pi => pi.on(hook, () => { throw Error('late hook broke'); });
+  const bind = pi => pi.on(hook, e => {
+    if (hook !== 'message_start' || e.message.role === 'toolResult') throw Error('late hook broke');
+  });
   await assert.rejects(run(`text('evidence'); return 42`, { bind }), { message: `${hook}: late hook broke` });
   assert.equal(output.length, 1);
   assert.match(output[0][0], /evidence[\s\S]*42$/);
