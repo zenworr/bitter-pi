@@ -197,6 +197,7 @@ test('the bundled Pi CLI loads the packed suite without a build or node_modules'
   assert.equal(resolve(desktop.accessibility['at-spi2']), join(manuals, 'atspi'));
   for (const path of [desktop.protocol, ...Object.values(desktop.accessibility)]) assert(existsSync(path), path);
   assert(readdirSync(desktop.accessibility['at-spi2']).includes('Action.xml'));
+  assert.equal(desktop.accessibility.ax, join(manuals, 'ax.md'));
   assert.match(desktop.socket, /bitter-computer\/control\.sock$/);
   assert(!existsSync(join(source, 'computer')));
 

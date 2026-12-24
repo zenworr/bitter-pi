@@ -17,7 +17,7 @@ const runtime = process.platform === 'darwin'
 const reference = fileURLToPath(new URL('./reference/', import.meta.url));
 const schema = {
   protocol: join(reference, 'protocol.md'),
-  accessibility: { 'at-spi2': join(reference, 'atspi') },
+  accessibility: { 'at-spi2': join(reference, 'atspi'), ax: join(reference, 'ax.md') },
   socket: process.env.BITTER_COMPUTER_SOCKET || `${runtime}/bitter-computer/control.sock`,
 };
 
@@ -220,8 +220,9 @@ export default function computer(pi: ExtensionAPI) {
       'input ({view?, events}) delivers an ordered batch of move, button, scroll, key, text and wait events. ' +
       'Move coordinates are pixels in the captured image identified by view. ' +
       'submitted counts events handed to the OS, not their effect. Buttons and keys left down stay held until released or the run ends. ' +
-      'Linux accessibility uses native AT-SPI members such as org.a11y.atspi.Action.DoAction with {ref, args}. ' +
-      'atspi.tree returns a subtree. atspi.subscribe returns a shared live JSONL path. ' +
+      'Accessibility calls are native and take {ref, args}: AT-SPI members such as org.a11y.atspi.Action.DoAction on Linux, ' +
+      'functions such as AXUIElementPerformAction on macOS. atspi.tree and ax.tree return a subtree. ' +
+      'atspi.subscribe and ax.subscribe return a shared live JSONL path. ' +
       'file:true or large direct JSON results return {path}; arrays are JSONL. Files expire at run end. ' +
       'timeoutMs defaults to 30000; 0 waits indefinitely. An input timeout closes the input connection. Events may still arrive, and held input is released where possible. ' +
       'Other timeouts do not cancel the request.',
