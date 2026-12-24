@@ -14,7 +14,8 @@ function hints(registered, active = registered.map(t => t.name), mode) {
   return ['browser', 'computer'].filter(name => active.includes(name))
     .map(name => codeLoadout(pi, name)({ declared })?.descriptions.codemode.split('\n').slice(1));
 }
-const code = { ...tool('codemode'), exposure: 'model-only', parameters: { properties: { code: { type: 'string' } } } };
+const code = { ...tool('codemode'), exposure: 'model-only',
+  parameters: { type: 'object', properties: { code: { type: 'string' } }, required: ['code'] } };
 const browser = tool('browser'), computer = tool('computer');
 const cdp = 'tools.browser (CDP)', desktop = 'tools.computer (desktop)';
 

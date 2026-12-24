@@ -3,8 +3,9 @@ import type { ExtensionAPI, ToolDefinition, ToolInfo } from '@earendil-works/pi-
 // Callers check selection separately; SDK factories need not have a file path.
 export function isCodeMode(tool: ToolInfo | undefined): boolean {
   if (tool?.name !== 'codemode' || tool.exposure !== 'model-only' || typeof tool.reachesTools !== 'function') return false;
-  const schema = tool.parameters as { properties?: { code?: { type?: string } } };
-  return schema.properties?.code?.type === 'string';
+  const schema = tool.parameters as { type?: string; properties?: { code?: { type?: string } }; required?: string[] };
+  return schema.type === 'object' && schema.properties?.code?.type === 'string' &&
+    schema.required?.length === 1 && schema.required[0] === 'code';
 }
 
 // SDK factories and independent package copies share the symbol, not a path.
