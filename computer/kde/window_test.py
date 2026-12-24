@@ -37,6 +37,7 @@ HELD = []  # The lock query, unanswered until startup() has checked the window.
 class Fake:
     streams, devices = {42: {'size': (800, 600)}}, 3
     gate, refuse, tokens, absolute_error = None, False, [], ''
+    input = SimpleNamespace(holding={})
 
     def __init__(self, access):
         self.access = access
@@ -245,6 +246,20 @@ async def agents(win):
     peer.atspi = SimpleNamespace(listening=True)
     await until(lambda: text(shown()[0])[1] == 'Listening')
     assert not shown()[0].has_css_class('active')
+    # A hold on the other connection outranks listening but not current or recent work.
+    first, second, third = shown()
+    holder, = first.row.clients - {peer}
+    Fake.input.holding.update({holder: 1, next(iter(second.row.clients)): 1})
+    now = time.monotonic()
+    for agent in shown():
+        agent.update(now)
+    assert text(first)[1::2] == ['Key or button held', 'now'] and first.has_css_class('active')
+    assert text(second)[1] == 'Capturing screen' and text(third)[1] == 'Idle'
+    first.update(first.row.last)
+    assert text(first)[1] == 'Keyboard input'
+    Fake.input.holding.clear()
+    first.update(now)
+    assert text(first)[1::2] == ['Listening', '4m ago'] and not first.has_css_class('active')
     peer.atspi = None
     assert [agent.row.tooltip.count('\n') for agent in shown()] == [2, 2, 1]
     access.until = until_

@@ -58,6 +58,10 @@ class Row:
         return any(peer.atspi and peer.atspi.listening for peer in self.clients)
 
     @property
+    def holding(self):
+        return any(peer in peer.portal.input.holding for peer in self.clients)
+
+    @property
     def tooltip(self):
         def count(n, unit):
             return f'{n} {unit}' + 's' * (n != 1)

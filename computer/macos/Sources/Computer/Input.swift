@@ -49,8 +49,10 @@ final class Input {
     }
 
     func dispatch(_ client: Client, _ params: [String: Any]) async throws -> [String: Any] {
-        let lease = client.lease
-        return try await dispatch(ObjectIdentifier(client), params) { try lease.check() }
+        let owner = ObjectIdentifier(client), lease = client.lease
+        // A completed click leaves an empty list.
+        defer { client.usage?.holding(client, held[owner]?.isEmpty == false) }
+        return try await dispatch(owner, params) { try lease.check() }
     }
 
     func dispatch(_ owner: ObjectIdentifier, _ params: [String: Any],
@@ -98,6 +100,7 @@ final class Input {
     /// Post releases for everything this connection holds. Needs no access, because it runs after access ends.
     func release(_ client: Client) {
         release(ObjectIdentifier(client))
+        client.usage?.holding(client, false)
     }
 
     func release(_ owner: ObjectIdentifier) {

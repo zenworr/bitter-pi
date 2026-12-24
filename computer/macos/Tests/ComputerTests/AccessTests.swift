@@ -9,8 +9,10 @@ import XCTest
     var left: XCTestExpectation?
     var held: [CheckedContinuation<Void, Never>] = []
     var stopped: [String] = []
+    var input: Input?
 
     func dispatch(_ client: Client, _ method: String, _ params: [String: Any]) async throws -> Any {
+        if method == "input", let input { return try await input.dispatch(client, params) }
         switch method {
         case "ping": return "connected"
         case "echo": return params
@@ -50,6 +52,7 @@ import XCTest
 
     func release(_ client: Client) {
         XCTAssertThrowsError(try client.lease.check())
+        input?.release(client)
         released += 1
         left?.fulfill()
     }
@@ -363,7 +366,7 @@ private final class Peer: @unchecked Sendable {
         XCTAssertEqual(idle.age, "2m ago")
     }
 
-    func testListeningEndsWithSubscribedChannel() async throws {
+    func testListeningAndHeldInputFollowTheirConnections() async throws {
         let access = makeAccess()
         access.enable(until: nil)
         defer { access.stop("Off") }
@@ -382,6 +385,34 @@ private final class Peer: @unchecked Sendable {
         let later = ContinuousClock.now + .seconds(60)
         XCTAssertFalse(run.activity(now: later).active)
         XCTAssertEqual(run.activity(now: later).action, "Listening")
+
+        // Exercise real ownership through the socket, but never post desktop events.
+        let input = Input(capture: Capture(session: "now") { [] })
+        input.allowed = { true }
+        input.post = { _ in }
+        input.cursor = { .zero }
+        session.input = input
+        func send(_ connection: Peer?, _ event: String, fails: Bool = false) async throws {
+            let channel = try XCTUnwrap(connection)
+            await channel.send(#"{"id":3,"method":"input","params":{"events":[\#(event)]}}"# + "\n")
+            let response = try await channel.next()
+            XCTAssertNotNil(response?[fails ? "error" : "result"])
+        }
+        try await send(peer, #"{"type":"button","button":0}"#)
+        XCTAssertEqual(run.activity(now: later).action, "Listening") // A tap leaves an empty list.
+        let button = #"{"type":"button","button":0,"down":true}"#
+        try await send(peer, button)
+        XCTAssertEqual(run.activity().action, "Pointer input")
+        let held = run.activity(now: later)
+        XCTAssertTrue(held.active)
+        XCTAssertEqual([held.action, held.age], ["Key or button held", "now"])
+        try await send(peer, #"{"type":"bad"}"#, fails: true)
+        XCTAssertEqual(run.activity(now: later).action, "Listening")
+        try await send(peer, button)
+        try await send(subscriber, #"{"type":"key","keycode":55,"down":true}"#)
+        try await send(peer, #"{"type":"button","button":0,"down":false}"#)
+        XCTAssertEqual(run.activity(now: later).action, "Key or button held")
+
         session.left = expectation(description: "subscriber left")
         subscriber = nil
         await fulfillment(of: [session.left!], timeout: 10)

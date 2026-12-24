@@ -53,7 +53,7 @@ import Foundation
     fileprivate var connections = 1
     private weak var monitor: Monitor?
     private let identifiers: String
-    private var listeners: Set<ObjectIdentifier> = []
+    private var listeners: Set<ObjectIdentifier> = [], holders: Set<ObjectIdentifier> = []
     private var captures = 0, inputs = 0
     private var running: [Int: String] = [:]
     private var last = "Idle"
@@ -95,6 +95,12 @@ import Foundation
         monitor?.changed()
     }
 
+    /// Finishing the request or leaving redraws the row.
+    func holding(_ client: Client, _ held: Bool) {
+        if held { holders.insert(ObjectIdentifier(client)) }
+        else { holders.remove(ObjectIdentifier(client)) }
+    }
+
     func start(_ request: Request) -> Int? {
         let action: String
         switch request.method {
@@ -125,6 +131,7 @@ import Foundation
         if let key = running.keys.max(), let action = running[key] { return (true, action, "now") }
         let seconds = updated.duration(to: now).components.seconds
         if seconds < 2 { return (calls > 0, last, "now") }
+        if !holders.isEmpty { return (true, "Key or button held", "now") }
         let age = seconds < 60 ? "\(seconds)s" : seconds < 3600 ? "\(seconds / 60)m" : "\(seconds / 3600)h"
         return (false, listeners.isEmpty ? "Idle" : "Listening", age + " ago")
     }

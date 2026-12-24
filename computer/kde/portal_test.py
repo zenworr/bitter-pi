@@ -137,7 +137,9 @@ async def test(root, address):
     assert ('KeyboardKeysym', (0xffe1, 1)) in notified()
     del calls[:]
     first, second = access.monitor.rows.values()
+    assert first.holding and second.holding
     access.monitor.disconnect(second)
+    assert first.holding and not second.holding
     assert await other_reader.read() == b''
     assert list(access.monitor.rows.values()) == [first] and await request('ping') == 'connected'
     other.close()

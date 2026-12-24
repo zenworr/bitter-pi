@@ -127,6 +127,7 @@ class Batches(unittest.IsolatedAsyncioTestCase):
                                  {'type': 'button', 'button': LEFT, 'down': False})
         self.assertEqual(raised.exception.data, {'submitted': 1, 'uncertain': True})
         self.assertEqual(self.calls[2:], [('PointerButton', LEFT, 0, 'released')])
+        self.assertEqual(self.input.holding, {})
 
     async def test_held_input_lasts_until_its_connection_releases(self):
         await self.run_batch({'type': 'button', 'button': LEFT, 'down': True},
@@ -176,6 +177,7 @@ class Batches(unittest.IsolatedAsyncioTestCase):
             self.input.release('b')
             self.input.release()
         self.assertLessEqual(elapsed, 500)
+        self.assertEqual(self.input.holding, {})
         self.assertCountEqual(attempts, range(10, 30))
 
     async def test_disconnect_still_sends_every_release_after_the_wait_budget_expires(self):
@@ -224,9 +226,12 @@ class Batches(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.calls, [('KeyboardKeysym', 97, 1), ('PointerButton', LEFT, 1)])
         # Raw up remains legal without a conflicting hold. Keycode 97 isn't keysym 97.
         await self.run_batch({'type': 'key', 'keycode': 97, 'down': False}, owner='b')
+        self.assertEqual(self.input.holding, {'a': 2})
         await self.run_batch(dict(key, down=True), dict(key, down=False))
+        self.assertEqual(self.input.holding, {'a': 1})
         self.input.release('a')
         await self.run_batch(button, owner='b')
+        self.assertEqual(self.input.holding, {})
         self.assertEqual(self.calls[2:], [('KeyboardKeycode', 97, 0), ('KeyboardKeysym', 97, 1),
                                           ('KeyboardKeysym', 97, 0), ('PointerButton', LEFT, 0, 'released'),
                                           ('PointerButton', LEFT, 1), ('PointerButton', LEFT, 0)])
@@ -240,10 +245,12 @@ class Batches(unittest.IsolatedAsyncioTestCase):
                 await asyncio.sleep(0)
         self.input.release('a')
         self.assertEqual(self.calls[2:], [('PointerButton', LEFT, 0, 'released')])
+        self.assertEqual(self.input.holding, {'b': 1})
         self.replies.pop().set_result(None)
         await batch
         self.input.release('b')
         self.assertEqual(self.calls[3:], [('KeyboardKeysym', 97, 0, 'released')])
+        self.assertEqual(self.input.holding, {})
 
     async def test_cancelled_press_retries_even_without_synchronous_disconnect(self):
         self.replies = []
@@ -255,6 +262,7 @@ class Batches(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(asyncio.CancelledError):
             await batch
         self.assertEqual(self.calls[1:], [('KeyboardKeysym', 97, 0, 'released')] * 2)
+        self.assertEqual(self.input.holding, {})
 
     async def test_cancellation_during_wait_releases_and_unblocks_the_next_batch(self):
         first = asyncio.create_task(self.run_batch({'type': 'button', 'button': LEFT, 'down': True},

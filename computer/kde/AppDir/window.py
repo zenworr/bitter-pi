@@ -161,9 +161,11 @@ class Agent(Gtk.Grid):
     def update(self, now):
         row = self.row
         age = 0 if row.pending else now - row.last
-        active = bool(row.action) and age < 2
-        (self.add_css_class if active else self.remove_css_class)('active')
-        self.action.set_label(row.action if active else 'Listening' if row.listening else 'Idle')
+        action = row.action if age < 2 else ''
+        if not action and row.holding:
+            action, age = 'Key or button held', 0
+        (self.add_css_class if action else self.remove_css_class)('active')
+        self.action.set_label(action or ('Listening' if row.listening else 'Idle'))
         self.age.set_label(ago(age))
         if self.count != row.operations:
             self.count = row.operations

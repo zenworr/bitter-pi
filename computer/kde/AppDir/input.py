@@ -50,6 +50,7 @@ class Input:
         self.lock = asyncio.Lock()
         self.owner = None
         self.held = {}
+        self.holding = {}  # Owner to its number of entries in held. Never zero.
         self.pressing = None
 
     async def dispatch(self, owner, check, params):
@@ -186,12 +187,18 @@ class Input:
             if hold:
                 press, down = hold
                 if down:
+                    if press not in self.held:
+                        self.holding[self.owner] = self.holding.get(self.owner, 0) + 1
                     self.held[press] = self.owner
                     self.pressing = press
             await call(self.portal.bus, DESKTOP, ROOT, REMOTE, method, self.variant(signature, args))
             self.pressing = None
-            if hold and not down:
-                self.held.pop(press, None)
+            # A raw up may have no recorded press, or a disconnect may have released it already.
+            if hold and not down and press in self.held:
+                owner = self.held.pop(press)
+                self.holding[owner] -= 1
+                if not self.holding[owner]:
+                    del self.holding[owner]
 
     def release(self, owner=None):
         """Submit releases before returning. With no owner, release for every connection."""
@@ -205,6 +212,10 @@ class Input:
         pending = [press for press, client in reversed(self.held.items()) if owner is None or client == owner]
         for press in pending:
             del self.held[press]
+        if owner is None:
+            self.holding.clear()
+        else:
+            self.holding.pop(owner, None)
         if self.pressing in pending:
             # Its press has no reply yet, so the first release could overtake it. KWin ignores a spare one.
             pending.append(self.pressing)
