@@ -2,7 +2,7 @@
 from pathlib import Path
 import time
 
-from gi.repository import Gdk, GLib, Gtk
+from gi.repository import Gdk, GLib, Gtk, Pango
 
 HERE = Path(__file__).resolve().parent
 MINUTES = (5, 15, 60, 240, 960, None)
@@ -26,25 +26,36 @@ def remaining(until, now):
     return ' '.join(f'{n}{unit}' for n, unit in ((hours, 'h'), (minutes, 'm')) if n) or f'{seconds}s'
 
 
-def describe(access, now):
-    """Return (on, status, detail) from the actual access state."""
-    portal = access.portal
+def describe(access, now=None):
+    """Return (on, status, detail) from the actual access state.
+
+    Without `now`, show the deadline instead of a countdown. Tooltips aren't redrawn every second.
+    """
+    portal, until = access.portal, access.until
+    if until is None:
+        status, rest = 'On until you turn it off', 'No time limit.'
+    elif now is None:
+        deadline = time.strftime('%c', time.localtime(until))
+        status, rest = f'On until {deadline}', f'Ends {deadline}.'
+    else:
+        left = f'{remaining(until, now)} left'
+        status, rest = f'On · {left}', f'{left}.'
     if access.server:
         shared = [f'{len(portal.streams)} screen' + 's' * (len(portal.streams) != 1)] if portal.streams else []
         shared += [name for bit, name in ((2, 'pointer'), (1, 'keyboard')) if portal.devices & bit]
-        until = access.until
-        status = 'On until you turn it off' if until is None else f'On · {remaining(until, now)} left'
-        return True, status, f'Sharing {", ".join(shared)}.' + (
-            f' {portal.absolute_error}' if portal.absolute_error else '') + (
-            '' if portal.apps_listed else ' Accessibility is off in this desktop, so many apps can’t be '
-            'inspected or operated by name. Capture and input don’t need it.')
+        detail = f'Sharing {", ".join(shared)}.'
+        if portal.absolute_error:
+            detail += f' {portal.absolute_error}'
+        if not portal.apps_listed:
+            detail += (' Couldn’t check whether accessibility is on. If it’s off,' if portal.apps_listed is None
+                       else ' Accessibility is off in this desktop, so')
+            detail += ' many apps can’t be inspected or operated by name. Capture and input don’t need it.'
+        return True, status, detail
     if portal:
         return False, 'Waiting for permission…', 'Choose what to share if your desktop asks.'
     if access.grant:
         reason = access.reason or 'Not connected'
-        until = access.until
-        rest = 'No time limit.' if until is None else f'{remaining(until, now)} left.'
-        return False, f'Paused · {reason}', rest + (' Resumes by itself.' if access.resumes else '')
+        return False, f'Paused · {reason}', rest + (' Resumes by itself.' if access.resumes and access.ready else '')
     return False, 'Off', '' if access.reason in ('', 'Off') else access.reason
 
 
@@ -68,7 +79,7 @@ class Window(Gtk.ApplicationWindow):
         text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, hexpand=True, valign=Gtk.Align.CENTER)
         self.header.append(text)
         text.append(Gtk.Label(label='Desktop access', xalign=0))
-        self.status = Gtk.Label(xalign=0, wrap=True, css_classes=['state'])
+        self.status = Gtk.Label(xalign=0, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR, css_classes=['state'])
         text.append(self.status)
         self.switch = Gtk.Switch(valign=Gtk.Align.CENTER)
         self.switch.update_property([Gtk.AccessibleProperty.LABEL], ['Desktop access'])

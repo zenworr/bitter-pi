@@ -136,7 +136,9 @@ class Atspi:
         try:
             result = (await call(self.bus, *ref, interface, member, args)).unpack()
         except GLib.Error as error:
-            raise Failure(error.message, timedOut=error.matches(Gio.io_error_quark(), Gio.IOErrorEnum.TIMED_OUT)) from None
+            if error.matches(Gio.io_error_quark(), Gio.IOErrorEnum.TIMED_OUT):
+                raise Failure(error.message, timedOut=True) from None
+            raise Failure(error.message) from None
         return result[0] if len(result) == 1 else result or None
 
     async def tree(self, ref=None, depth=None, get=None):

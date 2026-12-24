@@ -89,6 +89,11 @@ async def drive(task):
     await until(lambda: access.server)
     assert win.switch.get_state() and socket.exists()
     assert 'Accessibility is off' in win.detail.get_label()
+    for listed, text in (None, 'Couldn’t check whether accessibility is on'), (True, ''), (False, 'Accessibility is off'):
+        access.portal.apps_listed = listed
+        access.changed()
+        label = win.detail.get_label()
+        assert text in label and ('accessibility' in label.lower()) == bool(text), label
     assert 899 - 5 < access.until - time.time() <= 900
     await asyncio.sleep(.3)
     shot(win, 'on')
@@ -113,6 +118,9 @@ async def drive(task):
     lock(True)
     await until(lambda: not access.portal)
     assert not socket.exists() and state.exists() and win.switch.get_active() and not win.switch.get_state()
+    assert 'Resumes by itself' in win.detail.get_label() and 'left' in win.detail.get_label()
+    # Nothing redraws a paused tooltip, so it must not count down.
+    assert time.strftime('%c', time.localtime(deadline)) in item.detail and ' left' not in item.detail, item.detail
     await asyncio.sleep(.3)
     shot(win, 'locked')
     sleep(True); sleep(False)
@@ -129,6 +137,7 @@ async def drive(task):
     # A lost portal waits for Reconnect, even across a lock.
     access.stop('Desktop service disconnected', keep=True)
     assert win.reconnect.get_visible() and 'by itself' not in win.detail.get_label()
+    assert time.strftime('%c', time.localtime(deadline)) in item.detail and ' left' not in item.detail, item.detail
     lock(True); lock(False)
     await asyncio.sleep(.1)
     assert not access.portal
@@ -156,6 +165,23 @@ async def drive(task):
     assert state.exists() and not socket.exists()
 
 
+async def unwatched(task):
+    """A saved grant can't resume in a process that failed to watch for locking."""
+    await until(lambda: hasattr(window.Window, 'last') and 'watch for locking' in window.Window.last.access.reason)
+    win = window.Window.last
+    access = win.access
+    await asyncio.sleep(.3)
+    assert win.status.get_layout().get_pixel_size()[0] <= win.status.get_width()
+    shot(win, 'unwatched')
+    assert access.grant and access.resumes and not access.ready and not access.portal
+    for text in win.status.get_label() + win.detail.get_label(), tray.Tray.last.detail:
+        assert 'Quit and reopen' in text and 'no lock service' in text and 'by itself' not in text, text
+    assert not win.reconnect.get_visible() and win.switch.get_sensitive()
+    os.kill(os.getpid(), 15)
+    await task
+    assert state.exists() and not socket.exists() and not Fake.tokens
+
+
 for cls in (window.Window, tray.Tray):
     def record(self, *args, _init=cls.__init__, _cls=cls):
         _cls.last = self
@@ -171,7 +197,13 @@ async def main():
         flags.AUTHENTICATION_CLIENT | flags.MESSAGE_BUS_CONNECTION, None)
     for name in (LOCK, LOGIN, tray.WATCHER):
         await call(FAKE, 'org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus', 'RequestName', V('(su)', (name, 0)))
+    broken = sys.argv[2] == 'unwatched'
+    if broken:
+        state.parent.mkdir()
+        state.write_text(json.dumps({'until': time.time() + 900, 'token': 'token'}))
     def reply(conn, sender, path, interface, method, args, invocation):
+        if broken and method == 'GetActive':
+            return invocation.return_dbus_error('org.example.Failed', 'no lock service')
         invocation.return_value(V('(b)', (False,)) if method == 'GetActive' else
                                 V('(v)', (V('b', False),)) if method == 'Get' else None)
     for path, name, body in ((LOCK_PATH, LOCK, '<method name="GetActive"><arg type="b" direction="out"/></method>'),
@@ -179,14 +211,14 @@ async def main():
             ('/StatusNotifierWatcher', tray.WATCHER, '<method name="RegisterStatusNotifierItem"><arg type="s" direction="in"/></method>')):
         FAKE.register_object(path, Gio.DBusNodeInfo.new_for_xml(f'<node><interface name="{name}">{body}</interface></node>').interfaces[0], reply, None, None)
     task = asyncio.create_task(app.main())
-    await asyncio.wait_for(drive(task), 30)
+    await asyncio.wait_for((unwatched if broken else drive)(task), 30)
 
 import gi.events
 with asyncio.Runner(loop_factory=lambda: gi.events.GLibEventLoop(GLib.MainContext.default())) as runner:
     runner.run(main())
 '''
 
-for desktop in 'KDE', 'ubuntu:GNOME':
+for desktop, case in ('KDE', 'normal'), ('ubuntu:GNOME', 'normal'), ('KDE', 'unwatched'):
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         config = root / 'bus.xml'
@@ -214,7 +246,7 @@ for desktop in 'KDE', 'ubuntu:GNOME':
                 env['BITTER_COMPUTER_SHOTS'] = SHOTS
             script = root / 'inner.py'
             script.write_text(textwrap.dedent(INNER))
-            output = subprocess.run(['/usr/bin/python3', '-I', str(script), str(APPDIR)], env=env, check=True,
+            output = subprocess.run(['/usr/bin/python3', '-I', str(script), str(APPDIR), case], env=env, check=True,
                                     timeout=60, stdout=subprocess.PIPE, text=True).stdout
             assert output == 'open\n', output
             grant = json.loads((root / 'STATE_HOME/bitter-computer/grant').read_text())

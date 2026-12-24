@@ -8,10 +8,13 @@ import { resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { test } from 'node:test';
 import { promisify } from 'node:util';
+import { crc32, deflateSync } from 'node:zlib';
+import * as ai from '@earendil-works/pi-ai';
 
 const root = resolve(import.meta.dirname, '../..');
 const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
 const view = { source: 42, geometry: 'g1', logical: [20, 40, 100, 200], pixels: [1, 1], frame: [1200, 900] };
+const disconnected = 'Computer disconnected. Requests may have taken effect. Check that Bitter Computer is switched on.';
 const nodes = Array.from({ length: 5000 }, (_, i) => ({ ref: [':1.2', `/n/${i}`], parent: i ? [':1.2', '/n/0'] : null, name: 'intermediate' }));
 const focused = { method: 'atspi.event', params: { event: 'object:state-changed:focused', ref: [':1.2', '/n/1'], detail1: 1, detail2: 0, data: 0 } };
 
@@ -23,6 +26,7 @@ async function peer(t, answer) {
   const server = createServer(socket => {
     const connection = connections.push(socket) - 1;
     socket.on('error', () => {});
+    if (!answer) return socket.destroy();
     createInterface({ input: socket }).on('line', text => {
       const request = JSON.parse(text);
       requests.push({ ...request, connection });
@@ -103,7 +107,7 @@ for (const [mode, flags] of [
   for (const file of Object.keys(files)) assert(!existsSync(file), file);
 });
 
-async function client(t, answer) {
+async function fixtureWithComputer(t, answer) {
   const fixture = await peer(t, answer);
   for (const [key, value] of Object.entries({ BITTER_COMPUTER_SOCKET: fixture.path, XDG_CACHE_HOME: fixture.cwd })) {
     const old = process.env[key];
@@ -111,6 +115,12 @@ async function client(t, answer) {
     t.after(() => { if (old === undefined) delete process.env[key]; else process.env[key] = old; });
   }
   const { default: computer } = await import(`../../src/computer/index.ts?${encodeURIComponent(fixture.path)}`);
+  return { ...fixture, computer };
+}
+
+async function client(t, answer) {
+  const fixture = await fixtureWithComputer(t, answer);
+  const { computer } = fixture;
   const hooks = {}, used = [];
   let tool;
   computer({
@@ -228,7 +238,7 @@ test('a reply racing with cancellation leaves no files', async t => {
     const { signal } = new AbortController();
     // Removing the listener is the last step before the tool resumes with its reply.
     signal.removeEventListener = () => run.abort();
-    await assert.rejects(call(method, { file: true }, signal), { message: 'Run ended' });
+    await assert.rejects(call(method, { file: true }, signal), { message: 'Run ended. Requests may have taken effect.' });
     assert.deepEqual(existsSync(`${cwd}/bitter-pi`) ? readdirSync(`${cwd}/bitter-pi`) : [], []);
   }
 });
@@ -247,7 +257,7 @@ test('fragmented UTF-8 events stay in order and a break is recorded', async t =>
   assert.equal(readFileSync(path, 'utf8'), bytes.toString());
   const lost = call('org.a11y.atspi.Text.GetText');
   socket.end('{"id":3,"result":"partial');
-  await assert.rejects(lost, { message: 'Computer disconnected. Requests may have taken effect.' });
+  await assert.rejects(lost, { message: disconnected });
   assert.equal(readFileSync(path, 'utf8'), bytes.toString() + '{"method":"disconnect"}\n');
 });
 
@@ -270,6 +280,15 @@ test('an unavailable helper is distinguished from a lost request', async t => {
     message: 'Can’t connect (ENOENT). Check that Bitter Computer is running and switched on.',
   });
   assert.deepEqual(used, ['input error']);
+});
+
+test('a peer that accepts and closes, as SSH does while access is off, points to the switch', async t => {
+  const { call, connections } = await client(t, null);
+  for (const method of ['ping', 'input', 'ping']) {
+    await assert.rejects(call(method), e => e.message === disconnected ||
+      (e.message.startsWith(disconnected) && /EPIPE|ECONNRESET/.test(e.message)));
+  }
+  assert.equal(connections.length, 3);
 });
 
 test('a large input batch crosses the socket intact exactly once', async t => {
@@ -314,9 +333,98 @@ test('disposing an SDK session during a call keeps the tool error', async t => {
   assert.deepEqual(resourceLoader.getExtensions().errors, []);
   const { session } = await sdk.createAgentSession({ cwd, agentDir: cwd, settingsManager, resourceLoader, sessionManager: sdk.SessionManager.inMemory(cwd) });
   await session.bindExtensions({});
-  const failed = assert.rejects(tool.execute('a', { method: 'capabilities' }, undefined, undefined, ctx), { message: 'Run ended' });
+  const failed = assert.rejects(tool.execute('a', { method: 'capabilities' }, undefined, undefined, ctx), { message: 'Run ended. Requests may have taken effect.' });
   while (!connections.length) await new Promise(setImmediate);
   session.dispose();
   assert.throws(() => api.events.emit('fixture', {}), /stale|dispos/i);
   await failed;
+});
+
+// A real SDK session: Pi's hooks, image normalization and saved results, with a scripted provider.
+async function sdkSession(t, answer, responses, extensions = []) {
+  const fixture = await fixtureWithComputer(t, answer);
+  const { cwd, computer } = fixture;
+  const sdk = await import('@earendil-works/pi-coding-agent');
+  const faux = ai.fauxProvider({ models: [{ id: 'offline', input: ['text', 'image'], contextWindow: 200000 }] });
+  faux.setResponses(responses);
+  const modelRuntime = await sdk.ModelRuntime.create({ credentials: new ai.InMemoryCredentialStore(),
+    modelsPath: null, modelsStorePath: `${cwd}/catalog`, refreshOnCreate: false });
+  modelRuntime.registerNativeProvider(faux.provider);
+  const settingsManager = sdk.SettingsManager.inMemory({ cacheWarming: 'off', retry: { enabled: false }, compaction: { enabled: false } });
+  const resourceLoader = new sdk.DefaultResourceLoader({
+    cwd, agentDir: cwd, settingsManager, noExtensions: true, noSkills: true, noThemes: true, noContextFiles: true, noPromptTemplates: true,
+    extensionFactories: [computer, ...extensions],
+  });
+  await resourceLoader.reload();
+  assert.deepEqual(resourceLoader.getExtensions().errors, []);
+  const sessionManager = sdk.SessionManager.inMemory(cwd);
+  const { session: agent } = await sdk.createAgentSession({ cwd, agentDir: cwd, modelRuntime, model: faux.getModel(),
+    noTools: 'builtin', settingsManager, resourceLoader, sessionManager });
+  t.after(() => agent.dispose());
+  await agent.bindExtensions({});
+  const results = () => sessionManager.getEntries().map(e => e.message).filter(m => m?.role === 'toolResult');
+  return { ...fixture, agent, results };
+}
+const toolUse = (name, args) => ai.fauxAssistantMessage(ai.fauxToolCall(name, args), { stopReason: 'toolUse' });
+
+for (const method of ['input', 'org.a11y.atspi.Action.DoAction'])
+  test(`aborting after the peer receives ${method} saves an uncertain result`, { timeout: 10000 }, async t => {
+    const received = Promise.withResolvers();
+    const { agent, requests, results } = await sdkSession(t, received.resolve,
+      [toolUse('computer', { method, params: { events: [] } })]);
+    const run = agent.prompt('fixture');
+    await received.promise;
+    await agent.abort();
+    await run;
+    assert.deepEqual(results().map(r => [r.isError, r.content]),
+      [[true, [{ type: 'text', text: 'Run ended. Requests may have taken effect.' }]]]);
+    assert.equal(requests.length, 1);
+  });
+
+test('coordinates from a preview Pi resized reach the edge of the original view', { timeout: 20000 }, async t => {
+  const [W, H] = [3456, 2234];
+  const chunk = (type, data) => {
+    const body = Buffer.concat([Buffer.from(type), data]), size = Buffer.alloc(4), sum = Buffer.alloc(4);
+    size.writeUInt32BE(data.length);
+    sum.writeUInt32BE(crc32(body));
+    return Buffer.concat([size, body, sum]);
+  };
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(W, 0);
+  header.writeUInt32BE(H, 4);
+  header[8] = 8; // 8-bit grayscale
+  const png = Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), chunk('IHDR', header),
+    chunk('IDAT', deflateSync(Buffer.alloc((W + 1) * H))), chunk('IEND', Buffer.alloc(0))]).toString('base64');
+  const original = { ...view, pixels: [W, H], frame: [W, H] };
+  const { agent, requests, results } = await sdkSession(t, ({ method }, { reply }) =>
+    reply(method === 'capture' ? { data: png, mimeType: 'image/png', view: original } : { submitted: 1 }), [
+    toolUse('computer', { method: 'capture' }),
+    ({ messages }) => {
+      // Exactly what the provider receives: the preview, Pi's note, then the original view.
+      const { content } = messages.at(-1);
+      const [image, note, text] = content;
+      assert.deepEqual(content.map(b => b.type), ['image', 'text', 'text']);
+      assert.notEqual(image.data, png);
+      const [, ow, oh, w, h] = note.text.match(/original (\d+)x(\d+), displayed at (\d+)x(\d+)/).map(Number);
+      const { view } = JSON.parse(text.text);
+      assert.deepEqual([[ow, oh], view], [[W, H], original]);
+      assert(w < W && h < H);
+      assert.equal(image.mimeType, 'image/png');
+      const preview = Buffer.from(image.data, 'base64');
+      assert.deepEqual([preview.readUInt32BE(16), preview.readUInt32BE(20)], [w, h]);
+      // Match the helpers' pixel-center convention on each axis.
+      const last = (size, preview) => (preview - 0.5) * size / preview - 0.5;
+      return toolUse('computer', { method: 'input', params: { view, events: [
+        { type: 'move', x: last(view.pixels[0], w), y: last(view.pixels[1], h) }] } });
+    },
+    ai.fauxAssistantMessage('Done'),
+  ]);
+  await agent.prompt('fixture');
+  assert.deepEqual(results().map(r => r.isError), [false, false]);
+  const { view: sent, events: [{ x, y }] } = requests.find(r => r.method === 'input').params;
+  assert.deepEqual(sent, original);
+  // The helpers accept 0 to W - 1 and 0 to H - 1.
+  assert(x > W - 2 && x <= W - 1 && y > H - 2 && y <= H - 1, `${x}, ${y}`);
+  assert.match(agent.agent.state.tools.find(tool => tool.name === 'computer').description,
+    /absolute moves require the capture's view; x\/y are zero-based in view\.pixels, not a resized preview\./);
 });

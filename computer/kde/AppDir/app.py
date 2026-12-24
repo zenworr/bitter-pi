@@ -4,7 +4,6 @@ import fcntl
 import os
 from pathlib import Path
 import signal
-import time
 
 import gi
 import gi.events
@@ -70,10 +69,7 @@ async def main():
         if window:
             window.render()
         if tray:
-            on, status, detail = describe(access, time.time())
-            # A tooltip isn't redrawn every second, so show the deadline instead.
-            if on and access.until is not None:
-                status = 'On until ' + time.strftime('%c', time.localtime(access.until))
+            on, status, detail = describe(access)
             tray.update(on, ' '.join(filter(None, (status, detail))))
 
     access = Access(runtime / 'control.sock', state / 'grant', changed, Registered)
@@ -97,7 +93,7 @@ async def main():
         try:
             await Desktop(access).start()
         except GLib.Error as error:
-            access.reason = f'Can’t watch for locking and sleep: {error.message}'
+            access.reason = f'Can’t watch for locking and sleep. Quit and reopen to try again. {error.message}'
         changed()
         await done.wait()
     finally:

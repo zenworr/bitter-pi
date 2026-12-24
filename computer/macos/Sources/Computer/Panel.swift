@@ -19,8 +19,14 @@ extension Access {
     }
 
     var detail: String {
-        if on { return "" }
         guard let grant else { return reason == "Off" ? "" : reason }
+        if on {
+            let missing = Permission.allCases.filter { !grant.permissions.contains($0) }
+            if missing.isEmpty { return "" }
+            let available = Permission.allCases.filter(grant.permissions.contains)
+            return "Available: \(available.map(\.use).joined(separator: ", ")). "
+                + "Not allowed: \(missing.map(\.use).joined(separator: ", "))."
+        }
         return grant.until.map { "\(remaining(until: $0)) left." } ?? "No time limit."
     }
 }

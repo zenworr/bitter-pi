@@ -28,7 +28,7 @@ Screenshots and application content sent to the model go to your model provider 
 
 With a tray, closing the window leaves the helper running. Click the tray icon or open the app again to see the switch. Without a tray, closing the window quits.
 
-- **Off**, expiry and **Stop Sharing** clear the grant and disconnect everyone. Already delivered actions can’t be undone.
+- **Off**, expiry and **Stop Sharing** disconnect everyone. Already delivered actions can’t be undone. If the app warns that it couldn’t remove the saved grant, delete that file before reopening or unexpired access may resume.
 - Detected lock and sleep disconnect clients. On Linux, display changes can also disconnect clients, and the helper tries to resume with a restore token. You may see another Linux chooser or need to click **Reconnect**. GNOME can end sharing on lock, requiring a new grant.
 - **Quit** disconnects clients but keeps the grant. Reopening the app can restore it. The original deadline still applies, including time locked, asleep or away. The helper doesn’t start at login by itself.
 

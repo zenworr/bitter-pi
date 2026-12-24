@@ -13,7 +13,9 @@ import gi.events
 gi.require_version('GdkPixbuf', '2.0')
 from gi.repository import GdkPixbuf, Gio, GLib
 
-sys.path.insert(0, sys.argv[1] if len(sys.argv) > 1 else str(Path(__file__).parent / 'AppDir'))
+SOURCE = Path(__file__).resolve().parent / 'AppDir'
+APPDIR = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else SOURCE
+sys.path.insert(0, str(APPDIR))
 import capture
 from access import Access
 from bus import DESKTOP, LOCK, LOCK_PATH, LOGIN, PROPS, REMOTE, ROOT, SCREEN, call
@@ -109,10 +111,18 @@ async def test(root, address):
         return capture.image(frame, *args)
 
     found = await request('capabilities')
+    version = 'development' if APPDIR == SOURCE else json.loads((SOURCE.parents[2] / 'package.json').read_text())['version']
+    assert found['version'] == version, found['version']
     assert found['capture'] == {'available': True, 'sources': [{'source': 42, 'size': [800, 600], 'position': [10, 20]}]}
     assert found['input'] == {'available': True, 'devices': ['pointer', 'keyboard'],
                               'absoluteMotion': {'available': True}}
     assert not found['accessibility']['available'] and found['accessibility']['reason']
+    # Nothing answers for accessibility on this bus. That isn't the same as the setting being off.
+    portal = access.portal
+    assert portal.apps_listed is None
+    for status, listed in ({'ScreenReaderEnabled': False}, None), ({'IsEnabled': False}, False), ({'IsEnabled': True}, True):
+        portal.accessibility(status)
+        assert portal.apps_listed is listed
     assert all(method != 'OpenPipeWireRemote' for method, _ in calls)
     capture.frame = pixels
     crop = await request('capture', region=[30, 60, 150, 300], size=[25, 50])

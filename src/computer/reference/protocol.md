@@ -58,7 +58,7 @@ view = {
 }
 ```
 
-Captures include the pointer where the desktop supports it.
+Captures include the pointer where the desktop supports it. Pi may display a smaller preview. A pixel center at `(x, y)` in a preview of size `P × Q` corresponds to `((x + 0.5) * W / P - 0.5, (y + 0.5) * H / Q - 0.5)` in `view.pixels`. A rounded scale factor can put a point outside the image.
 
 On Linux the helper runs up to two captures at once. It stops a capture and returns `timedOut: true` after 20 seconds, including opening the PipeWire remote but excluding time in the queue. This limit is independent of Pi’s `timeoutMs`.
 

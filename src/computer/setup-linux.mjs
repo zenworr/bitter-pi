@@ -38,6 +38,7 @@ async function install(app, installed, files, source, lock) {
     }
     chmodSync(join(next, 'AppRun'), 0o755);
     writeFileSync(join(next, 'bitter-pi-source'), source);
+    writeFileSync(join(next, 'VERSION'), JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).version);
     if (await running(lock)) return false;
     replace(app, stage, installed);
     return true;

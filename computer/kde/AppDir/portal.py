@@ -1,6 +1,7 @@
 """One combined RemoteDesktop and ScreenCast portal session, on private bus connections."""
 import asyncio
 import os
+from pathlib import Path
 from uuid import uuid4
 
 from gi.repository import Gio, GLib
@@ -12,7 +13,10 @@ from capture import capture
 from input import Input
 
 APP = 'io.github.zenworr.BitterComputer'
-VERSION = '0.1.0'
+try:
+    VERSION = Path(__file__).with_name('VERSION').read_text().strip()
+except FileNotFoundError:
+    VERSION = 'development'
 DEVICES = {2: 'pointer', 1: 'keyboard'}
 V = GLib.Variant
 
@@ -23,7 +27,7 @@ class Portal:
         self.bus = None
         self.devices, self.streams = 0, {}
         self.geometry = uuid4().hex
-        self.apps_listed = True
+        self.apps_listed = None  # Whether the desktop's accessibility setting is on, once known.
         self.absolute_error = ''  # Why positions from a capture can't be used, if they can't.
         self.input = Input(self)
 
@@ -121,7 +125,7 @@ class Portal:
         try:
             self.accessibility(await Atspi.status(bus))
         except GLib.Error:
-            self.apps_listed = False
+            pass  # Still unknown.
         return result.get('restore_token')
 
     def accessibility(self, status):
