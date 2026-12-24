@@ -18,7 +18,7 @@ import { crc32 } from 'node:zlib';
 import { hash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { homedir, hostname } from 'node:os';
-import { join } from 'node:path';
+import { join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as pi from './pi.mjs';
 import * as claude from './claude.mjs';
@@ -70,8 +70,9 @@ function* files(dir, flat) {
     if (e instanceof Error && 'code' in e && e.code === 'ENOENT') return;
     throw e;
   }
+  const prefix = dir.endsWith(sep) ? dir : dir + sep;
   for (const entry of entries) {
-    const path = join(dir, entry.name);
+    const path = prefix + entry.name;
     if (entry.isDirectory()) {
       if (!flat && entry.name !== 'tasks' && entry.name !== 'subagents') yield* files(path);
     } else if (entry.isFile() && entry.name.endsWith('.jsonl')) yield path;
@@ -315,9 +316,9 @@ function* documents(input, buffer, target, excluded, saved) {
 // JSON.parse errors can quote transcript contents.
 /** @param {Input} input @param {unknown} error */
 function unreadable(input, error) {
-  const cause = error instanceof SyntaxError ? 'SyntaxError: Invalid session record.' : error instanceof Error ? error.message : error;
-  const Failure = error instanceof SyntaxError ? SyntaxError : Error;
-  return Failure(`Cannot read ${input.source} session: ${input.path} (${cause})`);
+  const prefix = `Cannot read ${input.source} session: ${input.path}`;
+  if (error instanceof SyntaxError) return SyntaxError(prefix + ' (Invalid session record.)');
+  return Error(`${prefix} (${error instanceof Error ? error.message : error})`);
 }
 
 /** @param {Roots} roots */
@@ -527,10 +528,14 @@ function* candidates(roots, source, id) {
     return;
   }
   const index = readIndex(join(roots.cache, 'local.jsonl'));
-  const known = new Map(index && 'inputs' in index ? index.inputs.map((x) => [x.path, x]) : []);
+  /** @type {Map<string, string>} */
+  const unrelated = new Map();
+  if (index && 'inputs' in index) {
+    for (const x of index.inputs) if (x.source === source && x.id !== id) unrelated.set(x.path, x.version);
+  }
   for (const path of files(root, source === 'pi' && roots.flat)) {
-    const saved = known.get(path);
-    if (saved?.source === source && saved.id !== id && saved.version === stamp(path)) continue;
+    const version = unrelated.get(path);
+    if (version && version === stamp(path)) continue;
     yield { source, path };
   }
 }

@@ -156,6 +156,24 @@ test('a malformed peer does not publish an export or emit success', async () => 
   assert.deepEqual(exported, []);
 });
 
+test('session parse errors name the source without quoting its contents', async () => {
+  const { execute, exported } = load('damaged');
+  const dir = join(roots.CODEX_HOME, 'sessions');
+  mkdirSync(dir, { recursive: true });
+  const file = join(dir, 'damaged.jsonl');
+  writeFileSync(file, '{}\nprivate text\n');
+  try {
+    await assert.rejects(execute(), error => {
+      assert.match(error.message, /codex.*damaged\.jsonl.*Invalid session record/);
+      assert.doesNotMatch(error.message, /private text/);
+      return true;
+    });
+    assert.deepEqual(exported, []);
+  } finally {
+    rmSync(file);
+  }
+});
+
 test('an export reads the profile that was active when it was called', async () => {
   const { cache, emit, execute } = load('profile');
   for (const name of ['pi', 'later/.pi/agent']) {
