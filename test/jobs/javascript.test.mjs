@@ -159,6 +159,8 @@ test('a program snapshot survives root settlement but not program cancellation',
   await t.waitFor(() => assert.equal(get().count, 2), { timeout: 5000 });
   const root = await call('processes', {});
   await session.extensionRunner.emit({ type: 'agent_end', messages: [] });
+  assert.ok(existsSync(root.path));
+  await session.extensionRunner.emit({ type: 'agent_settled', messages: [] });
   assert.ok(!existsSync(root.path));
   assert.ok(jobRows(get()).some(row => row.id === job.id));
   await call('stop', job);
@@ -245,6 +247,9 @@ test('a cleanup error stays on the job without keeping maintenance busy after de
   assert.equal(result.reason, 'cleanup_error');
   assert.match(result.error, /fixture cleanup failed/);
   assert.equal(busy(), false);
+  const stderr = t.mock.method(process.stderr, 'write', () => true);
+  await session.extensionRunner.emit({ type: 'session_shutdown', reason: 'quit' });
+  assert.deepEqual(stderr.mock.calls.map(c => c.arguments[0]), ['Job cleanup could not be confirmed.\n']);
 });
 
 test('a branch change clears live JavaScript, pending workers, handles and logs', async t => {
@@ -312,6 +317,31 @@ test('an unrelated connecting MCP server does not delay a short job', async t =>
     assert.equal(job.reason, 'completed', JSON.stringify(job));
     assert.match(job.output, /42$/);
   } finally { ready.resolve(); }
+});
+
+test('nested programs carry only launch instructions and guidelines to the agent owner', async t => {
+  const snapshots = [], guidelines = ['Creator guideline.'];
+  const delegate = { name: 'agent_run', label: 'Launch', description: 'Fixture delegate', promptGuidelines: guidelines,
+    parameters: { type: 'object', properties: {} }, execute: async () => ({ content: [] }) };
+  const { session, read } = await open(t, 'on', {}, [pi => {
+    pi.registerTool(delegate);
+    pi.events.on('bitter-pi:agents:program', event => {
+      assert.deepEqual(Object.keys(event).sort(), ['attach', 'line', 'root']);
+      event.attach({ tools: [delegate], bind() {}, async close() {}, inherit: value => snapshots.push(value) });
+    });
+  }]);
+  const ctx = session.extensionRunner.createToolContext('launch');
+  const tool = session.getToolDefinition('job_run');
+  const accepted = await tool.execute('launch', { code: "return await tools.job_run({code:'return 42'})" },
+    undefined, undefined, Object.create(ctx, { getSystemPrompt: { value: () => 'Creator only.' } }));
+  guidelines[0] = 'Later guideline.';
+  const outer = await read(accepted.structuredContent);
+  const nested = await read(JSON.parse(outer.output.split('Output:\n')[1]));
+  assert.equal(nested.reason, 'completed', JSON.stringify(nested));
+  assert.equal(snapshots.length, 2);
+  assert.equal(snapshots[0].prompt, 'Creator only.');
+  assert.deepEqual(snapshots[0].tools.find(t => t.name === 'agent_run'), { name: 'agent_run', promptGuidelines: ['Creator guideline.'] });
+  assert.equal(snapshots[1], snapshots[0]);
 });
 
 test('a nested job uses the original explicit model access and charges only its own job', async t => {
