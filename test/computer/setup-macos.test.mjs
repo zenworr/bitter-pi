@@ -107,6 +107,14 @@ test('a failed build or signature check leaves the old app alone', async t => {
   }
 });
 
+test('a different app put in place during the build is not replaced', async t => {
+  const { app, fake, bundle, setup } = mac(t);
+  bundle(app, 'old');
+  fake.during = () => { rmSync(app, { recursive: true }); bundle(app); };
+  await assert.rejects(setup('open'), /wasn’t installed by Bitter Pi/);
+  assert(existsSync(app));
+});
+
 test('copies from elsewhere are left alone', async t => {
   const { home, app, fake, bundle, setup } = mac(t);
   fake.running = true;
