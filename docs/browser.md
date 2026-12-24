@@ -14,11 +14,11 @@ Choose a duration or **Indefinitely**. To change the duration, switch access off
 
 Turning access off or clicking **Cancel** on Chrome’s debugging bar ends access for the entire profile. Bitter Browser disconnects clients and asks Chrome to detach the debugger. This can’t undo commands or stop JavaScript already running on a page.
 
-Open the toolbar popup while access is on to see connected agents. Each row shows the latest activity and action count. Hover over the name for session and run aliases and counts by action type.
+Open the toolbar popup while access is on to see connected agents. Each row shows the current action and a count. After two seconds without activity, it shows **Idle** or **Listening** for an open event subscription. Hover over the name for session and run aliases and counts by action type.
 
 Pi sends a display name, project folder name, short hostname and random identifiers to the Browser helper, including over forwarded connections. The list shows categories, not typed text, screenshots or page content. It keeps no history. Older clients can appear as separate **Unknown client** rows.
 
-**Disconnect** closes that row’s current connections. Clients identify themselves and can reconnect. To stop everyone, turn access off.
+**Disconnect** closes that row’s current connections. It can’t undo actions already sent. Clients identify themselves and can reconnect. To stop everyone, turn access off.
 
 Bitter Browser uses four Chromium permissions: `tabs` to read tab details such as titles and URLs, `debugger` to inspect and control pages, `nativeMessaging` to communicate with the helper and `storage` to remember when access expires. Chrome’s [permission warning](https://developer.chrome.com/docs/extensions/reference/permissions-list) for `tabs` reads “Read your browsing history.” Bitter Browser doesn’t request the `history` permission.
 

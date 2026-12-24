@@ -124,6 +124,7 @@ class Monitor:
         else:
             row.inputs += 1
         row.last = time.monotonic()
+        self.changed()
 
     def finish(self, row, task):
         action = row.running.pop(task, None)
@@ -131,7 +132,6 @@ class Monitor:
             row.finished = action
             row.last = time.monotonic()
             self.changed()
-        self.changed()
 
     def disconnect(self, row):
         """Close this row's connections. A later row with the same ID is unaffected."""

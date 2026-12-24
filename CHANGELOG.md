@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Run `/computer` or `/browser` in interactive Pi to set up desktop access. Both helpers ship with Bitter Pi. You can also [connect a remote Pi over SSH](docs/connect.md) without installing Pi on the desktop.
+- Bitter Browser and Bitter Computer show connected agents, live activity and per-agent counts. **Disconnect** closes one agent’s current connections without switching off access for everyone. [Update both Pi and the desktop helper](README.md#updating-and-removing).
 - Browser and Computer reject late calls after a run ends and report when interrupted actions may have taken effect. Cancelling Chrome’s debugging banner turns Browser access off.
 - Agents and Jobs preserve the creator’s instructions across JavaScript jobs, keep results and transcripts through retries, and report delivery, cancellation and cleanup outcomes more accurately.
 - [History](docs/context.md#history) and [Archive](docs/archive.md) distinguish interrupted answers, retain branch summaries in detailed exports and keep files through automatic retries. Archive respects `PI_CODING_AGENT_SESSION_DIR`, checks exclusions and refuses ambiguous session IDs.

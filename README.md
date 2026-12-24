@@ -68,7 +68,7 @@ The `bitter-pi` commands in the guides are also available as `node bin/bitter-pi
 **Removing Bitter Pi or disabling Checkpoints affects sessions with [encrypted OpenAI checkpoints](docs/context.md#switching-models).** If you reopen one without Checkpoints, Pi sees only a placeholder for the earlier history stored in the checkpoint. This also applies to sessions saved during a trial.
 
 - Update just Bitter Pi: `pi update git:github.com/zenworr/bitter-pi`
-- After an update, restart Pi (not just `/reload`) and run `/computer` or `/browser` again to refresh the desktop copy.
+- After an update, restart Pi (not just `/reload`) and update the desktop copy too. Quit Bitter Computer before running `/computer` again. For Bitter Browser, run `/browser` and click **Reload** in `chrome://extensions`.
 - To remove desktop helpers, quit [Computer](docs/computer.md#updating-and-removing) and run `/computer uninstall`, or [remove Browser](docs/browser.md#updating-and-removing).
 - Remove Bitter Pi: `pi remove git:github.com/zenworr/bitter-pi`
 

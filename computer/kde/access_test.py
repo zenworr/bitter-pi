@@ -292,6 +292,19 @@ class Boundaries(unittest.IsolatedAsyncioTestCase):
         _, _, anonymous = await self.greet({'session': '1234abcd'})
         self.assertEqual(anonymous.tooltip, 'Unknown client\n0 captures · 0 inputs · 0 accessibility calls')
 
+    async def test_monitor_notifies_once_per_start_and_finish_but_not_ping(self):
+        reader, writer, row = await self.greet()
+        updates = []
+        self.access.monitor.changed = lambda: updates.append(row.pending)
+        writer.write(b'{"id":2,"method":"capture"}\n{"id":3,"method":"ping"}\n')
+        await reader.readline()
+        await asyncio.sleep(0)
+        self.assertEqual(updates, [1])
+        self.portal.wait.set()
+        await reader.readline()
+        await asyncio.sleep(0)
+        self.assertEqual(updates, [1, 0])
+
     async def test_monitor_action_outlives_a_shorter_call(self):
         reader, writer, row = await self.greet(method='capture')
         for rid, method in (2, 'input'), (3, 'ping'), (4, 'capabilities'), (5, 'cancel'):
