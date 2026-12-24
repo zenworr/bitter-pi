@@ -102,8 +102,17 @@ jobs:
         run: |
           ulimit -Sn 16384
           pi-extcheck . --pi "$PI_CLI" --prove
-      - name: Check that they notice known regressions
-        if: ${{ !cancelled() }}
+
+  controls:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          path: bitter-pi
+      - uses: ./bitter-pi/.github/actions/pi-extcheck
+      - name: Check that the scenarios notice known regressions
         working-directory: bitter-pi
         run: |
           ulimit -Sn 16384
@@ -136,7 +145,7 @@ jobs:
 
   # Only this job may write an issue. It executes no checkout or dependency code.
   alert:
-    needs: [check, latest, performance, scenarios, slow-scenarios]
+    needs: [check, latest, performance, scenarios, controls, slow-scenarios]
     if: github.event_name == 'schedule' && failure()
     runs-on: ubuntu-latest
     permissions:
@@ -221,7 +230,7 @@ jobs:
 
   # Give the updater one stable result for all required checks.
   integration:
-    needs: [check, latest, platform, performance, scenarios, slow-scenarios]
+    needs: [check, latest, platform, performance, scenarios, controls, slow-scenarios]
     if: ${{ !cancelled() && github.event_name != 'schedule' }}
     runs-on: ubuntu-latest
     steps:
@@ -231,6 +240,7 @@ jobs:
           test "${{ needs.platform.result }}" = success
           test "${{ needs.performance.result }}" = success
           test "${{ needs.scenarios.result }}" = success
+          test "${{ needs.controls.result }}" = success
           if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
             test "${{ needs.slow-scenarios.result }}" = success
           fi

@@ -33,6 +33,7 @@ export default {
     const { compactions, context } = info;
     t.check(compactions.count === 1 && compactions.last.tokensBefore > 0 && compactions.last.tokensBefore !== 9000, 'only the active cut counts');
     t.check(context.autoCompaction && context.reserve === 1000 && context.threshold === context.window - 1000, 'compaction settings');
+    t.check(context.used > 0 && context.remaining === context.window - context.used, 'remaining context must exclude used tokens');
     deepStrictEqual(info.usage, {
       lastInference: counts(cold ? 16 : 4),
       sinceInput: { direct: counts(cold ? 16 : 7) },
