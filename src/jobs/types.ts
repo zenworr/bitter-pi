@@ -1,10 +1,10 @@
 import type { ExtensionAPI, ModelRegistry } from '@earendil-works/pi-coding-agent';
-import type { Lineage } from '../shared/children.ts';
+import type { Lineage, ProgramCreator } from '../shared/children.ts';
 
 export interface Caller {
   pi?: ExtensionAPI; line?: Lineage;
   lists?: ReturnType<typeof import('../shared/snapshots.cjs').snapshots>;
-  program?: { tools: string[]; pending: string[]; modelRegistry: ModelRegistry };
+  program?: { tools: string[]; pending: string[]; modelRegistry: ModelRegistry; creator?: ProgramCreator };
 }
 
 export interface Status {

@@ -13,7 +13,8 @@ const startProgram = launchTurns();
 // still be starting when its creator returns, resumes or is evicted.
 /** @param {ExtensionToolContext} ctx @param {ExtensionAPI} api @param {Caller['program']} [parent] */
 function capture(ctx, api, parent) {
-  const driver = api.getAllTools().find(t => t.name === 'codemode');
+  const definitions = api.getAllTools();
+  const driver = definitions.find(t => t.name === 'codemode');
   const tools = ctx.tools.map(t => t.name);
   const pending = api.getPendingNamespaces().map(p => p.namespace.name).filter(name => /^mcp__\w+$/.test(name));
   // A nested job can start while its creator is reconnecting. Reuse the
@@ -22,6 +23,10 @@ function capture(ctx, api, parent) {
     if (pending.some(ns => name.startsWith(`${ns}__`))) tools.push(name);
   }
   return {
+    creator: tools.includes('agent_run') ? parent?.creator ?? {
+      prompt: ctx.getSystemPrompt(), thinking: ctx.thinkingLevel ?? api.getThinkingLevel(),
+      tools: definitions.map(({ name, promptGuidelines }) => ({ name, promptGuidelines: promptGuidelines?.slice() })),
+    } : undefined,
     ctx: { cwd: ctx.cwd, trusted: ctx.isProjectTrusted(), model: ctx.model, modelRegistry: parent?.modelRegistry ?? ctx.modelRegistry, tools },
     pending: parent ? pending.filter(ns => parent.pending.includes(ns)) : pending,
     models: !!driver?.description.includes('`models`'),
@@ -37,7 +42,7 @@ function runProgram(j, code, launch, root, manager, scope, customTools, usage, c
   const { signal } = controller;
   /** @type {ProgramAgents | undefined} */ let agents;
   const deadline = j.deadlineAt ? later(() => j.stop?.('timeout'), j.deadlineAt - Date.now()) : undefined;
-  scope.program = { tools: launch.ctx.tools, pending: launch.pending, modelRegistry: launch.ctx.modelRegistry };
+  scope.program = { creator: launch.creator, tools: launch.ctx.tools, pending: launch.pending, modelRegistry: launch.ctx.modelRegistry };
   function finish() {
     j.line.box?.close();
     scope.line = undefined;
@@ -64,8 +69,14 @@ function runProgram(j, code, launch, root, manager, scope, customTools, usage, c
       const { program } = await loadProgram();
       await startProgram();
       signal.throwIfAborted();
-      if (launch.ctx.tools.includes('agent_run')) root.events.emit('bitter-pi:agents:program', {
-        root: manager, line: j.line, attach(/** @type {ProgramAgents} */ owner) { agents = owner; customTools.push(...owner.tools); },
+      const { creator } = launch;
+      if (creator) root.events.emit('bitter-pi:agents:program', {
+        root: manager, line: j.line,
+        attach(/** @type {ProgramAgents} */ owner) {
+          agents = owner;
+          owner.inherit?.(creator);
+          customTools.push(...owner.tools);
+        },
       });
       await program({ ...launch, code, signal, customTools, usage, finish, rootEvents: root.events, excludeTools: j.line.excludeTools,
         start() { j.startedAt = Date.now(); j.state = 'running'; changed(); },
