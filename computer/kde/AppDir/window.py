@@ -14,8 +14,8 @@ HERE = Path(__file__).resolve().parent
 MINUTES = (5, 15, 60, 240, 960, None)
 LABELS = ['5 minutes', '15 minutes', '1 hour', '4 hours', '16 hours', 'Indefinitely', 'Custom hours']
 DESKTOP = 'GNOME' if GNOME else 'KDE' if 'KDE' in os.environ.get('XDG_CURRENT_DESKTOP', '').split(':') else 'your desktop'
-NOTICE = ('Any program that connects to Bitter Computer, even over SSH, has the same access. '
-          'Data sent to a model may leave this computer and stay in chat history.')
+NOTICE = ('Any program connected to Bitter Computer can use these permissions, even over SSH. '
+          'Pi can send screenshots and app text to your AI provider. They may stay in chat history.')
 CSS = '''
 .bitter-header { background: #0c332a; color: #faf9ea; padding: 5px 18px 13px 3px; }
 .bitter-brand { background: url("BRAND_URI") no-repeat left center; background-size: 182px 55px; }
@@ -74,11 +74,8 @@ def notice(access):
             f'When you turn on Desktop access, {DESKTOP} may ask which screens to share. ')
         return (prompt + 'Only shared screens appear in screenshots. Agents may still read text, type or click '
                 'in apps on other screens. ' + NOTICE)
-    portal = access.portal
-    screens = 'Only shared screens appear in screenshots.' if portal.streams else 'No screens are shared.'
-    where = 'other screens' if portal.streams else 'any screen'
-    action = ('may still read text or use controls', 'can still type', 'can still click', 'can still type or click')
-    return f'{screens} Agents {action[portal.devices & 3]} in apps on {where}. {NOTICE}'
+    return ('To change what you share, turn Desktop access off and back on. This disconnects everyone.\n\n'
+            + NOTICE)
 
 
 def describe(access, now=None):
@@ -96,9 +93,12 @@ def describe(access, now=None):
         left = f'{remaining(until, now)} left'
         status, rest = f'On · {left}', f'{left}.'
     if access.server:
-        shared = [f'{len(portal.streams)} screen' + 's' * (len(portal.streams) != 1)] if portal.streams else []
-        shared += [name for bit, name in ((2, 'pointer'), (1, 'keyboard')) if portal.devices & bit]
-        detail = f'Sharing {", ".join(shared)}.'
+        count = len(portal.streams)
+        desktop = 'Your desktop' if DESKTOP == 'your desktop' else DESKTOP
+        screens = (f'{desktop} is sharing {count} screen' + 's' * (count != 1) + ' for screenshots.'
+                   if count else 'No screens are shared for screenshots.')
+        action = ('may still read text or use controls', 'can type', 'can click', 'can type and click')
+        detail = f'{screens} Agents {action[portal.devices & 3]} in apps on any screen.'
         if portal.devices & 2 and portal.absolute_error:
             detail += (' On scaled GNOME displays, agents can move the pointer by a distance, not to a screen position.'
                        if portal.absolute_error == SCALED else f' {portal.absolute_error}')

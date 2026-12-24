@@ -304,19 +304,22 @@ async def drive(task, service):
     await until(lambda: access.server)
     assert win.switch.get_state() and socket.exists()
     access.portal.absolute_error = 'Scaled display. Relative motion still works.'
-    for devices, action in enumerate(('read text or use controls', 'type', 'click', 'type or click')):
+    for devices, action in enumerate(('read text or use controls', 'type', 'click', 'type and click')):
         access.portal.devices = devices
         access.changed()
         assert ('Relative motion' in win.detail.get_label()) == bool(devices & 2)
-        assert f'{action} in apps on other screens' in win.notice.get_label()
-        assert ('type' in win.notice.get_label()) == bool(devices & 1)
-        assert ('click' in win.notice.get_label()) == bool(devices & 2)
+        assert f'{window.DESKTOP} is sharing' in win.detail.get_label()
+        assert f'{action} in apps on any screen' in win.detail.get_label()
+        assert 'turn Desktop access off and back on' in win.notice.get_label()
+        assert 'disconnects everyone' in win.notice.get_label()
+        assert ('type' in win.detail.get_label()) == bool(devices & 1)
+        assert ('click' in win.detail.get_label()) == bool(devices & 2)
     access.portal.absolute_error = window.SCALED
     access.changed()
     assert 'scaled GNOME displays' in win.detail.get_label()
     access.portal.streams = {}
     access.changed()
-    assert 'No screens are shared' in win.notice.get_label() and 'any screen' in win.notice.get_label()
+    assert 'No screens are shared' in win.detail.get_label() and 'any screen' in win.detail.get_label()
     access.portal.streams, access.portal.absolute_error = Fake.streams, ''
     access.changed()
     assert 899 - 5 < access.until - time.time() <= 900
