@@ -27,7 +27,8 @@ export default function (pi: ExtensionAPI) {
       }
       const structuredContent = Array.from(values, ([key, value]) => ({ key, chars: key.length + JSON.stringify(value).length }));
       pi.events.emit("bitter-pi:store:listed", { sessionId: session.getSessionId(), count: structuredContent.length });
-      return { content: [], details: {}, structuredContent };
+      // Scripts read structuredContent. A direct call, once activated, shows the model only content.
+      return { content: [{ type: "text", text: JSON.stringify(structuredContent) }], details: {}, structuredContent };
     },
   });
 }
