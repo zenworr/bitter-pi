@@ -535,22 +535,22 @@ for (const source of ['claude', 'codex']) {
     const bad = join(roots[source], 'a.jsonl');
     const good = join(roots[source], 'z.jsonl');
     writeFileSync(good, lines(meta('open'), user('good')));
-    writeFileSync(bad, 'private record\n');
+    writeFileSync(bad, 'ARCHIVE_SENTINEL record\n');
     assert.deepEqual(view(session).texts, ['good']);
     assert.throws(() => view(`local:${source}:bad`), /Invalid session record/);
     unlinkSync(bad);
     assert.deepEqual(view().texts, ['first', 'good']);
     const cache = join(roots.cache, 'local.jsonl');
     const before = readFileSync(cache);
-    writeFileSync(bad, 'private record\n');
+    writeFileSync(bad, 'ARCHIVE_SENTINEL record\n');
     assert.deepEqual(view(session).texts, ['good']);
-    writeFileSync(bad, lines(meta('bad'), user('partial')) + 'private record\n');
+    writeFileSync(bad, lines(meta('bad'), user('partial')) + 'ARCHIVE_SENTINEL record\n');
     assert.deepEqual(view(session).texts, ['good']);
     for (const id of [undefined, `local:${source}:bad`]) {
       assert.throws(() => view(id), (e) => {
         if (id) assert.ok(e instanceof SyntaxError);
         assert.match(String(e), /SyntaxError.*Invalid session record/);
-        assert.doesNotMatch(e.message, /private/);
+        assert.doesNotMatch(e.message, /ARCHIVE_SENTINEL/);
         return true;
       });
     }
