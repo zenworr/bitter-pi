@@ -2,13 +2,14 @@
 // copy of the package. Its scenario must then fail for the expected reason.
 //   node extcheck/controls.mjs [SCENARIO...]
 import { spawnSync } from 'node:child_process';
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 
 const root = join(import.meta.dirname, '..'), pi = process.env.PI_CLI;
 // Below the package, a copy finds the same node_modules as the package does.
 const scratch = join(root, '.cache');
+const PACKAGE = ['package.json', 'extensions', 'src', 'extcheck', 'test/events']; // One scenario shares a fixture with the tests.
 const TIMEOUT_MS = 600_000;
 const known = readdirSync(join(root, 'extcheck/controls')).map(file => file.replace(/\.mjs$/, ''));
 const names = process.argv.length > 2 ? process.argv.slice(2) : known;
@@ -22,7 +23,7 @@ function missed(scenario, { file, from, to, expect }) {
   const copy = mkdtempSync(join(scratch, 'control-'));
   try {
     // The scenarios too: some of them name the package they belong to.
-    for (const name of ['package.json', 'extensions', 'src', 'extcheck']) cpSync(join(root, name), join(copy, name), { recursive: true });
+    for (const name of PACKAGE) if (existsSync(join(root, name))) cpSync(join(root, name), join(copy, name), { recursive: true });
     writeFileSync(join(copy, file), text.replace(from, () => to));
     const run = spawnSync('pi-extcheck', [copy, '--scenario', scenario, '--json', ...(pi ? ['--pi', pi] : [])], {
       encoding: 'utf8', maxBuffer: 2 ** 28, timeout: TIMEOUT_MS });
