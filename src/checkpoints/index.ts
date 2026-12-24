@@ -531,15 +531,19 @@ export default function checkpoints(pi: ExtensionAPI) {
         if (!valid() || !ctx.model || route(ctx.model) !== route(model)) return { cancel: true };
       }
       const keep = preparation.settings.keepRecentTokens;
-      const prefix = nativePrefix(pi, event.branchEntries, keep, preparation.previousSummary, loadout);
+      const previousSummary = preparation.previousSummary;
+      const prefix = nativePrefix(pi, event.branchEntries, keep, previousSummary, loadout);
       if (!prefix) return await prepareText(true);
       const value = await compact(pi, ctx, model, prefix.messages, replay, keep, op);
       if (!valid() || !ctx.model || route(ctx.model) !== route(model)) return { cancel: true };
       if (!value?.details) {
-        // After a model switch, an allowed responder saw only the verified
-        // text handoff. Discard its output and let Pi summarize that text.
-        if (value?.routed && saved && (saved.native === route(model) || !value.authorized || !readable(preparation.previousSummary)))
-          return stop(`${value.routed}. The earlier checkpoint was kept. Try again or switch models.`);
+        // Discard the responder's output. Only an unchanged text handoff or
+        // the verified content of a signed block can feed Pi's text summary.
+        if (value?.routed && saved) {
+          const encryptedRoute = 'item' in saved.window && saved.native === route(model);
+          if (encryptedRoute || !value.authorized || !readable(previousSummary) || preparation.previousSummary !== previousSummary)
+            return stop(`${value.routed}. The earlier checkpoint was kept. Try again or switch models.`);
+        }
         const rejection = value?.rejected && `The provider rejected the earlier checkpoint: ${value.rejected}`;
         if (value?.rejected && saved) {
           pi.appendEntry(rejectedType, { id: saved.id });

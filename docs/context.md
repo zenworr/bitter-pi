@@ -93,6 +93,8 @@ A native error such as HTTP 429 or a quota error reported as HTTP 503 can still 
 
 Checkpoints stops the compaction if you cancel or change the session, branch or model during the native request or the request for a readable summary. It also stops on a Claude Code billing alert or an HTTP 401 or 402 status reported by the provider. If an earlier checkpoint can’t be recovered, Pi stops rather than summarize a placeholder.
 
+If a configured fallback model answers a native compaction request, Checkpoints discards its result. With a previous signed checkpoint, Pi can still summarize the saved text. It never uses the signature or encrypted block as a text summary.
+
 The installed Claude Code provider handles signing. If it lacks signed compaction support, Pi uses text summaries.
 
 ### Switching models

@@ -139,13 +139,13 @@ async function fixture(t, model, options = {}) {
         native.push({ request, signal: opts.signal, disableContinuation: opts.disableContinuation });
         options.started?.resolve();
         await options.gate;
-        reply = assistant(m, '');
+        reply = { ...assistant(m, ''), responseModel: options.responseModel };
         const error = options.cutError ?? (native.length === 2 && options.rejectSecondCut);
         if (error) {
           if (options.status) await opts.onResponse?.({ status: options.status, headers: {} }, m);
           reply = { ...failure(m, error), ...options.cutFailure };
         } else if (m.provider === 'anthropic') {
-          const content_block = { ...block, signature: options.invalid ? '' : block.signature };
+          const content_block = { ...block, ...options.block, signature: options.invalid ? '' : block.signature };
           await opts.onProviderStreamEvent({ type: 'content_block_start', index: 0, content_block }, m);
           await opts.onProviderStreamEvent(
             {
@@ -1140,21 +1140,31 @@ test('a routed response is billed to the responder but cannot create a native ch
   assert.ok(f.sent.length > 0);
 });
 
-for (const mode of ['authorized handoff', 'threshold', 'unapproved responder', 'failed response', 'native replay', 'disabled replay']) {
-  test('routed compaction after a previous checkpoint: ' + mode, async t => {
+for (const [history, mode] of [
+  ['handoff', 'manual'], ['handoff', 'threshold'], ['handoff', 'unapproved'], ['handoff', 'failed'],
+  ['signed', 'manual'], ['signed', 'threshold'], ['signed', 'unapproved'], ['signed', 'failed'], ['signed', 'changed'],
+  ['disabled', 'manual'], ['disabled', 'threshold'],
+]) {
+  test('routed compaction after a previous checkpoint: ' + history + ', ' + mode, async t => {
     const cost = { input: 3, output: 17, cacheRead: 1, cacheWrite: 5 };
     const target = { provider: 'anthropic', model: 'alternative', cost };
     const model = { ...anthropic, compat: { ...anthropic.compat, allowedFallbackModels: [target] } };
-    const options = { handoff: m => assistant(m, 'Verified source summary') };
-    const replay = mode === 'native replay';
-    const source = replay || mode === 'disabled replay' ? model : codex;
+    const options = {
+      handoff: m => assistant(m, 'Verified source summary'), block: { encrypted_content: 'sealed-signed-state' },
+    };
+    let preparation;
+    if (mode === 'changed') options.beforeCheckpoints = pi => {
+      pi.on('session_before_compact', event => { preparation = event.preparation; });
+    };
+    const source = history === 'handoff' ? codex : model;
     const f = await fixture(t, source, options);
     await prepareSecondCut(f, source);
-    if (mode === 'disabled replay') f.sm.appendCustomEntry('native-compaction:rejected', {
+    options.block = { content: 'Discarded routed answer' };
+    if (history === 'disabled') f.sm.appendCustomEntry('native-compaction:rejected', {
       id: getLatestCompactionEntry(f.sm.getBranch()).id,
     });
-    options.responseModel = mode === 'unapproved responder' ? 'unknown' : target.model;
-    if (mode === 'failed response') Object.assign(options, {
+    options.responseModel = mode === 'unapproved' ? 'unknown' : target.model;
+    if (mode === 'failed') Object.assign(options, {
       rejectSecondCut: '529 Overloaded', cutFailure: { responseModel: target.model },
     });
     if (mode === 'threshold') {
@@ -1162,27 +1172,48 @@ for (const mode of ['authorized handoff', 'threshold', 'unapproved responder', '
       f.sm.appendMessage({ ...assistant(model, 'Large reply.', 9900), timestamp: Date.now() + 1 });
     }
     const next = await f.reopen(model);
-    if (mode === 'authorized handoff' || mode === 'threshold') {
+    if (mode === 'manual' || mode === 'threshold') {
       if (mode !== 'threshold') await next.compact();
       await next.prompt('Continue after switch.');
       const cut = getLatestCompactionEntry(next.sessionManager.getBranch());
       assert.equal(cut.details?.native, undefined);
       assert.match(cut.summary, /new response/);
-      assert.match(JSON.stringify(f.sent), /Verified source summary.*After first cut/);
+      assert.match(JSON.stringify(f.sent), source === codex ? /Verified source summary.*After first cut/ : /portable handoff.*After first cut/);
       assert.equal(JSON.stringify(f.sent).match(/Continue after switch/g)?.length, 1);
       assert.match(JSON.stringify(f.sent.at(-1)), /new response.*Continue after switch/);
-      assert.doesNotMatch(JSON.stringify(f.sent), /encrypted-test|signed-test|portable handoff|native checkpoint|Old evidence A820/);
+      assert.doesNotMatch(JSON.stringify(f.sent), /encrypted-test|signed-test|sealed-signed-state|Discarded routed answer|native checkpoint|Old evidence A820/);
       const charge = next.sessionManager.getBranch().find(e => e.kind === 'native-compaction' && e.model === target.model);
       assert.ok(Math.abs(charge.usage.cost.total - (95 * 3 + 5 * 17) / 1e6) < 1e-10);
     } else {
+      if (mode === 'changed') options.inspect = () => { preparation.previousSummary = 'Unverified replacement'; };
       await assert.rejects(next.compact(), /cancelled/i);
       assert.equal(f.sent.length, 0);
     }
     assert.equal(f.handoffs.length, source === codex ? 1 : 0);
     assert.equal(f.native.length, 2);
-    assert.equal(JSON.stringify(f.native[1].request).includes('signed-test'), replay);
+    for (const field of ['signed-test', 'sealed-signed-state'])
+      assert.equal(JSON.stringify(f.native[1].request).includes(field), history === 'signed');
     assert.match(JSON.stringify(f.native[1].request), source === codex ? /Verified source summary/ : /portable handoff/);
     assert.doesNotMatch(JSON.stringify(f.native[1].request), /encrypted-test|native checkpoint|Old evidence A820/);
+  });
+}
+
+// Even an explicitly listed responder cannot turn a native encrypted replay
+// into text. A cached handoff is not the previous summary Pi prepared here.
+for (const mode of ['encrypted', 'cached', 'disabled']) {
+  test('routed encrypted checkpoint still stops: ' + mode, async t => {
+    const target = { provider: codex.provider, model: 'alternative', cost: codex.cost };
+    const model = { ...codex, compat: { ...codex.compat, allowedFallbackModels: [target] } };
+    const options = {};
+    const f = await fixture(t, model, options);
+    await prepareSecondCut(f, model, mode !== 'encrypted');
+    if (mode === 'disabled') f.sm.appendCustomEntry('native-compaction:rejected', {
+      id: getLatestCompactionEntry(f.sm.getBranch()).id,
+    });
+    options.responseModel = target.model;
+    await assert.rejects(f.session.compact(), /cancelled/i);
+    assert.match(JSON.stringify(f.native[1].request), mode === 'disabled' ? /portable handoff/ : /encrypted-test/);
+    assert.equal(f.handoffs.length + f.sent.length, 0);
   });
 }
 
