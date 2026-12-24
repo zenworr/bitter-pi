@@ -3,7 +3,9 @@ import { once } from 'node:events';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { createInterface } from 'node:readline';
+import { deepStrictEqual } from 'node:assert/strict';
 import type { Scenario } from 'pi-extcheck';
+import { notifications, observe } from './lib/notifications.ts';
 
 const path = process.env.BITTER_BROWSER_SOCKET = '/tmp/browser.sock';
 const page = { result: { type: 'string', value: 'Révision 🌐\n'.repeat(8000) } };
@@ -13,13 +15,15 @@ const events = [
 ];
 const line = (value: unknown) => JSON.stringify(value) + '\n';
 const ids: number[] = [];
-let connections = 0, files: string[] = [];
+let connections = 0, files: string[] = [], sessionId = '';
 
 export default {
+  files: () => observe('bitter-pi:browser:connection'),
   pi: { settings: { defaultTools: ['+codemode'] }, extensions: ['builtin:codemode'] },
-  async model({ turn, messages, tools }, t) {
+  async model({ turn, messages, tools, sessionId: root }, t) {
     const script = (code: string) => t.call('codemode', { code });
     if (turn === 1) {
+      sessionId = root;
       t.check(tools.some(tool => tool.name === 'codemode' && tool.description.includes('tools.browser')) &&
         !tools.some(tool => tool.name === 'browser'), 'Browser advertised once through Code Mode');
       // No listener yet: schema must work, ping must not.
@@ -36,6 +40,7 @@ export default {
         t.check(JSON.parse(readFileSync(file, 'utf8')).domains.some((d: { domain: string }) => d.domain === domain), domain);
       }
       t.check(/namespace tabs/.test(readFileSync(schema.extensions, 'utf8')), 'Chrome tabs reference');
+      deepStrictEqual(notifications(t.project), [], 'failed connection announced');
       bridge.listen(path);
       await once(bridge, 'listening');
       return script(`
@@ -69,6 +74,10 @@ export default {
       await closed;
     }
     t.check(connections === 2, 'connection reuse and cleanup');
+    deepStrictEqual(notifications(t.project), [
+      { sessionId, connected: true }, { sessionId, connected: false, reason: 'lost' },
+      { sessionId, connected: true }, { sessionId, connected: false, reason: 'ended' },
+    ], 'browser connection transitions');
     t.check(ids.length === 6 && ids.every(Number.isSafeInteger) && new Set(ids).size === 6, 'unique wire IDs, no local options');
   },
 } satisfies Scenario;
