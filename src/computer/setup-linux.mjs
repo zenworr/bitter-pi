@@ -130,7 +130,7 @@ export async function linuxSetup(action) {
   const preflight = !current && !busy;
   if (preflight) {
     const found = await problems();
-    if (found) throw Error(`Bitter Computer can’t start until you install the required packages.\n${found}`);
+    if (found) throw Error(`Bitter Computer can’t start yet. Fix the issues below, then run this command again.\n${found}`);
     busy = !await install(app, installed, files, source, lock);
   }
   const env = { ...process.env };
@@ -163,5 +163,5 @@ export async function linuxSetup(action) {
   if (!current && busy) return request + ' To install the copy bundled with Bitter Pi, choose Quit in the app and run this command again.';
   return (current ? '' : installed ? 'Updated. ' : 'Installed. ') + request + (current || installed
     ? ' Check Desktop access in the app to see whether sharing is on.'
-    : ' To share your desktop, choose a duration in the app and turn on Desktop access. If Linux asks, choose which screens to share in the system dialog.');
+    : ' If Desktop access is off, choose a duration in Bitter Computer and turn on Desktop access. KDE or GNOME may then ask which screens to share and whether to allow mouse and keyboard control. Your screen choice limits screenshots. Agents may still control apps on other screens.');
 }

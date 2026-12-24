@@ -67,7 +67,7 @@ if sys.argv[1:] == ["test"]:
             s.sendall(b'{"id":1,"method":"ping"}\n')
             response = json.loads(s.makefile("rb").readline(16384))
             if response.get("result") != "connected":
-                sys.exit("Bitter Browser didn’t respond as expected. Open chrome://extensions, click Reload on Bitter Browser and try again.")
+                sys.exit("Bitter Browser didn’t respond as expected. On your browser’s extensions page, click Reload on Bitter Browser and try again.")
             print("Connected")
         except (OSError, ValueError):
             sys.exit("Bitter Browser is off or disconnected. Open Bitter Browser from the extensions menu and check Browser access.")

@@ -88,7 +88,7 @@ test('a saved grant without a running app does not block install or update', asy
 
   fake.running = false;
   fake.during = undefined;
-  assert.match(await setup('open'), /updated\. Asked macOS to open.*remove that entry first/);
+  assert.match(await setup('open'), /updated\. Asked macOS to open.*Remove old Bitter Computer entries before approving the new app/);
   assert.notEqual(source(), 'old');
   fake.running = false;
   rmSync(app, { recursive: true });

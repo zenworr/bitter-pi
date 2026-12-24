@@ -39,7 +39,7 @@ for tool in $tools; do
   if [ ! -e "$target/lock" ] && mkdir -p "$target" && ln -s "$dir/$tool/control.sock" "$target/"; then
     echo "SSH now forwards $tool connections from Pi’s default path on the remote host: $target/control.sock"
   else
-    echo "Couldn’t set the default path for $tool on the remote host: $target/control.sock"
+    echo "Couldn’t forward $tool connections from this path on the remote host: $target/control.sock"
     fallback=yes
   fi
 done
@@ -62,8 +62,9 @@ Run this on the desktop. Replace HOST with the SSH destination for the account
 running Pi. Add computer or browser to share just one tool. Otherwise, Pi can
 use both Bitter Computer and Bitter Browser while this command runs.
 
-Use the switch in Bitter Computer or the Bitter Browser extension on the
-desktop. While access is on, any program in the remote account can use that tool.
+On the desktop, turn on Desktop access in Bitter Computer or Browser access
+in the Bitter Browser extension to allow sharing. While access is on, any
+program in the remote account can use that tool.
 Press Ctrl+C to disconnect without turning off local access.`;
 
 /** @param {string[]} args */

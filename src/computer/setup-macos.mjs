@@ -46,7 +46,7 @@ export async function macSetup(action, run = system, progress = message => { if 
     if (await running()) throw Error('Choose Quit in Bitter Computer, then run the uninstall command again.');
     rmSync(grant, { force: true });
     rmSync(app, { recursive: true });
-    return 'Removed Bitter Computer and cleared saved desktop access for this account. If Bitter Computer is still listed in System Settings → Privacy & Security, remove it there.';
+    return 'Removed Bitter Computer and cleared saved desktop access for this account. In System Settings → Privacy & Security, check the screen recording and accessibility settings. Remove Bitter Computer wherever it’s still listed.';
   }
 
   const source = sourceDigest();
@@ -93,6 +93,6 @@ export async function macSetup(action, run = system, progress = message => { if 
   }
   await run('/usr/bin/open', [app]);
   return `Bitter Computer is ${installed ? 'updated' : 'installed'}. Asked macOS to open it. `
-    + (installed ? 'macOS permissions may not carry over. If System Settings → Privacy & Security still lists Bitter Computer, remove that entry first. ' : '')
-    + 'In Bitter Computer, click Allow… for each permission you want to grant. To share your desktop, choose a duration and turn on Desktop access.';
+    + (installed ? 'macOS permissions may not carry over. In System Settings → Privacy & Security, check the screen recording and accessibility settings. Remove old Bitter Computer entries before approving the new app. ' : '')
+    + 'In Bitter Computer, click Allow… to request macOS approval for screenshots or app control. New permissions can take effect immediately if Desktop access is on. If it’s off, choose a duration and turn it on to share your desktop.';
 }

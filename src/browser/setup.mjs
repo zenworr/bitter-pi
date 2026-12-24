@@ -116,7 +116,7 @@ export async function run(args) {
   if (!registered.length) throw Error([
     ...notes,
     `Setup copied the files to ${install} but couldn’t register the helper program.`,
-    `If you already loaded the extension from ${extension}, open chrome://extensions and click Reload on Bitter Browser.`,
+    `Fix the registration error above and run this command again. If you already loaded the extension from ${extension}, click Reload on Bitter Browser on your browser’s extensions page.`,
   ].join('\n'));
   return [
     'Setup registered the Bitter Browser helper program for ' + registered.join(', ') + '.',
