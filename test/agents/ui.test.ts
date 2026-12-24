@@ -221,6 +221,28 @@ describe('fleet', () => {
     expect(app.list).not.toHaveBeenCalled();
   });
 
+  it('does not open a Down-key menu if the SDK disposes the screen during import', async () => {
+    const { refresh, key, dispose, screen } = setup([job()]);
+    screen.custom.mockRejectedValueOnce(Error('stale UI'));
+    refresh();
+    expect(key('\x1b[B')).toEqual({ consume: true });
+    dispose(true);
+    await vi.dynamicImportSettled();
+    expect(screen.custom).not.toHaveBeenCalled();
+    expect(screen.notify).not.toHaveBeenCalled();
+  });
+
+  it('does not report a menu failure to a disposed screen', async () => {
+    const { menu, dispose, screen } = setup([job()]);
+    screen.custom.mockImplementationOnce(async () => {
+      dispose(true);
+      throw Error('stale UI');
+    });
+    await menu();
+    expect(screen.custom).toHaveBeenCalledOnce();
+    expect(screen.notify).not.toHaveBeenCalled();
+  });
+
   it('cancels a pending paint without touching an already invalidated SDK screen', async () => {
     const jobs = [job()];
     vi.useFakeTimers();
