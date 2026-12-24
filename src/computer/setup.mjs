@@ -1,8 +1,8 @@
 const usage = 'Usage: bitter-pi computer [uninstall] or /computer [uninstall]\n' +
   'Open the desktop access switch or remove the local helper.';
 
-/** @param {string[]} args */
-export async function run(args) {
+/** @param {string[]} args @param {(message: string) => void} [progress] */
+export async function run(args, progress) {
   if (args.length === 1 && args[0] === '--help') return usage;
   if (args.length && (args.length !== 1 || args[0] !== 'uninstall')) throw Error(usage);
   const action = args.length ? 'uninstall' : 'open';
@@ -13,6 +13,6 @@ export async function run(args) {
       'For remote Pi, also run npx github:zenworr/bitter-pi connect HOST computer there and keep it running. HOST is the SSH destination for the Pi machine.';
   }
   if (process.platform === 'linux') return (await import('./setup-linux.mjs')).linuxSetup(action);
-  if (process.platform === 'darwin') return (await import('./setup-macos.mjs')).macSetup(action);
+  if (process.platform === 'darwin') return (await import('./setup-macos.mjs')).macSetup(action, undefined, progress);
   throw Error('Bitter Computer requires a Wayland desktop or macOS 14 or later.');
 }
