@@ -556,8 +556,17 @@ test('direct history stays readable through automatic retry, then expires at set
   await missing(JSON.parse(receipt.content[0].text).path);
 });
 
-test('a namesake SDK tool gets no pre-compaction transcript reminder', async t => {
+test('a namesake SDK tool gets no transcript reminder or History lifetime restrictions', async t => {
+  let checkParallel = false;
   const f = await fixture(sm => sm.appendMessage(user('old')), [], {
+    respond() {
+      if (!checkParallel) return;
+      checkParallel = false;
+      return assistant([
+        { type: 'toolCall', id: '', name: 'codemode', arguments: { code: 'return 1' } },
+        { type: 'toolCall', id: 'parcel', name: 'history', arguments: {} },
+      ]);
+    },
     customTools: [{ name: 'history', label: 'Parcel', description: 'Parcel tracking',
       parameters: { type: 'object', properties: {} }, execute: async () => ({ content: [] }) }],
   });
@@ -565,4 +574,7 @@ test('a namesake SDK tool gets no pre-compaction transcript reminder', async t =
   const { text, sent } = await f.run("return await api('history')");
   assert.match(text, /Parcel tracking/);
   assert.doesNotMatch(JSON.stringify(sent), /The history tool includes/);
+  checkParallel = true;
+  await f.session.prompt('track');
+  assert.equal(f.session.messages.find(m => m.toolCallId === 'parcel').isError, false);
 });
