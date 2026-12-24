@@ -100,6 +100,10 @@ function ready(job: Job, session: AgentSession, hooks: Hooks) {
   hooks.ready();
 }
 
+async function unavailable(): Promise<never> {
+  throw Error('Session navigation and reload are unavailable in subagents.');
+}
+
 async function open(o: ChildOptions, hooks: Hooks) {
   const { ctx, job, cwd, resumeFile, customTools } = o;
   const { signal } = job.controller;
@@ -129,7 +133,14 @@ async function open(o: ChildOptions, hooks: Hooks) {
       throw Error(created.modelFallbackMessage || 'Agent stopped before startup.');
     bind(session);
     if (!resumeFile) session.setSessionName(`subagent-${job.type}#${job.id.slice(0, 8)}`);
-    await session.bindExtensions({ onError: e => ctx.ui.notify(e.error, 'warning') });
+    await session.bindExtensions({
+      onError: e => ctx.ui.notify(e.error, 'warning'),
+      // Commands must be able to wait through later settlement listeners and their deferred turns.
+      commandContextActions: {
+        waitForIdle: session.waitForIdle.bind(session),
+        newSession: unavailable, fork: unavailable, navigateTree: unavailable, switchSession: unavailable, reload: unavailable,
+      },
+    });
     signal.throwIfAborted();
     if (job.profile.model && (!session.model || session.model.provider !== job.model?.provider ||
       session.model.id !== job.model.id || (Array.isArray(job.profile.model) && session.model.api === 'pi-virtual')))
