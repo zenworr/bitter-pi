@@ -404,7 +404,7 @@ test('a rejected grant only affects its own revision and reports storage failure
 });
 
 const uuid = (n) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
-const agent = (n, labels) => ({ id: uuid(n), name: 'Pi', project: 'app', host: 'dev', ...labels });
+const agent = (n, labels) => ({ id: uuid(n), name: 'Pi', project: 'app', host: 'dev', session: 'abcdef01', ...labels });
 function monitor({ runtime, popup }, sender = popup) {
   const port = {
     name: 'monitor', sender, onMessage: event(), onDisconnect: event(), states: [],
@@ -432,8 +432,11 @@ test('the monitor groups connections by agent and keeps unknown clients apart', 
   await port.request({ method: 'ping', client: agent(3) }, 2, 3); // Only the first request identifies a client.
   const clients = view();
   assert.deepEqual(clients.map(({ id, ...rest }) => rest), [
-    { name: 'Pi', project: 'app', host: 'dev' }, ...Array(2).fill({ name: 'Unknown client', project: '', host: '' }),
-  ].map((labels) => ({ ...labels, actions: 0, action: 'Idle', active: false, at: 10000 })));
+    { name: 'Pi', project: 'app', host: 'dev', session: 'abcdef01', run: '00000000' },
+    ...Array(2).fill({ name: 'Unknown client', project: '', host: '', session: '', run: '' }),
+  ].map((labels) => ({
+    ...labels, captures: 0, inputs: 0, calls: 0, actions: 0, action: 'Idle', active: false, listening: false, at: 10000,
+  })));
   assert.equal(new Set(clients.map((c) => c.id)).size, 3);
   assert.ok(!JSON.stringify(clients).includes(uuid(1)));
   await port.onMessage.fire([1]);
@@ -455,6 +458,9 @@ test('the monitor cleans labels without failing requests', async (t) => {
   for (const [i, client] of [null, [], 'x', 7, { id: {} }, { id: uuid(1) + '\n' }].entries())
     await port.request({ method: 'ping', client }, 1, 100 + i);
   assert.equal(view().length, cases.length + 6);
+  for (const [i, session] of ['ABCDEF01', 'abcdef0', 'abcdef012', 'abcdef01\n', ['abcdef01'], 7, null].entries())
+    await port.request({ method: 'ping', client: agent(200 + i, { session }) }, 1, 200 + i);
+  assert.ok(view().slice(-7).every((c) => c.session === '' && c.run === '00000000'));
   assert.ok(port.replies.every(([, r]) => r.result === 'connected'));
   await send('off');
 });
@@ -468,7 +474,8 @@ test('the monitor counts calls, keeps the running action and hides content', asy
   await port.request({ ...target, method: 'Input.insertText', params: { text: 'secret' } }, 2);
   const [{ id, ...busy }] = view();
   assert.deepEqual(busy, {
-    name: 'Pi', project: 'app', host: 'dev', actions: 2, action: 'Capturing screen', active: true, at: 11000,
+    name: 'Pi', project: 'app', host: 'dev', session: 'abcdef01', run: '00000000',
+    captures: 1, inputs: 1, calls: 0, actions: 2, action: 'Capturing screen', active: true, listening: false, at: 11000,
   });
   t.mock.timers.setTime(12000);
   resolve({ data: 'secret' });
@@ -476,12 +483,77 @@ test('the monitor counts calls, keeps the running action and hides content', asy
   assert.deepEqual(view(), [{ id, ...busy, active: false, at: 12000 }]);
   for (const [method, action] of Object.entries({
     'debugger.events': 'Listening', 'Input.dispatchKeyEvent': 'Keyboard input', 'Input.dispatchMouseEvent': 'Pointer input',
-    'Input.setIgnoreInputEvents': 'Browser input', 'Runtime.evaluate': 'Inspecting page', 'DOM.getDocument': 'Inspecting page',
-    'tabs.query': 'Inspecting page', 'Page.navigate': 'Browser action', 'secret': 'Browser action', '__proto__': 'Browser action',
+    'Input.setIgnoreInputEvents': 'Browser input', 'Runtime.evaluate': 'Browser action', 'Runtime.callFunctionOn': 'Browser action',
+    'Runtime.getProperties': 'Inspecting page', 'DOM.getDocument': 'Inspecting page',
+    'tabs.query': 'Inspecting page', 'Page.navigate': 'Browser action', 'secret': 'Browser action', ['__proto__']: 'Browser action',
   })) {
     await port.request({ ...target, method }, 3);
     assert.equal(view()[0].action, action, method);
   }
+  const [{ captures, inputs, calls, actions }] = view();
+  assert.deepEqual({ captures, inputs, calls, actions }, { captures: 1, inputs: 4, calls: 9, actions: 14 });
+  await send('off');
+});
+
+test('listening follows live subscriptions, not past requests', async (t) => {
+  const w = await monitored(t);
+  const { port, view } = w;
+  const popup = monitor(w);
+  const states = () => popup.last.clients.map((c) => c.listening);
+  await port.request({ ...subscribe, client: agent(1) }, 1, 1);
+  await port.request({ ...subscribe, client: agent(1) }, 1, 2);
+  await port.request({ method: 'ping', client: agent(2) }, 1, 3);
+  t.mock.timers.tick(5000);
+  assert.deepEqual(states(), [true, false]);
+  assert.equal(popup.last.clients[0].active, false);
+  await port.onMessage.fire([1]);
+  t.mock.timers.tick(100);
+  assert.deepEqual(states(), [true, false]);
+  await port.request({ ...target, method: 'debugger.detach' }, 2, 3);
+  t.mock.timers.tick(100);
+  assert.deepEqual(states(), [false, false]);
+  await port.request(subscribe, 2, 2);
+  t.mock.timers.tick(100);
+  assert.deepEqual(states(), [true, false]);
+  chrome.debugger.onDetach.fire(target, 'target_closed');
+  t.mock.timers.tick(100);
+  assert.deepEqual(states(), [false, false]);
+  // The agent that asked for the detach may leave before Chrome finishes it.
+  await port.request(subscribe, 3, 2);
+  const detaching = Promise.withResolvers();
+  chrome.debugger.detach = () => detaching.promise;
+  const detach = port.request({ ...target, method: 'debugger.detach' }, 3, 3);
+  await port.onMessage.fire([3]);
+  t.mock.timers.tick(100);
+  assert.deepEqual(states(), [true]);
+  detaching.resolve();
+  await detach;
+  t.mock.timers.tick(100);
+  assert.deepEqual(states(), [false]);
+  assert.equal(view().length, 1);
+  await w.send('off');
+});
+
+test('closing one connection clears only its own calls in flight', async (t) => {
+  const { port, view, send } = await monitored(t);
+  const pending = [Promise.withResolvers(), Promise.withResolvers()];
+  chrome.debugger.sendCommand = (_, method) => pending[method === 'Page.captureScreenshot' ? 0 : 1].promise;
+  const shot = port.request({ ...target, method: 'Page.captureScreenshot', client: agent(1) }, 1, 1);
+  const input = port.request({ ...target, method: 'Input.insertText', client: agent(1) }, 1, 2);
+  const state = () => view().map((c) => [c.action, c.active, c.actions, c.at]);
+  assert.deepEqual(state(), [['Keyboard input', true, 2, 10000]]);
+  t.mock.timers.setTime(11000);
+  await port.onMessage.fire([2]);
+  assert.deepEqual(state(), [['Capturing screen', true, 2, 11000]]);
+  t.mock.timers.setTime(12000);
+  pending[0].resolve({});
+  await shot;
+  assert.deepEqual(state(), [['Capturing screen', false, 2, 12000]]);
+  // A late result from the closed connection isn't new activity.
+  t.mock.timers.setTime(13000);
+  pending[1].resolve({});
+  await input;
+  assert.deepEqual(state(), [['Capturing screen', false, 2, 12000]]);
   await send('off');
 });
 

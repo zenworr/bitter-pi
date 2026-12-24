@@ -23,13 +23,14 @@ async function fixture(t) {
     windows: { get: async (...args) => args, getAll: async () => [] },
     debugger: api,
   };
-  const { run, disconnect, onDetach } = await import(`../../src/browser/extension/debugger.js?${encodeURIComponent(t.name)}`);
+  const { run, disconnect, listening, onDetach } = await import(`../../src/browser/extension/debugger.js?${encodeURIComponent(t.name)}`);
   function client() {
     const events = [];
     let active = true;
     const channel = { active: () => active, post: (event) => events.push(event) };
     return {
       events,
+      listening: () => listening(channel),
       send: (request) => run(request, channel),
       close() {
         active = false;
@@ -138,6 +139,23 @@ test('aliased subscribers share an attachment but disconnect independently', asy
   ]);
   assert.deepEqual(attached, [tab]);
   assert.deepEqual(detached, [tab]);
+});
+
+test('listening tracks each client’s live subscription', async (t) => {
+  const { send, close, client, api, onDetach, listening } = await fixture(t);
+  const other = client();
+  const state = () => [listening(), other.listening()];
+  await send(subscribe);
+  await other.send({ ...page, method: 'Runtime.enable' });
+  assert.deepEqual(state(), [true, false]);
+  await other.send({ ...page, method: 'debugger.events' });
+  close();
+  assert.deepEqual(state(), [false, true]);
+  onDetach(tab, 'target_closed');
+  assert.deepEqual(state(), [false, false]);
+  api.attach = async () => { throw Error('Target unavailable'); };
+  await assert.rejects(other.send(subscribe), /unavailable/);
+  assert.deepEqual(state(), [false, false]);
 });
 
 test('Chrome onDetach notifies listeners and clears both aliases and subscriptions', async (t) => {

@@ -1,5 +1,5 @@
-import { run, disconnect, onDetach } from './debugger.js';
-import { describe, identify } from './monitor.js';
+import { run, disconnect, listening, onDetach } from './debugger.js';
+import { counter, describe, identify } from './monitor.js';
 let port, timer;
 let revision = 0;
 // Chromium loads PNGs asynchronously. Keep rapid switch changes in order.
@@ -27,9 +27,14 @@ let canDisconnect = false;
 let pushing;
 function snapshot() {
   const on = status === 'on' && allowed(port);
-  const clients = [...(on ? agents : [])].map(({ id, name, project, host, actions, action, running, at }) => ({
-    id, name, project, host, actions, action: [...running].at(-1)?.action ?? action, active: running.size > 0, at,
-  }));
+  const clients = [...(on ? agents : [])].map((agent) => {
+    const { id, name, project, host, session, run, captures, inputs, calls, action, running, at } = agent;
+    return {
+      id, name, project, host, session, run, captures, inputs, calls, actions: captures + inputs + calls,
+      action: [...running].at(-1)?.action ?? action, active: running.size > 0,
+      listening: [...agent.connections].some(listening), at,
+    };
+  });
   return { on, canDisconnect, clients };
 }
 function push() {
@@ -41,41 +46,47 @@ function push() {
 function changed() {
   if (popups.size) pushing ??= setTimeout(push, 100);
 }
-function join(identity, close) {
+function join(identity, client) {
   const { key, ...labels } = identify(identity);
   let agent = key && [...agents].find((a) => a.key === key);
   if (!agent) {
     // A new ID for each group keeps an old Disconnect button from reaching its successor.
     agent = {
       id: crypto.randomUUID(), key, ...labels,
-      actions: 0, action: 'Idle', at: Date.now(), running: new Set(), connections: new Set(),
+      captures: 0, inputs: 0, calls: 0, action: 'Idle', at: Date.now(),
+      running: new Set(), connections: new Set(),
     };
     agents.add(agent);
   }
-  agent.connections.add(close);
+  agent.connections.add(client);
   changed();
   return agent;
 }
-function leave(agent, close) {
-  agent.connections.delete(close);
+function leave(client) {
+  const { agent } = client;
+  agent.connections.delete(client);
+  // Chrome may never settle a call, so don't wait for it to stop showing as active.
+  for (const call of agent.running) if (call.client === client) end(agent, call);
   if (!agent.connections.size) agents.delete(agent);
   changed();
 }
-function begin(agent, method) {
+function begin(client, method) {
   if (method === 'ping') return () => {};
-  const call = { action: describe(method) };
+  const { agent } = client;
+  const call = { client, action: describe(method) };
   agent.running.add(call);
-  agent.actions++;
-  const touch = () => {
+  agent[counter(call.action)]++;
+  agent.at = Date.now();
+  changed();
+  return () => end(agent, call);
+}
+function end(agent, call) {
+  if (agent.running.delete(call)) {
     agent.action = call.action;
     agent.at = Date.now();
-    changed();
-  };
-  touch();
-  return () => {
-    agent.running.delete(call);
-    touch();
-  };
+  }
+  // Even after its connection closed, a detach may have ended another agent's subscription.
+  changed();
 }
 
 async function stop(state = 'off') {
@@ -138,7 +149,7 @@ function connect(deadline) {
     if (!request) {
       if (client) {
         disconnect(client);
-        leave(client.agent, client.close);
+        leave(client);
       }
       clients.delete(channel);
       return;
@@ -153,14 +164,15 @@ function connect(deadline) {
       const close = () => {
         clients.set(channel, null);
         disconnect(client);
-        leave(client.agent, close);
+        leave(client);
         p.postMessage([channel]);
       };
-      client = { active, post, close, agent: join(request.client, close) };
+      client = { active, post, close };
+      client.agent = join(request.client, client);
       clients.set(channel, client);
     }
     const { id } = request;
-    const finish = begin(client.agent, request.method);
+    const finish = begin(client, request.method);
     try {
       const result = await run(request, client);
       client.post({ id, result: result ?? null });
@@ -173,6 +185,7 @@ function connect(deadline) {
 }
 chrome.debugger.onDetach.addListener((target, reason) => {
   onDetach(target, reason);
+  changed();
   if (reason === 'canceled_by_user') stop();
 });
 const ready = chrome.storage.local.get('debugUntil').then(({ debugUntil }) => {
@@ -187,7 +200,7 @@ chrome.runtime.onConnect.addListener((popup) => {
   popup.onDisconnect.addListener(() => popups.delete(popup));
   popup.onMessage.addListener((m) => {
     const agent = canDisconnect && allowed(port) && [...agents].find((a) => a.id === m?.disconnect);
-    if (agent) for (const close of [...agent.connections]) close();
+    if (agent) for (const client of [...agent.connections]) client.close();
     push();
   });
   popup.postMessage(snapshot());
