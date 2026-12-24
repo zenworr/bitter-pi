@@ -229,7 +229,6 @@ class Window(Gtk.ApplicationWindow):
                                 css_classes=['footer'])
         for widget in (self.heading, self.scroller, self.footer):
             self.agents.append(widget)
-        access.monitor.changed = self.monitor_changed
         self.detail, self.sharing, self.a11y = text(), text(), text()
         self.prompt = text(f'When you turn on Desktop access above, {DESKTOP} may ask which screens to share.')
         self.reconnect = Gtk.Button(label='Reconnect')
@@ -351,7 +350,7 @@ class Window(Gtk.ApplicationWindow):
 
     def monitor_changed(self):
         # Clients can be much faster than the display. Draw at most ten times a second, and only if visible.
-        if self.get_mapped() and not self.refreshing:
+        if not self.refreshing:
             self.refreshing = GLib.timeout_add(100, self.refreshed)
 
     def refreshed(self):
@@ -361,6 +360,8 @@ class Window(Gtk.ApplicationWindow):
 
     def refresh(self):
         mapped = self.get_mapped()
+        # Map and unmap both refresh. Avoid two GTK calls per request to check visibility.
+        self.access.monitor.changed = self.monitor_changed if mapped else lambda: None
         if not mapped and self.refreshing:
             GLib.source_remove(self.refreshing)
             self.refreshing = None
