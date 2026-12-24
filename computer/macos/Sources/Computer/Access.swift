@@ -1,0 +1,223 @@
+import Foundation
+
+/// What access depends on outside this process. Tests replace it.
+struct System {
+    /// Identifies the running code, or explains why macOS would not give this copy its own permissions.
+    var identity: () throws -> String
+    var granted: () -> Set<Permission>
+    /// Why the desktop can't be used now, such as a locked screen.
+    var blocked: () -> String?
+}
+
+struct Grant: Equatable {
+    var until: Date?
+    var code: String
+    var permissions: Set<Permission> = []
+
+    init(until: Date?, code: String) {
+        self.until = until
+        self.code = code
+    }
+
+    /// Every field is required. A damaged file must not become indefinite access.
+    init?(_ data: Data) {
+        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let until = object["until"], let code = object["code"] as? String,
+              let names = object["permissions"] as? [String] else { return nil }
+        if !(until is NSNull) {
+            guard let seconds = until as? Double, seconds.isFinite else { return nil }
+            self.until = Date(timeIntervalSince1970: seconds)
+        }
+        self.code = code
+        permissions = Set(names.compactMap(Permission.init))
+        if permissions.count != names.count { return nil }
+    }
+
+    var data: Data {
+        get throws {
+            try JSONSerialization.data(withJSONObject: [
+                "until": until.map { $0.timeIntervalSince1970 as Any } ?? NSNull(),
+                "code": code,
+                "permissions": permissions.map(\.rawValue).sorted(),
+            ] as [String: Any])
+        }
+    }
+
+    var expired: Bool { until.map { Date() >= $0 } ?? false }
+}
+
+/// The local grant, its deadline and the socket. The socket exists only while access is on.
+/// A paused grant keeps its deadline but has no session, socket or clients.
+@MainActor final class Access: ObservableObject {
+    static let waiting = "Waiting for macOS permission"
+
+    @Published private(set) var grant: Grant?
+    @Published private(set) var reason = ""
+    @Published private(set) var on = false
+
+    private let socket: URL
+    private let state: URL
+    private let system: System
+    private let make: @MainActor () -> Session
+    private var lease: Lease?
+    private var session: Session?
+    private var server: Server?
+    private var clients: [ObjectIdentifier: Client] = [:]
+    private var timer: DispatchSourceTimer?
+    private var activity: NSObjectProtocol?
+
+    init(socket: URL, state: URL, system: System, make: @escaping @MainActor () -> Session) {
+        self.socket = socket
+        self.state = state
+        self.system = system
+        self.make = make
+        guard FileManager.default.fileExists(atPath: state.path) else { return }
+        guard let data = try? Data(contentsOf: state), let saved = Grant(data), !saved.expired else {
+            return stop("Expired")
+        }
+        // macOS ties an ad hoc-signed app's permissions to its exact code. So does this grant.
+        guard (try? system.identity()) == saved.code else {
+            return stop("Bitter Computer changed. Turn access on again.")
+        }
+        grant = saved
+        reason = "Not connected"
+        arm()
+    }
+
+    /// Only the local window calls this.
+    func enable(until: Date?) {
+        guard grant == nil else { return }
+        do {
+            grant = Grant(until: until, code: try system.identity())
+            try save()
+        } catch {
+            return stop(error.localizedDescription)
+        }
+        arm()
+        open()
+    }
+
+    /// Open the socket for an existing grant if the desktop and macOS permissions allow it.
+    func open() {
+        guard let current = grant, !on else { return }
+        if current.expired { return stop("Expired") }
+        if let blocked = system.blocked() { return stop(blocked, keep: true) }
+        let granted = system.granted()
+        guard granted.isSuperset(of: current.permissions) else { return stop("macOS permission removed") }
+        guard !granted.isEmpty else {
+            reason = Access.waiting
+            return
+        }
+        let session = make()
+        let lease = Lease(until: current.until)
+        do {
+            if granted != current.permissions {
+                grant?.permissions = granted
+                try save()
+            }
+            server = try Server(path: socket.path) { [weak self] fd in
+                self?.accept(fd, session, lease)
+            }
+        } catch {
+            session.close()
+            return stop(error.localizedDescription, keep: true)
+        }
+        self.session = session
+        self.lease = lease
+        activity = ProcessInfo.processInfo.beginActivity(
+            options: .userInitiatedAllowingIdleSystemSleep, reason: "Desktop access is on")
+        reason = ""
+        on = true
+    }
+
+    /// Stop access if the deadline, desktop or macOS permissions no longer allow it.
+    func check() throws {
+        guard on, let current = grant else { throw CancellationError() }
+        if current.expired {
+            stop("Expired")
+        } else if let blocked = system.blocked() {
+            stop(blocked, keep: true)
+        } else {
+            let granted = system.granted()
+            if !granted.isSuperset(of: current.permissions) {
+                stop("macOS permission removed")
+            } else if granted != current.permissions {
+                grant?.permissions = granted
+                do { try save() } catch { stop(error.localizedDescription) }
+            }
+        }
+        if !on { throw CancellationError() }
+    }
+
+    /// Update what the window shows. Permission changes don't notify the app.
+    func refresh() {
+        if on {
+            try? check()
+        } else if reason == Access.waiting {
+            open()
+        }
+        objectWillChange.send()
+    }
+
+    func stop(_ reason: String, keep: Bool = false) {
+        on = false
+        // First, so no thread can start another action.
+        lease?.close()
+        lease = nil
+        server?.close()
+        server = nil
+        for client in clients.values { client.close() }
+        clients = [:]
+        session?.close()
+        session = nil
+        if let activity { ProcessInfo.processInfo.endActivity(activity) }
+        activity = nil
+        self.reason = reason
+        if keep, grant != nil { return }
+        timer?.cancel()
+        timer = nil
+        grant = nil
+        do {
+            try FileManager.default.removeItem(at: state)
+        } catch CocoaError.fileNoSuchFile {
+        } catch {
+            self.reason = "Can’t delete \(state.path). Delete it before reopening Bitter Computer."
+        }
+    }
+
+    private func accept(_ fd: Int32, _ session: Session, _ parent: Lease) {
+        let client = Client(
+            fd: fd, session: session, lease: Lease(parent: parent),
+            check: { [weak self] in
+                guard let self else { throw CancellationError() }
+                try self.check()
+            },
+            left: { [weak self] in self?.clients[ObjectIdentifier($0)] = nil })
+        clients[ObjectIdentifier(client)] = client
+    }
+
+    private func save() throws {
+        try grant?.data.write(to: state, options: .atomic)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: state.path)
+    }
+
+    /// Wall-clock deadlines follow clock changes and count time asleep.
+    private func arm() {
+        timer?.cancel()
+        timer = nil
+        guard let until = grant?.until else { return }
+        let seconds = until.timeIntervalSince1970
+        let deadline = timespec(tv_sec: Int(seconds.rounded(.down)),
+                                tv_nsec: Int(seconds.truncatingRemainder(dividingBy: 1) * 1e9))
+        let timer = DispatchSource.makeTimerSource(flags: .strict, queue: .main)
+        timer.schedule(wallDeadline: DispatchWallTime(timespec: deadline))
+        timer.setEventHandler { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, let grant = self.grant else { return }
+                if grant.expired { self.stop("Expired") } else { self.arm() }
+            }
+        }
+        self.timer = timer
+        timer.resume()
+    }
+}
