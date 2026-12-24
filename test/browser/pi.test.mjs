@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+import fs, { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
@@ -190,9 +191,6 @@ async function transport(t, method = 'debugger.events') {
     server.close();
     rmSync(cwd, { recursive: true, force: true });
   });
-  server.listen(path);
-  await once(server, 'listening');
-  const connected = once(server, 'connection');
   for (const [key, value] of Object.entries({ BITTER_BROWSER_SOCKET: path, XDG_CACHE_HOME: cwd })) {
     const old = process.env[key];
     process.env[key] = value;
@@ -212,12 +210,74 @@ async function transport(t, method = 'debugger.events') {
     hooks.tool_call({ toolName: 'browser', toolCallId: id, parentToolCallId, input });
     return tool.execute(id, input, signal, undefined, run);
   };
-  const first = call(method);
-  const [socket] = await connected;
-  await once(socket, 'data');
-  socket.write('{"id":1,"result":{"tabId":7}}\n');
-  return { cwd, run, call, socket, log: (await first).structuredContent.path };
+  async function start(method) {
+    await once(server.listen(path), 'listening');
+    const connected = once(server, 'connection');
+    const first = call(method);
+    const [socket] = await connected;
+    const [data] = await once(socket, 'data');
+    socket.write(JSON.stringify({ id: JSON.parse(data).id, result: { tabId: 7 } }) + '\n');
+    return { cwd, run, call, socket, server, log: (await first).structuredContent.path };
+  }
+  return method ? start(method) : { call, start };
 }
+
+test('a missing result delimiter is not a shorter success; whitespace uses normal JSON parsing', async t => {
+  for (const file of [false, true]) {
+    const { call, socket } = await transport(t, 'ping');
+    const valid = call('tabs.get', { file });
+    socket.write('{"id":2,"result":123}  \r\n');
+    const value = (await valid).structuredContent;
+    assert.equal(file ? JSON.parse(readFileSync(value.path)) : value, 123);
+    const bad = call('tabs.get', { file });
+    socket.write('{"id":3,"result":123\n');
+    await assert.rejects(bad, SyntaxError);
+  }
+});
+
+test('failed connections do not add disconnects before the first subscription', async t => {
+  const { call, start } = await transport(t, null);
+  await assert.rejects(call('debugger.events'), /\/browser/);
+  await assert.rejects(call('ping'), /switched on/);
+  const log = (await start('debugger.events')).log;
+  assert.equal(readFileSync(log, 'utf8'), '');
+});
+
+test('a reset after receipt reports uncertainty for every pending request', async t => {
+  const { call, socket } = await transport(t);
+  socket.on('error', () => {});
+  const first = call('tabs.get');
+  const second = call('tabs.get', { params: ['x'.repeat(900000)] });
+  const [data] = await once(socket, 'data');
+  assert.match(data.toString().split('\n')[0], /"id":2/);
+  socket.destroy();
+  await Promise.all([first, second].map(p => assert.rejects(p, /Commands may have run.*switched on.*(?:EPIPE|ECONNRESET)/)));
+});
+
+for (const pending of [false, true]) test('a failed event log is not silently reused, pending=' + pending, async t => {
+  const { call, socket, log, server } = await transport(t);
+  const closed = once(socket, 'close');
+  const write = t.mock.method(fs, 'writeFileSync', () => { throw Error('ENOSPC'); });
+  syncBuiltinESMExports();
+  try {
+    const result = pending && call('ping');
+    socket.write('{"tabId":7,"method":"Fixture.event"}\n');
+    if (pending) await assert.rejects(result, /ENOSPC/);
+    await closed;
+  } finally {
+    write.mock.restore();
+    syncBuiltinESMExports();
+  }
+  server.on('connection', peer => createInterface({ input: peer }).on('line', line => {
+    const { id } = JSON.parse(line);
+    peer.write(JSON.stringify({ id, result: { tabId: 7 } }) + '\n');
+  }));
+  await call('ping');
+  await assert.rejects(call('debugger.events'), /ENOSPC/);
+  const next = await call('debugger.events');
+  assert.notEqual(next.structuredContent.path, log);
+  assert.equal(readFileSync(log, 'utf8'), '');
+});
 
 test('aborting the run closes the event stream before unrelated tools settle', async (t) => {
   const { run, socket, log } = await transport(t);

@@ -39,7 +39,8 @@ export default function browser(pi: ExtensionAPI) {
   });
 
   let socket: Socket | undefined, dir: string | undefined, events: number | undefined;
-  let sequence = 0;
+  let sequence = 0, logName = 'events.jsonl';
+  let recordingError: unknown;
   let connected: string | undefined; // Session ID once the open connection is announced.
   const pending = new Map<number, PromiseWithResolvers<string | Buffer>>();
   const temp = (name: string) => join((dir ??= privateDir('browser')), name);
@@ -58,16 +59,17 @@ export default function browser(pi: ExtensionAPI) {
   }
   // Parallel direct and nested calls can share an ID. Pi passes tool_call's
   // validated input object to execute; blocked calls need no strong reference.
-  let run: AbortSignal | undefined;
-  const inputs = new WeakMap<object, { run?: AbortSignal; nested: boolean }>();
+  let run: AbortSignal | undefined, generation = 0;
+  const inputs = new WeakMap<object, { generation: number; nested: boolean }>();
   pi.on('tool_call', e => {
-    if (e.toolName === 'browser') inputs.set(e.input, { run, nested: e.parentToolCallId !== undefined });
+    if (e.toolName === 'browser') inputs.set(e.input, { generation, nested: e.parentToolCallId !== undefined });
   });
   function cleanup() {
     run = undefined;
+    generation++;
     if (socket) disconnect(Error('Run ended'), 'ended');
     const fd = events, folder = dir;
-    dir = events = undefined;
+    dir = events = recordingError = undefined;
     try {
       if (fd !== undefined) closeSync(fd);
     } finally {
@@ -94,7 +96,7 @@ export default function browser(pi: ExtensionAPI) {
       if (events !== undefined && /^\{"(?:tabId|targetId|sessionId)":/.test(head)) continue;
       if (events !== undefined && start > logged) writeFileSync(events, data.subarray(logged, start));
       const prefix = /^\{"id":(\d+),"result":/.exec(head);
-      if (prefix) pending.get(+prefix[1])?.resolve(data.subarray(start + prefix[0].length, end - 1));
+      if (prefix && data[end - 1] === 125) pending.get(+prefix[1])?.resolve(data.subarray(start + prefix[0].length, end - 1));
       else {
         const { id, error, result, method } = JSON.parse(data.toString('utf8', start, end));
         if (method && events !== undefined) writeFileSync(events, data.subarray(start, end + 1));
@@ -119,6 +121,7 @@ export default function browser(pi: ExtensionAPI) {
   }
   async function listen(s: Socket) {
     const tail: Buffer[] = [];
+    const lost = 'Browser disconnected. Commands may have run. Check that Bitter Browser is switched on.';
     try {
       for await (const chunk of s) {
         if (s !== socket) return;
@@ -130,15 +133,22 @@ export default function browser(pi: ExtensionAPI) {
         }
         if (end < chunk.length) tail.push(chunk.subarray(end));
       }
-      throw Error('Browser disconnected. Commands may have run.');
+      throw Error(lost);
     } catch (e) {
       if (s !== socket) return;
       const code = (e as NodeJS.ErrnoException).code;
-      if (code === 'ENOENT' || code === 'ECONNREFUSED') e = Error('Can’t connect. Check that Bitter Browser is installed and switched on.');
-      try {
-        if (events !== undefined) writeFileSync(events, '{"method":"debugger.onDisconnect"}\n');
-      } catch (writeError) {
-        e = writeError;
+      if (!connected && (code === 'ENOENT' || code === 'ECONNREFUSED')) {
+        e = Error('Can’t connect. Run /browser to install Bitter Browser or check that it’s switched on.');
+      } else if (connected && s.errored === e && e instanceof Error) e = Error(lost + ' ' + e.message);
+      if (connected && events !== undefined) {
+        try {
+          writeFileSync(events, '{"method":"debugger.onDisconnect"}\n');
+        } catch (writeError) {
+          // No caller may be waiting. Don't silently append across an unmarked gap.
+          recordingError = writeError;
+          try { closeSync(events); } catch { /* Report the original recording failure. */ }
+          events = undefined;
+        }
       }
       disconnect(e, 'lost');
     }
@@ -164,7 +174,7 @@ export default function browser(pi: ExtensionAPI) {
       'debugger.getTargets lists targets (id = targetId). tabs.* and windows.* take a positional params array. ' +
       'CDP takes tabId or targetId, object params and an optional child sessionId. ' +
       'CDP and debugger.events auto-attach. debugger.events returns a shared live JSONL path. debugger.detach detaches all clients from the target. ' +
-      'Page.captureScreenshot returns an image block. file:true or large direct JSON results return {path}. Result and event files expire at run end. ' +
+      'Page.captureScreenshot returns an image block. file:true or large direct JSON results return {path}. The connection, debugger attachments and files end with the run. ' +
       'timeoutMs defaults to 30000; 0 waits indefinitely. A timeout does not cancel the command.',
     parameters,
     outputSchema: Type.Unknown(),
@@ -172,8 +182,8 @@ export default function browser(pi: ExtensionAPI) {
       // A nested tool can supply its own signal and wait in another hook past run cleanup.
       const input = inputs.get(args);
       inputs.delete(args);
-      if (input && (!run || input.run !== run || run.aborted)) throw Error('Run ended');
-      const started = run, nested = input?.nested;
+      if (input && (!run || input.generation !== generation || run.aborted)) throw Error('Run ended');
+      const started = generation, nested = input?.nested;
       signal?.throwIfAborted();
       const { file, timeoutMs = 30000, ...request } = args;
       const id = ++sequence;
@@ -190,7 +200,15 @@ export default function browser(pi: ExtensionAPI) {
         const abort = signal && addAbortListener(signal, () => reply.reject(signal.reason));
         pending.set(id, reply);
         try {
-          if (method === 'debugger.events') events ??= openSync(temp('events.jsonl'), 'wx', 0o400);
+          if (method === 'debugger.events') {
+            if (recordingError) {
+              const error = recordingError;
+              recordingError = undefined;
+              logName = id + '.jsonl';
+              throw error;
+            }
+            events ??= openSync(temp(logName), 'wx', 0o400);
+          }
           if (!socket) connect(ctx.sessionManager.getSessionId());
           socket!.write(payload);
           raw = await reply.promise;
@@ -200,11 +218,12 @@ export default function browser(pi: ExtensionAPI) {
           pending.delete(id);
         }
       }
-      if (started !== run) throw Error('Run ended. Commands may have run.');
+      if (started !== generation) throw Error('Run ended. Commands may have run.');
       signal?.throwIfAborted();
       let output: { path: string } | undefined;
       if (method === 'debugger.events') {
-        output = { ...JSON.parse(raw.toString()), path: temp('events.jsonl') };
+        if (recordingError) throw recordingError;
+        output = { ...JSON.parse(raw.toString()), path: temp(logName) };
       } else if (file || (!nested && method !== 'Page.captureScreenshot' && Buffer.byteLength(raw) > DEFAULT_MAX_BYTES)) {
         const path = temp(`${id}.json`);
         writeFileSync(path, raw, { flag: 'wx', mode: 0o400 });

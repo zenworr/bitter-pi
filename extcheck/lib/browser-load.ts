@@ -79,7 +79,7 @@ export function browserLoad({ load, ...options }: Options): Scenario {
       t.check(Number.isFinite(droppedAt) && droppedAt <= got.settled && got.settled <= got.at, 'peer cut the connection before recovery');
       t.check(got.team.length === agents && got.team.every((r: string, i: number) => r === 'checked-' + (100 + i)), 'agent answers');
       t.check(got.job.includes('job:4001'), 'job read its page');
-      t.check(got.count === actions && got.lost.length === 1 && got.lost[0] === 'Browser disconnected. Commands may have run.', 'all pending clicks rejected');
+      t.check(got.count === actions && got.lost.length === 1 && got.lost[0] === 'Browser disconnected. Commands may have run. Check that Bitter Browser is switched on.', 'all pending clicks rejected');
       t.check(Object.keys(acted).length === actions && Array.from({ length: actions }, (_, i) => acted[i]).every(n => n === 1), 'no click replayed');
       t.check(got.back === 'connected' && await peer.ask('cut', { file: got.log, tab: 7 }) === true, 'log ends with the disconnect, without the cut reply');
       t.value('settle clicks ms', got.settled - droppedAt);
