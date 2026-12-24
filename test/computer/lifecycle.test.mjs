@@ -33,8 +33,9 @@ test('desktop clients in real Pi runs', async t => {
     createInterface({ input: socket }).on('line', line => {
       const { id, method, params, tabId } = JSON.parse(line);
       if (method === 'input') assert.deepEqual(params.events, [down]);
-      else assert.deepEqual([method, tabId], ['debugger.events', 7]);
-      const result = method === 'input' ? { submitted: 1 } : { tabId };
+      else if (method === 'debugger.events') assert.equal(tabId, 7);
+      else assert.equal(method, 'atspi.subscribe');
+      const result = method === 'input' ? { submitted: 1 } : tabId ? { tabId } : { events: params.events };
       socket.write(JSON.stringify({ id, result }) + '\n');
     });
   });
@@ -47,6 +48,7 @@ test('desktop clients in real Pi runs', async t => {
     ['manual', [computer, browser, session]],
     ['threshold', [browser]],
     ['threshold', [computer]],
+    ['mid-loop', [browser, computer]],
     ['abort', [browser, computer]],
     ['settle', [computer, browser]],
   ]) await t.test(`${mode}: ${extensions.map(e => e.name).join(', ')}`, { timeout: 10000 }, async t => {
@@ -93,9 +95,32 @@ test('desktop clients in real Pi runs', async t => {
         files.push(JSON.parse(event.message.content[0].text).path);
       }
     });
+    const start = tools.map(name => call(name, requests[name]));
+    if (mode === 'mid-loop') {
+      // This prompt alone exceeds the threshold before the next tool turn. The
+      // observer above runs first, before Computer can release its input socket.
+      const subscribe = () => call('computer', { method: 'atspi.subscribe', params: { events: ['object:state-changed:focused'] } });
+      faux.setResponses([
+        reply([...start, subscribe()], { stopReason: 'toolUse' }),
+        () => { observe('summary'); return reply('Synthetic summary'); },
+        () => { observe('next turn'); return reply([call('browser', requests.browser), subscribe()], { stopReason: 'toolUse' }); },
+        () => reply('Done'),
+      ]);
+      await agent.prompt('Recent evidence. '.repeat(2500));
+      observe('settled');
+      assert.deepEqual(errors, []);
+      assert.deepEqual(observations, [
+        ['threshold', 3, 3], ['before compact', 3, 3], ['summary', 2, 3], ['next turn', 2, 3], ['settled', 0, 0],
+      ]);
+      assert.equal(sessionManager.getEntries().filter(e => e.type === 'compaction').length, 1);
+      assert.equal(sockets.length, 3, 'Both subscriptions must reuse their connections');
+      assert.equal(files.length, 5);
+      assert.deepEqual(files.slice(3), [files[0], files[2]], 'Both subscriptions must reuse their event files');
+      return;
+    }
     const compact = mode === 'manual' || mode === 'threshold';
     faux.setResponses([
-      reply(tools.map(name => call(name, requests[name])), { stopReason: 'toolUse' }),
+      reply(start, { stopReason: 'toolUse' }),
       async () => {
         observe('next turn');
         if (mode === 'settle') await agent.followUp('One more thing');
