@@ -29,6 +29,19 @@ test('a downstream extension hears each Code Mode export once, before the tool e
   assert.equal(log.filter(e => e !== 'end').length, 1);
 });
 
+test('cancellation after the read resolves but before the tool resumes emits nothing', async () => {
+  const events = createEventBus(), log = [];
+  const sessionManager = SessionManager.inMemory();
+  const controller = new AbortController();
+  let tool;
+  events.on(EXPORTED, e => { log.push(e); });
+  registerHistory({ events, on() {}, registerTool: t => { tool = t; } }, { sessionManager }, {
+    current: () => ({ then(resolve) { resolve({ path: '/private/current', count: 1 }); controller.abort(); } }),
+  });
+  await assert.rejects(tool.execute('a', {}, controller.signal, undefined, { sessionManager }), { name: 'AbortError' });
+  assert.deepEqual(log, []);
+});
+
 // History and Agents can each contribute first. Only one tool, hence one emitter, may exist.
 for (const order of [['current', 'agent'], ['agent', 'current']]) {
   test(`shared registration (${order.join(' then ')}) reports the source and stays silent on failure`, async () => {
