@@ -68,7 +68,8 @@ async def main():
         register()  # KDE looks up the taskbar icon when the window opens.
     except (OSError, UnicodeError):
         pass  # Turning on access tries again and shows the error.
-    done = asyncio.Event()
+    # Quit must also interrupt startup if a lock or sleep query is stuck.
+    quit = asyncio.current_task().cancel
     window = tray = None
 
     def changed():
@@ -80,12 +81,12 @@ async def main():
 
     access = Access(runtime / 'control.sock', state / 'grant', changed, Registered)
     Gtk.Window.set_default_icon_name(APP)
-    window = Window(app, access, done.set)
+    window = Window(app, access, quit)
     tray = Tray(app.get_dbus_connection(), 'Bitter Computer', window.present)
 
     def close(*_):
         if not tray.visible:
-            done.set()
+            quit()
         window.set_visible(False)
         return True
 
@@ -95,7 +96,7 @@ async def main():
     print('open', flush=True)  # Setup waits for this.
     loop = asyncio.get_running_loop()
     for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
-        loop.add_signal_handler(number, done.set)
+        loop.add_signal_handler(number, quit)
     try:
         try:
             await Desktop(access).start()
@@ -104,7 +105,9 @@ async def main():
                        f'Quit and reopen the app to try again. {error.message}')
             access.reason = ' '.join(filter(None, (access.reason, failure)))
         changed()
-        await done.wait()
+        await loop.create_future()  # Wait for Quit.
+    except asyncio.CancelledError:
+        pass
     finally:
         access.stop('Quit', keep=True)
 

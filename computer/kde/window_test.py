@@ -542,7 +542,7 @@ async def main():
     service = Accessibility(FAKE)
     for name in (LOCK, LOGIN, tray.WATCHER, 'org.a11y.Bus'):
         await call(FAKE, 'org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus', 'RequestName', V('(su)', (name, 0)))
-    broken = sys.argv[2] != 'normal'
+    broken = sys.argv[2].startswith('unwatched')
     if broken:
         state.parent.mkdir()
         state.write_text(json.dumps({'until': time.time() + 900, 'token': 'token'}))
@@ -556,6 +556,15 @@ async def main():
             ('/StatusNotifierWatcher', tray.WATCHER, '<method name="RegisterStatusNotifierItem"><arg type="s" direction="in"/></method>')):
         FAKE.register_object(path, Gio.DBusNodeInfo.new_for_xml(f'<node><interface name="{name}">{body}</interface></node>').interfaces[0], reply, None, None)
     task = asyncio.create_task(app.main())
+    if sys.argv[2] == 'quit-starting':
+        # Quit must work even when the lock service hasn't answered the startup query.
+        await until(lambda: HELD)
+        button = window.Window.last.leaving.get_next_sibling()
+        assert button.get_label() == 'Quit'
+        button.emit('clicked')
+        await until(task.done)
+        await task
+        return
     await asyncio.wait_for(unwatched(task) if broken else drive(task, service), 30)
     assert all(method == 'read' for method in service.calls), service.calls
 
@@ -565,7 +574,8 @@ with asyncio.Runner(loop_factory=lambda: gi.events.GLibEventLoop(GLib.MainContex
 '''
 
 # GNOME also covers a short screen.
-for desktop, case in ('KDE', 'normal'), ('ubuntu:GNOME', 'normal'), ('KDE', 'unwatched'), ('KDE', 'unwatched-off'):
+for desktop, case in (('KDE', 'normal'), ('ubuntu:GNOME', 'normal'), ('KDE', 'quit-starting'),
+                      ('KDE', 'unwatched'), ('KDE', 'unwatched-off')):
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         config = root / 'bus.xml'
@@ -598,7 +608,7 @@ for desktop, case in ('KDE', 'normal'), ('ubuntu:GNOME', 'normal'), ('KDE', 'unw
                                     timeout=60, stdout=subprocess.PIPE, text=True).stdout
             assert output == 'open\n', output
             grant = root / 'STATE_HOME/bitter-computer/grant'
-            if case == 'unwatched-off':
+            if case in ('unwatched-off', 'quit-starting'):
                 assert not grant.exists()
             else:
                 assert json.loads(grant.read_text())['token'] == 'token'
