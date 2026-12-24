@@ -2,7 +2,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { fauxToolCall } from '@earendil-works/pi-ai';
+import { fauxToolCall, getCurrentSystemPrompt } from '@earendil-works/pi-ai';
 import { createEventBus, SessionManager, type AgentSession } from '@earendil-works/pi-coding-agent';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import type { Lineage, ProgramAgents } from '../../src/shared/children.ts';
@@ -111,12 +111,13 @@ it('collects quiet and notifying answers without synthetic history, parent notif
 it('keeps the settled creator’s delegation and depth through nested programs', async () => {
   const workspace = project({ maxSubagentDepth: 2 });
   writeFileSync(join(workspace.agentDir, 'settings.json'), JSON.stringify({ defaultTools: ['+codemode'] }));
-  workspace.profile('lead', 'model: faux/creator\nallowed_subagents: worker\ndisallowed_tools: [stop, mcp__example__secret]');
-  workspace.profile('worker', 'allowed_subagents: all');
+  workspace.profile('lead', 'model: faux/creator\nthinking: low\nallowed_subagents: worker\ndisallowed_tools: [stop, mcp__example__secret]', 'LEAD_POLICY');
+  workspace.profile('worker', 'allowed_subagents: all\nprompt_mode: append');
   workspace.profile('other');
   const eventBus = createEventBus();
   const lines: Lineage[] = [];
   eventBus.on('bitter-pi:agents:program', data => { lines.push((data as { line: Lineage }).line); });
+  let instructions = '', reasoning: string | undefined;
   let creatorDone = false, granted: string[] = [], workerRanAfterExit = false;
   const nested = `
     const task = ${JSON.stringify(task)};
@@ -128,7 +129,7 @@ it('keeps the settled creator’s delegation and depth through nested programs',
   `;
   const { parentSession: parent } = await runPrintMode({
     workspace, eventBus, extensionPaths: [jobs], codemode: true,
-    respond(ctx) {
+    respond(ctx, options) {
       if (!isSubagentContext(ctx)) return 'ready';
       if (firstUserText(ctx) === 'launch') {
         const [receipt] = toolResults(ctx, 'job_run');
@@ -138,6 +139,8 @@ it('keeps the settled creator’s delegation and depth through nested programs',
           return await tools.job_run({ code: ${JSON.stringify(nested)} });
         ` });
       }
+      instructions = getCurrentSystemPrompt(ctx.messages);
+      reasoning = options?.reasoning;
       workerRanAfterExit = creatorDone;
       granted = tools(ctx);
       return 'allowed worker';
@@ -152,6 +155,9 @@ it('keeps the settled creator’s delegation and depth through nested programs',
   expect(JSON.stringify(answer.denied)).toContain('Nested agent not allowed: other');
   expect(answer.answer).toMatchObject({ state: 'completed', result: 'allowed worker', model: 'faux/creator' });
   expect(workerRanAfterExit).toBe(true);
+  expect(instructions).toContain('LEAD_POLICY');
+  expect(instructions).not.toContain('Delegate work with the agent_run');
+  expect(reasoning).toBe('low');
   expect(granted).toContain('job_run');
   expect(granted).not.toContain('agent_run');
   expect(lines).toHaveLength(2);
