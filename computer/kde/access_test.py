@@ -287,6 +287,16 @@ class Boundaries(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(self.access.grant)
         self.assertFalse(self.path.exists())
 
+    async def test_expiry_keeps_watcher_and_grant_removal_errors(self):
+        self.access.stop('Quit', keep=True)
+        reopened = Access(self.path, self.state, lambda: None, FakePortal)
+        reopened.reason = 'No lock service. Quit and reopen.'
+        with patch.object(reopened, 'forget', side_effect=OSError('Read-only')):
+            reopened.stop('Expired')
+        self.assertIsNone(reopened.grant)
+        for text in ('Expired', 'Quit and reopen', 'couldn’t be removed'):
+            self.assertIn(text, reopened.reason)
+
     async def test_stays_off_until_the_desktop_is_watched(self):
         self.access.stop('Off')
         self.access.ready = False

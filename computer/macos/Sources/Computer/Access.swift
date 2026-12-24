@@ -158,9 +158,15 @@ struct Grant: Equatable {
         if !on { throw CancellationError() }
     }
 
-    /// Update what the window shows. Permission changes don't notify the app.
-    func refresh() {
-        if on {
+    /// While On, the rows and detail describe the same checked grant.
+    var panelPermissions: Set<Permission> {
+        if on, let grant { return grant.permissions }
+        return system.granted()
+    }
+
+    /// Check immediately on show. While On, the watchdog already checks every second.
+    func refresh(periodic: Bool = false) {
+        if on && !periodic {
             try? check()
         } else if reason == Access.waiting {
             open()

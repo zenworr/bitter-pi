@@ -355,12 +355,29 @@ private final class Peer: @unchecked Sendable {
         XCTAssertFalse(exists(socket))
         XCTAssertEqual(access.status, Access.waiting)
         granted = [.screen]
-        access.refresh()
+        access.refresh(periodic: true)
         XCTAssertTrue(access.on)
         granted = [.screen, .input]
         access.refresh()
         XCTAssertEqual(access.grant?.permissions, [.screen, .input])
         access.stop("Off")
+    }
+
+    func testVisibleCountdownReusesCheckedPermissionsUntilNextCheck() throws {
+        granted = [.input]
+        let access = makeAccess()
+        XCTAssertEqual(access.panelPermissions, granted)
+        access.enable(until: nil)
+        granted.insert(.screen)
+        access.refresh(periodic: true)
+        XCTAssertEqual(access.panelPermissions, [.input])
+        XCTAssertEqual(access.detail, "Available: input. Not allowed: screen capture, accessibility.")
+        try access.check() // Active watchdog, including while hidden.
+        XCTAssertEqual(access.panelPermissions, granted)
+        granted.remove(.input)
+        access.refresh() // Showing the window checks immediately.
+        XCTAssertFalse(access.on)
+        XCTAssertEqual(access.panelPermissions, [.screen])
     }
 
     func testNamesWhatPartialPermissionsAllow() {

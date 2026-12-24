@@ -44,7 +44,7 @@ def describe(access, now=None):
         shared = [f'{len(portal.streams)} screen' + 's' * (len(portal.streams) != 1)] if portal.streams else []
         shared += [name for bit, name in ((2, 'pointer'), (1, 'keyboard')) if portal.devices & bit]
         detail = f'Sharing {", ".join(shared)}.'
-        if portal.absolute_error:
+        if portal.devices & 2 and portal.absolute_error:
             detail += f' {portal.absolute_error}'
         if not portal.apps_listed:
             detail += (' Couldn’t check whether accessibility is on. If it’s off,' if portal.apps_listed is None
@@ -88,7 +88,7 @@ class Window(Gtk.ApplicationWindow):
 
         body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, css_classes=['bitter-body'])
         page.append(body)
-        self.detail = Gtk.Label(xalign=0, wrap=True, max_width_chars=44)
+        self.detail = Gtk.Label(xalign=0, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR, max_width_chars=44)
         self.reconnect = Gtk.Button(label='Reconnect')
         self.reconnect.connect('clicked', lambda *_: access.resume())
         notice = Gtk.Label(label=NOTICE, xalign=0, wrap=True, max_width_chars=44)
@@ -136,7 +136,7 @@ class Window(Gtk.ApplicationWindow):
             self.switch.set_active(requested)
             self.switch.set_state(on)
         self.switch.set_sensitive(self.access.ready or requested)
-        self.options.set_visible(not requested)
+        self.options.set_visible(self.access.ready and not requested)
         self.reconnect.set_visible(bool(self.access.grant and not self.access.portal and not self.access.resumes and self.access.ready))
         if self.timer:
             GLib.source_remove(self.timer)

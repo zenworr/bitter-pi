@@ -241,5 +241,8 @@ class Access:
                 self.forget()
             except OSError as error:
                 reason += f', but the saved setting couldn’t be removed. It may turn on again next time. {error}'
+            # Clearing a saved grant doesn't repair a failed lock/sleep watcher.
+            if not self.ready and self.reason:
+                reason += '. ' + self.reason
         self.reason = reason
         self.changed()

@@ -65,14 +65,14 @@ async function fixture(t, check = { missing: [], outdated: [] }) {
     grant: join(base, 'state/bitter-computer/grant'), started: () => readFileSync(join(runtime, 'env'), 'utf8').split(' ') };
 }
 
-linux('installs a complete copy that outlives the package, and a second open shows the running one', async t => {
+linux('installs a complete copy that outlives the package, and a second open asks the running one to show its window', async t => {
   const { base, pack, app, runtime, started, linuxSetup } = await fixture(t);
-  assert.match(await linuxSetup('open'), /installed and open/);
+  assert.match(await linuxSetup('open'), /^Installed\. Asked Bitter Computer/);
   assert.equal(readFileSync(join(app, 'VERSION'), 'utf8').trim(), '2.3.4');
   const [pid, from, appimage, session] = started();
   assert.deepEqual([from, appimage, session], [app, 'None', 'True']);
   for (const name of ['icons/128.png', 'icons/off-16.png', 'atspi/Accessible.xml', 'COPYING.at-spi2-core']) assert(statSync(join(app, name)).size);
-  assert.doesNotMatch(await linuxSetup('open'), /turn on/i);
+  assert.equal(await linuxSetup('open'), 'Asked Bitter Computer to show its window. Check the switch for access status.');
   assert(existsSync(join(runtime, 'shown')));
   assert.equal(started()[0], pid);
   // npx can delete the package at any time.
@@ -89,7 +89,7 @@ print('{"missing": [], "outdated": []}')`);
   await linuxSetup('open');
   await quit();
   writeFileSync(join(pack, 'package.json'), '{"version":"2.3.5"}');
-  assert.match(await linuxSetup('open'), /^Bitter Computer is open/);
+  assert.match(await linuxSetup('open'), /^Asked Bitter Computer/);
   assert.equal(readFileSync(join(app, 'VERSION'), 'utf8').trim(), '2.3.4', 'No rebuild for unrelated package changes');
 });
 
@@ -120,7 +120,7 @@ linux('an update waits for the running helper to quit', async t => {
   rmSync(join(appdir, 'old.py'));
   writeFileSync(join(appdir, 'broken.py'), '');
   const message = await linuxSetup('open');
-  assert.match(message, /update is waiting/);
+  assert.match(message, /^Asked Bitter Computer to show its window\. An update is waiting/);
   assert.doesNotMatch(message, /turn .*off/i);
   rmSync(join(appdir, 'broken.py'));
   writeFileSync(join(appdir, 'new.py'), '');
@@ -128,7 +128,7 @@ linux('an update waits for the running helper to quit', async t => {
   assert(existsSync(join(app, 'old.py')) && !existsSync(join(app, 'new.py')));
   await quit();
   const updated = await linuxSetup('open');
-  assert.match(updated, /updated and open/);
+  assert.match(updated, /^Updated\. Asked Bitter Computer/);
   assert.doesNotMatch(updated, /turn on/i);
   assert.equal(readFileSync(grant, 'utf8'), saved);
   assert(!existsSync(join(app, 'old.py')) && existsSync(join(app, 'new.py')));

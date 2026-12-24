@@ -4,7 +4,7 @@
 
 ## Open Bitter Computer
 
-In interactive Pi on the desktop, type **`/computer`**. The first open sets up the app for your account. Opening it again brings back the access switch. No Pi on the desktop? With Node.js 24 or later and Git, run:
+In interactive Pi on the desktop, type **`/computer`**. The first open sets up the app for your account. Opening it again asks the app to show the access switch. No Pi on the desktop? With Node.js 24 or later and Git, run:
 
 ```sh
 npx --allow-git=root github:zenworr/bitter-pi computer
@@ -24,7 +24,7 @@ Screenshots and application content sent to the model go to your model provider 
 
 1. Access starts **Off**. On macOS, use **Allow…** in the app to request Screen Recording and Accessibility (System & App Protection Override on macOS 27.3 or later). Grant permissions to Bitter Computer, not Pi or the terminal.
 2. Choose 5 or 15 minutes (default 15), 1, 4 or 16 hours, **Custom hours** or **Indefinitely**. Turn on **Desktop access**. On Linux the helper installs a launcher entry and icon so the desktop can identify it.
-3. On Linux, choose what to share when prompted. On macOS, Screen Recording covers all available displays. Wait for **On**. Neither a saved OS permission nor a Pi command can turn on or extend a grant.
+3. On Linux, choose what to share when prompted. On macOS, Screen Recording covers all available displays. Wait for **On**. Neither a saved OS permission nor a Pi command can create or extend a grant.
 
 With a tray, closing the window leaves the helper running. Click the tray icon or open the app again to see the switch. Without a tray, closing the window quits.
 

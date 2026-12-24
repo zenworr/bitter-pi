@@ -94,6 +94,13 @@ async def drive(task):
         access.changed()
         label = win.detail.get_label()
         assert text in label and ('accessibility' in label.lower()) == bool(text), label
+    access.portal.absolute_error = 'Scaled display. Relative motion still works.'
+    for devices in (0, 1, 2):
+        access.portal.devices = devices
+        access.changed()
+        assert ('Relative motion' in win.detail.get_label()) == bool(devices & 2)
+    access.portal.devices, access.portal.absolute_error = 3, ''
+    access.changed()
     assert 899 - 5 < access.until - time.time() <= 900
     await asyncio.sleep(.3)
     shot(win, 'on')
@@ -177,9 +184,13 @@ async def unwatched(task):
     for text in win.status.get_label() + win.detail.get_label(), tray.Tray.last.detail:
         assert 'Quit and reopen' in text and 'no lock service' in text and 'by itself' not in text, text
     assert not win.reconnect.get_visible() and win.switch.get_sensitive()
+    if sys.argv[2] == 'unwatched-off':
+        win.switch.set_active(False)
+        assert not win.switch.get_sensitive() and not win.options.get_visible()
+        assert 'Quit and reopen' in win.detail.get_label() and 'Quit and reopen' in tray.Tray.last.detail
     os.kill(os.getpid(), 15)
     await task
-    assert state.exists() and not socket.exists() and not Fake.tokens
+    assert not socket.exists() and not Fake.tokens
 
 
 for cls in (window.Window, tray.Tray):
@@ -197,7 +208,7 @@ async def main():
         flags.AUTHENTICATION_CLIENT | flags.MESSAGE_BUS_CONNECTION, None)
     for name in (LOCK, LOGIN, tray.WATCHER):
         await call(FAKE, 'org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus', 'RequestName', V('(su)', (name, 0)))
-    broken = sys.argv[2] == 'unwatched'
+    broken = sys.argv[2] != 'normal'
     if broken:
         state.parent.mkdir()
         state.write_text(json.dumps({'until': time.time() + 900, 'token': 'token'}))
@@ -218,7 +229,7 @@ with asyncio.Runner(loop_factory=lambda: gi.events.GLibEventLoop(GLib.MainContex
     runner.run(main())
 '''
 
-for desktop, case in ('KDE', 'normal'), ('ubuntu:GNOME', 'normal'), ('KDE', 'unwatched'):
+for desktop, case in ('KDE', 'normal'), ('ubuntu:GNOME', 'normal'), ('KDE', 'unwatched'), ('KDE', 'unwatched-off'):
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         config = root / 'bus.xml'
@@ -249,8 +260,11 @@ for desktop, case in ('KDE', 'normal'), ('ubuntu:GNOME', 'normal'), ('KDE', 'unw
             output = subprocess.run(['/usr/bin/python3', '-I', str(script), str(APPDIR), case], env=env, check=True,
                                     timeout=60, stdout=subprocess.PIPE, text=True).stdout
             assert output == 'open\n', output
-            grant = json.loads((root / 'STATE_HOME/bitter-computer/grant').read_text())
-            assert grant['token'] == 'token'
+            grant = root / 'STATE_HOME/bitter-computer/grant'
+            if case == 'unwatched-off':
+                assert not grant.exists()
+            else:
+                assert json.loads(grant.read_text())['token'] == 'token'
         finally:
             daemon.terminate()
             server.terminate()
