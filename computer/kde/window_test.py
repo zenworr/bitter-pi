@@ -42,7 +42,6 @@ class Fake:
         Fake.access = access
 
     async def start(self, token):
-        app.register()
         self.tokens.append(token)
         if self.gate:
             await self.gate.wait()
@@ -290,6 +289,15 @@ async def drive(task, service):
     access = win.access
     await until(lambda: access.ready and win.switch.get_sensitive())
     assert not socket.exists() and not state.exists() and not win.switch.get_active()
+    # The taskbar needs the launcher and lemon on first show, before any access request.
+    assert win.get_application().get_application_id() == Gtk.Window.get_default_icon_name() == app.APP
+    entry = Path(os.environ['XDG_DATA_HOME']) / f'applications/{app.APP}.desktop'
+    info = Gio.DesktopAppInfo.new_from_filename(str(entry))
+    ok, argv = GLib.shell_parse_argv(info.get_commandline())
+    assert argv == [sys.argv[1] + '/AppRun'], argv
+    icon = Path(os.environ['XDG_DATA_HOME']) / f'icons/hicolor/128x128/apps/{app.APP}.png'
+    assert info.get_icon().get_file().get_path() == str(icon)
+    assert icon.read_bytes() == (app.HERE / 'icons/128.png').read_bytes()
     await accessibility(win, service)
     await asyncio.sleep(.3)
     assert f'{window.DESKTOP} may ask which screens to share' in win.notice.get_label()
@@ -326,10 +334,6 @@ async def drive(task, service):
     await asyncio.sleep(.3)
     await shot(win, 'on')
     await agents(win)
-    entry = Path(os.environ['XDG_DATA_HOME']) / f'applications/{app.APP}.desktop'
-    info = Gio.DesktopAppInfo.new_from_filename(str(entry))
-    ok, argv = GLib.shell_parse_argv(info.get_commandline())
-    assert argv == [sys.argv[1] + '/AppRun'], argv
     props = (await call(bus, bus.get_unique_name(), tray.PATH, PROPS, 'GetAll', V('(s)', (tray.ITEM,)))).unpack()[0]
     assert props['IconPixmap'][0][:2] == (16, 16) and len(props['IconPixmap'][0][2]) == 16 * 16 * 4
     assert 'On until' in props['ToolTip'][3], props['ToolTip']

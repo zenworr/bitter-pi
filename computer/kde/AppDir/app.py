@@ -23,13 +23,15 @@ HERE = Path(__file__).resolve().parent
 
 
 def register():
-    """Portals identify a host app by an installed desktop entry with its ID."""
+    """Portals and taskbars identify an app by an installed desktop entry with its ID."""
     command = os.environ.get('APPIMAGE') or str(HERE / 'AppRun')
     data = Path(GLib.get_user_data_dir())
     icon = data / f'icons/hicolor/128x128/apps/{APP}.png'
     entry = data / f'applications/{APP}.desktop'
     quoted = ''.join('\\' + c if c in '"`$\\' else '%%' if c == '%' else c for c in command)
     text = (HERE / f'{APP}.desktop').read_text().replace('Exec=AppRun', 'Exec="' + quoted.replace('\\', '\\\\') + '"')
+    # A running Plasma can miss an icon folder created after it started, so give the full path.
+    text = text.replace(f'\nIcon={APP}', '\nIcon=' + str(icon).replace('\\', '\\\\'))
     for path, content in ((icon, (HERE / 'icons/128.png').read_bytes()), (entry, text.encode())):
         if not path.exists() or path.read_bytes() != content:
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -62,6 +64,10 @@ async def main():
     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     state = Path(GLib.get_user_state_dir()) / 'bitter-computer'
     state.mkdir(parents=True, exist_ok=True)
+    try:
+        register()  # KDE looks up the taskbar icon when the window opens.
+    except (OSError, UnicodeError):
+        pass  # Turning on access tries again and shows the error.
     done = asyncio.Event()
     window = tray = None
 
@@ -73,6 +79,7 @@ async def main():
             tray.update(on, ' '.join(filter(None, (status, detail))))
 
     access = Access(runtime / 'control.sock', state / 'grant', changed, Registered)
+    Gtk.Window.set_default_icon_name(APP)
     window = Window(app, access, done.set)
     tray = Tray(app.get_dbus_connection(), 'Bitter Computer', window.present)
 

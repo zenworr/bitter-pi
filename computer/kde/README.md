@@ -65,7 +65,7 @@ If any display is scaled, agents can’t move the pointer to a position in a scr
 | `$XDG_RUNTIME_DIR/bitter-computer/control.sock` | The socket. It exists only while access is on, and only your user account can open it. |
 | `~/.local/share/applications/io.github.zenworr.BitterComputer.desktop` | The app launcher entry, with an icon under `~/.local/share/icons` |
 
-The desktop needs the launcher entry to identify the app. Turning on access creates it, or updates it if the app has moved.
+The desktop needs the launcher entry to identify the app and show its taskbar icon. Opening the app creates it, or updates it if the app has moved.
 
 The [protocol reference](../../src/computer/reference/protocol.md) describes the messages sent through the socket. The app disconnects a client that sends a malformed request or leaves more than 64 MiB of replies unread.
 
