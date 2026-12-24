@@ -117,7 +117,9 @@ def image(pixels, logical, region, size, format):
         crop = crop.scale_simple(*size, GdkPixbuf.InterpType.BILINEAR)
         if crop is None:
             raise MemoryError('Not enough memory for the requested size')
-    _, data = crop.save_to_bufferv(format, [], [])
+    # Fast lossless compression: default PNG compression can cost more than acquiring a 4K frame.
+    keys, values = (['compression'], ['1']) if format == 'png' else ([], [])
+    _, data = crop.save_to_bufferv(format, keys, values)
     return base64.b64encode(data).decode(), {
         'frame': [w, h], 'pixels': [crop.get_width(), crop.get_height()],
         'logical': [x * width / w, y * height / h, cw * width / w, ch * height / h]}

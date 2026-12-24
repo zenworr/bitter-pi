@@ -44,6 +44,13 @@ class Geometry(unittest.TestCase):
             decoded = decode(data, format)
             self.assertEqual((decoded.get_width(), decoded.get_height()), (25, 50))
 
+    def test_png_preserves_pixels_across_padded_rows(self):
+        data, _ = image(self.pixels, (800, 600), [5, 6, 51, 27], None, 'png')
+        decoded = decode(data)
+        stride = decoded.get_rowstride()
+        for y in range(27):
+            self.assertEqual(decoded.get_pixels()[y * stride:y * stride + 153], bytes.fromhex('112233') * 51)
+
     def test_refuses_areas_it_would_have_to_adjust(self):
         for region, size in [([.5, 0, 9, 9], None), ([0, 0, 1201, 9], None), ([0, 0, 0, 9], None), ([-1, 0, 9, 9], None),
                              ([0, 0, 9], None), (None, [0, 9]), (None, [9.5, 9]), (None, [9])]:
