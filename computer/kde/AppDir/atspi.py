@@ -1,6 +1,6 @@
 """AT-SPI calls, bulk tree reads and events on a private accessibility bus connection."""
 import asyncio
-from collections import defaultdict
+from collections import Counter, defaultdict
 import re
 
 from gi.repository import Gio, GLib
@@ -177,54 +177,72 @@ class Atspi:
             interface, member, packed = marshal(method, args)
             if not member.startswith('Get'):
                 raise Failure(f'{method}: a tree can only read Get* members')
+            if field in ('ref', 'parent', 'name', 'role', 'states', 'interfaces', 'children', 'childCount', 'errors'):
+                raise Failure(f'get: {field} is already a node field')
             reads[field] = args[0] if interface == PROPS else interface, (interface, member, packed)
         accessible = PREFIX + 'Accessible'
-        # Separate windows, so an unresponsive application only delays itself.
-        windows = defaultdict(lambda: asyncio.Semaphore(32))
         unresponsive = {}
         seen = set()
 
-        async def visit(ref, parent, left):
-            node = {'ref': ref, 'parent': parent}
-            errors = {}
+        async def read(node, field, interface, member, args=None, label=None):
+            name = node['ref'][0]
+            try:
+                if name in unresponsive:
+                    raise unresponsive[name]
+                node[field] = await self.invoke(node['ref'], interface, member, args)
+            except Failure as error:
+                if error.data.get('timedOut'):
+                    unresponsive[name] = error
+                node.setdefault('errors', {})[label or f'{interface}.{member}'] = str(error)
+
+        def prop(node, field, name):
+            return read(node, field, PROPS, 'Get', V('(ss)', (accessible, name)), f'{accessible}.{name}')
+
+        async def visit(node, below, left):
+            ref = node['ref']
             expand = left != 0 and ref not in seen
             seen.add(ref)
-
-            async def read(field, interface, member, args=None, label=None):
-                async with windows[ref[0]]:
-                    try:
-                        if ref[0] in unresponsive:
-                            raise unresponsive[ref[0]]
-                        node[field] = await self.invoke(ref, interface, member, args)
-                    except Failure as error:
-                        if error.data.get('timedOut'):
-                            unresponsive[ref[0]] = error
-                        errors[label or f'{interface}.{member}'] = str(error)
-
-            def prop(field, name):
-                return read(field, PROPS, 'Get', V('(ss)', (accessible, name)), f'{accessible}.{name}')
-
             await asyncio.gather(
-                prop('name', 'Name'), read('role', accessible, 'GetRoleName'), read('states', accessible, 'GetState'),
-                read('interfaces', accessible, 'GetInterfaces'),
-                read('children', accessible, 'GetChildren') if expand else prop('childCount', 'ChildCount'))
-            await asyncio.gather(*(read(field, *native) for field, (needs, native) in reads.items()
-                                   if needs in node.get('interfaces', ())))
+                prop(node, 'name', 'Name'), read(node, 'role', accessible, 'GetRoleName'),
+                read(node, 'states', accessible, 'GetState'), read(node, 'interfaces', accessible, 'GetInterfaces'),
+                read(node, 'children', accessible, 'GetChildren') if expand else prop(node, 'childCount', 'ChildCount'))
+            interfaces = node.get('interfaces', ())
+            await asyncio.gather(*(read(node, field, *native) for field, (needs, native) in reads.items()
+                                   if needs in interfaces))
             if 'states' in node:
                 node['states'] = states(node['states'])
-            children = node.pop('children', ())
-            if expand and f'{accessible}.GetChildren' not in errors:
+            if 'children' in node:
+                children = node.pop('children')
                 node['childCount'] = len(children)
-            if errors:
-                node['errors'] = errors
-            below = await asyncio.gather(*(visit(child, ref, None if left is None else left - 1)
-                                           for child in children if child[0]))
-            return node, below
+                below.extend(({'ref': child, 'parent': ref}, [], None if left is None else left - 1)
+                             for child in children if child[0])
 
-        nodes = []
-        stack = [await visit(target(ref), None, depth)]
+        # A few workers per application: an unresponsive one only delays itself, and
+        # cancelling a large read stays cheap.
+        waiting, workers = defaultdict(list), Counter()
+
+        async def work(name, item):
+            while item:
+                await visit(*item)
+                for child in item[1]:
+                    start(child)
+                item = waiting[name].pop() if waiting[name] else None
+            workers[name] -= 1
+
+        def start(item):
+            name = item[0]['ref'][0]
+            if workers[name] < 16:
+                workers[name] += 1
+                group.create_task(work(name, item))
+            else:
+                waiting[name].append(item)
+
+        root = {'ref': target(ref), 'parent': None}, [], depth
+        async with asyncio.TaskGroup() as group:
+            start(root)
+        nodes, stack = [], [root]
         while stack:
-            node, below = stack.pop()
+            node, below, _ = stack.pop()
             nodes.append(node)
             stack.extend(reversed(below))
         return nodes

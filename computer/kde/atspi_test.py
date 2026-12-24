@@ -218,6 +218,23 @@ class Bus(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([path for path, method, _ in app.calls if method == 'GetChildren'], ['0'])
         with self.assertRaisesRegex(Failure, 'only read'):
             await self.request('atspi.tree', ref=ref, get={'x': [A11Y + 'Action.DoAction', 0]})
+        with self.assertRaisesRegex(Failure, 'already a node field'):
+            await self.request('atspi.tree', ref=ref, get={'errors': [A11Y + 'Text.GetText', 0, -1]})
+
+    async def test_large_tree_stops_promptly(self):
+        app = await self.app({'0': [str(n) for n in range(1, 1501)], **{str(n): [] for n in range(1, 1501)}})
+        tree = asyncio.create_task(self.request('atspi.tree', ref=app.ref('0')))
+        while len(app.calls) < 100:
+            await asyncio.sleep(.001)
+        self.assertLess(len(asyncio.all_tasks()), 200)
+        tree.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await tree
+        await app.bus.flush()
+        await asyncio.sleep(.02)
+        calls = len(app.calls)
+        await asyncio.sleep(.02)
+        self.assertEqual(len(app.calls), calls)
 
     async def test_unresponsive_app_does_not_hide_the_others(self):
         good, bad = await self.app({'0': ['1'], '1': []}), await self.app({'0': ['1'], '1': []})
