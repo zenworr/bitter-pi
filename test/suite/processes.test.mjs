@@ -171,6 +171,10 @@ test('wait describes automatic delivery and separate answers in results and noti
     assert.equal(row.properties.state.type, 'string');
     assert.equal(row.properties.earlierAnswers.type, 'array');
     assert.equal(row.properties.earlierAnswers.items.type, 'string');
+    assert.equal(row.properties.outputFileError.type, 'string');
+    assert.deepEqual(row.properties.signal.anyOf.map(x => x.type).sort(), ['null', 'string']);
+    assert(!row.required.includes('outputFileError'));
+    assert(!row.required.includes('signal'));
     assert(!row.required.includes('earlierAnswers'));
   }
   assert.match(wait.description, /messages and notices automatically/i);
