@@ -79,9 +79,49 @@ jobs:
           node benchmarks/prefix.mjs --stress
           node benchmarks/browser.mjs
 
+  scenarios:
+    # Newer hosted images deny the user namespaces that pi-extcheck needs. This one retires on
+    # 17 April 2027: https://github.com/actions/runner-images/issues/14254
+    runs-on: ubuntu-22.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          path: bitter-pi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          repository: zenworr/pi-extcheck
+          ref: 785453255ee2d5d3fae760153e5875647daa4a62
+          path: pi-extcheck
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24
+      # pi-extcheck counts everything inside the package as the extension's own work, even Pi.
+      - name: Install the locked Pi beside the package
+        run: |
+          cp bitter-pi/package.json bitter-pi/package-lock.json .
+          npm ci --ignore-scripts
+          test -x /usr/bin/rg || { sudo apt-get update && sudo apt-get install -y ripgrep; }
+          echo "$GITHUB_WORKSPACE/pi-extcheck" >> "$GITHUB_PATH"
+          echo "PI_CLI=$GITHUB_WORKSPACE/node_modules/.bin/pi" >> "$GITHUB_ENV"
+      - name: Check all scenarios not marked slow
+        working-directory: bitter-pi
+        run: |
+          ulimit -Sn 16384
+          pi-extcheck . --pi "$PI_CLI" --prove
+      - name: Check that they notice known regressions
+        if: ${{ !cancelled() }}
+        working-directory: bitter-pi
+        run: node extcheck/controls.mjs
+
   # Only this job may write an issue. It executes no checkout or dependency code.
   alert:
-    needs: [check, latest, performance]
+    needs: [check, latest, performance, scenarios]
     if: github.event_name == 'schedule' && failure()
     runs-on: ubuntu-latest
     permissions:
@@ -148,7 +188,7 @@ jobs:
 
   # Give the updater one stable result for all required checks.
   integration:
-    needs: [check, latest, platform, performance]
+    needs: [check, latest, platform, performance, scenarios]
     if: ${{ !cancelled() && github.event_name != 'schedule' }}
     runs-on: ubuntu-latest
     steps:
@@ -157,3 +197,4 @@ jobs:
           test "${{ needs.latest.result }}" = success
           test "${{ needs.platform.result }}" = success
           test "${{ needs.performance.result }}" = success
+          test "${{ needs.scenarios.result }}" = success
