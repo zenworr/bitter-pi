@@ -615,6 +615,49 @@ it('does not strand the fleet, hold a slot or issue a request when its first che
   expect(await t.agent('retry')).toMatchObject({ result: 'answer one' });
 });
 
+it('finalizes a failed owner and stops its delegate even when reporting usage throws after writing', async () => {
+  const t = await setup({ maxConcurrent: 2 });
+  t.profile('audit', 'extensions: false\nallowed_subagents: leaf');
+  t.profile('leaf', 'extensions: false');
+  const entered = Promise.withResolvers<AbortSignal>(), release = Promise.withResolvers<void>();
+  t.faux.setResponses([
+    fauxAssistantMessage(fauxToolCall('agent_run', { subagent_type: 'leaf', description: 'nested', prompt: 'nested', notify: false }), { stopReason: 'toolUse' }),
+    async () => { await entered.promise; return fauxAssistantMessage([], { stopReason: 'error', errorMessage: 'invalid request' }); },
+    async (_, options) => { entered.resolve(options!.signal!); await release.promise; return fauxAssistantMessage('late'); },
+  ]);
+  const sm = t.parent.sessionManager, append = sm.appendUsage.bind(sm);
+  vi.spyOn(sm, 'appendUsage').mockImplementationOnce((...args) => { append(...args); throw Error('usage write failed'); });
+  const { id } = await start(t.parent, { subagent_type: 'audit', prompt: 'delegate', description: 'test' });
+  try {
+    const r = await t.result(id);
+    expect(r).toMatchObject({ state: 'error', completedAt: expect.any(Number), error: expect.stringMatching(/invalid request.*usage write failed/s) });
+    expect((await entered.promise).aborted).toBe(true);
+    expect(t.saved()).toMatchObject({ id, status: 'error', error: r.error });
+  } finally { release.resolve(); }
+  await vi.waitFor(() => expect(t.charges()).toHaveLength(2));
+  await t.restart();
+  expect(await t.result(id)).toMatchObject({ state: 'error', error: expect.stringContaining('usage write failed') });
+  expect(t.charges().map(c => c.note)).toEqual(['audit', 'leaf']);
+});
+
+it.each(['usage', 'terminal'])('keeps the answer and releases the slot on %s write failure', async failure => {
+  const ended: unknown[] = [];
+  const t = await setup({ maxConcurrent: 1 }, pi => { pi.events.on('bitter-pi:agents:end', data => { ended.push(data); }); });
+  const sm = t.parent.sessionManager, save = sm.appendCustomEntry.bind(sm);
+  if (failure === 'usage') vi.spyOn(sm, 'appendUsage').mockImplementationOnce(() => { throw Error('disk full'); });
+  else vi.spyOn(sm, 'appendCustomEntry').mockImplementation((type, data) => {
+    if (type === 'subagents:record' && (data as RecordData).result === 'answer one') throw Error('disk full');
+    return save(type, data);
+  });
+  const r = await runAgent(t.parent, { subagent_type: 'audit', prompt: 'first', description: 'test' });
+  expect(r).toMatchObject({ state: 'error', result: 'answer one', completedAt: expect.any(Number), error: expect.stringContaining('disk full') });
+  expect(ended).toMatchObject([{ id: r.id, state: 'error' }]);
+  expect(t.saved().status).toBe(failure === 'usage' ? 'error' : 'running');
+  expect(await t.agent('next')).toMatchObject({ result: 'answer two' });
+  await t.restart();
+  expect(await t.result(r.id)).toMatchObject(failure === 'usage' ? { state: 'error', result: 'answer one' } : { state: 'stopped', stopReason: 'session_end' });
+});
+
 it('copies a child for a cloned parent, retaining its leaf, model, thinking and conversation', async () => {
   const t = await setup();
   const { id } = await t.agent();
