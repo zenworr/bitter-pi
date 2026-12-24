@@ -76,11 +76,8 @@ final class InputTests: XCTestCase {
     }
 
     func testMalformedBatchesPostNothing() async throws {
-        var stale = view()
-        stale["geometry"] = "old"
         let cases: [([String: Any], [String: Any]?)] = [
             (["type": "tap"], nil), (["type": "move", "x": 100, "y": 0], view()), (["type": "move", "x": 1, "y": 1], nil),
-            (["type": "move", "x": 1, "y": 1], stale), (["type": "move", "x": 1, "y": 1], view(source: 9)),
             (["type": "move", "x": 1, "dy": 1], view()), (["type": "button", "button": 272], nil),
             (["type": "button", "button": 0, "down": 1], nil), (["type": "button", "button": true], nil),
             (["type": "key", "keysym": "Return"], nil), (["type": "key"], nil), (["type": "text", "text": "\u{1b}"], nil),
@@ -95,6 +92,24 @@ final class InputTests: XCTestCase {
             }
         }
         XCTAssertEqual(events.count, 0)
+    }
+
+    func testOutdatedViewRejectsClicksAndReleasesHeldInput() async throws {
+        var stale = view()
+        stale["geometry"] = "old"
+        for view in [stale, view(source: 9), [:]] {
+            events = []
+            try await run([["type": "key", "keycode": 56, "down": true]])
+            do {
+                try await run([["type": "button", "button": 0]], view: view)
+                XCTFail("Clicked with an outdated view")
+            } catch let error as Failure {
+                XCTAssertEqual(error.data["submitted"] as? Int, 0)
+                XCTAssertEqual(error.data["uncertain"] as? Bool, false)
+            }
+            XCTAssertEqual(events.map { $0.getIntegerValueField(.keyboardEventKeycode) }, [56, 56])
+            XCTAssertFalse(events[1].flags.contains(.maskShift))
+        }
     }
 
     func testLayoutChangeStopsABatchAndReleases() async throws {

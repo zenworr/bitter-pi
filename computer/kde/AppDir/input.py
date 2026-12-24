@@ -48,13 +48,12 @@ class Input:
         self.held = {}
         self.pressing = None
 
-    async def dispatch(self, owner, check, events, view=None):
-        # Reject a malformed batch before sending any of it.
-        steps = self.prepare(events, view)
+    async def dispatch(self, owner, check, **params):
         async with self.lock:
             submitted, sending = 0, False
             try:
-                for step in steps:
+                # Reject a malformed or outdated batch before sending any of it.
+                for step in self.prepare(**params):
                     for item in step:
                         await check()
                         if type(item) is float:
@@ -70,10 +69,16 @@ class Input:
                 raise
         return {'submitted': submitted}
 
-    def prepare(self, events, view):
+    def prepare(self, events, view=None):
         """Return one iterable per event. Items are a delay or a list of calls."""
         if type(events) is not list:
             raise ValueError('events must be an array')
+        if view is not None:
+            # A click that follows a look at an old layout is as wrong as a move.
+            if type(view) is not dict:
+                raise ValueError('view must be the object returned by capture')
+            if view.get('geometry') != self.portal.geometry or view.get('source') not in self.portal.streams:
+                raise ValueError('The view is out of date. Capture again.')
         kinds = {'move': self.move, 'button': self.button, 'key': self.key,
                  'text': self.text, 'scroll': self.scroll, 'wait': self.wait}
         steps = []
@@ -111,10 +116,8 @@ class Input:
             return [[self.notify(POINTER, 'NotifyPointerMotion', 'dd', number(dx, 'dx'), number(dy, 'dy'))]]
         if dx is not None or dy is not None:
             raise ValueError('Use x and y, or dx and dy')
-        if type(view) is not dict:
+        if view is None:
             raise ValueError('x and y need the view returned by capture')
-        if view['geometry'] != self.portal.geometry or view['source'] not in self.portal.streams:
-            raise ValueError('The view is out of date. Capture again.')
         point = []
         for value, name, origin, extent, pixels, limit in zip(
                 (x, y), 'xy', view['logical'][:2], view['logical'][2:], view['pixels'],

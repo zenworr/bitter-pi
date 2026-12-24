@@ -13,11 +13,6 @@ final class Input {
         case text(String)
         case scroll(dx: Int32, dy: Int32)
         case wait(milliseconds: Double)
-
-        var usesView: Bool {
-            if case .moveTo = self { return true }
-            return false
-        }
     }
 
     private enum Held: Equatable {
@@ -59,14 +54,10 @@ final class Input {
 
     func dispatch(_ owner: ObjectIdentifier, _ params: [String: Any],
                   check: @escaping () throws -> Void) async throws -> [String: Any] {
-        // Reject a malformed batch before posting any of it.
-        try JSON.fields(params, ["events", "view"])
-        let events = try parse(params["events"], view: params["view"])
-        let geometry = (params["view"] as? [String: Any])?["geometry"] as? String
         let previous = last
         let batch = Task { () async throws -> Int in
             await previous?.value
-            return try await self.run(events, owner: owner, geometry: geometry, check: check)
+            return try await self.run(params, owner: owner, check: check)
         }
         last = Task { _ = await batch.result }
         let submitted = try await withTaskCancellationHandler { try await batch.value } onCancel: { batch.cancel() }
@@ -85,11 +76,10 @@ final class Input {
         held[owner] = nil
     }
 
-    private func run(_ events: [Event], owner: ObjectIdentifier, geometry expected: String?,
+    private func run(_ params: [String: Any], owner: ObjectIdentifier,
                      check: () throws -> Void) async throws -> Int {
         position = nil
         defer { position = nil }
-        let geometry = expected ?? capture.geometry
         var submitted = 0, uncertain = false, posts = 0
 
         /// Let the app handle Off between posts. Task.yield alone can starve the AppKit run loop.
@@ -101,12 +91,17 @@ final class Input {
         }
 
         do {
+            // Reject a malformed or outdated batch before posting any of it.
+            try JSON.fields(params, ["events", "view"])
+            let events = try parse(params["events"], view: params["view"])
+            let supplied = (params["view"] as? [String: Any])?["geometry"] as? String
+            let geometry = supplied ?? capture.geometry
             for event in events {
                 try await pause()
                 // Posting reports nothing back, so a missing permission would look like success.
                 guard allowed() else { throw Failure("macOS does not allow control") }
                 let displays = capture.displays
-                if capture.geometry(of: displays) != geometry, event.usesView || position != nil {
+                if capture.geometry(of: displays) != geometry, supplied != nil || position != nil {
                     // A point from the old layout may be over something else now.
                     position = nil
                     throw Failure("The display layout changed. Capture again.")
@@ -160,6 +155,15 @@ final class Input {
 
     func parse(_ events: Any?, view: Any?) throws -> [Event] {
         guard let events = events as? [Any] else { throw Failure("events must be an array") }
+        if let view {
+            // A click that follows a look at an old layout is as wrong as a move.
+            guard let view = view as? [String: Any] else { throw Failure("view must be the object returned by capture") }
+            let displays = capture.displays
+            guard view["geometry"] as? String == capture.geometry(of: displays),
+                  displays.contains(where: { Int($0.id) == view["source"] as? Int }) else {
+                throw Failure("The view is out of date. Capture again.")
+            }
+        }
         return try events.enumerated().map { index, event in
             do {
                 guard let event = event as? [String: Any] else { throw Failure("Expected an object") }
