@@ -209,10 +209,10 @@ test('macOS accessibility names use the same connection, events file and activit
   assert.deepEqual(used, ['subscribe ok', 'accessibility ok', 'accessibility ok', 'unknown ok', 'accessibility error']);
 });
 
-for (const [method, timeout] of [['capture', true], ['atspi.tree', false]])
+for (const [method, timeout] of [['capture', true], ['atspi.tree', false], ['ax.tree', false]])
   test(`${method} ${timeout ? 'timeout' : 'abort'} sends cancel without interrupting a shared action`, async t => {
     const received = Promise.withResolvers();
-    const action = 'org.a11y.atspi.Action.DoAction';
+    const action = method === 'ax.tree' ? 'AXUIElementPerformAction' : 'org.a11y.atspi.Action.DoAction';
     let finish;
     const { call, requests, connections } = await client(t, (request, { send, reply }) => {
       if (request.method === action) finish = () => reply(true);
@@ -242,12 +242,12 @@ for (const [method, timeout] of [['capture', true], ['atspi.tree', false]])
     ]);
   });
 
-test('cancel is reserved and never sent for actions or ax.tree', async t => {
+test('cancel is reserved and never sent for native calls', async t => {
   const { call, requests } = await client(t, ({ method }, { reply }) => {
     if (method === 'ping' || method === 'cancel') reply(null);
   });
   const controller = new AbortController();
-  const methods = ['org.a11y.atspi.Action.DoAction', 'ax.tree'];
+  const methods = ['org.a11y.atspi.Action.DoAction', 'AXUIElementPerformAction'];
   const pending = methods.map(method => assert.rejects(call(method, {}, controller.signal), { name: 'AbortError' }));
   await assert.rejects(call('cancel', { params: { id: 1 } }), /reserved/);
   controller.abort();

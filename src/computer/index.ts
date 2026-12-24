@@ -225,7 +225,7 @@ export default function computer(pi: ExtensionAPI) {
     const stop = (reason: unknown) => {
       reply.reject(reason);
       if (method === 'input') target.close(Error('Input connection closed. Some events may have been delivered.'));
-      else if (!target.closed && (method === 'capture' || method === 'atspi.tree')) target.cancel(++sequence, id);
+      else if (!target.closed && (method === 'capture' || method === 'atspi.tree' || method === 'ax.tree')) target.cancel(++sequence, id);
     };
     const timer = timeoutMs ? setTimeout(() => stop(new DOMException(
       `No reply within ${timeoutMs} ms. ` + (method === 'input'

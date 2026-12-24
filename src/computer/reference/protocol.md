@@ -37,9 +37,9 @@ In Pi, call `computer({ method, params?, file?, timeoutMs? })`. `schema`, `file`
 
 It doesn’t capture the screen or inspect applications. On Linux, when input is available, `input.absoluteMotion` reports whether moves using a capture’s `view` are available. They require a shared pointer and screen and are unavailable on GNOME if any display is scaled.
 
-## cancel (Linux socket only)
+## cancel (socket only)
 
-When a `capture` or `atspi.tree` call times out or is aborted, Pi sends a best-effort request if the connection is still open, e.g. `{"id":8,"method":"cancel","params":{"id":7}}` to stop request 7. Pi doesn’t wait for the reply. Older Linux helpers and macOS reply with an unknown-method error and may finish the read.
+When a `capture`, `atspi.tree` (Linux) or `ax.tree` (macOS) call times out or is aborted, Pi sends a best-effort request if the connection is still open, e.g. `{"id":8,"method":"cancel","params":{"id":7}}` to stop request 7. Pi doesn’t wait for the reply. Older helpers reply with an unknown-method error and may finish the read.
 
 The result is `true` if the helper requested cancellation of a pending capture or tree, otherwise `false`. A cancelled read gets no reply of its own. A reply already in flight can still arrive. Other methods and other connections are unaffected.
 
