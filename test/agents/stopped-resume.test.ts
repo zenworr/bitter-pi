@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { type FauxResponseFactory, contentText, fauxAssistantMessage as reply, fauxProvider, fauxToolCall } from '@earendil-works/pi-ai';
 import {
@@ -75,8 +75,16 @@ async function setup(extension?: string, settings = {}) {
   return { eventBus, profile, get parent() { return parent; }, faux, call, start, resume, restart, charges, busy, read:(id:string,ms?:number)=>collect(parent,id,ms) };
 }
 
-it('reopens a stopped child at the leaf written when its uncancellable tool finally returned', async () => {
-  const { eventBus, faux, start, call, read, restart, resume, charges, busy } = await setup(fileURLToPath(new URL('./fixtures/blocking-tool-ext.mjs', import.meta.url)));
+function failAfterCharge(tree: SessionManager) {
+  const append = tree.appendUsage.bind(tree);
+  return vi.spyOn(tree, 'appendUsage').mockImplementationOnce((...args) => {
+    append(...args);
+    throw Error('usage write uncertain');
+  });
+}
+
+it('reopens a stopped child at the final tool leaf and attempts every late charge once even after a write error', async () => {
+  const { eventBus, parent, faux, start, call, read, restart, resume, charges, busy } = await setup(fileURLToPath(new URL('./fixtures/blocking-tool-ext.mjs', import.meta.url)));
   const phases: string[] = [];
   for (const phase of ['start', 'end', 'idle']) eventBus.on(`bitter-pi:agents:${phase}`, () => {
     eventBus.emit('bitter-pi:agents:status', ({ running }: { running: boolean }) => phases.push(`${phase}:${running}`));
@@ -105,6 +113,7 @@ it('reopens a stopped child at the leaf written when its uncancellable tool fina
     expect(signal.aborted).toBe(true);
     expect(busy()).toBe(true);
     expect(phases).toEqual(['start:true', 'end:true']);
+    failAfterCharge(parent.sessionManager);
   } finally { release.resolve(); }
   await vi.waitFor(async () => {
     const job = await read(id, 0);
@@ -125,6 +134,7 @@ it('reopens a stopped child at the leaf written when its uncancellable tool fina
   const saved = await restart();
   // Reopen must work via a current checkpoint, not a relaxed branch check.
   expect.soft(saved.sessionLeaf).toBe(SessionManager.open(saved.sessionFile!).getLeafId());
+  expect(saved.error).toContain('usage write uncertain');
   const total = { totalTokens: usage!.totalTokens + 130, cost: { total: usage!.cost.total + 130 } };
   expect(await read(id, 0)).toMatchObject({ id, state: 'stopped', saved: true, stopReason: 'caller',
     usage: total, ownUsage: total });
@@ -143,7 +153,7 @@ it('signals the end of late cleanup even when another completion cannot yet be d
   const { eventBus, parent, faux, start, call, read, charges } = await setup(fileURLToPath(new URL('./fixtures/blocking-tool-ext.mjs', import.meta.url)));
   const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
   vi.stubGlobal(Symbol.for('pi-subagents:test:blocking-tool'), {
-    entered: () => entered.resolve(), release: release.promise, completed() {}, usage: tokens(31),
+    entered: () => entered.resolve(), release: release.promise, completed() {}, usage: tokens(31), extra: tokens(9),
   });
   onTestFinished(() => { release.resolve(); vi.unstubAllGlobals(); });
   const idle: unknown[] = [];
@@ -168,9 +178,28 @@ it('signals the end of late cleanup even when another completion cannot yet be d
   release.resolve();
   await vi.waitFor(() => expect(idle).toEqual([{ busy: true, running: false }]));
   expect(charges()).toHaveLength(2);
+  const { path } = await call('processes', {}) as { path: string };
+  expect(existsSync(path)).toBe(true);
+  const notify = vi.spyOn(parent.extensionRunner.createContext().ui, 'notify');
+  onTestFinished(() => notify.mockRestore());
+  const save = tree.appendCustomEntry.bind(tree);
+  const checkpoint = vi.spyOn(tree, 'appendCustomEntry').mockImplementationOnce((...args) => {
+    save(...args);
+    throw Error('checkpoint write uncertain');
+  });
+  const append = failAfterCharge(tree);
   await parent.navigateTree(original);
-  expect(charges()).toHaveLength(3);
-  expect(charges()[2]).toMatchObject({ kind: 'subagent', usage: tokens(31) });
+  expect(existsSync(path)).toBe(false); // The shared navigation handler ran through file cleanup.
+  expect(notify).toHaveBeenCalledWith(expect.stringContaining('checkpoint write uncertain'), 'warning');
+  expect(notify).toHaveBeenCalledWith(expect.stringContaining('usage write uncertain'), 'warning');
+  expect(charges().slice(2)).toMatchObject([
+    { kind: 'subagent', provider: 'extra', usage: tokens(9) }, { kind: 'subagent', provider: 'faux', usage: tokens(31) },
+  ]);
+  const restored = tree.getLeafId()!;
+  await parent.navigateTree(tree.getBranch()[0].id);
+  await parent.navigateTree(restored);
+  expect(checkpoint).toHaveBeenCalledOnce();
+  expect(append).toHaveBeenCalledTimes(2);
   expect(await read(other.id)).toMatchObject({ result: 'pending' });
   await parent.extensionRunner.emit({ type: 'ui_prompt_end', reason: 'ui_prompt', kind: 'confirm' });
   expect(idle).toEqual([{ busy: true, running: false }, { busy: false, running: false }]);

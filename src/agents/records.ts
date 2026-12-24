@@ -110,11 +110,13 @@ export class Records {
     if (!path) return;
     for (const [j, data] of this.deferred) if (!j.anchor || path.has(j.anchor)) {
       j.lineage.away = false;
-      this.save(j, data);
+      try { this.save(j, data); }
+      catch (error) { ctx.ui.notify('Recording agent checkpoint: ' + errorText(error), 'warning'); }
     }
     for (const [anchor, charges] of this.charges) if (path.has(anchor)) {
       this.charges.delete(anchor);
-      for (const charge of charges) this.pi.appendUsage({ kind: 'subagent', ...charge });
+      const warning = this.appendCharges(charges);
+      if (warning) ctx.ui.notify(warning, 'warning');
     }
   }
   here(j: Job) { return !j.lineage.away; }
@@ -126,7 +128,19 @@ export class Records {
       this.charges.set(j.anchor, parked);
       return;
     }
-    for (const charge of charges) this.pi.appendUsage({ kind: 'subagent', ...charge });
+    return this.appendCharges(charges);
+  }
+  private appendCharges(charges: Iterable<Charge>) {
+    // A write can succeed before throwing. Continue with the next charge, never replay the batch.
+    let warning: string | undefined;
+    for (const charge of charges) {
+      try { this.pi.appendUsage({ kind: 'subagent', ...charge }); }
+      catch (error) {
+        const message = 'Recording agent usage: ' + errorText(error);
+        warning = warning ? warning + '; ' + message : message;
+      }
+    }
+    return warning;
   }
   save(j: Job, data?: RecordData) {
     if (this.disposed || j.owner) return;
