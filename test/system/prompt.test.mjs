@@ -3,8 +3,8 @@ import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import test from 'node:test';
-import { fauxAssistantMessage, fauxProvider, getCurrentSystemPrompt, getCurrentTools, InMemoryCredentialStore } from '@earendil-works/pi-ai';
-import { createAgentSession, createCodemodeExtension, DefaultResourceLoader, getDocsPath, getExamplesPath,
+import { fauxAssistantMessage, fauxProvider, fauxToolCall, getCurrentSystemPrompt, getCurrentTools, InMemoryCredentialStore } from '@earendil-works/pi-ai';
+import { createAgentSession, createCodemodeExtension, createToolSearchExtension, DefaultResourceLoader, getDocsPath, getExamplesPath,
   getReadmePath, initTheme, ModelRuntime, SessionManager, SettingsManager } from '@earendil-works/pi-coding-agent';
 import pkg from '../../package.json' with { type: 'json' };
 import system from '../../extensions/system.ts';
@@ -40,10 +40,10 @@ async function fixture(t, { suite = false, link = false, mode, before, after, cu
     assert.deepEqual(errors, []);
   });
   await session.bindExtensions({ onError: e => errors.push(e.error) });
-  return async names => {
+  return async (names, ...responses) => {
     if (names) session.setActiveToolsByName(names);
     let sent;
-    faux.setResponses([({ messages }) => {
+    faux.setResponses([...responses, ({ messages }) => {
       const declarations = getCurrentTools(messages);
       sent = { active: session.getActiveToolNames(), text: getCurrentSystemPrompt(messages), tools: declarations.map(t => t.name), declarations,
         systems: messages.filter(m => m.role === 'system').length };
@@ -75,14 +75,50 @@ test('standalone System keeps Pi context and documentation, leaving edit constra
   assert.doesNotMatch(text, /oldText|Use read|Use edit|Use write|Code Mode|Subagents|Background|compaction|across projects|browser|desktop/i);
 });
 
+test('additional built-ins do not repeat their stock snippets', async t => {
+  const prompt = await fixture(t);
+  const names = ['find', 'grep', 'ls'];
+  const { text, tools } = await prompt(names);
+  assert.deepEqual(tools.sort(), names);
+  assert.doesNotMatch(text, /^(find|grep|ls):/m);
+});
+
+test('a reaching namesake with similar prose is not Code Mode', async t => {
+  const prompt = await fixture(t, { customTools: [{ name: 'codemode', label: 'Coverage', exposure: 'model-only',
+    description: 'Run JavaScript in a sandbox to report coverage', parameters: { type: 'object', properties: {} },
+    reachesTools: () => 'all', promptSnippet: 'Report coverage', execute: async () => ({ content: [] }) }] });
+  const { text } = await prompt(['codemode']);
+  assert.match(text, /codemode: Report coverage/);
+  assert.doesNotMatch(text, /Code Mode runs|store values/);
+});
+
+test('tool_search changes declarations immediately; the next run describes only visible tools', async t => {
+  for (const hidden of [false, true]) {
+    const prompt = await fixture(t, { before: createToolSearchExtension(), customTools: [{
+      name: 'inches', label: 'Inches', description: 'Measure distance', exposure: 'deferred',
+      parameters: { type: 'object', properties: {} }, promptSnippet: 'Measure length', promptGuidelines: ['Inputs in inches.'],
+      prepareLoadout: () => hidden ? { hiddenDeclarations: ['inches'] } : undefined,
+      execute: async () => ({ content: [] }),
+    }] });
+    const found = await prompt(['tool_search'], fauxAssistantMessage([fauxToolCall('tool_search', { query: 'inches' })], { stopReason: 'toolUse' }));
+    assert(found.active.includes('inches'));
+    assert.equal(found.tools.includes('inches'), !hidden);
+    if (hidden) assert.doesNotMatch(found.text, /Measure length|Inputs in inches/);
+    const next = await prompt();
+    for (const fact of ['inches: Measure length', 'Inputs in inches.']) assert.equal(next.text.includes(fact), !hidden);
+  }
+});
+
 test('the full package tracks tool selection across runs without patching unchanged prompts', async t => {
   const prompt = await fixture(t, { suite: true, mode: 'on' });
   const first = await prompt();
   assert.match(first.text, intro);
   for (const s of ['Code Mode runs', 'concurrently', 'store values', 'Bash commands or JavaScript programs',
     'Subagents are separate', 'exchange messages', 'collect results', 'cancel work', 'automatic compaction',
-    'compact your working context', 'before compaction', 'across projects', 'history expires', 'Archive result paths expire',
-    'script end', 'store_keys', 'the user’s browser', 'the user’s desktop']) assert(first.text.includes(s), s);
+    'compact your working context', 'before compaction', 'across projects', 'store_keys', 'the user’s browser', 'the user’s desktop']) assert(first.text.includes(s), s);
+  assert.match(instructions(first, 'history'), /(?:history|Path) expires at run end/);
+  assert.match(instructions(first, 'history'), /transcript expires at script end/);
+  assert.match(instructions(first, 'archive'), /Archive result paths expire at the end of the run|File expires at run end/);
   assert.doesNotMatch(first.text, /Use codemode to batch/);
   assert.deepEqual(await prompt(), first);
   const reduced = await prompt(['session', 'read']);
@@ -160,7 +196,7 @@ test('a symlinked package describes Bash-only jobs and direct branch history wit
   assert.match(text, /context usage/);
   assert.match(text, /transcript of this conversation branch/);
   assert.doesNotMatch(text, /Code Mode|script end|JavaScript/);
-  assert.doesNotMatch(JSON.stringify(declarations), /Code Mode|JavaScript|tools.sleep/);
+  assert.doesNotMatch(JSON.stringify(declarations).replace('In Code Mode, the current branch transcript expires at script end.', ''), /Code Mode|JavaScript|tools.sleep/);
   const history = declarations.find(t => t.name === 'history');
   assert.doesNotMatch(history.parameters.properties.id.description, /parentId|snapshot/);
 });
@@ -183,13 +219,19 @@ test('independent extensions describe only the transcripts they can export', asy
   }
 });
 
-test('standalone History describes script lifetime only while Code Mode is active', async t => {
+function instructions({ text, declarations }, name) {
+  return text + '\n' + declarations.find(tool => tool.name === name).description;
+}
+
+test('standalone History states path lifetimes across Code Mode changes', async t => {
   const prompt = await fixture(t, { suite: ['history'], mode: 'on' });
-  assert.match((await prompt()).text, /transcript expires at script end/);
-  const direct = (await prompt(['history'])).text;
-  assert.match(direct, /history expires at run end/);
-  assert.doesNotMatch(direct, /transcript expires at script end/);
-  assert.match((await prompt(['history', 'codemode'])).text, /transcript expires at script end/);
+  for (const names of [undefined, ['history'], ['history', 'codemode']]) {
+    const request = await prompt(names);
+    const history = instructions(request, 'history');
+    assert.match(history, /(?:history|Path) expires at run end/);
+    if (request.tools.includes('codemode')) assert.match(history, /transcript expires at script end/);
+    else assert.doesNotMatch(request.text, /transcript expires at script end/);
+  }
 });
 
 test('Code Mode only keeps hidden tools out of the direct instructions', async t => {

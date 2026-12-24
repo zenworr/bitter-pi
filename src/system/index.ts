@@ -2,7 +2,7 @@ import {
   getDocsPath, getExamplesPath, getReadmePath, type ExtensionAPI, type NormalizedBuildSystemPromptOptions as Options,
 } from '@earendil-works/pi-coding-agent';
 import { branchHistory } from '../shared/history-note.ts';
-import { owns } from '../shared/loadout.ts';
+import { isCodeMode, owns } from '../shared/loadout.ts';
 
 export const introduction = `You are a coding agent running inside Pi. Complete the user's task accurately and efficiently. You decide how to organize the work and manage your time and context.`;
 
@@ -13,19 +13,7 @@ Pi manual: ${getReadmePath()}
 Documentation (docs/): ${getDocsPath()}
 Examples (examples/): ${getExamplesPath()}
 
-The paths below refer to these directories, not the working directory.
-- Extensions: docs/extensions.md and examples/extensions/
-- Skills: docs/skills.md
-- Prompt templates: docs/prompt-templates.md
-- Themes: docs/themes.md
-- TUI components: docs/tui.md
-- Keybindings: docs/keybindings.md
-- SDK: docs/sdk.md
-- Custom providers: docs/custom-provider.md
-- Models: docs/models.md
-- Packages: docs/packages.md
-- Environment variables: docs/environment-variables.md
-- MCP servers: docs/mcp.md`;
+Extensions: docs/extensions.md and examples/extensions/ under the directories above.`;
 
 // Only replace known Pi instructions. Keep new guidelines and extension contributions.
 const defaults = new Map([
@@ -38,6 +26,8 @@ const defaults = new Map([
 const snippets: Record<string, string> = {
   read: 'Read file contents', bash: 'Execute bash commands (ls, grep, find, etc.)',
   edit: 'Make precise file edits with exact text replacement, including multiple disjoint edits in one call',
+  grep: 'Search file contents for patterns (respects .gitignore)', find: 'Find files by glob pattern (respects .gitignore)',
+  ls: 'List directory contents', powershell: 'Execute PowerShell commands',
   write: 'Create or overwrite files', codemode: 'Run JavaScript that calls other tools',
 };
 
@@ -47,7 +37,7 @@ function capabilities(pi: ExtensionAPI, options: Options, child: boolean) {
   // Another package may own a tool with the same name.
   const has = (name: string, extension: string, names = active) => names.includes(name) && owns(tools.get(name)?.sourceInfo.path, extension);
   const parts: string[] = [];
-  const code = active.includes('codemode') && tools.get('codemode')?.description.startsWith('Run JavaScript in a sandbox');
+  const code = active.includes('codemode') && isCodeMode(tools.get('codemode'));
   if (code) parts.push('Code Mode runs JavaScript in a sandbox. Scripts can call tools concurrently, filter results before returning them and store values across calls on this branch.');
   const jobs = has('job_run', 'jobs') || (child && active.includes('job_run') && tools.get('job_run')?.sourceInfo.path === '<inline:child-scope>');
   if (jobs) {
