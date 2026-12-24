@@ -90,7 +90,7 @@ await tools.send({ to: job.id, input: null })
 return (await tools.wait({ completionOf: job.id })).results[0]
 ```
 
-Await each write. If the pipe fills, Pi can reject another write while the previous one is pending.
+Concurrent writes queue in order. Interrupting a pending send stops waiting for it, but the input may still arrive.
 
 ## JavaScript and MCP
 

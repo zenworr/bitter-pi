@@ -22,7 +22,8 @@ test("failed spawn has no exit code or exit listener", async () => {
   const { job, done } = start("true", runner + ".missing");
   await done;
   assert.equal(job.reason, "start_error");
-  assert.equal(job.error, "ENOENT");
+  assert.match(job.error, /ENOENT/);
+  assert.ok(job.error.includes(runner + ".missing"));
   assert.equal(job.exitCode, null);
   const invalid = {};
   assert.throws(() => require(runner).run(invalid, "\0", process.cwd()), { code: "ERR_INVALID_ARG_VALUE" });
