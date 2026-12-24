@@ -269,3 +269,31 @@ posix('a subagent’s jobs report to the root bus with the resumed invocation th
   }
   expect(events).toHaveLength(8);
 });
+
+it('waits for the child response when queued input replaces a second compact continuation', async () => {
+  const workspace = project();
+  const hook = join(workspace.agentDir, 'cut.mjs');
+  writeFileSync(hook, `export default pi => {
+    let cuts = 0;
+    pi.on('session_before_compact', ({ preparation: { firstKeptEntryId, tokensBefore } }) => ({
+      compaction: { summary: 'Synthetic summary', firstKeptEntryId, tokensBefore },
+    }));
+    pi.on('session_compact', () => { if (++cuts === 2) pi.sendUserMessage('Correct the answer'); });
+  }`);
+
+  writeFileSync(join(workspace.agentDir, 'settings.json'), JSON.stringify({
+    extensions: [fileURLToPath(new URL('../../extensions/session.ts', import.meta.url)), hook], compaction: { keepRecentTokens: 1 },
+  }));
+  let turns = 0, last = '';
+  const { parentSession } = await runPrintMode({ workspace, async respond(ctx) {
+    if (!isSubagentContext(ctx)) return 'ready';
+    if (++turns <= 2) return fauxToolCall('compact', {});
+    last = JSON.stringify(ctx.messages.at(-1));
+    await new Promise(resolve => setImmediate(resolve));
+    return 'corrected';
+  } });
+  const answer = await runAgent(parentSession, { subagent_type: 'general-purpose', prompt: 'first', description: 'test' });
+  expect(answer).toMatchObject({ state: 'completed', result: 'corrected' });
+  expect(turns).toBe(3);
+  expect(last).toContain('Correct the answer');
+});
