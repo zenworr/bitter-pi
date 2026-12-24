@@ -1,4 +1,4 @@
-/** @import { Entry, Row } from '../archive/types.ts' */
+/** @import { Block, Entry, Row } from '../archive/types.ts' */
 
 /** @param {unknown} content */
 function contentText(content) {
@@ -32,21 +32,31 @@ export function* messageRows(e, mode, id) {
     const text = contentText(e.content);
     if (branch || text) yield { id, timestamp, role: 'custom', text };
   }
+  if (full && e.type === 'branch_summary' && typeof e.summary === 'string' && e.summary) {
+    yield { id, timestamp, role: 'branchSummary', text: e.summary };
+  }
   if (e.type !== 'message' || !e.message) return;
   const { role, content } = e.message;
   if (role === 'user') {
     const text = contentText(content);
     if (branch || text.trim()) yield { id, timestamp, role, text };
   } else if (role === 'assistant') {
-    if (typeof content === 'string' && (branch || content.trim())) yield { id, timestamp, role, text: content };
-    if (!Array.isArray(content)) return;
-    for (let i = 0; i < content.length; i++) {
-      const block = content[i];
-      const key = content.length === 1 ? id : id + ':' + (i + 1);
+    const { stopReason, errorMessage } = e.message;
+    const incomplete = stopReason === 'error' || stopReason === 'aborted' || stopReason === 'length';
+    /** @type {Block[]} */
+    const blocks = typeof content === 'string' ? [{ type: 'text', text: content }] : Array.isArray(content) ? content : [];
+    // Hold only the last visible block of an incomplete reply for its error text.
+    /** @type {Row | undefined} */
+    let last;
+    for (let i = 0; i < blocks.length; i++) {
+      const block = blocks[i];
+      const key = blocks.length === 1 ? id : id + ':' + (i + 1);
+      /** @type {Row} */
+      let row;
       if (block?.type === 'text' && typeof block.text === 'string' && (branch || block.text.trim())) {
-        yield { id: key, timestamp, role, text: block.text };
+        row = { id: key, timestamp, role, text: block.text };
       } else if (full && block?.type === 'toolCall') {
-        yield {
+        row = {
           id: key,
           timestamp,
           role: 'toolCall',
@@ -56,7 +66,17 @@ export function* messageRows(e, mode, id) {
           arguments: block.arguments,
           argumentsError: block.argumentsError,
         };
-      }
+      } else continue;
+      if (incomplete) row.stopReason = stopReason;
+      if (full && incomplete) {
+        if (last) yield last;
+        last = row;
+      } else yield row;
+    }
+    if (full && incomplete) {
+      last ??= { id, timestamp, role, text: '', stopReason };
+      if (typeof errorMessage === 'string') last.errorMessage = errorMessage;
+      yield last;
     }
   } else if (full && role === 'toolResult') {
     const { toolName, toolCallId, isError } = e.message;
@@ -70,7 +90,11 @@ export function* messageRows(e, mode, id) {
       text: contentText(content),
     };
   } else if (full && role === 'bashExecution' && !e.message.excludeFromContext) {
-    const { command, output, exitCode, cancelled, truncated } = e.message;
-    yield { id, timestamp, role, command, text: output, exitCode, cancelled, truncated };
+    const { command, output, exitCode, cancelled, truncated, fullOutputPath, fullOutputError } = e.message;
+    /** @type {Row} */
+    const row = { id, timestamp, role, command, text: output, exitCode, cancelled, truncated };
+    if (typeof fullOutputPath === 'string') row.fullOutputPath = fullOutputPath;
+    if (typeof fullOutputError === 'string') row.fullOutputError = fullOutputError;
+    yield row;
   }
 }
