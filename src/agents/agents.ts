@@ -304,9 +304,9 @@ export class Agents {
     try {
       signal.throwIfAborted();
       j.status = 'running'; j.startedAt = Date.now();
-      // Batch TUI starts to share Pi’s full-history footer scan, but let
-      // input through between batches even with hundreds of free slots.
-      await this.launchTurn(ctx.mode === 'tui' ? 128 : 1);
+      // Let input through early during synchronous SDK setup. Double later
+      // batches to share Pi’s full-history footer scan across more starts.
+      await (ctx.mode === 'tui' ? this.launchTurn(8, 128) : this.launchTurn());
       signal.throwIfAborted();
       const { run } = await runner();
       signal.throwIfAborted();
