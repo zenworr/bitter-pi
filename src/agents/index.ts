@@ -79,8 +79,10 @@ export default function agents(pi: ExtensionAPI) {
   });
   registerWorkers(pi, app.settings);
   pi.on('before_agent_start', () => app.records.lostMessage());
-  pi.on('agent_end', () => app.files.reset());
-  pi.on('agent_settled', () => app.settled());
+  pi.on('agent_settled', () => {
+    app.settled();
+    return app.files.reset();
+  });
   async function shutdown() {
     clearTimeout(cleanup);
     offProgram?.(); panel.dispose();

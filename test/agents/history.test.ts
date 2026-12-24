@@ -1,3 +1,6 @@
+import { existsSync, readFileSync } from 'node:fs';
+import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai';
+import { runAgent, runPrintMode, toolResults } from './helpers/print-mode-runner.ts';
 import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -21,6 +24,27 @@ async function run(source: Parameters<typeof files.get>[0], signal?: AbortSignal
   expect(view.count).toBe(rows.length);
   return { ...view, raw, rows };
 }
+
+it('keeps an agent transcript available in a retried parent request until settlement', async () => {
+  let id = '', path = '', evidence = '';
+  const { parentSession } = await runPrintMode({ respond(ctx) {
+    if (!id) return 'ready';
+    const [exported] = toolResults(ctx, 'history');
+    if (!exported) return fauxToolCall('history', { id });
+    if (!path) {
+      path = JSON.parse(exported).path;
+      return fauxAssistantMessage('', { stopReason: 'error', errorMessage: '529 overloaded' });
+    }
+    if (existsSync(path)) evidence = readFileSync(path, 'utf8');
+    return 'done';
+  } });
+  id = (await runAgent(parentSession, { subagent_type: 'general-purpose', prompt: 'child receipt', description: 'audit' })).id;
+  const settings = parentSession.settingsManager;
+  vi.spyOn(settings, 'getRetrySettings').mockReturnValue({ ...settings.getRetrySettings(), enabled: true, baseDelayMs: 1 });
+  await parentSession.prompt('export');
+  expect(evidence).toContain('child receipt');
+  expect(existsSync(path)).toBe(false);
+});
 
 it("pins the dispatch branch in constant work, even across a queued start and /tree", async () => {
   const sm = SessionManager.inMemory();
