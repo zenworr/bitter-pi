@@ -1,5 +1,5 @@
 'use strict';
-const { claimWorker, loadProgram, launchTurns } = require('./host.cjs');
+const { isCodeMode, claimWorker, loadProgram, launchTurns } = require('./host.cjs');
 const { later, cancel } = require('./timer.cjs');
 const { appendTail } = require('./output.cjs');
 const { clean } = require('./notices.cjs');
@@ -15,6 +15,7 @@ const startProgram = launchTurns();
 function capture(ctx, api, parent) {
   const definitions = api.getAllTools();
   const driver = definitions.find(t => t.name === 'codemode');
+  if (!isCodeMode(driver)) throw Error('unavailable: Code Mode is disabled');
   const tools = ctx.tools.map(t => t.name);
   const pending = api.getPendingNamespaces().map(p => p.namespace.name).filter(name => /^mcp__\w+$/.test(name));
   // A nested job can start while its creator is reconnecting. Reuse the
