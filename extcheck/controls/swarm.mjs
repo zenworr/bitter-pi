@@ -21,10 +21,15 @@ export default [
     expect: /queued despite spare slots|Concurrent subagent limit reached/,
   },
   {
-    breaks: 'amplified fleet scan: every update serializes each agent’s usage 50 times',
+    // Charge each UI update before coalescing, not each paint. A generation starts
+    // and finishes 15 invocations. With 224 extra agents, even those 30 updates
+    // alone add 168 ms of synchronous work, without allocating strings in a loop.
+    breaks: 'simulate a fleet scan costing 25 µs per listed agent on each UI update',
     file: 'src/agents/ui.ts',
-    from: '    render(app.active?.() ?? app.list().filter(active));\n',
-    to: '    for (const j of app.list()) for (let i = 0; i < 50; i++) JSON.stringify(j.usage);\n    render(app.active?.() ?? app.list().filter(active));\n',
-    expect: /^swarm: "(?:one more generation|fix while agents edit)" gets slower as it grows/,
+    from: '  function schedule() {',
+    to: `  const pause = new Int32Array(new SharedArrayBuffer(4));
+  function schedule() {
+    Atomics.wait(pause, 0, 0, app.list().length * 0.025);`,
+    expect: /^swarm: "one more generation" gets slower as it grows/,
   },
 ];
