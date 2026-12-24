@@ -108,13 +108,15 @@ Manual `/compact` and automatic compaction send nothing. Use Pi’s `session_com
 
 A cancelled compaction may not cause a second `agent_settled`. Don’t use `ctx.isIdle()` for this check: it can still be false when `cancelled` arrives.
 
-`checkpoints:changed` identifies the compaction entry in `id`. `state` is `saved` when a native [checkpoint](context.md#checkpoints) is committed, or `summarized` when a readable summary of an encrypted OpenAI checkpoint is saved. Ordinary Pi summaries send nothing.
+`checkpoints:changed` identifies the compaction entry in `id`. `state` is `saved` when a native [checkpoint](context.md#checkpoints) is committed, or `summarized` when a readable summary of an encrypted OpenAI checkpoint is saved. Creating that summary takes a separate model request. Ordinary Pi summaries and failed or cancelled attempts send nothing.
+
+Use this `id` rather than `compactionEntry.id` from Pi’s `session_compact`. In Pi 1.11, that can name an earlier encrypted checkpoint.
 
 ### Browser
 
-`browser:connection` reports Pi’s connection to the Bitter Browser helper, not individual commands. `connected: true` doesn’t mean that a command succeeded or that access is switched on.
+`browser:connection` reports Pi’s connection to the Bitter Browser helper, not individual commands. `connected: true` doesn’t mean that a command succeeded.
 
-When the connection closes, `reason` is `ended` if the run or session finished, or `lost` if it dropped unexpectedly. A failed connection attempt sends nothing.
+When the connection closes, `reason` is `ended` if the run finished or was cancelled or the session closed, or `lost` if it dropped unexpectedly. After a loss, the next command can reconnect in the same run. A failed connection attempt sends nothing.
 
 ### Computer
 
