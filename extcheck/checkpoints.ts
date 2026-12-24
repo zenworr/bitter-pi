@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { deepStrictEqual } from 'node:assert/strict';
 import type { Scenario } from 'pi-extcheck';
 import { notifications, observe } from './lib/notifications.ts';
-import { native, say, serve } from './lib/responses.ts';
+import { call, native, refuse, say, serve, textOf } from './lib/responses.ts';
 
 const checkpoint = { type: 'compaction', id: 'cmp_1', encrypted_content: 'opaque-A820' };
 
@@ -19,7 +19,8 @@ export default {
     if (turn === 2) return 'retained-answer '.repeat(24);
     const text = JSON.stringify(messages);
     t.check((turn === 3 || turn === 4) && JSON.stringify(messages.at(-1)).includes(turn === 3 ? 'switch-away' : 'reuse-handoff'), 'missing new prompt');
-    t.check(text.includes('portable-A820') && text.includes('retained-answer') && text.includes('native-reply'), 'missing handoff or tail');
+    t.check(text.includes('portable-A820') && text.includes('retained-answer') && text.includes('native-reply') &&
+      text.includes('Resumed after outage.'), 'missing handoff or tail');
     t.check(!/opaque-A820|Earlier history is in a native checkpoint|archived-answer/.test(text), 'checkpoint leaked across routes');
     return 'Portable reply.';
   },
@@ -27,7 +28,7 @@ export default {
     await t.prompt('old-evidence');
     await t.prompt('recent-question');
     let requests = 0;
-    const stop = serve(({ body, input, model }) => {
+    const stop = serve(({ body, input, model, cut }) => {
       t.check(model === 'gpt-5.4', 'wrong checkpoint model');
       const text = JSON.stringify(input);
       if (++requests === 1) {
@@ -45,11 +46,28 @@ export default {
       if (requests === 2) {
         const tail = JSON.stringify(input.slice(index + 1));
         t.check(/retained-answer.*continue-here/.test(tail), 'missing or misplaced replay tail');
-        return say('native-reply');
+        // Leave enough context for a second native cut with a retained reply.
+        return say('native-reply '.repeat(24));
       }
-      t.check(index === 2 && input.length === 4 && text.includes('handoff') &&
-        !/retained-answer|continue-here|native-reply|switch-away/.test(body), 'handoff exposed new context');
-      return say('portable-A820');
+      const last = textOf(input.at(-1)!);
+      if (requests === 3) {
+        t.check(last === 'compact-again', 'expected another turn on the native model');
+        return call('compact', {});
+      }
+      const outage = refuse(503, 'server_error', '503 Service Unavailable');
+      if (requests === 4) {
+        t.check(cut && text.includes('continue-here'), 'expected another native cut');
+        return outage;
+      }
+      if (requests === 6) {
+        const tail = JSON.stringify(input.slice(index + 1));
+        t.check(/Compaction failed.*context is unchanged/.test(last) && /retained-answer.*continue-here.*native-reply.*compact-again/.test(tail),
+          'expected a failure notice with the previous checkpoint and recent messages');
+        return say('Resumed after outage.');
+      }
+      t.check(index === 2 && input.length === 4 && last.startsWith('Write a concise handoff') &&
+        !/retained-answer|continue-here|native-reply|compact-again|Resumed after outage|switch-away/.test(body), 'handoff exposed new context');
+      return requests === 5 ? outage : say('portable-A820');
     });
     try {
       await t.prompt('/model openai/gpt-5.4');
@@ -60,6 +78,9 @@ export default {
       const saved = { sessionId: header.id, id: cuts[0].id, state: 'saved' };
       deepStrictEqual(notifications(t.project), [saved], 'checkpoint saved');
       await t.prompt('continue-here');
+      // Both the cut and its text fallback fail. Resume exactly once from the previous checkpoint.
+      await t.prompt('compact-again');
+      t.check(requests === 6, `expected one continuation after the outage, got ${requests} total requests`);
       await t.prompt('/model faux/bench');
       deepStrictEqual(notifications(t.project), [saved], 'native replay must not save a summary');
       await t.prompt('switch-away');
@@ -68,7 +89,7 @@ export default {
       deepStrictEqual(notifications(t.project), changes, 'checkpoint summarized');
       await t.prompt('reuse-handoff');
       deepStrictEqual(notifications(t.project), changes, 'handoff reuse must not report another summary');
-      t.check(requests === 3, `expected one cut, replay and handoff, got ${requests} requests`);
+      t.check(requests === 7, `expected one successful handoff after recovery, got ${requests} requests`);
     } finally {
       stop();
     }

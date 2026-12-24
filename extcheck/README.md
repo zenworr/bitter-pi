@@ -43,7 +43,7 @@ The standard check doesn’t run Bitter Pi’s commands. Its “Not tested” li
 | `archive` | Search synthetic Pi, Claude Code, Codex and OpenCode sessions plus a peer snapshot. Check exclusions, local detail, edit invalidation, snapshot stability and cleanup. |
 | `archive-churn` | Alternate between profiles that share saved sessions. Check edits, deletions and cache reuse as a few sessions change. |
 | `session` | Account for a sibling branch, direct and delegated usage, one `compact` continuation and a cold restart. |
-| `checkpoints` | Use Pi’s Responses serializer and a scripted HTTP stream to check native compaction, replay, a model switch and reuse of the text summary. No request goes to a model provider. |
+| `checkpoints` | Use Pi’s Responses serializer and a scripted HTTP stream to check native compaction, replay, recovery when both a new cut and its handoff fail, a model switch and reuse of the text summary. No request goes to a model provider. |
 | `compactions` | Compact repeatedly, check the prompts retained on every replay and reopen the saved session. |
 | `branches` | Switch between two branches with different checkpoints. Check that neither checkpoint nor its text summary crosses branches. |
 | `fallbacks` | Switch providers, reject checkpoints and check the content and number of requests needed to recover. |
