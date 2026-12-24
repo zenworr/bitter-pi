@@ -62,7 +62,7 @@ read -r <&3`,
     await t.sees(/scan 50%/);
     const live = await t.screen();
     t.check(!live.text.includes('scan 25%') && live.text.includes(row(t.size)), 'CR replaced progress, kept last row');
-    t.check(live.text.includes('Truncated · latest output') === (t.size > 2000), 'viewer identifies a bounded tail');
+    t.check(live.text.includes('Showing only the latest output') === (t.size > 2000), 'viewer identifies a bounded tail');
     await t.press('f', { shows: /Output paused/ });
     let top = Number(/record (\d+) ok/.exec(live.text)![1]);
     await t.measure('scroll paused log', 12, () => t.press('up', { shows: new RegExp(row(--top)), within: 2 }), { clock: 'keys' });
@@ -82,12 +82,12 @@ read -r <&3`,
     await t.press('i', { shows: /Output file/ });
     await t.sees(new RegExp(id));
     await t.press('escape', { shows: /scan 75%/ });
-    const confirm = /Stop Bash group/;
+    const confirm = /Stop this command/;
     await t.press('x', { shows: confirm });
     await t.press('n', { gone: confirm });
     t.check(alive(), 'declining stop left writer running');
     await t.press('x', { shows: confirm });
-    await t.press('y', { shows: /Batch scan.*cancelled/ });
+    await t.press('y', { shows: /Batch scan.*stopped/ });
     await t.press('escape', { shows: /0 live · 1 finished/ });
     await t.press('escape', { gone: /0 live · 1 finished/ });
     await viewer;

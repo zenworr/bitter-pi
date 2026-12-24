@@ -11,7 +11,7 @@ import { pathToFileURL } from 'node:url';
 const root = resolve(import.meta.dirname, '../..');
 const cli = join(root, 'node_modules/.bin/pi');
 const repo = 'github.com/fixture/reload';
-const empty = 'No activity on this branch';
+const empty = 'No background jobs in this conversation branch';
 
 // Only helpers change. Neither the entry point nor its re-export target gets a cache buster.
 function revisions() {

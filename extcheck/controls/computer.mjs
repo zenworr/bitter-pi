@@ -2,9 +2,9 @@ export default [
   {
     breaks: 'input shares its connection with reads',
     file: 'src/computer/index.ts',
-    from: `if (method === 'input') return input =`,
-    to: `if (method === 'never') return input =`,
-    expect: /a read outlived the input connection/,
+    from: `let target = method === 'input' ? input : shared;`,
+    to: `let target = shared;`,
+    expect: /two connections for each agent and the lead/,
   },
   {
     breaks: 'input is sent again after its connection closes',
@@ -12,7 +12,7 @@ export default [
     from: 'return await reply.promise;',
     to: `return await reply.promise.catch(e => {
         if (method !== 'input' || signal?.aborted) throw e;
-        return connection(method).request(id, line).promise;
+        return (input?.closed ? connect(method) : input).request(id, line).promise;
       });`,
     expect: /each batch sent exactly once/,
   },
