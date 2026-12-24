@@ -9,7 +9,7 @@ export default [
   {
     breaks: 'the signed block is replaced with its text',
     file: 'src/checkpoints/native.ts',
-    from: 'content[0] = window.block;',
+    from: 'content[0] = outgoing(window.block);',
     to: '',
     expect: /was not replayed exactly/,
   },
