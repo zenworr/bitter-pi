@@ -12,9 +12,7 @@ try {
   const pack = join(temp, 'package');
   for (const path of ['package.json', 'LICENSE', 'src', 'computer/macos']) cpSync(join(root, path), join(pack, path), { recursive: true });
   process.env.HOME = join(temp, 'home');
-  process.env.TMPDIR = join(temp, 'tmp');
   mkdirSync(process.env.HOME);
-  mkdirSync(process.env.TMPDIR);
   const { macSetup, system } = await import(pathToFileURL(join(pack, 'src/computer/setup-macos.mjs')).href);
   const app = join(process.env.HOME, 'Applications/Bitter Computer.app');
   let opened = 0;
@@ -37,7 +35,7 @@ try {
   await system('/usr/bin/codesign', ['--verify', '--strict', app]);
   assert.notEqual(statSync(app).ino, ino);
   assert.equal(opened, 3);
-  assert.deepEqual(readdirSync(process.env.TMPDIR), []);
+  assert.deepEqual(readdirSync(join(process.env.HOME, 'Applications')), ['Bitter Computer.app']);
 
   console.log(await macSetup('uninstall', run));
   assert(!existsSync(app));

@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, globSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync } from 'node:fs';
-import { homedir, release, tmpdir } from 'node:os';
+import { homedir, release } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
@@ -38,7 +38,7 @@ export async function macSetup(action, run = system) {
 
   const installed = lstatSync(app, { throwIfNoEntry: false });
   // Only builds made here have this file. It identifies their sources.
-  const stamp = join(app, 'Contents/Resources/source');
+  const stamp = join(app, 'Contents/Resources/bitter-pi-source');
   const source = installed?.isDirectory() && existsSync(stamp) ? readFileSync(stamp, 'utf8') : '';
   if (installed && !source) throw Error(`${app} wasn’t installed by Bitter Pi. Move it away first.`);
   const digest = sourceDigest();
@@ -89,20 +89,18 @@ export async function macSetup(action, run = system) {
     throw Error('Bitter Computer is built on this Mac and needs Apple’s Command Line Tools. Run xcode-select --install, then open Computer again.');
   }
 
-  const build = mkdtempSync(join(tmpdir(), 'bitter-computer-'));
   mkdirSync(applications, { recursive: true });
   // On the same volume as the app, so replacing it is a rename.
   const stage = mkdtempSync(join(applications, '.bitter-computer-'));
   try {
     try {
-      await run('/usr/bin/make', ['-C', join(root, 'computer/macos'), 'app', `OUT=${build}`, 'ARCHS=', `SOURCE=${digest}`]);
+      await run('/usr/bin/make', ['-C', join(root, 'computer/macos'), 'app', `OUT=${stage}`, 'ARCHS=', `SOURCE=${digest}`]);
     } catch (e) {
       const { message, stdout = '', stderr = '' } = /** @type {Error & { stdout?: string, stderr?: string }} */ (e);
       throw Error(`Can’t build Bitter Computer.\n${`${stdout}\n${stderr}`.trim().slice(-4000) || message}`);
     }
-    const next = join(stage, 'new.app');
+    const next = join(stage, 'Bitter Computer.app');
     const old = join(stage, 'old.app');
-    await run('/usr/bin/ditto', [join(build, 'Bitter Computer.app'), next]);
     await run('/usr/bin/codesign', ['--verify', '--strict', next]);
     // Someone may have opened a copy during the build.
     if (await busy()) {
@@ -118,7 +116,6 @@ export async function macSetup(action, run = system) {
     }
   } finally {
     rmSync(stage, { recursive: true, force: true });
-    rmSync(build, { recursive: true, force: true });
   }
   await run('/usr/bin/open', [app]);
   return `Bitter Computer is ${installed ? 'updated' : 'installed'} and open. `

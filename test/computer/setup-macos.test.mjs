@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { test } from 'node:test';
@@ -18,7 +18,7 @@ function mac(t) {
   const fake = { calls: [], running: false, fail: undefined, during: undefined };
   function bundle(path, source) {
     mkdirSync(join(path, 'Contents/Resources'), { recursive: true });
-    if (source !== undefined) writeFileSync(join(path, 'Contents/Resources/source'), source);
+    if (source !== undefined) writeFileSync(join(path, 'Contents/Resources/bitter-pi-source'), source);
   }
   async function run(file, args) {
     const name = basename(file);
@@ -34,8 +34,7 @@ function mac(t) {
       bundle(join(value('OUT'), 'Bitter Computer.app'), value('SOURCE'));
       fake.during?.();
     }
-    if (name === 'ditto') cpSync(args[0], args[1], { recursive: true });
-    assert(['open', 'make', 'ditto', 'codesign', 'xcode-select'].includes(name), `Unexpected command: ${file}`);
+    assert(['open', 'make', 'codesign', 'xcode-select'].includes(name), `Unexpected command: ${file}`);
     return '';
   }
   function setup(action) {
@@ -47,7 +46,7 @@ function mac(t) {
     mkdirSync(state, { recursive: true });
     writeFileSync(join(state, 'grant'), '{}');
   }
-  const source = () => readFileSync(join(app, 'Contents/Resources/source'), 'utf8');
+  const source = () => readFileSync(join(app, 'Contents/Resources/bitter-pi-source'), 'utf8');
   return { home, app, state, fake, bundle, setup, grant, source };
 }
 

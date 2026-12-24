@@ -33,7 +33,7 @@ app:
 	  cp $(ICONS)/$$state-16.png "$(APP)/Contents/Resources/$$state.png"; \
 	  cp $(ICONS)/$$state-32.png "$(APP)/Contents/Resources/$$state@2x.png"; done
 	cp ../../LICENSE "$(APP)/Contents/Resources/"
-	printf %s "$(SOURCE)" > "$(APP)/Contents/Resources/source"
+	printf %s "$(SOURCE)" > "$(APP)/Contents/Resources/bitter-pi-source"
 	codesign --force --options runtime --identifier $(ID) --sign - "$(APP)"
 
 # Verify the archive, not the build directory.
