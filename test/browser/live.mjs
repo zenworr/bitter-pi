@@ -122,9 +122,8 @@ test('Bitter Browser: toolbar → native helper → Pi → page', { timeout: 180
   assert.equal(window.tabs.find(t => t.id === tabId).url, url);
   const blank = window.tabs.find(t => t.url === 'about:blank');
 
-  console.log('Checking two connections grouped as one more agent');
   const { socket } = await call('schema');
-  const client = { id: randomUUID(), name: 'Reviewer', project: 'sample', host: 'dev' };
+  const client = { id: randomUUID(), session: '1234abcd', name: 'Reviewer', project: 'sample', host: 'dev' };
   function connect(request) {
     const s = createConnection(socket);
     t.after(() => s.destroy());
@@ -132,19 +131,48 @@ test('Bitter Browser: toolbar → native helper → Pi → page', { timeout: 180
     s.write(JSON.stringify({ client, id: 1, ...request }) + '\n');
     return s;
   }
-  // Keep the inspection pending while a second socket shares Pi's attachment.
-  const inspecting = connect({ method: 'Runtime.evaluate', tabId: blank.id,
-    params: { expression: 'window.pending = new Promise(() => {})', awaitPromise: true } });
   const rows = () => ui(`Array.from(document.querySelectorAll('#clients > li'), li => li.innerText)`);
-  await until('inspection', async () => (await rows())[1]?.includes('Inspecting page'));
+  const active = n => ui(`document.querySelectorAll('#clients > li')[${n}].classList.contains('active')`);
+  console.log('Checking a quiet subscription until another agent detaches it');
+  await call('debugger.events', { tabId });
+  await until('quiet listener', async () => /Listening.*\ds ago/s.test((await rows())[0]));
+  assert.equal(await active(0), false);
+  const detaching = connect({ method: 'debugger.detach', tabId });
+  await until('no listener', async () => /Idle.*\ds ago/s.test((await rows())[0]));
+  await call('Runtime.evaluate', { tabId, params: { expression: '1' } });
+
+  console.log('Checking three connections grouped as one more agent');
+  // Keep an evaluation pending while another socket shares Pi's attachment.
+  const evaluating = connect({ method: 'Runtime.evaluate', tabId: blank.id,
+    params: { expression: 'window.pending = new Promise(() => {})', awaitPromise: true } });
+  await until('evaluation', async () => /Browser action.*2 actions/s.test((await rows())[1]));
+  for (const [id, method, params] of [[2, 'Input.insertText', { text: 'secret' }], [3, 'Page.captureScreenshot']])
+    evaluating.write(JSON.stringify({ id, method, tabId: blank.id, params }) + '\n');
   const listening = connect({ method: 'debugger.events', tabId });
-  await until('grouped counter', async () => (await rows())[1]?.includes('2 actions'));
+  await until('grouped counter', async () => (await rows())[1]?.includes('5 actions'));
   await until('Pi idle', async () => /Idle.*\ds ago/s.test((await rows())[0]));
   const text = await monitor();
   assert.match(text, /2 agents connected/);
-  assert.match(text, /Reviewer · sample.*Inspecting page.*now.*dev · 2 actions/s);
-  assert.doesNotMatch(text, /Runtime|evaluate|Promise|document\.title|Bitter|data:text|debugger\.events/);
-  assert.ok(!text.includes(client.id));
+  assert.match(text, /Reviewer · sample.*Browser action.*now.*dev · 5 actions/s);
+  assert.doesNotMatch(text, /Runtime|evaluate|Promise|secret|document\.title|Bitter|data:text|debugger\.events/);
+  // Only the popup can open this port. It never receives the full run ID.
+  const snapshot = () => ui(`new Promise(resolve => {
+    const port = chrome.runtime.connect({ name: 'monitor' });
+    port.onMessage.addListener(state => { port.disconnect(); resolve(state); });
+  })`);
+  const { clients } = await snapshot();
+  assert.ok(!JSON.stringify(clients).includes(client.id));
+  const { id: handle, at, ...reviewer } = clients[1];
+  assert.deepEqual(reviewer, {
+    name: 'Reviewer', project: 'sample', host: 'dev', actions: 5, action: 'Browser action', active: true,
+    captures: 1, inputs: 1, calls: 3, session: '1234abcd', run: client.id.slice(0, 8), listening: true,
+  });
+  for (const c of clients) {
+    assert.equal(c.captures + c.inputs + c.calls, c.actions);
+    for (const alias of [c.session, c.run]) assert.match(alias, /^([0-9a-f]{8})?$/);
+  }
+  assert.equal(await ui(`document.querySelector('#clients > li:nth-child(2) b').title`),
+    `Reviewer · sample · dev\nSession 1234abcd · Run ${client.id.slice(0, 8)}\n1 capture · 1 input · 3 browser calls`);
   const attached = () => worker(`chrome.debugger.getTargets().then(ts =>
     ts.filter(t => [${tabId}, ${blank.id}].includes(t.tabId) && t.attached).length)`);
   assert.equal(await attached(), 2);
@@ -154,9 +182,10 @@ test('Bitter Browser: toolbar → native helper → Pi → page', { timeout: 180
     document.activeElement.getAttribute('aria-label')`), /Disconnect Reviewer/);
   await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', windowsVirtualKeyCode: 13, text: '\r' });
   await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', windowsVirtualKeyCode: 13 });
-  await until('both selected sockets closed', () => inspecting.closed && listening.closed);
+  await until('both selected sockets closed', () => [detaching, evaluating, listening].every(s => s.closed));
   await until('one remaining agent', async () => (await monitor()).includes('1 agent connected'));
   assert.doesNotMatch(await monitor(), /Reviewer/);
+  assert.equal(await ui('document.activeElement.id'), 'count');
   await state('On');
   await until('only shared attachment remains', async () => (await attached()) === 1);
   assert.equal(await call('ping'), 'connected');
