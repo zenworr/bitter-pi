@@ -42,6 +42,8 @@ The package and AppImage contain only the application. The desktop provides the 
 **Any program that can reach the socket can see and operate the desktop while access is on.** Sharing one screen limits pixels, not input or accessibility.
 
 - **Turning on.** Choose a duration and use the switch. The desktop then asks what to share. The socket appears only after it grants something. No socket command can turn on or extend access.
+- **Connected agents.** Hover over a name for session and run labels and action counts. Clients identify themselves. Older connections appear separately as **Unknown client**. The list keeps no history.
+- **Disconnect** closes only that agent’s current connections. It can reconnect. Use the access switch to stop sharing with everyone.
 - **Capture.** Each screenshot opens a fresh PipeWire stream. Up to two isolated workers stay ready between requests, without an open stream. They exit after 30 seconds idle or when sharing stops.
 - **Launcher entry.** Portals identify an app by its installed desktop entry. Turning access on therefore writes `io.github.zenworr.BitterComputer.desktop` under `~/.local/share/applications` and an icon under `~/.local/share/icons`. They are updated if the helper moves.
 - **Closing the window** leaves access on if the desktop has a tray. The tray icon, or opening the application again, brings the window back. Without a tray, closing the window quits.

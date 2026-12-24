@@ -30,10 +30,25 @@ CSS = '''
 .bitter-title { font-weight: 600; }
 .bitter-body { background: #12241e; color: #faf9ea; padding: 14px 18px 18px; }
 .bitter-body label { line-height: 1.35; }
+.bitter-body > label { font-size: 13px; line-height: 18px; }
 .bitter-body button, .bitter-body spinbutton { background: #19382e; color: #faf9ea; border: 1px solid #557268;
                                              border-radius: 6px; box-shadow: none; text-shadow: none; }
 .bitter-body button:hover { background: #255142; }
 .bitter-body button:active { background: #0c332a; }
+.bitter-agents .heading { font-size: 14px; font-weight: 600; margin-bottom: 8px; }
+.bitter-agents:focus:focus-visible { outline: 2px solid #bafb81; outline-offset: 4px; }
+.bitter-agents .footer { color: #afc5bb; font-size: 12px; margin-top: 8px; }
+.bitter-agent { border-top: 1px solid #355047; padding: 8px 0; }
+.bitter-agent label { font-size: 13px; line-height: 17px; }
+.bitter-agent .identity { font-weight: 600; }
+.bitter-agent .age { color: #afc5bb; font-variant-numeric: tabular-nums; }
+.bitter-agent .meta { color: #afc5bb; font-size: 12px; line-height: 16px; }
+.bitter-agent .dot { min-width: 6px; min-height: 6px; border: 1px solid #9db5ac; border-radius: 50%; }
+.bitter-agent.active .dot { background: #bafb81; border-color: #bafb81; }
+.bitter-agent button { min-width: 0; min-height: 0; padding: 0 3px; border: 0; background: none; color: #bafb81; }
+.bitter-agent button label { font-size: 12px; font-weight: 600; }
+.bitter-agent button:hover { background: #255142; }
+.bitter-agent button:focus-visible { outline: 1px solid #bafb81; outline-offset: -1px; }
 '''
 
 
@@ -41,6 +56,14 @@ def remaining(until, now):
     seconds = max(0, int(-(-(until - now) // 1)))
     hours, minutes = seconds // 3600, seconds // 60 % 60
     return ' '.join(f'{n}{unit}' for n, unit in ((hours, 'h'), (minutes, 'm')) if n) or f'{seconds}s'
+
+
+def ago(seconds):
+    seconds = int(seconds)
+    if seconds < 2:
+        return 'now'
+    size, unit = next(pair for pair in ((3600, 'h'), (60, 'm'), (1, 's')) if seconds >= pair[0])
+    return f'{seconds // size}{unit} ago'
 
 
 def describe(access, now=None):
@@ -72,11 +95,50 @@ def describe(access, now=None):
     return False, 'Off', '' if access.reason in ('', 'Off') else access.reason
 
 
+class Agent(Gtk.Grid):
+    """One connected agent. Names come from clients, so they are only ever shown as plain text."""
+
+    def __init__(self, row, disconnect):
+        super().__init__(column_spacing=8, css_classes=['bitter-agent'])
+        self.row = row
+        identity = ' · '.join(filter(None, (row.name, row.project)))
+        # A width of one character lets long text shrink instead of widening the window.
+        text = {'xalign': 0, 'hexpand': True, 'ellipsize': Pango.EllipsizeMode.END,
+                'single_line_mode': True, 'max_width_chars': 1}
+        self.identity = Gtk.Label(label=identity, **text, css_classes=['identity'])
+        self.action = Gtk.Label(**text)
+        self.age = Gtk.Label(xalign=1, css_classes=['age'])
+        # A long host must not hide the count after it.
+        self.meta = Gtk.Label(**{**text, 'ellipsize': Pango.EllipsizeMode.MIDDLE}, css_classes=['meta'])
+        self.button = Gtk.Button(label='Disconnect')
+        self.button.update_property([Gtk.AccessibleProperty.LABEL], [f'Disconnect {identity}'])
+        self.button.connect('clicked', lambda *_: disconnect(row))
+        self.attach(Gtk.Box(valign=Gtk.Align.CENTER, css_classes=['dot']), 0, 0, 1, 1)
+        self.attach(self.identity, 1, 0, 1, 1)
+        self.attach(self.button, 2, 0, 1, 1)
+        self.attach(self.action, 1, 1, 1, 1)
+        self.attach(self.age, 2, 1, 1, 1)
+        self.attach(self.meta, 1, 2, 2, 1)
+
+    def update(self, now):
+        row = self.row
+        age = 0 if row.pending else now - row.last
+        active = bool(row.action) and age < 2
+        (self.add_css_class if active else self.remove_css_class)('active')
+        self.action.set_label(row.action if active else 'Listening' if row.listening else 'Idle')
+        self.age.set_label(ago(age))
+        if self.identity.get_tooltip_text() != (tooltip := row.tooltip):
+            self.identity.set_tooltip_text(tooltip)
+            self.button.update_property([Gtk.AccessibleProperty.DESCRIPTION], [tooltip])
+        actions = f'{row.operations} action' + 's' * (row.operations != 1)
+        self.meta.set_label(' · '.join(filter(None, (row.host, actions))))
+
+
 class Window(Gtk.ApplicationWindow):
     def __init__(self, app, access, quit):
         super().__init__(application=app, title='Bitter Computer', resizable=False, default_width=328)
         self.access = access
-        self.timer = None
+        self.timer = self.refreshing = None
         css = Gtk.CssProvider()
         css.load_from_string(CSS.replace('BRAND_URI', (HERE / 'bitter-pi.svg').as_uri()))
         Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), css,
@@ -100,6 +162,18 @@ class Window(Gtk.ApplicationWindow):
 
         body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, css_classes=['bitter-body'])
         page.append(body)
+        self.agents = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, focusable=True,
+                              accessible_role=Gtk.AccessibleRole.GROUP, css_classes=['bitter-agents'])
+        self.heading = Gtk.Label(xalign=0, css_classes=['heading'])
+        self.agents.update_relation([Gtk.AccessibleRelation.LABELLED_BY], [Gtk.AccessibleList.new_from_list([self.heading])])
+        self.rows = {}
+        self.list = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        self.scroller = Gtk.ScrolledWindow(child=self.list, hscrollbar_policy=Gtk.PolicyType.NEVER,
+                                           propagate_natural_height=True)
+        self.footer = Gtk.Label(label='Clients identify themselves and can reconnect.', xalign=0, css_classes=['footer'])
+        for widget in (self.heading, self.scroller, self.footer):
+            self.agents.append(widget)
+        access.monitor.changed = self.monitor_changed
         self.detail = Gtk.Label(xalign=0, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR, max_width_chars=44)
         self.reconnect = Gtk.Button(label='Reconnect')
         self.reconnect.connect('clicked', lambda *_: access.resume())
@@ -128,7 +202,7 @@ class Window(Gtk.ApplicationWindow):
             self.options.append(widget)
         leave = Gtk.Button(label='Quit', halign=Gtk.Align.END)
         leave.connect('clicked', lambda *_: quit())
-        for widget in (self.detail, self.reconnect, self.a11y, self.enable, notice, self.options, leave):
+        for widget in (self.agents, self.detail, self.reconnect, self.a11y, self.enable, notice, self.options, leave):
             body.append(widget)
         # Count down only while somebody can see it.
         self.connect('map', lambda *_: self.render())
@@ -189,7 +263,44 @@ class Window(Gtk.ApplicationWindow):
         if self.timer:
             GLib.source_remove(self.timer)
             self.timer = None
-        if self.get_mapped() and requested and self.access.until is not None:
+        self.agents.set_visible(on)
+        self.refresh()
+
+    def monitor_changed(self):
+        # Clients can be much faster than the display. Draw at most ten times a second, and only if visible.
+        if self.get_mapped() and not self.refreshing:
+            self.refreshing = GLib.timeout_add(100, self.refreshed)
+
+    def refreshed(self):
+        self.refreshing = None
+        self.refresh()
+        return GLib.SOURCE_REMOVE
+
+    def refresh(self):
+        mapped = self.get_mapped()
+        if not mapped and self.refreshing:
+            GLib.source_remove(self.refreshing)
+            self.refreshing = None
+        current = self.access.monitor.rows.values() if mapped and self.access.server else ()
+        for row in self.rows.keys() - current:
+            agent = self.rows.pop(row)
+            if agent.button.has_focus():
+                # Not the next Disconnect button: a repeated key press would reach another agent.
+                self.agents.grab_focus()
+            self.list.remove(agent)
+        now = time.monotonic()
+        for row in current:
+            if row not in self.rows:
+                self.rows[row] = Agent(row, self.access.monitor.disconnect)
+                self.list.append(self.rows[row])
+            self.rows[row].update(now)
+        self.heading.set_label(f'{len(current) or "No"} agent' + 's' * (len(current) != 1) + ' connected')
+        # Cut a row in half when there are more, so the list looks scrollable.
+        self.scroller.set_max_content_height(168 if len(current) > 3 else 201)
+        self.scroller.set_visible(bool(current))
+        self.footer.set_visible(bool(current))
+        counting = (self.access.portal or self.access.grant) and self.access.until is not None
+        if mapped and (counting or current) and not self.timer:
             self.timer = GLib.timeout_add(1000, self.tick)
 
     def tick(self):

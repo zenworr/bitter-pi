@@ -20,6 +20,7 @@ if not shutil.which('Xvfb') or not shutil.which('dbus-daemon'):
 INNER = r'''
 import asyncio, json, os, sys, time
 from pathlib import Path
+from types import SimpleNamespace
 sys.dont_write_bytecode = True
 sys.path.insert(0, sys.argv[1])
 import app
@@ -51,6 +52,11 @@ class Fake:
 
     async def check(self):
         self.access.check()
+
+    async def dispatch(self, client, method, params):
+        if method == 'capture':
+            await Fake.busy.wait()
+        return {}
 
     def release(self, client): pass
     def close(self): pass
@@ -131,6 +137,143 @@ async def accessibility(win, service):
     await until(lambda: 'Accessibility is off' in win.a11y.get_label() and button('Enable accessibility'))
 
 
+def uuid(n):
+    return f'00000000-0000-4000-8000-{n:012x}'
+
+
+async def connect(method='input', **client):
+    reader, writer = await asyncio.open_unix_connection(socket)
+    writer.write(json.dumps({'id': 1, 'method': method, 'params': {'events': [{'type': 'key'}]},
+                             'client': client}).encode() + b'\n')
+    if method != 'capture':
+        await reader.readline()
+    return reader, writer
+
+
+async def agents(win):
+    access, monitor, Fake.busy = win.access, win.access.monitor, asyncio.Event()
+
+    def shown():
+        found, child = [], win.list.get_first_child()
+        while child:
+            found.append(child)
+            child = child.get_next_sibling()
+        assert found == list(win.rows.values())
+        return found
+
+    def text(agent):
+        return [agent.get_child_at(1, y).get_label() for y in range(3)] + [agent.age.get_label()]
+
+    async def settle(count):
+        await until(lambda: len(shown()) == count)
+        await asyncio.sleep(.3)
+
+    assert win.agents.get_visible() and win.heading.get_label() == 'No agents connected'
+    assert not win.scroller.get_visible() and not win.footer.get_visible()
+    width = win.get_width()
+    shot(win, 'agents-none')
+
+    pi = await connect(id=uuid(1), name='Pi', project='bitter-pi', host='dev', session='12345678')
+    await settle(1)
+    assert win.heading.get_label() == '1 agent connected' and win.footer.get_visible()
+    assert text(shown()[0]) == ['Pi · bitter-pi', 'Keyboard input', 'dev · 1 action', 'now']
+    assert shown()[0].has_css_class('active')
+    assert shown()[0].button.get_label() == 'Disconnect'
+    assert shown()[0].identity.get_tooltip_text() == ('Pi · bitter-pi · dev\nSession 12345678 · Run 00000000\n'
+                                             '0 captures · 1 input · 0 accessibility calls')
+    shot(win, 'agents-one')
+
+    # A second socket joins its agent. Markup is plain text, and long names don't widen the window.
+    again = await connect(id=uuid(1), name='Other')
+    odd = await connect('capture', id=uuid(2), name='<b>&' + 'W' * 60, project='P' * 64, host='h' * 64)
+    unknown = await connect('ping')
+    await settle(3)
+    assert text(shown()[0])[2] == 'dev · 2 actions'
+    assert text(shown()[1])[0].startswith('<b>&W') and text(shown()[1])[1] == 'Capturing screen'
+    assert text(shown()[2])[:3] == ['Unknown client', 'Idle', '0 actions']
+    assert win.get_width() == width, (win.get_width(), width)
+
+    # Work in flight stays active, finished work ages, and an unlimited grant still refreshes.
+    until_, access.until = access.until, None
+    monitor.rows[uuid(1)].last -= 240
+    monitor.rows[uuid(2)].last -= 240
+    await until(lambda: text(shown()[0])[1:] == ['Idle', 'dev · 2 actions', '4m ago'])
+    assert not shown()[0].has_css_class('active')
+    assert text(shown()[1])[1::2] == ['Capturing screen', 'now'] and shown()[1].has_css_class('active')
+    await asyncio.sleep(.1)  # Lay out the new text before drawing it.
+    shot(win, 'agents-mixed')
+    peer = next(iter(monitor.rows[uuid(1)].clients))
+    peer.atspi = SimpleNamespace(listening=True)
+    await until(lambda: text(shown()[0])[1] == 'Listening')
+    assert not shown()[0].has_css_class('active')
+    peer.atspi = None
+    assert [agent.identity.get_tooltip_text().count('\n') for agent in shown()] == [2, 2, 1]
+    access.until = until_
+
+    # Disconnecting keeps the others, and pressing the key again can't reach one.
+    first, second, third = shown()
+    stale = first.button
+    assert stale.grab_focus()
+    stale.emit('clicked')
+    assert not await pi[0].read() and not await again[0].read()
+    await settle(2)
+    assert win.get_focus() is win.agents and not win.agents.activate()
+    await asyncio.sleep(.2)
+    assert shown() == [second, third] and access.server
+    win.set_focus_visible(True)
+    await asyncio.sleep(.1)
+    shot(win, 'agents-disconnected')
+    win.child_focus(Gtk.DirectionType.TAB_FORWARD)
+    assert win.get_focus() is second.button
+    assert win.switch.get_state()
+
+    # A stale button can't reach the group that replaced it.
+    replaced = await connect(id=uuid(1), name='Pi')
+    await settle(3)
+    stale.emit('clicked')
+    await settle(3)
+    assert text(shown()[2])[0] == 'Pi'
+
+    many = [await connect(id=uuid(n), name=f'Worker {n}', project='bitter-pi', host='dev') for n in range(10, 130)]
+    await settle(123)
+    assert win.heading.get_label() == '123 agents connected' and win.scroller.get_height() == 168
+    assert win.get_width() == width, (win.get_width(), width)
+    shot(win, 'agents-many')
+    # Focusing a row outside the view scrolls to it.
+    win.set_focus_visible(True)
+    shown()[-1].button.grab_focus()
+    bar = win.scroller.get_vadjustment()
+    await until(lambda: bar.get_value() + bar.get_page_size() > bar.get_upper() - 60)
+    await asyncio.sleep(.3)
+    shot(win, 'agents-focus')
+
+    # A burst redraws the list a few times, not once per call.
+    draws, refresh = [], win.refresh
+    win.refresh = lambda: (draws.append(1), refresh())
+    reader, writer = replaced
+    writer.write(b''.join(b'{"id":%d,"method":"input","params":{}}\n' % n for n in range(500)))
+    for _ in range(500):
+        await reader.readline()
+    await until(lambda: text(shown()[2])[2] == '501 actions')
+    assert len(draws) < 20, len(draws)
+
+    # Nothing is drawn or kept while the window is hidden.
+    win.set_visible(False)
+    assert not shown() and not win.timer and not win.refreshing
+    draws.clear()
+    late = await connect(id=uuid(3), name='Late')
+    await asyncio.sleep(.2)
+    assert not draws and not win.refreshing
+    del win.refresh
+    win.present()
+    await settle(124)
+    shown()[5].button.grab_focus()
+    for _, writer in (odd, unknown, replaced, late, *many):
+        writer.close()
+    await settle(0)
+    assert win.heading.get_label() == 'No agents connected' and win.get_focus() is win.agents
+
+
 async def drive(task, service):
     await until(lambda: hasattr(window.Window, 'last') and tray.Tray.last.visible)
     win, item = window.Window.last, tray.Tray.last
@@ -159,6 +302,7 @@ async def drive(task, service):
     assert 899 - 5 < access.until - time.time() <= 900
     await asyncio.sleep(.3)
     shot(win, 'on')
+    await agents(win)
     entry = Path(os.environ['XDG_DATA_HOME']) / f'applications/{app.APP}.desktop'
     info = Gio.DesktopAppInfo.new_from_filename(str(entry))
     ok, argv = GLib.shell_parse_argv(info.get_commandline())
@@ -197,7 +341,10 @@ async def drive(task, service):
     await until(lambda: access.server)
 
     # A lost portal waits for Reconnect, even across a lock.
+    held = await connect(id=uuid(1), name='Pi')
+    await until(lambda: win.rows)
     access.stop('Desktop service disconnected', keep=True)
+    assert not win.agents.get_visible() and not win.rows and not await held[0].read()
     assert win.reconnect.get_visible() and 'by itself' not in win.detail.get_label()
     assert time.strftime('%c', time.localtime(deadline)) in item.detail and ' left' not in item.detail, item.detail
     lock(True); lock(False)
