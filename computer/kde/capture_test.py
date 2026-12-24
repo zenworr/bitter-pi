@@ -1,0 +1,76 @@
+"""Image geometry, and synthetic frames when GStreamer is installed. No desktop or PipeWire."""
+import asyncio
+import base64
+import gc
+from pathlib import Path
+import sys
+import unittest
+
+import gi.events
+
+sys.path.insert(0, sys.argv.pop(1) if len(sys.argv) > 1 else str(Path(__file__).parent / 'AppDir'))
+from capture import image, read_frame, rgb_pipeline
+from gi.repository import GdkPixbuf, GLib
+
+try:
+    gi.require_version('Gst', '1.0')
+    gi.require_version('GstVideo', '1.0')
+    from gi.repository import Gst, GstVideo
+    Gst.init(None)
+except ValueError:
+    Gst = None
+
+
+def decode(data, format='png'):
+    loader = GdkPixbuf.PixbufLoader.new_with_type(format)
+    loader.write(base64.b64decode(data))
+    loader.close()
+    return loader.get_pixbuf()
+
+
+class Geometry(unittest.TestCase):
+    def setUp(self):
+        self.pixels = GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, False, 8, 1200, 900)
+        self.pixels.fill(0x112233ff)
+
+    def test_crop_and_resize_keep_the_logical_area(self):
+        for format in 'png', 'jpeg':
+            data, view = image(self.pixels, (800, 600), [30, 60, 150, 300], [25, 50], format)
+            self.assertEqual(view, {'frame': [1200, 900], 'pixels': [25, 50], 'logical': [20, 40, 100, 200]})
+            decoded = decode(data, format)
+            self.assertEqual((decoded.get_width(), decoded.get_height()), (25, 50))
+
+    def test_refuses_areas_it_would_have_to_adjust(self):
+        for region, size in [([.5, 0, 9, 9], None), ([0, 0, 1201, 9], None), ([0, 0, 0, 9], None), ([-1, 0, 9, 9], None),
+                             ([0, 0, 9], None), (None, [0, 9]), (None, [9.5, 9]), (None, [9])]:
+            with self.subTest(region=region, size=size), self.assertRaises(ValueError):
+                image(self.pixels, (800, 600), region, size, 'png')
+
+
+@unittest.skipUnless(Gst, 'GStreamer bindings are not installed')
+class Frames(unittest.TestCase):
+    def test_row_padding_and_offset(self):
+        with asyncio.Runner(loop_factory=lambda: gi.events.GLibEventLoop(GLib.MainContext.default())) as runner:
+            for case in (7, 0, 24), (9, 16, 40):
+                runner.run(self.frame(*case))
+
+    async def frame(self, width, offset, stride, height=5):
+        rows = [bytes(n for x in range(width) for n in (x, y, 123)) for y in range(height)]
+        pipeline = rgb_pipeline(f'appsrc name=src is-live=true caps=video/x-raw,format=RGB,'
+                                f'width={width},height={height},framerate=1/1')
+        buffer = Gst.Buffer.new_wrapped(bytes(offset) + b''.join(row.ljust(stride, b'\xff') for row in rows))
+        if offset:
+            GstVideo.buffer_add_video_meta_full(buffer, 0, GstVideo.VideoFormat.RGB, width, height, 1,
+                                                [offset, 0, 0, 0], [stride, 0, 0, 0])
+        self.assertEqual(pipeline.get_by_name('src').emit('push-buffer', buffer), Gst.FlowReturn.OK)
+        pixels = await asyncio.wait_for(read_frame(pipeline), 5)
+        del pipeline, buffer
+        gc.collect()
+        decoded = decode(image(pixels, (width, height), None, None, 'png')[0])
+        for y, row in enumerate(rows):
+            start = y * decoded.get_rowstride()
+            self.assertEqual(decoded.get_pixels()[start:start + len(row)], row)
+
+
+if __name__ == '__main__':
+    unittest.main()

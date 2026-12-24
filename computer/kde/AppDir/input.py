@@ -1,0 +1,174 @@
+"""Ordered pointer and keyboard batches through the RemoteDesktop portal."""
+import asyncio
+import math
+
+import gi
+
+gi.require_version('Gdk', '4.0')
+from gi.repository import Gdk, GLib
+
+from bus import DESKTOP, REMOTE, ROOT, Failure, call
+
+KEYBOARD, POINTER = 1, 2
+
+
+def number(value, name):
+    if type(value) not in (int, float) or not math.isfinite(value):
+        raise ValueError(f'{name} must be a finite number')
+    return value
+
+
+def integer(value, name):
+    if type(value) is not int:
+        raise ValueError(f'{name} must be an integer')
+    return value
+
+
+def symbol(value):
+    if type(value) is int:
+        return value
+    if type(value) is not str or not value:
+        raise ValueError('keysym must be an XKB name, one character or an integer')
+    if len(value) == 1:
+        if ord(value) < 32 or ord(value) == 127:
+            raise ValueError(f'No key for control character {value!r}')
+        return Gdk.unicode_to_keyval(ord(value))
+    code = Gdk.keyval_from_name(value)
+    if code in (0, Gdk.KEY_VoidSymbol):
+        raise ValueError(f'Unknown keysym: {value}')
+    return code
+
+
+class Input:
+    def __init__(self, portal):
+        self.portal = portal
+        self.lock = asyncio.Lock()
+        self.held = {}
+
+    async def dispatch(self, owner, check, events, view=None):
+        # Reject a malformed batch before sending any of it.
+        steps = self.prepare(events, view)
+        async with self.lock:
+            submitted, sending = 0, False
+            try:
+                for step in steps:
+                    for item in step:
+                        await check()
+                        if type(item) is float:
+                            await asyncio.sleep(item)
+                        else:
+                            sending = True
+                            await self.send(owner, item)
+                    submitted, sending = submitted + 1, False
+            except BaseException as error:
+                self.release(owner)
+                if isinstance(error, Exception):
+                    raise Failure(str(error), submitted=submitted, uncertain=sending) from error
+                raise
+        return {'submitted': submitted}
+
+    def prepare(self, events, view):
+        """Return one list per event. Items are a delay or calls sent without a gap."""
+        if type(events) is not list:
+            raise ValueError('events must be an array')
+        kinds = {'move': self.move, 'button': self.button, 'key': self.key,
+                 'text': self.text, 'scroll': self.scroll, 'wait': self.wait}
+        steps = []
+        for index, event in enumerate(events):
+            try:
+                fields = dict(event)
+                kind = fields.pop('type', None)
+                if kind not in kinds:
+                    raise ValueError(f'Unknown type: {kind}')
+                if kind == 'move':
+                    fields['view'] = view
+                steps.append(kinds[kind](**fields))
+            except (KeyError, TypeError, ValueError, OverflowError) as error:
+                raise ValueError(f'events[{index}]: {error}') from error
+        return steps
+
+    def notify(self, device, method, signature, *args, hold=None):
+        if not self.portal.devices & device:
+            raise ValueError(f'{"Keyboard" if device == KEYBOARD else "Pointer"} access was not granted')
+        return method, GLib.Variant(f'(oa{{sv}}{signature})', (self.portal.session, {}, *args)), hold
+
+    def press(self, device, method, signature, code, down):
+        if down is not None and type(down) is not bool:
+            raise ValueError('down must be a boolean')
+        states = (True, False) if down is None else (down,)
+        return [self.notify(device, method, signature, code, int(state), hold=(device, method, signature, code, state))
+                for state in states]
+
+    def move(self, view, x=None, y=None, dx=None, dy=None):
+        if x is None and y is None:
+            return [[self.notify(POINTER, 'NotifyPointerMotion', 'dd', number(dx, 'dx'), number(dy, 'dy'))]]
+        if dx is not None or dy is not None:
+            raise ValueError('Use x and y, or dx and dy')
+        if type(view) is not dict:
+            raise ValueError('x and y need the view returned by capture')
+        if view['geometry'] != self.portal.geometry or view['source'] not in self.portal.streams:
+            raise ValueError('The view is out of date. Capture again.')
+        point = []
+        for value, name, origin, extent, pixels, limit in zip(
+                (x, y), 'xy', view['logical'][:2], view['logical'][2:], view['pixels'],
+                self.portal.streams[view['source']]['size'], strict=True):
+            if not 0 <= number(value, name) <= pixels - 1:
+                raise ValueError(f'{name} is outside the {pixels}-pixel view')
+            position = origin + (value + 0.5) * extent / pixels
+            if not 0 <= position < limit:
+                raise ValueError(f'{name} is outside the source')
+            point.append(position)
+        return [[self.notify(POINTER, 'NotifyPointerMotionAbsolute', 'udd', view['source'], *point)]]
+
+    def button(self, button, down=None):
+        return [self.press(POINTER, 'NotifyPointerButton', 'iu', integer(button, 'button'), down)]
+
+    def key(self, keysym=None, keycode=None, down=None):
+        if (keysym is None) == (keycode is None):
+            raise ValueError('Expected keysym or keycode')
+        if keysym is None:
+            return [self.press(KEYBOARD, 'NotifyKeyboardKeycode', 'iu', integer(keycode, 'keycode'), down)]
+        return [self.press(KEYBOARD, 'NotifyKeyboardKeysym', 'iu', symbol(keysym), down)]
+
+    def text(self, text):
+        if type(text) is not str:
+            raise ValueError('text must be a string')
+        special = {'\n': 'Return', '\t': 'Tab'}
+        return [item for char in text.replace('\r\n', '\n')
+                for item in self.key(keysym=special.get(char, char))]
+
+    def scroll(self, dx=None, dy=None, steps=None):
+        if steps is None:
+            return [[self.notify(POINTER, 'NotifyPointerAxis', 'dd', number(dx, 'dx'), number(dy, 'dy'))]]
+        if dx is not None or dy is not None:
+            raise ValueError('Use dx and dy, or steps')
+        horizontal, vertical = steps
+        return [[self.notify(POINTER, 'NotifyPointerAxisDiscrete', 'ui', axis, integer(count, 'steps'))
+                 for axis, count in ((0, vertical), (1, horizontal)) if count]]
+
+    def wait(self, ms):
+        if number(ms, 'ms') < 0:
+            raise ValueError('ms must not be negative')
+        return [ms / 1000]
+
+    async def send(self, owner, calls):
+        # Queue a press with its release before yielding, so cancellation cannot split them.
+        replies = []
+        for method, args, hold in calls:
+            if hold:
+                *press, down = hold
+                held = self.held.setdefault(owner, {})
+                if down:
+                    held[tuple(press)] = None
+                else:
+                    held.pop(tuple(press), None)
+            replies.append(call(self.portal.bus, DESKTOP, ROOT, REMOTE, method, args))
+        await asyncio.gather(*replies)
+
+    def release(self, owner=None):
+        """Queue releases without waiting. With no owner, release for every connection."""
+        owners = tuple(self.held) if owner is None else (owner,)
+        for each in owners:
+            for device, method, signature, code in reversed(self.held.pop(each, {})):
+                _, args, _ = self.notify(device, method, signature, code, 0)
+                self.portal.bus.call(DESKTOP, ROOT, REMOTE, method, args, None, 0, -1, None, lambda *_: None)
