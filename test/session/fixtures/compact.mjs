@@ -83,10 +83,13 @@ export async function compactFixture(t, options = {}) {
       else summaries.push(prompt);
       await options.onSummary?.(opts.signal);
       if (opts.signal.aborted) return { ...assistant(''), stopReason: 'aborted' };
+      // A returned native error can buy a text summary. Keep that independent
+      // of whether Pi's subsequent summary succeeds or fails.
+      if (isNative && options.nativeError)
+        return { ...assistant('', 31, 0.25), stopReason: 'error', errorMessage: options.nativeError };
       const fail = typeof options.fail === 'function' ? options.fail() : options.fail;
       if (fail) {
-        // A successful ordinary response has no native checkpoint. Exercise Pi's
-        // failing text summary without relying on recovery from provider errors.
+        // Also cover the distinct successful response with no usable checkpoint.
         if (isNative) return assistant('No checkpoint.', 31, 0.25);
         return { ...assistant(''), stopReason: 'error', errorMessage: fail === true ? 'fixture summary error' : fail };
       }

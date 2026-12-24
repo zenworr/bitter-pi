@@ -1,12 +1,15 @@
 import assert from 'node:assert/strict';
 import { test as nodeTest } from 'node:test';
 import { fauxToolCall } from '@earendil-works/pi-ai';
+import { Type } from 'typebox';
 import { batch, compact, compactFixture, task } from './fixtures/compact.mjs';
 
 // A compaction awaited from inside tool execution would wait for its own run to finish.
 const test = (name, fn) => nodeTest(`compact: ${name}`, { timeout: 10000 }, fn);
 const starts = f => f.events.filter(e => e.type === 'compaction_start').map(e => e.reason);
 const text = message => message.content.map(b => b.text).join('');
+const userInputs = f => f.messages.filter(m => m.role === 'user')
+  .map(m => typeof m.content === 'string' ? m.content : text(m));
 const threshold = () => ({ ...batch(compact()), tokens: 9200 });
 
 const observe = outcomes => pi => {
@@ -18,10 +21,11 @@ const longError = 'summary failure: ' + 'detail '.repeat(180) + 'END_REASON';
 const charges = f => f.entries.filter(e => (e.type === 'compaction' && e.usage) || e.type === 'usage')
   .map(e => [e.usage.totalTokens, e.usage.cost.total]);
 
-function assertContinuation(f, { reason = 'manual', short = false } = {}) {
+function assertContinuation(f, { reason = 'manual', short = false, priorTool } = {}) {
   assert.deepEqual(starts(f), [reason]);
-  assert.deepEqual(f.results.map(r => [r.toolName, r.isError]), [['compact', false]]);
-  assert.equal(f.chats.length, 2);
+  const calls = priorTool ? [priorTool, 'compact'] : ['compact'];
+  assert.deepEqual(f.results.map(r => [r.toolName, r.isError]), calls.map(name => [name, false]));
+  assert.equal(f.chats.length, calls.length + 1);
   assert.deepEqual(f.events.filter(e => e.type !== 'agent_settled').map(e => e.type), [
     'agent_start', 'agent_end', 'compaction_start', 'compaction_end', 'agent_start', 'agent_end',
   ]);
@@ -30,12 +34,10 @@ function assertContinuation(f, { reason = 'manual', short = false } = {}) {
   assert.equal(f.entries.some(e => e.type === 'custom'), false, 'no persisted control markers');
   // Pi projects a custom message as user content on the wire, but it must not
   // create a user input/billing boundary in the actual session.
-  const users = f.messages.filter(m => m.role === 'user');
-  assert.deepEqual(users.map(m => typeof m.content === 'string' ? m.content : text(m)),
-    short ? [task] : ['Archived task Z71', task]);
+  assert.deepEqual(userInputs(f), short ? [task] : ['Archived task Z71', task]);
   assert.equal(f.messages.at(-1).role, 'assistant');
   assert.equal(text(f.messages.at(-1)), 'Finished.');
-  return text(f.chats[1].at(-1));
+  return text(f.chats.at(-1).at(-1));
 }
 
 function assertNoRequest(f) {
@@ -204,6 +206,45 @@ for (const checkpoints of [false, true]) {
   });
 }
 
+for (const [reason, nativeError] of [['manual', '529 Overloaded'], ['threshold', 'Request timed out']]) {
+  test(`Checkpoints: ${reason} paid fallback resumes once without repeating the task or tool`, async t => {
+    let effects = 0;
+    const outcomes = [];
+    const effect = pi => pi.registerTool({
+      name: 'effect', label: 'Effect', description: 'Record an effect.', parameters: Type.Object({}),
+      async execute() {
+        effects++;
+        return { content: [{ type: 'text', text: 'Recorded.' }], details: {} };
+      },
+    });
+    const f = await compactFixture(t, {
+      checkpoints: true, nativeError, after: [effect, observe(outcomes)],
+      replies: [batch(fauxToolCall('effect', {})), reason === 'manual' ? batch(compact()) : threshold()],
+    });
+    await f.run();
+    assert.equal(assertContinuation(f, { reason, priorTool: 'effect' }), 'Context compacted.');
+    assert.equal(f.native.length, 1);
+    assert.equal(f.summaries.length, 1);
+    assert.deepEqual(charges(f), [[31, 0.25], [100, 0.125]]);
+    assert.equal(f.cuts.length, 1);
+    assert.equal(f.cuts[0].fromHook, false);
+    assert.deepEqual(outcomes, ['success']);
+    assert.equal(f.continuations[0].parentId, f.cuts[0].id);
+    assert.match(JSON.stringify(f.chats.at(-1)), /Synthetic summary 1/);
+    assert.equal(effects, 1);
+  });
+}
+
+test('Checkpoints: failed paid fallback reports the text error once without retrying either request', async t => {
+  const f = await compactFixture(t, { checkpoints: true, nativeError: '529 Overloaded', fail: 'Failed text summary' });
+  await f.run();
+  assert.match(assertContinuation(f), /Failed text summary/);
+  assert.equal(f.native.length, 1);
+  assert.equal(f.summaries.length, 1);
+  assert.equal(f.cuts.length, 0);
+  assert.deepEqual(charges(f), [[31, 0.25]]);
+});
+
 test('short history fails before provider dispatch and still resumes', async t => {
   const f = await compactFixture(t, { short: true });
   await f.run();
@@ -331,9 +372,11 @@ test('abort an intervening auto-compaction without a manual fallback', async t =
   assert.equal(f.cuts.length + f.continuations.length, 0);
 });
 
-for (const checkpoints of [false, true]) {
-  test(`steering supersedes continuation but keeps the threshold cut (Checkpoints: ${checkpoints})`, async t => {
-    const f = await compactFixture(t, { checkpoints, replies: [threshold()] });
+for (const mode of ['Pi', 'Checkpoints', 'paid fallback']) {
+  test(`steering supersedes continuation but keeps the threshold cut (${mode})`, async t => {
+    const checkpoints = mode !== 'Pi';
+    const nativeError = mode === 'paid fallback' ? '529 Overloaded' : undefined;
+    const f = await compactFixture(t, { checkpoints, nativeError, replies: [threshold()] });
     let sent;
     f.session.subscribe(e => { if (e.type === 'tool_execution_end') sent = f.session.steer('Revised task'); });
     await f.run();
@@ -341,7 +384,10 @@ for (const checkpoints of [false, true]) {
     assert.deepEqual(starts(f), ['threshold']);
     assert.equal(f.cuts.length, 1);
     assert.equal(f.native.length, Number(checkpoints));
+    assert.equal(f.summaries.length, Number(mode !== 'Checkpoints'));
     assert.equal(f.continuations.length, 0);
+    assert.deepEqual(userInputs(f), ['Archived task Z71', task, 'Revised task']);
+    assert.equal(f.session.getLastAssistantText(), 'Finished.');
     assert.equal(f.chats.length, 2);
     assert.equal(text(f.chats[1].at(-1)), 'Revised task');
   });

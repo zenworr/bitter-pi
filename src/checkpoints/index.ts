@@ -488,8 +488,9 @@ export default function checkpoints(pi: ExtensionAPI) {
           pi.appendEntry(rejectedType, { id: saved.id });
           if (!readable(saved.summary)) return stop(`${value.rejected} No saved text summary is available. Use /tree to resume before this compaction.`);
         }
-        const reason = value?.rejected || value?.routed || 'Native compaction unavailable';
-        ctx.ui.notify(`${reason}; using Pi summary.`, 'warning');
+        const reason = value?.failed ? `Native compaction failed: ${value.failed}`
+          : value?.rejected || value?.routed || 'Native compaction unavailable';
+        ctx.ui.notify(`${reason}; using Pi summary. Additional charges may apply.`, 'warning');
         return await prepareText();
       }
       return { compaction: { ...value, firstKeptEntryId: prefix.firstKeptEntryId, tokensBefore: preparation.tokensBefore } };

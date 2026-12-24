@@ -83,7 +83,11 @@ The Checkpoints extension uses the provider’s native compaction format when av
 
 An OpenAI checkpoint contains encrypted conversation state. The extension also keeps recent user prompts from the compacted portion as plain text. It stops at the most recent prompt containing an image, excluding that prompt and all older ones. Pi summaries, notices and agent mail go into the compaction request but are not saved as prompts.
 
-If the provider returns an ordinary answer instead of a checkpoint, Pi can make another request for a text summary. A failed native request stops compaction rather than starting more paid requests. To request text directly, use `/compact` with instructions.
+If the provider returns an ordinary answer or reports a recoverable error such as overload or a timeout, Checkpoints asks Pi to summarize in text instead. In interactive sessions, the warning includes the provider’s reason when available. This fallback runs once per cut. It doesn’t repeat the user’s task or run tools again. To request text directly, use `/compact` with instructions.
+
+The extra requests can cost money, even if the native request timed out. Pi may summarize the history and part of a long turn separately, and its normal retry settings apply. For an earlier encrypted checkpoint, Checkpoints first reuses saved text or asks the original model for a readable handoff.
+
+Checkpoints stops the cut if you cancel or change the session, branch or model during the native request or handoff. It also stops on a Claude Code billing alert or an HTTP 401 or 402 status reported by the provider. If an earlier checkpoint can’t be recovered, Pi stops rather than summarize a placeholder.
 
 The installed Claude Code provider handles signing. If it lacks signed compaction support, Pi uses text summaries.
 

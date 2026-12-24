@@ -140,9 +140,11 @@ async function fixture(t, model, options = {}) {
         options.started?.resolve();
         await options.gate;
         reply = assistant(m, '');
-        if (options.cutError) reply = failure(m, options.cutError);
-        else if (options.rejectSecondCut && native.length === 2) reply = failure(m, options.rejectSecondCut);
-        else if (m.provider === 'anthropic') {
+        const error = options.cutError ?? (native.length === 2 && options.rejectSecondCut);
+        if (error) {
+          if (options.status) await opts.onResponse?.({ status: options.status, headers: {} }, m);
+          reply = { ...failure(m, error), ...options.cutFailure };
+        } else if (m.provider === 'anthropic') {
           const content_block = { ...block, signature: options.invalid ? '' : block.signature };
           await opts.onProviderStreamEvent({ type: 'content_block_start', index: 0, content_block }, m);
           await opts.onProviderStreamEvent(
@@ -188,8 +190,8 @@ async function fixture(t, model, options = {}) {
       }
       stream.push({ type: 'start', partial: reply });
       stream.push(
-        reply.stopReason === 'error'
-          ? { type: 'error', reason: 'error', error: reply }
+        reply.stopReason === 'error' || reply.stopReason === 'aborted'
+          ? { type: 'error', reason: reply.stopReason, error: reply }
           : { type: 'done', reason: reply.stopReason, message: reply },
       );
       stream.end();
@@ -1085,25 +1087,41 @@ async function cacheHandoff(f) {
   return other.sessionManager;
 }
 
-test('a routed first cut at the threshold uses text and continues the tool loop', async t => {
-  const f = await fixture(t, anthropic, {
-    responseModel: 'alternative',
-    answer(m, _, n) {
-      if (n === 1) return {
-        ...assistant(m, '', 9100), stopReason: 'toolUse',
-        content: [{ type: 'toolCall', id: 'history-1', name: 'history', arguments: {} }],
-      };
-      return assistant(m, `result ${n}`);
-    },
+for (const [model, reason, options] of [
+  [anthropic, 'alternative', { responseModel: 'alternative' }],
+  [codex, '529 Overloaded', { cutError: '529 Overloaded', status: 529 }],
+]) {
+  test(`${model.provider}: ${reason} at the threshold uses text and finishes the tool loop once`, async t => {
+    const notices = [];
+    const f = await fixture(t, model, {
+      ...options,
+      ui: { notify: (message, level) => notices.push({ message, level }) },
+      answer(m, _, n) {
+        if (n === 1) return {
+          ...assistant(m, '', 9100), stopReason: 'toolUse',
+          content: [{ type: 'toolCall', id: 'history-1', name: 'history', arguments: {} }],
+        };
+        return assistant(m, `result ${n}`);
+      },
+    });
+    await f.session.prompt('Start.');
+    assert.equal(f.native.length, 1);
+    assert.equal(f.handoffs.length, 0);
+    assert.equal(f.sent.length, 3); // Initial chat, text summary, final chat.
+    const branch = f.sm.getBranch();
+    assert.equal(branch.filter(e => e.message?.role === 'toolResult').length, 1);
+    assert.equal(branch.filter(e => e.type === 'compaction').length, 1);
+    const cut = getLatestCompactionEntry(branch);
+    assert.equal(cut.details?.native, undefined);
+    assert.match(cut.summary, /result 2/);
+    assert.doesNotMatch(JSON.stringify(f.sent), /signed-test/);
+    assert.deepEqual(f.session.messages.at(-1).content, text('result 3'));
+    assert.equal(notices.length, 1);
+    assert.equal(notices[0].level, 'warning');
+    assert(notices[0].message.includes(reason));
+    assert.match(notices[0].message, /Pi summary.*charges/i);
   });
-  await f.session.prompt('Start.');
-  assert.equal(f.native.length, 1);
-  const cut = getLatestCompactionEntry(f.sm.getBranch());
-  assert.equal(cut.details?.native, undefined);
-  assert.match(cut.summary, /result 2/);
-  assert.deepEqual(f.session.messages.at(-1).content, text(`result ${f.sent.length}`));
-  assert.doesNotMatch(JSON.stringify(f.sent), /signed-test/);
-});
+}
 
 test('a routed response is billed to the responder but cannot create a native checkpoint for the requested model', async t => {
   const cost = { input: 3, output: 17, cacheRead: 1, cacheWrite: 5 };
@@ -1501,44 +1519,118 @@ for (const model of [codex, claude, anthropic]) {
   });
 }
 
-test('a failed first cut reports the provider error without starting a text summary', async t => {
-  const notices = [];
-  const f = await fixture(t, codex, {
-    cutError: '529 Overloaded', ui: { notify: message => notices.push(message) },
-    answer: m => assistant(m, 'Reply.', 9100),
+async function prepareSecondCut(f, model, cached = false) {
+  await f.session.compact();
+  if (cached) f.sm.appendCustomEntry('native-compaction:handoff', {
+    id: getLatestCompactionEntry(f.sm.getBranch()).id, summary: 'portable handoff',
   });
-  await f.session.prompt('Start.');
-  assert.equal(f.native.length, 1);
-  assert.equal(f.sent.length, 1);
-  assert.match(notices.at(-1), /529 Overloaded/);
-  assert.doesNotMatch(notices.at(-1), /restore access|tree/i);
-});
+  f.sm.appendMessage(user('After first cut'));
+  f.sm.appendMessage(assistant(model, 'Another answer. '.repeat(24)));
+}
 
-for (const [error, cached, model = codex] of [
-  ['402 Payment Required', false], ['401 Unauthorized', true], ['Request timed out', false], [rejected, true],
-  ['503 compaction service unavailable', false, anthropic],
-  ["400 Invalid schema for function 'compaction': missing required property", false, claude],
+for (const [model, error, cached = false, status] of [
+  [codex, 'Request timed out'],
+  [codex, '529 Overloaded', false, 529],
+  [codex, '529 Overloaded', true, 529],
+  [codex, '401 Unauthorized', true], // Error prose alone is not an HTTP status.
+  [codex, rejected, true], // Another encrypted item makes attribution ambiguous.
+  [anthropic, '503 compaction service unavailable'],
+  [claude, "400 Invalid schema for function 'compaction': missing required property"],
+  [anthropic, 'Feature unavailable on this account', false, 403],
 ]) {
-  test(`direct cut stops on ${error} (cached: ${cached})`, async t => {
+  test(`${model.provider}: second cut uses Pi text after ${error} (cached: ${cached})`, async t => {
     const notices = [];
     const f = await fixture(t, model, {
-      rejectSecondCut: error, ui: { setWorkingMessage() {}, notify: message => notices.push(message) },
+      rejectSecondCut: error, status, ui: { setWorkingMessage() {}, notify: message => notices.push(message) },
       extraInput: error === rejected ? [{ type: 'reasoning', encrypted_content: 'also encrypted' }] : [],
     });
-    await f.session.compact();
-    if (cached) f.sm.appendCustomEntry('native-compaction:handoff', {
-      id: getLatestCompactionEntry(f.sm.getBranch()).id, summary: 'portable handoff',
-    });
-    f.sm.appendMessage(user('After first cut'));
-    f.sm.appendMessage(assistant(model, 'Another answer. '.repeat(24)));
-    await assert.rejects(f.session.compact(), /cancelled/i);
+    await prepareSecondCut(f, model, cached);
+    const result = await f.session.compact();
     assert.equal(f.native.length, 2);
-    if (model !== codex) assert.match(JSON.stringify(f.native[1].request), /signed-test/);
-    assert.equal(f.handoffs.length + f.sent.length, 0);
-    assert(notices.at(-1).includes(error));
+    assert.match(JSON.stringify(f.native[1].request), model === codex ? /encrypted-test/ : /signed-test/);
+    assert.equal(f.handoffs.length, model === codex && !cached ? 1 : 0);
+    assert.equal(f.sent.length, 2); // Pi splits history and the current turn.
+    assert.match(JSON.stringify(f.sent[0]), /<previous-summary>\\nportable handoff\\n<\/previous-summary>/);
+    assert.doesNotMatch(JSON.stringify(f.sent), /encrypted-test|signed-test|native checkpoint/);
+    assert.equal(result.details?.native, undefined);
+    assert.match(result.summary, /new response/);
+    assert(notices.some(message => message.includes(error)));
     assert(!f.sm.getBranch().some(e => e.customType === 'native-compaction:rejected'));
   });
 }
+
+for (const [status, cached] of [[401, true], [402, false]]) {
+  test(`HTTP ${status} on an encrypted cut stops before handoff or summary`, async t => {
+    const notices = [];
+    const f = await fixture(t, codex, {
+      rejectSecondCut: 'Request denied', status, ui: { notify: message => notices.push(message) },
+    });
+    await prepareSecondCut(f, codex, cached);
+    await assert.rejects(f.session.compact(), /cancelled/i);
+    assert.equal(f.native.length, 2);
+    assert.equal(f.handoffs.length + f.sent.length, 0);
+    assert.match(notices.at(-1), /Request denied/);
+    assert(!f.sm.getBranch().some(e => e.customType === 'native-compaction:rejected'));
+  });
+}
+
+for (const cutFailure of [{ stopReason: 'aborted' }, { responseModel: 'unexpected' }]) {
+  test(`no text fallback on a failed cut with ${JSON.stringify(cutFailure)}`, async t => {
+    const f = await fixture(t, codex, { cutError: 'Request timed out', cutFailure });
+    await assert.rejects(f.session.compact(), /cancelled/i);
+    assert.equal(f.native.length, 1);
+    assert.equal(f.sent.length, 0);
+  });
+}
+
+for (const [payload, cause] of [
+  [undefined, 'Missing local configuration'],
+  [{ model: 'other', input: [] }, 'Checkpoint route changed'],
+  [{}, 'Missing Responses input'],
+]) {
+  test(`a local failure serialized as a provider error stops: ${cause}`, async t => {
+    const notices = [];
+    const f = await fixture(t, codex, { ui: { notify: message => notices.push(message) } });
+    let calls = 0;
+    f.runtime.streamSimple = (m, _, opts) => ({
+      async result() {
+        calls++;
+        try {
+          if (!payload) throw new Error(cause);
+          await opts.onPayload(payload, m);
+        } catch (error) {
+          return failure(m, error.message);
+        }
+        assert.fail('Expected local validation to fail');
+      },
+    });
+    await assert.rejects(f.session.compact(), /cancelled/i);
+    assert.equal(calls, 1);
+    assert(notices.at(-1).includes(cause));
+  });
+}
+
+test('a failed source handoff after native timeout never feeds Pi a placeholder', async t => {
+  const f = await fixture(t, codex, {
+    rejectSecondCut: 'Request timed out', handoff: m => failure(m, 'Source unavailable'),
+  });
+  await prepareSecondCut(f, codex);
+  await assert.rejects(f.session.compact(), /cancelled/i);
+  assert.equal(f.native.length, 2);
+  assert.equal(f.handoffs.length, 1);
+  assert.equal(f.sent.length, 0);
+  assert(!f.sm.getBranch().some(e => e.customType === 'native-compaction:handoff'));
+});
+
+test('a failed Pi summary after native timeout does not recurse', async t => {
+  const f = await fixture(t, codex, {
+    cutError: 'Request timed out', answer: m => failure(m, 'Summary failed'),
+  });
+  await assert.rejects(f.session.compact(), /Summary failed/);
+  assert.equal(f.native.length, 1);
+  assert.equal(f.sent.length, 1);
+  assert.equal(getLatestCompactionEntry(f.sm.getBranch()), null);
+});
 
 test('direct cuts and handoffs use the same timeout as ordinary chat without provider retries', async t => {
   for (const [provider, idle] of [[12345, 43000], [undefined, 43000], [undefined, 0]]) {
@@ -1561,9 +1653,7 @@ test('direct cuts and handoffs use the same timeout as ordinary chat without pro
 test('rejected encrypted cut without a handoff stops before Pi can summarize', async t => {
   const notices = [];
   const f = await fixture(t, codex, { rejectSecondCut: rejected, ui: { notify: message => notices.push(message) } });
-  await f.session.compact();
-  f.sm.appendMessage(user('After first cut'));
-  f.sm.appendMessage(assistant(codex, 'Another answer. '.repeat(24)));
+  await prepareSecondCut(f, codex);
   await assert.rejects(f.session.compact(), /cancelled/i);
   assert.match(notices.at(-1), /invalid_encrypted_content/);
   await assert.rejects(f.session.compact('only files'), /cancelled/i);

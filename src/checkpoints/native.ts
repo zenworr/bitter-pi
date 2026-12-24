@@ -336,6 +336,8 @@ export async function compact(
   let item: Item | undefined;
   let block: Block | undefined;
   let blockIndex: number | undefined;
+  let prepared = false;
+  let status: number | undefined;
   let inserted: ReturnType<typeof restore> = undefined;
   const prefix = pi.getSettings().images?.blockImages ? messages.map(withoutImages) : messages;
   const earlier = previous && 'item' in previous.window ? previous.window.users : [];
@@ -346,14 +348,20 @@ export async function compact(
   const result = await request(pi, op, ctx, model, convertToLlm(prefix), {
     reasoning: ctx.thinkingLevel === 'off' ? undefined : ctx.thinkingLevel,
     sessionId: ctx.sessionManager.getSessionId(),
+    onResponse(response) {
+      status = response.status;
+    },
     onPayload(payload) {
       const body = payload as Request;
       inserted = restore(ctx, payload, model, previous);
       if (inserted === false) throw new Error('Missing checkpoint position');
       if (body.messages) addCompactionBeta(body);
-      if (body.frames || body.messages) return { ...body, compaction: { type: 'summarize' } };
-      if (!body.input) throw new Error('Missing Responses input');
-      return { ...body, input: [...body.input, { type: 'compaction_trigger' }] };
+      let requestBody;
+      if (body.frames || body.messages) requestBody = { ...body, compaction: { type: 'summarize' } };
+      else if (body.input) requestBody = { ...body, input: [...body.input, { type: 'compaction_trigger' }] };
+      else throw new Error('Missing Responses input');
+      prepared = true;
+      return requestBody;
     },
     onProviderStreamEvent(data) {
       const { type, response, index, content_block, delta } = data as {
@@ -379,11 +387,18 @@ export async function compact(
       if (response?.status === 'completed' && response.output?.length === 1) item = response.output[0];
     },
   });
-  if (billingStop(result)) throw new Error(result.errorMessage);
+  // Use the reported HTTP status, not guesses about account access from error prose.
+  if (billingStop(result) || status === 401 || status === 402)
+    throw new Error(result.errorMessage || `HTTP ${status}`);
   const routed = result.responseModel !== undefined && result.responseModel !== model.id;
-  if (inserted && rejected(result, inserted)) return { rejected: result.errorMessage! };
-  if (result.stopReason === 'aborted' || (result.stopReason === 'error' && result.rawStopReason !== 'compaction'))
-    throw new Error(result.errorMessage || `Provider returned ${result.stopReason}`);
+  if (result.stopReason === 'aborted') throw new Error(result.errorMessage || 'Provider returned aborted');
+  if (result.stopReason === 'error' && result.rawStopReason !== 'compaction') {
+    const failed = result.errorMessage || (status ? `HTTP ${status}` : 'Provider returned error');
+    // Pi also returns errors for missing credentials and local payload validation failures.
+    if (!prepared || routed) throw new Error(failed);
+    if (inserted && rejected(result, inserted)) return { rejected: result.errorMessage! };
+    return { failed };
+  }
   if (routed) return { routed: `Compaction answered by ${result.responseModel} instead of ${model.id}` };
   const native = route(model);
   // Pi 1.10 reports Anthropic's compaction stop reason as an error.
