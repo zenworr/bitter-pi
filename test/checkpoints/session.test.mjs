@@ -15,6 +15,7 @@ import {
   SessionManager,
   SettingsManager,
 } from '@earendil-works/pi-coding-agent';
+import checkpoints from '../../extensions/checkpoints.ts';
 import { deferred, route } from '../../src/checkpoints/native.ts';
 
 const codex = { ...getBuiltinModel('openai-codex', 'gpt-6-luna'), contextWindow: 10000 };
@@ -205,8 +206,10 @@ async function fixture(t, model, options = {}) {
       noPromptTemplates: true,
       noContextFiles: true,
       systemPromptOverride: () => 'Synthetic test.',
-      additionalExtensionPaths: ['checkpoints', options.agentHistory ? 'agents' : 'history'].map(name => join(import.meta.dirname, '../../extensions/', name + '.ts')),
+      additionalExtensionPaths: ['checkpoints', options.agentHistory ? 'agents' : 'history']
+        .slice(options.beforeCheckpoints ? 1 : 0).map(name => join(import.meta.dirname, '../../extensions/', name + '.ts')),
       extensionFactories: [
+        ...(options.beforeCheckpoints ? [options.beforeCheckpoints, checkpoints] : []),
         ...(options.codeOnly ? [createCodemodeExtension({ models: false })] : []),
         (pi) => {
           pi.events.on('bitter-pi:checkpoints:changed', data => events.push(data));
@@ -1319,6 +1322,31 @@ test('a failed text retry with a steer does not trigger another checkpoint retry
   assert.equal(f.sent.length, 3);
   assert.doesNotMatch(JSON.stringify(f.sent[2]), /signed-test/);
 });
+
+for (const model of [codex, claude]) {
+  test(`${model.provider}: an earlier message_end clone preserves rejection handling`, async t => {
+    const f = await fixture(t, model, {
+      beforeCheckpoints: pi => {
+        pi.on('message_end', ({ message }) => ({ message: { ...message } }));
+      },
+      answer(m, _, n) {
+        if (n > 1) return assistant(m, 'Recovered');
+        if (model === codex) void f.session.steer('Queued note');
+        return failure(m, model === codex ? rejected : lostBlock);
+      },
+    });
+    await f.session.compact();
+    await f.session.prompt('Resume.');
+    assert.equal(f.sent.length, model === codex ? 1 : 2);
+    assert.match(JSON.stringify(f.sent[0]), model === codex ? /encrypted-test/ : /signed-test/);
+    if (model === claude) {
+      assert.match(JSON.stringify(f.sent[1]), /portable handoff/);
+      assert.doesNotMatch(JSON.stringify(f.sent[1]), /signed-test/);
+    }
+    const reopened = await f.reopen(model);
+    assert(reopened.sessionManager.getBranch().some(e => e.customType === 'native-compaction:rejected'));
+  });
+}
 
 for (const [model, mode, replacement] of [
   [claude, 'success', assistant(claude, 'Replacement answer')],
