@@ -102,7 +102,7 @@ These events fire once per successful call, just before the tool returns. Failed
 
 Manual `/compact` and automatic compaction send nothing. Use Pi’s `session_compact` for those.
 
-`compact` ends the current run, so Pi fires `agent_settled` before compaction and again after the resumed run. To report completion only once:
+`compact` ends the current run, so Pi fires `agent_settled` before the resumed run starts and again after it finishes. To report completion only once:
 
 1. Remember when `agent_settled` fires, and forget it on `agent_start`.
 2. On both `agent_settled` and `session:continuation`, request [`session:status`](#requests).
