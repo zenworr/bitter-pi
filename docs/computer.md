@@ -20,6 +20,8 @@ npx --allow-git=root github:zenworr/bitter-pi computer
 
 You need a Wayland session on KDE Plasma or GNOME, with system Python 3.13 or later. The [helper](../computer/kde/README.md) is included, with no build, AppImage or FUSE needed.
 
+Opening Bitter Computer adds it to your app launcher and installs its taskbar icon. You don’t have to turn on access for this.
+
 Setup checks dependencies before installing or updating and if opening fails. It reports problems in Pi or the terminal where you ran it. For missing components reported later, see the [Linux requirements](../computer/kde/README.md#requirements). GNOME has [input limitations](#screens-and-input).
 
 ### macOS (experimental)
@@ -67,8 +69,6 @@ The **Desktop access** switch in Bitter Computer starts **Off**. Under **Allow a
 3. Wait for Bitter Computer to show **On**. It also shows how many screens you’re sharing and whether you’ve allowed pointer or keyboard input.
 
 Optional: if you want Pi to find controls by name, choose **Enable accessibility** if offered. This affects the whole desktop and stays on after sharing stops. [Accessibility actions](#accessibility) work separately from screen sharing.
-
-The first time you turn on access, the helper installs a launcher entry and icon so the desktop can identify it.
 
 ### Turn on access on macOS
 
