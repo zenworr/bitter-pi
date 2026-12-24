@@ -84,13 +84,16 @@ export function registerCompact(pi: ExtensionAPI) {
   // ambiguous, consume it rather than submitting control text as a user prompt.
   // Real input supersedes it even if preflight fails before turn_start.
   pi.on('input', event => {
-    if (!queued) return;
-    end();
+    // A previous cut's command can arrive after a replacement cut has already
+    // ended. Never turn ambiguous extension control text into a model prompt.
     if (event.source === 'extension' && event.text === `/${dispatch}`) {
+      if (!queued) return { action: 'handled' };
+      end();
       queued = false;
       finish();
       return { action: 'handled' };
     }
+    if (queued) end();
   });
   pi.registerCommand(dispatch, {
     description: 'Internal: deliver a pending compaction result if not superseded.',

@@ -85,6 +85,26 @@ for (const action of ['tree', 'switch', 'fork']) {
   }
 }
 
+for (const bound of [false, true]) {
+  for (const at of ['session_compact', 'agent_settled']) {
+    test(`duplicate command at ${at} during superseding cut (bound: ${bound})`, async t => {
+      const revision = 'New evidence. '.repeat(150);
+      const f = await fixture(t, {
+        bound, replies: [batch(compact()), batch(compact())],
+        after: [pi => {
+          pi.on('session_compact', () => { if (f.cuts.length === 1) pi.sendUserMessage(revision); });
+          pi.on(at, () => { if (f.cuts.length === 2) pi.registerCommand(command, { async handler() {} }); });
+        }],
+      });
+      await f.run();
+      assert.equal(f.cuts.length, 2);
+      assert.deepEqual(f.chats.slice(1).map(lastInput), [revision]);
+      assert.equal(f.continuations.length, 0);
+      f.check('cancelled', 'cancelled');
+    });
+  }
+}
+
 for (const at of ['before', 'session_compact', 'agent_settled', 'superseded']) {
   test(`duplicate command: ${at}`, async t => {
     const f = await fixture(t, { after: [pi => {
