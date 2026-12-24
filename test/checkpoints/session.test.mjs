@@ -921,13 +921,14 @@ test('instruction and failed native fallback give Pi the previous text, not a pl
 
 const summarizing = 'Summarizing native checkpoint…';
 
-for (const outcome of ['incomplete', 'cancelled']) {
+for (const outcome of ['incomplete', 'cancelled', 'model switch']) {
   test(`pre-prompt handoff: ${outcome} does not cause a second attempt`, async (t) => {
-    const working = [];
+    const working = [], notices = [];
     const f = await fixture(t, codex, {
-      ui: { setWorkingMessage: (message) => working.push(message), notify() {} },
-      handoff(m) {
-        if (outcome === 'cancelled') next.abortCompaction();
+      ui: { setWorkingMessage: message => working.push(message), notify: message => notices.push(message) },
+      async handoff(m) {
+        if (outcome === 'model switch' && f.handoffs.length === 1) await next.setModel(anthropic);
+        else if (outcome === 'cancelled') next.abortCompaction();
         else return { ...assistant(m, 'partial'), stopReason: 'length' };
       },
     });
@@ -941,9 +942,10 @@ for (const outcome of ['incomplete', 'cancelled']) {
     });
     await next.prompt('Switch.');
     assert.deepEqual(starts, ['threshold']);
-    assert.deepEqual(working, [summarizing, undefined]);
     assert.equal(f.handoffs.length, 1);
     assert.equal(f.sent.length, 0);
+    assert.deepEqual(working, [summarizing, undefined]);
+    if (outcome === 'model switch') assert.deepEqual(notices, []);
   });
 }
 
@@ -1324,10 +1326,13 @@ test('a failed text retry with a steer does not trigger another checkpoint retry
 });
 
 for (const model of [codex, claude]) {
-  test(`${model.provider}: an earlier message_end clone preserves rejection handling`, async t => {
+  test(`${model.provider}: an earlier message_end clone and turn_end note preserve rejection handling`, async t => {
     const f = await fixture(t, model, {
       beforeCheckpoints: pi => {
         pi.on('message_end', ({ message }) => ({ message: { ...message } }));
+        pi.on('turn_end', ({ entries, outcome }) => outcome === 'error' ? {
+          entries: [...entries, { type: 'custom_message', customType: 'note', content: 'note', display: false }],
+        } : undefined);
       },
       answer(m, _, n) {
         if (n > 1) return assistant(m, 'Recovered');
@@ -1344,6 +1349,7 @@ for (const model of [codex, claude]) {
       assert.doesNotMatch(JSON.stringify(f.sent[1]), /signed-test/);
     }
     const reopened = await f.reopen(model);
+    assert(reopened.sessionManager.getBranch().some(e => e.customType === 'note'));
     assert(reopened.sessionManager.getBranch().some(e => e.customType === 'native-compaction:rejected'));
   });
 }
@@ -1683,7 +1689,11 @@ test('a prepended message does not hide the checkpoint', async (t) => {
 
 for (const prior of [false, true]) {
   test(`virtual threshold compaction before the request preserves the turn (encrypted: ${prior})`, async t => {
-    const f = await fixture(t, codex);
+    const f = await fixture(t, codex, {
+      beforeCheckpoints: pi => {
+        pi.on('session_compact', () => pi.appendEntry('cut-observed', {}));
+      },
+    });
     if (prior) {
       await f.session.compact();
       await f.session.prompt('More history.');
@@ -1692,7 +1702,9 @@ for (const prior of [false, true]) {
     await f.session.setModel({ ...codex, provider: 'virtual', api: 'pi-virtual', contextWindow: 0 });
     await f.session.prompt('Current prompt. '.repeat(260));
     assert.equal(f.handoffs.length, Number(prior));
-    assert.equal(getLatestCompactionEntry(f.sm.getBranch())?.summary, 'new response');
+    const cut = getLatestCompactionEntry(f.sm.getBranch());
+    assert.equal(cut?.summary, 'new response');
+    assert(f.sm.getBranch().some(e => e.parentId === cut.id && e.customType === 'cut-observed'));
     assert.equal(f.session.messages.at(-1).stopReason, 'stop');
     assert.match(JSON.stringify(f.sent.at(-1)), /Current prompt/);
   });
