@@ -1,6 +1,6 @@
 // A run can end while the tool is still creating its private directory.
 import assert from 'node:assert/strict';
-import { once } from 'node:events';
+import { errorMonitor, once } from 'node:events';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
@@ -153,6 +153,19 @@ test('a malformed peer does not publish an export or emit success', async () => 
     return true;
   });
   assert.deepEqual(readdirSync(cache).filter(name => name.startsWith('read-')), []);
+  assert.deepEqual(exported, []);
+});
+
+test('cancellation while a worker error is queued leaves the error handled', async () => {
+  const { cache, execute, exported } = load('queued-error');
+  mkdirSync(cache, { recursive: true });
+  writeFileSync(join(cache, 'peer.jsonl'), 'incomplete');
+  const abort = new AbortController();
+  const started = once(process, 'worker');
+  const pending = assert.rejects(execute(abort.signal), { name: 'AbortError' });
+  const [worker] = await started;
+  worker.once(errorMonitor, () => abort.abort()); // Cancel immediately before dispatch.
+  await pending;
   assert.deepEqual(exported, []);
 });
 
