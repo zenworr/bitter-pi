@@ -14,6 +14,20 @@ export interface Status {
   visibleCount: number;
 }
 
+export interface JobStart {
+  sessionId: string;
+  id: string;
+  kind: 'bash' | 'javascript';
+  parentId: string;
+  parentInvocation?: number;
+}
+
+export interface JobEnd extends JobStart {
+  reason: JobReason;
+  exitCode: number | null;
+  signal: NodeJS.Signals | null;
+}
+
 export interface StatusRequest {
   sessionId: string;
   respond: (snapshot: Status) => void;

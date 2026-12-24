@@ -242,3 +242,30 @@ it.each([false, true])('never starts queued inference on a different branch (que
   const {id}=JSON.parse(resumed.result);
   expect(await collect(parent,id)).toMatchObject({reason:'completed',output:expect.stringContaining('proof')});
 });
+
+posix('a subagent’s jobs report to the root bus with the resumed invocation that launched them', async () => {
+  const eventBus = createEventBus();
+  const events: { phase: string; data: any }[] = [];
+  for (const phase of ['agents:start', 'agents:end', 'jobs:start', 'jobs:end'])
+    eventBus.on(`bitter-pi:${phase}`, data => { events.push({ phase, data }); });
+  const { parentSession: parent } = await runPrintMode({ eventBus, extensionPaths: [jobs], respond(ctx) {
+    if (!isSubagentContext(ctx)) return 'parent';
+    const last = ctx.messages.at(-1)!;
+    if (last.role !== 'toolResult') return fauxToolCall('job_run', { command: 'exit 3' });
+    return last.toolName === 'job_run' ? poll(contentText(last.content)) : 'done';
+  } });
+  const sessionId = parent.sessionManager.getSessionId();
+  const task = { prompt: 'work', description: 'work' };
+  const { id } = await start(parent, { ...task, subagent_type: 'general-purpose' });
+  expect(await collect(parent, id)).toMatchObject({ state: 'completed' });
+  await start(parent, { ...task, resume: id });
+  expect(await collect(parent, id)).toMatchObject({ state: 'completed' });
+  for (const [i, invocation] of [1, 2].entries()) {
+    const run = events.slice(i * 4, i * 4 + 4);
+    expect(run.map(e => e.phase)).toEqual(['agents:start', 'jobs:start', 'jobs:end', 'agents:end']);
+    const job = { sessionId, id: run[1].data.id, kind: 'bash', parentId: id, parentInvocation: invocation };
+    expect(run[1].data).toStrictEqual(job);
+    expect(run[2].data).toStrictEqual({ ...job, reason: 'exit', exitCode: 3, signal: null });
+  }
+  expect(events).toHaveLength(8);
+});
