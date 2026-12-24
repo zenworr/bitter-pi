@@ -62,7 +62,7 @@ async function worker(t) {
     },
   };
   const popup = { id: runtime.id, url: runtime.getURL('popup.html') };
-  const send = (action, ms) => new Promise((resolve) => runtime.onMessage.fire({ action, ms }, popup, resolve));
+  const send = (action, ms, until) => new Promise((resolve) => runtime.onMessage.fire({ action, ms, until }, popup, resolve));
   const start = () => import(`../../src/browser/extension/switch.js?worker=${++generation}`);
   await start();
   await runtime.onInstalled.fire({ reason: 'update' });
@@ -173,7 +173,7 @@ test('channels subscribe independently and share the attachment across grant ren
     [1, paused],
   ]);
   await port.request(subscribe, 2, 2);
-  assert.deepEqual(await send('on', 5000), { status: 'on', until: 15000 });
+  assert.deepEqual(await send('renew', 5000, 11000), { status: 'on', until: 15000 });
   t.mock.timers.tick(1000);
   assert.equal(stored.debugUntil, 15000);
   assert.equal(ports.length, 1);
@@ -360,4 +360,71 @@ test('a delayed clear failure cannot remove a newer grant', async (t) => {
   await setImmediate();
   assert.equal(stored.debugUntil, 15000);
   assert.deepEqual(await send('get'), { status: 'on', until: 15000 });
+});
+
+test('Chrome Cancel revokes access and a stale popup cannot renew it', async (t) => {
+  const { send, ports, stored, attached, local } = await worker(t);
+  await send('on', -1);
+  const [port] = ports;
+  await port.onMessage.fire({ ready: 4 });
+  await port.request(subscribe);
+  const saving = Promise.withResolvers();
+  const set = local.set;
+  local.set = (obj) => obj.debugUntil ? saving.promise : set(obj);
+  const renewal = send('renew', 5000, -1);
+  await setImmediate();
+  chrome.debugger.onDetach.fire(target, 'canceled_by_user');
+  assert.equal(port.closed, true);
+  assert.equal(stored.debugUntil, 0);
+  saving.reject(Error('write failed'));
+  assert.deepEqual(await renewal, off);
+  assert.deepEqual(await send('renew', 5000, -1), off);
+  await port.request(subscribe);
+  assert.deepEqual(attached, [target]);
+  assert.equal(ports.length, 1);
+});
+
+test('renewal requires the same unexpired grant, even after sleep', async (t) => {
+  const { send, ports, stored } = await worker(t);
+  await send('on', 5000);
+  await ports[0].onMessage.fire({ ready: 4 });
+  assert.deepEqual(await send('renew', -1, 12000), { status: 'on', until: 15000 });
+  t.mock.timers.setTime(15000);
+  assert.deepEqual(await send('renew', -1, 15000), off);
+  assert.equal(stored.debugUntil, 0);
+});
+
+test('a renewal cannot revive a grant that expired while saving', async t => {
+  const { send, ports, local, stored } = await worker(t);
+  await send('on', 5000);
+  await ports[0].onMessage.fire({ ready: 4 });
+  const writing = Promise.withResolvers();
+  const set = local.set;
+  local.set = (obj) => obj.debugUntil ? writing.promise : set(obj);
+  const renewal = send('renew', -1, 15000);
+  await setImmediate();
+  t.mock.timers.setTime(15000);
+  writing.resolve();
+  assert.deepEqual(await renewal, off);
+  assert.equal(stored.debugUntil, 0);
+  assert.equal(ports[0].closed, true);
+});
+
+test('a rejected grant only affects its own revision and reports storage failure', async (t) => {
+  const { send, ports, local, stored } = await worker(t);
+  const set = local.set;
+  const write = Promise.withResolvers();
+  local.set = (obj) => obj.debugUntil === -1 ? write.promise : set(obj);
+  const pending = send('on', -1);
+  await send('off');
+  await send('on', 5000);
+  await ports[0].onMessage.fire({ ready: 4 });
+  write.reject(Error('write failed'));
+  assert.deepEqual(await pending, { status: 'on', until: 15000 });
+  assert.equal(stored.debugUntil, 15000);
+  assert.equal(ports[0].closed, undefined);
+  await send('off');
+  assert.deepEqual(await send('on', -1), { status: 'saveError', until: 0 });
+  assert.equal(stored.debugUntil, 0);
+  assert.equal(ports.length, 1);
 });

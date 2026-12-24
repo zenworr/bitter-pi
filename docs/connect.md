@@ -31,6 +31,6 @@ On the Pi host, the command links each default path to a private forwarded socke
 
 ## If Pi can’t connect
 
-- **Disconnected or `EPIPE`:** Check the desktop switch. While access is off, SSH can accept a connection but find no helper listening.
+- **Disconnected:** Check the desktop switch. While access is off, SSH can accept a connection but find no helper listening. If a connection breaks during a command, the action may already have taken effect.
 - **Path already in use:** The command leaves existing paths alone, even stale sockets. It also skips a tool’s default path if a desktop helper has left its lock file there, even when switched off. Run the printed command on the Pi host to start Pi with every requested tool pointed at this connection, even if you previously set a different socket. The paths last for this connection only.
-- **Network drop:** The server removes this connection’s links once it notices the disconnect. If you reconnect sooner, use the printed override or reconnect again after the old link disappears.
+- **Network drop:** The server removes this connection’s links once it notices the disconnect. If you reconnect sooner, Pi can still reach the old desktop. The new connection won’t take over, even after the old link disappears. Use the printed command or disconnect and reconnect once the old link is gone.

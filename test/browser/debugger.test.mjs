@@ -11,7 +11,6 @@ async function fixture(t) {
   const detached = [];
   const api = {
     onEvent: { addListener: (fn) => (api.event = fn) },
-    onDetach: { addListener: (fn) => (api.onDetached = fn) },
     getTargets: async () => targets,
     attach: async (target) => attached.push(target),
     detach: async (target) => detached.push(target),
@@ -24,7 +23,7 @@ async function fixture(t) {
     windows: { get: async (...args) => args, getAll: async () => [] },
     debugger: api,
   };
-  const { run, disconnect } = await import(`../../src/browser/extension/debugger.js?${encodeURIComponent(t.name)}`);
+  const { run, disconnect, onDetach } = await import(`../../src/browser/extension/debugger.js?${encodeURIComponent(t.name)}`);
   function client() {
     const events = [];
     let active = true;
@@ -38,7 +37,7 @@ async function fixture(t) {
       },
     };
   }
-  return { ...client(), client, disconnect, api, attached, detached };
+  return { ...client(), client, disconnect, onDetach, api, attached, detached };
 }
 
 test('arbitrary debugger commands preserve child sessions and nested parameters', async (t) => {
@@ -142,14 +141,14 @@ test('aliased subscribers share an attachment but disconnect independently', asy
 });
 
 test('Chrome onDetach notifies listeners and clears both aliases and subscriptions', async (t) => {
-  const { send, events, api, attached } = await fixture(t);
+  const { send, events, api, attached, onDetach } = await fixture(t);
   await send({ ...page, method: 'debugger.events' });
-  api.onDetached(tab, 'canceled_by_user');
+  onDetach(tab, 'target_closed');
   await send({ ...page, method: 'Runtime.enable' });
   await send({ ...tab, method: 'Debugger.enable' });
   api.event(tab, 'Debugger.paused', {});
   assert.deepEqual(attached, [page, page]);
-  assert.deepEqual(events, [{ ...page, method: 'debugger.onDetach', params: { reason: 'canceled_by_user' } }]);
+  assert.deepEqual(events, [{ ...page, method: 'debugger.onDetach', params: { reason: 'target_closed' } }]);
 });
 
 test('closing during discovery prevents a late attachment', async (t) => {
@@ -246,10 +245,17 @@ test('failed explicit detach preserves the subscription and can be retried throu
   const { api, send, events, attached } = await fixture(t);
   await send(subscribe);
   const detach = api.detach;
-  api.detach = async () => { throw Error('Detach failed'); };
-  await assert.rejects(send({ ...page, method: 'debugger.detach' }), /Detach failed/);
-  api.event(tab, 'Page.loadEventFired', {});
-  assert.deepEqual(events, [{ ...tab, method: 'Page.loadEventFired', params: {} }]);
+  const result = Promise.withResolvers();
+  api.detach = () => result.promise;
+  const tick = (i) => api.event(tab, 'Fixture.tick', { i });
+  tick(1);
+  const pending = send({ ...page, method: 'debugger.detach' });
+  await Promise.resolve();
+  tick(2);
+  result.reject(Error('Detach failed'));
+  await assert.rejects(pending, /Detach failed/);
+  tick(3);
+  assert.deepEqual(events.map((e) => e.params.i), [1, 2, 3]);
   api.detach = detach;
   await send({ ...tab, method: 'debugger.detach' });
   assert.equal(events.at(-1).method, 'debugger.onDetach');
@@ -267,3 +273,23 @@ test('commands preserve subscriptions without subscribing other users', async (t
   assert.deepEqual(events, [{ ...tab, method: 'Fixture.tick', params: {} }]);
   assert.deepEqual(other.events, []);
 });
+
+for (const reason of ['last client', 'Off']) {
+  test(`${reason} detach failure keeps aliases but releases old subscribers`, async (t) => {
+    const { api, send, close, disconnect, client, events, attached } = await fixture(t);
+    const error = Error('Detach failed');
+    const report = t.mock.method(console, 'error', () => {});
+    await send(subscribe);
+    api.detach = async () => { throw error; };
+    if (reason === 'Off') disconnect();
+    else close();
+    await new Promise(setImmediate);
+    const next = client();
+    assert.deepEqual(await next.send({ ...page, method: 'debugger.events' }), tab);
+    assert.deepEqual(attached, [tab]);
+    api.event(tab, 'Fixture.tick', {});
+    assert.deepEqual(events, []);
+    assert.equal(next.events.length, 1);
+    assert.deepEqual(report.mock.calls.map((c) => c.arguments), [[error]]);
+  });
+}

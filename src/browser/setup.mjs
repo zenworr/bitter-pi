@@ -83,8 +83,14 @@ export async function run(args) {
   for (const file of ['extension', 'bitter-browser']) {
     cpSync(join(source, file), join(install, file), {
       recursive: true,
-      filter(_, dest) {
-        if (lstatSync(dest, { throwIfNoEntry: false })?.isSymbolicLink()) throw Error('Not replacing a link: ' + dest);
+      filter(src, dest) {
+        const existing = lstatSync(dest, { throwIfNoEntry: false });
+        if (existing?.isSymbolicLink()) throw Error('Not replacing a link: ' + dest);
+        // Don't inherit read-only package directory modes. Repair earlier copies too.
+        if (statSync(src).isDirectory()) {
+          if (!existing) mkdirSync(dest, { recursive: true });
+          else if (existing.isDirectory() && !(existing.mode & 0o200)) chmodSync(dest, existing.mode | 0o200);
+        }
         return true;
       },
     });

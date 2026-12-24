@@ -40,7 +40,12 @@ class Registration(unittest.TestCase):
         copy = self.profile / HOST.name
         shutil.copyfile(HOST, copy)
         subprocess.run([sys.executable, copy, "register", self.profile], capture_output=True, check=True)
-        first = json.loads(self.target.read_text())
+        original = self.target.read_bytes()
+        first = json.loads(original)
+        duplicate = subprocess.run(self.register, capture_output=True, text=True)
+        self.assertNotEqual(duplicate.returncode, 0)
+        self.assertIn("Registration already exists", duplicate.stderr)
+        self.assertEqual(self.target.read_bytes(), original)
         copy.unlink()
         subprocess.run(self.register, capture_output=True, check=True)
         second = json.loads(self.target.read_text())
@@ -75,6 +80,76 @@ class Registration(unittest.TestCase):
         self.assertNotEqual(proc.returncode, 0)
         self.assertEqual(proc.stderr.strip(), f"Browser data directory not found: {missing}")
         self.assertFalse(missing.exists())
+
+
+class SocketPath(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(dir="/tmp")
+        self.addCleanup(temp.cleanup)
+        self.env = {"HOME": temp.name, "XDG_RUNTIME_DIR": temp.name}
+        runtime = Path(temp.name)
+        if sys.platform == "darwin":
+            runtime /= "Library/Caches"
+        self.path = runtime / "bitter-browser/control.sock"
+        self.path.parent.mkdir(parents=True)
+        self.command = [sys.executable, HOST, "chrome-extension://fixture/"]
+
+    def launch(self):
+        return subprocess.run(self.command, env=self.env, input=b"", capture_output=True, timeout=3)
+
+    def test_refuses_regular_file_and_unrelated_link(self):
+        self.path.write_text("mine")
+        self.assertNotEqual(self.launch().returncode, 0)
+        self.assertEqual(self.path.read_text(), "mine")
+        other = self.path.rename(self.path.with_name("other"))
+        self.path.symlink_to(other)
+        self.assertNotEqual(self.launch().returncode, 0)
+        self.assertTrue(self.path.is_symlink())
+
+    def test_recovers_stale_socket_but_not_listener(self):
+        with socket.socket(socket.AF_UNIX) as other:
+            other.bind(str(self.path))
+            other.listen()
+            before = self.path.stat()
+            self.assertNotEqual(self.launch().returncode, 0)
+            self.assertTrue(os.path.samestat(before, self.path.stat()))
+        self.launch().check_returncode()
+        self.assertFalse(self.path.exists())
+
+    def test_local_helper_can_replace_connect_forward(self):
+        with tempfile.TemporaryDirectory(dir="/tmp", prefix="bitter-pi.") as forward:
+            target = Path(forward) / "browser/control.sock"
+            target.parent.mkdir()
+            target.write_text("forward")
+            self.path.symlink_to(target)
+            self.launch().check_returncode()
+            self.assertEqual(target.read_text(), "forward")
+        self.assertFalse(self.path.is_symlink())
+        self.assertFalse(self.path.exists())
+
+    def test_second_helper_and_eof_leave_other_paths_alone(self):
+        lock = self.path.with_name("lock")
+        lock.write_text("mine")
+        for replacement in ("file", "link"):
+            with subprocess.Popen(self.command, env=self.env, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as host:
+                self.assertTrue(select.select([host.stdout], [], [], 2)[0])
+                (size,) = struct.unpack("=I", host.stdout.read(4))
+                self.assertEqual(json.loads(host.stdout.read(size)), {"ready": 4})
+                before = self.path.stat()
+                self.assertNotEqual(self.launch().returncode, 0)
+                self.assertTrue(os.path.samestat(before, self.path.stat()))
+                if replacement == "file":
+                    self.path.unlink()
+                    self.path.write_text("replacement")
+                else:
+                    moved = self.path.rename(self.path.with_name("moved"))
+                    self.path.symlink_to(moved)  # stat follows this back to the original socket.
+                after = self.path.lstat()
+                host.communicate(timeout=3)
+            self.assertEqual(host.returncode, 0)
+            self.assertTrue(os.path.samestat(after, self.path.lstat()))
+            self.assertEqual(lock.read_text(), "mine")
+            self.path.unlink()
 
 
 class Host(unittest.TestCase):

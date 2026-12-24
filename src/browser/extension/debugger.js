@@ -22,18 +22,26 @@ function detach(s) {
   }));
 }
 export function disconnect(client) {
-  for (const s of sessions.values()) {
-    if (client) s.subscribers.delete(client);
-    if (!client || (s.clients.delete(client) && !s.clients.size)) detach(s).catch(() => forget(s));
+  for (const [id, s] of sessions) {
+    if (id !== key(s.target)) continue; // Only once per attachment, not per alias.
+    if (client) {
+      s.subscribers.delete(client);
+      if (!s.clients.delete(client) || s.clients.size) continue;
+    } else {
+      s.subscribers.clear();
+      s.clients.clear();
+    }
+    // A failed detach doesn't establish that Chrome released the target.
+    detach(s).catch(console.error);
   }
 }
-chrome.debugger.onDetach.addListener((target, reason) => {
+export function onDetach(target, reason) {
   const s = sessions.get(key(target));
   if (s) forget(s, reason);
-});
+}
 chrome.debugger.onEvent.addListener((source, method, params) => {
   const s = sessions.get(key(source));
-  if (s?.subscribers.size && !s.closing) emit(s, { ...source, method, params });
+  if (s?.subscribers.size) emit(s, { ...source, method, params });
 });
 
 let discovery;

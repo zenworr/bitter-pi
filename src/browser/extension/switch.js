@@ -1,4 +1,4 @@
-import { run, disconnect } from './debugger.js';
+import { run, disconnect, onDetach } from './debugger.js';
 let port, timer;
 let revision = 0;
 // Chromium loads PNGs asynchronously. Keep rapid switch changes in order.
@@ -17,7 +17,7 @@ let until = 0;
 let status = 'off';
 const valid = (t) => t === -1 || (Number.isSafeInteger(t) && t > Date.now());
 const allowed = (p) => p === port && !!p && valid(until);
-async function stop(error = false) {
+async function stop(state = 'off') {
   const current = ++revision;
   clearTimeout(timer);
   const old = port;
@@ -25,8 +25,8 @@ async function stop(error = false) {
   until = 0;
   disconnect();
   old?.disconnect();
-  status = error ? 'error' : 'off';
-  indicate(error ? 'Off — can’t connect' : 'Off');
+  status = state;
+  indicate(state === 'error' ? 'Off — can’t connect' : state === 'saveError' ? 'Off — can’t save duration' : 'Off');
   try {
     await chrome.storage.local.set({ debugUntil: 0 });
   } catch {
@@ -57,7 +57,7 @@ function connect(deadline) {
   const p = (port = chrome.runtime.connectNative('org.bitter_browser.host'));
   p.onDisconnect.addListener(() => {
     void chrome.runtime.lastError;
-    if (port === p) stop(true);
+    if (port === p) stop('error');
   });
   const clients = new Map();
   p.onMessage.addListener(async (m) => {
@@ -67,7 +67,7 @@ function connect(deadline) {
       status = 'on';
       return indicate('On');
     }
-    if (status !== 'on' || !Array.isArray(m)) return stop(true);
+    if (status !== 'on' || !Array.isArray(m)) return stop('error');
     const [channel, request] = m;
     let client = clients.get(channel);
     if (!request) {
@@ -92,7 +92,13 @@ function connect(deadline) {
     }
   });
 }
-const ready = chrome.storage.local.get('debugUntil').then(({ debugUntil }) => connect(debugUntil));
+chrome.debugger.onDetach.addListener((target, reason) => {
+  onDetach(target, reason);
+  if (reason === 'canceled_by_user') stop();
+});
+const ready = chrome.storage.local.get('debugUntil').then(({ debugUntil }) => {
+  if (!revision) return connect(debugUntil);
+});
 chrome.runtime.onStartup.addListener(() => ready);
 chrome.runtime.onInstalled.addListener(() => ready);
 chrome.runtime.onMessage.addListener((m, s, respond) => {
@@ -100,20 +106,24 @@ chrome.runtime.onMessage.addListener((m, s, respond) => {
   ready
     .then(async () => {
       if (m.action === 'off') await stop();
-      if (m.action === 'on') {
+      if (m.action === 'on' || (m.action === 'renew' && m.until === until && valid(until))) {
         const ms = m.ms;
         if (ms !== -1 && (!Number.isSafeInteger(ms) || ms < 1000 || ms > 315360000000))
           throw Error('Invalid duration');
         const deadline = ms === -1 ? -1 : Date.now() + ms;
         const current = ++revision;
-        await chrome.storage.local.set({ debugUntil: deadline });
-        if (revision === current) connect(deadline);
+        try {
+          await chrome.storage.local.set({ debugUntil: deadline });
+        } catch {
+          if (revision === current) await stop('saveError');
+        }
+        if (revision === current && (m.action === 'on' || valid(until))) connect(deadline);
       }
       if (port && !valid(until)) await stop();
       respond({ status, until });
     })
     .catch(async () => {
-      await stop(true);
+      await stop('error');
       respond({ status, until });
     });
   return true;

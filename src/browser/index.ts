@@ -58,11 +58,13 @@ export default function browser(pi: ExtensionAPI) {
   }
   // Parallel direct and nested calls can share an ID. Pi passes tool_call's
   // validated input object to execute; blocked calls need no strong reference.
-  const nestedInputs = new WeakSet<object>();
+  let run: AbortSignal | undefined;
+  const inputs = new WeakMap<object, { run?: AbortSignal; nested: boolean }>();
   pi.on('tool_call', e => {
-    if (e.toolName === 'browser' && e.parentToolCallId !== undefined) nestedInputs.add(e.input);
+    if (e.toolName === 'browser') inputs.set(e.input, { run, nested: e.parentToolCallId !== undefined });
   });
   function cleanup() {
+    run = undefined;
     if (socket) disconnect(Error('Run ended'), 'ended');
     const fd = events, folder = dir;
     dir = events = undefined;
@@ -73,7 +75,10 @@ export default function browser(pi: ExtensionAPI) {
     }
   }
   // A cancelled tool can delay settlement indefinitely. Stop recording on abort.
-  pi.on('agent_start', (_, ctx) => { if (ctx.signal) addAbortListener(ctx.signal, cleanup); });
+  pi.on('agent_start', (_, ctx) => {
+    run = ctx.signal;
+    if (run) addAbortListener(run, cleanup);
+  });
   // Pi can compact after agent_end or inside an earlier agent_settled handler.
   pi.on('agent_end', cleanup);
   pi.on('agent_settled', cleanup);
@@ -164,7 +169,12 @@ export default function browser(pi: ExtensionAPI) {
     parameters,
     outputSchema: Type.Unknown(),
     async execute(_call, args, signal, _update, ctx) {
-      const nested = nestedInputs.delete(args);
+      // A nested tool can supply its own signal and wait in another hook past run cleanup.
+      const input = inputs.get(args);
+      inputs.delete(args);
+      if (input && (!run || input.run !== run || run.aborted)) throw Error('Run ended');
+      const started = run, nested = input?.nested;
+      signal?.throwIfAborted();
       const { file, timeoutMs = 30000, ...request } = args;
       const id = ++sequence;
       const { method, params } = request;
@@ -173,7 +183,6 @@ export default function browser(pi: ExtensionAPI) {
       else {
         const payload = JSON.stringify({ ...request, id }) + '\n';
         if (Buffer.byteLength(payload) > 1024 * 1024) throw Error('Browser request exceeds 1 MiB');
-        signal?.throwIfAborted();
         const reply = Promise.withResolvers<string | Buffer>();
         const timer = timeoutMs ? setTimeout(() => {
           reply.reject(new DOMException(`No reply within ${timeoutMs} ms. The command may still be running.`, 'TimeoutError'));
@@ -191,6 +200,8 @@ export default function browser(pi: ExtensionAPI) {
           pending.delete(id);
         }
       }
+      if (started !== run) throw Error('Run ended. Commands may have run.');
+      signal?.throwIfAborted();
       let output: { path: string } | undefined;
       if (method === 'debugger.events') {
         output = { ...JSON.parse(raw.toString()), path: temp('events.jsonl') };
