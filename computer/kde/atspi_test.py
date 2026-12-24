@@ -124,7 +124,7 @@ class Calls(unittest.TestCase):
         for file in REFERENCE.rglob('*.xml'):
             for interface in ElementTree.parse(file).getroot().iter('interface'):
                 name = interface.get('name').removeprefix(A11Y)
-                if name in atspi.INPUTS:
+                if not name.startswith('Event.'):  # Signals, not calls.
                     found[name] = {method.get('name'): signature for method in interface.findall('method') if (
                         signature := ''.join(arg.get('type') for arg in method.findall('arg')
                                              if arg.get('direction') != 'out'))}
