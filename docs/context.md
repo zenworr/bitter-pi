@@ -12,7 +12,7 @@ For saved sessions, `PI_SESSION_FILE` in Pi’s Bash tool points to the raw sess
 
 With [Agents](agents.md#results-and-transcripts), `history({ id })` retrieves a subagent’s transcript or a parent snapshot shared at launch.
 
-Both calls return `{ path, count }`. `path` points to a read-only JSONL file in chronological order. `count` is the number of rows. The path expires when the run ends. In Code Mode, read the current branch transcript in the same script that requested it.
+Both calls return `{ path, count }`. `path` points to a read-only JSONL file in chronological order. `count` is the number of rows. A direct refresh may append to or replace the file; the previous count covers only the earlier rows. Paths expire when the run settles. In Code Mode, the current branch path expires at script end. Private cached files may remain briefly, or longer after an abrupt exit.
 
 To search user messages without matching the search command itself, filter by role:
 
@@ -24,6 +24,8 @@ return await tools.bash({
 ```
 
 The transcript includes text and structured tool records, not original screenshots or private reasoning blocks. Each row has an `id`, `timestamp` and `role`. Match `toolCall` and `toolResult` rows by `callId`, since calls can finish out of order. A `compaction` row records the method (`native` or `text`) and `tokensBefore`, without the summary or checkpoint contents.
+
+A `branchSummary` row contains the branch summary. Interrupted or failed replies include `stopReason` and, when available, `errorMessage`. Discarded retry attempts are omitted. Bash rows can include `fullOutputPath` or `fullOutputError`.
 
 ## Session
 
@@ -52,7 +54,7 @@ Totals include input, output, cache reads, cache writes and estimated cost in US
 - **Direct** includes the main agent’s calls, reported tool usage, summaries and compactions. Explicit model and tool usage from [JavaScript jobs](jobs.md#javascript-and-mcp) also counts here.
 - **Agents** includes subagents launched directly or from jobs. Each subagent reports its own usage at the end of each run, including failed, cancelled and timed-out runs. Resumes add only new usage. See [agent usage settings](agents.md#usage-and-cost).
 
-Pi records usage when work finishes. For inactive branches, Pi keeps those records in memory until you return to the branch. Closing or reloading Pi first discards the pending records. An abrupt exit can also leave local totals incomplete.
+Pi records usage when work finishes. For inactive branches, Pi keeps those records in memory until you return to the branch. Closing or reloading Pi first discards the pending records. Totals can also be incomplete after an abrupt exit or when Pi does not record usage for a failed or cancelled text summary.
 
 A dash indicates missing data. Zero means Pi recorded no cost.
 
@@ -66,18 +68,20 @@ Use `/compact` to compact manually. Only the user can supply summary instruction
 /compact Preserve the build commands and unresolved errors.
 ```
 
-The model can request compaction with `compact()`. It must call the tool alone, outside Code Mode. Pi compacts at the end of the turn and lets the model continue once, even if compaction failed. Pi may not continue automatically if you cancel, send another message or switch sessions or branches.
+The model can request compaction with `compact()`. It must call the tool alone, outside Code Mode. Pi normally lets the model continue once after the cut, including after a summary error. Queued steering and follow-up messages are handled when it resumes. Cancellation, a new prompt, a completed session or branch switch, or an extension refusing the cut can prevent continuation. If an extension refuses a cut, Pi 1.11 can exit print mode successfully without a final answer.
 
 ## Checkpoints
 
-The Checkpoints extension uses the provider’s native compaction format when available. It applies to automatic compaction, `/compact` and `compact()`. Custom instructions on `/compact` always request a text summary.
+The Checkpoints extension uses the provider’s native compaction format when available. It applies at the automatic threshold, on `/compact` and on `compact()`. Custom instructions, context overflow and truncated-response recovery use text summaries instead. An encrypted checkpoint may require a separate request for readable text first.
 
 | Provider | API key | Subscription |
 | --- | --- | --- |
 | OpenAI | Responses API (`openai`) | ChatGPT sign-in (`openai`) or Codex (`openai-codex`). |
 | Anthropic | Messages API (`anthropic`) | Claude Code provider (`claude-code`) with signed compaction support, such as [pi-claude-code](https://github.com/zenworr/pi-claude-code). |
 
-An OpenAI checkpoint contains encrypted conversation state. The extension also keeps recent user prompts from the compacted portion as plain text. Pi summaries, notices and agent mail go into the compaction request but are not saved as prompts.
+An OpenAI checkpoint contains encrypted conversation state. The extension also keeps recent user prompts from the compacted portion as plain text. It stops at the most recent prompt containing an image, excluding that prompt and all older ones. Pi summaries, notices and agent mail go into the compaction request but are not saved as prompts.
+
+If the provider returns an ordinary answer instead of a checkpoint, Pi can make another request for a text summary. A failed native request stops compaction rather than starting more paid requests. To request text directly, use `/compact` with instructions.
 
 The installed Claude Code provider handles signing. If it lacks signed compaction support, Pi uses text summaries.
 
@@ -85,12 +89,20 @@ The installed Claude Code provider handles signing. If it lacks signed compactio
 
 Keep Checkpoints enabled when reopening a session that uses an encrypted OpenAI checkpoint. Without the extension, Pi may see only a placeholder instead of the earlier conversation.
 
-If the next model can’t read the checkpoint and no text summary is available, Pi makes a separate request to the original model for one. That request requires access to the original provider, API, base URL and model. If it fails, Pi stops the chat or compaction and shows the provider’s error when available.
+If the next model can’t read the checkpoint and no text summary is available, Pi makes a separate request to the original model for one. That request requires access to the original provider, API, base URL and model. If it fails, Pi stops the chat or compaction. In interactive sessions, Checkpoints shows the provider’s error when available.
 
-If a provider rejects a checkpoint, Pi can retry the failed request once with a saved text summary. Without a readable summary, Pi stops the request. Use `/tree` to resume from a point before the compaction.
+When a provider specifically rejects a checkpoint, Pi can retry the failed request once with a saved text summary. It won’t do this if the rejection could refer to other encrypted content in the request. Without a readable summary, Pi stops the request. Use `/tree` to resume from a point before the compaction.
+
+### Integration limits
+
+Checkpoints builds compaction requests from the saved branch. Filters that only change an outgoing chat request do not remove that content from compaction or replay. Extensions that only observe `session_before_compact` should return nothing: in Pi 1.11, even `{ cancel: false }` can replace an earlier result and leave the text summarizer with a placeholder.
+
+With Pi 1.11, keep the same Codex WebSocket endpoint throughout a session. Switching endpoints can reuse the previous connection, and cancelling a request does not guarantee it wasn’t sent.
 
 ## Store
 
 Pi’s Code Mode saves values across scripts on the same branch with `store(key, value)` and retrieves them with `load(key)`. Values survive compaction and resume.
 
-The Store extension adds `await tools.store_keys()` inside Code Mode. It returns an array of `{ key, chars }` without loading the values into context. `chars` adds the JavaScript string lengths of the key and its JSON-encoded value, not bytes or tokens. The listing excludes changes made in the current script.
+The Store extension adds `await tools.store_keys()` inside Code Mode. It returns an array of `{ key, chars }` without loading the values into context. `chars` adds the JavaScript string lengths of the key and its JSON-encoded value, not bytes or tokens.
+
+The listing reflects the branch at call time. In contrast, `load(key)` sees the script’s initial snapshot plus its own changes. Writes commit when the script succeeds. Deleting a key with `store(key, undefined)` doesn’t erase earlier records from the session file. If Pi activates `store_keys` directly, it returns the same rows as JSON text.
