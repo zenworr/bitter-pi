@@ -120,7 +120,7 @@ Direct calls automatically return a file path for JSON results over Pi’s outpu
 
 In Pi, `debugger.events` returns a target identifier and the `path` to a live JSONL file. All subscriptions on the connection share this file. `debugger.onDetach` means the debugger detached from a target. If the connection breaks, Pi records `debugger.onDisconnect`. Reconnecting doesn’t restore subscriptions or replay events.
 
-When a run ends or you cancel it, Browser closes the connection and deletes its result and event files. This happens before compaction. If Pi starts another run to retry or continue, it connects again on demand. Text already in the conversation or saved in a job log remains there.
+When a run ends or you cancel it, Browser closes the connection and deletes its result and event files. This happens before manual or end-of-run compaction. Automatic compaction between turns in the same run keeps the connection and files. If Pi starts another run to retry or continue, it connects again on demand. Text already in the conversation or saved in a job log remains there.
 
 The default reply timeout is 30 seconds. Set `timeoutMs` to change it or use `0` to wait indefinitely. Timing out doesn’t cancel the command.
 

@@ -42,8 +42,9 @@ it('loads, reloads and filters the package without a dispatcher', async () => {
           expect(extensions.find(ext => ext.tools.has('agent_run'))!.messageRenderers.has('subagent-notification')).toBe(true);
         }
         expect(extensions.some(ext => ext.commands.has('agents'))).toBe(has('agents'));
-        expect(extensions.filter(ext => ext.handlers.has('session_before_compact')).map(ext => ext.path).sort())
-          .toEqual(['checkpoints'].filter(has).map(name => join(source, entry(name))));
+        // Release held input before Checkpoints can start a provider request.
+        expect(extensions.filter(ext => ext.handlers.has('session_before_compact')).map(ext => ext.path))
+          .toEqual(['computer', 'checkpoints'].filter(has).map(name => join(source, entry(name))));
         expect(tools.get('store_keys')?.definition.exposure).toBe(has('store') ? 'codemode' : undefined);
       }
     }
