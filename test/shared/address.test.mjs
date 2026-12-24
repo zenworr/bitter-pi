@@ -206,6 +206,15 @@ test('a reopened SDK manager gets a usable address even with a long UTF-8 temp p
   assert.deepEqual(await pending, { event: 'ready', message });
 });
 
+test('a removed socket directory does not interrupt shutdown or strand readers', async t => {
+  const f = await fixture(t);
+  const path = await f.address();
+  rmSync(dirname(path), { recursive: true });
+  const waiting = assert.rejects(f.run('wait', { timeout_ms: 1000 }), /disconnected/);
+  await f.session.extensionRunner.emit({ type: 'session_shutdown', reason: 'quit' });
+  await waiting;
+});
+
 test('overlapping sessions share one exit hook and can safely close again after it runs', async () => {
   const { address } = await import('../../src/shared/address.ts');
   const other = await import('../../src/shared/address.ts?reload');
@@ -214,6 +223,7 @@ test('overlapping sessions share one exit hook and can safely close again after 
   try {
     const hooks = process.listeners('exit').filter(fn => !before.includes(fn));
     assert.equal(hooks.length, 1);
+    rmSync(dirname(listeners[0].path), { recursive: true });
     hooks[0]();
     for (const listener of listeners) assert(!existsSync(dirname(listener.path)));
   } finally { for (const listener of listeners) listener.close(); }
