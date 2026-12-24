@@ -11,7 +11,7 @@ final class Input {
         case button(Int, down: Bool?)
         case key(CGKeyCode, down: Bool?)
         case text(String)
-        case scroll(dx: Int32, dy: Int32, unit: CGScrollEventUnit)
+        case scroll(dx: Int32, dy: Int32)
         case wait(milliseconds: Double)
     }
 
@@ -122,9 +122,9 @@ final class Input {
                         uncertain = true
                         try type(character)
                     }
-                case let .scroll(dx, dy, unit):
+                case let .scroll(dx, dy):
                     // Core Graphics counts up and left as positive.
-                    guard let event = CGEvent(scrollWheelEvent2Source: source, units: unit, wheelCount: 2,
+                    guard let event = CGEvent(scrollWheelEvent2Source: source, units: .pixel, wheelCount: 2,
                                               wheel1: -dy, wheel2: -dx, wheel3: 0) else { throw refused }
                     if let position { event.location = position }
                     send(event)
@@ -187,14 +187,8 @@ final class Input {
             }) { throw Failure("No key for control character U+\(String(control.value, radix: 16))") }
             return .text(text)
         case "scroll":
-            if let steps = event["steps"] {
-                try JSON.fields(event, ["type", "steps"])
-                let counts = try JSON.integers(steps, "steps", count: 2)
-                return .scroll(dx: try wheel(Double(counts[0])), dy: try wheel(Double(counts[1])), unit: .line)
-            }
             try JSON.fields(event, ["type", "dx", "dy"])
-            return .scroll(dx: try wheel(JSON.number(event["dx"], "dx")), dy: try wheel(JSON.number(event["dy"], "dy")),
-                           unit: .pixel)
+            return .scroll(dx: try wheel(JSON.number(event["dx"], "dx")), dy: try wheel(JSON.number(event["dy"], "dy")))
         case "wait":
             try JSON.fields(event, ["type", "ms"])
             let milliseconds = try JSON.number(event["ms"], "ms")

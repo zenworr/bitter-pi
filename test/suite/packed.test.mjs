@@ -192,11 +192,11 @@ test('the bundled Pi CLI loads the packed suite without a build or node_modules'
   // Computer's references ship too. The native helper is a separate download.
   const desktop = parseOutput(parseOutput(runJob("return await tools.computer({ method: 'schema' });",
     ['extensions/jobs.ts', 'extensions/computer.ts'])).output);
-  for (const [key, file] of [['protocol', 'protocol.md'], ['accessibility', 'atspi']]) {
-    assert.equal(resolve(desktop[key]), join(source, 'src/computer/reference', file));
-    assert(existsSync(desktop[key]), file);
-  }
-  assert(readdirSync(desktop.accessibility).includes('Action.xml'));
+  const manuals = join(source, 'src/computer/reference');
+  assert.equal(desktop.protocol, join(manuals, 'protocol.md'));
+  assert.equal(resolve(desktop.accessibility['at-spi2']), join(manuals, 'atspi'));
+  for (const path of [desktop.protocol, ...Object.values(desktop.accessibility)]) assert(existsSync(path), path);
+  assert(readdirSync(desktop.accessibility['at-spi2']).includes('Action.xml'));
   assert.match(desktop.socket, /bitter-computer\/control\.sock$/);
   assert(!existsSync(join(source, 'computer')));
 

@@ -18,14 +18,15 @@ VIEW = {'source': 42, 'geometry': 'now', 'logical': [100, 50, 400, 300], 'pixels
 class Batches(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.calls = []
-        self.fail = None
+        self.fail_at = self.replies = None
         released = lambda name, path, iface, method, args, *_: self.record(method, args, 'released')
-        self.portal = SimpleNamespace(bus=SimpleNamespace(call=released), session='/session', geometry='now',
+        self.portal = SimpleNamespace(bus=SimpleNamespace(call_sync=released), session='/session', geometry='now',
                                       devices=3, streams={42: {'size': (800, 600)}})
         self.input = module.Input(self.portal)
-        patcher = patch.object(module, 'call', self.call)
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        for name, value in ('call', self.call), ('KDE', False):
+            patcher = patch.object(module, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
 
     def record(self, method, args, *extra):
         self.calls.append((method.removeprefix('Notify'), *args.unpack()[2:], *extra))
@@ -33,8 +34,10 @@ class Batches(unittest.IsolatedAsyncioTestCase):
     def call(self, bus, name, path, interface, method, args):
         self.record(method, args)
         future = asyncio.get_running_loop().create_future()
-        if self.fail == len(self.calls):
+        if self.fail_at == len(self.calls):
             future.set_exception(RuntimeError('refused'))
+        elif self.replies is not None:
+            self.replies.append(future)
         else:
             future.set_result(None)
         return future
@@ -54,15 +57,19 @@ class Batches(unittest.IsolatedAsyncioTestCase):
             {'type': 'button', 'button': LEFT, 'down': True}, {'type': 'move', 'dx': 5, 'dy': -2},
             {'type': 'button', 'button': LEFT, 'down': False}, {'type': 'key', 'keysym': 'Shift_L', 'down': True},
             {'type': 'text', 'text': 'é\n'}, {'type': 'key', 'keysym': 'Shift_L', 'down': False},
-            {'type': 'key', 'keycode': 30}, {'type': 'scroll', 'dx': 1, 'dy': 2}, {'type': 'scroll', 'steps': [-1, 3]},
+            {'type': 'key', 'keycode': 30}, {'type': 'scroll', 'dx': 1, 'dy': 2},
             {'type': 'wait', 'ms': 1})
-        self.assertEqual(result, {'submitted': 10})
+        self.assertEqual(result, {'submitted': 9})
         self.assertEqual(self.calls, [
             ('PointerButton', LEFT, 1), ('PointerMotion', 5, -2), ('PointerButton', LEFT, 0),
             ('KeyboardKeysym', SHIFT, 1), ('KeyboardKeysym', 0xe9, 1), ('KeyboardKeysym', 0xe9, 0),
             ('KeyboardKeysym', 0xff0d, 1), ('KeyboardKeysym', 0xff0d, 0), ('KeyboardKeysym', SHIFT, 0),
-            ('KeyboardKeycode', 30, 1), ('KeyboardKeycode', 30, 0), ('PointerAxis', 1, 2),
-            ('PointerAxisDiscrete', 0, 3), ('PointerAxisDiscrete', 1, -1)])
+            ('KeyboardKeycode', 30, 1), ('KeyboardKeycode', 30, 0), ('PointerAxis', 1, 2)])
+
+    async def test_positive_scroll_means_down_on_plasma(self):
+        with patch.object(module, 'KDE', True):
+            await self.run_batch({'type': 'scroll', 'dx': 30, 'dy': 40})
+        self.assertEqual(self.calls, [('PointerAxis', 30, -40)])
 
     async def test_malformed_batches_send_nothing(self):
         good = {'type': 'button', 'button': LEFT}
@@ -71,7 +78,7 @@ class Batches(unittest.IsolatedAsyncioTestCase):
                  ({'type': 'move', 'x': 1, 'y': 1}, {}), ({'type': 'move', 'x': 1}, VIEW),
                  ({'type': 'move', 'dx': float('nan'), 'dy': 0}, None), ({'type': 'button', 'button': LEFT, 'down': 1}, None),
                  ({'type': 'key', 'keysym': 'Contrl_L'}, None), ({'type': 'key'}, None), ({'type': 'text', 'text': '\x1b'}, None),
-                 ({'type': 'scroll', 'steps': [1.5, 0]}, None), ({'type': 'wait', 'ms': -1}, None),
+                 ({'type': 'scroll', 'steps': [1, 0]}, None), ({'type': 'wait', 'ms': -1}, None),
                  ({'type': 'button', 'button': 2 ** 40}, None), (3, None)]
         for event, view in cases:
             with self.subTest(event=event), self.assertRaisesRegex(ValueError, r'events\[1\]'):
@@ -82,7 +89,7 @@ class Batches(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.calls, [])
 
     async def test_failure_reports_progress_and_releases(self):
-        self.fail = 2
+        self.fail_at = 2
         with self.assertRaises(Failure) as raised:
             await self.run_batch({'type': 'button', 'button': LEFT, 'down': True}, {'type': 'move', 'dx': 1, 'dy': 1},
                                  {'type': 'button', 'button': LEFT, 'down': False})
@@ -128,6 +135,28 @@ class Batches(unittest.IsolatedAsyncioTestCase):
         steps = self.input.prepare([{'type': 'text', 'text': 'aé' * 500_000}] + [{'type': 'button', 'button': LEFT}] * 30_000, None)
         self.assertLess(time.perf_counter() - started, 0.5)
         self.assertEqual([args for _, _, args, _ in next(iter(steps[0]))], [(97, 1), (97, 0)])
+
+    async def test_release_waits_for_its_press_to_be_handled(self):
+        self.replies = []
+        batch = asyncio.create_task(self.run_batch({'type': 'key', 'keysym': 'a'}))
+        await asyncio.sleep(.01)
+        self.assertEqual(self.calls, [('KeyboardKeysym', 97, 1)])
+        self.replies.pop().set_result(None)
+        await asyncio.sleep(.01)
+        self.assertEqual(self.calls[1:], [('KeyboardKeysym', 97, 0)])
+        self.replies.pop().set_result(None)
+        await batch
+        self.input.release()
+        self.assertEqual(len(self.calls), 2)
+
+    async def test_disconnect_during_a_press_releases_again_in_case_the_first_overtakes(self):
+        self.replies = []
+        batch = asyncio.create_task(self.run_batch({'type': 'key', 'keysym': 'a'}))
+        await asyncio.sleep(.01)
+        batch.cancel()
+        self.input.release('a')
+        await asyncio.gather(batch, return_exceptions=True)
+        self.assertEqual(self.calls[1:], [('KeyboardKeysym', 97, 0, 'released')] * 2)
 
 
 if __name__ == '__main__':

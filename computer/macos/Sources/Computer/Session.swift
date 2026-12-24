@@ -30,10 +30,11 @@ struct Failure: LocalizedError {
         case "ping":
             return "connected"
         case "capabilities":
-            let version = ProcessInfo.processInfo.operatingSystemVersion
+            let system = ProcessInfo.processInfo.operatingSystemVersion
             return [
                 "platform": "macos",
-                "version": "\(version.majorVersion).\(version.minorVersion).\(version.patchVersion)",
+                "desktop": "macOS \(system.majorVersion).\(system.minorVersion).\(system.patchVersion)",
+                "version": Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "development",
                 "capture": capture.capabilities(),
                 "input": input.capabilities(),
                 "accessibility": accessibility.capabilities(),
