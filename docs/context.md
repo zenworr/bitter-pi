@@ -68,7 +68,9 @@ Use `/compact` to compact manually. Only the user can supply summary instruction
 /compact Preserve the build commands and unresolved errors.
 ```
 
-The model can request compaction with `compact()`. It must call the tool alone, outside Code Mode. Pi normally lets the model continue once after the cut, including after a summary error. Queued steering and follow-up messages are handled when it resumes. Cancellation, a new prompt, a completed session or branch switch, or an extension refusing the cut can prevent continuation. If an extension refuses a cut, Pi 1.11 can exit print mode successfully without a final answer.
+The model can request compaction with `compact()`. It must call the tool alone, outside Code Mode. Pi normally lets the model continue once after the cut, including after a summary error. Pi delivers steering and follow-ups queued during the summary when it resumes. Cancellation, a new prompt, a completed session or branch switch, or an extension refusing the cut can prevent continuation. If an extension refuses a cut, Pi 1.11 can exit print mode successfully without a final answer.
+
+For SDK hosts, bind `commandContextActions.waitForIdle` to the session. Avoid submitting input from `agent_settled` while a continuation is pending. In Pi 1.11, a late steer or follow-up can cancel the continuation and stay queued until the next prompt. Multiple deferred prompts can outlive the foreground answer. If a replacement prompt fails before starting a turn after a second cut, Pi may skip the deferred command and leave the original prompt waiting.
 
 ## Checkpoints
 

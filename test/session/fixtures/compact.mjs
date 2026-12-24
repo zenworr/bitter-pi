@@ -139,7 +139,7 @@ export async function compactFixture(t, options = {}) {
       services, sessionManager: target.sessionManager, sessionStartEvent: target.sessionStartEvent,
       model, noTools: options.code ? undefined : 'builtin',
     });
-    // Default to unbound commands like delegated Agents. Print binds waitForIdle.
+    // Exercise unbound SDK hosts as well as print and delegated Agents, which bind waitForIdle.
     await result.session.bindExtensions({
       commandContextActions: options.bound ? { waitForIdle: () => result.session.waitForIdle() } : undefined,
       onError: error => errors.push(error.error),

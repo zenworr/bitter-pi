@@ -102,13 +102,13 @@ These events fire once per successful call, just before the tool returns. Failed
 
 Manual `/compact` and automatic compaction send nothing. Use Pi’s `session_compact` for those.
 
-`compact` ends the current run, so Pi fires `agent_settled` before the resumed run starts and again after it finishes. To report completion only once:
+`compact` ends the current run, so Pi fires `agent_settled` before the resumed run starts and again after it finishes. To report completion once for this pair of runs:
 
 1. Remember when `agent_settled` fires, and forget it on `agent_start`.
 2. On both `agent_settled` and `session:continuation`, request [`session:status`](#requests).
 3. The work is finished when the run has settled and `continuing` is false.
 
-A cancelled compaction may not cause a second `agent_settled`. Don’t use `ctx.isIdle()` for this check: it can still be false when `cancelled` arrives.
+A replacement prompt can start a separate run after cancellation. A cancelled compaction may not cause a second `agent_settled`. Don’t use `ctx.isIdle()` for this check: it can still be false when `cancelled` arrives.
 
 `checkpoints:changed` identifies the compaction entry in `id`. `state` is `saved` when a native [checkpoint](context.md#checkpoints) is committed, or `summarized` when a readable summary of an encrypted OpenAI checkpoint is saved. Creating that summary takes a separate model request. Ordinary Pi summaries and failed or cancelled attempts send nothing.
 
