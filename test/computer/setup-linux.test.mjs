@@ -39,6 +39,7 @@ async function fixture(t, check = { missing: [], outdated: [] }) {
   for (const path of ['src/computer/setup-linux.mjs', 'src/computer/install.mjs', 'src/computer/reference/atspi', 'src/browser/extension/icons', 'licenses/at-spi2-core.txt']) {
     cpSync(join(repo, path), join(pack, path), { recursive: true });
   }
+  writeFileSync(join(pack, 'package.json'), '{"version":"2.3.4"}');
   writeFileSync(join(appdir, 'AppRun'), helper, { mode: 0o755 });
   writeFileSync(join(appdir, 'check.py'), `print(${JSON.stringify(JSON.stringify(check))})`);
   // execFile inherits the native environment, not a replacement process.env object.
@@ -67,6 +68,7 @@ async function fixture(t, check = { missing: [], outdated: [] }) {
 linux('installs a complete copy that outlives the package, and a second open shows the running one', async t => {
   const { base, pack, app, runtime, started, linuxSetup } = await fixture(t);
   assert.match(await linuxSetup('open'), /installed and open/);
+  assert.equal(readFileSync(join(app, 'VERSION'), 'utf8').trim(), '2.3.4');
   const [pid, from, appimage, session] = started();
   assert.deepEqual([from, appimage, session], [app, 'None', 'True']);
   for (const name of ['icons/128.png', 'icons/off-16.png', 'atspi/Accessible.xml', 'COPYING.at-spi2-core']) assert(statSync(join(app, name)).size);
@@ -80,13 +82,15 @@ linux('installs a complete copy that outlives the package, and a second open sho
 });
 
 linux('reopening an unchanged install skips dependency checks', async t => {
-  const { appdir, app, quit, linuxSetup } = await fixture(t);
+  const { pack, appdir, app, quit, linuxSetup } = await fixture(t);
   writeFileSync(join(appdir, 'check.py'), `from pathlib import Path
 if Path(${JSON.stringify(app)}).exists(): raise SystemExit('probe ran twice')
 print('{"missing": [], "outdated": []}')`);
   await linuxSetup('open');
   await quit();
+  writeFileSync(join(pack, 'package.json'), '{"version":"2.3.5"}');
   assert.match(await linuxSetup('open'), /^Bitter Computer is open/);
+  assert.equal(readFileSync(join(app, 'VERSION'), 'utf8').trim(), '2.3.4', 'No rebuild for unrelated package changes');
 });
 
 linux('a failed reopen diagnoses missing packages without masking the launch error', async t => {
