@@ -21,7 +21,7 @@ export function owns(tool: ToolInfo | undefined): boolean {
 
 const hints = {
   browser: 'tools.browser (CDP)',
-  computer: "Desktop: text(await api('computer')); return await tools.computer({method:'capabilities'})",
+  computer: "Desktop: text(await describeTool('computer')); return await tools.computer({method:'capabilities'})",
 };
 
 // Let Pi select the tools. Hide only the duplicate declaration, not the tool.

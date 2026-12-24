@@ -184,7 +184,8 @@ private func prepare(_ fd: Int32) {
 
     /// Images and trees can be large, so encode them off the main thread.
     private nonisolated static func encoded(_ message: [String: Any]) async throws -> Data {
-        try encode(message)
+        try Task.checkCancellation()
+        return try encode(message)
     }
 
     private nonisolated static func encode(_ message: [String: Any]) throws -> Data {

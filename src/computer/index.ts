@@ -266,7 +266,7 @@ export default function computer(pi: ExtensionAPI) {
       'schema returns offline protocol and accessibility references and the socket path. ' +
       'ping checks the connection. capabilities reports platform, capture.sources, input devices and accessibility. ' +
       "Method params: capture {source?, region?:[x,y,w,h], size?:[w,h], format?:'png'|'jpeg'} returns an image and its view. " +
-      'Use capture.sources[i].source if multiple screens are shared. region uses full-frame pixels; size sets output pixels. ' +
+      'Use capture.sources[i].source for multiple displays. region uses full-frame pixels; size sets output pixels. In Code Mode use image(shot). ' +
       "input {view?, events:[...]}; absolute moves require the capture's view; x/y are zero-based in view.pixels, not a resized preview. " +
       "Events: {type:'move',x,y} (or dx,dy for relative), {type:'button',button}, {type:'key',keycode} (or keysym on Linux), " +
       "{type:'text',text}, {type:'scroll',dx,dy}, {type:'wait',ms}. Left button: Linux 272, macOS 0. Keys/buttons tap unless down is specified. " +
@@ -274,7 +274,7 @@ export default function computer(pi: ExtensionAPI) {
       'Native AT-SPI and AX calls take {ref, args}. atspi.tree {ref?, depth?} and ax.tree {ref, depth?} read subtrees (0: root only; omitted: entire subtree). ' +
       'atspi.subscribe and ax.subscribe share a live JSONL file. ' +
       'file:true or large direct JSON results return a path. Files expire at run end. ' +
-      'timeoutMs defaults to 30000; 0 waits indefinitely. Input timeouts close the input connection. Timed-out requests may still take effect.',
+      'timeoutMs defaults to 30000; 0 disables Pi’s timeout, not desktop limits. Input timeouts close the input connection. Timed-out requests may still take effect.',
     parameters,
     outputSchema: Type.Unknown(),
     async execute(_call, args, signal, _update, ctx) {

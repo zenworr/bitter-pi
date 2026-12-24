@@ -10,7 +10,7 @@ export default function (pi) {
   let sequence = 0;
   const call = (name, args) => reply(fauxToolCall(name, args, { id: `provider/${++sequence}` }), { stopReason: 'toolUse' });
   const code = `
-    const doc = JSON.stringify(await api('computer'));
+    const doc = JSON.stringify(await describeTool('computer'));
     const [shot, tree] = await Promise.all([
       tools.computer({ method: 'capture' }), tools.computer({ method: 'atspi.tree' })]);
     image(shot);
