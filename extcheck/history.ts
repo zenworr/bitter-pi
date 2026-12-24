@@ -2,7 +2,7 @@ import { existsSync, readFileSync, statSync } from 'node:fs';
 import { contentText } from '@earendil-works/pi-ai';
 import type { Scenario } from 'pi-extcheck';
 
-let path = '', inode = 0, prefix = '', exportsSeen = 0;
+let path = '', identity = '', prefix = '', exportsSeen = 0;
 
 export default {
   session: 'lib/branch.mjs',
@@ -26,14 +26,16 @@ export default {
     }
     t.check(last.toolName === 'history' && !last.isError, 'missing history result');
     const view = JSON.parse(contentText(last.content));
-    const stat = statSync(view.path), raw = readFileSync(view.path, 'utf8');
+    const stat = statSync(view.path, { bigint: true }), raw = readFileSync(view.path, 'utf8');
+    // A new file can get the inode of one just deleted.
+    const file = `${stat.ino} ${stat.birthtimeNs}`;
     const rows = raw.trimEnd().split('\n').map(line => JSON.parse(line));
-    t.check(!(stat.mode & 0o222) && rows.length === view.count, 'read-only JSONL and exact count');
+    t.check(!(stat.mode & 0o222n) && rows.length === view.count, 'read-only JSONL and exact count');
     t.check(raw.startsWith(prefix) && raw.length > prefix.length, 'transcript did not extend the earlier export');
-    t.check(!inode || stat.ino === inode, 'rebuilt instead of reusing the export');
+    t.check(!identity || file === identity, 'rebuilt instead of reusing the export');
     t.check(turn === 8 ? path === view.path : path !== view.path, 'wrong export path lifetime');
     path = view.path;
-    inode = stat.ino;
+    identity = file;
     prefix = raw;
     exportsSeen++;
 

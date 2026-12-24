@@ -6,6 +6,8 @@ import fs, {
   readFileSync,
   rmSync,
   statSync,
+  symlinkSync,
+  unlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { once } from 'node:events';
@@ -32,8 +34,8 @@ function fixture(t) {
   for (const dir of [roots.pi, roots.claude, roots.cache]) mkdirSync(dir, { recursive: true });
   const file = join(roots.pi, 'one.jsonl');
   writeFileSync(file, lines(header, message('u', 'first')));
-  function view(session) {
-    const { path, count } = materialize(roots, mkdtempSync(join(roots.cache, 'read-')), session);
+  function view(session, from = roots) {
+    const { path, count } = materialize(from, mkdtempSync(join(roots.cache, 'read-')), session);
     const rows = readFileSync(path, 'utf8').split('\n').filter(Boolean).map(JSON.parse);
     assert.equal(rows.length, count);
     const { ino, mtimeNs } = statSync(path, { bigint: true });
@@ -366,6 +368,59 @@ test('an active session resolves directly after an append and still verifies its
   writeFileSync(file, lines({ ...header, id: 'moved' }, message('u', 'wrong')));
   writeFileSync(other, lines(header, message('u', 'right')));
   assert.deepEqual(view('local:pi:one').texts, ['right']);
+});
+
+test('profiles that link to the same sessions share the cache in both directions', (t) => {
+  const { roots, file, view } = fixture(t);
+  const profile = { ...roots };
+  for (const source of ['pi', 'claude', 'codex']) {
+    mkdirSync(roots[source], { recursive: true });
+    profile[source] = join(roots.cache, source);
+    symlinkSync(roots[source], profile[source]);
+  }
+  writeFileSync(join(roots.claude, 'chat.jsonl'), lines({ type: 'user', message: { role: 'user', content: 'claude' } }));
+  writeFileSync(join(roots.codex, 'log.jsonl'), lines({ type: 'session_meta', payload: { id: 'log' } },
+    { type: 'response_item', payload: { type: 'message', role: 'user', content: 'codex' } }));
+  const first = view();
+  assert.deepEqual(first.texts, ['first', 'claude', 'codex']);
+  const linked = view(undefined, profile);
+  assert.deepEqual([linked.rows, linked.stamp], [first.rows, first.stamp]);
+  appendFileSync(file, lines(message('v', 'second')));
+  const next = view(undefined, profile);
+  assert.deepEqual(next.texts, ['first', 'second', 'claude', 'codex']);
+  assert.deepEqual(view().stamp, next.stamp);
+  assert.deepEqual(view('local:pi:one', profile).texts, ['first', 'second']);
+  writeFileSync(roots.exclude, JSON.stringify({ sessions: ['pi:one'] }));
+  assert.deepEqual(view(undefined, profile).texts, ['claude', 'codex']);
+  assert.throws(() => view('local:pi:one', profile), /not found/i);
+});
+
+test('a retargeted, dangling or separate root never serves another profile’s sessions', (t) => {
+  const { roots, view } = fixture(t);
+  const other = join(roots.cache, 'other'), link = join(roots.cache, 'link');
+  mkdirSync(other);
+  writeFileSync(join(other, 'two.jsonl'), lines({ ...header, id: 'two' }, message('u', 'other')));
+  // A link below a root was never followed. Resolving the root must not change that.
+  symlinkSync(roots.pi, join(other, 'nested'));
+  symlinkSync(join(roots.pi, 'one.jsonl'), join(other, 'one.jsonl'));
+  const profile = { ...roots, pi: link };
+  symlinkSync(roots.pi, link);
+  assert.deepEqual(view(undefined, profile).texts, ['first']);
+  unlinkSync(link);
+  symlinkSync(other, link);
+  // The cache still lists the first target, but the link no longer grants it.
+  assert.throws(() => view('local:pi:one', profile), /not found/i);
+  assert.deepEqual(view('local:pi:two', profile).texts, ['other']);
+  assert.deepEqual(view(undefined, profile).texts, ['other']);
+  assert.throws(() => view('local:pi:two'), /not found/i);
+  assert.deepEqual(view().texts, ['first']);
+  rmSync(other, { recursive: true });
+  assert.deepEqual(view(undefined, profile).rows, []);
+  assert.throws(() => view('local:pi:two', profile), /not found/i);
+  unlinkSync(link);
+  symlinkSync(link, link);
+  assert.throws(() => view(undefined, profile), { code: 'ELOOP' });
+  assert.throws(() => view('local:pi:one', profile), { code: 'ELOOP' });
 });
 
 test('concurrent cold readers share one pinned snapshot across a later refresh', async (t) => {

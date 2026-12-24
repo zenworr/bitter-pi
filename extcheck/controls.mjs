@@ -1,0 +1,49 @@
+// Do the scenarios notice the regressions they were written for? Each control breaks one line in a
+// copy of the package. Its scenario must then fail for the expected reason.
+//   node extcheck/controls.mjs [SCENARIO...]
+import { spawnSync } from 'node:child_process';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { stripVTControlCharacters } from 'node:util';
+
+const root = join(import.meta.dirname, '..'), pi = process.env.PI_CLI;
+// Below the package, a copy finds the same node_modules as the package does.
+const scratch = join(root, '.cache');
+const TIMEOUT_MS = 600_000;
+const known = readdirSync(join(root, 'extcheck/controls')).map(file => file.replace(/\.mjs$/, ''));
+const names = process.argv.length > 2 ? process.argv.slice(2) : known;
+const unknown = names.filter(name => !known.includes(name));
+if (unknown.length) throw Error(`No controls for ${unknown.join(', ')}. There are: ${known.join(', ')}`);
+
+/** Why the control failed, or nothing if the scenario noticed. */
+function missed(scenario, { file, from, to, expect }) {
+  const text = readFileSync(join(root, file), 'utf8'), found = text.split(from).length - 1;
+  if (found !== 1) return `${file} contains the line to break ${found} times, not once. Update the control.`;
+  const copy = mkdtempSync(join(scratch, 'control-'));
+  try {
+    // The scenarios too: some of them name the package they belong to.
+    for (const name of ['package.json', 'extensions', 'src', 'extcheck']) cpSync(join(root, name), join(copy, name), { recursive: true });
+    writeFileSync(join(copy, file), text.replace(from, () => to));
+    const run = spawnSync('pi-extcheck', [copy, '--scenario', scenario, '--json', ...(pi ? ['--pi', pi] : [])], {
+      encoding: 'utf8', maxBuffer: 2 ** 28, timeout: TIMEOUT_MS });
+    if (run.error?.code === 'ETIMEDOUT') return `no result after ${TIMEOUT_MS / 60_000} minutes`;
+    if (run.error) throw run.error;
+    if (run.signal) throw Error(`pi-extcheck was stopped by ${run.signal}`);
+    if (run.status !== 1 && run.status !== 2) return run.status ? `the check itself failed: ${run.stderr.slice(-1000)}` : 'the scenario passed';
+    const findings = JSON.parse(run.stdout).findings.filter(f => f.level === 'fail' || f.level === 'unclear').map(f => stripVTControlCharacters([f.title, ...f.details].join('\n')));
+    // Another failure proves nothing about this line.
+    if (!findings.some(text => expect.test(text))) return `expected ${expect}, got:\n${findings.join('\n').slice(0, 2000)}`;
+  } finally { rmSync(copy, { recursive: true, force: true }); }
+}
+
+mkdirSync(scratch, { recursive: true });
+let failed = 0;
+for (const scenario of names) {
+  const { default: controls } = await import(`./controls/${scenario}.mjs`);
+  for (const control of controls) {
+    const problem = missed(scenario, control);
+    console.log(`${problem ? '✖' : '✔'} ${scenario}: ${control.breaks}${problem ? `\n    ${problem.replaceAll('\n', '\n    ')}` : ''}`);
+    if (problem) failed++;
+  }
+}
+process.exitCode = failed ? 1 : 0;
