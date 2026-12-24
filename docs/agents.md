@@ -16,7 +16,7 @@ Tab switches between **Runs**, **Profiles** and **Settings**. Press Enter to ope
 
 | Action | Description |
 | --- | --- |
-| **Message** | Send instructions to a running agent. |
+| **Message** | Send instructions to a running agent. Only non-isolated agents can also receive messages while queued. |
 | **Stop** | Cancel the run and its descendants. |
 | **Resume** | Continue a finished conversation with the same profile, model and reasoning effort. |
 | **Conversation** or `c` | Browse the conversation. Use ← and → to select a message, ↑ and ↓ to scroll and `c` to copy the preview. |
@@ -34,9 +34,9 @@ With `pi --no-session`, subagent conversations stay in memory even if a profile 
 
 When Pi saves the main session, top-level results survive a restart even if you don’t save the subagent conversations. To read a saved transcript, Pi needs the subagent’s session file at the recorded position. To resume, the original profile must also be available and still allow the original model.
 
-A **warm resume** continues a conversation still in memory. It appends to the same file if there is one. If you return to an earlier branch of the main session, you can still see the earlier result, but you can’t resume from that point if the subagent has already advanced in the same file.
+A **warm resume** continues a conversation still in memory. It appends to the same file if there is one. If you disable saving for an existing disk-backed agent, reload before resuming it in memory or start a new agent. If you return to an earlier branch of the main session, you can still see the earlier result, but you can’t resume from that point if the subagent has already advanced in the same file.
 
-A **cold resume** reopens a saved conversation after eviction from memory, an extension reload or a restart. Each cold resume creates one additional file containing a full copy of the saved conversation. Pi appends new messages to the copy and keeps the original, so another branch can resume from the original position.
+A **cold resume** reopens a saved conversation after eviction from memory, an extension reload or a restart. With saving enabled, each cold resume creates one additional file containing a full copy of the saved conversation. With saving disabled, the copy stays in memory. Either way, Pi keeps the original so another branch can resume from the original position.
 
 ## Tool reference
 
@@ -55,7 +55,7 @@ Starts or resumes a subagent and returns `{ id, invocation }` immediately, even 
 | `inherit_context` | Share a snapshot of the caller’s conversation. Default: `false`. |
 | `isolated` | Use built-in tools only, without extensions, skills, delegation or peer messaging. Default: `false`. |
 | `notify` | Send a completion notice. Default: `true`. |
-| `max_minutes` | Include the limit in the task and queue a warning after this many minutes. The warning arrives after the current response or tool call. Pi stops the run one minute after queuing the warning, even if the agent hasn’t seen it yet. No deadline by default. |
+| `max_minutes` | Include the limit in the task and queue a warning after this many minutes. The warning arrives after the current response or tool call, or wakes an agent waiting for delegates. Pi stops the run one minute after queuing the warning, even if the agent hasn’t seen it yet. No deadline by default. |
 
 The first run has `invocation: 1`. Resuming increments `invocation` and keeps the same ID. Pending messages from the previous run don’t carry over.
 
@@ -102,7 +102,7 @@ Pi loads profiles in this order. The last definition of a name wins, even if it�
 2. `.agents/agents/` in trusted projects
 3. `.pi/agents/` in trusted projects
 
-An unknown field disables the profile. Set `enabled: false` to disable one explicitly. To apply changes, start a new session or run `/reload` after active agents and jobs finish.
+An unknown field disables the profile. Set `enabled: false` to disable one explicitly. Profile edits apply to new launches. Run `/reload` after active agents and jobs finish to refresh the profile list Pi sees or apply settings changes.
 
 ### Model selection
 
@@ -114,10 +114,10 @@ An unknown field disables the profile. Set `enabled: false` to disable one expli
 
 The profile body replaces the parent’s instructions, including project instructions such as `AGENTS.md`, by default. Profiles with `prompt_mode: append` keep those instructions and append the body. `agent_run` marks these profiles with `inherits instructions`.
 
-With `inherit_context: true` and `history` allowed, a subagent can read a snapshot of the parent’s conversation at launch. JavaScript jobs have no conversation to share.
+With `inherit_context: true` and `history` allowed, a subagent can read a snapshot of the parent’s conversation at launch. Agents launched through JavaScript jobs inherit instructions and reasoning effort from the job’s creator at launch, subject to the same profile settings. Jobs have no conversation to share.
 
 - A non-isolated agent looks up `parentId` in its own [process listing](coordination.md#processes) row and calls `history({ id: parentId })`. This access lasts while the session remains in memory, not after Pi reopens it from disk.
-- An isolated agent receives only the active conversation text and summaries, without tool calls or results.
+- An isolated agent receives only the active conversation text and summaries, without tool calls or results. A native checkpoint contributes its placeholder, not a cached handoff or the checkpoint contents.
 
 Set `isolated` and `inherit_context` when launching a new agent. Resuming ignores both arguments. Profiles can pin either setting. **Isolation does not restrict filesystem access.**
 
@@ -141,11 +141,11 @@ Set defaults in `~/.pi/agent/subagents.json`. Trusted projects can override indi
 
 | Setting | Default | Description |
 | --- | --- | --- |
-| `maxConcurrent` | `10` | Concurrent subagent slots (1–1,024). Also affects [Code Mode workers](jobs.md#code-mode-workers). |
-| `maxSubagentDepth` | `2` | Maximum depth (0–16). Both 0 and 1 allow the main agent to delegate but prevent subagents from delegating. Jobs keep their creator’s depth. |
+| `maxConcurrent` | `10` | Concurrent subagent slots (positive integer). Also affects [Code Mode workers](jobs.md#code-mode-workers). |
+| `maxSubagentDepth` | `2` | Maximum depth (nonnegative integer). Both 0 and 1 allow the main agent to delegate but prevent subagents from delegating. Jobs keep their creator’s depth. |
 | `rememberAgents` | `true` | Save top-level subagent conversations separately from Pi’s main resume picker. |
 | `reportUsage` | `true` | Include subagent charges in the parent’s [session totals](context.md#usage-and-cost). |
-| `headlessWaitMinutes` | `0` | In print and JSON modes, stop outstanding agents after this many minutes of waiting, including follow-ups (0–1,440). Zero means no deadline. |
+| `headlessWaitMinutes` | `0` | In print and JSON modes, stop outstanding agents after this many minutes of waiting, including follow-ups. Use whole minutes. Zero means no deadline. |
 | `widgetMode` | `"all"` | Set to `"off"` to show only the active count. |
 | `showModel` | `false` | Show the model and reasoning effort. |
 | `showCost` | `false` | Show estimated cost. |
