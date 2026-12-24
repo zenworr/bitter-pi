@@ -183,6 +183,19 @@ private final class Peer: @unchecked Sendable {
         XCTAssertTrue(access.on)
     }
 
+    func testOffDiscardsRepliesToARejectedClient() async throws {
+        let access = makeAccess()
+        access.enable(until: nil)
+        let peer = try Peer(socket.path)
+        await peer.send(#"{"id":1,"method":"large"}"# + "\n")
+        try await Task.sleep(for: .seconds(1))
+        await peer.send("{\n")
+        try await Task.sleep(for: .milliseconds(200))
+        access.stop("Off")
+        let end = try await peer.next()
+        XCTAssertNil(end)
+    }
+
     func testDisconnectCancelsOnlyThatClient() async throws {
         let access = makeAccess()
         access.enable(until: nil)

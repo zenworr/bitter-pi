@@ -189,7 +189,6 @@ private func prepare(_ fd: Int32) {
         lease.close()
         for task in tasks.values { task.cancel() }
         session.release(self)
-        left(self)
     }
 
     private func send(_ data: Data) {
@@ -241,6 +240,8 @@ private func prepare(_ fd: Int32) {
         writer?.cancel()
         writer = nil
         reader.cancel()
+        // Only now: a rejected client can still have replies to write, which Off must be able to discard.
+        left(self)
     }
 }
 
