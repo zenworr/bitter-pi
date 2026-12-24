@@ -13,7 +13,7 @@ mkdir "$work/bitter-pi"
 git archive HEAD | tar -x -C "$work/bitter-pi"
 cd "$work"
 git clone https://github.com/zenworr/pi-extcheck.git
-git -C pi-extcheck checkout 785453255ee2d5d3fae760153e5875647daa4a62
+git -C pi-extcheck checkout cc0d3baee0b9186e181df6bc58fbd2636623308b
 cp bitter-pi/package.json bitter-pi/package-lock.json .
 npm ci --ignore-scripts
 export PATH="$PWD/pi-extcheck:$PWD/node_modules/.bin:$PATH"
