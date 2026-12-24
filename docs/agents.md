@@ -34,9 +34,9 @@ With `pi --no-session`, subagent conversations stay in memory even if a profile 
 
 When Pi saves the main session, top-level results survive a restart even if you don’t save the subagent conversations. To read a saved transcript, Pi needs the subagent’s session file at the recorded position. To resume, the original profile must also be available and still allow the original model.
 
-A **warm resume** continues a conversation still in memory. It appends to the same file if there is one. If you disable saving for an existing disk-backed agent, reload before resuming it in memory or start a new agent. If you return to an earlier branch of the main session, you can still see the earlier result, but you can’t resume from that point if the subagent has already advanced in the same file.
+A **warm resume** continues a conversation still in memory. It appends to the same file if there is one. If you [disable saving](#profiles) for an agent that already has a session file, start a new agent or run `/reload` in Pi before resuming the old one. Reloading stops running subagents and jobs and clears job logs. If you return to an earlier branch of the main session, you can still see the earlier result, but you can’t resume from that point if the subagent has already advanced in the same file.
 
-A **cold resume** reopens a saved conversation after eviction from memory, an extension reload or a restart. With saving enabled, each cold resume creates one additional file containing a full copy of the saved conversation. With saving disabled, the copy stays in memory. Either way, Pi keeps the original so another branch can resume from the original position.
+A **cold resume** reopens a saved conversation after Pi has dropped it from memory, reloaded extensions or restarted. With saving enabled, each cold resume creates one additional file containing a full copy of the saved conversation. With saving disabled, the copy stays in memory. Either way, Pi keeps the original so another branch can resume from the original position.
 
 ## Tool reference
 
@@ -117,7 +117,7 @@ The profile body replaces the parent’s instructions, including project instruc
 With `inherit_context: true` and `history` allowed, a subagent can read a snapshot of the parent’s conversation at launch. Agents launched through JavaScript jobs inherit instructions and reasoning effort from the job’s creator at launch, subject to the same profile settings. Jobs have no conversation to share.
 
 - A non-isolated agent looks up `parentId` in its own [process listing](coordination.md#processes) row and calls `history({ id: parentId })`. This access lasts while the session remains in memory, not after Pi reopens it from disk.
-- An isolated agent receives only the active conversation text and summaries, without tool calls or results. A native checkpoint contributes its placeholder, not a cached handoff or the checkpoint contents.
+- An isolated agent receives only the active conversation text and summaries, without tool calls or results. If the conversation contains a native checkpoint, the agent sees only its placeholder, not the checkpoint contents or a saved text summary.
 
 Set `isolated` and `inherit_context` when launching a new agent. Resuming ignores both arguments. Profiles can pin either setting. **Isolation does not restrict filesystem access.**
 
@@ -141,7 +141,7 @@ Set defaults in `~/.pi/agent/subagents.json`. Trusted projects can override indi
 
 | Setting | Default | Description |
 | --- | --- | --- |
-| `maxConcurrent` | `10` | Concurrent subagent slots (positive integer). Also affects [Code Mode workers](jobs.md#code-mode-workers). |
+| `maxConcurrent` | `10` | Maximum number of subagents running at once, including those waiting for other work (positive integer). Also affects [Code Mode workers](jobs.md#code-mode-workers). |
 | `maxSubagentDepth` | `2` | Maximum depth (nonnegative integer). Both 0 and 1 allow the main agent to delegate but prevent subagents from delegating. Jobs keep their creator’s depth. |
 | `rememberAgents` | `true` | Save top-level subagent conversations separately from Pi’s main resume picker. |
 | `reportUsage` | `true` | Include subagent charges in the parent’s [session totals](context.md#usage-and-cost). |
@@ -150,17 +150,17 @@ Set defaults in `~/.pi/agent/subagents.json`. Trusted projects can override indi
 | `showModel` | `false` | Show the model and reasoning effort. |
 | `showCost` | `false` | Show estimated cost. |
 
-Waiting agents retain their slots. When all slots are full, launches from depth 0 (the main session or its JavaScript jobs) queue. Launches from deeper levels fail immediately.
+Waiting agents retain their slots. When all slots are full, launches by the main session or its JavaScript jobs queue. Launches by subagents or their jobs fail immediately.
 
 In print and JSON modes, Pi can answer subagent questions while waiting. Jobs and their subagents don’t keep Pi open.
 
 ### Usage and cost
 
-In `processes()` results, `ownUsage` covers the agent alone and `usage` includes its delegates. Both totals span resumes. `toolUses` counts the agent’s own calls. Setting `reportUsage: false` preserves these counters.
+In `processes()` results, `ownUsage` covers the agent alone and `usage` includes its delegates. Both totals include resumed runs. `toolUses` counts the agent’s own calls. These counters remain available with `reportUsage: false`.
 
 ## Integration
 
-Subagents share the parent’s configured providers and virtual model routes. Pi 1.10 exposes the model registry to extensions but not the runtime that the SDK needs to start a child session. The [Agents extension](../src/agents/runner.ts) reads one private field, `ModelRegistry.runtime`. If that runtime isn’t available, the subagent fails to start rather than switching providers or credentials.
+Subagents share the parent’s configured providers and virtual model routes. Pi gives extensions access to the model registry but not to the runtime that the SDK needs to start a child session. The [Agents extension](../src/agents/runner.ts) reads one private field, `ModelRegistry.runtime`. If that runtime isn’t available, the subagent fails to start rather than switching providers or credentials.
 
 When embedding Pi, bind [`commandContextActions.waitForIdle`](jobs.md#integration) to `() => session.waitForIdle()`. Otherwise, a cancelled `/tree` move can delay messages until the next turn.
 
@@ -168,7 +168,7 @@ Other extensions can follow subagent runs and check whether work is pending. See
 
 ### Root-only extensions
 
-A trusted extension on the root Pi bus can keep a user extension out of new subagent and JavaScript job loaders, including nested work. For example, to keep a terminal display hook in the root:
+A trusted extension in the main session can prevent a user extension from loading in new subagents and JavaScript jobs, including nested ones. For example, to load a terminal display extension only in the main session:
 
 ```ts
 import { join } from 'node:path';
@@ -180,7 +180,7 @@ pi.events.on('bitter-pi:children:root-only', exclude => {
 });
 ```
 
-Call `exclude` synchronously with a fixed absolute path to a `.js` or `.ts` file directly inside the user extensions directory. Pi applies an exact exclusion before import, not a glob. Use the discovered path, not a symlink target. This does not filter packages, built-ins, project extensions or directory entries such as `display/index.ts`. It doesn't change settings on disk or unload an existing session. Do not derive exclusions from model input.
+Call `exclude` synchronously with a fixed absolute path to a `.js` or `.ts` file directly inside the user extensions directory. The exclusion matches that exact path, not a pattern, and applies before Pi imports the extension. Use the discovered path, not a symlink target. This does not filter packages, built-ins, project extensions or directory entries such as `display/index.ts`. It doesn't change settings on disk or unload an existing session. Do not derive exclusions from model input.
 
 ## Attribution
 

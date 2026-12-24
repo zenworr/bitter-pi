@@ -1,6 +1,6 @@
 # Bitter Pi benchmarks
 
-- [Everyday work](#stock-pi-vs-bitter-pi): how much time and memory do all nine extensions add?
+- [Everyday work](#stock-pi-vs-bitter-pi): how much time and memory did the nine extensions in Bitter Pi 1.5.0 add?
 - [Stress tests](#stress-tests): can you keep typing while 1,000 subagents and 240 jobs run? What happens when Pi processes a million browser events or compacts the same session 128 times?
 
 We ran Pi 1.11.0 and Bitter Pi 1.5.0, which had nine extensions, on CachyOS with Node.js 24.22.3, a Core i7-13700K (24 threads) and 32 GiB of RAM. Both setups used Code Mode and scripted model replies.
@@ -91,7 +91,7 @@ Across [ten runs](results/browser.jsonl) after warm-up, the median time from pro
 
 ## Run the benchmarks
 
-Use Linux with Node.js 24, Python 3, Bash, ripgrep and at least 16 GiB of RAM. Use a disk-backed temporary directory with 10 GiB free and support for hard links. Run one benchmark at a time.
+The results above predate Computer. The commands below test the version in your checkout. Run them from the repository root on Linux with Node.js 24, Python 3, Bash, ripgrep and at least 16 GiB of RAM. Use a disk-backed temporary directory with 10 GiB free and support for hard links. Run one benchmark at a time.
 
 ```sh
 npm ci --ignore-scripts
@@ -110,7 +110,7 @@ For a quick check, run `npm run bench:terminal -- smoke` (six agents and eight j
 
 ### With pi-extcheck
 
-Follow the [separate setup instructions](../extcheck/README.md) to run `pi-extcheck` with Pi installed outside the checkout. The checker also looks for passes over the session history, errors and constant redraws. `agents` compares 6 with 35 subagents. `stress` is the full load and needs 9 GiB of free memory and disk.
+Follow the [separate setup instructions](../extcheck/README.md) to run `pi-extcheck` with Pi installed outside the checkout. The checker also looks for repeated scans of session history, errors and continuous screen redraws. `agents` compares 6 with 35 subagents. `stress` is the full load and needs at least 9 GiB of free memory and 9 GiB of free disk space.
 
 ```sh
 pi-extcheck . --pi "$PI_CLI" --scenario agents

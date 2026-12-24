@@ -12,7 +12,7 @@ For saved sessions, `PI_SESSION_FILE` in Pi’s Bash tool points to the raw sess
 
 With [Agents](agents.md#results-and-transcripts), `history({ id })` retrieves a subagent’s transcript or a parent snapshot shared at launch.
 
-Both calls return `{ path, count }`. `path` points to a read-only JSONL file in chronological order. `count` is the number of rows. A direct refresh may append to or replace the file; the previous count covers only the earlier rows. Paths expire when the run settles. When a Code Mode script calls `tools.history()` for the current branch, that path expires at script end. Private cached files may remain briefly, or longer after an abrupt exit.
+Both calls return `{ path, count }`. `path` points to a read-only JSONL file in chronological order. `count` is the number of rows. Calling `history()` directly again may append to or replace the file; the previous count covers only the earlier rows. Paths expire when the run ends, after any automatic retries. Changing the session tree or closing the session also expires the current branch’s export. When a Code Mode script calls `tools.history()` for the current branch, that path expires at script end. Private cached files may remain briefly, or longer after an abrupt exit.
 
 To search user messages without matching the search command itself, filter by role:
 
@@ -68,9 +68,9 @@ Use `/compact` to compact manually. Only the user can supply summary instruction
 /compact Preserve the build commands and unresolved errors.
 ```
 
-The model can request compaction with `compact()`. It must call the tool alone, outside Code Mode. Pi normally lets the model continue once after the cut, including after a summary error. Pi delivers steering and follow-ups queued during the summary when it resumes. Cancellation, a new prompt, a completed session or branch switch, or an extension refusing the cut can prevent continuation. If an extension refuses a cut, Pi 1.11 can exit print mode successfully without a final answer.
+The model can request compaction with `compact()`. It must call the tool alone, outside Code Mode. Pi normally lets the model continue once after compaction, even if the summary failed. Steering and follow-up messages queued during the summary are delivered when the model resumes. Cancellation, a new prompt, a completed session or branch switch, or an extension refusing the compaction can prevent continuation. If an extension refuses, Pi 1.11 can exit print mode successfully without a final answer.
 
-For SDK hosts, bind `commandContextActions.waitForIdle` to the session. Avoid submitting input from `agent_settled` while a continuation is pending. In Pi 1.11, a late steer or follow-up can cancel the continuation and stay queued until the next prompt. Multiple deferred prompts can outlive the foreground answer. If a replacement prompt fails before starting a turn after a second cut, Pi may skip the deferred command and leave the original prompt waiting.
+For SDK hosts, bind `commandContextActions.waitForIdle` to the session. Avoid submitting input from `agent_settled` while a continuation is pending. In Pi 1.11, a late steer or follow-up can cancel the continuation and stay queued until the next prompt. If several prompts are waiting, some can remain queued after the model answers. If a replacement prompt fails before starting a turn after a second compaction, Pi may skip the deferred command and leave the original prompt waiting.
 
 ## Checkpoints
 
@@ -81,13 +81,13 @@ The Checkpoints extension uses the provider’s native compaction format when av
 | OpenAI | Responses API (`openai`) | ChatGPT sign-in (`openai`) or Codex (`openai-codex`). |
 | Anthropic | Messages API (`anthropic`) | Claude Code provider (`claude-code`) with signed compaction support, such as [pi-claude-code](https://github.com/zenworr/pi-claude-code). |
 
-An OpenAI checkpoint contains encrypted conversation state. The extension also keeps recent user prompts from the compacted portion as plain text. It stops at the most recent prompt containing an image, excluding that prompt and all older ones. Pi summaries, notices and agent mail go into the compaction request but are not saved as prompts.
+An OpenAI checkpoint contains encrypted conversation state. The extension also keeps recent user prompts from the compacted portion as plain text. It stops at the most recent prompt containing an image, excluding that prompt and all older ones. Pi summaries, notices and messages between agents go into the compaction request but are not saved as prompts.
 
-If the provider returns an ordinary answer or reports a recoverable error such as overload or a timeout, Checkpoints asks Pi to summarize in text instead. In interactive sessions, the warning includes the provider’s reason when available. This fallback runs once per cut. It doesn’t repeat the user’s task or run tools again. To request text directly, use `/compact` with instructions.
+If the provider returns an ordinary answer or reports a recoverable error such as overload or a timeout, Checkpoints asks Pi to summarize in text instead. In interactive sessions, the warning includes the provider’s reason when available. This fallback runs once per compaction. It doesn’t repeat the user’s task or run tools again. To request text directly, use `/compact` with instructions.
 
-The extra requests can cost money, even if the native request timed out. Pi may summarize the history and part of a long turn separately, and its normal retry settings apply. For an earlier encrypted checkpoint, Checkpoints first reuses saved text or asks the original model for a readable handoff.
+The extra requests can cost money, even if the native request timed out. Pi may summarize the history and part of a long turn separately, and its normal retry settings apply. For an earlier encrypted checkpoint, Checkpoints first reuses saved text or asks the original model for a readable summary.
 
-Checkpoints stops the cut if you cancel or change the session, branch or model during the native request or handoff. It also stops on a Claude Code billing alert or an HTTP 401 or 402 status reported by the provider. If an earlier checkpoint can’t be recovered, Pi stops rather than summarize a placeholder.
+Checkpoints stops the compaction if you cancel or change the session, branch or model during the native request or the request for a readable summary. It also stops on a Claude Code billing alert or an HTTP 401 or 402 status reported by the provider. If an earlier checkpoint can’t be recovered, Pi stops rather than summarize a placeholder.
 
 The installed Claude Code provider handles signing. If it lacks signed compaction support, Pi uses text summaries.
 
@@ -103,7 +103,7 @@ When a provider specifically rejects a checkpoint, Pi can retry the failed reque
 
 Checkpoints builds compaction requests from the saved branch. Filters that only change an outgoing chat request do not remove that content from compaction or replay. Extensions that only observe `session_before_compact` should return nothing: in Pi 1.11, even `{ cancel: false }` can replace an earlier result and leave the text summarizer with a placeholder.
 
-In Pi 1.11, a manual cut before the first prompt after reopening may include declarations for tools normally hidden from chat, such as tools used through Code Mode.
+In Pi 1.11, a manual compaction before the first prompt after reopening may include declarations for tools normally hidden from chat, such as tools used through Code Mode.
 
 With Pi 1.11, keep the same Codex WebSocket endpoint throughout a session. Switching endpoints can reuse the previous connection, and cancelling a request does not guarantee it wasn’t sent.
 

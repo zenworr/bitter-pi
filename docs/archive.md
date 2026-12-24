@@ -19,7 +19,7 @@ Both calls return `{ path, count }`. `path` points to a read-only JSONL file unt
 
 Search the file from `archive()` locally. The tool takes no search query. To inspect a match, pass the full `session` field (`host:source:id`), not the row’s `id`, to `archive({ session })`. On a receiving machine, [imported text](#importing-conversations-from-another-machine) is available only through `archive()`.
 
-If multiple visible sessions have the same key, for example when two Pi projects use the same custom ID, the index includes both and detail reports an ambiguous ID.
+If multiple visible sessions have the same key, for example when two Pi projects use the same custom ID, `archive()` includes both and `archive({ session })` reports an ambiguous ID.
 
 For Pi sessions, both Archive calls retain pre-compaction text but omit entries explicitly discarded or replaced by a context edit on any branch. Partial replies carry `stopReason`. Only the detailed view includes empty failed or interrupted turns, their recorded errors and branch summaries.
 
@@ -32,9 +32,9 @@ For Pi sessions, both Archive calls retain pre-compaction text but omit entries 
 | Claude Code | `~/.claude/projects/` | `$CLAUDE_CONFIG_DIR/projects/` |
 | OpenCode | `~/.local/share/opencode/opencode.db` | `$XDG_DATA_HOME/opencode/opencode.db` |
 
-When set, `PI_CODING_AGENT_SESSION_DIR` replaces the Pi store. Archive reads only the JSONL files directly in that directory. Archive does not detect `--session-dir` or the `sessionDir` setting; set the environment variable to the same directory to include those sessions instead of the default store.
+When `PI_CODING_AGENT_SESSION_DIR` is set, Archive reads that directory instead of Pi’s default store. It includes only the JSONL files directly inside it, not in subdirectories. Archive does not detect `--session-dir` or the `sessionDir` setting; set the environment variable to the same directory to include those sessions instead of the default store.
 
-Archive stores its cache in `~/.cache/pi-global-memory/`, or `$XDG_CACHE_HOME/pi-global-memory/` if set. `local.jsonl` holds local conversations. With an imported `peer.jsonl`, Archive also caches the combined export in `global.jsonl`. Removing `peer.jsonl` retires the combined cache on the next successful `archive()` call.
+Archive stores its cache in `~/.cache/pi-global-memory/`, or `$XDG_CACHE_HOME/pi-global-memory/` if set. `local.jsonl` holds local conversations. With an imported `peer.jsonl`, Archive also caches the combined export in `global.jsonl`. If you remove `peer.jsonl`, the next successful `archive()` call deletes `global.jsonl`.
 
 ## Exclusions
 
@@ -56,7 +56,7 @@ Archive skips recognized subagents. For example, it skips Pi child sessions name
 
 ## Importing conversations from another machine
 
-`peer.jsonl` holds one manually replaced snapshot, not a live sync. Only the source machine’s exclusions apply. The receiving machine does not filter imported conversations.
+`peer.jsonl` holds one snapshot that you replace by hand. It does not sync. Only the source machine’s exclusions apply. The receiving machine does not filter imported conversations.
 
 Use a fresh private cache for the transfer. Ordinary searches can replace the default cache between review and transfer.
 

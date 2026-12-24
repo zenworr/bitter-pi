@@ -43,23 +43,25 @@ Use `pi config` to choose which extensions to load, then start `pi` without `-e`
 
 ### Desktop setup
 
-Bitter Pi includes the desktop helpers. Installing or loading Pi doesn't start them or grant access. In interactive Pi on the desktop, type the command for the access you want:
+Bitter Pi includes both desktop helpers. Installing Bitter Pi or loading the extensions doesn’t start the helpers or turn on access. In interactive Pi on the desktop, type the command for the access you want:
 
 | Command | What happens |
 | --- | --- |
-| [`/computer`](docs/computer.md) | Opens Bitter Computer. Choose a duration and turn on desktop access. Linux requires Wayland; macOS support is experimental. |
-| [`/browser`](docs/browser.md#installing-bitter-browser) | Registers the Browser helper for supported Chromium browsers. Follow the instructions to load the extension and turn on browser access. |
+| [`/computer`](docs/computer.md) | Opens Bitter Computer. In its window, choose a duration and turn on **Desktop access**. Linux requires Wayland; macOS support is experimental. |
+| [`/browser`](docs/browser.md#installing-bitter-browser) | Registers the Bitter Browser helper. Follow the setup instructions to load the extension in your browser and turn on access. |
 
-**If Pi runs elsewhere**, run these commands in a terminal **on the desktop**. You need Node.js 24 or later and Git there, but not Pi. Replace `dev` with your SSH destination. For example, to share only Computer:
+**Access isn’t limited to one agent.** While access is on, other programs under your account can also control the [browser profile](docs/browser.md#access-and-privacy) or [desktop](docs/computer.md#access-and-privacy) you share. Pi can send page content, app data and screenshots to your model provider.
+
+**If Pi runs elsewhere**, connect only to a machine and account you trust. Anyone who can reach the forwarded socket can use the tool while access is on.
+
+To share only Computer with remote Pi, run these commands in a terminal **on the desktop**. You need Node.js 24 or later and Git there, but not Pi. Replace `dev` with your SSH destination:
 
 ```sh
 npx --allow-git=root github:zenworr/bitter-pi computer
 npx --allow-git=root github:zenworr/bitter-pi connect dev computer
 ```
 
-For Browser, replace `computer` with `browser` in both commands. Leave the second command running. [Remote setup](docs/connect.md) explains how to share both, disconnect and handle a remote machine that already has a helper.
-
-Anyone who can reach a forwarded socket can use that access while it’s on. Connect only to a machine and account you trust.
+For Browser, replace `computer` with `browser` in both commands and [load the extension in your browser](docs/browser.md#installing-bitter-browser). Leave the second command running. Turn on access in Bitter Computer or the Bitter Browser popup on the desktop when you’re ready. [Remote setup](docs/connect.md) explains how to share both, disconnect and handle a remote machine that already has a helper.
 
 The `bitter-pi` commands in the guides are also available as `node bin/bitter-pi.mjs` from a checkout or `npx --allow-git=root github:zenworr/bitter-pi` without one.
 
@@ -67,10 +69,18 @@ The `bitter-pi` commands in the guides are also available as `node bin/bitter-pi
 
 **Removing Bitter Pi or disabling Checkpoints affects sessions with [encrypted OpenAI checkpoints](docs/context.md#switching-models).** If you reopen one without Checkpoints, Pi sees only a placeholder for the earlier history stored in the checkpoint. This also applies to sessions saved during a trial.
 
-- Update just Bitter Pi: `pi update git:github.com/zenworr/bitter-pi`
-- After an update, restart Pi (not just `/reload`) and update the desktop copy too. Quit Bitter Computer before running `/computer` again. For Bitter Browser, run `/browser` and click **Reload** in `chrome://extensions`.
-- To remove desktop helpers, quit [Computer](docs/computer.md#updating-and-removing) and run `/computer uninstall`, or [remove Browser](docs/browser.md#updating-and-removing).
-- Remove Bitter Pi: `pi remove git:github.com/zenworr/bitter-pi`
+**To update**, let running subagents and jobs finish and save any job logs you need. Restarting Pi stops that work and clears the logs. On each machine where you installed Bitter Pi, run `pi update git:github.com/zenworr/bitter-pi` in a terminal and restart Pi. `/reload` isn’t enough. If both the desktop and a remote machine run Bitter Pi, update both.
+
+Then update the helpers you use on the desktop:
+
+- [Bitter Computer](docs/computer.md#updating-and-removing): Choose **Quit** in the app, then run `/computer` in Pi on the desktop.
+- [Bitter Browser](docs/browser.md#updating-and-removing): Run `/browser` in Pi on the desktop, then click **Reload** for Bitter Browser in `chrome://extensions`.
+
+If the desktop doesn’t have Pi, repeat the corresponding `npx` setup command instead of the slash command.
+
+**Before removing Bitter Pi**, remove any desktop helpers you no longer want. On the desktop, choose **Quit** in Bitter Computer and run `/computer uninstall` in Pi. Without Pi there, add `uninstall` to the `npx` command for Computer. [Remove Bitter Browser](docs/browser.md#updating-and-removing) separately.
+
+In a terminal, run `pi remove git:github.com/zenworr/bitter-pi` wherever you want to remove Bitter Pi. This command alone doesn’t remove desktop helpers or turn off access.
 
 ### Enabling Code Mode
 
@@ -120,17 +130,15 @@ You can [exclude private sessions from Archive](docs/archive.md#exclusions). Thi
 
 ### Browser
 
-Open **Bitter Browser** in the browser toolbar, choose a duration and switch on access. You can [turn it off](docs/browser.md#access-and-privacy) at any time.
+Open **Bitter Browser** from the browser’s extensions menu or toolbar, choose a duration and turn on **Browser access**. You can [turn it off](docs/browser.md#access-and-privacy) at any time.
 
 **While access is on, any program running under your operating system account can read sensitive page content and act on sites where you’re signed in.**
 
 ## Design
 
-**Give the model capabilities, not strategies.**
-
 Bitter Pi takes its name from Rich Sutton’s [The Bitter Lesson](http://www.incompleteideas.net/IncIdeas/BitterLesson.html). The model decides when to delegate, what to run in parallel, which messages to retrieve and how to inspect a page.
 
-**Keep setup out of the way.** Automate installation and discovery. Leave access decisions to the person at the desktop. An extension you aren’t using shouldn’t start a service or poll for changes.
+The setup commands install the helpers. The person at the desktop decides when to allow access and for how long. An unused extension shouldn’t start a service or poll for changes.
 
 Bitter Pi is designed for frontier models. Smaller models may need more direction from you.
 
@@ -140,7 +148,7 @@ Bash can run a process in the background. It can’t, on its own, wake an idle P
 
 ## Performance
 
-Each pair shows median times for **stock Pi → Pi with nine extensions**. They predate Computer. Both used the same saved sessions, Code Mode, scripted replies and Node’s default heap on a Core i7-13700K.
+Each pair compares median times for **Pi alone → Pi with the nine extensions available before Computer**. Both used the same saved sessions, Code Mode, scripted replies and Node’s default heap on a Core i7-13700K.
 
 | Saved session | Reopen | Type six characters | Read, edit and verify a file |
 | --- | ---: | ---: | ---: |

@@ -2,7 +2,7 @@
 
 The System extension replaces Pi’s default system prompt. It describes the available tools and leaves decisions about delegation, tool use and context management to the model.
 
-System keeps project instructions, skills and guidance from other extensions. If the tool set changes during a run, Pi updates the tool declarations on the next model request. System’s capability summary and tool-specific guidance refresh at the start of the next run. Until then, the summary can still mention removed tools, and tools loaded by `tool_search` can lack their prompt instructions.
+System keeps project instructions, skills and guidance from other extensions. If the tool set changes during a run, Pi updates the tool declarations on the next model request. System updates the prompt’s tool summary and instructions only when the next run starts. Until then, the prompt may still mention removed tools or omit instructions for tools loaded by `tool_search`.
 
 Tool definitions carry their own instructions. For example, the `edit` tool specifies how text must match and which edits can be combined in one call.
 
@@ -15,7 +15,7 @@ Put instruction files in `~/.pi/agent/` for all sessions or in `.pi/` for a trus
 | Append instructions | `APPEND_SYSTEM.md` | `pi --append-system-prompt "…"` |
 | Use your own system prompt | `SYSTEM.md` | `pi --system-prompt "…"` |
 
-To keep Pi’s default prompt, disable `extensions/system.ts` in `pi config` and start a new session.
+To keep Pi’s default prompt, run `pi config` in a terminal, disable `extensions/system.ts` and start a new Pi session.
 
 ## Comparing the prompts
 
