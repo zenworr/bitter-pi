@@ -407,9 +407,10 @@ export default function checkpoints(pi: ExtensionAPI) {
         clearRetry();
         const last = event.context.contextEntries.findLast((e) => e.messages.length)?.sourceEntry;
         const saved = current(ctx);
-        if (event.outcome !== 'error' || event.message !== message || last?.id !== event.messageEntryId ||
+        const persisted = event.message;
+        if (event.outcome !== 'error' || persisted.role !== 'assistant' || last?.id !== event.messageEntryId ||
             ctx.signal?.aborted || branchChanged(ctx) || !ctx.model || route(ctx.model) !== turnRoute ||
-            !saved || saved.id !== id || !rejected(message, saved)) return;
+            !saved || saved.id !== id || !rejected(persisted, saved)) return;
         const entries = [...event.entries, { type: 'custom' as const, customType: rejectedType, data: { id } }];
         if (!readable(saved.summary)) {
           ctx.ui.notify('Provider rejected the encrypted checkpoint. No saved text summary is available. Use /tree to resume before this compaction.', 'error');
@@ -423,7 +424,7 @@ export default function checkpoints(pi: ExtensionAPI) {
           const saved = current(ctx);
           if (!ctx.model || route(ctx.model) !== turnRoute || !saved || saved.id !== id || !saved.disabled) return;
           const failed = event.context.contextEntries.findLast(e => e.sourceEntry.id === last.id);
-          if (failed?.messages[0] !== message) return;
+          if (failed?.messages[0] !== persisted) return;
           const retry = event.outcome === 'error' && inserted?.id === id;
           if (retry) ctx.ui.notify('Provider rejected the checkpoint. Retrying once with text.', 'warning');
           return {

@@ -72,7 +72,7 @@ The model can request compaction with `compact()`. It must call the tool alone, 
 
 ## Checkpoints
 
-The Checkpoints extension uses the provider’s native compaction format when available. It applies at the automatic threshold, on `/compact` and on `compact()`. Custom instructions, context overflow and truncated-response recovery use text summaries instead. An encrypted checkpoint may require a separate request for readable text first.
+The Checkpoints extension uses the provider’s native compaction format when available. It applies at the automatic threshold, on `/compact` and on `compact()`. Custom instructions and retries after a context overflow or truncated response use text summaries instead. An encrypted checkpoint may require a separate request for readable text first.
 
 | Provider | API key | Subscription |
 | --- | --- | --- |
