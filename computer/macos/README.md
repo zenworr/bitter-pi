@@ -8,9 +8,9 @@
 
 Run `/computer` in Pi on the Mac. The first run builds the app from the sources in this package, installs it in `~/Applications` and opens it. This needs Apple’s Command Line Tools. If they’re missing, run `xcode-select --install`. Nothing is downloaded by Bitter Pi, and access stays **Off** until you turn it on in the app.
 
-After a package update, the next `/computer` replaces the app only if its sources changed. If the app is running or has a saved grant, `/computer` opens the installed copy instead. Turn access off, quit the app and run `/computer` again to update. macOS ties permissions to the exact build, so remove the old entries in System Settings and allow them again.
+After a package update, the next `/computer` replaces the app only if its sources changed. If the app is running, `/computer` opens the installed copy instead. Quit the app and run `/computer` again to update. macOS ties permissions to the exact build, so remove the old entries in System Settings and allow them again.
 
-To uninstall, turn access off and quit the app first. Uninstalling deletes only the app. Remove its entries under **Privacy & Security** yourself. `/computer` only replaces or deletes a copy that it installed in `~/Applications`.
+To uninstall, quit the app and run `/computer uninstall`. This removes the app and its saved grant. Remove its entries under **Privacy & Security** yourself. `/computer` only replaces or deletes a copy that it installed in `~/Applications`.
 
 ## Build and test
 
