@@ -85,6 +85,41 @@ test('visible root inbox transitions follow consumption and navigation, not lett
   assert.deepEqual(events, [true, false, true, false, true]);
 });
 
+test('targeted reads and confirmed deliveries do not revisit a hidden prefix for each letter', async t => {
+  const { hub, sm, emit, tools } = fixture(t);
+  const box = hub.root.box;
+  let changes = 0;
+  box.occupied = () => changes++;
+  await emit('agent_start'); // No idle delivery competes with the readers.
+  let probes = 0, hidden = false;
+  const old = { id: 'old', anchor: 'old', get away() { probes++; return hidden; }, set away(v) { hidden = v; } };
+  const peer = { id: 'peer' };
+  for (let i = 0; i < 64; i++) box.post(old, { input: String(i) });
+  sm.getLeafEntry = () => ({ id: 'other' });
+  await emit('session_tree');
+  probes = 0;
+  for (let i = 0; i < 32; i++) box.post(peer, { input: String(i) });
+  assert.equal(probes, 0);
+  for (let i = 0; i < 16; i++) {
+    const result = await tools.wait.execute('read', { messageFrom: peer.id });
+    assert.equal(result.structuredContent.message.input, String(i));
+  }
+  const targeted = probes;
+  const { message } = await emit('before_agent_start');
+  sm.getLeafId = () => null;
+  sm.getLeafEntry = () => ({ ...message, type: 'custom_message', id: 'saved' });
+  await emit('message_end', { message: { ...message, role: 'custom' } });
+  probes = 0;
+  await emit('message_start');
+  assert.deepEqual({ targeted, confirmed: probes }, { targeted: 0, confirmed: 0 });
+  assert.equal(box.queued.size, 64);
+  const waiting = tools.wait.execute('read', {});
+  sm.getLeafEntry = () => ({ id: 'old' });
+  await emit('session_tree');
+  assert.equal((await waiting).structuredContent.message.input, '0');
+  assert.equal(changes, 5);
+});
+
 for (const route of ['submit', 'collect', 'shutdown']) test(`draft input listener released on ${route}`, async t => {
   const { hub, tools, ctx, sm, emit } = fixture(t);
   let listeners = 0;
