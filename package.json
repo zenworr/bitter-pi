@@ -14,15 +14,15 @@
   ],
   "pi": {
     "extensions": [
+      "./extensions/computer.ts",
+      "./extensions/browser.ts",
       "./extensions/agents.ts",
       "./extensions/jobs.ts",
-      "./extensions/computer.ts",
       "./extensions/checkpoints.ts",
       "./extensions/history.ts",
       "./extensions/archive.ts",
       "./extensions/store.ts",
       "./extensions/session.ts",
-      "./extensions/browser.ts",
       "./extensions/system.ts"
     ]
   },

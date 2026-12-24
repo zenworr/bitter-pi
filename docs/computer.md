@@ -40,7 +40,9 @@ Pi connects on demand and reuses connections across turns in the same run, inclu
 
 When a run ends or you cancel it, Computer closes its connections so the helper can release held input. This happens before manual or end-of-run compaction and doesn’t change the desktop grant. If Pi starts another run to retry or continue, it connects again on demand.
 
-During automatic compaction between turns in the same run, Computer keeps its files and subscriptions but closes the input connection when Pi notifies it. A held key or button can be released mid-drag. The package loads Computer before Checkpoints so this happens before Checkpoints starts summarizing. In a custom load order, an earlier extension may already be summarizing or may cancel compaction before Computer is notified.
+During automatic compaction between turns in the same run, Computer keeps its files and subscriptions but closes the input connection when Pi notifies it. A held key or button can be released mid-drag.
+
+Pi runs extension callbacks in load order. The package loads Computer first. If you load extensions individually, put Computer before Agents, Jobs and Checkpoints. Otherwise, in print and JSON modes, input can stay held while Pi waits for subagents. An earlier extension can also start summarizing or cancel compaction before Computer is notified.
 
 ### Screens and input
 
