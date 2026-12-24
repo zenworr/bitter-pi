@@ -45,7 +45,7 @@ export function registerHistory(pi: ExtensionAPI, ctx: ExtensionContext, source:
     const id = Type.String({
       minLength: 1,
       description: source.shared
-        ? 'ID of a subagent you control, or your parentId for the conversation snapshot shared with you at launch.'
+        ? 'ID of a subagent you control. Use "parent" or your parentId for the conversation snapshot shared with you at launch.'
         : 'ID of a subagent you control.',
     });
     const description = [

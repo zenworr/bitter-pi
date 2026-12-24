@@ -10,9 +10,9 @@ Pi stores the conversation in a session file. The model sees only the messages i
 
 For saved sessions, `PI_SESSION_FILE` in Pi’s Bash tool points to the raw session file. Unlike the transcript, it includes all branches and checkpoint data.
 
-With [Agents](agents.md#results-and-transcripts), `history({ id })` retrieves a subagent’s transcript or a parent snapshot shared at launch.
+With [Agents](agents.md#results-and-transcripts), `history({ id })` retrieves a subagent’s transcript. A non-isolated subagent can use `history({ id: "parent" })` for a snapshot shared at launch.
 
-Both calls return `{ path, count }`. `path` points to a read-only JSONL file in chronological order. `count` is the number of rows. Calling `history()` directly again may append to or replace the file; the previous count covers only the earlier rows. Paths expire when the run ends, after any automatic retries. Changing the session tree or closing the session also expires the current branch’s export. When a Code Mode script calls `tools.history()` for the current branch, that path expires at script end. Private cached files may remain briefly, or longer after an abrupt exit.
+All forms return `{ path, count }`. `path` points to a read-only JSONL file in chronological order. `count` is the number of rows. Calling `history()` directly again may append to or replace the file; the previous count covers only the earlier rows. Paths expire when the run ends, after any automatic retries. Changing the session tree or closing the session also expires the current branch’s export. When a Code Mode script calls `tools.history()` for the current branch, that path expires at script end. Private cached files may remain briefly, or longer after an abrupt exit.
 
 To search user messages without matching the search command itself, filter by role:
 

@@ -31,7 +31,7 @@ async function setup(settings = {}, withSystem = false) {
   const { cwd, agentDir, profile, sessionDir } = project({ maxConcurrent: 2, ...settings });
   profile('audit', 'model: [faux/reviewer]\ntools: read\nextensions: false\nskills: false');
   profile('append', 'tools: read\nprompt_mode: append');
-  if (withSystem) profile('delegate', 'allowed_subagents: all\nprompt_mode: append');
+  if (withSystem) profile('delegate', 'allowed_subagents: all\nprompt_mode: append\ndisallowed_tools: processes');
   if (withSystem) profile('editor', 'tools: read, edit\nprompt_mode: append\nextensions: false');
   writeFileSync(agentDir + '/settings.json', JSON.stringify({ defaultTools: ['+codemode'] }));
   const previous = process.cwd();
@@ -463,21 +463,46 @@ it('keeps the child’s parent-history and process files across automatic retry,
   expect(existsSync(processes)).toBe(false);
 });
 
-it('describes a shared parent snapshot only for a child that received one', async () => {
-  const { session, faux } = await setup({}, true);
-  for (const inherit_context of [false, true]) {
-    let hint = '';
-    faux.setResponses([ctx => {
-      const history = getCurrentTools(ctx.messages).find(t => t.name === 'history');
-      hint = history?.parameters.properties?.id?.description ?? '';
+it.each([
+  ['restricted', true],
+  ['delegate', true],
+  ['delegate', false],
+])('gates the "parent" history alias without process discovery (%s, inherit_context: %s)', async (subagent_type, inherit_context) => {
+  const { session, sessionManager, profile, faux } = await setup({}, true);
+  profile('restricted', 'tools: read\nextensions: false\ndisallowed_tools: processes');
+  sessionManager.appendMessage({ role: 'user', content: 'SHARED_AT_LAUNCH', timestamp: 0 });
+  const parentId = sessionManager.getSessionId();
+  let request = '', hint = '', available: string[] = [];
+  const outputs: string[] = [];
+  faux.setResponses([
+    ctx => {
+      request = JSON.stringify(ctx);
+      available = tools(ctx);
+      hint = getCurrentTools(ctx.messages).find(t => t.name === 'history')?.parameters.properties?.id?.description ?? '';
+      // Written after launch, so it must stay outside the grant.
+      sessionManager.appendMessage({ role: 'user', content: 'AFTER_LAUNCH', timestamp: 0 });
+      return reply([fauxToolCall('history', { id: 'parent' }), fauxToolCall('history', { id: parentId })], { stopReason: 'toolUse' });
+    },
+    ctx => {
+      for (const output of toolResults(ctx, 'history'))
+        outputs.push(inherit_context ? readFileSync(JSON.parse(output).path, 'utf8') : output);
       return reply('checked');
-    }]);
-    const result = await runAgent(session, { ...task, subagent_type: 'delegate', inherit_context });
-    expect(hint).toContain('subagent you control');
-    expect(result).toMatchObject({ result: 'checked' });
-    expect(hint.includes('parentId')).toBe(inherit_context);
-    expect(hint.includes('shared with you')).toBe(inherit_context);
-  }
+    },
+  ]);
+  const result = await runAgent(session, { ...task, subagent_type, inherit_context });
+  expect(result).toMatchObject({ result: 'checked', inheritContext: inherit_context });
+  expect(available).toContain('history');
+  expect(available).not.toContain('processes');
+  expect(request).not.toContain(parentId);
+  expect(hint).toContain('subagent you control');
+  expect(hint.includes('"parent"')).toBe(inherit_context);
+  expect(hint.includes('parentId')).toBe(inherit_context);
+  expect(hint.includes('shared with you')).toBe(inherit_context);
+  if (inherit_context) {
+    expect(outputs[0]).toContain('SHARED_AT_LAUNCH');
+    expect(outputs[0]).not.toContain('AFTER_LAUNCH');
+    expect(outputs[1]).toBe(outputs[0]);
+  } else expect(outputs).toEqual([expect.stringContaining('unavailable'), expect.stringContaining('unavailable')]);
 });
 
 it('gates parent history, resumes by ID and exports only visible child history inside QuickJS', async () => {

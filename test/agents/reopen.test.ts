@@ -867,7 +867,7 @@ it('recovers an isolated running child past its checkpoint without granting stal
   expect(texts(await t.history(id))).toEqual(['before crash', 'answer one', 'continue', 'recovered']);
 });
 
-it('keeps the original parent grant on live resume, but cannot regrant it on cold resume', async () => {
+it.each(['session ID', 'parent'])('keeps the original parent grant by %s on live resume, but cannot regrant it on cold resume', async ref => {
   const t = await setup();
   const paths: string[] = [], snapshots: string[][] = [], grants: boolean[] = [];
   t.faux.setResponses(Array.from({ length: 5 }, () => ctx => {
@@ -880,7 +880,7 @@ it('keeps the original parent grant on live resume, but cannot regrant it on col
     }
     grants.push(tools(ctx).includes('history'));
     if (grants.length === 3) return fauxAssistantMessage('cold');
-    return fauxAssistantMessage([fauxToolCall('history',{id:t.parent.sessionId})], { stopReason: 'toolUse' });
+    return fauxAssistantMessage([fauxToolCall('history',{id:ref === 'parent' ? ref : t.parent.sessionId})], { stopReason: 'toolUse' });
   }));
   const { id } = await t.agent('start', undefined, { inherit_context: true });
   user(t.parent.sessionManager, 'later parent');
@@ -890,6 +890,46 @@ it('keeps the original parent grant on live resume, but cannot regrant it on col
   await t.restart();
   expect(await t.agent('reopen', id, { inherit_context: true })).toMatchObject({ id, result: 'cold' });
   expect(grants).toEqual([true, true, false]);
+});
+
+it('shares the launch snapshot by parent alias with a child that starts after queueing', async () => {
+  const t = await setup({ maxConcurrent: 1 }), current = trackJobs();
+  const release = Promise.withResolvers<void>(), entered = Promise.withResolvers<void>();
+  let snapshot: string[] = [];
+  t.faux.setResponses([
+    async () => { entered.resolve(); await release.promise; return fauxAssistantMessage('ok'); },
+    fauxAssistantMessage(fauxToolCall('history', { id: 'parent' }), { stopReason: 'toolUse' }),
+    ctx => { snapshot = texts(JSON.parse(toolResults(ctx, 'history')[0]).path); return fauxAssistantMessage('read'); },
+  ]);
+  await start(t.parent, { subagent_type: 'audit', prompt: 'occupy slot', description: 'first' });
+  try {
+    await entered.promise;
+    const { id } = await start(t.parent, { subagent_type: 'audit', prompt: 'queued', description: 'queued', inherit_context: true });
+    expect(current().status).toBe('queued');
+    user(t.parent.sessionManager, 'later parent');
+    release.resolve();
+    expect(await t.result(id)).toMatchObject({ state: 'completed', result: 'read' });
+    expect(snapshot).toEqual(['original parent']);
+  } finally { release.resolve(); }
+});
+
+it('resolves the parent alias to the immediate caller of a nested child', async () => {
+  const t = await setup(), current = trackJobs();
+  t.profile('audit', 'extensions: false\nallowed_subagents: leaf');
+  t.profile('leaf', 'extensions: false');
+  let snapshot: string[] = [];
+  t.faux.setResponses([
+    fauxAssistantMessage(fauxToolCall('agent_run', { subagent_type: 'leaf', description: 'nested', prompt: 'nested',
+      notify: false, inherit_context: true }), { stopReason: 'toolUse' }),
+    ctx => fauxAssistantMessage(fauxToolCall('wait', { completionOf: JSON.parse(toolResults(ctx)[0]).id }), { stopReason: 'toolUse' }),
+    fauxAssistantMessage(fauxToolCall('history', { id: 'parent' }), { stopReason: 'toolUse' }),
+    ctx => { snapshot = texts(JSON.parse(toolResults(ctx, 'history')[0]).path); return fauxAssistantMessage('leaf'); },
+    fauxAssistantMessage('done'),
+  ]);
+  await t.agent();
+  expect(current().result).toBe('leaf');
+  expect(snapshot).toContain('first task');
+  expect(snapshot).not.toContain('original parent');
 });
 
 it('restores a queued cold resume rejected after navigation on its own branch', async () => {
