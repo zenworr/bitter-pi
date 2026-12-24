@@ -1,5 +1,6 @@
 // Saved sessions change between exports, and every second export uses another profile that links
-// to them. The live session isn't among them: it changes on every turn, so nothing could be reused. Only the calls are timed, not the comparison of their rows.
+// to them. The live session isn't among them: it changes on every turn, so nothing could be reused.
+// Only the calls are timed, not the comparison of their rows.
 import { deepStrictEqual } from 'node:assert/strict';
 import { appendFileSync, linkSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { hostname } from 'node:os';
@@ -14,7 +15,9 @@ const user = (id: string, content: string) => ({ type: 'message', id, message: {
 const output = 'checked offsets and labels\n'.repeat(1200);
 
 export function archiveChurn(options: Options): Scenario {
-  const saved = new Map<string, string[]>(); // What each session should export
+  const saved = new Map<string, string[]>(); // Expected prose by session, including row identity.
+  const host = hostname();
+  const row = (id: string, entry: string, role: string, text: string) => `${host}:pi:${id} pi ${timestamp} ${entry} ${role} ${text}`;
   let home: string | undefined, exports = 0, asked = 0, ms = 0, stamps: string[] = [];
   const kept = (t: Tools, n: number) => `${t.project}/kept-${n}.jsonl`;
   const file = (t: Tools, id: string) => `${t.project}/saved/${id}.jsonl`;
@@ -24,13 +27,13 @@ export function archiveChurn(options: Options): Scenario {
       { type: 'message', id: 'c', message: { role: 'assistant', content: [{ type: 'toolCall', id: 'c', name: 'read', arguments: {} }] } },
       { type: 'message', id: 'r', message: { role: 'toolResult', toolCallId: 'c', toolName: 'read', content: output } },
       { type: 'message', id: 'a', message: { role: 'assistant', content: `${id} done` } }));
-    saved.set(id, [`${id} résumé`, `${id} done`]);
+    saved.set(id, [row(id, 'q', 'user', `${id} résumé`), row(id, 'a', 'assistant', `${id} done`)]);
   }
   function change(t: Tools, i: number) {
     const add = (id: string, ...records: object[]) => appendFileSync(file(t, id), lines(...records));
     const at = (n: number) => `s${n * ROUNDS + i}`;
     add(at(0), user('more', `round ${i}`));
-    saved.get(at(0))!.push(`round ${i}`);
+    saved.get(at(0))!.push(row(at(0), 'more', 'user', `round ${i}`));
     add(at(1), { type: 'context_edit', id: 'e', targetId: 'q', replacement: null });
     saved.get(at(1))!.shift();
     add(at(2), { type: 'session_info', id: 'n', name: 'Private' });
@@ -41,8 +44,8 @@ export function archiveChurn(options: Options): Scenario {
   }
   function verify(t: Tools, what: string) {
     const rows = readFileSync(kept(t, exports), 'utf8').trimEnd().split('\n').map(line => JSON.parse(line));
-    const found = rows.map(r => `${r.session} ${r.text}`).sort();
-    const expected = [...saved].flatMap(([id, texts]) => texts.map(text => `${hostname()}:pi:${id} ${text}`)).sort();
+    const found = rows.map(r => `${r.session} ${r.source} ${r.timestamp} ${r.id} ${r.role} ${r.text}`).sort();
+    const expected = [...saved.values()].flat().sort();
     t.check(found.length === expected.length, `${what}: ${found.length} rows, not ${expected.length}`);
     deepStrictEqual(found, expected, what);
     rmSync(kept(t, exports));
@@ -68,6 +71,8 @@ export function archiveChurn(options: Options): Scenario {
       process.env.PI_CODING_AGENT_DIR = home;
       ms = performance.now() - asked;
       const views = messages.slice(-2).map(m => JSON.parse(contentText(m.content)));
+      const count = [...saved.values()].reduce((n, texts) => n + texts.length, 0);
+      t.check(views.every(v => v.count === count), `export ${exports}: expected ${count} rows`);
       stamps = views.map(({ path }) => { const s = statSync(path, { bigint: true }); return `${s.ino}:${s.mtimeNs}`; });
       t.check(stamps[0] === stamps[1], 'simultaneous exports differ');
       linkSync(views[0].path, kept(t, ++exports));
@@ -87,14 +92,21 @@ export function archiveChurn(options: Options): Scenario {
         return ms;
       }
       const cold = await ask('first export'), [before] = stamps;
-      await ask('other profile');
+      const unchanged = await ask('other profile');
       t.check(stamps[0] === before, 'the other profile rebuilt the cache');
       const times: number[] = [];
       for (let i = 0; i < ROUNDS; i++) {
         change(t, i);
         times.push(await ask(`round ${i}`));
       }
-      const warm = times.sort((a, b) => a - b)[ROUNDS / 2];
+      const median = (a: number[]) => a.toSorted((x, y) => x - y)[a.length >> 1];
+      const warm = median(times);
+      const [last] = stamps;
+      const after = await ask('after churn');
+      t.check(stamps[0] === last, 'the cache was rebuilt after churn');
+      t.value('unchanged export ms', unchanged);
+      t.value('unchanged after churn ms', after);
+      t.value('refresh drift ms', median(times.slice(-4)) - median(times.slice(0, 4)));
       t.value('first export ms', cold);
       t.value('export after changes ms', warm);
       t.value('export after changes, % of the first', 100 * warm / cold);
