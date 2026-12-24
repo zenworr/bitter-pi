@@ -183,7 +183,7 @@ async function fixture(t, model, options = {}) {
           });
       } else if (request.input?.some((x) => x.type === 'compaction') && messages.length === 1) {
         handoffs.push({ request, model: m, signal: opts.signal });
-        reply = (await options.handoff?.(m)) ?? assistant(m, 'portable handoff');
+        reply = (await options.handoff?.(m, opts)) ?? assistant(m, 'portable handoff');
       } else {
         sent.push(request);
         reply = options.answer?.(m, request, sent.length) ?? assistant(m, 'new response');
@@ -208,7 +208,7 @@ async function fixture(t, model, options = {}) {
       noPromptTemplates: true,
       noContextFiles: true,
       systemPromptOverride: () => 'Synthetic test.',
-      additionalExtensionPaths: ['checkpoints', options.agentHistory ? 'agents' : 'history']
+      additionalExtensionPaths: ['checkpoints', options.agentHistory ? 'agents' : 'history', ...(options.compactTurn ? ['session'] : [])]
         .slice(options.beforeCheckpoints ? 1 : 0).map(name => join(import.meta.dirname, '../../extensions/', name + '.ts')),
       extensionFactories: [
         ...(options.beforeCheckpoints ? [options.beforeCheckpoints, checkpoints] : []),
@@ -241,8 +241,9 @@ async function fixture(t, model, options = {}) {
       onError: (e) => errors.push(e.error),
     });
     const active = options.lookup ? ['history', lookup.name] : ['history'];
+    if (options.compactTurn) active.push('compact', 'session');
     if (options.agentHistory) session.setActiveToolsByName(['history']);
-    if (!options.wireKey) assert.deepEqual(session.getActiveToolNames().sort(), active);
+    if (!options.wireKey) assert.deepEqual(session.getActiveToolNames().sort(), active.sort());
     return session;
   };
   let session = await open(model, sm);
@@ -1607,6 +1608,159 @@ for (const [payload, cause] of [
     await assert.rejects(f.session.compact(), /cancelled/i);
     assert.equal(calls, 1);
     assert(notices.at(-1).includes(cause));
+  });
+}
+
+async function overloadedCheckpoint(t, {
+  status = 529, usage = 9100, change, error = '529 Overloaded', override, second, compactTurn, native = '503 Service Unavailable',
+} = {}) {
+  const notices = [];
+  const f = await fixture(t, codex, {
+    rejectSecondCut: native, status: 503, compactTurn,
+    ui: { setWorkingMessage() {}, notify: (message, level) => notices.push({ message, level }) },
+    async handoff(m, opts) {
+      if (status) await opts.onResponse?.({ status, headers: {} }, m);
+      await change?.(f);
+      return { ...failure(m, error), ...override };
+    },
+    answer(m, _, n) {
+      if (n === 2 && second) return second(m);
+      if (n <= 2) return {
+        ...assistant(m, '', usage), stopReason: 'toolUse',
+        content: [{ type: 'toolCall', id: `history-${n}`, name: n === compactTurn ? 'compact' : 'history', arguments: {} }],
+      };
+      return assistant(m, `result ${n}`, n === 3 && !compactTurn ? usage : 100);
+    },
+  });
+  await prepareSecondCut(f, codex);
+  f.session.refreshContext();
+  return { ...f, notices };
+}
+
+test('overloaded handoff keeps the encrypted tool loop running until settlement, then retries compaction', async t => {
+  const f = await overloadedCheckpoint(t, { change: f => f.session.steer('Queued note') });
+  const executions = [];
+  f.session.subscribe(e => {
+    if (e.type === 'tool_execution_end') executions.push(e.toolCallId);
+  });
+  await f.session.prompt('Start.');
+  assert.equal(f.native.length, 2);
+  assert.equal(f.handoffs.length, 1);
+  assert.equal(f.sent.length, 3);
+  assert.deepEqual(executions, ['history-1', 'history-2']);
+  for (const request of f.sent) assert.deepEqual(request.input.filter(x => x.type === 'compaction'), [item]);
+  assert.doesNotMatch(JSON.stringify(f.sent), /native checkpoint/);
+  assert.deepEqual(f.sent.map(request => JSON.stringify(request).match(/Queued note/g)?.length ?? 0), [0, 1, 1]);
+  assert.deepEqual(f.session.messages.at(-1).content, text('result 3'));
+  assert.equal(f.sm.getBranch().filter(e => e.type === 'compaction').length, 1);
+  assert(!f.sm.getBranch().some(e => ['native-compaction:rejected', 'native-compaction:handoff'].includes(e.customType)));
+  assert(f.notices.some(n => n.level === 'warning' && n.message.includes('529 Overloaded')));
+  await f.session.prompt('Next.');
+  assert.equal(f.native.length, 3);
+  assert.equal(f.handoffs.length, 1);
+  assert.equal(f.sent.length, 4);
+  assert.deepEqual(f.session.messages.at(-1).content, text('result 4'));
+});
+
+for (const [status, error] of [[null, 'fetch failed'], [200, 'server_is_overloaded']]) {
+  test(`handoff can fail temporarily without an HTTP error: ${error}`, async t => {
+    const f = await overloadedCheckpoint(t, { status, error });
+    await f.session.prompt('Start.');
+    assert.equal(f.handoffs.length, 1);
+    assert.deepEqual(f.session.messages.at(-1).content, text('result 3'));
+  });
+}
+
+test('a failed standalone compact() still aborts when its own handoff fails', async t => {
+  const f = await overloadedCheckpoint(t, { compactTurn: 1 });
+  const settled = [];
+  f.session.subscribe(e => { if (e.type === 'agent_settled') settled.push(e.aborted); });
+  await f.session.prompt('Start.');
+  assert.deepEqual(settled, [true]);
+  assert.equal(f.handoffs.length, 1);
+  assert.equal(f.sent.length, 1);
+  assert.equal(f.notices.at(-1).level, 'error');
+});
+
+test('a later standalone compact() still gets a fresh attempt and resumes after postponement', async t => {
+  const f = await overloadedCheckpoint(t, { compactTurn: 2 });
+  await f.session.prompt('Start.');
+  assert.equal(f.handoffs.length, 1);
+  assert.equal(f.native.length, 3);
+  assert.equal(f.sm.getBranch().filter(e => e.type === 'compaction').length, 2);
+  assert.deepEqual(f.session.messages.at(-1).content, text('result 3'));
+});
+
+test('pre-prompt overload does not drop the prompt or repeat the handoff', async t => {
+  let before;
+  const f = await overloadedCheckpoint(t, { change: f => { before = f.sent.length; } });
+  f.sm.appendMessage({ ...assistant(codex, 'Large reply.', 9100), timestamp: Date.now() + 1 });
+  f.session.refreshContext();
+  await f.session.prompt('Begin A721');
+  assert.equal(before, 0);
+  assert.equal(f.native.length, 2);
+  assert.equal(f.handoffs.length, 1);
+  assert.equal(f.sent.length, 3);
+  assert.equal(JSON.stringify(f.sent[0]).match(/Begin A721/g)?.length, 1);
+  assert.deepEqual(f.sent[0].input.find(x => x.type === 'compaction'), item);
+});
+
+test('manual compaction reports an overloaded handoff instead of postponing', async t => {
+  const f = await overloadedCheckpoint(t);
+  await assert.rejects(f.session.compact(), /cancelled/i);
+  assert.equal(f.native.length, 2);
+  assert.equal(f.handoffs.length, 1);
+  assert.equal(f.sent.length, 0);
+  assert.equal(f.notices.at(-1).level, 'error');
+});
+
+test('a postponed cut runs again if the next reply fills the window', async t => {
+  const f = await overloadedCheckpoint(t, { second: m => assistant(m, 'Full.', m.contextWindow) });
+  await f.session.prompt('Start.');
+  assert.equal(f.native.length, 3);
+  assert.equal(f.handoffs.length, 1);
+  assert.equal(f.sent.length, 2);
+  assert.equal(f.sm.getBranch().filter(e => e.type === 'compaction').length, 2);
+});
+
+test('a postponed threshold cut does not suppress overflow recovery', async t => {
+  const f = await overloadedCheckpoint(t, {
+    second: m => failure(m, 'Your input exceeds the context window of this model.'),
+  });
+  const starts = [];
+  f.session.subscribe(e => {
+    if (e.type === 'compaction_start') starts.push(e.reason);
+  });
+  await f.session.prompt('Start.');
+  assert.deepEqual(starts, ['threshold', 'overflow']);
+  assert.equal(f.native.length, 2);
+  assert.equal(f.handoffs.length, 2);
+  assert.equal(f.sent.length, 2);
+});
+
+for (const [mode, options] of [
+  ['unclassified error', { status: null, error: 'Request failed' }],
+  ...[401, 402, 403, 429].map(status => [`HTTP ${status}`, { status }]),
+  ['usage denial', { error: '529 Overloaded: subscription_sharing_usage_limit_exceeded' }],
+  ['native usage denial', { native: '503 Service Unavailable: insufficient_quota' }],
+  ['rejected checkpoint', { error: rejected }],
+  ['wrong responder', { override: { responseModel: 'unexpected' } }],
+  ['wrong provider', { override: { provider: 'other' } }],
+  ['aborted', { override: { stopReason: 'aborted' } }],
+  ['window exhausted', { usage: codex.contextWindow }],
+  ['reported overflow', { error: '503 Service Unavailable: input exceeds the context window' }],
+  ['branch changed', { change: f => f.sm.branch(getLatestCompactionEntry(f.sm.getBranch()).id) }],
+  ['history edited', { change: f => f.sm.appendContextEdit(f.old, null) }],
+  ['cancelled', { change: f => f.session.abortCompaction() }],
+  ['model changed', { change: f => f.session.setModel(anthropic) }],
+]) {
+  test(`threshold handoff stops the tool loop: ${mode}`, async t => {
+    const f = await overloadedCheckpoint(t, options);
+    await f.session.prompt('Start.');
+    assert.equal(f.native.length, 2);
+    assert.equal(f.handoffs.length, 1);
+    assert.equal(f.sent.length, 1);
+    assert.equal(f.sm.getBranch().filter(e => e.type === 'compaction').length, 1);
   });
 }
 

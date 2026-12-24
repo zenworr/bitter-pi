@@ -1,6 +1,8 @@
 import {
   calculateCost,
   contentText,
+  isContextOverflow,
+  isRetryableAssistantError,
   type Api,
   type AssistantMessage,
   type Message,
@@ -288,6 +290,16 @@ async function request(
   return result;
 }
 
+// Pi's retry rules exclude usage and billing limits, but not context overflow.
+function transient(message: AssistantMessage, status?: number) {
+  // Network errors may have no status, and a stream can fail after HTTP 200.
+  if (status !== undefined && status >= 400 && status < 500) return false;
+  return !isContextOverflow(message) && isRetryableAssistantError(message);
+}
+
+// A temporary provider or network error, not a usage or billing limit. The checkpoint is still usable.
+export class HandoffUnavailable extends Error {}
+
 // Only the original route receives the checkpoint, never the new turn or the retained tail.
 export async function handoff(
   pi: ExtensionAPI,
@@ -301,6 +313,8 @@ export async function handoff(
   if (!model) return;
   if (route(model) !== native || !('item' in window)) throw new Error('The saved checkpoint no longer matches the original model configuration');
   if (!ctx.modelRegistry.hasConfiguredAuth(model)) return;
+  let prepared = false;
+  let status: number | undefined;
   const result = await request(
     pi,
     op,
@@ -309,15 +323,21 @@ export async function handoff(
     [{ role: 'user', timestamp: Date.now(), content: handoffPrompt }],
     {
       reasoning: 'low',
+      onResponse(response) {
+        status = response.status;
+      },
       onPayload(payload) {
         const body = payload as Request;
         if (!body.input) throw new Error('The provider request has no conversation input');
+        prepared = true;
         return { ...body, input: [...outgoing(window.users), outgoing(window.item), ...body.input] };
       },
     },
   );
   if (result.responseModel !== undefined && result.responseModel !== model.id) throw new Error(`${result.responseModel} answered instead of ${model.id}`);
   if (rejected(result, { native, window })) return { rejected: result.errorMessage };
+  if (prepared && transient(result, status))
+    throw new HandoffUnavailable(result.errorMessage);
   const summary = contentText(result.content, '').trim();
   if (result.stopReason !== 'stop' || !readable(summary) || result.content.some((c) => c.type === 'toolCall'))
     throw new Error(result.errorMessage || 'The model didn’t return a complete text summary');
@@ -397,7 +417,7 @@ export async function compact(
     // Pi also returns errors for missing credentials and local payload validation failures.
     if (!prepared || routed) throw new Error(failed);
     if (inserted && rejected(result, inserted)) return { rejected: result.errorMessage! };
-    return { failed };
+    return { failed, transient: transient(result, status) };
   }
   if (routed) return { routed: `${result.responseModel} handled compaction instead of ${model.id}` };
   const native = route(model);

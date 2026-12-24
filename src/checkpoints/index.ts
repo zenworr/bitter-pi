@@ -15,6 +15,7 @@ import {
   compact,
   deferred,
   handoff,
+  HandoffUnavailable,
   nativeModel,
   readable,
   rejected,
@@ -201,8 +202,12 @@ export default function checkpoints(pi: ExtensionAPI) {
   let lifetime = new AbortController();
   let inserted: Checkpoint | undefined;
   let offRetry: (() => void) | undefined;
+  // Pi checks the threshold after every turn. After a temporary failure, keep using
+  // this checkpoint without paying for another attempt until the run settles.
+  let postponed: string | undefined;
 
   function cancel() {
+    postponed = undefined;
     lifetime.abort();
     lifetime = new AbortController();
     inserted = undefined;
@@ -362,6 +367,7 @@ export default function checkpoints(pi: ExtensionAPI) {
   });
   pi.on('agent_settled', () => {
     clearRetry();
+    postponed = undefined;
     if (loadout) loadout = { hiddenTools: loadout.hiddenTools };
   });
   pi.on('session_shutdown', ({ reason }, ctx) => {
@@ -460,28 +466,53 @@ export default function checkpoints(pi: ExtensionAPI) {
     const anchor = event.branchEntries.at(-1)?.id;
     if (!anchor || saved === false || !matches(saved, preparation.previousSummary)) return stop();
 
+    // Chat can still replay this checkpoint, so a skipped cut loses nothing.
+    function canPostpone() {
+      const now = current(ctx), live = nativeModel(ctx);
+      return reason === 'threshold' && !willRetry && !customInstructions && !!saved && 'item' in saved.window &&
+        !!now && now.id === saved.id && !now.disabled && !!live && now.native === route(live) &&
+        preparation.tokensBefore < live.contextWindow && !compactRequested();
+    }
+
+    // A standalone compact() explicitly requests another cut. Session treats a
+    // threshold veto as cancellation and would never resume the tool.
+    function compactRequested() {
+      let pending = false;
+      pi.events.emit('bitter-pi:session:status', {
+        sessionId: ctx.sessionManager.getSessionId(),
+        respond: ({ continuing }: { continuing: boolean }) => { pending = continuing; },
+      });
+      return pending;
+    }
+
     const op = operation(ctx, signal);
     const valid = () => !op.signal.aborted && !changesSince(ctx.sessionManager, anchor);
     // Pi's text summarizer reads preparation directly, not the context hook.
-    async function prepareText() {
+    async function prepareText(mayPostpone: boolean) {
       if (!saved || preparation.previousSummary !== deferred) return;
       const summary = await portable(ctx, saved, op.signal);
+      if (mayPostpone && summary instanceof HandoffUnavailable && valid() && canPostpone()) {
+        postponed = saved.id;
+        ctx.ui.notify(`Couldn’t compact the conversation: ${summary.message}\nPi kept the previous checkpoint. It can try again on your next prompt or if the context fills up.`, 'warning');
+        return { cancel: true };
+      }
       if (typeof summary !== 'string') return stop(unavailable(summary));
       if (!valid()) return stop(changedDuringCompaction);
       preparation.previousSummary = summary;
     }
     try {
       if (!valid()) return stop(changedDuringCompaction);
-      if (willRetry || customInstructions || !model) return await prepareText();
+      if (saved && postponed === saved.id && canPostpone()) return { cancel: true };
+      if (willRetry || customInstructions || !model) return await prepareText(false);
       const replay = saved && !saved.disabled && saved.native === route(model) ? saved : null;
       if (saved && !replay) {
-        const failure = await prepareText();
+        const failure = await prepareText(false);
         if (failure) return failure;
         if (!valid() || !ctx.model || route(ctx.model) !== route(model)) return { cancel: true };
       }
       const keep = preparation.settings.keepRecentTokens;
       const prefix = nativePrefix(pi, event.branchEntries, keep, preparation.previousSummary, loadout);
-      if (!prefix) return await prepareText();
+      if (!prefix) return await prepareText(true);
       const value = await compact(pi, ctx, model, prefix.messages, replay, keep, op);
       if (!valid() || !ctx.model || route(ctx.model) !== route(model)) return { cancel: true };
       if (!value?.details) {
@@ -494,7 +525,7 @@ export default function checkpoints(pi: ExtensionAPI) {
         const reason = value?.failed ? `Provider compaction failed: ${value.failed}`
           : rejection || value?.routed || 'The provider didn’t return a usable checkpoint';
         ctx.ui.notify(`${reason}\nTrying a Pi text summary instead. Extra charges may apply.`, 'warning');
-        return await prepareText();
+        return await prepareText(!value?.failed || value.transient === true);
       }
       return { compaction: { ...value, firstKeptEntryId: prefix.firstKeptEntryId, tokensBefore: preparation.tokensBefore } };
     } catch (error) {

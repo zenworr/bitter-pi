@@ -87,6 +87,8 @@ If the provider returns an ordinary answer or reports a recoverable error such a
 
 The extra requests can cost money, even if the native request timed out. Pi may summarize the history and part of a long turn separately, and its normal retry settings apply. For an earlier encrypted checkpoint, Checkpoints first reuses saved text or asks the original model for a readable summary.
 
+At the automatic threshold, if the request for readable text fails with a temporary provider or network error, Pi can keep working with the previous encrypted checkpoint. It must still be usable on the same model and branch, with room left in the context window. Pi then skips further automatic threshold attempts for that checkpoint until the run ends or the window fills up. An explicit `compact()` request still gets its own attempt.
+
 Checkpoints stops the compaction if you cancel or change the session, branch or model during the native request or the request for a readable summary. It also stops on a Claude Code billing alert or an HTTP 401 or 402 status reported by the provider. If an earlier checkpoint can’t be recovered, Pi stops rather than summarize a placeholder.
 
 The installed Claude Code provider handles signing. If it lacks signed compaction support, Pi uses text summaries.
