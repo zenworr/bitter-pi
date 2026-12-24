@@ -1,0 +1,115 @@
+// Exercise the registered tool and worker. The live Pi session changes on every
+// turn, so exclude it and change a different project's saved session ourselves.
+import assert from 'node:assert/strict';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { hostname } from 'node:os';
+import { DatabaseSync } from 'node:sqlite';
+import { contentText } from '@earendil-works/pi-ai';
+import type { Scenario } from 'pi-extcheck';
+
+const timestamp = '2026-03-01T12:00:00Z';
+const lines = (...records: object[]) => records.map(r => JSON.stringify({ timestamp, ...r }) + '\n').join('');
+const header = (id: string) => ({ type: 'session', id });
+const user = (id: string, content: string) => ({ type: 'message', id, message: { role: 'user', content } });
+const peer = { timestamp, session: 'remote:pi:notes', source: 'pi', id: 'p', role: 'user', text: 'Imported note' };
+const paths: string[] = [];
+let snapshot: string;
+
+export default {
+  session: 0,
+  pi: { env: {
+    CLAUDE_CONFIG_DIR: '$PROJECT/claude', CODEX_HOME: '$PROJECT/codex',
+    XDG_CONFIG_HOME: '$PROJECT', XDG_CACHE_HOME: '$PROJECT/cache', XDG_DATA_HOME: '$PROJECT/data',
+  } },
+  files: () => ({
+    'project/claude/projects/demo/chat.jsonl': lines({ sessionId: 'chat', uuid: 'b', type: 'user',
+      message: { role: 'user', content: 'Claude question' } }),
+    'project/codex/sessions/log.jsonl': lines({ type: 'session_meta', payload: { id: 'log' } },
+      { type: 'response_item', payload: { id: 'd', type: 'message', role: 'assistant', content: 'Codex answer' } }),
+    'project/codex/sessions/hidden.jsonl': lines({ type: 'session_meta', payload: { id: 'hidden' } },
+      { type: 'response_item', payload: { type: 'message', role: 'user', content: 'ID excluded' } }),
+    'project/cache/pi-global-memory/peer.jsonl': lines(peer),
+    'project/pi-global-memory/exclude.json': '{}',
+  }),
+  model({ messages, turn, sessionId }, t) {
+    const host = hostname();
+    if (turn === 1) {
+      writeFileSync(`${t.project}/pi-global-memory/exclude.json`, JSON.stringify({
+        sessions: [`${host}:pi:${sessionId}`, 'codex:hidden'], labels: ['private'],
+      }));
+      return t.call('archive', {});
+    }
+    const last = messages.at(-1), text = contentText(last.content);
+    assert.equal(last.toolName, 'archive');
+    if (turn === 4) {
+      assert(last.isError && /Session not found/i.test(text), 'excluded session must not expand');
+      appendFileSync(`${t.home}/agent/sessions/other/notes.jsonl`, lines(
+        { type: 'context_edit', id: 'e', targetId: 'q' }, user('new', 'Updated note')));
+      return t.call('archive', {});
+    }
+    if (turn === 7) {
+      assert(last.isError && /original host only/i.test(text), 'peer excerpts are not local transcripts');
+      return t.reply('Archive verified.');
+    }
+    const { path, count } = JSON.parse(text);
+    paths.push(path);
+    assert.equal(statSync(path).mode & 0o222, 0, 'writable archive');
+    const data = readFileSync(path, 'utf8');
+    const rows = data.trimEnd().split('\n').map(line => JSON.parse(line));
+    assert.equal(count, rows.length);
+    const pi = { timestamp, session: `${host}:pi:notes`, source: 'pi' };
+    const question = { ...pi, id: 'q', role: 'user', text: 'Which file?' };
+    const answer = { ...pi, id: 'a:1', role: 'assistant', text: 'Résumé' };
+    const replacement = { ...pi, id: 'new', role: 'user', text: 'Updated note' };
+    if (turn === 3 || turn === 6) {
+      assert.deepEqual(rows, [...(turn === 3 ? [question] : []), answer,
+        { ...pi, id: 'a:2', role: 'toolCall', tool: 'read', callId: 'c', arguments: { path: 'note.md' } },
+        { ...pi, id: 'r', role: 'toolResult', tool: 'read', callId: 'c', text: 'Draft' },
+        { ...pi, id: 'cut', role: 'compaction', method: 'text', tokensBefore: 300 },
+        ...(turn === 6 ? [replacement] : []),
+      ]);
+      return t.call('archive', { session: turn === 3 ? `${host}:pi:locked` : peer.session }, { mayFail: true });
+    }
+    // Compare whole rows, independent of source enumeration order. The refresh
+    // must retract the edited text even though the row count hasn't changed.
+    const expected = [peer, answer, turn === 2 ? question : replacement,
+      { timestamp: new Date(timestamp).toISOString(), session: `${host}:opencode:chat`, source: 'opencode', cwd: '/tmp', id: 'm', role: 'assistant', text: 'OpenCode answer' },
+      { timestamp, session: `${host}:claude:chat`, source: 'claude', id: 'b', role: 'user', text: 'Claude question' },
+      { timestamp, session: `${host}:codex:log`, source: 'codex', id: 'd', role: 'assistant', text: 'Codex answer' },
+    ];
+    assert.deepEqual(new Set(rows), new Set(expected));
+    assert.equal(count, expected.length);
+    if (turn === 2) {
+      snapshot = data;
+      return t.call('archive', { session: rows.find(row => row.text === question.text).session });
+    }
+    assert.equal(readFileSync(paths[0], 'utf8'), snapshot, 'first snapshot changed during refresh');
+    return t.call('archive', { session: pi.session });
+  },
+  async run(t) {
+    const data = `${t.project}/data/opencode`;
+    mkdirSync(data, { recursive: true });
+    const db = new DatabaseSync(`${data}/opencode.db`);
+    try {
+      db.exec(`CREATE TABLE session (id, parent_id, title, directory, time_created);
+        CREATE TABLE message (id, session_id, data, time_created);
+        CREATE TABLE part (id, message_id, data, time_created);
+        INSERT INTO session VALUES ('chat', NULL, 'OpenCode', '/tmp', 0);
+        INSERT INTO message VALUES ('m', 'chat', '{"role":"assistant"}', ${Date.parse(timestamp)});
+        INSERT INTO part VALUES ('p', 'm', '{"type":"text","text":"OpenCode answer"}', 1),
+          ('q', 'm', '{"type":"text","synthetic":true,"text":"Not prose"}', 2);`);
+    } finally { db.close(); }
+    const dir = `${t.home}/agent/sessions/other`;
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(`${dir}/notes.jsonl`, lines(header('notes'), user('q', 'Which file?'),
+      { type: 'message', id: 'a', message: { role: 'assistant', content: [
+        { type: 'text', text: 'Résumé' }, { type: 'toolCall', id: 'c', name: 'read', arguments: { path: 'note.md' } },
+      ] } },
+      { type: 'message', id: 'r', message: { role: 'toolResult', toolCallId: 'c', toolName: 'read', content: 'Draft' } },
+      { type: 'compaction', id: 'cut', tokensBefore: 300, summary: 'Hidden checkpoint' }));
+    writeFileSync(`${dir}/private.jsonl`, lines(header('locked'), user('x', 'Label excluded'),
+      { type: 'session_info', name: '  Private  ' }));
+    await t.prompt('Check the saved notes.');
+    t.check(paths.length === 4 && !paths.some(existsSync), 'expected four exports, all expired after the run');
+  },
+} satisfies Scenario;

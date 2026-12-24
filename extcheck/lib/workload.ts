@@ -216,7 +216,7 @@ export function workload({ heapMiB, ...options }: Options): Scenario {
     }),
     model: (request, t) => request.agent ? reader(request, t) : lead(request, t),
     async run(t) {
-      const start = performance.now(), file = `${t.project}/session.jsonl`;
+      const start = performance.now(), file = t.session;
       bytes = statSync(file).size;
       entries = Number(execFileSync('wc', ['-l', file], { encoding: 'utf8' }).split(' ')[0]) - 1; // Without the header
       t.check(t.size < 1000 || bytes >= 3_900_000_000 && entries >= 460_000, `the session is too small: ${bytes} bytes, ${entries} entries`);
