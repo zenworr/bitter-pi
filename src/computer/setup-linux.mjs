@@ -125,7 +125,8 @@ export async function linuxSetup(action) {
   const files = sources();
   const source = digest(files);
   const current = installed === source;
-  if (!current && !busy) {
+  const preflight = !current && !busy;
+  if (preflight) {
     const found = await problems();
     if (found) throw Error(`Bitter Computer can’t open here.\n${found}`);
     busy = !await install(app, installed, files, source, lock);
@@ -146,6 +147,13 @@ export async function linuxSetup(action) {
     child.stdout?.destroy();
     child.unref();
     if (outcome !== 0) throw Error(`Bitter Computer stopped while opening (${outcome}).\n${readFileSync(join(temp, 'errors'), 'utf8').trim().slice(-4000)}`);
+  } catch (error) {
+    // Dependencies may have changed since installation. Diagnose without launching twice.
+    if (!preflight && error instanceof Error) {
+      const found = await problems().catch(() => '');
+      if (found) error.message += '\n' + found;
+    }
+    throw error;
   } finally {
     rmSync(temp, { recursive: true });
   }

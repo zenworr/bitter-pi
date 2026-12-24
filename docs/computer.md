@@ -10,9 +10,9 @@ In interactive Pi on the desktop, type **`/computer`**. The first open sets up t
 npx --allow-git=root github:zenworr/bitter-pi computer
 ```
 
-- **Linux:** Use a Wayland session on KDE Plasma or GNOME. The package includes the [helper](../computer/kde/README.md#requirements). No build, AppImage or FUSE is needed. If desktop dependencies are missing, the command explains what to install. GNOME has [input limitations](#screens-and-input).
+- **Linux:** Use a Wayland session on KDE Plasma or GNOME with system Python 3.13 or later. The package includes the [helper](../computer/kde/README.md). No build, AppImage or FUSE is needed. Setup checks dependencies before installing or updating and if opening fails. For missing components reported later, see the [Linux requirements](../computer/kde/README.md#requirements). GNOME has [input limitations](#screens-and-input).
 - **macOS 14 or later (experimental):** The first open builds [Bitter Computer](../computer/macos/README.md) locally in `~/Applications`. This can take a few minutes. Install Apple’s Command Line Tools with `xcode-select --install` if prompted. The app is signed locally, not notarized. Lock detection is **unverified**. Turn access off before leaving a test session unattended.
-- **Pi over SSH:** Open the app on the desktop as above. From the same desktop, [connect to the Pi host](connect.md) with `npx --allow-git=root github:zenworr/bitter-pi connect HOST computer`. Keep it running. Replace `HOST` with the SSH destination for the Pi machine.
+- **Pi over SSH:** Open the app on the desktop as above. From the same desktop, [connect to the Pi host](connect.md) with `npx --allow-git=root github:zenworr/bitter-pi connect HOST computer`. Keep it running. Replace `HOST` with the SSH destination for the Pi machine. If you forward the socket yourself, set `BITTER_COMPUTER_SOCKET` to the forwarded path when starting Pi.
 
 ## Access and privacy
 
@@ -87,17 +87,3 @@ Computer writes files on the **Pi host**. `file: true` saves a capture as an ima
 `atspi.subscribe` and `ax.subscribe` return the path to a shared live JSONL file for the run. A lost connection adds `{"method":"disconnect"}`. Reconnecting doesn’t restore subscriptions.
 
 Computer deletes its own files when the run ends or is cancelled. **Code Mode’s `image(shot)` also saves a separate temporary image** and reports its path. Computer doesn’t delete that copy or remove images from conversation history.
-
-## Manual SSH forwarding
-
-By default, Pi looks for `$XDG_RUNTIME_DIR/bitter-computer/control.sock` on Linux (falling back to `/run/user/<uid>/bitter-computer/control.sock`) or `~/Library/Caches/bitter-computer/control.sock` on macOS.
-
-For example, on the **Pi host**, replace `desktop` with the SSH destination and `/run/user/1000` with the desktop user’s actual runtime directory:
-
-```sh
-dir=$(mktemp -d) || exit 1
-echo "$dir/control.sock"
-ssh -N -o ExitOnForwardFailure=yes -L "$dir/control.sock:/run/user/1000/bitter-computer/control.sock" desktop
-```
-
-Keep SSH running. In another terminal on the Pi host, start `BITTER_COMPUTER_SOCKET=/path/printed/above pi` using the printed path. Stop SSH to close the forward. This doesn’t turn off access at the desktop.

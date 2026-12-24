@@ -52,13 +52,13 @@ function mac(t) {
 
 test('install, reopen without a rebuild and uninstall', async t => {
   const { home, app, state, fake, setup, grant, source } = mac(t);
-  assert.match(await setup('open'), /installed and open/);
+  assert.match(await setup('open'), /installed\. Asked macOS to open/);
   assert.match(source(), /^[0-9a-f]{64}$/);
   assert(fake.calls.indexOf('codesign') < fake.calls.indexOf('open'));
   assert.deepEqual(readdirSync(join(home, 'Applications')), ['Bitter Computer.app']);
 
   grant();
-  assert.doesNotMatch(await setup('open'), /turn on/i);
+  assert.equal(await setup('open'), 'Asked macOS to open Bitter Computer. Its window shows whether access is on.');
   assert(!fake.calls.includes('make'));
   assert.equal(fake.progress.length, 1);
 
@@ -75,24 +75,26 @@ test('a saved grant without a running app does not block install or update', asy
   bundle(app, 'old');
   grant();
   fake.running = true;
-  assert.match(await setup('open'), /update is waiting/);
+  const deferred = 'Bitter Computer is running, so an update is waiting. Choose Quit in the app, then run this command again to update.';
+  assert.equal(await setup('open'), deferred);
   assert(fake.calls.includes('open') && !fake.calls.includes('make'));
   assert(existsSync(join(state, 'grant')));
 
   fake.running = false;
   fake.during = () => { fake.running = true; };
-  assert.match(await setup('open'), /update is waiting/, 'Opened during the build');
+  assert.equal(await setup('open'), deferred, 'Opened during the build');
+  assert(!fake.calls.includes('open'));
   assert.equal(source(), 'old');
 
   fake.running = false;
   fake.during = undefined;
-  assert.match(await setup('open'), /updated and open.*remove that entry first/);
+  assert.match(await setup('open'), /updated\. Asked macOS to open.*remove that entry first/);
   assert.notEqual(source(), 'old');
   fake.running = false;
   rmSync(app, { recursive: true });
   assert.match(await setup('uninstall'), /isn’t installed/);
   assert(existsSync(join(state, 'grant')));
-  assert.match(await setup('open'), /installed and open/);
+  assert.match(await setup('open'), /installed\. Asked macOS to open/);
 });
 
 test('a failed build or signature check leaves the old app alone', async t => {
