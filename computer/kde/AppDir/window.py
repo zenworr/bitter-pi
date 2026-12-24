@@ -168,7 +168,7 @@ class Agent(Gtk.Grid):
         if self.count != row.operations:
             self.count = row.operations
             self.button.update_property([Gtk.AccessibleProperty.DESCRIPTION], [row.tooltip])
-            actions = f'{self.count} action' + 's' * (self.count != 1)
+            actions = f'{self.count} request' + 's' * (self.count != 1)
             self.meta.set_label(' · '.join(filter(None, (row.host, actions))))
 
 

@@ -50,8 +50,10 @@ If the popup says **Off for now** because the browser couldn’t save the settin
 
 ### Connected agents
 
-While access is on, the popup lists connected agents with their current action and how many actions they’ve taken. After two seconds without activity, an agent shows **Idle**, or **Listening** if it’s subscribed to events. Hover over a name for short session and run IDs and counts by type of action.
+Open the Bitter Browser popup while access is on. Each row shows one connected agent and its latest activity. Hover over the name for counts by request type and short, random labels for the session and run. These aren’t Pi session IDs.
 
+- **Requests** count attempts, including failed ones. A screenshot request counts once, and a stream doesn’t add a request for each frame. Counts reset when the last connection in a row closes.
+- **Idle** means no tracked request has been active for two seconds. Scripts or streams can still be running. An open event subscription shows **Listening** instead. A brief connection may end before the list refreshes.
 - **Disconnect** closes that row’s current connections. It can’t undo actions already sent, and the agent can reconnect. To stop everyone, turn **Browser access** off.
 - **Names aren’t verified.** Pi sends the helper a display name, project folder name, short hostname and random identifiers, including over forwarded connections. Older clients can appear as separate **Unknown client** rows.
 - **The list keeps no history.** It shows categories of action, not typed text, screenshots or page content.

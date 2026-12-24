@@ -118,7 +118,7 @@ test('Bitter Browser: toolbar → native helper → Pi → page', { timeout: 180
   await until('empty monitor', async () => (await monitor()).includes('No agents connected'));
   assert.equal(await call('ping'), 'connected');
   await until('connected Pi', async () => (await monitor()).includes('1 agent connected'));
-  assert.match(await monitor(), /Idle.*0 actions/s);
+  assert.match(await monitor(), /Idle.*0 requests/s);
   console.log('Checking page title through Pi');
   const url = 'data:text/html,%3Ctitle%3EBitter%3C/title%3E';
   const { id: tabId, windowId } = await call('tabs.create', { params: [{ url, active: false }] });
@@ -156,15 +156,15 @@ test('Bitter Browser: toolbar → native helper → Pi → page', { timeout: 180
   // Keep an evaluation pending while another socket shares Pi's attachment.
   const evaluating = connect({ method: 'Runtime.evaluate', tabId: blank.id,
     params: { expression: 'window.pending = new Promise(() => {})', awaitPromise: true } });
-  await until('evaluation', async () => /Browser action.*2 actions/s.test((await rows())[1]));
+  await until('evaluation', async () => /Browser action.*2 requests/s.test((await rows())[1]));
   for (const [id, method, params] of [[2, 'Input.insertText', { text: 'secret' }], [3, 'Page.captureScreenshot']])
     evaluating.write(JSON.stringify({ id, method, tabId: blank.id, params }) + '\n');
   const listening = connect({ method: 'debugger.events', tabId });
-  await until('grouped counter', async () => (await rows())[1]?.includes('5 actions'));
+  await until('grouped counter', async () => (await rows())[1]?.includes('5 requests'));
   await until('Pi idle', async () => /Idle.*\ds ago/s.test((await rows())[0]));
   const text = await monitor();
   assert.match(text, /2 agents connected/);
-  assert.match(text, /Reviewer · sample.*Browser action.*now.*dev · 5 actions/s);
+  assert.match(text, /Reviewer · sample.*Browser action.*now.*dev · 5 requests/s);
   assert.doesNotMatch(text, /Runtime|evaluate|Promise|secret|document\.title|Bitter|data:text|debugger\.events/);
   // Only the popup can open this port. It never receives the full run ID.
   const snapshot = () => ui(`new Promise(resolve => {

@@ -117,7 +117,7 @@ The profile body replaces the parent’s instructions, including project instruc
 With `inherit_context: true` and `history` allowed, a subagent can read a snapshot of the parent’s conversation at launch. Agents launched through JavaScript jobs inherit instructions and reasoning effort from the job’s creator at launch, subject to the same profile settings. Jobs have no conversation to share.
 
 - A non-isolated agent looks up `parentId` in its own [process listing](coordination.md#processes) row and calls `history({ id: parentId })`. This access lasts while the session remains in memory, not after Pi reopens it from disk.
-- An isolated agent receives only the active conversation text and summaries, without tool calls or results. If the conversation contains a native checkpoint, the agent sees only its placeholder, not the checkpoint contents or a saved text summary.
+- An isolated agent receives only the active conversation text and summaries, without tool calls or results. This can include the text of an Anthropic checkpoint. For an encrypted OpenAI checkpoint, the agent sees a placeholder, not the encrypted contents.
 
 Set `isolated` and `inherit_context` when launching a new agent. Resuming ignores both arguments. Profiles can pin either setting. **Isolation does not restrict filesystem access.**
 

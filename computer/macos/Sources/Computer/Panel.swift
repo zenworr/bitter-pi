@@ -342,7 +342,7 @@ private struct Agents: View {
         let activity = usage.activity(now: now)
         let identity = usage.project.isEmpty ? usage.name : "\(usage.name) · \(usage.project)"
         let tooltip = Text(verbatim: usage.tooltip)
-        let count = usage.calls == 1 ? "1 action" : "\(usage.calls) actions"
+        let count = usage.calls == 1 ? "1 request" : "\(usage.calls) requests"
         VStack(alignment: .leading, spacing: 0) {
             Palette.divider.frame(height: 1).padding(.bottom, 8)
             HStack(spacing: 8) {

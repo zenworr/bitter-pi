@@ -484,14 +484,15 @@ test('the monitor counts calls, keeps the running action and hides content', asy
   for (const [method, action] of Object.entries({
     'debugger.events': 'Listening', 'Input.dispatchKeyEvent': 'Keyboard input', 'Input.dispatchMouseEvent': 'Pointer input',
     'Input.setIgnoreInputEvents': 'Browser input', 'Runtime.evaluate': 'Browser action', 'Runtime.callFunctionOn': 'Browser action',
-    'Runtime.getProperties': 'Inspecting page', 'DOM.getDocument': 'Inspecting page',
-    'tabs.query': 'Inspecting page', 'Page.navigate': 'Browser action', 'secret': 'Browser action', ['__proto__']: 'Browser action',
+    'Runtime.getProperties': 'Reading browser data', 'DOM.getDocument': 'Reading browser data',
+    'Storage.getCookies': 'Reading browser data', 'tabs.query': 'Reading browser data',
+    'Page.navigate': 'Browser action', 'secret': 'Browser action', ['__proto__']: 'Browser action',
   })) {
     await port.request({ ...target, method }, 3);
     assert.equal(view()[0].action, action, method);
   }
   const [{ captures, inputs, calls, actions }] = view();
-  assert.deepEqual({ captures, inputs, calls, actions }, { captures: 1, inputs: 4, calls: 9, actions: 14 });
+  assert.deepEqual({ captures, inputs, calls, actions }, { captures: 1, inputs: 4, calls: 10, actions: 15 });
   await send('off');
 });
 

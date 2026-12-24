@@ -86,8 +86,10 @@ Turn **Desktop access** off in Bitter Computer, then on again. This disconnects 
 
 ### See who’s connected
 
-While access is on, open Bitter Computer to see connected agents. Each row shows the current action and how many actions the agent has taken. After two seconds without activity, it shows **Idle**, or **Listening** if the agent is subscribed to events. Hover over the name for short session and run IDs and counts by type of action.
+Open Bitter Computer while access is on. Each row shows one connected agent and its latest activity. Hover over the name for counts by request type and short, random labels for the session and run. These aren’t Pi session IDs.
 
+- **Requests** count attempts, including failed ones. A batch of keystrokes or clicks counts as one request. Counts reset when the last connection in a row closes.
+- **Idle** means no tracked request has been active for two seconds. An open event subscription shows **Listening** instead. A brief connection may end before the list refreshes.
 - **Disconnect** closes that row’s current connections. It can’t undo actions already sent, and agents can reconnect. To stop everyone, turn **Desktop access** off.
 - **Names aren’t verified.** A Pi run using separate input and screen connections counts as one agent. Older clients can appear as separate **Unknown client** rows.
 - **What the list receives:** Pi sends a display name, project folder name, short hostname and random identifiers to the Computer helper, including over forwarded connections. The list shows categories, not typed text, screenshots or page content. It keeps no history.

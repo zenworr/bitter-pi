@@ -200,7 +200,7 @@ async def agents(win):
     pi = await connect(id=uuid(1), name='Pi', project='bitter-pi', host='dev', session='12345678')
     await settle(1)
     assert win.heading.get_label() == '1 agent connected' and win.footer.get_visible()
-    assert text(shown()[0]) == ['Pi · bitter-pi', 'Keyboard input', 'dev · 1 action', 'now']
+    assert text(shown()[0]) == ['Pi · bitter-pi', 'Keyboard input', 'dev · 1 request', 'now']
     assert shown()[0].has_css_class('active')
     assert shown()[0].button.get_label() == 'Disconnect'
     assert shown()[0].identity.get_has_tooltip()
@@ -214,9 +214,9 @@ async def agents(win):
     odd = await connect('capture', id=uuid(2), name='<b>&' + 'W' * 60, project='P' * 64, host='h' * 64)
     unknown = await connect('ping')
     await settle(3)
-    assert text(shown()[0])[2] == 'dev · 2 actions'
+    assert text(shown()[0])[2] == 'dev · 2 requests'
     assert text(shown()[1])[0].startswith('<b>&W') and text(shown()[1])[1] == 'Capturing screen'
-    assert text(shown()[2])[:3] == ['Unknown client', 'Idle', '0 actions']
+    assert text(shown()[2])[:3] == ['Unknown client', 'Idle', '0 requests']
     assert win.get_width() == width, (win.get_width(), width)
 
     # On a short screen the body scrolls instead of squeezing the list. Counters don't move it.
@@ -234,7 +234,7 @@ async def agents(win):
     until_, access.until = access.until, None
     monitor.rows[uuid(1)].last -= 240
     monitor.rows[uuid(2)].last -= 240
-    await until(lambda: text(shown()[0])[1:] == ['Idle', 'dev · 2 actions', '4m ago'])
+    await until(lambda: text(shown()[0])[1:] == ['Idle', 'dev · 2 requests', '4m ago'])
     assert not shown()[0].has_css_class('active')
     assert text(shown()[1])[1::2] == ['Capturing screen', 'now'] and shown()[1].has_css_class('active')
     await asyncio.sleep(.1)  # Lay out the new text before drawing it.
@@ -296,7 +296,7 @@ async def agents(win):
     writer.write(b''.join(b'{"id":%d,"method":"input","params":{}}\n' % n for n in range(500)))
     for _ in range(500):
         await reader.readline()
-    await until(lambda: text(shown()[2])[2] == '501 actions')
+    await until(lambda: text(shown()[2])[2] == '501 requests')
     assert len(draws) < 20, len(draws)
     assert shown()[-1].button.has_focus()
 

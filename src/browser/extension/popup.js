@@ -154,7 +154,7 @@ function showClients({ on, canDisconnect, clients }) {
     const button = row.querySelector('button');
     button.hidden = !canDisconnect;
     button.setAttribute('aria-description', details);
-    row.querySelector('small').textContent = [host, count(actions, 'action')].filter(Boolean).join(' · ');
+    row.querySelector('small').textContent = [host, count(actions, 'request')].filter(Boolean).join(' · ');
     rows.set(id, { row, client });
   }
   ageRows();

@@ -23,8 +23,8 @@ const labels = [
   [/^Input\.(dispatchKeyEvent|insertText|imeSetComposition)$/, 'Keyboard input'],
   [/^Input\.(dispatch(Mouse|Touch|Drag)Event|emulateTouchFromMouseEvent|synthesize\w+Gesture)$/, 'Pointer input'],
   [/^Input\./, 'Browser input'],
-  // Runtime.evaluate can change a page, so it isn't inspection.
-  [/\.(get|query|describe|search|captureSnapshot)/, 'Inspecting page'],
+  // These may read across tabs or the whole profile, not just the current page.
+  [/\.(get|query|describe|search|captureSnapshot)/, 'Reading browser data'],
 ];
 export const describe = (method) => labels.find(([pattern]) => pattern.test(method))?.[1] ?? 'Browser action';
 export const counter = (action) =>
