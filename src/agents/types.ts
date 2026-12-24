@@ -1,6 +1,6 @@
 import type { AgentSession, ExtensionAPI, ExtensionContext, ToolDefinition } from '@earendil-works/pi-coding-agent';
 import type { Model, Usage } from '@earendil-works/pi-ai';
-import type { Lineage } from '../shared/children.ts';
+import type { Lineage, ProgramCreator } from '../shared/children.ts';
 import type { HistoryAnchor } from './history.ts';
 
 export type Context = ExtensionContext;
@@ -35,7 +35,7 @@ export interface RecordData {
   isolated?: boolean; interrupted?: boolean;
 }
 export interface ProgramOwner {
-  program: true; delegates: Set<Job>; lineage: Lineage; files: Job['files']; settled: boolean; completedAt?: number;
+  program: true; creator?: ProgramCreator; delegates: Set<Job>; lineage: Lineage; files: Job['files']; settled: boolean; completedAt?: number;
 }
 export type Owner = Job | ProgramOwner;
 export interface Job extends RecordData {
