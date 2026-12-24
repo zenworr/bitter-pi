@@ -82,7 +82,7 @@ read -r <&3`,
     await t.press('i', { shows: /Output file/ });
     await t.sees(new RegExp(id));
     await t.press('escape', { shows: /scan 75%/ });
-    const confirm = /Stop job and descendants/;
+    const confirm = /Stop Bash group/;
     await t.press('x', { shows: confirm });
     await t.press('n', { gone: confirm });
     t.check(alive(), 'declining stop left writer running');

@@ -17,7 +17,7 @@ Open `/jobs` and press Enter on a job to inspect recent output. Outside the term
 | ← / → | Pan horizontally. |
 | `f` | Pause or resume following new output. |
 | `i` | Show job details and the log path. |
-| `x` | Stop the job and its descendants after confirmation. |
+| `x` | Confirm stopping the Bash process group or the JavaScript job and its descendants. |
 | Esc | Go back from details to output, or from output to the job list. |
 
 ## Tool reference
@@ -55,6 +55,7 @@ return { event, result: results[0] }
 | `outputFile` | Path to the captured log, if available. Code Mode may shorten large values before logging. |
 | `exitCode`, `signal` | Bash exit status or termination signal. A stop or timeout during draining sets `exitCode` to `null`, even if Bash exited successfully. Both are `null` for JavaScript. |
 | `reason` | How the job ended. JavaScript reports `start_error` for setup failures and `script_error` for execution failures, including failed extension hooks after dispatch. |
+| `error` | Failure details. A usage recording error can accompany a completed job without changing its execution result. |
 | `truncated` | The `output` preview omits part of the log. |
 | `outputIncomplete` | The log itself may be missing data. |
 | `outputFileError` | Error accessing the log file. |
