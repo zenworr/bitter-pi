@@ -106,8 +106,12 @@ TMPDIR=/var/tmp pi-extcheck . --pi "$PI_CLI" --scenario stress
 | `browser-stress` | 100 agents, a million debugger events and a 48 MiB response. |
 | `computer-stress` | 100 agents, 200 connections and a 32,768-node accessibility tree. |
 | `events-sustained` | Three bursts of up to 200 jobs and 20 agents each. |
-| `store-sustained` | 400 rounds of Store changes. |
+| `store-sustained` | 256 measured scripts at each of 16 and 640 keys, ten concurrent listings per script. |
 | `system-sustained` | 1,000 changes to the active tools in one Pi process, 100 in each of ten sessions. |
+
+`store-sustained` still starts with 12,000 entries and up to 5,120 Store commits. It compares the first and last 64 scripts and verifies the listing again after restart. The 500 ms responsiveness limit includes terminal resizes. With 400 measured scripts, [one hosted run](https://github.com/zenworr/bitter-pi/actions/runs/51674192352/job/159753105667) saw 518, 547 and 510 ms blocks despite a median of 7.2 ms per listing (batch time divided by ten).
+
+On Linux with Pi 1.11, the 400-script check reached 661 ms. In a separate diagnostic run, all 14 typing cycles delayed by more than 500 ms included a resize. With Bitter Pi unloaded and no scripts running, Pi spent up to 475 ms rendering the saved conversation during a 488 ms resize. The 256-script check peaked at 395 ms in one timed round on that host. It doesn’t establish responsiveness at 400. To repeat the longer check, change `churn(256,` to `churn(400,` in `extcheck/store-sustained.ts` in a disposable copy and run `pi-extcheck . --pi "$PI_CLI" --scenario store-sustained`.
 
 `system-growth` and `system-sustained` time tool selection through the next provider call, including Pi’s own work. The separate reread measurement only times access to the prepared prompt sections. With 400 tools, the last quarter of 100 switches took about 40 ms more per dispatch than the first on the Linux dev host with Pi 1.11 alone and the scripted catalog, and 45 ms more with Bitter Pi (three rounds). Pi copies the transcript, including earlier tool declarations, before each request. The sustained check uses `/new` between batches and reports the worst batch median and within-batch drift, plus the difference between the first and last batch medians. It does **not** establish latency for 1,000 switches in one conversation. An earlier GitHub-hosted run of all 1,000 switches in one conversation (Pi 1.11, 400 tools) failed the 500 ms freeze check: the longest block was 770 ms. Typical typing delay afterward was 1.2 ms. The 100-switch comparison doesn’t tell us how much of that pause came from Pi itself.
 
