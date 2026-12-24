@@ -73,11 +73,13 @@ struct Grant: Equatable {
         self.make = make
         guard FileManager.default.fileExists(atPath: state.path) else { return }
         guard let data = try? Data(contentsOf: state), let saved = Grant(data), !saved.expired else {
-            return stop("Expired")
+            stop("Expired")
+            return
         }
         // macOS ties an ad hoc-signed app's permissions to its exact code. So does this grant.
         guard (try? system.identity()) == saved.code else {
-            return stop("Bitter Computer changed. Turn access on again.")
+            stop("Bitter Computer changed. Turn access on again.")
+            return
         }
         grant = saved
         reason = "Not connected"
