@@ -19,14 +19,17 @@ function standalone(ctx: ExtensionContext, id: string) {
   return false;
 }
 
-type Result = { outcome: 'success' | 'error'; content: string };
+// valid: whether the context this result describes is still the one Pi would resume.
+type Result = { outcome: 'success' | 'error'; content: string; valid?: () => boolean };
 const success: Result = { outcome: 'success', content: 'Context compacted.' };
-const failure = (content: string): Result => ({ outcome: 'error', content });
+const failure = (content: string, valid?: Result['valid']): Result => ({ outcome: 'error', content, valid });
+const retained = 'Compaction failed because of a temporary provider or network error. The earlier context is unchanged. Continue the task without retrying compact right away.';
+const usable = (result?: Result | null): result is Result => !!result && (!result.valid || result.valid());
 
 export function registerCompact(pi: ExtensionAPI) {
   const dispatch = 'bitter-session-continue';
   const available = () => pi.getCommands().some(c => c.source === 'extension' && c.name === dispatch);
-  let pending: { result?: Result | null; sent?: boolean } | undefined;
+  let pending: { result?: Result | null; sent?: boolean; retained?: () => boolean } | undefined;
   // The queued command may still arrive after a newer prompt ended the request.
   let queued = false;
   let sessionId: string | undefined;
@@ -40,6 +43,12 @@ export function registerCompact(pi: ExtensionAPI) {
     if (sessionId && request?.sessionId === sessionId && typeof request.respond === 'function')
       request.respond({ sessionId, continuing: !!pending });
   });
+  // Checkpoints vetoed this cut but can still replay the previous one.
+  const offRetained = pi.events.on('bitter-pi:checkpoints:retained', data => {
+    const event = data as { sessionId?: unknown; valid?: unknown } | undefined;
+    if (pending && sessionId && event?.sessionId === sessionId && typeof event.valid === 'function')
+      pending.retained = event.valid as () => boolean;
+  });
   pi.on('session_start', (_, ctx) => { sessionId = ctx.sessionManager.getSessionId(); });
   // Keep the command open through the *last* run, even if a prompt replaces
   // the continuation. A bound idle wait also covers later settlement listeners
@@ -47,7 +56,7 @@ export function registerCompact(pi: ExtensionAPI) {
   let chain: (PromiseWithResolvers<void> & { ctx: ExtensionCommandContext; idle?: Promise<void> }) | undefined;
   pi.on('agent_start', () => { if (chain) chain.idle = chain.ctx.waitForIdle(); });
   function finish() { chain?.resolve(chain.idle); chain = undefined; }
-  onSessionClose(pi, () => { off(); sessionId = pending = undefined; chain?.resolve(); chain = undefined; });
+  onSessionClose(pi, () => { off(); offRetained(); sessionId = pending = undefined; chain?.resolve(); chain = undefined; });
   pi.registerTool({
     ...compactCard,
     name: 'compact', label: 'Compact session', exposure: 'model-only',
@@ -64,17 +73,29 @@ export function registerCompact(pi: ExtensionAPI) {
     },
   });
 
-  pi.on('turn_start', () => end(pending?.sent ? pending.result?.outcome : 'cancelled'));
+  pi.on('turn_start', (_, ctx) => {
+    // Pi starts this turn even if the user aborted, or the branch or model changed,
+    // after the last check. The failure no longer describes this context.
+    if (pending?.result?.valid && (ctx.signal?.aborted || !pending.result.valid())) {
+      ctx.abort();
+      return end();
+    }
+    end(pending?.sent ? pending.result?.outcome : 'cancelled');
+  });
   pi.on('session_tree', () => end());
   // Pi may already compact at the threshold before reaching agent_settled,
   // or recheck before starting the resumed turn. Report the final result.
   pi.on('session_compact', () => { if (pending) pending.result = success; });
   pi.on('session_compact_failed', (event, ctx) => {
     if (!pending) return;
-    if (!event.aborted) pending.result = failure(event.errorMessage || 'Compaction failed.');
+    const { retained: valid } = pending;
+    pending.retained = undefined; // Another extension may veto the next attempt.
+    if (event.aborted && valid?.()) pending.result = failure(retained, valid);
+    else if (!event.aborted) pending.result = failure(event.errorMessage || 'Compaction failed.');
     else {
       pending.result = null;
-      if (pending.sent) ctx.abort();
+      // A steer can start before the continuation. Never send it on a changed branch.
+      if (pending.sent || (valid && event.reason === 'threshold')) ctx.abort();
     }
   });
   pi.on('before_agent_start', event => {
@@ -103,7 +124,7 @@ export function registerCompact(pi: ExtensionAPI) {
       queued = false;
       if (!pending) return finish();
       if (!ctx.isIdle()) await ctx.waitForIdle(); // A /tree veto leaves the same branch.
-      if (!pending?.result || !ctx.isIdle()) { finish(); return end(); }
+      if (!pending || !usable(pending.result) || !ctx.isIdle()) { finish(); return end(); }
       pending.sent = true;
       const final = chain ??= { ...Promise.withResolvers<void>(), ctx };
       pi.sendMessage({ customType: 'bitter-pi:compact', content: pending.result.content, display: false }, { triggerTurn: true });
@@ -120,7 +141,7 @@ export function registerCompact(pi: ExtensionAPI) {
       });
       // Queue behind prompts submitted at compaction_end. Steering and follow-ups
       // queued during manual compaction need this turn for Pi to deliver them.
-      if (pending === request && request.result && available()) {
+      if (pending === request && usable(request.result) && available()) {
         queued = true;
         pi.sendUserMessage(`/${dispatch}`, { expandPromptTemplates: true });
       }

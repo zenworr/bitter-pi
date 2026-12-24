@@ -226,4 +226,4 @@ Pi delivers these events only to extensions in the same process. Bitter Pi doesn
 
 ## Internal channels
 
-Other `bitter-pi:` names, including `processes`, `history`, `activity:v1` and `agents:program`, connect Bitter Pi’s own extensions. So do the custom message types `bitter-pi:mail` and `bitter-pi:compact`. They can change or disappear in any release.
+Other `bitter-pi:` names, including `processes`, `history`, `activity:v1`, `agents:program` and `checkpoints:retained`, connect Bitter Pi’s own extensions. So do the custom message types `bitter-pi:mail` and `bitter-pi:compact`. They can change or disappear in any release.

@@ -70,7 +70,7 @@ Use `/compact` to compact manually. Only the user can supply summary instruction
 
 The model can request compaction with `compact()`. It must call the tool alone, outside Code Mode. Pi normally lets the model continue once after compaction, even if the summary failed. Steering and follow-up messages queued during the summary are delivered when the model resumes. Cancellation, a new prompt, a completed session or branch switch, or an extension refusing the compaction can prevent continuation. If an extension refuses, Pi 1.11 can exit print mode successfully without a final answer.
 
-For SDK hosts, bind `commandContextActions.waitForIdle` to the session. Avoid submitting input from `agent_settled` while a continuation is pending. In Pi 1.11, a late steer or follow-up can cancel the continuation and stay queued until the next prompt. If several prompts are waiting, some can remain queued after the model answers. If a replacement prompt fails before starting a turn after a second compaction, Pi may skip the deferred command and leave the original prompt waiting.
+For SDK hosts, bind `commandContextActions.waitForIdle` to the session. Avoid submitting input from `agent_settled` while a continuation is pending. In Pi 1.11, `session.abort()` can’t cancel a queued continuation while Pi is idle between runs. A late steer or follow-up can cancel the continuation and stay queued until the next prompt. If several prompts are waiting, some can remain queued after the model answers. If a replacement prompt fails before starting a turn after a second compaction, Pi may skip the deferred command and leave the original prompt waiting.
 
 ## Checkpoints
 
@@ -87,7 +87,9 @@ If the provider returns an ordinary answer or reports a recoverable error such a
 
 The extra requests can cost money, even if the native request timed out. Pi may summarize the history and part of a long turn separately, and its normal retry settings apply. For an earlier encrypted checkpoint, Checkpoints first reuses saved text or asks the original model for a readable summary.
 
-At the automatic threshold, if the request for readable text fails with a temporary provider or network error, Pi can keep working with the previous encrypted checkpoint. It must still be usable on the same model and branch, with room left in the context window. Pi then skips further automatic threshold attempts for that checkpoint until the run ends or the window fills up. An explicit `compact()` request still gets its own attempt.
+If the request for readable text fails with a temporary provider or network error, Pi can keep working with the previous encrypted checkpoint. It must still be usable on the same model and branch, with room left in the context window. This applies at the automatic threshold and when the model calls `compact()`. The model can resume with a failure notice, without paying for the same attempt again. Pi skips further automatic threshold attempts for that checkpoint until the run ends or the window fills up. A new `compact()` request gets its own attempt.
+
+A native error such as HTTP 429 or a quota error reported as HTTP 503 can still trigger paid text fallback, even when it rules out continuing after a failed handoff.
 
 Checkpoints stops the compaction if you cancel or change the session, branch or model during the native request or the request for a readable summary. It also stops on a Claude Code billing alert or an HTTP 401 or 402 status reported by the provider. If an earlier checkpoint can’t be recovered, Pi stops rather than summarize a placeholder.
 

@@ -194,7 +194,9 @@ export default function checkpoints(pi: ExtensionAPI) {
   // Pi applies loadout visibility (e.g. Code Mode only) after context hooks,
   // not in the stored transcript used by a direct compaction request.
   let loadout: Loadout | undefined;
-  pi.on('before_agent_start', ({ systemPromptOptions }) => {
+  pi.on('before_agent_start', ({ systemPromptOptions }, ctx) => {
+    // The continuation was cancelled, so this unrelated prompt can compact again.
+    if (postponed?.resuming && !compactRequested(ctx)) postponed = undefined;
     // Pi finalizes this object after all before_agent_start listeners return.
     loadout = systemPromptOptions;
   });
@@ -204,7 +206,8 @@ export default function checkpoints(pi: ExtensionAPI) {
   let offRetry: (() => void) | undefined;
   // Pi checks the threshold after every turn. After a temporary failure, keep using
   // this checkpoint without paying for another attempt until the run settles.
-  let postponed: string | undefined;
+  // A failed standalone compact() keeps this through its settlement and resumed turn.
+  let postponed: { id: string; resuming: boolean } | undefined;
 
   function cancel() {
     postponed = undefined;
@@ -256,6 +259,16 @@ export default function checkpoints(pi: ExtensionAPI) {
 
   function changed(ctx: ExtensionContext, id: string, state: 'saved' | 'summarized') {
     pi.events.emit('bitter-pi:checkpoints:changed', { sessionId: ctx.sessionManager.getSessionId(), id, state });
+  }
+
+  // Whether Session still has to resume the model after a standalone compact().
+  function compactRequested(ctx: ExtensionContext) {
+    let pending = false;
+    pi.events.emit('bitter-pi:session:status', {
+      sessionId: ctx.sessionManager.getSessionId(),
+      respond: ({ continuing }: { continuing: boolean }) => { pending = continuing; },
+    });
+    return pending;
   }
 
   function current(ctx: ExtensionContext) {
@@ -365,9 +378,9 @@ export default function checkpoints(pi: ExtensionAPI) {
       message.summary = summary;
     }
   });
-  pi.on('agent_settled', () => {
+  pi.on('agent_settled', event => {
     clearRetry();
-    postponed = undefined;
+    if (event.aborted || !postponed?.resuming) postponed = undefined;
     if (loadout) loadout = { hiddenTools: loadout.hiddenTools };
   });
   pi.on('session_shutdown', ({ reason }, ctx) => {
@@ -384,6 +397,7 @@ export default function checkpoints(pi: ExtensionAPI) {
   });
   pi.on('turn_start', (_, ctx) => {
     inserted = undefined;
+    if (postponed) postponed.resuming = false;
     preparedLeaf = ctx.sessionManager.getLeafId();
     turnRoute = ctx.model && route(ctx.model);
   });
@@ -469,32 +483,35 @@ export default function checkpoints(pi: ExtensionAPI) {
     // Chat can still replay this checkpoint, so a skipped cut loses nothing.
     function canPostpone() {
       const now = current(ctx), live = nativeModel(ctx);
-      return reason === 'threshold' && !willRetry && !customInstructions && !!saved && 'item' in saved.window &&
+      return (reason === 'threshold' || (reason === 'manual' && compactRequested(ctx))) &&
+        !willRetry && !customInstructions && !!saved && 'item' in saved.window &&
         !!now && now.id === saved.id && !now.disabled && !!live && now.native === route(live) &&
-        preparation.tokensBefore < live.contextWindow && !compactRequested();
+        preparation.tokensBefore < live.contextWindow;
     }
 
-    // A standalone compact() explicitly requests another cut. Session treats a
-    // threshold veto as cancellation and would never resume the tool.
-    function compactRequested() {
-      let pending = false;
-      pi.events.emit('bitter-pi:session:status', {
+    // Pi reports every veto as a cancellation. Tell Session this one is a failure
+    // it can resume from, for as long as the checkpoint stays usable.
+    function postpone(id: string) {
+      const resuming = compactRequested(ctx);
+      postponed = { id, resuming };
+      if (resuming) pi.events.emit('bitter-pi:checkpoints:retained', {
         sessionId: ctx.sessionManager.getSessionId(),
-        respond: ({ continuing }: { continuing: boolean }) => { pending = continuing; },
+        // Preparing the resumed turn can add a system message. Chat allows that too.
+        valid: () => valid(true) && canPostpone(),
       });
-      return pending;
+      return { cancel: true };
     }
 
     const op = operation(ctx, signal);
-    const valid = () => !op.signal.aborted && !changesSince(ctx.sessionManager, anchor);
+    const valid = (allowSystem = false) => !op.signal.aborted && !changesSince(ctx.sessionManager, anchor, allowSystem);
     // Pi's text summarizer reads preparation directly, not the context hook.
     async function prepareText(mayPostpone: boolean) {
       if (!saved || preparation.previousSummary !== deferred) return;
       const summary = await portable(ctx, saved, op.signal);
       if (mayPostpone && summary instanceof HandoffUnavailable && valid() && canPostpone()) {
-        postponed = saved.id;
+        const veto = postpone(saved.id);
         ctx.ui.notify(`Couldn’t compact the conversation: ${summary.message}\nPi kept the previous checkpoint. It can try again on your next prompt or if the context fills up.`, 'warning');
-        return { cancel: true };
+        return veto;
       }
       if (typeof summary !== 'string') return stop(unavailable(summary));
       if (!valid()) return stop(changedDuringCompaction);
@@ -502,7 +519,10 @@ export default function checkpoints(pi: ExtensionAPI) {
     }
     try {
       if (!valid()) return stop(changedDuringCompaction);
-      if (saved && postponed === saved.id && canPostpone()) return { cancel: true };
+      // Pi can recheck the threshold before the resumed turn. Don't pay again for
+      // the same request, but let a later compact() make its own attempt.
+      if (saved && postponed?.id === saved.id && postponed.resuming === compactRequested(ctx) && canPostpone())
+        return postpone(saved.id);
       if (willRetry || customInstructions || !model) return await prepareText(false);
       const replay = saved && !saved.disabled && saved.native === route(model) ? saved : null;
       if (saved && !replay) {

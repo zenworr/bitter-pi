@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test as nodeTest } from 'node:test';
 import { fauxToolCall } from '@earendil-works/pi-ai';
 import { Type } from 'typebox';
+import checkpointsExtension from '../../extensions/checkpoints.ts';
 import { batch, compact, compactFixture, task } from './fixtures/compact.mjs';
 
 // A compaction awaited from inside tool execution would wait for its own run to finish.
@@ -244,6 +245,218 @@ test('Checkpoints: failed paid fallback reports the text error once without retr
   assert.equal(f.cuts.length, 0);
   assert.deepEqual(charges(f), [[31, 0.25]]);
 });
+
+// Seed an encrypted checkpoint through the SDK. The next cut fails natively,
+// then the provider is overloaded when asked to turn that checkpoint into text.
+async function unavailableHandoff(t, { sessionFirst = false, onHandoff, last = [] } = {}) {
+  const outcomes = [];
+  const options = {
+    checkpoints: !sessionFirst, replies: [], onHandoff,
+    after: [...(sessionFirst ? [checkpointsExtension] : []), observe(outcomes), ...last],
+  };
+  const f = await compactFixture(t, options);
+  await f.run();
+  await f.session.compact();
+  options.nativeError = '503 Service Unavailable';
+  return Object.assign(f, { outcomes, recover() { options.nativeError = undefined; } });
+}
+
+for (const reason of ['manual', 'threshold']) {
+  for (const [steer, sessionFirst] of [[false, false], [true, false], [false, true], [true, true]]) {
+    test(`Checkpoints: ${reason} unavailable handoff (steer: ${steer}, Session first: ${sessionFirst})`, async t => {
+      const f = await unavailableHandoff(t, {
+        sessionFirst,
+        async onHandoff() {
+          if (steer) assert.equal(await f.session.steer('Revision'), 'queued');
+        },
+      });
+      f.replies.push(reason === 'threshold' ? threshold() : batch(compact()), { content: 'Finished.', delayed: true });
+      await f.run('Next: ' + task);
+      assert.equal(starts(f)[1], reason);
+      const superseded = steer && reason === 'threshold';
+      assert.deepEqual(f.outcomes, [superseded ? 'cancelled' : 'error']);
+      assert.equal(f.chats.length, 3);
+      assert.equal(f.results.length, 1);
+      assert.equal(f.native.length, 2);
+      assert.equal(f.handoffs.length, 1);
+      assert.equal(f.summaries.length, 0);
+      assert.deepEqual(charges(f), [[100, 0.125], [31, 0.25], [17, 0.02]]);
+      assert.equal(f.cuts.length, 1);
+      assert.equal(f.continuations.length, Number(!superseded));
+      const failure = f.continuations[0]?.content;
+      if (!superseded) {
+        assert.match(failure, /Compaction failed.*context is unchanged/);
+        assert.doesNotMatch(failure, /529 Overloaded/);
+      }
+      const resumed = f.chats.at(-1);
+      assert.deepEqual(resumed.filter(x => x.type === 'compaction'), [
+        { type: 'compaction', id: 'cmp_1', encrypted_content: 'sealed-fixture' },
+      ]);
+      assert.equal(text(resumed.at(-1)), steer ? 'Revision' : failure);
+      assert.equal(f.session.pendingMessageCount, 0);
+      assert.equal(f.session.getLastAssistantText(), 'Finished.');
+    });
+  }
+}
+
+for (const timing of ['tool_execution_end', 'handoff']) {
+  for (const method of ['steer', 'followUp']) {
+    test('Checkpoints: ' + method + ' at ' + timing + ' survives the unavailable handoff', async t => {
+      let sent;
+      function queue() { sent = f.session[method]('Revision'); }
+      const f = await unavailableHandoff(t, { onHandoff: timing === 'handoff' ? queue : undefined });
+      if (timing === 'tool_execution_end') f.session.subscribe(e => {
+        if (e.type === timing) queue();
+      });
+      f.replies.push(threshold());
+      await f.run('Next: ' + task);
+      await sent;
+      assert.equal(f.chats.length, timing === 'handoff' && method === 'followUp' ? 4 : 3);
+      assert.equal(text(f.chats.at(-1).at(-1)), 'Revision');
+      assert.equal(f.session.pendingMessageCount, 0);
+      assert.equal(f.session.getLastAssistantText(), 'Finished.');
+      assert.equal(f.handoffs.length, 1);
+      assert.equal(f.native.length, 2);
+    });
+  }
+}
+
+test('Checkpoints: a branch change after the failed handoff cannot redirect steering', async t => {
+  const f = await unavailableHandoff(t, { onHandoff: () => f.session.steer('Revision') });
+  f.session.subscribe(e => {
+    if (e.type === 'compaction_end') f.session.sessionManager.branch(f.cuts[0].id);
+  });
+  f.replies.push(threshold());
+  await f.run('Next: ' + task);
+  assert.equal(f.handoffs.length, 1);
+  assert.equal(f.chats.length, 2);
+  assert.deepEqual(f.outcomes, ['cancelled']);
+});
+
+test('Checkpoints: a new standalone request gets a fresh attempt during the outage', async t => {
+  const f = await unavailableHandoff(t);
+  f.replies.push(threshold(), threshold());
+  await f.run('Next: ' + task);
+  assert.deepEqual(f.outcomes, ['error', 'error']);
+  assert.equal(f.chats.length, 4);
+  assert.equal(f.native.length, 3);
+  assert.equal(f.handoffs.length, 2);
+  assert.equal(f.cuts.length, 1);
+  assert.equal(f.summaries.length, 0);
+  assert.equal(f.session.getLastAssistantText(), 'Finished.');
+});
+
+for (const sessionFirst of [false, true]) {
+  test(`Checkpoints: threshold abort at compaction_end releases the next prompt (Session first: ${sessionFirst})`, async t => {
+    const f = await unavailableHandoff(t, { sessionFirst });
+    const off = f.session.subscribe(e => {
+      if (e.type !== 'compaction_end') return;
+      off();
+      f.session.abortCompaction();
+    });
+    f.replies.push(threshold());
+    await f.run('Next: ' + task);
+    assert.deepEqual(f.outcomes, ['cancelled']);
+    assert.equal(f.handoffs.length, 1);
+    assert.equal(f.chats.length, 2);
+    assert.equal(f.continuations.length + f.summaries.length, 0);
+    // The failed request's threshold suppression must not outlive cancellation.
+    f.recover();
+    await f.run('Fresh unrelated prompt.');
+    assert.equal(f.native.length, 3);
+    assert.equal(f.cuts.length, 2);
+    assert.equal(f.chats.length, 3);
+    assert.equal(f.continuations.length, 0);
+  });
+}
+
+// Rejected arguments keep the tool loop running, unlike an accepted request.
+const fullLoop = () => ({ ...batch(compact({ extra: true })), tokens: 9200 });
+
+for (const sessionFirst of [false, true]) {
+  test(`Checkpoints: a cancelled failure does not suppress a later run's threshold (Session first: ${sessionFirst})`, async t => {
+    const f = await unavailableHandoff(t, { sessionFirst });
+    const off = f.session.subscribe(e => {
+      if (e.type !== 'compaction_end') return;
+      off();
+      f.session.sessionManager.branch(f.cuts[0].id);
+    });
+    f.replies.push(batch(compact()));
+    await f.run('Next: ' + task);
+    assert.deepEqual(f.outcomes, ['cancelled']);
+    f.recover();
+    f.replies.push(fullLoop());
+    await f.run('Fresh prompt. ' + task);
+    assert.deepEqual(starts(f).slice(1), ['manual', 'threshold']);
+    assert.equal(f.native.length, 3);
+    assert.equal(f.cuts.length, 2);
+  });
+
+  test(`Checkpoints: a steered run does not pay for the failed cut again (Session first: ${sessionFirst})`, async t => {
+    const f = await unavailableHandoff(t, { sessionFirst, onHandoff: () => f.session.steer('Revision') });
+    f.replies.push(threshold(), fullLoop());
+    await f.run('Next: ' + task);
+    assert.deepEqual(f.outcomes, ['cancelled']);
+    assert(starts(f).filter(reason => reason === 'threshold').length > 1);
+    assert.equal(f.native.length, 2);
+    assert.equal(f.handoffs.length, 1);
+    assert.equal(f.chats.length, 4);
+    assert.equal(f.session.getLastAssistantText(), 'Finished.');
+  });
+}
+
+// Pi rechecks the threshold after Session sends the continuation, then starts
+// the turn whatever that recheck reported.
+const lateChanges = {
+  cancel: f => { void f.session.abort(); },
+  abort: f => f.session.abortCompaction(),
+  branch: f => f.session.sessionManager.branch(f.cuts[0].id),
+  model: f => f.session.setModel({ ...f.session.model, id: 'other' }),
+};
+for (const [stage, change] of [
+  ['session_compact_failed', 'abort'], ['session_compact_failed', 'branch'], ['session_compact_failed', 'model'],
+  ['before_agent_start', 'cancel'], ['before_agent_start', 'branch'], ['before_agent_start', 'model'],
+]) {
+  test(`Checkpoints: late ${change} change in ${stage} stops the continuation`, async t => {
+    let failures = 0, changed = 0;
+    const f = await unavailableHandoff(t, { last: [pi => pi.on(stage, async event => {
+      if (stage === 'session_compact_failed' ? ++failures !== 2 : event.messageType !== 'custom') return;
+      changed++;
+      await lateChanges[change](f);
+    })] });
+    f.replies.push(threshold());
+    await f.run('Next: ' + task);
+    assert.equal(changed, 1);
+    assert.deepEqual(f.outcomes, ['cancelled']);
+    assert.equal(f.native.length, 2);
+    assert.equal(f.handoffs.length, 1);
+    assert.equal(f.chats.length, 2);
+    assert.equal(f.events.findLast(e => e.type === 'agent_settled').aborted, true);
+  });
+}
+
+for (const action of ['user abort', 'change branch', 'branch at manual compaction_end']) {
+  test(`Checkpoints: ${action} still cancels standalone work`, async t => {
+    let aborted;
+    const f = await unavailableHandoff(t, { onHandoff(signal) {
+      if (action === 'user abort') {
+        aborted = f.session.abort();
+        assert(signal.aborted);
+      }
+      if (action === 'change branch') f.session.sessionManager.branch(f.cuts[0].id);
+    } });
+    if (action === 'branch at manual compaction_end') f.session.subscribe(e => {
+      if (e.type === 'compaction_end') f.session.sessionManager.branch(f.cuts[0].id);
+    });
+    f.replies.push(action === 'change branch' ? threshold() : batch(compact()));
+    await f.run('Next: ' + task);
+    await aborted;
+    assert.deepEqual(f.outcomes, ['cancelled']);
+    assert.equal(f.handoffs.length, 1);
+    assert.equal(f.chats.length, 2);
+    assert.equal(f.continuations.length + f.summaries.length, 0);
+  });
+}
 
 test('short history fails before provider dispatch and still resumes', async t => {
   const f = await compactFixture(t, { short: true });

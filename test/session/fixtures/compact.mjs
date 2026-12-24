@@ -38,7 +38,7 @@ function assistant(content, tokens = 100, cost = 0) {
 // Responses checkpoint exchange. Never let a model request fall through to a provider.
 export async function compactFixture(t, options = {}) {
   const cwd = await mkdtemp(join(tmpdir(), 'bitter-session-compact-'));
-  const errors = [], events = [], chats = [], summaries = [], native = [], tools = [];
+  const errors = [], events = [], chats = [], summaries = [], native = [], handoffs = [], tools = [];
   const replies = [...(options.replies ?? [batch(compact())])];
   let runtime;
   t.after(async () => {
@@ -78,6 +78,13 @@ export async function compactFixture(t, options = {}) {
     const request = (await opts.onPayload?.(payload, target)) ?? payload;
     const prompt = request.input[0]?.content?.[0]?.text;
     const isNative = request.input.at(-1)?.type === 'compaction_trigger';
+    if (!isNative && messages.length === 1 && request.input.some(item => item.type === 'compaction')) {
+      handoffs.push(request.input);
+      await opts.onResponse?.({ status: 529, headers: {} }, target);
+      await options.onHandoff?.(opts.signal);
+      if (opts.signal.aborted) return { ...assistant('', 0), stopReason: 'aborted' };
+      return { ...assistant('', 17, 0.02), stopReason: 'error', errorMessage: '529 Overloaded' };
+    }
     if (isNative || (request.input.length === 1 && prompt?.startsWith('<conversation>'))) {
       if (isNative) native.push(request.input);
       else summaries.push(prompt);
@@ -104,7 +111,12 @@ export async function compactFixture(t, options = {}) {
     const next = replies.shift() ?? { content: 'Finished.' };
     if (next.onRequest) await next.onRequest();
     if (next.delayed) await setImmediate();
-    return assistant(next.content, next.tokens);
+    const reply = assistant(next.content, next.tokens);
+    // Pi ignores usage from messages timestamped at or before the latest cut.
+    // A synthetic reply can arrive in the same millisecond as that cut.
+    const cut = runtime.session.sessionManager.getBranch().findLast(e => e.type === 'compaction');
+    if (cut) reply.timestamp = Math.max(reply.timestamp, Date.parse(cut.timestamp) + 1);
+    return reply;
   }
   modelRuntime.streamSimple = (target, { messages }, opts) => {
     const stream = createAssistantMessageEventStream();
@@ -155,7 +167,7 @@ export async function compactFixture(t, options = {}) {
   }, { cwd, agentDir: cwd, sessionManager: manager });
 
   return {
-    runtime, events, chats, summaries, native, replies, tools, modelRuntime,
+    runtime, events, chats, summaries, native, handoffs, replies, tools, modelRuntime,
     get session() { return runtime.session; },
     get entries() { return runtime.session.sessionManager.getEntries(); },
     get messages() { return this.entries.filter(e => e.type === 'message').map(e => e.message); },

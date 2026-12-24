@@ -1717,8 +1717,8 @@ for (const [status, error] of [[null, 'fetch failed'], [200, 'server_is_overload
   });
 }
 
-test('a failed standalone compact() still aborts when its own handoff fails', async t => {
-  const f = await overloadedCheckpoint(t, { compactTurn: 1 });
+test('a standalone compact() still stops on handoff HTTP 429', async t => {
+  const f = await overloadedCheckpoint(t, { compactTurn: 1, status: 429 });
   const settled = [];
   f.session.subscribe(e => { if (e.type === 'agent_settled') settled.push(e.aborted); });
   await f.session.prompt('Start.');
