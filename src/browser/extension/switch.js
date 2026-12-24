@@ -117,7 +117,7 @@ chrome.runtime.onMessage.addListener((m, s, respond) => {
         } catch {
           if (revision === current) await stop('saveError');
         }
-        if (revision === current) connect(deadline);
+        if (revision === current && (m.action === 'on' || valid(until))) connect(deadline);
       }
       if (port && !valid(until)) await stop();
       respond({ status, until });

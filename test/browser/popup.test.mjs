@@ -36,8 +36,12 @@ test('only the switch grants access; a deliberate duration choice resets an acti
   assert.equal(until, 910000);
   assert.equal(options.hidden, false);
   assert.equal(duration.value, '');
-  duration.value = '60';
-  duration.onchange();
+  for (const value of ['60', '-1', '60']) {
+    duration.value = value;
+    duration.onchange();
+  }
+  assert.equal(calls.length, 2);
+  duration.onkeydown({ key: 'Enter', preventDefault() {} });
   await setImmediate();
   assert.deepEqual(calls.at(-1), { action: 'renew', ms: 3600000, until: 910000 });
   assert.equal(access.checked, true);
@@ -46,13 +50,13 @@ test('only the switch grants access; a deliberate duration choice resets an acti
   duration.value = 'custom';
   duration.onchange();
   hours.reportValidity = () => false;
-  hours.onkeydown({ key: 'Enter' });
+  hours.onkeydown({ key: 'Enter', preventDefault() {} });
   hours.reportValidity = () => true;
   hours.valueAsNumber = 1.5;
   hours.onkeydown({ key: 'Tab' });
   hours.onchange?.();
   assert.equal(calls.length, 3);
-  hours.onkeydown({ key: 'Enter' });
+  hours.onkeydown({ key: 'Enter', preventDefault() {} });
   await setImmediate();
   assert.deepEqual(calls.at(-1), { action: 'renew', ms: 5400000, until: 3610000 });
   access.checked = false;

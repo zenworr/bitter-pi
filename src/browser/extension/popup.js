@@ -8,10 +8,12 @@ let grant;
 duration.onchange = () => {
   $('custom').hidden = duration.value !== 'custom';
   if (!$('custom').hidden) hours.focus();
-  else if (grant) apply('renew');
 };
-hours.onkeydown = (event) => {
-  if (grant && event.key === 'Enter' && !event.repeat) apply('renew');
+duration.onkeydown = hours.onkeydown = (event) => {
+  if (grant && duration.value && event.key === 'Enter' && !event.repeat) {
+    event.preventDefault();
+    apply('renew');
+  }
 };
 let timer;
 function countdown(until) {
@@ -29,8 +31,7 @@ function render({ status, until }) {
   access.disabled = false;
   access.hidden = false;
   $('options').hidden = status === 'connecting';
-  $('prompt').textContent = until ? 'Change duration (starts now)' : 'Allow access for';
-  $('enter').hidden = !until;
+  $('prompt').textContent = until ? 'Press Enter to change duration from now' : 'Allow access for';
   duration.value = until ? '' : '15';
   $('custom').hidden = true;
   grant = until;

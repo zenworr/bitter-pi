@@ -394,6 +394,22 @@ test('renewal requires the same unexpired grant, even after sleep', async (t) =>
   assert.equal(stored.debugUntil, 0);
 });
 
+test('a renewal cannot revive a grant that expired while saving', async t => {
+  const { send, ports, local, stored } = await worker(t);
+  await send('on', 5000);
+  await ports[0].onMessage.fire({ ready: 4 });
+  const writing = Promise.withResolvers();
+  const set = local.set;
+  local.set = (obj) => obj.debugUntil ? writing.promise : set(obj);
+  const renewal = send('renew', -1, 15000);
+  await setImmediate();
+  t.mock.timers.setTime(15000);
+  writing.resolve();
+  assert.deepEqual(await renewal, off);
+  assert.equal(stored.debugUntil, 0);
+  assert.equal(ports[0].closed, true);
+});
+
 test('a rejected grant only affects its own revision and reports storage failure', async (t) => {
   const { send, ports, local, stored } = await worker(t);
   const set = local.set;
