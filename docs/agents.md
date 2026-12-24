@@ -18,7 +18,7 @@ Tab switches between **Runs**, **Profiles** and **Settings**. Press Enter to ope
 | --- | --- |
 | **Message** | Send instructions to a running agent. Only non-isolated agents can also receive messages while queued. |
 | **Stop** | Cancel the run and its descendants. |
-| **Resume** | Continue a finished conversation with the same profile, model and reasoning effort. |
+| **Resume** | Continue a finished conversation with the same profile and model. |
 | **Conversation** or `c` | Browse the conversation. Use ← and → to select a message, ↑ and ↓ to scroll and `c` to copy the preview. |
 | `v` | View a JSON snapshot. Pi shortens strings longer than 4,096 characters. |
 
@@ -49,7 +49,7 @@ Starts or resumes a subagent and returns `{ id, invocation }` immediately, even 
 | `prompt` | Required. Assignment or follow-up message. |
 | `description` | Required. Short description visible in the terminal and to peers on this branch. |
 | `subagent_type` | Profile name. Required for a new agent. |
-| `resume` | Finished agent’s ID instead of `subagent_type`. Pi keeps its profile, model and reasoning effort. |
+| `resume` | Finished agent’s ID instead of `subagent_type`. Pi keeps its profile and model. The current profile’s `thinking` pin overrides the saved effort. |
 | `name` | Optional display name. |
 | `model`, `thinking` | Provider/model ID and reasoning effort. Profile restrictions take precedence. |
 | `inherit_context` | Share a snapshot of the caller’s conversation. Default: `false`. |
@@ -108,7 +108,7 @@ An unknown field disables the profile. Set `enabled: false` to disable one expli
 
 - Omit `model` to inherit the caller’s model unless the launch specifies another one.
 - Set `model` to one exact `provider/model-id` to pin it. A list lets the caller choose among those IDs and defaults to the first.
-- Set `thinking` to pin the reasoning effort: `off`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max`.
+- Set `thinking` to pin the reasoning effort: `off`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max`. Pi adjusts unsupported levels to the model’s capabilities.
 
 ### Instructions and conversation access
 
