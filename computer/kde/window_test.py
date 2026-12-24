@@ -342,9 +342,15 @@ async def agents(win):
     win.present()
     await settle(124)
     shown()[5].button.grab_focus()
+    # The last disconnect must also reach the screen when the event loop stays busy.
+    clock, empty = win.get_frame_clock(), asyncio.Event()
+    watch = clock.connect('after-paint', lambda *_: empty.set() if not win.rows else None)
     for _, writer in (odd, unknown, replaced, late, *many):
         writer.close()
-    await settle(0)
+    async with asyncio.timeout(3):
+        while not empty.is_set():
+            await asyncio.sleep(0)
+    clock.disconnect(watch)
     assert win.heading.get_label() == 'No agents connected' and win.get_focus() is win.agents
 
 

@@ -367,6 +367,7 @@ class Window(Gtk.ApplicationWindow):
             GLib.source_remove(self.refreshing)
             self.refreshing = None
         current = self.access.monitor.rows.values() if mapped and self.access.server else ()
+        repaint = mapped and (bool(current) or bool(self.rows))
         for row in self.rows.keys() - current:
             agent = self.rows.pop(row)
             if agent.button.has_focus():
@@ -390,12 +391,18 @@ class Window(Gtk.ApplicationWindow):
         self.footer.set_visible(bool(current))
         # A continuously ready socket loop outranks GTK redraws. Share priority briefly
         # after a visible update, then restore it even if GTK never paints.
-        if current and self.io.get_priority() == GLib.PRIORITY_DEFAULT:
+        if repaint and self.io.get_priority() == GLib.PRIORITY_DEFAULT:
             self.io.set_priority(Gdk.PRIORITY_REDRAW)
-            GLib.timeout_add(16, self.io.set_priority, GLib.PRIORITY_DEFAULT)
+            GLib.timeout_add(16, self.restore_priority)
         counting = (self.access.portal or self.access.grant) and self.access.until is not None
         if mapped and (counting or current) and not self.timer:
             self.timer = GLib.timeout_add(1000, self.tick)
+
+    def restore_priority(self):
+        # The asyncio runner can destroy its selector source before this timeout.
+        if not self.io.is_destroyed():
+            self.io.set_priority(GLib.PRIORITY_DEFAULT)
+        return GLib.SOURCE_REMOVE
 
     def tick(self):
         self.timer = None
