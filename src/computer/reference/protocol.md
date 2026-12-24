@@ -66,7 +66,7 @@ Accessibility bounds may use a different coordinate system.
 | `button` | `button`: Linux evdev code, for example 272 (left), 273 (right) or 274 (middle). `down?` |
 | `key` | `keysym`: XKB name or number, or `keycode`: Linux evdev code. `down?` |
 | `text` | `text` |
-| `scroll` | `dx`, `dy`: smooth logical units. Or `steps: [x, y]`: whole wheel detents. |
+| `scroll` | `dx`, `dy`: distance in logical units. Positive scrolls right and down. |
 | `wait` | `ms` |
 
 Each event has a `type`. Omitting `down` presses and releases. Absolute moves need the `view` returned by `capture`. Image pixel (x, y) maps to `left + (x + 0.5) * w / W`, `top + (y + 0.5) * h / H`. A `view` from an earlier sharing session is rejected.

@@ -1,6 +1,7 @@
 """Ordered pointer and keyboard batches through the RemoteDesktop portal."""
 import asyncio
 import math
+import os
 
 import gi
 
@@ -10,6 +11,7 @@ from gi.repository import Gdk, GLib
 from bus import DESKTOP, REMOTE, ROOT, Failure, call
 
 KEYBOARD, POINTER = 1, 2
+KDE = 'KDE' in os.environ.get('XDG_CURRENT_DESKTOP', '').split(':')
 
 
 def number(value, name):
@@ -143,14 +145,10 @@ class Input:
             self.key(keysym=special.get(char, char))
         return (item for char in text for item in self.key(keysym=special.get(char, char)))
 
-    def scroll(self, dx=None, dy=None, steps=None):
-        if steps is None:
-            return [[self.notify(POINTER, 'NotifyPointerAxis', 'dd', number(dx, 'dx'), number(dy, 'dy'))]]
-        if dx is not None or dy is not None:
-            raise ValueError('Use dx and dy, or steps')
-        horizontal, vertical = steps
-        return [[self.notify(POINTER, 'NotifyPointerAxisDiscrete', 'ui', axis, integer(count, 'steps'))
-                 for axis, count in ((0, vertical), (1, horizontal)) if count]]
+    def scroll(self, dx, dy):
+        # Plasma's portal inverts only the vertical axis (measured on 6.8.4, same source in 6.3.5).
+        vertical = -number(dy, 'dy') if KDE else number(dy, 'dy')
+        return [[self.notify(POINTER, 'NotifyPointerAxis', 'dd', number(dx, 'dx'), vertical)]]
 
     def wait(self, ms):
         if number(ms, 'ms') < 0:

@@ -63,8 +63,8 @@ final class InputTests: XCTestCase {
     }
 
     func testTextAndScroll() async throws {
-        try await run([["type": "text", "text": "é👩‍💻\r\n"], ["type": "scroll", "dx": 3, "dy": 40], ["type": "scroll", "steps": [0, -2]]])
-        XCTAssertEqual(events.count, 8)
+        try await run([["type": "text", "text": "é👩‍💻\r\n"], ["type": "scroll", "dx": 3, "dy": 40]])
+        XCTAssertEqual(events.count, 7)
         var length = 0
         var units = [UniChar](repeating: 0, count: 20)
         events[2].keyboardGetUnicodeString(maxStringLength: 20, actualStringLength: &length, unicodeString: &units)
@@ -72,7 +72,6 @@ final class InputTests: XCTestCase {
         XCTAssertEqual(events[4].getIntegerValueField(.keyboardEventKeycode), 36)
         XCTAssertEqual(events[6].getIntegerValueField(.scrollWheelEventPointDeltaAxis1), -40)
         XCTAssertEqual(events[6].getIntegerValueField(.scrollWheelEventPointDeltaAxis2), -3)
-        XCTAssertEqual(events[7].getIntegerValueField(.scrollWheelEventDeltaAxis1), 2)
     }
 
     func testMalformedBatchesPostNothing() async throws {
@@ -84,7 +83,7 @@ final class InputTests: XCTestCase {
             (["type": "move", "x": 1, "dy": 1], view()), (["type": "button", "button": 272], nil),
             (["type": "button", "button": 0, "down": 1], nil), (["type": "button", "button": true], nil),
             (["type": "key", "keysym": "Return"], nil), (["type": "key"], nil), (["type": "text", "text": "\u{1b}"], nil),
-            (["type": "scroll", "steps": [1.5, 0]], nil), (["type": "wait", "ms": -1], nil),
+            (["type": "scroll", "steps": [1, 0]], nil), (["type": "wait", "ms": -1], nil),
         ]
         for (event, view) in cases {
             do {
