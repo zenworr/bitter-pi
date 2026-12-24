@@ -353,7 +353,7 @@ test('replacement or rewrite plus growth cannot publish a stale projection', (t)
     writeFileSync(file + '.new', replacement);
     fs.renameSync(file + '.new', file);
   };
-  assert.throws(() => duringRead(file, replace, view), /Session rewritten during read/);
+  assert.throws(() => duringRead(file, replace, view), /file was rewritten while Archive was reading it/);
   assert.deepEqual(view().texts, []);
 });
 
@@ -576,10 +576,10 @@ for (const source of ['claude', 'codex']) {
       const cache = join(roots.cache, 'local.jsonl');
       const before = readFileSync(cache);
       for (const [reason, mutate] of [
-        [/Session shortened during read/, () => fs.truncateSync(path, 0)],
-        [/Session rewritten during read/, () => writeFileSync(path, replacement)],
-        [/Session rewritten during read/, () => writeFileSync(path, replacement + lines(user('extra')))],
-        [/Session rewritten during read/, () => {
+        [/file was shortened while Archive was reading it/, () => fs.truncateSync(path, 0)],
+        [/file was rewritten while Archive was reading it/, () => writeFileSync(path, replacement)],
+        [/file was rewritten while Archive was reading it/, () => writeFileSync(path, replacement + lines(user('extra')))],
+        [/file was rewritten while Archive was reading it/, () => {
           writeFileSync(path + '.new', replacement);
           fs.renameSync(path + '.new', path);
         }],
@@ -621,7 +621,8 @@ test('a pasted session field excludes only this host’s session from both views
 test('malformed exclusion JSON names the file without quoting private rules', (t) => {
   const { roots, view } = fixture(t);
   writeFileSync(roots.exclude, '{"labels":[private]}');
-  assert.throws(view, { name: 'Error', message: 'Invalid JSON in exclude.json.' });
+  assert.throws(view, { name: 'Error',
+    message: 'exclude.json contains invalid JSON. Correct pi-global-memory/exclude.json in your config folder, then retry.' });
 });
 
 test('normalized whole labels exclude cached prose and direct expansion', (t) => {
@@ -761,7 +762,7 @@ test('a different projection pass cannot publish under the metadata pass CRC', (
   });
   syncBuiltinESMExports();
   try {
-    assert.throws(() => view(), /Session rewritten during read/);
+    assert.throws(() => view(), /file was rewritten while Archive was reading it/);
   } finally {
     hook.mock.restore();
     syncBuiltinESMExports();
@@ -779,7 +780,7 @@ test('a label-excluded Pi session still verifies its pinned input before publica
     writeFileSync(file + '.new', lines(header, message('v', 'replacement')));
     fs.renameSync(file + '.new', file);
   };
-  assert.throws(() => duringRead(file, replace, view), /Session rewritten during read/);
+  assert.throws(() => duringRead(file, replace, view), /file was rewritten while Archive was reading it/);
   assert.deepEqual(view().texts, ['replacement']);
 });
 
@@ -909,7 +910,7 @@ test('warm detail skips unrelated bodies but detects IDs rewritten in place', t 
   const read = () => view('local:pi:one');
   assert.deepEqual(checkReads(t, file, read, 0).texts, ['first']);
   rewrite('one');
-  assert.throws(read, /Ambiguous pi session ID/);
+  assert.throws(read, /Multiple pi sessions use the ID/);
 });
 
 test('Pi detail distinguishes eligible duplicate IDs across projects before and after indexing', async (t) => {
@@ -926,7 +927,7 @@ test('Pi detail distinguishes eligible duplicate IDs across projects before and 
   }
   const a = save('a'), b = save('b');
   const session = 'local:pi:daily';
-  const ambiguous = () => assert.throws(() => view(session), /Ambiguous pi session ID/i);
+  const ambiguous = () => assert.throws(() => view(session), /Multiple pi sessions use the ID/);
   ambiguous();
   assert.deepEqual(view().rows.map(r => [r.session, r.text]).sort(), [[session, 'a'], [session, 'b']]);
   ambiguous();

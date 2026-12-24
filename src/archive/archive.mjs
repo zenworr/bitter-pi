@@ -100,7 +100,7 @@ function* lines(buffer, file, offset = 0, peerOutput) {
     // Most excluded sessions can be identified in the first few KiB.
     const length = Math.min(offset ? buffer.length : 8192, limit - offset);
     const n = length && readSync(fd, buffer, 0, length, offset);
-    if (!n && offset < limit) throw Error('Session shortened during read.');
+    if (!n && offset < limit) throw Error((peerOutput === undefined ? 'The file' : 'The file peer.jsonl') + ' was shortened while Archive was reading it. Retry.');
     offset += n;
     if (!n) {
       if (rest.length) {
@@ -135,17 +135,21 @@ function* lines(buffer, file, offset = 0, peerOutput) {
 }
 
 // A rule that cannot match would silently export what it was meant to hide.
+/** @param {string} problem */
+const badRules = (problem) =>
+  Error(`exclude.json ${problem}. Correct pi-global-memory/exclude.json in your config folder, then retry.`);
+
 /** @param {unknown} rules @returns {{ sessions: string[]; labels: string[] }} */
 function checked(rules) {
-  if (!rules || typeof rules !== 'object' || Array.isArray(rules)) throw Error('Invalid exclude.json: expected an object.');
+  if (!rules || typeof rules !== 'object' || Array.isArray(rules)) throw badRules('must contain a JSON object');
   const { sessions = [], labels = [], ...rest } = /** @type {Record<string, unknown>} */ (rules);
   /** @param {unknown} list */
   const strings = (list) => Array.isArray(list) && list.every((x) => typeof x === 'string');
   if (Object.keys(rest).length || !strings(sessions) || !strings(labels))
-    throw Error('Invalid exclude.json: expected an object with only "sessions" and "labels", each an array of strings.');
+    throw badRules('may contain only "sessions" and "labels", each an array of strings');
   const ids = /** @type {string[]} */ (sessions);
   if (!ids.every((id) => /^(?:[^:]+:)?(?:pi|claude|codex|opencode):./s.test(id)))
-    throw Error('Invalid exclude.json: each "sessions" entry must be source:id or host:source:id.');
+    throw badRules('has an invalid "sessions" entry. Use source:id or host:source:id, where source is pi, claude, codex or opencode');
   return { sessions: ids, labels: /** @type {string[]} */ (labels) };
 }
 
@@ -158,12 +162,12 @@ function exclusions({ exclude: path, host }) {
   let policy;
   try {
     const data = readFileSync(fd, 'utf8');
-    if (stamp(fd) !== before) throw Error('Exclusions changed during refresh. Retry.');
+    if (stamp(fd) !== before) throw Error('exclude.json changed while Archive was reading it. Retry.');
     // An in-place policy edit can preserve both size and modification time.
     policy = hash('sha256', data);
     rules = JSON.parse(data);
   } catch (error) {
-    if (error instanceof SyntaxError) throw Error('Invalid JSON in exclude.json.');
+    if (error instanceof SyntaxError) throw badRules('contains invalid JSON');
     throw error;
   } finally {
     closeSync(fd);
@@ -303,10 +307,10 @@ function* documents(input, buffer, target, excluded, saved) {
         } else yield { id, cwd, title, rows: info.rows ?? pi.rows(entries, !!target, edited) };
       }
     }
-    if (expected !== undefined && expected !== file.crc) throw Error('Session rewritten during read.');
+    if (expected !== undefined && expected !== file.crc) throw Error('The file was rewritten while Archive was reading it. Retry.');
     const after = stamp(path);
     if (after !== version && !unchangedPrefix(file, buffer, version, after, file.crc))
-      throw Error('Session rewritten during read.');
+      throw Error('The file was rewritten while Archive was reading it. Retry.');
     if (source === 'pi') input.crc = file.crc;
   } finally {
     closeSync(fd);
@@ -316,9 +320,9 @@ function* documents(input, buffer, target, excluded, saved) {
 // JSON.parse errors can quote transcript contents.
 /** @param {Input} input @param {unknown} error */
 function unreadable(input, error) {
-  const prefix = `Cannot read ${input.source} session: ${input.path}`;
-  if (error instanceof SyntaxError) return SyntaxError(prefix + ' (Invalid session record.)');
-  return Error(`${prefix} (${error instanceof Error ? error.message : error})`);
+  const prefix = `Archive could not read the ${input.source} session at ${input.path}: `;
+  if (error instanceof SyntaxError) return SyntaxError(prefix + 'Invalid session record. Repair or restore the file, then retry.');
+  return Error(`${prefix}${error instanceof Error ? error.message : error}`);
 }
 
 /** @param {Roots} roots */
@@ -350,7 +354,7 @@ function write(fd, data) {
 function copy(from, to, buffer, offset, size) {
   while (size > 0) {
     const n = readSync(from, buffer, 0, Math.min(buffer.length, size), offset);
-    if (!n) throw Error('History changed during refresh. Retry.');
+    if (!n) throw Error('The Archive cache changed during the export. Retry.');
     write(to, buffer.subarray(0, n));
     size -= n;
     offset += n;
@@ -547,8 +551,8 @@ export function materialize(roots, work, session) {
   const batch = Buffer.allocUnsafe(64 * 1024);
   const [host, source, ...parts] = session.split(':');
   const id = parts.join(':');
-  if (!id || (source !== 'opencode' && !Object.hasOwn(adapters, source))) throw Error('Session not found.');
-  if (host !== roots.host) throw Error('Tool details are available on the session’s original host only.');
+  if (!id || (source !== 'opencode' && !Object.hasOwn(adapters, source))) throw Error('Session not found. Use the full session value from an Archive export (host:source:id).');
+  if (host !== roots.host) throw Error('Tool calls and results are only available on the original host. Ask Pi to use Archive on the computer that saved this session.');
   const { excluded } = exclusions(roots);
   const path = join(work, 'session.jsonl'),
     out = openSync(path, 'wx', 0o400);
@@ -566,10 +570,10 @@ export function materialize(roots, work, session) {
         continue;
       }
       if (!result.count) continue;
-      if (count) throw Error('Ambiguous ' + source + ' session ID: ' + id);
+      if (count) throw Error(`Multiple ${source} sessions use the ID "${id}", so Archive cannot tell which one to open. To search messages across sessions, omit the session field.`);
       count = result.count;
     }
-    if (!count) throw damaged ?? Error('Session not found.');
+    if (!count) throw damaged ?? Error('Session not found. It may be deleted, empty, excluded or a subagent session.');
     return { path, count };
   } finally {
     closeSync(out);
@@ -645,12 +649,12 @@ function combinedView(roots, work, index) {
           try {
             JSON.parse(utf8.decode(line));
           } catch {
-            throw Error('Invalid peer.jsonl row ' + (peerCount + 1) + '.');
+            throw Error(`Invalid JSON in peer.jsonl at row ${peerCount + 1}. Replace pi-global-memory/peer.jsonl in your cache folder with a new export from the other computer.`);
           }
           peerCount++;
         }
       }
-      if (stamp(remote) !== other) throw Error('peer.jsonl changed during refresh.');
+      if (stamp(remote) !== other) throw Error('The file peer.jsonl changed while Archive was reading it. Retry.');
     } finally {
       closeSync(remote);
     }

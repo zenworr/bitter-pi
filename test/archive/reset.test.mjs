@@ -63,7 +63,7 @@ for (const event of ['session_tree', 'agent_settled', 'session_shutdown']) {
     const { cache, emit, execute, exported } = load(event);
     const reset = () => emit(event);
 
-    const pending = assert.rejects(execute(), /Archive request expired/);
+    const pending = assert.rejects(execute(), /Archive export stopped because the run ended/);
     await reset();
     await pending;
     assert.deepEqual(readdirSync(cache), [], 'no export directory, and no worker touched the cache');
@@ -105,7 +105,7 @@ test('a reset stops a running worker before returning, and leaves other sessions
   seed.close();
   const held = lock(database);
   try {
-    const pending = assert.rejects(execute(), /^Error: Archive request expired\.$/);
+    const pending = assert.rejects(execute(), /^Error: Archive export stopped because the run ended, the branch changed or the session closed\. Run Archive again\.$/);
     const refresh = join(cache, 'refresh.lock');
     await t.waitFor(() => assert(locked(refresh)), { interval: 5, timeout: 5000 });
     await emit('session_shutdown');

@@ -133,7 +133,7 @@ test('an empty script ID cannot reuse or retire the direct path', async t => {
     assert(existsSync(direct.structuredContent.path));
   });
   assert.equal(results[0].isError, false);
-  assert.match(JSON.stringify(nested.content), /Ambiguous Code Mode call ID/);
+  assert.match(JSON.stringify(nested.content), /cannot tell which Code Mode script/);
   assert.equal(direct.content.length, 1);
   assert.deepEqual(events, ['current']);
 });
@@ -143,7 +143,7 @@ test('a direct read prepared after an empty script ID also has an ambiguous mark
     call('codemode', { code: 'return await tools.history()' }, { id: '' }), call('history', {}),
   ]);
   assert.deepEqual(events, []);
-  for (const result of results) assert.match(JSON.stringify(result), /Ambiguous Code Mode call ID/);
+  for (const result of results) assert.match(JSON.stringify(result), /cannot tell which Code Mode script/);
 });
 
 test('overlapping script and ordinary parents reject ambiguous nested reads but not direct History', async t => {
@@ -165,8 +165,8 @@ test('overlapping script and ordinary parents reject ambiguous nested reads but 
   }, [call('parent', {}, { id: 'same' }), call('codemode', { code: 'return await tools.history()' }, { id: 'same' }),
     call('history', {}, { id: 'same/1' })]);
   assert.equal(calls, 2);
-  assert.match(JSON.stringify(nested.result.content), /Ambiguous Code Mode call ID/);
-  assert.match(JSON.stringify(results[1]), /Ambiguous Code Mode call ID/);
+  assert.match(JSON.stringify(nested.result.content), /cannot tell which Code Mode script/);
+  assert.match(JSON.stringify(results[1]), /cannot tell which Code Mode script/);
   assert.equal(results[2].isError, false);
   assert.equal(results[2].content.length, 1);
   assert.deepEqual(events, ['current']);
@@ -184,7 +184,7 @@ test('simultaneous scripts with the same ID cannot silently share a snapshot', a
   }, [1, 2].map(() => call('codemode', { code: 'return await tools.history()' }, { id: 'same' })));
   assert.equal(calls, 2);
   assert.deepEqual(events, []);
-  for (const result of results) assert.match(JSON.stringify(result), /Ambiguous Code Mode call ID/);
+  for (const result of results) assert.match(JSON.stringify(result), /cannot tell which Code Mode script/);
 });
 
 test('a duplicate start cannot revoke an already published path before the last end', async t => {
@@ -193,10 +193,10 @@ test('a duplicate start cannot revoke an already published path before the last 
   files.start('a');
   const { path } = await files.get('a', sm);
   files.start('a');
-  await assert.rejects(files.get('a', sm), /Ambiguous/);
+  await assert.rejects(files.get('a', sm), /cannot tell which Code Mode script/);
   await files.end('a', false);
   assert(existsSync(path));
-  await assert.rejects(files.get('a', sm), /Ambiguous/);
+  await assert.rejects(files.get('a', sm), /cannot tell which Code Mode script/);
   await files.end('a', true);
   assert(!existsSync(path));
 });
@@ -210,7 +210,7 @@ test('cancelling a cold build does not lose a duplicate script owner', async t =
   controller.abort();
   await assert.rejects(pending, /abort/i);
   await files.end('a', false);
-  await assert.rejects(files.get('a', sm), /Ambiguous/);
+  await assert.rejects(files.get('a', sm), /cannot tell which Code Mode script/);
   await files.end('a', true);
   await assert.rejects(files.get('a', sm), /expired/);
 });

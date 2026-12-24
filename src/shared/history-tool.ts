@@ -9,6 +9,8 @@ import { transcriptDescription } from './transcript.ts';
 type Read = (ref: string, ctx: ExtensionToolContext, signal?: AbortSignal) => Promise<{ path: string; count: number }>;
 type Sources = { current?: Read; owner?: (parent?: string) => string | null; agent?: Read; shared?: boolean };
 
+export const ambiguous = 'History cannot tell which Code Mode script requested the export. A tool call ID is missing or repeated. Retry after the tools finish.';
+
 // Only the first contributor registers the tool. A later one updates the
 // definition through the same Pi extension, not a competing registration.
 export function registerHistory(pi: ExtensionAPI, ctx: ExtensionContext, source: Sources) {
@@ -66,10 +68,12 @@ export function registerHistory(pi: ExtensionAPI, ctx: ExtensionContext, source:
       async execute(_call, args, signal, _update, context) {
         const { id } = args as { id?: string };
         const read = id === undefined ? current : agent;
-        if (!read) throw Error('History unavailable.');
+        if (!read) throw Error(id === undefined
+          ? 'History cannot export the current conversation in this session.'
+          : 'History cannot export subagent conversations in this session.');
         const owner = nested.get(args);
         nested.delete(args);
-        if (owner === null) throw Error('Ambiguous Code Mode call ID.');
+        if (owner === null) throw Error(ambiguous);
         const structuredContent = await read(id ?? owner ?? '', context, signal);
         signal?.throwIfAborted();
         pi.events.emit('bitter-pi:history:exported', {

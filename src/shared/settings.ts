@@ -8,7 +8,7 @@ export const flag = (value: unknown) => typeof value === 'boolean' ? value : und
 function json(path: string): Record<string, unknown> {
   try { return JSON.parse(readFileSync(path, 'utf8')) ?? {}; }
   catch (error) {
-    if (existsSync(path)) console.warn(`Ignoring malformed settings at ${path}: ${error}`);
+    if (existsSync(path)) console.warn(`Pi skipped all subagent settings in ${path}: ${error}`);
     return {};
   }
 }

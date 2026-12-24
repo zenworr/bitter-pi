@@ -7,7 +7,7 @@ import { setImmediate } from 'node:timers/promises';
 import { onSessionClose } from '../shared/session-close.ts';
 import type { ExtensionAPI, ExtensionContext, SessionEntry } from '@earendil-works/pi-coding-agent';
 import { isCodeMode } from '../shared/loadout.ts';
-import { registerHistory } from '../shared/history-tool.ts';
+import { ambiguous, registerHistory } from '../shared/history-tool.ts';
 
 import { walk } from '../shared/branch.ts';
 import { transcript } from '../shared/transcript.ts';
@@ -128,8 +128,8 @@ export function historyFiles(idleMs = 120_000) {
     // An empty owner denotes direct calls, which can span several steps in a run.
     if (!owner && !scripts.has(owner)) start(owner);
     const script = scripts.get(owner);
-    if (!script) throw new Error('History request expired.');
-    if (script.owners > 1 || script.ambiguous) throw new Error('Ambiguous Code Mode call ID.');
+    if (!script) throw new Error('History request expired. The script ended, the branch changed or the session closed. Ask Pi to export the conversation again.');
+    if (script.owners > 1 || script.ambiguous) throw new Error(ambiguous);
     const { controller } = script;
     // Recheck the file stamp once per burst, at the script's original leaf.
     const leaf = owner && (script.build || script.view) ? script.leaf : sm.getLeafEntry();
@@ -160,7 +160,7 @@ export function historyFiles(idleMs = 120_000) {
           script.build = script.view = undefined;
           await discard(file);
         }
-        throw new Error('History changed. Retry.');
+        throw new Error('The conversation changed while History was exporting it. Retry.');
       }
       script.view = file;
       if (script.build === current) script.build = undefined;

@@ -11,6 +11,8 @@ import { transcriptCard } from '../shared/activity.ts';
 
 type View = { path: string; count: number };
 type Export = { work: string; worker?: Worker };
+// The generation or active set changed: a reset removed this export.
+const expired = () => Error('Archive export stopped because the run ended, the branch changed or the session closed. Run Archive again.');
 const remove = (path: string) => rm(path, { recursive: true, force: true });
 
 export default function archive(pi: ExtensionAPI) {
@@ -33,7 +35,7 @@ export default function archive(pi: ExtensionAPI) {
   pi.registerTool({
     ...transcriptCard('Archive'),
     name: 'archive',
-    label: 'Global history',
+    label: 'Archive',
     description:
       'Export saved conversations across projects to a read-only JSONL file. Omits excluded and recognized subagent sessions. Returns path and count. File expires at run end. Without session: user and assistant text, session (host:source:id), source, timestamp and role.',
     parameters: ours(Type.Object({
@@ -57,7 +59,7 @@ export default function archive(pi: ExtensionAPI) {
       // A reset during the awaits above couldn't see this directory.
       if (started !== generation) {
         await remove(work);
-        throw Error('Archive request expired.');
+        throw expired();
       }
       const current: Export = { work };
       active.add(current);
@@ -78,12 +80,12 @@ export default function archive(pi: ExtensionAPI) {
           worker.once('exit', () => {
             current.worker = undefined;
             cancel?.[Symbol.dispose]();
-            if (failure || !view) reject(failure ?? Error('Archive worker exited without a result.'));
+            if (failure || !view) reject(failure ?? Error('Archive stopped before the export finished. Retry.'));
             else resolve(view);
           });
         });
         signal?.throwIfAborted();
-        if (!active.has(current)) throw Error('Archive request expired.');
+        if (!active.has(current)) throw expired();
         pi.events.emit('bitter-pi:archive:exported', {
           sessionId: ctx.sessionManager.getSessionId(), source: session ? 'session' : 'index', count: result.count,
         });
@@ -93,7 +95,7 @@ export default function archive(pi: ExtensionAPI) {
           structuredContent: result,
         };
       } catch (error) {
-        if (!active.delete(current)) throw Error('Archive request expired.');
+        if (!active.delete(current)) throw expired();
         await remove(work);
         signal?.throwIfAborted();
         throw error;

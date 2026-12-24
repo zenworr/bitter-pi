@@ -119,7 +119,7 @@ for (const at of ['before', 'session_compact', 'agent_settled', 'superseded']) {
     if (at === 'superseded') assert.equal(lastInput(f.chats[1]), 'Revision');
     if (at === 'before') {
       assert(f.results[0].isError);
-      assert.match(f.results[0].content[0].text, /ambiguous/);
+      assert.match(f.results[0].content[0].text, /missing or used by another extension/);
       assert.equal(f.cuts.length, 0);
       f.check();
     } else f.check('cancelled');

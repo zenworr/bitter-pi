@@ -158,7 +158,7 @@ function duringSwap(t, path, replacement, read) {
 test('a policy swap cannot cache unrestricted rows under an earlier exclusion policy', (t) => {
   const { roots, view } = fixture(t);
   writeFileSync(roots.exclude, JSON.stringify({ sessions: ['pi:one'] }));
-  duringSwap(t, roots.exclude, '{}', () => assert.throws(view, /Exclusions changed/));
+  duringSwap(t, roots.exclude, '{}', () => assert.throws(view, /exclude\.json changed while Archive was reading it/));
   assert.deepEqual(texts(view().path), ['peer']);
 });
 
@@ -209,8 +209,9 @@ test('an isolated CLI export stays separate from ordinary refreshes and peers', 
   const transfer = mkdtempSync(join(home, 'export-'));
   const env = { HOME: home, USERPROFILE: home, XDG_CACHE_HOME: transfer, CODEX_HOME: join(home, 'empty') };
   const cli = join(import.meta.dirname, '../../src/archive/export.mjs');
-  execFileSync(process.execPath, [cli], { env });
   const file = join(transfer, 'pi-global-memory/local.jsonl');
+  const report = execFileSync(process.execPath, [cli], { env, encoding: 'utf8' });
+  assert.equal(report, `Rows exported: 1\nFile: ${file}\n`);
   const reviewed = readFileSync(file);
   assert.deepEqual(texts(file), ['local']);
   assert.deepEqual(texts(view().path).sort(), ['local', 'omitted', 'peer']);

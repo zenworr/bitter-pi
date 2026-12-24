@@ -172,11 +172,13 @@ function nativePrefix(
   return { messages: prefix, firstKeptEntryId: entries[cut].sourceEntry.id };
 }
 
-const invalidBranch = 'Native checkpoint unavailable on this branch. Use /tree to resume before this compaction.';
+const goBack = 'Open /tree in Pi and select a message from before the conversation was compacted.';
+const invalidBranch = `Checkpoint unavailable on this branch. Pi stopped to avoid sending a request without earlier messages. ${goBack}`;
+const changedDuringCompaction = 'The conversation or model changed, so Pi stopped compaction. Use /compact in Pi to try again.';
 
 function unavailable(error?: Error) {
   const reason = error ? `: ${error.message}\n` : '. ';
-  return `Native checkpoint unavailable${reason}Restore access to the original model or use /tree to resume before this compaction.`;
+  return `Couldn’t get a text summary of the earlier conversation from the original model${reason}Pi stopped. If you lost access to the model, restore access and retry. To continue without this checkpoint: ${goBack}`;
 }
 
 // Pi can warm the cache after a reload with the request from the last turn. The
@@ -283,7 +285,7 @@ export default function checkpoints(pi: ExtensionAPI) {
     if (existing && !existing.signal.aborted) return existing.task;
     // Escape can be followed by a resubmission before the cancelled transport settles.
     const op = operation(ctx, signal);
-    ctx.ui.setWorkingMessage('Summarizing native checkpoint…');
+    ctx.ui.setWorkingMessage('Asking the original model for a summary…');
     const task = generate(ctx, saved, op).finally(() => {
       op.release();
       if (pending.get(saved)?.task !== task) return;
@@ -317,7 +319,7 @@ export default function checkpoints(pi: ExtensionAPI) {
   let preparedLeaf: string | null = null;
   function routeChanged(ctx: ExtensionContext) {
     if (ctx.model && turnRoute === route(ctx.model)) return false;
-    ctx.ui.notify('Model changed during request preparation. Retry on the selected model.', 'warning');
+    ctx.ui.notify('Model changed before Pi sent this request, so Pi stopped. Try again in Pi with the selected model.', 'warning');
     ctx.abort();
     return true;
   }
@@ -325,7 +327,7 @@ export default function checkpoints(pi: ExtensionAPI) {
     const change = preparedLeaf && changesSince(ctx.sessionManager, preparedLeaf, true);
     if (change === 'model') turnRoute = undefined;
     if (change !== 'branch') return false;
-    ctx.ui.notify('Branch changed during request preparation. Retry on the selected branch.', 'warning');
+    ctx.ui.notify('Conversation changed before Pi sent this request, so Pi stopped. Check the current branch, then resend your message if needed.', 'warning');
     ctx.abort();
     return true;
   }
@@ -389,7 +391,7 @@ export default function checkpoints(pi: ExtensionAPI) {
     if (!saved || routeChanged(ctx)) return;
     const sent = restore(ctx, payload, ctx.model, saved);
     if (sent === false) {
-      ctx.ui.notify('Checkpoint position changed. Cannot send an incomplete request.', 'error');
+      ctx.ui.notify('Pi stopped because it couldn’t add the earlier conversation to this request. Check whether another extension changed the request.', 'error');
       return ctx.abort();
     }
     inserted = sent;
@@ -416,7 +418,7 @@ export default function checkpoints(pi: ExtensionAPI) {
             !saved || saved.id !== id || !rejected(persisted, saved)) return;
         const entries = [...event.entries, { type: 'custom' as const, customType: rejectedType, data: { id } }];
         if (!readable(saved.summary)) {
-          ctx.ui.notify('Provider rejected the encrypted checkpoint. No saved text summary is available. Use /tree to resume before this compaction.', 'error');
+          ctx.ui.notify(`The provider rejected the encrypted checkpoint, and no saved text summary is available. Pi stopped because earlier messages would be missing. ${goBack}`, 'error');
           ctx.abort();
           return { entries };
         }
@@ -429,7 +431,7 @@ export default function checkpoints(pi: ExtensionAPI) {
           const failed = event.context.contextEntries.findLast(e => e.sourceEntry.id === messageEntryId);
           if (failed?.messages[0] !== persisted) return;
           const retry = event.outcome === 'error' && inserted?.id === id;
-          if (retry) ctx.ui.notify('Provider rejected the checkpoint. Retrying once with text.', 'warning');
+          if (retry) ctx.ui.notify('The provider rejected the checkpoint. Retrying once with the saved text summary.', 'warning');
           return {
             entries: [...event.entries, { type: 'context_edit', targetId: messageEntryId, replacement: null }],
             continue: retry || event.continue,
@@ -465,11 +467,11 @@ export default function checkpoints(pi: ExtensionAPI) {
       if (!saved || preparation.previousSummary !== deferred) return;
       const summary = await portable(ctx, saved, op.signal);
       if (typeof summary !== 'string') return stop(unavailable(summary));
-      if (!valid()) return stop();
+      if (!valid()) return stop(changedDuringCompaction);
       preparation.previousSummary = summary;
     }
     try {
-      if (!valid()) return stop();
+      if (!valid()) return stop(changedDuringCompaction);
       if (willRetry || customInstructions || !model) return await prepareText();
       const replay = saved && !saved.disabled && saved.native === route(model) ? saved : null;
       if (saved && !replay) {
@@ -483,21 +485,22 @@ export default function checkpoints(pi: ExtensionAPI) {
       const value = await compact(pi, ctx, model, prefix.messages, replay, keep, op);
       if (!valid() || !ctx.model || route(ctx.model) !== route(model)) return { cancel: true };
       if (!value?.details) {
-        if (value?.routed && saved) return stop(value.routed);
+        if (value?.routed && saved) return stop(`${value.routed}. The earlier checkpoint was kept. Try again or switch models.`);
+        const rejection = value?.rejected && `The provider rejected the earlier checkpoint: ${value.rejected}`;
         if (value?.rejected && saved) {
           pi.appendEntry(rejectedType, { id: saved.id });
-          if (!readable(saved.summary)) return stop(`${value.rejected} No saved text summary is available. Use /tree to resume before this compaction.`);
+          if (!readable(saved.summary)) return stop(`${rejection}\nNo saved text summary is available, so Pi stopped. ${goBack}`);
         }
-        const reason = value?.failed ? `Native compaction failed: ${value.failed}`
-          : value?.rejected || value?.routed || 'Native compaction unavailable';
-        ctx.ui.notify(`${reason}; using Pi summary. Additional charges may apply.`, 'warning');
+        const reason = value?.failed ? `Provider compaction failed: ${value.failed}`
+          : rejection || value?.routed || 'The provider didn’t return a usable checkpoint';
+        ctx.ui.notify(`${reason}\nTrying a Pi text summary instead. Extra charges may apply.`, 'warning');
         return await prepareText();
       }
       return { compaction: { ...value, firstKeptEntryId: prefix.firstKeptEntryId, tokensBefore: preparation.tokensBefore } };
     } catch (error) {
       // Pi logs thrown extension errors and otherwise proceeds with its default
       // summarizer, which must never see a placeholder or an unverified route.
-      return stop(`Native compaction failed: ${error instanceof Error ? error.message : String(error)}`);
+      return stop(`Compaction failed: ${error instanceof Error ? error.message : String(error)}\n${reason === 'manual' ? 'Pi did not compact the conversation.' : 'Pi stopped the current request.'}`);
     } finally {
       op.release();
     }

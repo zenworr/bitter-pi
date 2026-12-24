@@ -60,13 +60,15 @@ module.exports = function sessionCards({ Text, truncateToWidth, visibleWidth }, 
     }
     const title = head + modelName + paint('dim', ` · ${age}`);
     const { last } = compactions;
-    const rows = [title, label('Provider') + (clean(model.provider) || '—'),
-      label('Local') + [clean(time.local), clean(time.timezone)].join(' '), label('UTC') + clean(time.utc),
-      label('Started') + (clean(time.sessionStartedAt) || '—'),
-      label('Input') + (clean(time.lastUserInputAt) || '—') + (valid(time.sinceUserInputSeconds) ? ` · ${duration(time.sinceUserInputSeconds)} ago` : ''),
-      label('Context') + `${digits(used)} / ${digits(window)} · ${percent} · ${digits(context.remaining)} remaining`,
-      label('Compact') + (context.autoCompaction ? `above ${digits(context.threshold)} · ${digits(context.reserve)} reserved` : 'automatic off'),
-      label('Cuts') + digits(compactions.count) + (last ? ` · last ${clean(last.timestamp) || '—'} · ${digits(last.tokensBefore)} tokens before` : '')];
+    /** @param {string} name */
+    const field = (name) => paint('muted', '  ' + name.padEnd(13));
+    const rows = [title, field('Provider') + (clean(model.provider) || '—'),
+      field('Local time') + [clean(time.local), clean(time.timezone)].join(' '), field('UTC') + clean(time.utc),
+      field('Started') + (clean(time.sessionStartedAt) || '—'),
+      field('Last input') + (clean(time.lastUserInputAt) || '—') + (valid(time.sinceUserInputSeconds) ? ` · ${duration(time.sinceUserInputSeconds)} ago` : ''),
+      field('Context') + `${digits(used)} / ${digits(window)} · ${percent} · ${digits(context.remaining)} remaining`,
+      field('Auto-compact') + (context.autoCompaction ? `above ${digits(context.threshold)} tokens · ${digits(context.reserve)} reserved` : 'off'),
+      field('Compactions') + digits(compactions.count) + (last ? ` · last ${clean(last.timestamp) || '—'} · ${digits(last.tokensBefore)} tokens before` : '')];
     /** @param {string} name @param {string[]} values @param {string} price */
     const columns = (name, values, price) => '  ' + name + values.map(n => n.padStart(11)).join(' ') + ' ' + price.padStart(10);
     const table = [paint('muted', columns('Usage'.padEnd(11), ['Input', 'Output', 'Cache read', 'Cache write'], 'Est. USD'))];
@@ -76,7 +78,7 @@ module.exports = function sessionCards({ Text, truncateToWidth, visibleWidth }, 
       const values = [value?.input, value?.output, value?.cacheRead, value?.cacheWrite].map(digits);
       const price = money(value?.costUsd);
       table.push(columns(paint('accent', name.padEnd(11)), values, price));
-      narrow.push('  ' + paint('accent', name) + ' · ' + price, `    In ${values[0]} · Out ${values[1]}`, `    Read ${values[2]} · Write ${values[3]}`);
+      narrow.push('  ' + paint('accent', name) + ' · ' + price, `    Input ${values[0]} · Output ${values[1]}`, `  Cache ${values[2]} read · ${values[3]} write`);
     }
     /** @param {string} name @param {Scope} scope */
     function group(name, scope) {
@@ -89,7 +91,7 @@ module.exports = function sessionCards({ Text, truncateToWidth, visibleWidth }, 
     add('Last reply', usage.lastInference);
     group('Since input', sinceInput);
     group('Session', session);
-    const note = paint('dim', '  Pi estimates in USD · — unknown');
+    const note = paint('dim', '  Pi estimates in USD · — means unknown');
     const block = new Text('', 0, 0);
     /** @type {boolean | undefined} */ let wide;
     return { invalidate: () => block.invalidate(), render(/** @type {number} */ w) {

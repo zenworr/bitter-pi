@@ -237,7 +237,7 @@ async function request(
         op.signal.throwIfAborted();
         const wireModel = (payload as Request).model;
         if (route(target) !== expected || (wireModel !== undefined && wireModel !== model.id))
-          throw new Error('Checkpoint route changed');
+          throw new Error('The model or provider changed during the request');
         return options.onPayload?.(payload, target);
       },
       onProviderStreamEvent(data, target) {
@@ -284,7 +284,7 @@ async function request(
   if (usage.totalTokens) op.appendUsage({ kind: 'native-compaction', provider, model: id, usage });
   op.signal.throwIfAborted();
   if (provider !== model.provider || result.api !== model.api || result.model !== model.id || route(model) !== expected)
-    throw new Error('Checkpoint route changed');
+    throw new Error('The model or provider changed during the request');
   return result;
 }
 
@@ -296,10 +296,10 @@ export async function handoff(
   op: Operation,
 ) {
   const [provider, , , id] = JSON.parse(native);
-  if (provider !== 'openai-codex' && provider !== 'openai') throw new Error('Unknown checkpoint provider');
+  if (provider !== 'openai-codex' && provider !== 'openai') throw new Error('This checkpoint uses an unsupported provider');
   const model = ctx.modelRegistry.find(provider, id);
   if (!model) return;
-  if (route(model) !== native || !('item' in window)) throw new Error('Original route changed');
+  if (route(model) !== native || !('item' in window)) throw new Error('The saved checkpoint no longer matches the original model configuration');
   if (!ctx.modelRegistry.hasConfiguredAuth(model)) return;
   const result = await request(
     pi,
@@ -311,16 +311,16 @@ export async function handoff(
       reasoning: 'low',
       onPayload(payload) {
         const body = payload as Request;
-        if (!body.input) throw new Error('Missing Responses input');
+        if (!body.input) throw new Error('The provider request has no conversation input');
         return { ...body, input: [...outgoing(window.users), outgoing(window.item), ...body.input] };
       },
     },
   );
-  if (result.responseModel !== undefined && result.responseModel !== model.id) throw new Error('Checkpoint route changed');
+  if (result.responseModel !== undefined && result.responseModel !== model.id) throw new Error(`${result.responseModel} answered instead of ${model.id}`);
   if (rejected(result, { native, window })) return { rejected: result.errorMessage };
   const summary = contentText(result.content, '').trim();
   if (result.stopReason !== 'stop' || !readable(summary) || result.content.some((c) => c.type === 'toolCall'))
-    throw new Error(result.errorMessage || 'Incomplete handoff');
+    throw new Error(result.errorMessage || 'The model didn’t return a complete text summary');
   return summary;
 }
 
@@ -354,12 +354,12 @@ export async function compact(
     onPayload(payload) {
       const body = payload as Request;
       inserted = restore(ctx, payload, model, previous);
-      if (inserted === false) throw new Error('Missing checkpoint position');
+      if (inserted === false) throw new Error('Couldn’t add the earlier checkpoint to the request');
       if (body.messages) addCompactionBeta(body);
       let requestBody;
       if (body.frames || body.messages) requestBody = { ...body, compaction: { type: 'summarize' } };
       else if (body.input) requestBody = { ...body, input: [...body.input, { type: 'compaction_trigger' }] };
-      else throw new Error('Missing Responses input');
+      else throw new Error('The provider request has no conversation input');
       prepared = true;
       return requestBody;
     },
@@ -389,17 +389,17 @@ export async function compact(
   });
   // Use the reported HTTP status, not guesses about account access from error prose.
   if (billingStop(result) || status === 401 || status === 402)
-    throw new Error(result.errorMessage || `HTTP ${status}`);
+    throw new Error(result.errorMessage || `Provider returned HTTP ${status}`);
   const routed = result.responseModel !== undefined && result.responseModel !== model.id;
-  if (result.stopReason === 'aborted') throw new Error(result.errorMessage || 'Provider returned aborted');
+  if (result.stopReason === 'aborted') throw new Error(result.errorMessage || 'The provider stopped the request');
   if (result.stopReason === 'error' && result.rawStopReason !== 'compaction') {
-    const failed = result.errorMessage || (status ? `HTTP ${status}` : 'Provider returned error');
+    const failed = result.errorMessage || (status ? `Provider returned HTTP ${status}` : 'Provider returned an error without details');
     // Pi also returns errors for missing credentials and local payload validation failures.
     if (!prepared || routed) throw new Error(failed);
     if (inserted && rejected(result, inserted)) return { rejected: result.errorMessage! };
     return { failed };
   }
-  if (routed) return { routed: `Compaction answered by ${result.responseModel} instead of ${model.id}` };
+  if (routed) return { routed: `${result.responseModel} handled compaction instead of ${model.id}` };
   const native = route(model);
   // Pi 1.10 reports Anthropic's compaction stop reason as an error.
   if (result.rawStopReason === 'compaction') {

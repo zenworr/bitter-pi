@@ -921,7 +921,7 @@ test('instruction and failed native fallback give Pi the previous text, not a pl
   }
 });
 
-const summarizing = 'Summarizing native checkpoint…';
+const summarizing = 'Asking the original model for a summary…';
 
 for (const outcome of ['incomplete', 'cancelled', 'model switch']) {
   test(`pre-prompt handoff: ${outcome} does not cause a second attempt`, async (t) => {
@@ -1119,7 +1119,7 @@ for (const [model, reason, options] of [
     assert.equal(notices.length, 1);
     assert.equal(notices[0].level, 'warning');
     assert(notices[0].message.includes(reason));
-    assert.match(notices[0].message, /Pi summary.*charges/i);
+    assert.match(notices[0].message, /Pi text summary.*charges/i);
   });
 }
 
@@ -1212,7 +1212,7 @@ for (const mode of ['missing', 'unconfigured', 'rejected', 'authentication faile
     assert.equal(f.handoffs.length, ['missing', 'unconfigured'].includes(mode) ? 0 : 1);
     assert.equal(f.sent.length, 0);
     assert.equal(notices.at(-1).level, 'error');
-    assert.match(notices.at(-1).message, /checkpoint unavailable/i);
+    assert.match(notices.at(-1).message, /couldn’t get a text summary.*original model/i);
     if (mode === 'authentication failed') assert.match(notices.at(-1).message, /401 Unauthorized/);
     if (mode === 'rejected') assert.match(notices.at(-1).message, /invalid_encrypted_content/);
     assert(!next.sessionManager.getBranch().some(e => e.customType === 'native-compaction:handoff'));
@@ -1585,8 +1585,8 @@ for (const cutFailure of [{ stopReason: 'aborted' }, { responseModel: 'unexpecte
 
 for (const [payload, cause] of [
   [undefined, 'Missing local configuration'],
-  [{ model: 'other', input: [] }, 'Checkpoint route changed'],
-  [{}, 'Missing Responses input'],
+  [{ model: 'other', input: [] }, 'The model or provider changed during the request'],
+  [{}, 'The provider request has no conversation input'],
 ]) {
   test(`a local failure serialized as a provider error stops: ${cause}`, async t => {
     const notices = [];

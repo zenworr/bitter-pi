@@ -53,7 +53,7 @@ test('session shows only recorded costs and a bounded snapshot; expanded rows se
   for (const w of [120, 40, 80]) {
     const body = render(w).join('\n');
     for (const word of ['Last reply', 'Since input', '↳ Direct', '↳ Agents', '12s ago', '180,000', '185,000',
-      '283,600', '567,200', '<$0.01', '$2.00', '$3.00', '$5.00'])
+      '283,600', '567,200', '<$0.01', '$2.00', '$3.00', '$5.00', 'Last input', 'Auto-compact', 'Compactions'])
       assert(body.includes(word), word);
   }
   card.setExpanded(false);
@@ -74,7 +74,7 @@ test('session distinguishes recorded zero from unknown estimates in both scopes 
     const rows = render(width);
     const prices = rows.filter(s => /Last reply|Since input|↳ |^  Session/.test(s)).map(s => s.split(' ').at(-1));
     assert.deepEqual(prices, ['$0.00', '$0.00', '$0.00', '$0.00', '—', '$2.00', '—']);
-    assert.match(rows.at(-1), /Pi estimates in USD · — unknown/);
+    assert.match(rows.at(-1), /Pi estimates in USD · — means unknown/);
   }
 });
 

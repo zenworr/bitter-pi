@@ -57,7 +57,7 @@ export function registerCompact(pi: ExtensionAPI) {
       signal?.throwIfAborted();
       if (pending || !standalone(ctx, id)) throw new Error('Call compact alone, not in a batch or script.');
       if (ctx.hasPendingMessages()) throw new Error('Handle pending messages before compacting.');
-      if (!available()) throw new Error('Session continuation command unavailable or ambiguous.');
+      if (!available()) throw new Error(`Compaction did not start: /${dispatch} is missing or used by another extension. If two extensions provide this command, use pi config in a terminal to disable one before starting Pi again.`);
       queued = false;
       pending = {};
       return { content: [{ type: 'text', text: 'Compaction requested at the end of this run.' }], details: {}, terminate: true };
@@ -97,7 +97,7 @@ export function registerCompact(pi: ExtensionAPI) {
     if (queued) end();
   });
   pi.registerCommand(dispatch, {
-    description: 'Internal: deliver a pending compaction result if not superseded.',
+    description: 'Bitter Pi runs this automatically to resume the agent after compaction.',
     async handler(_args, ctx) {
       if (!queued) return;
       queued = false;
