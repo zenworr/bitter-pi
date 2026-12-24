@@ -8,6 +8,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from unittest.mock import MagicMock, patch
 
 import gi.events
 gi.require_version('GdkPixbuf', '2.0')
@@ -20,6 +21,7 @@ import capture
 from access import Access
 from bus import DESKTOP, LOCK, LOCK_PATH, LOGIN, PROPS, REMOTE, ROOT, SCREEN, call
 from portal import APP, Portal
+import desktop  # After portal, which selects the Gdk version.
 V = GLib.Variant
 
 
@@ -209,7 +211,42 @@ async def test(root, address):
     await bus.close()
 
 
+async def test_reconnect():
+    """Scripted monitor, lock and sleep changes. Uses no bus or display."""
+    access = MagicMock(resumes=True)  # Records each reconnect.
+    watcher = desktop.Desktop(access)
+    monitors = MagicMock()
+    monitors.__iter__.side_effect = lambda: iter([MagicMock()])
+
+    # An unlock during the sleep query must win over the earlier lock reply.
+    async def query(bus, name, *_):
+        if name == LOGIN:
+            watcher.update(locked=False)
+        return V('(b)', (name == LOCK,))
+
+    with (patch.object(desktop, 'call', query), patch.object(desktop.Gio, 'bus_get_sync'),
+          patch.object(desktop.Gdk.Display, 'get_default') as display):
+        display.return_value.get_monitors.return_value = monitors
+        await watcher.start()
+    access.resume.assert_called_once()
+
+    # Unplugged displays: wait for one to return and settle, even across sleep.
+    access.reset_mock()
+    watcher.watch([])
+    access.stop.assert_called_once_with('Display changed', keep=True, resume=True)
+    watcher.settled()
+    watcher.update(asleep=True)
+    watcher.update(asleep=False)
+    access.resume.assert_not_called()
+    watcher.watch(monitors)
+    watcher.update(locked=False)
+    access.resume.assert_not_called()
+    watcher.settled()
+    access.resume.assert_called_once()
+
+
 os.umask(0o077)
+asyncio.run(test_reconnect())
 with tempfile.TemporaryDirectory() as directory:
     root = Path(directory)
     config = root / 'bus.xml'

@@ -31,11 +31,12 @@ class Desktop:
         monitors.connect('items-changed', self.watch)
         self.watch(monitors)
         # These also fail if nobody would send the signals.
-        locked, = (await call(bus, LOCK, LOCK_PATH, LOCK, 'GetActive')).unpack()
+        # Keep the lock state now. A signal may change it during the next call.
+        self.locked, = (await call(bus, LOCK, LOCK_PATH, LOCK, 'GetActive')).unpack()
         asleep, = (await call(system, LOGIN, '/org/freedesktop/login1', PROPS, 'Get',
                               GLib.Variant('(ss)', (LOGIN + '.Manager', 'PreparingForSleep')))).unpack()
         self.access.ready = True
-        self.update(locked=locked, asleep=asleep)
+        self.update(asleep=asleep)
 
     def update(self, locked=None, asleep=None):
         self.locked = self.locked if locked is None else locked
@@ -46,8 +47,13 @@ class Desktop:
             self.resume()
 
     def resume(self):
-        if not self.locked and not self.asleep and self.access.resumes:
+        # KDE refuses to share with no monitor, and a failed attempt would wait for the user.
+        if not self.locked and not self.asleep and self.monitors and not self.settle and self.access.resumes:
             self.access.resume()
+
+    def settled(self):
+        self.settle = None
+        self.resume()
 
     def watch(self, monitors, *_):
         self.monitors = list(monitors)
@@ -73,4 +79,4 @@ class Desktop:
         loop = self.access.loop
         if self.settle:
             self.settle.cancel()
-        self.settle = loop.call_later(1, self.resume)
+        self.settle = loop.call_later(1, self.settled)
