@@ -182,7 +182,7 @@ jobs:
               apt-get update -qq
               apt-get install -y --no-install-recommends make curl ca-certificates file \
                 python3-gi gir1.2-gtk-4.0 dbus-daemon xvfb fonts-dejavu-core \
-                gir1.2-gst-plugins-base-1.0 gstreamer1.0-plugins-base
+                gir1.2-gst-plugins-base-1.0 gstreamer1.0-plugins-base gstreamer1.0-pipewire
               make -C computer/kde appimage SOURCE_DATE_EPOCH="$SOURCE_DATE_EPOCH"
             '
       - name: Computer on macOS (native tests and packaged app with access off)
