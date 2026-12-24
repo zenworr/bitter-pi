@@ -230,7 +230,7 @@ test('a missing result delimiter is not a shorter success; whitespace uses norma
     const value = (await valid).structuredContent;
     assert.equal(file ? JSON.parse(readFileSync(value.path)) : value, 123);
     const bad = call('tabs.get', { file });
-    socket.write('{"id":3,"result":123\n');
+    socket.write(file ? '{"id":3,"result":{"v":123}\n' : '{"id":3,"result":123\n');
     await assert.rejects(bad, SyntaxError);
   }
 });
@@ -254,15 +254,21 @@ test('a reset after receipt reports uncertainty for every pending request', asyn
   await Promise.all([first, second].map(p => assert.rejects(p, /Commands may have run.*switched on.*(?:EPIPE|ECONNRESET)/)));
 });
 
-for (const pending of [false, true]) test('a failed event log is not silently reused, pending=' + pending, async t => {
+for (const failure of ['idle', 'partial', 'disconnect']) test('a failed event log is not silently reused: ' + failure, async t => {
+  const partial = failure === 'partial';
   const { call, socket, log, server } = await transport(t);
   const closed = once(socket, 'close');
-  const write = t.mock.method(fs, 'writeFileSync', () => { throw Error('ENOSPC'); });
+  const original = fs.writeFileSync;
+  const write = t.mock.method(fs, 'writeFileSync', (fd, bytes) => {
+    if (partial) original(fd, bytes.subarray(0, 7));
+    throw Error('ENOSPC');
+  }, { times: partial ? 1 : Infinity });
   syncBuiltinESMExports();
   try {
-    const result = pending && call('ping');
-    socket.write('{"tabId":7,"method":"Fixture.event"}\n');
-    if (pending) await assert.rejects(result, /ENOSPC/);
+    const result = partial && call('ping');
+    if (failure === 'disconnect') socket.end();
+    else socket.write('{"tabId":7,"method":"Fixture.event"}\n');
+    if (partial) await assert.rejects(result, /Commands may have run.*ENOSPC/);
     await closed;
   } finally {
     write.mock.restore();
@@ -276,7 +282,7 @@ for (const pending of [false, true]) test('a failed event log is not silently re
   await assert.rejects(call('debugger.events'), /ENOSPC/);
   const next = await call('debugger.events');
   assert.notEqual(next.structuredContent.path, log);
-  assert.equal(readFileSync(log, 'utf8'), '');
+  assert.equal(readFileSync(log, 'utf8'), partial ? '{"tabId' : '');
 });
 
 test('aborting the run closes the event stream before unrelated tools settle', async (t) => {

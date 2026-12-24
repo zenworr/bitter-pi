@@ -86,6 +86,17 @@ export default function browser(pi: ExtensionAPI) {
   pi.on('agent_settled', cleanup);
   onSessionClose(pi, cleanup);
 
+  function record(fd: number, data: Buffer | string) {
+    try {
+      writeFileSync(fd, data);
+    } catch (error) {
+      // Even a single failed write may have left a partial JSON line. Retire this log.
+      recordingError = error;
+      events = undefined;
+      try { closeSync(fd); } catch { /* Preserve the write failure. */ }
+      throw Error('Browser disconnected. Commands may have run. ' + (error instanceof Error ? error.message : error));
+    }
+  }
   // Keep compact results and consecutive Chrome events in their original UTF-8 bytes.
   function receive(data: Buffer) {
     let logged = 0;
@@ -94,19 +105,21 @@ export default function browser(pi: ExtensionAPI) {
       // Only the ASCII envelope matters; the payload may contain multibyte text.
       const head = data.toString('latin1', start, Math.min(start + 40, end));
       if (events !== undefined && /^\{"(?:tabId|targetId|sessionId)":/.test(head)) continue;
-      if (events !== undefined && start > logged) writeFileSync(events, data.subarray(logged, start));
+      if (events !== undefined && start > logged) record(events, data.subarray(logged, start));
       const prefix = /^\{"id":(\d+),"result":/.exec(head);
-      if (prefix && data[end - 1] === 125) pending.get(+prefix[1])?.resolve(data.subarray(start + prefix[0].length, end - 1));
-      else {
+      // Compact object results end in two braces: the value and the envelope.
+      if (prefix && data[end - 1] === 125 && (head[prefix[0].length] !== '{' || data[end - 2] === 125)) {
+        pending.get(+prefix[1])?.resolve(data.subarray(start + prefix[0].length, end - 1));
+      } else {
         const { id, error, result, method } = JSON.parse(data.toString('utf8', start, end));
-        if (method && events !== undefined) writeFileSync(events, data.subarray(start, end + 1));
+        if (method && events !== undefined) record(events, data.subarray(start, end + 1));
         else if (error && id == null) throw Error(error);
         else if (error) pending.get(id)?.reject(Error(error.message));
         else pending.get(id)?.resolve(JSON.stringify(result));
       }
       logged = end + 1;
     }
-    if (events !== undefined && data.length > logged) writeFileSync(events, data.subarray(logged));
+    if (events !== undefined && data.length > logged) record(events, data.subarray(logged));
   }
   function connect(sessionId: string) {
     const s = socket = createConnection(schema.socket);
@@ -142,13 +155,8 @@ export default function browser(pi: ExtensionAPI) {
       } else if (connected && s.errored === e && e instanceof Error) e = Error(lost + ' ' + e.message);
       if (connected && events !== undefined) {
         try {
-          writeFileSync(events, '{"method":"debugger.onDisconnect"}\n');
-        } catch (writeError) {
-          // No caller may be waiting. Don't silently append across an unmarked gap.
-          recordingError = writeError;
-          try { closeSync(events); } catch { /* Report the original recording failure. */ }
-          events = undefined;
-        }
+          record(events, '{"method":"debugger.onDisconnect"}\n');
+        } catch { /* Report the recording failure on the next subscription. */ }
       }
       disconnect(e, 'lost');
     }
@@ -174,7 +182,7 @@ export default function browser(pi: ExtensionAPI) {
       'debugger.getTargets lists targets (id = targetId). tabs.* and windows.* take a positional params array. ' +
       'CDP takes tabId or targetId, object params and an optional child sessionId. ' +
       'CDP and debugger.events auto-attach. debugger.events returns a shared live JSONL path. debugger.detach detaches all clients from the target. ' +
-      'Page.captureScreenshot returns an image block. file:true or large direct JSON results return {path}. The connection, debugger attachments and files end with the run. ' +
+      'Page.captureScreenshot returns an image block. file:true or large direct JSON results return {path}. Connection and result/event files end with the run; the last client releases the debugger. ' +
       'timeoutMs defaults to 30000; 0 waits indefinitely. A timeout does not cancel the command.',
     parameters,
     outputSchema: Type.Unknown(),
