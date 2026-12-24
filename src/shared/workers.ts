@@ -1,6 +1,6 @@
 import { delimiter, join } from 'node:path';
-import { registerSessionResourceCleanup } from '@earendil-works/pi-ai';
 import { getAgentDir, type ExtensionAPI, type ExtensionToolContext } from '@earendil-works/pi-coding-agent';
+import { onDispose } from './session-close.ts';
 import { defaultMaxConcurrent, settings } from './settings.ts';
 
 // Jiti can load separate copies for Agents, Jobs and their replacements on reload.
@@ -40,13 +40,10 @@ export function registerWorkers(pi: ExtensionAPI, effective?: { maxConcurrent: n
     if (policy.roots.delete(root)) update();
   }
   pi.on('session_start', (_, ctx) => {
-    const owner = ctx.sessionManager?.getSessionId?.();
     const config = effective ?? settings(ctx.cwd, !!ctx.cwd && ctx.isProjectTrusted?.() === true);
     policy.roots.set(root, config.maxConcurrent);
     offDispose?.();
-    offDispose = registerSessionResourceCleanup(id => {
-      if (id === undefined || id === owner) release();
-    });
+    offDispose = onDispose(pi, ctx.sessionManager?.getSessionId?.(), release);
     update();
   });
   pi.on('session_shutdown', release);

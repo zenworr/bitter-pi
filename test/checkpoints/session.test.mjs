@@ -252,6 +252,7 @@ async function fixture(t, model, options = {}) {
     runtime,
     errors,
     events,
+    duplicate: target => open(target, SessionManager.open(sm.getSessionFile(), dir)),
     async reopen(target) {
       session.dispose();
       session = await open(target, SessionManager.open(sm.getSessionFile(), dir));
@@ -1639,6 +1640,21 @@ for (const change of ['dispose', 'shutdown', 'model']) {
     assert.equal(f.sent.length, 0);
   });
 }
+
+test('disposing a same-ID SDK peer does not cancel an in-flight native cut', async t => {
+  const gate = Promise.withResolvers(), started = Promise.withResolvers();
+  const f = await fixture(t, codex, { gate: gate.promise, started });
+  const peer = await f.duplicate(codex);
+  assert.equal(peer.sessionId, f.session.sessionId);
+  const pending = f.session.compact();
+  await started.promise;
+  peer.dispose();
+  const { aborted } = f.native[0].signal;
+  gate.resolve();
+  const [result] = await Promise.allSettled([pending]);
+  assert.equal(aborted, false);
+  assert.equal(result.value?.summary, deferred);
+});
 
 test('direct calls refresh the same file within a run and revoke it at agent end', async (t) => {
   const f = await fixture(t, codex, {

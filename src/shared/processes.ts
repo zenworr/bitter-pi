@@ -1,4 +1,4 @@
-import { CACHE_WARMING_MINIMUM_EXPECTED_SAVINGS, registerSessionResourceCleanup, type JsonObject } from '@earendil-works/pi-ai';
+import { CACHE_WARMING_MINIMUM_EXPECTED_SAVINGS, type JsonObject } from '@earendil-works/pi-ai';
 import {
   DEFAULT_MAX_BYTES,
   defineTool,
@@ -13,6 +13,7 @@ import { ancestors } from './branch.ts';
 import { snapshots } from './snapshots.cjs';
 import { Inbox, cancelTree, subtree } from './mail.ts';
 import { delivery } from './delivery.ts';
+import { onDispose } from './session-close.ts';
 import { wait, type Target } from './wait.ts';
 import type { Lineage } from './children.ts';
 import type { Agents } from '../agents/agents.ts';
@@ -183,14 +184,7 @@ export class Processes {
       this.outer = undefined;
       return this.files.reset();
     });
-    const release = registerSessionResourceCleanup(owner => {
-      if (owner !== undefined && owner !== id) return;
-      // Cleanup broadcasts by ID. Pi invalidates only the disposing session's API first.
-      if (owner === id) {
-        try { pi.getActiveTools(); return; } catch { /* disposed */ }
-      }
-      void close().catch(console.error);
-    });
+    const release = onDispose(pi, id, () => { void close().catch(console.error); });
     const close = async () => {
       if (this.closed) return;
       this.closed = true;

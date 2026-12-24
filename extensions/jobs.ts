@@ -3,11 +3,11 @@ import * as mail from '../src/shared/mail.ts';
 import { processCard } from '../src/shared/cards.ts';
 import { isChild, launchTurns } from '../src/shared/children.ts';
 import { bashEnv, claimWorker, registerWorkers } from '../src/shared/workers.ts';
+import { onDispose } from '../src/shared/session-close.ts';
 import { createRequire } from 'node:module';
 import { readdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { Type } from 'typebox';
-import { registerSessionResourceCleanup } from '@earendil-works/pi-ai';
 import { sliceByColumn, stripTerminalSequences, truncateToWidth, visibleWidth } from '@earendil-works/pi-tui';
 import { DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, truncateTail } from '@earendil-works/pi-coding-agent';
 
@@ -15,7 +15,7 @@ import { DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, truncateTail } from '@earendil-wo
 // graph natively. Refresh only our own files; existing sessions retain their graph.
 let runtime: Promise<typeof import('../src/jobs/program.ts')> | undefined;
 export const host = { launchTurns, processCard, processes, mail, bashEnv, claimWorker, loadProgram: () => runtime ??= import('../src/jobs/program.ts'),
-  loadActivity: () => import('../src/shared/activity.ts'), visibleWidth, Type, registerSessionResourceCleanup, sliceByColumn, stripTerminalSequences, truncateToWidth,
+  loadActivity: () => import('../src/shared/activity.ts'), visibleWidth, Type, onDispose, sliceByColumn, stripTerminalSequences, truncateToWidth,
   DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, truncateTail };
 function bootstrap(): typeof import('../src/jobs/index.cjs') {
   const load = createRequire(import.meta.url);
