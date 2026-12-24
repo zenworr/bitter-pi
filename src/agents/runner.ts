@@ -193,10 +193,12 @@ function guardRequests(session: AgentSession, job: Job, reply: Hooks['reply']) {
   const next = agent.prepareNextTurnWithContext;
   let resume: typeof next;
   if (next && reply) agent.prepareNextTurnWithContext = resume = (turn, signal) => {
+    // Let Pi start the turn and commit pending steering before reporting an abort.
+    if (stop.aborted || signal?.aborted) return;
     const wait = turn.toolResults.length && reply(stop, signal);
     if (!wait) return next.call(agent, turn, signal);
     return wait.then(() => {
-      stop.throwIfAborted(); signal?.throwIfAborted();
+      if (stop.aborted || signal?.aborted) return;
       return next.call(agent, turn, signal);
     });
   };
@@ -206,6 +208,7 @@ function guardRequests(session: AgentSession, job: Job, reply: Hooks['reply']) {
   // Check the selection before virtual routing and the effective physical model after it.
   const checked: NonNullable<typeof prepare> = async (request, signal) => {
     stop.throwIfAborted();
+    if (resume) signal?.throwIfAborted();
     if (!matches(session.model)) throw Error('Agent model changed from the one selected for this run.');
     const effort = pin && clampThinkingLevel(session.model ?? request.model, pin);
     if (effort && session.thinkingLevel !== effort) throw Error('Agent thinking level changed from the one set in its profile.');
@@ -217,7 +220,7 @@ function guardRequests(session: AgentSession, job: Job, reply: Hooks['reply']) {
       throw Error('Agent request routed to a different thinking level.');
     return update || undefined;
   };
-  if (expected || pin) agent.prepareRequest = checked;
+  if (expected || pin || resume) agent.prepareRequest = checked;
   const guard: NonNullable<typeof original> = async (messages, signal) => {
     stop.throwIfAborted();
     const result = original ? await original(messages, signal) : messages;

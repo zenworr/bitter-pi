@@ -21,8 +21,19 @@ async function warm() {
   return { session, controller, requests, next, resume };
 }
 
-it.each(['steer', 'stop', 'abort'])('holds SDK preparation after a tool reply until released: %s', async action => {
+it.each(['steer', 'stop', 'abort', 'early stop', 'early abort'])('holds SDK preparation after a tool reply until released: %s', async action => {
   const { session, controller, requests, next, resume } = await warm();
+  const events: string[] = [];
+  const prepare = session.agent.prepareRequest = vi.fn(session.agent.prepareRequest!);
+  const off = session.agent.subscribe(async e => {
+    if (e.type === 'turn_start') events.push(e.type);
+    if (e.type !== 'turn_end' || e.message.role !== 'assistant') return;
+    events.push(e.type + ':' + e.message.stopReason);
+    if (!e.toolResults.length) return;
+    if (action !== 'steer') await session.steer('selected before cancellation');
+    if (action === 'early stop') controller.abort();
+    if (action === 'early abort') session.agent.abort();
+  });
   const entered = Promise.withResolvers<void>(), gate = Promise.withResolvers<void>();
   const reply = vi.fn((stop: AbortSignal, signal?: AbortSignal) => { entered.resolve(); return gate.promise; });
   const done = resume(reply);
@@ -30,11 +41,21 @@ it.each(['steer', 'stop', 'abort'])('holds SDK preparation after a tool reply un
     await Promise.race([entered.promise, done]);
     expect(requests).toHaveLength(2);
     expect(next).not.toHaveBeenCalled();
-    expect(reply).toHaveBeenCalledWith(controller.signal, session.agent.signal);
+    if (action.startsWith('early')) expect(reply).not.toHaveBeenCalled();
+    else expect(reply).toHaveBeenCalledWith(controller.signal, session.agent.signal);
     if (action === 'steer') await session.steer('redirect');
     else if (action === 'stop') controller.abort();
-    else session.agent.abort();
-  } finally { gate.resolve(); await done; }
+    else if (action === 'abort') session.agent.abort();
+  } finally { gate.resolve(); await done; off(); }
+  expect(events).toEqual(['turn_start', 'turn_end:toolUse', 'turn_start', 'turn_end:' + (action === 'steer' ? 'stop' : 'aborted')]);
+  if (action !== 'steer') {
+    const messages = session.sessionManager.getBranch().flatMap(e => e.type === 'message' ? [e.message] : []);
+    expect(messages.flatMap(m => m.role === 'user' ? [contentText(m.content)] : []).slice(1))
+      .toEqual(['inspect', 'selected before cancellation']);
+    expect(messages.at(-1)).toMatchObject({ role: 'assistant', stopReason: 'aborted' });
+  }
+  expect(session.agent.prepareRequest).toBe(prepare);
+  expect(prepare).toHaveBeenCalledTimes(action === 'steer' ? 2 : 1);
   expect(session.agent.prepareNextTurnWithContext).toBe(next);
   expect(next).toHaveBeenCalledTimes(action === 'steer' ? 1 : 0);
   expect(requests.slice(2)).toEqual(action === 'steer' ? ['redirect'] : []);
@@ -89,10 +110,12 @@ it('shares FIFO reply turns only among TUI children whose fleet can overflow one
     for (let i = 0; i < 128; i++) expect(turn(signal)).toBeUndefined();
     const seen: number[] = [];
     const wave = Array.from({ length: 129 }, (_, i) => turn(signal)!.then(() => seen.push(i)));
+    const input = new Promise<number>(resolve => setImmediate(() => resolve(seen.length)));
     const cancelled = [turn(stop.signal), turn(signal, run.signal)];
     stop.abort(); run.abort();
     await Promise.all(cancelled);
     expect(seen).toEqual([]);
+    expect(await input).toBe(128);
     await wave[127];
     expect(seen).toEqual(Array.from({ length: 128 }, (_, i) => i));
     await turn(signal)!.then(() => seen.push(129));

@@ -39,7 +39,6 @@ function replyTurns(width: number) {
     if (used) setImmediate(drain);
   }
   return (stop: AbortSignal, run?: AbortSignal) => {
-    if (stop.aborted || run?.aborted) return;
     if (used < width) {
       if (used++ === 0) setImmediate(drain);
       return;
