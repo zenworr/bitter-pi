@@ -38,6 +38,20 @@ final class CaptureTests: XCTestCase {
         XCTAssertTrue(JSONSerialization.isValidJSONObject(capture.capabilities()))
     }
 
+    @MainActor func testMissingPermissionStopsBeforeScreenCaptureKit() async {
+        let capture = Capture(session: "a") {
+            [Display(id: 1, bounds: CGRect(x: 0, y: 0, width: 10, height: 10), pixels: [10, 10], rotation: 0)]
+        }
+        capture.allowed = { false }
+        XCTAssertEqual(capture.capabilities()["available"] as? Bool, false)
+        do {
+            _ = try await capture.capture([:], lease: Lease())
+            XCTFail("Captured without permission")
+        } catch {
+            XCTAssertEqual((error as? Failure)?.message, "Screen Recording is not allowed")
+        }
+    }
+
     func testEncodesBothFormats() throws {
         let context = try XCTUnwrap(CGContext(data: nil, width: 7, height: 5, bitsPerComponent: 8, bytesPerRow: 0,
                                               space: CGColorSpace(name: CGColorSpace.sRGB)!,

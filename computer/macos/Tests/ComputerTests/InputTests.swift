@@ -19,6 +19,7 @@ final class InputTests: XCTestCase {
         events = []
         capture = Capture(session: "now") { [unowned self] in displays }
         input = Input(capture: capture)
+        input.allowed = { true }
         input.post = { [unowned self] in events.append($0) }
         input.cursor = { CGPoint(x: 10, y: 20) }
     }
@@ -109,6 +110,34 @@ final class InputTests: XCTestCase {
             XCTAssertEqual(error.data["uncertain"] as? Bool, false)
         }
         XCTAssertEqual(types, [.leftMouseDown, .leftMouseUp])
+    }
+
+    func testLayoutChangeAfterAMoveStopsTheClick() async throws {
+        input.post = { [unowned self] in
+            events.append($0)
+            displays[1].bounds.origin.x -= 10
+        }
+        do {
+            try await run([["type": "move", "x": 1, "y": 1], ["type": "wait", "ms": 1], ["type": "button", "button": 0]],
+                          view: view())
+            XCTFail("Clicked a point from the old layout")
+        } catch let error as Failure {
+            XCTAssertEqual(error.data["submitted"] as? Int, 1)
+            XCTAssertEqual(error.data["uncertain"] as? Bool, false)
+        }
+        XCTAssertEqual(types, [.mouseMoved])
+    }
+
+    func testMissingPermissionIsAnErrorNotSubmission() async throws {
+        input.allowed = { false }
+        do {
+            try await run([["type": "button", "button": 0]])
+            XCTFail("Reported an event macOS would drop")
+        } catch let error as Failure {
+            XCTAssertEqual(error.data["submitted"] as? Int, 0)
+        }
+        XCTAssertEqual(events.count, 0)
+        XCTAssertEqual(input.capabilities()["available"] as? Bool, false)
     }
 
     func testHeldInputLastsUntilItsConnectionReleases() async throws {

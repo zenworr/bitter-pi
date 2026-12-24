@@ -13,6 +13,11 @@ final class Input {
         case text(String)
         case scroll(dx: Int32, dy: Int32)
         case wait(milliseconds: Double)
+
+        var usesView: Bool {
+            if case .moveTo = self { return true }
+            return false
+        }
     }
 
     private enum Held: Equatable {
@@ -32,7 +37,8 @@ final class Input {
     /// The pointer position after this batch's own moves, which the system may not report yet.
     private var position: CGPoint?
     private var click = (button: -1, count: 0, time: 0.0, point: CGPoint.zero)
-    /// Replaced by tests.
+    /// Replaced by tests. The permission check never prompts.
+    var allowed: () -> Bool = { CGPreflightPostEventAccess() }
     var post: (CGEvent) -> Void = { $0.post(tap: .cghidEventTap) }
     var cursor: () -> CGPoint = { CGEvent(source: nil)?.location ?? .zero }
 
@@ -41,7 +47,7 @@ final class Input {
     }
 
     func capabilities() -> [String: Any] {
-        CGPreflightPostEventAccess()
+        allowed()
             ? ["available": true, "devices": ["pointer", "keyboard"]]
             : ["available": false, "reason": "macOS does not allow control"]
     }
@@ -56,7 +62,7 @@ final class Input {
         // Reject a malformed batch before posting any of it.
         try JSON.fields(params, ["events", "view"])
         let events = try parse(params["events"], view: params["view"])
-        let geometry = capture.geometry
+        let geometry = (params["view"] as? [String: Any])?["geometry"] as? String
         let previous = last
         let batch = Task { () async throws -> Int in
             await previous?.value
@@ -79,10 +85,11 @@ final class Input {
         held[owner] = nil
     }
 
-    private func run(_ events: [Event], owner: ObjectIdentifier, geometry: String,
+    private func run(_ events: [Event], owner: ObjectIdentifier, geometry expected: String?,
                      check: () throws -> Void) async throws -> Int {
         position = nil
         defer { position = nil }
+        let geometry = expected ?? capture.geometry
         var submitted = 0, uncertain = false, posts = 0
 
         /// Let the app handle Off between posts. Task.yield alone can starve the AppKit run loop.
@@ -96,11 +103,17 @@ final class Input {
         do {
             for event in events {
                 try await pause()
+                // Posting reports nothing back, so a missing permission would look like success.
+                guard allowed() else { throw Failure("macOS does not allow control") }
+                let displays = capture.displays
+                if capture.geometry(of: displays) != geometry, event.usesView || position != nil {
+                    // A point from the old layout may be over something else now.
+                    position = nil
+                    throw Failure("The display layout changed. Capture again.")
+                }
                 switch event {
                 case let .moveTo(display, x, y):
-                    let displays = capture.displays
-                    guard capture.geometry(of: displays) == geometry,
-                          let bounds = displays.first(where: { $0.id == display })?.bounds else {
+                    guard let bounds = displays.first(where: { $0.id == display })?.bounds else {
                         throw Failure("The view is out of date. Capture again.")
                     }
                     try move(to: CGPoint(x: bounds.minX + x, y: bounds.minY + y))
