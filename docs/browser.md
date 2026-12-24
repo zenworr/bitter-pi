@@ -122,6 +122,8 @@ In Pi, `debugger.events` returns a target identifier and the `path` to a live JS
 
 When a run ends or you cancel it, Browser closes the connection and deletes its result and event files. This happens before manual or end-of-run compaction. Automatic compaction between turns in the same run keeps the connection and files. If Pi starts another run to retry or continue, it connects again on demand. Text already in the conversation or saved in a job log remains there.
 
+Pi runs extension callbacks in load order. If you load extensions individually, put Browser before Agents and Jobs. Otherwise, in print and JSON modes, Browser can keep recording events while Pi waits for subagents.
+
 The default reply timeout is 30 seconds. Set `timeoutMs` to change it or use `0` to wait indefinitely. Timing out doesn’t cancel the command.
 
 ## Unix socket

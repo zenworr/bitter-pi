@@ -34,6 +34,8 @@ it('loads, reloads and filters the package without a dispatcher', async () => {
         expect(extensions.flatMap(ext => [...ext.tools.keys()]).sort()).toEqual(names.flatMap(name => inventory[name]).sort());
         expect(extensions.some(ext => ext.handlers.has('cache_warming_decision'))).toBe(false);
         if (names === entries) {
+          // Close desktop connections before Agents or Jobs can wait for subagents in print/JSON mode.
+          expect(extensions.slice(0, 2).map(ext => ext.path)).toEqual(['computer', 'browser'].map(name => join(source, entry(name))));
           const agent = tools.get('agent_run')!.definition;
           for (const [key, value] of [['isolation', 'worktree'], ['max_turns', 3], ['run_in_background', true]] as const) {
             expect(() => validateToolArguments(agent, { type: 'toolCall', id: 'legacy', name: 'agent_run',
