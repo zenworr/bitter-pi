@@ -2,6 +2,7 @@
 import asyncio
 import math
 import os
+from time import monotonic_ns
 
 import gi
 
@@ -11,6 +12,8 @@ from gi.repository import Gdk, GLib
 from bus import DESKTOP, REMOTE, ROOT, Failure, call
 
 KEYBOARD, POINTER = 1, 2
+V = GLib.Variant
+OPTIONS = V('a{sv}', {})
 KDE = 'KDE' in os.environ.get('XDG_CURRENT_DESKTOP', '').split(':')
 
 
@@ -67,6 +70,8 @@ class Input:
                 if isinstance(error, Exception):
                     raise Failure(str(error), submitted=submitted, uncertain=sending) from error
                 raise
+            finally:
+                self.pressing = None
         return {'submitted': submitted}
 
     def prepare(self, events, view=None):
@@ -102,7 +107,15 @@ class Input:
 
     def variant(self, signature, args):
         # Built only when sent: packing a large batch up front would block the Off button.
-        return GLib.Variant(f'(oa{{sv}}{signature})', (self.portal.session, {}, *args))
+        # Typed constructors avoid reparsing the nested signature on every notification.
+        session = V.new_object_path(self.portal.session)
+        if signature == 'iu':
+            return V.new_tuple(session, OPTIONS, V.new_int32(args[0]), V.new_uint32(args[1]))
+        if signature == 'dd':
+            return V.new_tuple(session, OPTIONS, V.new_double(args[0]), V.new_double(args[1]))
+        if signature == 'udd':
+            return V.new_tuple(session, OPTIONS, V.new_uint32(args[0]), V.new_double(args[1]), V.new_double(args[2]))
+        raise ValueError(f'Unknown input signature: {signature}')
 
     def press(self, device, method, signature, code, down):
         if down is not None and type(down) is not bool:
@@ -171,23 +184,39 @@ class Input:
                 if down:
                     held[press] = None
                     self.pressing = press
-            try:
-                await call(self.portal.bus, DESKTOP, ROOT, REMOTE, method, self.variant(signature, args))
-            finally:
-                self.pressing = None
+            await call(self.portal.bus, DESKTOP, ROOT, REMOTE, method, self.variant(signature, args))
+            self.pressing = None
             if hold and not down:
                 held.pop(press, None)
 
     def release(self, owner=None):
         """Release before returning. With no owner, release for every connection."""
-        owners = tuple(self.held) if owner is None else (owner,)
-        presses = [press for each in owners for press in reversed(self.held.pop(each, {}))]
-        if self.pressing in presses:
+        if not self.held:
+            return
+        # Access.stop detaches the portal before aborting clients one at a time.
+        # Drain once so a stuck portal costs one timeout, not one per client.
+        if self.portal.access.portal is None:
+            owner = None
+        deadline = monotonic_ns() + 500_000_000
+        if owner is None:
+            pending = list(dict.fromkeys(press for held in self.held.values() for press in reversed(held)))
+            self.held.clear()
+        else:
+            held = self.held.pop(owner, {})
+            if not held:
+                return
+            shared = set().union(*self.held.values())
+            pending = [press for press in reversed(held) if press not in shared]
+        if self.pressing in pending:
             # Its press has no reply yet, so the first release could overtake it. KWin ignores a spare one.
-            presses.append(self.pressing)
-        try:
-            for method, signature, code in presses:
+            pending.append(self.pressing)
+        for index, (method, signature, code) in enumerate(pending):
+            remaining = deadline - monotonic_ns()
+            if remaining <= 0:
+                break
+            timeout = max(1, remaining // (len(pending) - index) // 1_000_000)
+            try:
                 self.portal.bus.call_sync(DESKTOP, ROOT, REMOTE, method, self.variant(signature, (code, 0)),
-                                          None, 0, 500, None)
-        except GLib.Error:
-            pass  # The portal is gone or stuck. Ending the session is all that is left.
+                                          None, 0, timeout, None)
+            except GLib.Error:
+                continue  # One failed release must not strand the other keys or buttons.

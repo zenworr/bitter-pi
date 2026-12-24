@@ -22,6 +22,7 @@ class Batches(unittest.IsolatedAsyncioTestCase):
         released = lambda name, path, iface, method, args, *_: self.record(method, args, 'released')
         self.portal = SimpleNamespace(bus=SimpleNamespace(call_sync=released), session='/session', geometry='now', absolute_error='',
                                       devices=3, streams={42: {'size': (800, 600)}})
+        self.portal.access = SimpleNamespace(portal=self.portal)
         self.input = module.Input(self.portal)
         for name, value in ('call', self.call), ('KDE', False):
             patcher = patch.object(module, name, value)
@@ -47,6 +48,11 @@ class Batches(unittest.IsolatedAsyncioTestCase):
 
     def run_batch(self, *events, owner='a', view=None):
         return self.input.dispatch(owner, self.check, {'events': list(events), 'view': view})
+
+    async def test_notification_wire_types(self):
+        for signature, args in [('iu', (-1, 1)), ('dd', (-3, 0.25)), ('udd', (2**32 - 1, 1.5, 2))]:
+            expected = module.GLib.Variant(f'(oa{{sv}}{signature})', (self.portal.session, {}, *args))
+            self.assertEqual(self.input.variant(signature, args), expected)
 
     async def test_image_pixels_map_through_crop_and_scale(self):
         await self.run_batch({'type': 'move', 'x': 0, 'y': 0}, {'type': 'move', 'x': 199, 'y': 149}, view=VIEW)
@@ -130,6 +136,72 @@ class Batches(unittest.IsolatedAsyncioTestCase):
         self.input.release('a')
         self.input.release()
         self.assertEqual(self.calls[3:], [('KeyboardKeysym', SHIFT, 0, 'released'), ('PointerButton', LEFT, 0, 'released')])
+
+    async def test_one_failed_release_does_not_skip_the_rest_or_mask_the_batch_error(self):
+        await self.run_batch({'type': 'button', 'button': LEFT, 'down': True},
+                             {'type': 'key', 'keycode': 30, 'down': True})
+        record = self.portal.bus.call_sync
+
+        def fail_first(*args):
+            record(*args)
+            if len(self.calls) == 3:
+                raise module.GLib.Error('refused')
+
+        self.portal.bus.call_sync = fail_first
+        with self.assertRaisesRegex(Failure, 'Unknown type'):
+            await self.run_batch({'type': 'bad'})
+        self.input.release()
+        self.assertEqual(self.calls[2:], [('KeyboardKeycode', 30, 0, 'released'),
+                                          ('PointerButton', LEFT, 0, 'released')])
+
+    async def test_stalled_releases_share_one_budget_across_clients_on_stop(self):
+        for owner, start in (('a', 10), ('b', 20)):
+            await self.run_batch(*({'type': 'key', 'keycode': i, 'down': True}
+                                   for i in range(start, start + 10)), owner=owner)
+        elapsed = 0
+        attempts = []
+
+        def stall(name, path, iface, method, args, reply, flags, timeout, cancellable):
+            nonlocal elapsed
+            self.assertGreater(timeout, 0)
+            elapsed += timeout
+            attempts.append(args.unpack()[2])
+            raise module.GLib.Error('timeout')
+
+        self.portal.bus.call_sync = stall
+        self.portal.access.portal = None
+        with patch.object(module, 'monotonic_ns', lambda: elapsed * 1_000_000):
+            self.input.release('a')
+            self.input.release('b')
+            self.input.release()
+        self.assertLessEqual(elapsed, 500)
+        self.assertCountEqual(attempts, range(10, 30))
+
+    async def test_disconnect_leaves_another_owners_pending_press_alone(self):
+        key = {'type': 'key', 'keysym': 'a', 'down': True}
+        await self.run_batch(key)
+        self.replies = []
+        batch = asyncio.create_task(self.run_batch(key, owner='b'))
+        async with asyncio.timeout(1):
+            while not self.replies:
+                await asyncio.sleep(0)
+        self.input.release('a')
+        self.assertEqual(len(self.calls), 2)
+        self.replies.pop().set_result(None)
+        await batch
+        self.input.release('b')
+        self.assertEqual(self.calls[2:], [('KeyboardKeysym', 97, 0, 'released')])
+
+    async def test_cancelled_press_retries_even_without_synchronous_disconnect(self):
+        self.replies = []
+        batch = asyncio.create_task(self.run_batch({'type': 'key', 'keysym': 'a'}))
+        async with asyncio.timeout(1):
+            while not self.replies:
+                await asyncio.sleep(0)
+        batch.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await batch
+        self.assertEqual(self.calls[1:], [('KeyboardKeysym', 97, 0, 'released')] * 2)
 
     async def test_cancellation_during_wait_releases_and_unblocks_the_next_batch(self):
         first = asyncio.create_task(self.run_batch({'type': 'button', 'button': LEFT, 'down': True},
