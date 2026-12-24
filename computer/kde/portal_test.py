@@ -104,7 +104,7 @@ async def test(root, address):
         assert 'result' in reply, reply
         return reply['result']
 
-    async def pixels(fd, node, *args):
+    async def pixels(portal, fd, node, *args):
         assert os.read(fd, 1) == b'' and node == 42
         frame = GdkPixbuf.Pixbuf.new(0, False, 8, 1200, 900)
         frame.fill(0x001122ff)
@@ -129,11 +129,12 @@ async def test(root, address):
                           ('PointerButton', (272, 1)), ('PointerButton', (272, 0))]
 
     # Another client's disconnect releases only its key. Off releases the rest before the bus closes.
-    _, other = await asyncio.open_unix_connection(access.path)
+    other_reader, other = await asyncio.open_unix_connection(access.path)
     other.write(b'{"id":1,"method":"input","params":{"events":[{"type":"key","keysym":"Shift_L","down":true}]}}\n')
     await request('input', events=[{'type': 'button', 'button': 273, 'down': True}])
-    while ('KeyboardKeysym', (0xffe1, 1)) not in notified():
-        await asyncio.sleep(0)
+    # Wait for the press reply. Disconnect during an in-flight press can send a spare release.
+    assert json.loads(await other_reader.readline())['result'] == {'submitted': 1}
+    assert ('KeyboardKeysym', (0xffe1, 1)) in notified()
     del calls[:]
     other.close()
     while not notified():
