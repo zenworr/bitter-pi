@@ -35,45 +35,41 @@ function capabilities(pi: ExtensionAPI, options: Options, child: boolean) {
   const active = options.selectedTools.filter(name => !options.hiddenTools.includes(name));
   const tools = new Map(pi.getAllTools().map(t => [t.name, t]));
   // Another package may own a tool with the same name.
-  const has = (name: string, extension: string, names = active) => names.includes(name) && owns(tools.get(name)?.sourceInfo.path, extension);
+  const has = (name: string, names = active) => names.includes(name) && owns(tools.get(name));
   const parts: string[] = [];
   const code = active.includes('codemode') && isCodeMode(tools.get('codemode'));
   if (code) parts.push('Code Mode runs JavaScript in a sandbox. Scripts can call tools concurrently, filter results before returning them and store values across calls on this branch.');
-  const jobs = has('job_run', 'jobs') || (child && active.includes('job_run') && tools.get('job_run')?.sourceInfo.path === '<inline:child-scope>');
+  const jobs = has('job_run');
   if (jobs) {
     const work = code ? 'Bash commands or JavaScript programs' : 'Bash commands';
     parts.push(`Background jobs run ${work} independently of your conversation. Completion notices are optional.`);
   }
-  // Child sessions receive their own delegation and process tools through the SDK.
-  const injected = (name: string) => child && active.includes(name) && tools.get(name)?.sourceInfo.source === 'sdk';
-  const agents = has('agent_run', 'agents') || injected('agent_run');
+  const agents = has('agent_run');
   if (agents) {
     parts.push('Subagents are separate Pi sessions with their own context, model and tools. They can work concurrently with you and retain their conversations across invocations.');
   }
-  const control = (name: string) => has(name, 'agents') || has(name, 'jobs') || injected(name);
-  const send = control('send'), wait = control('wait');
+  const send = has('send'), wait = has('wait');
   const actions: string[] = [];
-  if (control('processes')) actions.push(wait ? 'discover live peers' : 'discover live peers and inspect results');
+  if (has('processes')) actions.push(wait ? 'discover live peers' : 'discover live peers and inspect results');
   if (send) actions.push(wait ? 'exchange messages' : 'send messages');
   if (wait && !send) actions.push('receive messages');
   if (wait) actions.push('collect results');
-  if (control('stop')) actions.push('cancel work');
+  if (has('stop')) actions.push('cancel work');
   if (actions.length) {
     const list = actions.length === 1 ? actions[0] : `${actions.slice(0, -1).join(', ')} and ${actions.at(-1)}`;
     const peers = agents && jobs ? 'Agents and jobs' : 'Processes';
     parts.push(`${peers} have unique IDs. You can ${list}.` + (send ? ' Messages can wake the idle main session.' : ''));
   }
-  if (has('session', 'session')) parts.push('You can inspect context usage, the automatic compaction threshold, elapsed time, token counts and estimated costs.');
-  if (has('compact', 'session')) parts.push('You can compact your working context and continue the current task.');
-  if ((has('history', 'history') || has('history', 'agents') || (child && active.includes('history'))) &&
-      tools.get('history')?.description.startsWith(branchHistory)) {
+  if (has('session')) parts.push('You can inspect context usage, the automatic compaction threshold, elapsed time, token counts and estimated costs.');
+  if (has('compact')) parts.push('You can compact your working context and continue the current task.');
+  if (has('history') && tools.get('history')?.description.startsWith(branchHistory)) {
     parts.push('The transcript of this conversation branch includes messages, tool calls and results from before compaction.');
   }
-  if (has('archive', 'archive')) parts.push('You can access conversations saved across projects on this machine.');
+  if (has('archive')) parts.push('You can access conversations saved across projects on this machine.');
   // These stay callable when Code Mode hides their declarations. Skip the hint if Pi already inlined their docs.
   for (const [name, target] of [['browser', 'browser'], ['computer', 'desktop']]) {
     const tool = tools.get(name);
-    if (tool && has(name, name, code ? options.selectedTools : active) && !options.sections.codemode?.includes(tool.description)) {
+    if (tool && has(name, code ? options.selectedTools : active) && !options.sections.codemode?.includes(tool.description)) {
       parts.push(`You can inspect and control the user’s ${target} when access is enabled.`);
     }
   }

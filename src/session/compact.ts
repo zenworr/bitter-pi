@@ -1,5 +1,6 @@
 import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
 import { Type } from 'typebox';
+import { ours } from '../shared/loadout.ts';
 import { sessionCards } from '../shared/activity.ts';
 import { onSessionClose } from '../shared/session-close.ts';
 const { compactCard } = sessionCards();
@@ -54,7 +55,7 @@ export function registerCompact(pi: ExtensionAPI) {
     ...compactCard,
     name: 'compact', label: 'Compact session', exposure: 'model-only',
     description: 'Compact the current context at the end of this turn. Must be called alone and directly. Pi resumes once with the outcome, even on failure, unless cancelled or superseded by input or navigation.',
-    parameters: Type.Object({}, { additionalProperties: false }),
+    parameters: ours(Type.Object({}, { additionalProperties: false })),
     async execute(id, _args, signal, _update, ctx) {
       signal?.throwIfAborted();
       if (pending || !standalone(ctx, id)) throw new Error('Call compact alone, not in a batch or script.');

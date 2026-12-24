@@ -1,5 +1,5 @@
 'use strict';
-const { Type: T, processCard } = require('./host.cjs');
+const { Type: T, ours, processCard } = require('./host.cjs');
 const { controller } = require('./controller.cjs');
 const { clean } = require('./notices.cjs');
 /** @import { ExtensionAPI, ToolDefinition } from '@earendil-works/pi-coding-agent' */
@@ -15,8 +15,8 @@ const options = {
   notify: opt(T.Boolean({ description: 'Send a completion notice with a short output preview. Default false.' })),
   timeoutSeconds: opt(T.Integer({ minimum: 1, description: 'Time limit including startup. No deadline by default.' })),
 };
-const bash = T.Object({ command, ...options }, strict);
-const both = T.Object({ command: opt(command), code: opt(code), ...options }, strict);
+const bash = ours(T.Object({ command, ...options }, strict));
+const both = ours(T.Object({ command: opt(command), code: opt(code), ...options }, strict));
 const output = T.Object({ id: str });
 const lifetime = 'Reloading, quitting or branching before launch stops the job and removes its log.';
 const scriptDescription = `Start a background job in the current directory. Returns its ID immediately. Supply command or code, not both. ${lifetime}`;

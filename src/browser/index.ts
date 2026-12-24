@@ -8,7 +8,7 @@ import { onSessionClose } from '../shared/session-close.ts';
 import { DEFAULT_MAX_BYTES, type ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { Type } from 'typebox';
 import { privateDir } from '../shared/disk.cjs';
-import { codeLoadout } from '../shared/loadout.ts';
+import { codeLoadout, ours } from '../shared/loadout.ts';
 
 const runtime = process.platform === 'darwin'
   ? join(homedir(), 'Library/Caches')
@@ -140,7 +140,7 @@ export default function browser(pi: ExtensionAPI) {
   }
 
   const identifier = Type.Optional(Type.String());
-  const parameters = Type.Object({
+  const parameters = ours(Type.Object({
     method: Type.String(),
     tabId: Type.Optional(Type.Integer()),
     targetId: identifier,
@@ -148,7 +148,7 @@ export default function browser(pi: ExtensionAPI) {
     params: Type.Optional(Type.Union([Type.Object({}, { additionalProperties: true }), Type.Array(Type.Unknown())])),
     file: Type.Optional(Type.Boolean()),
     timeoutMs: Type.Optional(Type.Integer({ minimum: 0, maximum: 2147483647 })),
-  });
+  }));
   pi.registerTool({
     name: 'browser',
     prepareLoadout: codeLoadout(pi, 'browser'),

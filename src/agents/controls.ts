@@ -1,5 +1,6 @@
 import { defineTool, type ExtensionAPI, type ExtensionContext, type ToolDefinition } from '@earendil-works/pi-coding-agent';
 import { Type } from 'typebox';
+import { ours } from '../shared/loadout.ts';
 import type { Agents } from './agents.ts';
 import { captureHistory } from './history.ts';
 import { registerHistory } from '../shared/history-tool.ts';
@@ -55,7 +56,7 @@ export function launch(app: Agents, initial?: Owner): ToolDefinition {
     label: 'Run agent',
     description: description(app, initial),
     outputSchema: Type.Object({ id: Type.String(), invocation: Type.Integer() }),
-    parameters: Type.Object(
+    parameters: ours(Type.Object(
       {
         prompt: field('Assignment or follow-up on resume.'),
         description: field('Short task description visible in the terminal and to peers.'),
@@ -87,7 +88,7 @@ export function launch(app: Agents, initial?: Owner): ToolDefinition {
         }),
       },
       { additionalProperties: false }
-    ),
+    )),
     async execute(_, args, signal, _update, ctx) {
       signal?.throwIfAborted();
       if (args.thinking && !['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'].includes(args.thinking))

@@ -8,6 +8,7 @@ import {
   type ToolDefinition,
 } from '@earendil-works/pi-coding-agent';
 import { Type } from 'typebox';
+import { ours } from './loadout.ts';
 import { address } from './address.ts';
 import { ancestors } from './branch.ts';
 import { snapshots } from './snapshots.cjs';
@@ -277,7 +278,7 @@ export class Processes {
           'List live peers and work you control on this branch. Returns your ID (self), a read-only JSONL path and row count. Each row, including yours, has id, parentId, state and accepts ("message", "stdin" or false). ' +
           (this.socket ? 'The session row includes a Unix socket path (socket) accepting one JSON line {from, input} per connection. ' : '') +
           'Controlled work includes results, log paths and usage where available. ownUsage excludes delegates; usage includes them. File expires at run end.',
-        parameters: Type.Object({}, strict),
+        parameters: ours(Type.Object({}, strict)),
         outputSchema: Type.Object({ self: id, path: id, count: Type.Integer() }),
         annotations: { readOnlyHint: true },
         async execute(_, _args, signal) {
@@ -292,12 +293,12 @@ export class Processes {
         label: 'Send',
         description:
           'Deliver input to a live process. Returns { id } on acceptance, not a reply. Messages can wake the idle main session.',
-        parameters: Type.Object({
+        parameters: ours(Type.Object({
           to: Type.String({ minLength: 1, description: 'ID of a process accepting messages or stdin.' }),
           input: Type.Union([Type.String(), Type.Null()], {
             description: 'Message text. For stdin, literal UTF-8 text without an added newline, or null for EOF.',
           }),
-        }, strict),
+        }, strict)),
         outputSchema: ok,
         async execute(_, { to, input }, signal) {
           signal?.throwIfAborted();
@@ -329,7 +330,7 @@ export class Processes {
           'Returns event "ready", "timeout" or "closed" (no further reply), with message or results. Ready does not imply success. ' +
           'Results include state and, where applicable, result (final answer), earlierAnswers (oldest first), error, reason, exitCode, ' +
           'output (tail) and outputFile (log path). Large batches may display only states or a count.',
-        parameters: Type.Object(
+        parameters: ours(Type.Object(
           {
             messageFrom: Type.Optional(
               Type.String({
@@ -356,7 +357,7 @@ export class Processes {
             ),
           },
           strict
-        ),
+        )),
         outputSchema: Type.Object({
           event: Type.String(),
           message: Type.Optional(
@@ -395,7 +396,7 @@ export class Processes {
         label: 'Stop',
         description:
           'Cancel work you control and its descendants. For finished work, withdraw only its pending completion notice.',
-        parameters: Type.Object({ id: Type.String({ minLength: 1, description: 'Process ID.' }) }, strict),
+        parameters: ours(Type.Object({ id: Type.String({ minLength: 1, description: 'Process ID.' }) }, strict)),
         outputSchema: ok,
         async execute(_, { id }, signal) {
           signal?.throwIfAborted();

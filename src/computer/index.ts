@@ -8,7 +8,7 @@ import type { JsonValue } from '@earendil-works/pi-ai';
 import { DEFAULT_MAX_BYTES, type ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { Type } from 'typebox';
 import { privateDir } from '../shared/disk.cjs';
-import { codeLoadout } from '../shared/loadout.ts';
+import { codeLoadout, ours } from '../shared/loadout.ts';
 import { onSessionClose } from '../shared/session-close.ts';
 
 const runtime = process.platform === 'darwin'
@@ -205,12 +205,12 @@ export default function computer(pi: ExtensionAPI) {
     return path;
   }
 
-  const parameters = Type.Object({
+  const parameters = ours(Type.Object({
     method: Type.String(),
     params: Type.Optional(Type.Object({}, { additionalProperties: true })),
     file: Type.Optional(Type.Boolean()),
     timeoutMs: Type.Optional(Type.Integer({ minimum: 0, maximum: 2147483647 })),
-  });
+  }));
   pi.registerTool({
     name: 'computer',
     prepareLoadout: codeLoadout(pi, 'computer'),

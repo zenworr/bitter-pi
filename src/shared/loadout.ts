@@ -1,5 +1,3 @@
-import { realpathSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
 import type { ExtensionAPI, ToolDefinition, ToolInfo } from '@earendil-works/pi-coding-agent';
 
 // Callers check selection separately; SDK factories need not have a file path.
@@ -9,16 +7,15 @@ export function isCodeMode(tool: ToolInfo | undefined): boolean {
   return schema.properties?.code?.type === 'string';
 }
 
-// Pi loads the real file but reports the configured path, which can include symlinks.
-const paths = new Map<string, string>();
-export function owns(path: string | undefined, extension: string) {
-  if (!path) return false;
-  const entry = fileURLToPath(new URL(`../../extensions/${extension}.ts`, import.meta.url));
-  if (path === entry) return true;
-  if (!paths.has(path)) {
-    try { paths.set(path, realpathSync(path)); } catch { return false; }
-  }
-  return paths.get(path) === entry;
+// SDK factories and independent package copies share the symbol, not a path.
+// Pi preserves schema identity; the marker stays out of declarations on the wire.
+const brand = Symbol.for('bitter-pi');
+export function ours<T extends object>(parameters: T): T {
+  return Object.defineProperty(parameters, brand, { value: true });
+}
+
+export function owns(tool: ToolInfo | undefined): boolean {
+  return !!tool && Object.hasOwn(tool.parameters, brand);
 }
 
 const hints = { browser: 'tools.browser (CDP)', computer: 'tools.computer (desktop)' };
@@ -30,12 +27,12 @@ export function codeLoadout(pi: ExtensionAPI, self: keyof typeof hints): ToolDef
     const code = declared.find(tool => tool.name === 'codemode');
     if (!code) return;
     const tools = new Map(pi.getAllTools().map(tool => [tool.name, tool]));
-    if (!tools.get('codemode')?.reachesTools) return;
+    if (!isCodeMode(tools.get('codemode'))) return;
     // In only mode Pi already hides and documents active direct tools.
     if (pi.getSettings().codemode?.mode === 'only') return;
     // Another package may own a tool with the same name.
     const lines = Object.entries(hints).filter(([name]) => name === self ||
-      (declared.some(tool => tool.name === name) && owns(tools.get(name)?.sourceInfo.path, name)));
+      (declared.some(tool => tool.name === name) && owns(tools.get(name))));
     return {
       hiddenDeclarations: [self],
       descriptions: { codemode: [code.description, ...lines.map(([, hint]) => hint)].join('\n') },
