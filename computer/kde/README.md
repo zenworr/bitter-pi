@@ -2,7 +2,7 @@
 
 A Wayland desktop helper for [Computer](../../docs/computer.md). It shows the access switch and, while access is on, serves screen capture, input and accessibility on a Unix socket. The [protocol reference](../../src/computer/reference/protocol.md) describes the socket. KDE Plasma is the main target. It uses the desktop's own portal for permission and needs no root access.
 
-`/computer` in Pi, or `bitter-pi computer` in a terminal, copies [AppDir](AppDir) from the package to `~/.local/share/bitter-computer/AppDir` and opens it. It needs no build. Before installing or updating, or if opening fails, it checks for missing packages and, if needed, shows the install command for Debian, Ubuntu, Fedora, Arch, openSUSE and systems based on them. A newer version replaces the copy the next time you open it after quitting.
+`/computer` in Pi, or `bitter-pi computer` in a terminal, copies [AppDir](AppDir) from the package to `~/.local/share/bitter-computer/AppDir` and opens it. It needs no build. Before installing or updating, or if opening fails, it checks for missing packages and, if needed, shows the install command for Debian, Ubuntu, Fedora, Arch, openSUSE and systems based on them. If the helper changes, setup replaces the copy the next time you open it after quitting.
 
 ## Build the AppImage
 
@@ -44,10 +44,10 @@ The package and AppImage contain only the application. The desktop provides the 
 - **Turning on.** Choose a duration and use the switch. The desktop then asks what to share. The socket appears only after it grants something. No socket command can turn on or extend access.
 - **Launcher entry.** Portals identify an app by its installed desktop entry. Turning access on therefore writes `io.github.zenworr.BitterComputer.desktop` under `~/.local/share/applications` and an icon under `~/.local/share/icons`. They are updated if the helper moves.
 - **Closing the window** leaves access on if the desktop has a tray. The tray icon, or opening the application again, brings the window back. Without a tray, closing the window quits.
-- **Off, expiry, Stop Sharing or declining permission** clears the grant and disconnects every client. Held keys and buttons are released where possible. Actions already delivered can't be undone.
-- **Locking, sleep and detected display changes** disconnect every client. Access resumes by itself if the desktop issued a restore token, although the desktop may ask again. Otherwise the window offers **Reconnect**. The deadline doesn't move, and time locked or asleep counts.
+- **Off, expiry, Stop Sharing or declining permission** ends access and disconnects every client. If the helper warns that it couldn’t remove the saved grant, delete the grant file before reopening. Held keys and buttons are released where possible. Actions already delivered can't be undone.
+- **Locking, sleep and detected display changes** disconnect every client. The helper tries to resume if the desktop issued a restore token, although the desktop may ask again. Otherwise the window offers **Reconnect**. The deadline doesn't move, and time locked or asleep counts.
 - **Locking on GNOME** may turn access off instead. GNOME can end the sharing session as it locks, which looks the same as Stop Sharing. Turn access on again after unlocking.
-- **Quitting** disconnects every client. Opening the application again resumes a grant that hasn't expired. It never starts at login by itself.
+- **Quitting** disconnects every client. Reopening can restore an unexpired grant. Without a restore token, choose **Reconnect**. It never starts at login by itself.
 - **Accessibility.** KDE and other Qt apps can be missing until accessibility is enabled for the desktop. The window reports this. The helper never changes the setting.
 - **Scaled displays on GNOME.** Clicking a position from a capture is refused, because GNOME puts the pointer elsewhere. `capabilities` gives the reason. Relative motion and keys still work. GNOME 48.7 with GTK 4.18.6 can miss scale changes. Clients may stay connected with stale views, capture can fail, and absolute motion can stay disabled at 100%. Quit and reopen the helper after changing scale.
 

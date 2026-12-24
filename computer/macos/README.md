@@ -6,9 +6,9 @@
 
 ## Install
 
-Run `/computer` in Pi on the Mac. The first run builds the app from the sources in this package, installs it in `~/Applications` and opens it. This needs Apple’s Command Line Tools. If they’re missing, run `xcode-select --install`. Nothing is downloaded by Bitter Pi, and access stays **Off** until you turn it on in the app.
+Run `/computer` in Pi on the Mac. The first run builds the app from the sources in this package, installs it in `~/Applications` and asks macOS to open it. This needs Apple’s Command Line Tools. If they’re missing, run `xcode-select --install`. Nothing is downloaded by Bitter Pi, and access stays **Off** until you turn it on in the app.
 
-After a package update, the next `/computer` replaces the app only if its sources changed. If the app is running, `/computer` opens the installed copy instead. Quit the app and run `/computer` again to update. macOS ties permissions to the exact build, so remove the old entries in System Settings and allow them again.
+After a package update, the next `/computer` replaces the app only if its sources changed. If a copy is running, the update waits. Quit the app and run `/computer` again to update. macOS ties permissions to the exact build, so remove the old entries in System Settings and allow them again.
 
 To uninstall, quit the app and run `/computer uninstall`. This removes the app and its saved grant. Remove its entries under **Privacy & Security** yourself. `/computer` only replaces or deletes a copy that it installed in `~/Applications`.
 
@@ -25,7 +25,7 @@ make -C computer/macos zip
 
 `make -C computer/macos smoke` opens the packaged app, checks that it starts **Off** without a socket or saved grant, and terminates it. Run this only on a disposable account.
 
-`make -C computer/macos setup` builds with the installed tools, then installs, updates and removes the app in a temporary home. It doesn’t open the app or touch your own copy.
+`make -C computer/macos setup` builds from a read-only copy of the npm package, then installs, updates and removes the app in a temporary home. It doesn’t open the app or touch your own copy.
 
 Hosted macOS 26 runners on Apple Silicon and Intel each passed 50 offline tests, universal packaging and the startup check. Neither run tested an enabled desktop or installation from a download.
 
@@ -37,7 +37,7 @@ Choose **Allow…** for **Screen Recording** or **Accessibility** in the app. Th
 
 The switch and OS permissions are separate. The socket opens only with a valid grant and at least one available permission. `capabilities` reports capture, input and [AX accessibility](../../src/computer/reference/ax.md) separately. It can’t guarantee control of a particular app. Posting a Core Graphics event doesn’t confirm delivery to its target.
 
-- **Off**, expiry or detected removal of a previously granted permission ends access and disconnects clients. While on, the app checks permissions every second and before dispatch.
+- **Off**, expiry or detected removal of a previously granted permission ends access and disconnects clients. If the app warns that it couldn’t delete the saved grant, remove the file before reopening. While on, the app checks permissions every second and before dispatch.
 - Lock, sleep or switching users is intended to disconnect clients and pause access. On return the app rechecks the grant and permissions. Time asleep or locked counts toward the deadline.
 - Quitting disconnects clients but keeps the grant. The app doesn’t start at login. Reopening the same build can restore an unexpired or indefinite grant. A changed code signature invalidates the grant, and macOS may require fresh approval.
 
