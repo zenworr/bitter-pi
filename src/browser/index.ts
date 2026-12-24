@@ -22,7 +22,7 @@ const schema = {
   socket: process.env.BITTER_BROWSER_SOCKET || `${runtime}/bitter-browser/control.sock`,
 };
 
-const runEnded = 'Run ended. Commands may have run.';
+const runEnded = 'The agent’s run ended. Commands may have run.';
 function cancelled(cause: unknown) {
   const message = cause instanceof Error ? cause.message : String(cause);
   return Object.assign(Error(message + '. Commands may have run.', { cause }), { name: 'AbortError' });
@@ -32,7 +32,7 @@ export default function browser(pi: ExtensionAPI) {
   pi.registerCommand('browser', {
     description: 'Install or update Bitter Browser on this computer',
     async handler(args, ctx) {
-      if (!ctx.hasUI || ctx.mode !== 'tui') throw Error('Run /browser in interactive Pi or use bitter-pi browser on the desktop.');
+      if (!ctx.hasUI || ctx.mode !== 'tui') throw Error('On the desktop, run /browser in interactive Pi or npx --allow-git=root github:zenworr/bitter-pi browser in a terminal.');
       try {
         const { run } = await import('./setup.mjs');
         // The optional directory can contain spaces. Pi passes the raw command line.
@@ -102,7 +102,7 @@ export default function browser(pi: ExtensionAPI) {
       recordingError = error;
       events = undefined;
       try { closeSync(fd); } catch { /* Preserve the write failure. */ }
-      throw Error('Browser disconnected. Commands may have run. ' + (error instanceof Error ? error.message : error));
+      throw Error('Browser disconnected because Pi couldn’t save browser events. Commands may have run. ' + (error instanceof Error ? error.message : error));
     }
   }
   // Keep compact results and consecutive Chrome events in their original UTF-8 bytes.
@@ -159,7 +159,8 @@ export default function browser(pi: ExtensionAPI) {
       if (s !== socket) return;
       const code = (e as NodeJS.ErrnoException).code;
       if (!connected && (code === 'ENOENT' || code === 'ECONNREFUSED')) {
-        e = Error('Can’t connect. Run /browser to install Bitter Browser or check that it’s switched on.');
+        e = Error('Can’t connect to Bitter Browser. On the desktop, open Bitter Browser from the browser’s extensions menu and check that Browser access is switched on. ' +
+          'If it isn’t installed, run /browser in Pi for setup steps. If Pi runs on another computer, check that bitter-pi connect is still running on the desktop.');
       } else if (connected && s.errored === e && e instanceof Error) e = Error(lost + ' ' + e.message);
       if (connected && events !== undefined) {
         try {
@@ -199,7 +200,7 @@ export default function browser(pi: ExtensionAPI) {
       const input = inputs.get(args);
       inputs.delete(args);
       const started = input?.run ?? run, nested = input?.nested;
-      if (input && (!started.signal || started.signal.aborted || started !== run)) throw Error('Run ended');
+      if (input && (!started.signal || started.signal.aborted || started !== run)) throw Error('The agent’s run ended. Command not sent.');
       signal?.throwIfAborted();
       const { file, timeoutMs = 30000, ...request } = args;
       const id = ++sequence;
@@ -212,7 +213,7 @@ export default function browser(pi: ExtensionAPI) {
         // Optional metadata must leave room for the native [channel, request] envelope.
         if (client && Buffer.byteLength(payload) > 1024 * 1024 - 24)
           payload = JSON.stringify({ ...request, id, client: undefined }) + '\n';
-        if (Buffer.byteLength(payload) > 1024 * 1024) throw Error('Browser request exceeds 1 MiB');
+        if (Buffer.byteLength(payload) > 1024 * 1024) throw Error('Browser request exceeds 1 MiB. Command not sent.');
         const reply = Promise.withResolvers<string | Buffer>();
         const timer = timeoutMs ? setTimeout(() => {
           reply.reject(new DOMException(`No reply within ${timeoutMs} ms. The command may still be running.`, 'TimeoutError'));

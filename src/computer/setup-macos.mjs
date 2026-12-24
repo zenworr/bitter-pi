@@ -42,22 +42,22 @@ export async function macSetup(action, run = system, progress = message => { if 
   const grant = join(home, 'Library/Application Support/bitter-computer/grant');
 
   if (action === 'uninstall') {
-    if (!installed) return 'Bitter Computer isn’t installed.';
-    if (await running()) throw Error('Quit Bitter Computer, then uninstall again.');
+    if (!installed) return 'Bitter Pi couldn’t find its copy of Bitter Computer. Saved access hasn’t changed.';
+    if (await running()) throw Error('Choose Quit in Bitter Computer, then run the uninstall command again.');
     rmSync(grant, { force: true });
     rmSync(app, { recursive: true });
-    return 'Bitter Computer is uninstalled. If System Settings still lists it under Privacy & Security, remove it there.';
+    return 'Removed Bitter Computer and cleared saved desktop access for this account. If Bitter Computer is still listed in System Settings → Privacy & Security, remove it there.';
   }
 
   const source = sourceDigest();
   if (source === installed) {
     await run('/usr/bin/open', [app]);
-    return 'Asked macOS to open Bitter Computer. Its window shows whether access is on.';
+    return 'Asked macOS to open Bitter Computer. Check Desktop access in the app to see whether sharing is on.';
   }
 
-  const deferred = 'Bitter Computer is running, so an update is waiting. Choose Quit in the app, then run this command again to update.';
+  const deferred = 'Bitter Computer is running. To update it, choose Quit in the app and run this command again.';
   if (await running()) {
-    if (!installed) throw Error('Another copy of Bitter Computer is running. Quit it first.');
+    if (!installed) throw Error('Another copy of Bitter Computer is running. Choose Quit in that copy, then run setup again.');
     await run('/usr/bin/open', [app]);
     return deferred;
   }
@@ -66,7 +66,7 @@ export async function macSetup(action, run = system, progress = message => { if 
   try {
     await run('/usr/bin/xcode-select', ['-p']);
   } catch {
-    throw Error('Bitter Computer is built on this Mac and needs Apple’s Command Line Tools. Run xcode-select --install, then open Computer again.');
+    throw Error('To build Bitter Computer on this Mac, install Apple’s Command Line Tools. Run xcode-select --install in Terminal, then run setup again.');
   }
 
   progress('Building Bitter Computer on this Mac. This can take a few minutes…');
@@ -85,7 +85,7 @@ export async function macSetup(action, run = system, progress = message => { if 
     // Someone may have opened a copy during the build.
     if (await running()) {
       if (installed) return deferred;
-      throw Error('Another copy of Bitter Computer was opened during the build. Quit it, then open Computer again.');
+      throw Error('Another copy of Bitter Computer was opened during the build. Choose Quit in that copy, then run setup again.');
     }
     replace(app, stage, installed);
   } finally {
@@ -93,6 +93,6 @@ export async function macSetup(action, run = system, progress = message => { if 
   }
   await run('/usr/bin/open', [app]);
   return `Bitter Computer is ${installed ? 'updated' : 'installed'}. Asked macOS to open it. `
-    + `Allow its macOS permissions in the window, then choose a duration and turn on Desktop access.`
-    + (installed ? ' macOS ties these permissions to the exact build. If System Settings already lists Bitter Computer, remove that entry first.' : '');
+    + (installed ? 'macOS permissions may not carry over. If System Settings → Privacy & Security still lists Bitter Computer, remove that entry first. ' : '')
+    + 'In Bitter Computer, click Allow… for each permission you want to grant. To share your desktop, choose a duration and turn on Desktop access.';
 }

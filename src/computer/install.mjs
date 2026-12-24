@@ -19,14 +19,14 @@ export function installedSource(app) {
   if (!dir) return '';
   const stamp = join(app, app.endsWith('.app') ? 'Contents/Resources' : '', 'bitter-pi-source');
   const source = dir.isDirectory() && existsSync(stamp) && readFileSync(stamp, 'utf8');
-  if (!source) throw Error(`${app} wasn’t installed by Bitter Pi. Move it away first.`);
+  if (!source) throw Error(`Bitter Pi can’t verify that it installed ${app}. To install Bitter Computer here, move the existing copy to another location first.`);
   return source;
 }
 
 /** Verify ownership again after preparing the replacement. Both directories are on the same volume.
  * @param {string} app @param {string} stage @param {string} previous */
 export function replace(app, stage, previous) {
-  if (installedSource(app) !== previous) throw Error(`${app} changed during setup. Open Computer again.`);
+  if (installedSource(app) !== previous) throw Error(`${app} changed during setup. Run setup again.`);
   const old = join(stage, 'old');
   if (previous) renameSync(app, old);
   try {

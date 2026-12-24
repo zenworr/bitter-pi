@@ -58,16 +58,16 @@ test('install, reopen without a rebuild and uninstall', async t => {
   assert.deepEqual(readdirSync(join(home, 'Applications')), ['Bitter Computer.app']);
 
   grant();
-  assert.equal(await setup('open'), 'Asked macOS to open Bitter Computer. Its window shows whether access is on.');
+  assert.equal(await setup('open'), 'Asked macOS to open Bitter Computer. Check Desktop access in the app to see whether sharing is on.');
   assert(!fake.calls.includes('make'));
   assert.equal(fake.progress.length, 1);
 
-  await assert.rejects(setup('uninstall'), /Quit Bitter Computer/);
+  await assert.rejects(setup('uninstall'), /Choose Quit in Bitter Computer/);
   assert(existsSync(app) && existsSync(join(state, 'grant')));
   fake.running = false;
-  assert.match(await setup('uninstall'), /uninstalled/);
+  assert.match(await setup('uninstall'), /Removed Bitter Computer and cleared saved desktop access/);
   assert(!existsSync(app) && existsSync(state) && !existsSync(join(state, 'grant')));
-  assert.equal(await setup('uninstall'), 'Bitter Computer isn’t installed.');
+  assert.equal(await setup('uninstall'), 'Bitter Pi couldn’t find its copy of Bitter Computer. Saved access hasn’t changed.');
 });
 
 test('a saved grant without a running app does not block install or update', async t => {
@@ -75,7 +75,7 @@ test('a saved grant without a running app does not block install or update', asy
   bundle(app, 'old');
   grant();
   fake.running = true;
-  const deferred = 'Bitter Computer is running, so an update is waiting. Choose Quit in the app, then run this command again to update.';
+  const deferred = 'Bitter Computer is running. To update it, choose Quit in the app and run this command again.';
   assert.equal(await setup('open'), deferred);
   assert(fake.calls.includes('open') && !fake.calls.includes('make'));
   assert(existsSync(join(state, 'grant')));
@@ -92,7 +92,7 @@ test('a saved grant without a running app does not block install or update', asy
   assert.notEqual(source(), 'old');
   fake.running = false;
   rmSync(app, { recursive: true });
-  assert.match(await setup('uninstall'), /isn’t installed/);
+  assert.match(await setup('uninstall'), /Bitter Pi couldn’t find its copy of Bitter Computer/);
   assert(existsSync(join(state, 'grant')));
   assert.match(await setup('open'), /installed\. Asked macOS to open/);
 });
@@ -113,7 +113,7 @@ test('a different app put in place during the build is not replaced', async t =>
   const { app, fake, bundle, setup } = mac(t);
   bundle(app, 'old');
   fake.during = () => { rmSync(app, { recursive: true }); bundle(app); };
-  await assert.rejects(setup('open'), /wasn’t installed by Bitter Pi/);
+  await assert.rejects(setup('open'), /Bitter Pi can’t verify that it installed/);
   assert(existsSync(app));
 });
 
@@ -129,7 +129,7 @@ test('copies from elsewhere are left alone', async t => {
   for (const place of [() => bundle(app), () => bundle(app, ''), () => symlinkSync(target, app)]) {
     rmSync(app, { recursive: true, force: true });
     place();
-    for (const action of ['open', 'uninstall']) await assert.rejects(setup(action), /wasn’t installed by Bitter Pi/);
+    for (const action of ['open', 'uninstall']) await assert.rejects(setup(action), /Bitter Pi can’t verify that it installed/);
     assert(existsSync(app));
   }
   assert(existsSync(target));

@@ -37,13 +37,14 @@ fallback=
 for tool in $tools; do
   target=$runtime/bitter-$tool
   if [ ! -e "$target/lock" ] && mkdir -p "$target" && ln -s "$dir/$tool/control.sock" "$target/"; then
-    echo "Forwarded $tool to the remote default path: $target/control.sock"
+    echo "SSH now forwards $tool connections from Pi’s default path on the remote host: $target/control.sock"
   else
+    echo "Couldn’t set the default path for $tool on the remote host: $target/control.sock"
     fallback=yes
   fi
 done
 if [ -n "$fallback" ]; then
-  echo "Existing paths or helper locks left in place. Pi may still reach another desktop."
+  echo "Pi may still reach another desktop."
   echo "To use this connection, start Pi on the remote host with:"
   # Pin every requested tool, even if Pi inherits overrides for another desktop.
   for tool in $tools; do
@@ -51,14 +52,19 @@ if [ -n "$fallback" ]; then
   done
   echo " pi"
 fi
-echo "Keep this running. Press Ctrl+C to disconnect."
+echo "While access is on at the desktop, any program in the remote account can use the shared tools."
+echo "Leave this command running. Press Ctrl+C to disconnect without turning off local access."
 `;
 
 const usage = `Usage: bitter-pi connect HOST [computer|browser]
 
-Let Pi on HOST use Bitter Computer and Bitter Browser on this desktop while the
-command runs. HOST is any destination your ssh command accepts.
-Other programs in that remote account can use them too while access is on.`;
+Run this on the desktop. Replace HOST with the SSH destination for the account
+running Pi. Add computer or browser to share just one tool. Otherwise, Pi can
+use both Bitter Computer and Bitter Browser while this command runs.
+
+Use the switch in Bitter Computer or the Bitter Browser extension on the
+desktop. While access is on, any program in the remote account can use that tool.
+Press Ctrl+C to disconnect without turning off local access.`;
 
 /** @param {string[]} args */
 export async function run(args) {
@@ -71,7 +77,7 @@ export async function run(args) {
   const runtime = process.platform === 'darwin'
     ? `${homedir()}/Library/Caches`
     : process.env.XDG_RUNTIME_DIR || `/run/user/${process.getuid?.()}`;
-  if (runtime.includes('${')) throw Error('OpenSSH would expand variables in the desktop socket path: ' + runtime);
+  if (runtime.includes('${')) throw Error('Can’t connect because OpenSSH would change the desktop socket path. Check for variable references in: ' + runtime);
   // ssh -R splits at colons, unescapes backslashes and expands percent tokens.
   const local = runtime.replace(/[\\:]/g, '\\$&').replaceAll('%', '%%');
 
@@ -113,7 +119,7 @@ export async function run(args) {
     });
     const [code, signal] = await once(ssh, 'close');
     if (stopped) return 'Disconnected.';
-    throw Error(`SSH connection to ${host} ended (${signal ?? `exit ${code}`})`);
+    throw Error(`SSH connection to ${host} ended (${signal ?? `exit ${code}`}). Run the connect command again on the desktop to reconnect.`);
   } finally {
     for (const signal of signals) process.off(signal, stop);
     cleanup();

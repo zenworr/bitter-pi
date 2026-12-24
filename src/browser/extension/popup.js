@@ -30,9 +30,9 @@ function render({ status, until }) {
     state.textContent = 'Connecting…';
     timer = setTimeout(update, 350);
   } else if (status === 'unsaved')
-    state.textContent = 'Off, but the setting couldn’t be saved. Disable Bitter Browser to keep it off after a restart.';
-  else if (status === 'saveError') state.textContent = 'Off. Couldn’t save the duration.';
-  else if (status === 'error') state.textContent = 'Can’t connect. Check the browser registration and make sure Bitter Browser is off in other profiles.';
+    state.textContent = 'Off for now, but your browser couldn’t save this setting, so access may turn back on. To prevent that, turn off Bitter Browser on your browser’s extensions page.';
+  else if (status === 'saveError') state.textContent = 'Off. Your browser couldn’t save this setting. Turn access on to try again.';
+  else if (status === 'error') state.textContent = 'Off. Bitter Browser can’t reach its helper program on this computer. If access is on in another browser or profile, turn it off there and try again. Otherwise, run /browser in Pi and follow its steps.';
   else if (!until) state.textContent = 'Off';
   else if (until === -1) state.textContent = 'On until you turn it off';
   else {
@@ -54,7 +54,7 @@ async function update(action = 'get', ms) {
     access.hidden = true;
     $('options').hidden = true;
     remaining.textContent = '';
-    state.textContent = 'Unknown. Reopen this menu.';
+    state.textContent = 'Can’t tell whether access is on. Close this popup, then click the Bitter Browser icon in your browser’s toolbar or extensions menu.';
   }
 }
 access.onchange = () => {

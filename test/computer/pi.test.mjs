@@ -157,8 +157,8 @@ test('an input timeout closes only the input connection and never replays', asyn
   const slow = call('input', { params: { events: [1] }, timeoutMs: 50 });
   const queued = call('input', { params: { events: [1, 2, 3] } });
   const failures = Promise.all([
-    assert.rejects(slow, { name: 'TimeoutError', message: 'No reply within 50 ms. Input connection closed. Some events may have been delivered.' }),
-    assert.rejects(queued, { message: 'Input connection closed. Some events may have been delivered.' }),
+    assert.rejects(slow, { name: 'TimeoutError', message: 'No reply within 50 ms. Pi closed the agent’s mouse and keyboard connection. Some input may have been delivered or may still reach the desktop.' }),
+    assert.rejects(queued, { message: 'Pi closed the agent’s mouse and keyboard connection. Some input may have been delivered or may still reach the desktop.' }),
   ]);
   while (connections.length < 2) await new Promise(setImmediate);
   await Promise.all([failures, once(connections[1], 'close')]);
@@ -289,7 +289,7 @@ test('a reply racing with cancellation leaves no files', async t => {
     const { signal } = new AbortController();
     // Removing the listener is the last step before the tool resumes with its reply.
     signal.removeEventListener = () => run.abort();
-    await assert.rejects(call(method, { file: true }, signal), { message: 'Run ended. Requests may have taken effect.' });
+    await assert.rejects(call(method, { file: true }, signal), { message: 'The agent’s run ended. Requests may have taken effect.' });
     assert.deepEqual(existsSync(`${cwd}/bitter-pi`) ? readdirSync(`${cwd}/bitter-pi`) : [], []);
   }
 });
@@ -345,7 +345,8 @@ test('an unavailable helper is distinguished from a lost request', async t => {
   const { call, path, used } = await client(t, desktop);
   rmSync(path);
   await assert.rejects(call('input', { params: { events: [] } }), {
-    message: 'Can’t connect (ENOENT). Check that Bitter Computer is running and switched on.',
+    message: 'Can’t connect to Bitter Computer (ENOENT). On the desktop, open Bitter Computer and check that Desktop access is switched on. ' +
+      'If it isn’t installed, run /computer in Pi for setup steps. If Pi runs on another computer, check that bitter-pi connect is still running on the desktop.',
   });
   assert.deepEqual(used, ['input error']);
 });
@@ -402,7 +403,7 @@ test('disposing an SDK session during a call keeps the tool error', async t => {
   assert.deepEqual(resourceLoader.getExtensions().errors, []);
   const { session } = await sdk.createAgentSession({ cwd, agentDir: cwd, settingsManager, resourceLoader, sessionManager: sdk.SessionManager.inMemory(cwd) });
   await session.bindExtensions({});
-  const failed = assert.rejects(tool.execute('a', { method: 'capabilities' }, undefined, undefined, ctx), { message: 'Run ended. Requests may have taken effect.' });
+  const failed = assert.rejects(tool.execute('a', { method: 'capabilities' }, undefined, undefined, ctx), { message: 'The agent’s run ended. Requests may have taken effect.' });
   while (!connections.length) await new Promise(setImmediate);
   session.dispose();
   assert.throws(() => api.events.emit('fixture', {}), /stale|dispos/i);
@@ -446,7 +447,7 @@ for (const method of ['input', 'org.a11y.atspi.Action.DoAction'])
     await agent.abort();
     await run;
     assert.deepEqual(results().map(r => [r.isError, r.content]),
-      [[true, [{ type: 'text', text: 'Run ended. Requests may have taken effect.' }]]]);
+      [[true, [{ type: 'text', text: 'The agent’s run ended. Requests may have taken effect.' }]]]);
     assert.equal(requests.length, 1);
   });
 
@@ -601,8 +602,8 @@ test('concurrent subscription replies share their failed log; a pending action r
   const restore = failEventWrites(t);
   try {
     await Promise.all([
-      assert.rejects(call('atspi.subscribe'), /event log incomplete.*ENOSPC/),
-      assert.rejects(call('atspi.subscribe'), /event log incomplete.*ENOSPC/),
+      assert.rejects(call('atspi.subscribe'), /event log is incomplete.*ENOSPC/),
+      assert.rejects(call('atspi.subscribe'), /event log is incomplete.*ENOSPC/),
       assert.rejects(call('org.a11y.atspi.Action.DoAction'), /Requests may have taken effect.*ENOSPC/),
     ]);
   } finally { restore(); }

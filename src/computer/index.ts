@@ -40,7 +40,7 @@ function failure(error: string | { message: string }) {
   return Error(Object.keys(fields).length ? `${message} ${JSON.stringify(fields)}` : message);
 }
 
-const runEnded = 'Run ended. Requests may have taken effect.';
+const runEnded = 'The agent’s run ended. Requests may have taken effect.';
 const disconnected = 'Computer disconnected. Requests may have taken effect. The user may have disconnected this agent or switched access off.';
 
 class Connection {
@@ -117,7 +117,8 @@ class Connection {
       // A forwarded socket can accept a connection while access is off, then fail the write.
       // Keep the original message for malformed replies and event file errors.
       let reason = !this.connected
-        ? Error(`Can’t connect (${(e as NodeJS.ErrnoException).code}). Check that Bitter Computer is running and switched on.`)
+        ? Error(`Can’t connect to Bitter Computer (${(e as NodeJS.ErrnoException).code}). On the desktop, open Bitter Computer and check that Desktop access is switched on. ` +
+          'If it isn’t installed, run /computer in Pi for setup steps. If Pi runs on another computer, check that bitter-pi connect is still running on the desktop.')
         : this.socket.errored === e ? Error(`${disconnected} ${(e as Error).message}`) : e;
       if (this.connected) {
         try { this.onLost(); } catch (writeError) {
@@ -131,9 +132,9 @@ class Connection {
 
 export default function computer(pi: ExtensionAPI) {
   pi.registerCommand('computer', {
-    description: 'Open Bitter Computer or manage local setup',
+    description: 'Install, open or uninstall Bitter Computer on this computer',
     async handler(args, ctx) {
-      if (!ctx.hasUI || ctx.mode !== 'tui') throw Error('Run /computer in interactive Pi or use bitter-pi computer on the desktop.');
+      if (!ctx.hasUI || ctx.mode !== 'tui') throw Error('On the desktop, run /computer in interactive Pi or npx --allow-git=root github:zenworr/bitter-pi computer in a terminal.');
       try {
         const { run } = await import('./setup.mjs');
         const text = args.trim();
@@ -153,7 +154,7 @@ export default function computer(pi: ExtensionAPI) {
   function record(data: string | Buffer) {
     if (!events) return;
     try { writeFileSync(events.fd, data); } catch (e) {
-      events.error ??= Error(`Computer event log incomplete. Requests may have taken effect. ${e}`);
+      events.error ??= Error(`Pi couldn’t save all desktop events, so the event log is incomplete. Requests may have taken effect. ${e}`);
       throw events.error;
     }
   }
@@ -201,7 +202,7 @@ export default function computer(pi: ExtensionAPI) {
   });
   // Mid-run compaction can pause a drag or key hold. Keep observations and files.
   pi.on('session_before_compact', () => {
-    input?.close(Error('Input connection closed for compaction. Some events may have been delivered.'));
+    input?.close(Error('Pi closed the agent’s mouse and keyboard connection to compact the conversation. Some input may have been delivered or may still reach the desktop.'));
     input = undefined;
   });
   // Pi can compact after agent_end or inside an earlier agent_settled handler.
@@ -226,12 +227,12 @@ export default function computer(pi: ExtensionAPI) {
     const reply = target.request(id, line);
     const stop = (reason: unknown) => {
       reply.reject(reason);
-      if (method === 'input') target.close(Error('Input connection closed. Some events may have been delivered.'));
+      if (method === 'input') target.close(Error('Pi closed the agent’s mouse and keyboard connection. Some input may have been delivered or may still reach the desktop.'));
       else if (!target.closed && (method === 'capture' || method === 'atspi.tree' || method === 'ax.tree')) target.cancel(++sequence, id);
     };
     const timer = timeoutMs ? setTimeout(() => stop(new DOMException(
       `No reply within ${timeoutMs} ms. ` + (method === 'input'
-        ? 'Input connection closed. Some events may have been delivered.'
+        ? 'Pi closed the agent’s mouse and keyboard connection. Some input may have been delivered or may still reach the desktop.'
         : 'The request may still take effect.'), 'TimeoutError')), timeoutMs).unref() : undefined;
     const abort = signal && addAbortListener(signal, () => {
       const cause = signal.reason;
@@ -294,7 +295,7 @@ export default function computer(pi: ExtensionAPI) {
         signal?.throwIfAborted();
         // A nested tool can supply a fresh signal or wait in another tool_call hook.
         // Bare SDK definition calls have no tool_call; disposal still invalidates their replies.
-        if (call && (!started.signal || started.signal.aborted || started !== run)) throw Error('Run ended');
+        if (call && (!started.signal || started.signal.aborted || started !== run)) throw Error('The agent’s run ended. Request not sent.');
         if (method === 'cancel') throw Error('cancel is reserved for internal use.');
         const log = subscribes(method) ? subscription() : undefined;
         const result = method === 'schema' ? schema : await send(ctx, method, params, timeoutMs ?? 30000, signal);

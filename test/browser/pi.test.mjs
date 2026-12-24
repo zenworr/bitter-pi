@@ -347,10 +347,10 @@ test('cancellation between reply and publication leaves no result or subscriptio
     signal.removeEventListener = () => run.abort();
     const pending = call(method, { file: true }, 'a', signal);
     socket.write('{"id":2,"result":{"tabId":7}}\n');
-    await assert.rejects(pending, /Run ended/);
+    await assert.rejects(pending, /run ended/);
     const cache = resolve(cwd, 'bitter-pi');
     assert.deepEqual(existsSync(cache) ? readdirSync(cache) : [], []);
-    await assert.rejects(call('schema', { file: true }, 'b', signal), /Run ended/);
+    await assert.rejects(call('schema', { file: true }, 'b', signal), /run ended/);
   }
 });
 
@@ -360,7 +360,7 @@ test('bare SDK calls cannot publish a file after cleanup', async t => {
   signal.removeEventListener = () => hooks.agent_settled();
   const result = tool.execute('bare', { method: 'tabs.get', file: true }, signal, undefined, run);
   socket.write('{"id":2,"result":true}\n');
-  await assert.rejects(result, /Run ended.*Commands may have run/);
+  await assert.rejects(result, /run ended.*Commands may have run/);
   assert(!existsSync(resolve(cwd, 'bitter-pi')));
 });
 
@@ -381,8 +381,8 @@ test('ending the run distinguishes a submitted command from one never sent', asy
   const pending = call('tabs.get');
   await once(socket, 'data');
   hooks.agent_end();
-  await assert.rejects(pending, /Run ended.*Commands may have run/);
-  await assert.rejects(call('tabs.get'), { message: 'Run ended' });
+  await assert.rejects(pending, /run ended.*Commands may have run/);
+  await assert.rejects(call('tabs.get'), { message: 'The agent’s run ended. Command not sent.' });
 });
 
 test('another listener cannot suppress tool cancellation', async (t) => {

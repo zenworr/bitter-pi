@@ -87,7 +87,7 @@ async function problems() {
       lines.push('Install PyGObject, GTK 4, the GStreamer base plugins and PipeWire’s GStreamer plugin, with their introspection data.');
     }
   }
-  if (outdated.length) lines.push(`Needs ${outdated.join(' and ')}. This usually takes a newer release of your distribution.`);
+  if (outdated.length) lines.push(`Needs ${outdated.join(' and ')}. You may need to upgrade your Linux distribution.`);
   return lines.join('\n');
 }
 
@@ -107,8 +107,8 @@ export async function linuxSetup(action) {
   const installed = installedSource(app);
 
   if (action === 'uninstall') {
-    if (!installed) return 'Bitter Computer isn’t installed.';
-    if (busy) throw Error('Quit Bitter Computer, then uninstall again.');
+    if (!installed) return 'Bitter Pi couldn’t find its copy of Bitter Computer. Saved access hasn’t changed.';
+    if (busy) throw Error('Choose Quit in Bitter Computer, then run the uninstall command again.');
     rmSync(join(state, 'grant'), { force: true });
     const id = 'io.github.zenworr.BitterComputer';
     const entry = join(data, `applications/${id}.desktop`);
@@ -121,7 +121,7 @@ export async function linuxSetup(action) {
     }
     // Last, so that a failed uninstall can be repeated.
     rmSync(app, { recursive: true });
-    return 'Bitter Computer is uninstalled. Packages from your distribution stay installed.';
+    return 'Removed Bitter Computer and cleared saved desktop access for this account. System packages are still installed.';
   }
 
   const files = sources();
@@ -130,7 +130,7 @@ export async function linuxSetup(action) {
   const preflight = !current && !busy;
   if (preflight) {
     const found = await problems();
-    if (found) throw Error(`Bitter Computer can’t open here.\n${found}`);
+    if (found) throw Error(`Bitter Computer can’t start until you install the required packages.\n${found}`);
     busy = !await install(app, installed, files, source, lock);
   }
   const env = { ...process.env };
@@ -160,6 +160,8 @@ export async function linuxSetup(action) {
     rmSync(temp, { recursive: true });
   }
   const request = 'Asked Bitter Computer to show its window.';
-  if (!current && busy) return request + ' An update is waiting. Choose Quit in the app, then run this command again to update.';
-  return (current ? '' : installed ? 'Updated. ' : 'Installed. ') + request + ' Check the switch for access status.';
+  if (!current && busy) return request + ' To install the copy bundled with Bitter Pi, choose Quit in the app and run this command again.';
+  return (current ? '' : installed ? 'Updated. ' : 'Installed. ') + request + (current || installed
+    ? ' Check Desktop access in the app to see whether sharing is on.'
+    : ' To share your desktop, choose a duration in the app and turn on Desktop access. If Linux asks, choose which screens to share in the system dialog.');
 }

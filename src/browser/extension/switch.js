@@ -100,7 +100,7 @@ async function stop(state = 'off') {
   old?.disconnect();
   status = state;
   changed();
-  indicate(state === 'error' ? 'Off — can’t connect' : state === 'saveError' ? 'Off — can’t save duration' : 'Off');
+  indicate(state === 'error' ? 'Off. Can’t connect' : state === 'saveError' ? 'Off. Couldn’t save setting' : 'Off');
   try {
     await chrome.storage.local.set({ debugUntil: 0 });
   } catch {
@@ -110,7 +110,7 @@ async function stop(state = 'off') {
     } catch {
       if (revision !== current) return;
       status = 'unsaved';
-      indicate('Off — setting not saved');
+      indicate('Off, but may turn back on');
       // Neither operation fired storage.onChanged. Notify an open popup, if any.
       chrome.runtime.sendMessage({ action: 'unsaved' }).catch(() => {});
     }

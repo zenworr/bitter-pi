@@ -32,10 +32,11 @@ function discover() {
   return found;
 }
 
-const usage = `Usage: bitter-pi browser [--dir PATH]
+const usage = `Usage: bitter-pi browser [--dir PATH] or /browser [--dir PATH]
 
 Install or update Bitter Browser for Chrome, Chromium, Brave and Edge on this computer.
---dir PATH  Use only this browser user data directory.`;
+Then load the extension and turn on Browser access in your browser.
+--dir PATH  Set up only this browser data directory, even over SSH.`;
 
 /**
  * Install or update Bitter Browser. Returns text for the user.
@@ -48,12 +49,15 @@ export async function run(args) {
   const custom = args[1] && resolve(args[1].replace(/^~(?=\/|$)/, homedir()));
   if (custom && !statSync(custom, { throwIfNoEntry: false })?.isDirectory()) throw Error('Browser data directory not found: ' + custom);
   const { SSH_CONNECTION, SSH_CLIENT, SSH_TTY } = process.env;
-  const remote = 'On the desktop, run (HOST is the Pi machine):\n' +
-    'npx --allow-git=root github:zenworr/bitter-pi browser\nnpx --allow-git=root github:zenworr/bitter-pi connect HOST browser';
+  const remote = 'On the computer where you browse, run /browser in Pi or use a terminal:\n' +
+    'npx --allow-git=root github:zenworr/bitter-pi browser\n' +
+    'If Pi runs on another machine, also run this on the desktop:\n' +
+    'npx --allow-git=root github:zenworr/bitter-pi connect HOST browser\n' +
+    'Replace HOST with the SSH destination for the account running Pi. Leave the connect command running.';
   if (!custom && (SSH_CONNECTION || SSH_CLIENT || SSH_TTY)) return remote;
   const roots = custom ? new Map([[custom, [custom]]]) : discover();
   if (!roots.size) {
-    throw Error('No browser profile found. Open Chrome, Chromium, Brave or Edge once and run setup again, or add --dir PATH.\n' + remote);
+    throw Error('No browser profile found. Open Chrome, Chromium, Brave or Edge once and run setup again.\nFor a custom browser data directory, add --dir PATH.\n' + remote);
   }
 
   const install = join(homedir(), '.local/share/bitter-browser');
@@ -65,7 +69,7 @@ export async function run(args) {
     try { current = json(target).path; } catch { /* Missing or unreadable. The helper decides. */ }
     // An extension loaded from another copy works only while its registration stays.
     if (typeof current === 'string' && existsSync(current) && !(existsSync(helper) && realpathSync(current) === realpathSync(helper))) {
-      notes.push(`${names.join(' and ')}: left unchanged. ${target} uses ${current}. Update that copy in place.`);
+      notes.push(`${names.join(' and ')}: setup kept the existing registration at ${target}. Update the copy at ${current}.`);
     } else ready.push([root, names]);
   }
   if (!ready.length) throw Error(notes.join('\n'));
@@ -78,14 +82,14 @@ export async function run(args) {
   const manifest = join(extension, 'manifest.json');
   if (lstatSync(install, { throwIfNoEntry: false })?.isSymbolicLink() ||
       ((existsSync(helper) || existsSync(extension)) && (!existsSync(manifest) || json(manifest).name !== 'Bitter Browser'))) {
-    throw Error('Not replacing an unrecognized installation: ' + install);
+    throw Error('Setup stopped to avoid replacing unrecognized files at ' + install);
   }
   for (const file of ['extension', 'bitter-browser']) {
     cpSync(join(source, file), join(install, file), {
       recursive: true,
       filter(src, dest) {
         const existing = lstatSync(dest, { throwIfNoEntry: false });
-        if (existing?.isSymbolicLink()) throw Error('Not replacing a link: ' + dest);
+        if (existing?.isSymbolicLink()) throw Error('Setup stopped to avoid replacing a symbolic link: ' + dest);
         // Don't inherit read-only package directory modes. Repair earlier copies too.
         if (statSync(src).isDirectory()) {
           if (!existing) mkdirSync(dest, { recursive: true });
@@ -109,14 +113,22 @@ export async function run(args) {
       notes.push(`${names.join(' and ')}: ${stderr?.trim() || message}`);
     }
   }
-  if (!registered.length) throw Error([...notes, `Files copied to ${install}. If already loaded there, click Reload in chrome://extensions.`].join('\n'));
+  if (!registered.length) throw Error([
+    ...notes,
+    `Setup copied the files to ${install} but couldn’t register the helper program.`,
+    `If you already loaded the extension from ${extension}, open chrome://extensions and click Reload on Bitter Browser.`,
+  ].join('\n'));
   return [
-    'Bitter Browser is registered for ' + registered.join(', ') + '.',
+    'Setup registered the Bitter Browser helper program for ' + registered.join(', ') + '.',
     ...notes,
     '',
-    '1. Open chrome://extensions and turn on Developer mode.',
-    '2. Click Load unpacked and choose ' + extension + (process.platform === 'darwin' ? ' (Shift+Command+G to enter the path)' : ''),
-    '   Already loaded from there? Click Reload on Bitter Browser instead.',
-    '3. Open Bitter Browser from the extensions menu. If access is off, choose a duration and turn access on.',
+    '1. Open chrome://extensions, brave://extensions or edge://extensions.',
+    '   Turn on Developer mode.',
+    '2. Click Load unpacked and choose this folder:',
+    '   ' + extension,
+    ...(process.platform === 'darwin' ? ['   Press Shift+Command+G to enter the path.'] : []),
+    '   If you already loaded this folder, click Reload on Bitter Browser instead.',
+    '3. Open Bitter Browser from the extensions menu.',
+    '   If access is off, choose a duration and turn on Browser access.',
   ].join('\n');
 }

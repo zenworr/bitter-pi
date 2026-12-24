@@ -339,7 +339,7 @@ for (const reason of ['Off', 'native disconnect']) {
     await port.request(create);
     assert.equal(chrome.tabs.create.mock.callCount(), 0);
     assert.deepEqual(await send('get'), warning);
-    assert.equal(chrome.action.setTitle.mock.calls.at(-1).arguments[0].title, 'Bitter Browser: Off — setting not saved');
+    assert.equal(chrome.action.setTitle.mock.calls.at(-1).arguments[0].title, 'Bitter Browser: Off, but may turn back on');
     assert.deepEqual(runtime.sendMessage.mock.calls[0].arguments, [{ action: 'unsaved' }]);
     assert.equal(stored.debugUntil, -1);
     await start();

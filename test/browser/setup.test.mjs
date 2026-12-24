@@ -67,7 +67,7 @@ for (const [platform, browsers] of [
     assert.ok(statSync(s.helper).mode & 0o100, 'The browser must be able to execute the helper');
     assert.ok(text.includes(s.extension), 'The Load unpacked path is shown');
     assert.match(text, /Load unpacked/);
-    assert.match(text, /turn access on/);
+    assert.match(text, /turn on Browser access/);
   });
 }
 
