@@ -18,13 +18,14 @@ export function registerHistory(pi: ExtensionAPI, ctx: ExtensionContext, source:
   if (request.joined) return;
   // Pi passes the same validated input to execute. IDs can collide even
   // between parallel calls; only a Code Mode parent owns a script snapshot.
-  const nested = new WeakMap<object, string>();
+  const nested = new WeakMap<object, string | null>();
   pi.on('tool_call', e => {
     if (e.toolName !== 'history') return;
     const parent = e.parentToolCallId;
     const owner = source.owner && e.input.id === undefined ? source.owner(parent) : parent;
-    if (owner === null) return { block: true, reason: 'Ambiguous Code Mode call ID.' };
-    if (parent !== undefined) nested.set(e.input, owner ?? '');
+    // Reject only in our execute: an SDK override can have the same tool name.
+    if (owner === null) nested.set(e.input, null);
+    else if (parent !== undefined) nested.set(e.input, owner ?? '');
   });
   const off = pi.events.on(key, data => {
     const other = data as typeof request;
@@ -67,6 +68,7 @@ export function registerHistory(pi: ExtensionAPI, ctx: ExtensionContext, source:
         if (!read) throw Error('History unavailable.');
         const owner = nested.get(args);
         nested.delete(args);
+        if (owner === null) throw Error('Ambiguous Code Mode call ID.');
         const structuredContent = await read(id ?? owner ?? '', context, signal);
         signal?.throwIfAborted();
         pi.events.emit('bitter-pi:history:exported', {
