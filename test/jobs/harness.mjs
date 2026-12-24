@@ -15,7 +15,7 @@ export async function setup(t, overrides = {}) {
     sent = [];
   const manager = SessionManager.inMemory(cwd);
   const notices = [], targets = [];
-  const ctx = { cwd, sessionManager: manager, isIdle: () => false, hasPendingMessages: () => false, ...overrides,
+  const ctx = { cwd, hasUI: true, sessionManager: manager, isIdle: () => false, hasPendingMessages: () => false, ...overrides,
     ui: { notify: message => notices.push(message), ...overrides.ui } };
   const events = createEventBus();
   const pi = {
