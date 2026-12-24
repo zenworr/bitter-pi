@@ -77,10 +77,16 @@ const foreign = name => ({ name, label: name, description: 'Run JavaScript in a 
   parameters: Object.freeze({ type: 'object', properties: {} }), execute: async () => ({ content: [] }) });
 
 test('foreign Code Mode namesakes leave both declarations direct', async t => {
-  const reaching = { ...foreign('codemode'), reachesTools: () => ['other'] };
-  const parameters = { type: 'object', properties: { code: { type: 'string' } } };
-  for (const driver of [foreign('codemode'), { ...reaching, exposure: 'model-only' },
-    { ...reaching, parameters }, { ...foreign('codemode'), exposure: 'model-only', parameters }]) {
+  const parameters = { type: 'object', properties: { code: { type: 'string' } }, required: ['code'] };
+  const reaching = { ...foreign('codemode'), exposure: 'model-only', reachesTools: () => ['other'], parameters };
+  const formatter = { ...reaching, parameters: { ...parameters, required: ['code', 'language'],
+    properties: { ...parameters.properties, language: { type: 'string' } } } };
+  assert(isCodeMode({ ...formatter, parameters: { ...formatter.parameters, required: ['code'] } }));
+  for (const driver of [formatter, foreign('codemode'),
+    { ...reaching, exposure: 'direct' }, { ...reaching, reachesTools: undefined },
+    { ...reaching, parameters: { ...parameters, properties: { code: { type: 'number' } } } },
+    { ...reaching, parameters: { ...parameters, required: [] } },
+    { ...reaching, parameters: { ...parameters, type: undefined } }]) {
     const { tools } = await request(t, { factories: [browser, computer], customTools: [driver] });
     for (const name of names) assert(tools.has(name), name);
     assert.equal(tools.get('codemode'), driver.description);
