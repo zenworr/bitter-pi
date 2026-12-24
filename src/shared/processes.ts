@@ -40,6 +40,8 @@ const outcome = {
   reason: Type.Optional(Type.String()),
   output: Type.Optional(Type.String()),
   outputFile: Type.Optional(Type.String()),
+  outputFileError: Type.Optional(Type.String()),
+  signal: Type.Optional(Type.Union([Type.String(), Type.Null()])),
   exitCode: Type.Optional(Type.Union([Type.Integer(), Type.Null()])),
   truncated: Type.Optional(Type.Boolean()),
   outputIncomplete: Type.Optional(Type.Boolean()),
@@ -106,7 +108,6 @@ export class Processes {
   private starting?: string | null;
   private checked?: { leaf: string | null; moved: boolean };
   private outer?: { entry: string; calls: Set<string>; nested?: Set<string> };
-  private sessionName?: string;
   private createdAt?: number;
   private closed = false;
   private readonly socket?: string;
@@ -116,7 +117,6 @@ export class Processes {
     const sm = ctx.sessionManager;
     const id = sm.getSessionId();
     this.root = { id, depth: 0, anchor: null, box: new Inbox(), allowedSubagents: 'all' };
-    this.sessionName = sm.getSessionName?.();
     const time = sm.getHeader?.()?.timestamp;
     if (time) this.createdAt = Date.parse(time);
     this.delivery = delivery(pi, () => this.root.box, {
@@ -179,6 +179,7 @@ export class Processes {
         if (line.box) for (const { source } of line.box.queued) source.away = !!source.anchor && !path.has(source.anchor);
       }
       for (const check of this.moves) check();
+      this.root.box?.refresh();
       this.delivery.schedule();
       await Promise.all([cleanup, history, this.files.reset()]);
     });
@@ -245,7 +246,7 @@ export class Processes {
     return {
       id: this.root.id,
       parentId: null,
-      name: this.sessionName,
+      name: ctx.sessionManager.getSessionName?.(),
       kind: 'session',
       socket: this.socket,
       createdAt: this.createdAt,
