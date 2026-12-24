@@ -55,8 +55,8 @@ The standard check doesn’t run Bitter Pi’s commands. Its “Not tested” li
 | `system` | Inspect actual provider requests as tools change. Check prompt overrides, project instructions, Browser exposure and reloads. |
 | `system-growth` | Change the active half of a tool catalog up to 400 tools wide. Check instructions, overrides and reloads. |
 | `browser` | Use a simulated browser helper over a Unix socket to check offline references, concurrent out-of-order replies, UTF-8 files, event order, disconnect, reconnect and cleanup. No Chromium session. |
-| `browser-load` | Use separate tabs for agents and a job. Check event and result files, cancellation and recovery without replaying clicks. |
-| `computer` | Simulate the desktop helper. Check concurrent reads and input, disconnections and recovery without replaying input. |
+| `browser-load` | Compare 1 and 10 agents with separate tabs, plus a job and up to 80 pending clicks. Check event and result files, cancellation and recovery without replaying clicks. |
+| `computer` | Simulate the desktop helper with 1 and 10 agents and up to 40 concurrent lead input batches. Check concurrent reads and input, disconnections and recovery without replaying input. |
 | `agents` | Compare 6 vs 35 concurrent agents plus jobs. Verify replies, files, cancellation, input and an unrelated edit while measuring the main chat before, during and after the work. |
 | `swarm` | Overlap generations of agents editing files. Check that Pi cancels descendant jobs and wakes idle agents. Measure memory use and resume agents after reload. |
 
@@ -69,11 +69,12 @@ Run timing checks on a quiet host, one at a time. The checker judges limits acro
 `--prove` removes the whole package and, where applicable, drops measured keys and delays redraws. That doesn’t show that a scenario notices the bug it was written for. [`controls.mjs`](controls.mjs) does. It introduces one regression at a time in a copy of the package and expects the scenario to fail with a particular message:
 
 ```sh
+node extcheck/controls.mjs --check    # validate edits only, without starting Pi
 node extcheck/controls.mjs            # all of them
 node extcheck/controls.mjs history    # one scenario
 ```
 
-Set `PI_CLI` to choose Pi’s `cli.js`. The controls for a scenario are in `controls/NAME.mjs`. If a line has changed, its control fails until you update it.
+Set `PI_CLI` to choose Pi’s `cli.js`. The controls for a scenario are in `controls/NAME.mjs`. Before starting Pi, the runner checks that each selected edit changes exactly one occurrence in the current source. A stale edit fails the run.
 
 To compare two revisions, use the same scenarios against both revisions. For example, with a throwaway directory containing the package from before `f195df6`:
 
@@ -82,6 +83,8 @@ pi-extcheck /path/to/old-package --pi "$PI_CLI" --scenarios "$PWD/extcheck" --sc
 ```
 
 Expect the old version to miss `earlierAnswers`. A broken flow can be inconclusive (exit 2), not necessarily a timing failure (exit 1). The old viewer before `c503a5a` can show the next invocation’s answer; that race depends on frame timing.
+
+The ordinary Browser and Computer loads use the default concurrency limit of 10. Event counts, payload sizes and pending calls scale with the number of agents. At 16 agents the hosted runs sometimes approached the 500 ms typing limit. In [one Computer run](https://github.com/zenworr/bitter-pi/actions/runs/51623065350/job/159563434071), the longest blocks were 439, 478, 533, 447, 460 and 400 ms. The limit stays at 500 ms; the separate stress scenarios still run 100 agents each.
 
 ## Slow scenarios
 
