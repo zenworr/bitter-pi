@@ -92,7 +92,7 @@ for (const [mode, flags] of [
   assert.deepEqual(events, ['schema ok', 'capture ok', 'capture ok', 'accessibility ok', 'subscribe ok']);
   const [schema, shot, saved, tree, subscription] = results.map(r => JSON.parse(r.content.at(-1).text));
   const reference = resolve(root, 'src/computer/reference');
-  assert.deepEqual(schema, { protocol: `${reference}/protocol.md`, accessibility: { 'at-spi2': `${reference}/atspi` }, socket: path });
+  assert.deepEqual(schema, { protocol: `${reference}/protocol.md`, accessibility: { 'at-spi2': `${reference}/atspi`, ax: `${reference}/ax.md` }, socket: path });
   assert.deepEqual(shot, { view });
   assert.deepEqual(saved.view, view);
   assert.equal(files[saved.path], PNG);
@@ -177,8 +177,10 @@ test('cancelling one input call closes its connection but keeps other work', asy
 
 test('macOS accessibility names use the same connection, events file and activity kinds', async t => {
   const line = { method: 'ax.event', params: { notification: 'AXFocusedUIElementChanged', ref: 'a:1' } };
-  const { call, connections, used } = await client(t, ({ method }, { send, reply }) => {
-    if (method === 'ax.subscribe') { reply({ notifications: ['AXFocusedUIElementChanged'] }); send(line); }
+  const { call, connections, used } = await client(t, ({ id, method }, { send, reply }) => {
+    if (method === 'AXUIElementPerformAction') send({ id, error: {
+      message: 'kAXErrorCannotComplete (-25204)', code: -25204, name: 'kAXErrorCannotComplete', uncertain: true } });
+    else if (method === 'ax.subscribe') { reply({ notifications: ['AXFocusedUIElementChanged'] }); send(line); }
     else reply([]);
   });
   const { path, notifications } = await call('ax.subscribe', { params: { ref: 'a:1' } });
@@ -186,9 +188,12 @@ test('macOS accessibility names use the same connection, events file and activit
   await call('AXUIElementCopyActionNames');
   await call('ax.tree');
   await call('axe');
+  // An action that may have run must say so in the error text, the only part a model sees.
+  await assert.rejects(call('AXUIElementPerformAction', { params: { ref: 'a:1', args: ['AXPress'] } }), {
+    message: 'kAXErrorCannotComplete (-25204) {"code":-25204,"name":"kAXErrorCannotComplete","uncertain":true}' });
   assert.deepEqual(JSON.parse(readFileSync(path)), line);
   assert.equal(connections.length, 1);
-  assert.deepEqual(used, ['subscribe ok', 'accessibility ok', 'accessibility ok', 'unknown ok']);
+  assert.deepEqual(used, ['subscribe ok', 'accessibility ok', 'accessibility ok', 'unknown ok', 'accessibility error']);
 });
 
 test('a late reply to a timed-out read is ignored', async t => {

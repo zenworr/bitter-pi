@@ -152,7 +152,7 @@ final class AccessibilityTests: XCTestCase {
         let gate = DispatchSemaphore(value: 0)
         async let slow: Void = targets.run(element(), Lease()) {
             started.fulfill()
-            gate.wait()
+            _ = gate.wait(timeout: .now() + 5)
         }
         await fulfillment(of: [started], timeout: 5)
         let acted = expectation(description: "acted")
@@ -181,11 +181,13 @@ final class AccessibilityTests: XCTestCase {
 
     func testUnresponsiveApplicationDelaysOnlyItself() async throws {
         let targets = Targets(), gate = DispatchSemaphore(value: 0)
-        async let hung: Void = targets.run(element(1), Lease()) { gate.wait() }
+        async let hung = targets.run(element(1), Lease()) { gate.wait(timeout: .now() + 5) }
         let value = try await targets.run(element(2), Lease()) { 7 }
         XCTAssertEqual(value, 7)
         gate.signal()
-        try await hung
+        // The second call finished while the first was still waiting.
+        let result = try await hung
+        XCTAssertEqual(result, .success)
     }
 
     func testArgumentsAreCheckedBeforeTheCall() {

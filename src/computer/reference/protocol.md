@@ -11,7 +11,7 @@ One JSON object per line over a Unix socket. The socket exists only while access
 | Reply | `{ id, result }` or `{ id, error: { message, ... } }`, possibly out of order. |
 | Event | `{ method, params }`, without an `id`. |
 
-A malformed request gets an error without an `id`, then the connection closes. Turning access off, expiry, locking and sleep also close every connection. Access can be enabled only at the desktop.
+A malformed request gets an error without an `id`, then the connection closes. Turning access off, expiry, locking, sleep and losing an operating system permission also close every connection. Access can be enabled only at the desktop.
 
 In Pi, call `computer({ method, params?, file?, timeoutMs? })`. `schema`, `file`, `timeoutMs` and result files are Pi features, not socket messages.
 
@@ -23,11 +23,14 @@ In Pi, call `computer({ method, params?, file?, timeoutMs? })`. `schema`, `file`
 
 ```ts
 {
-  platform: "linux" | "macos", desktop?: string, version: string,
+  platform: "linux" | "macos",
+  desktop: string,
+  version: string,             // of the helper
   capture: { available: boolean, reason?: string,
-    sources: { source: number, size: [w, h], position?: [x, y] }[] },  // logical units
-  input: { available: boolean, reason?: string, devices: ("pointer" | "keyboard")[] },
-  accessibility: { available: boolean, reason?: string, api: "at-spi2" }
+    sources?: { source: number, size: [w, h], position?: [x, y] }[] },  // logical units
+  input: { available: boolean, reason?: string, devices?: ("pointer" | "keyboard")[] },
+  accessibility: { available: boolean, reason?: string, api?: "at-spi2" | "ax",
+    IsEnabled?: boolean, ScreenReaderEnabled?: boolean }               // Linux
 }
 ```
 
@@ -47,14 +50,16 @@ Returns `{ data, mimeType, view }`, where `data` is base64. In Pi, the image arr
 ```ts
 view = {
   source: number,
-  geometry: string,            // changes when the sharing session changes
+  geometry: string,            // changes with the sharing session or display layout
   logical: [left, top, w, h],  // captured area in logical units, relative to the source
   pixels: [W, H],              // returned image
   frame: [W, H]                // full frame, the coordinate space of region
 }
 ```
 
-Accessibility bounds may use a different coordinate system.
+Captures include the pointer where the desktop supports it.
+
+Accessibility positions use different coordinates. On macOS, subtract the source’s `position` from them to match `view.logical`. On Linux, see [below](#accessibility-on-linux).
 
 ## input
 
@@ -63,13 +68,13 @@ Accessibility bounds may use a different coordinate system.
 | Event | Fields |
 | --- | --- |
 | `move` | `x`, `y`: pixels in the image described by `view`. Fractions are allowed, from 0 to `W - 1` and `H - 1`. Or `dx`, `dy`: relative logical units, without `view`. |
-| `button` | `button`: Linux evdev code, for example 272 (left), 273 (right) or 274 (middle). `down?` |
-| `key` | `keysym`: XKB name or number, or `keycode`: Linux evdev code. `down?` |
-| `text` | `text` |
+| `button` | `button`: a [platform code](#platform-codes). `down?` |
+| `key` | `keycode`: a [platform code](#platform-codes). Or, on Linux, `keysym`: an XKB name, character or number. `down?` |
+| `text` | `text`. A newline presses Return and a tab presses Tab. Other control characters are rejected. |
 | `scroll` | `dx`, `dy`: distance in logical units. Positive scrolls right and down. |
 | `wait` | `ms` |
 
-Each event has a `type`. Omitting `down` presses and releases. Absolute moves need the `view` returned by `capture`. Image pixel (x, y) maps to `left + (x + 0.5) * w / W`, `top + (y + 0.5) * h / H`. A `view` from an earlier sharing session is rejected.
+Each event has a `type`. Omitting `down` presses and releases. Absolute moves need the `view` returned by `capture`. Image pixel (x, y) maps to `left + (x + 0.5) * w / W`, `top + (y + 0.5) * h / H`. A `view` with an outdated `geometry` is rejected.
 
 ```js
 const shot = await tools.computer({ method: 'capture', params: { size: [1280, 720] } });
@@ -79,11 +84,22 @@ await tools.computer({ method: 'input', params: { view: shot.view, events: [
 ] } });
 ```
 
-These codes are for Linux. On macOS, `button` is 0 (left), 1 (right) or 2 (middle), `keycode` is a macOS virtual key code, `keysym` isn’t supported and `scroll` uses points for `dx` and `dy`. `capabilities.platform` tells you which applies.
+The example uses the Linux code for the left button.
 
-The whole batch is validated before the first event. The result is `{ submitted }`, the number of events handed to the operating system. It doesn’t confirm that an application reacted. If a batch fails partway, the error includes `submitted` and `uncertain`.
+### Platform codes
 
-Buttons and keys left down belong to the connection. They stay down across batches and are released when the connection closes or a batch fails. Closing the connection cancels undelivered events where possible. Nothing is replayed.
+`capabilities.platform` tells you which codes apply.
+
+| | Linux | macOS |
+| --- | --- | --- |
+| `button` | evdev: 272 left, 273 right, 274 middle | 0 left, 1 right, 2 middle, up to 31 |
+| `keycode` | evdev, for example 28 (Enter) or 29 (left Ctrl) | virtual key code from 0 to 127, for example 36 (Return) or 55 (Command) |
+
+### Delivery
+
+The whole batch is validated before the first event. The result is `{ submitted }`, the number of events handed to the operating system. It doesn’t confirm that an application reacted. If a batch fails partway, the error includes `submitted` and `uncertain`, which is `true` if the next event may also have been handed over.
+
+Buttons and keys left down belong to the connection. They stay down across batches and are released when the connection closes or a batch fails. On Plasma 6.8.4, typing a character outside the current keyboard layout also releases held keys. Closing the connection cancels undelivered events where possible. Nothing is replayed.
 
 Pi uses one connection for input and another for everything else. If an input call times out or is cancelled, Pi closes the input connection. Other input calls waiting on it fail and may have been partly delivered.
 
@@ -108,10 +124,16 @@ Each tree node is `{ ref, parent, name, role, states, interfaces, childCount, er
 
 `GetExtents` with coordinate type 1 is relative to the window. On Wayland, type 0 doesn’t give a usable screen position, so use a capture to find where to click. The end offset 2147483647 reads all text; GTK 4 returns an empty string for -1.
 
-KDE and Qt applications are missing from the tree while the desktop’s `org.a11y.Status` property `IsEnabled` is false. The helper doesn’t change it.
+KDE and Qt applications are missing from the tree while `IsEnabled` is false in `capabilities.accessibility`. The helper doesn’t change it.
 
 An error with `timedOut: true` means the application didn’t answer within 25 seconds. An action may still have run. Reading one application’s subtree avoids waiting for others that don’t respond.
 
 Subscribed events arrive as `{ method: "atspi.event", params: { event, ref, detail1, detail2, data, properties? } }` until the connection closes. They can precede the subscription’s reply. Overlapping subscriptions each send the event.
 
-In Pi, `atspi.subscribe` also returns the `path` to a live JSONL file shared by all subscriptions. If the connection breaks, Pi records `{"method":"disconnect"}`. Reconnecting doesn’t restore subscriptions.
+## Accessibility on macOS
+
+[`ax.md`](ax.md) describes the AXUIElement functions, `ax.applications`, `ax.tree`, `ax.subscribe`, values and errors.
+
+## Events in Pi
+
+`atspi.subscribe` and `ax.subscribe` also return the `path` to a live JSONL file shared by all subscriptions. If the connection breaks, Pi records `{"method":"disconnect"}`. Reconnecting doesn’t restore subscriptions.
