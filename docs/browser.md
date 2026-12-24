@@ -103,7 +103,7 @@ Code Mode receives JavaScript values. `Page.captureScreenshot` returns an image 
 
 Direct calls automatically return a file path for JSON results over Pi’s output limit (50 KiB in Pi 1.10). Code Mode can process the whole value in JavaScript before applying its own output limit.
 
-In Pi, `debugger.events` returns a target identifier and the `path` to a live JSONL file. All subscriptions on the connection share this file. `debugger.onDetach` means the debugger detached from a target. If the connection breaks, Pi records `debugger.onDisconnect`. If that write fails, the next subscription reports the error and subsequent subscriptions use a new file. Reconnecting doesn’t restore subscriptions or replay events.
+In Pi, `debugger.events` returns a target identifier and the `path` to a live JSONL file. All subscriptions on the connection share this file. `debugger.onDetach` means the debugger detached from a target. If the connection breaks, Pi records `debugger.onDisconnect`. If any event or disconnect write fails, the next subscription reports the error and subsequent subscriptions use a new file. Reconnecting doesn’t restore subscriptions or replay events.
 
 When a run ends or you cancel it, Browser closes the connection and deletes its result and event files. The last client leaving a target releases the debugger, so debugger settings and child sessions may not survive. This happens before manual or end-of-run compaction. Automatic compaction between turns in the same run keeps the connection and files. If Pi starts another run to retry or continue, it connects again on demand. This doesn’t delete conversation history, job logs or separate files Pi’s Code Mode saves for displayed images and long text output.
 
