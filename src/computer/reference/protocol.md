@@ -51,7 +51,7 @@ Returns `{ data, mimeType, view }`, where `data` is base64. In Pi, the image arr
 ```ts
 view = {
   source: number,
-  geometry: string,            // changes with the sharing session or display layout
+  geometry: string,            // changes with the sharing session or detected display layout
   logical: [left, top, w, h],  // captured area in logical units, relative to the source
   pixels: [W, H],              // returned image
   frame: [W, H]                // full frame, the coordinate space of region
@@ -75,7 +75,7 @@ Accessibility positions use different coordinates. On macOS, subtract the source
 | `scroll` | `dx`, `dy`: distance in logical units. Positive scrolls right and down. |
 | `wait` | `ms` |
 
-Each event has a `type`. Omitting `down` presses and releases. Absolute moves need the `view` returned by `capture`. Image pixel (x, y) maps to `left + (x + 0.5) * w / W`, `top + (y + 0.5) * h / H`. A `view` with an outdated `geometry` is rejected.
+Each event has a `type`. Omitting `down` presses and releases. Absolute moves need the `view` returned by `capture`. Image pixel (x, y) maps to `left + (x + 0.5) * w / W`, `top + (y + 0.5) * h / H`. A `view` with an outdated `geometry` is rejected. GNOME can miss scale changes, leaving `geometry` unchanged even when a view is stale.
 
 ```js
 const shot = await tools.computer({ method: 'capture', params: { size: [1280, 720] } });

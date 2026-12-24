@@ -21,7 +21,7 @@ Screenshots and application content sent to the model go to your model provider 
 With a tray, closing the window leaves the helper running. Click the tray icon or open the app again to see the switch. Without a tray, closing the window quits.
 
 - **Off**, expiry and **Stop Sharing** clear the grant and disconnect everyone. Already delivered actions can’t be undone.
-- Lock, sleep and display changes disconnect clients. The helper tries to resume if the desktop supplied a restore token. You may see another chooser or need to click **Reconnect**. GNOME can end sharing on lock, requiring a new grant.
+- Lock, sleep and detected display changes disconnect clients. The helper tries to resume if the desktop supplied a restore token. You may see another chooser or need to click **Reconnect**. GNOME can end sharing on lock, requiring a new grant.
 - **Quit** disconnects clients but keeps the grant. Reopening the app can restore it. The original deadline still applies, including time locked, asleep or away. The helper doesn’t start at login by itself.
 
 ## Using Computer in Pi
@@ -42,7 +42,9 @@ Pi connects on demand. Sessions, subagents and JavaScript jobs have separate con
 
 When several screens are shared, specify a `source` from `capabilities` in the capture. To move to a point in a screenshot, pass the capture’s `view` with the input batch. Measure in **`view.pixels`**, the dimensions of the returned image, even for a resized crop. Pi or the model provider may display a smaller copy. A changed layout or sharing session can invalidate the view. See the [capture and input example](../src/computer/reference/protocol.md#input) for the coordinate mapping and platform-specific codes.
 
-On GNOME, if **any** display is scaled, the helper refuses absolute moves because the pointer can land in the wrong place. Relative motion, keyboard input and capture remain available if granted. On Plasma 6.8.4, typing a character outside the current keyboard layout can release held keys.
+On GNOME, if **any** display is scaled, the helper refuses absolute moves because the pointer can land in the wrong place. Relative motion, keyboard input and capture remain available if granted. GNOME 48.7 with GTK 4.18.6 can miss scale changes, leaving clients connected with stale views. Capture can then fail or absolute motion can stay disabled at 100%. **Quit and reopen the helper after changing scale on GNOME.**
+
+On Plasma 6.8.4, typing a character outside the current keyboard layout can release held keys.
 
 `submitted` counts events handed to the OS, not application responses. The default reply timeout is 30 seconds; `timeoutMs: 0` waits indefinitely. A timeout doesn’t mean the action stopped. An input timeout closes that input connection, so other batches on it may also fail after partial delivery. Held input is released where possible. Pi doesn’t replay events. Other requests use a separate connection and can still take effect after timing out.
 
