@@ -63,6 +63,7 @@ struct Grant: Equatable {
     private var lease: Lease?
     private var session: Session?
     private var server: Server?
+    let monitor = Monitor()
     private var clients: [ObjectIdentifier: Client] = [:]
     private var timer: DispatchSourceTimer?
     private var watch: Timer?
@@ -202,9 +203,13 @@ struct Grant: Equatable {
         }
     }
 
+    func disconnect(_ id: UUID) {
+        for client in clients.values where client.usage?.id == id { client.close() }
+    }
+
     private func accept(_ fd: Int32, _ session: Session, _ parent: Lease) {
         let client = Client(
-            fd: fd, session: session, lease: Lease(parent: parent),
+            fd: fd, session: session, lease: Lease(parent: parent), monitor: monitor,
             check: { [weak self] in
                 guard let self else { throw CancellationError() }
                 try self.check()

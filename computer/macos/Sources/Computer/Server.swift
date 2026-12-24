@@ -67,6 +67,8 @@ private func prepare(_ fd: Int32) {
     static let unread = 64 * 1024 * 1024
 
     let lease: Lease
+    private let monitor: Monitor?
+    private(set) var usage: Usage?
     private let fd: Int32
     private let session: Session
     private let check: @MainActor () throws -> Void
@@ -77,15 +79,17 @@ private func prepare(_ fd: Int32) {
     private var output: [Data] = []
     private var written = 0
     private var queued = 0
-    private var tasks: [Int: (readID: Int?, task: Task<Void, Never>)] = [:]
+    private var tasks: [Int: (readID: Int?, operation: Int?, task: Task<Void, Never>)] = [:]
     private var sequence = 0
     private var active = true
 
-    init(fd: Int32, session: Session, lease: Lease, check: @escaping @MainActor () throws -> Void,
+    init(fd: Int32, session: Session, lease: Lease, monitor: Monitor? = nil,
+         check: @escaping @MainActor () throws -> Void,
          left: @escaping @MainActor (Client) -> Void) {
         self.fd = fd
         self.session = session
         self.lease = lease
+        self.monitor = monitor
         self.check = check
         self.left = left
         let reader = DispatchSource.makeReadSource(fileDescriptor: fd, queue: .main)
@@ -133,7 +137,11 @@ private func prepare(_ fd: Int32) {
 
     private func receive(_ line: Data) {
         let request: Request
-        do { request = try Request(line) } catch { return reject(error.localizedDescription) }
+        do {
+            request = try Request(line) { metadata in
+                if usage == nil { usage = monitor?.join(metadata) }
+            }
+        } catch { return reject(error.localizedDescription) }
         // Cancel before tasks from earlier lines in this batch can start.
         if request.method == "cancel" {
             do {
@@ -147,9 +155,10 @@ private func prepare(_ fd: Int32) {
         sequence += 1
         let key = sequence
         let readID = request.method == "capture" || request.method == "ax.tree" ? request.id : nil
-        tasks[key] = (readID, Task {
+        tasks[key] = (readID, usage?.start(request), Task {
             await reply(to: request, key: key)
-            tasks[key] = nil
+            let finished = tasks.removeValue(forKey: key)
+            usage?.finish(finished?.operation)
         })
     }
 
@@ -158,6 +167,7 @@ private func prepare(_ fd: Int32) {
               let pending = tasks.first(where: { $0.value.readID == id }) else { return false }
         // Only an explicit cancel suppresses a reply. Other calls can throw CancellationError.
         tasks[pending.key] = nil
+        usage?.finish(pending.value.operation)
         pending.value.task.cancel()
         return true
     }
@@ -206,7 +216,11 @@ private func prepare(_ fd: Int32) {
         guard active else { return }
         active = false
         lease.close()
-        for pending in tasks.values { pending.task.cancel() }
+        for pending in tasks.values {
+            pending.task.cancel()
+            usage?.finish(pending.operation)
+        }
+        tasks.removeAll()
         session.release(self)
     }
 
@@ -260,6 +274,8 @@ private func prepare(_ fd: Int32) {
         writer = nil
         reader.cancel()
         // Only now: a rejected client can still have replies to write, which Off must be able to discard.
+        if let usage { monitor?.leave(usage) }
+        usage = nil
         left(self)
     }
 }
@@ -275,7 +291,7 @@ struct Request {
         return id.intValue
     }
 
-    init(_ line: Data) throws {
+    init(_ line: Data, identify: ([String: Any]?) -> Void) throws {
         guard let object = try? JSONSerialization.jsonObject(with: line) else { throw Failure("Invalid JSON") }
         guard let object = object as? [String: Any] else { throw Failure("Expected a JSON object") }
         guard let id = Request.identifier(object["id"]), let method = object["method"] as? String else {
@@ -283,6 +299,7 @@ struct Request {
         }
         let params = object["params"] ?? [String: Any]()
         guard let params = params as? [String: Any] else { throw Failure("Expected params to be an object") }
+        identify(object["client"] as? [String: Any])
         self.id = id
         self.method = method
         self.params = params

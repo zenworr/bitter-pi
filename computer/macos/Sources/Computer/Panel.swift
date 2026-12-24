@@ -31,13 +31,26 @@ extension Access {
     }
 }
 
+/// The Browser popup's dark palette. The window doesn't follow the system appearance.
+enum Palette {
+    static let header = rgb(0x0c332a)
+    static let body = rgb(0x12241e)
+    static let divider = rgb(0x355047)
+    static let text = rgb(0xfaf9ea)
+    static let secondary = rgb(0xbed3ca)
+    static let muted = rgb(0xafc5bb)
+    static let idle = rgb(0x9db5ac)
+    static let accent = rgb(0xbafb81)
+
+    private static func rgb(_ value: Int) -> Color {
+        Color(red: Double(value >> 16) / 255, green: Double(value >> 8 & 255) / 255, blue: Double(value & 255) / 255)
+    }
+}
+
 struct Panel: View {
     private static let wordmark = Bundle.main.url(forResource: "bitter-pi", withExtension: "svg")
         .flatMap { NSImage(contentsOf: $0) }
-    private let cream = Color(red: 250/255, green: 249/255, blue: 234/255)
-    private let lime = Color(red: 186/255, green: 251/255, blue: 129/255)
 
-    @Environment(\.colorScheme) private var scheme
     @ObservedObject var access: Access
     @State private var duration = 1
     @State private var hours = 1.5
@@ -54,17 +67,17 @@ struct Panel: View {
                     }
                     Spacer()
                     Toggle("Desktop access", isOn: Binding(get: { access.grant != nil }, set: toggle))
-                        .toggleStyle(.switch).labelsHidden().controlSize(.large).tint(lime)
+                        .toggleStyle(.switch).labelsHidden().controlSize(.large).tint(Palette.accent)
                 }
-                let state = Text(access.status).foregroundStyle(access.on ? lime : cream)
+                let state = Text(access.status).foregroundStyle(access.on ? Palette.accent : Palette.text)
                 Text("\(Text("Desktop access:").fontWeight(.semibold)) \(state)")
                     .font(.system(size: 13)).monospacedDigit()
             }
-            .foregroundStyle(cream)
             .padding(.horizontal, 18).padding(.top, 5).padding(.bottom, 13)
-            .background(Color(red: 12/255, green: 51/255, blue: 42/255))
+            .background(Palette.header)
 
-            VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 14) {
+                if access.on { Agents(access: access, monitor: access.monitor) }
                 if !access.detail.isEmpty { Text(access.detail) }
                 if access.grant == nil {
                     Picker("Allow access for", selection: $duration) {
@@ -86,9 +99,10 @@ struct Panel: View {
                         Text("In Privacy & Security → \(Permissions.control), turn on Bitter Computer. "
                             + "If it’s missing, use + to add this app:")
                         Text(verbatim: Bundle.main.bundleURL.path(percentEncoded: false))
-                            .textSelection(.enabled).foregroundStyle(.secondary)
+                            .textSelection(.enabled).foregroundStyle(Palette.secondary)
                         HStack {
                             Link("Open Accessibility Settings…", destination: Permissions.controlSettings)
+                                .foregroundStyle(Palette.accent)
                             Spacer()
                             Button("Recheck") { access.refresh() }
                         }
@@ -103,17 +117,18 @@ struct Panel: View {
                     + "connection, can see and operate your desktop. macOS may limit which apps it can control. "
                     + "Content sent to a model can leave this Mac and stay in its history.")
                     .font(.system(size: 13)).lineSpacing(3)
-                    .foregroundStyle(scheme == .dark ? cream : Color(red: 20/255, green: 57/255, blue: 45/255))
+                    .foregroundStyle(Palette.secondary)
                 HStack {
                     Spacer()
                     Button("Quit") { NSApp.terminate(nil) }
                 }
             }
-            .padding(18)
-            .background(scheme == .dark ? Color(red: 18/255, green: 36/255, blue: 30/255)
-                        : Color(red: 1, green: 254/255, blue: 248/255))
+            .padding(.horizontal, 18).padding(.top, 14).padding(.bottom, 16)
+            .background(Palette.body)
         }
-        .frame(width: 360)
+        .foregroundStyle(Palette.text)
+        .environment(\.colorScheme, .dark)
+        .frame(width: 328)
         .fixedSize(horizontal: false, vertical: true)
     }
 
@@ -122,7 +137,7 @@ struct Panel: View {
             Text(name)
             Spacer()
             if granted {
-                Text("Allowed").foregroundStyle(.secondary)
+                Text("Allowed").foregroundStyle(Palette.secondary)
             } else {
                 Button("Allow…") {
                     // A direct shell launch would request permissions for the terminal instead.
@@ -142,5 +157,89 @@ struct Panel: View {
         guard wanted else { return access.stop("Off") }
         let minutes = duration == custom ? min(max(hours, 0.001), 87600) * 60 : durations[duration].minutes
         access.enable(until: minutes.map { Date(timeIntervalSinceNow: $0 * 60) })
+    }
+}
+
+private struct Agents: View {
+    /// Three rows fit in the list's height. More scroll.
+    private static let fit = 3
+
+    /// Each refresh updates the ages.
+    @ObservedObject var access: Access
+    @ObservedObject var monitor: Monitor
+
+    var body: some View {
+        let rows = monitor.rows
+        let now = Date()
+        VStack(alignment: .leading, spacing: 8) {
+            Text(rows.isEmpty ? "No agents connected" : rows.count == 1 ? "1 agent connected"
+                : "\(rows.count) agents connected")
+                .font(.system(size: 14, weight: .semibold)).accessibilityAddTraits(.isHeader)
+            if !rows.isEmpty {
+                if rows.count > Self.fit {
+                    ScrollView { list(rows, now) }.frame(height: 200)
+                } else {
+                    list(rows, now)
+                }
+                Text("Clients identify themselves and can reconnect.")
+                    .font(.system(size: 12)).foregroundStyle(Palette.muted)
+            }
+        }
+    }
+
+    private func list(_ rows: [Usage], _ now: Date) -> some View {
+        VStack(spacing: 0) {
+            ForEach(rows, id: \.id) { usage in
+                AgentRow(usage: usage, now: now) { access.disconnect(usage.id) }
+            }
+        }
+    }
+}
+
+@MainActor private struct AgentRow: View {
+    let usage: Usage
+    /// Usage changes in place, so a new time is what redraws the row.
+    let now: Date
+    let disconnect: () -> Void
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        let activity = usage.activity(now: now)
+        let identity = usage.project.isEmpty ? usage.name : "\(usage.name) · \(usage.project)"
+        let count = usage.calls == 1 ? "1 action" : "\(usage.calls) actions"
+        VStack(alignment: .leading, spacing: 0) {
+            Palette.divider.frame(height: 1).padding(.bottom, 8)
+            HStack(spacing: 8) {
+                Circle()
+                    .strokeBorder(activity.active ? Palette.accent : Palette.idle, lineWidth: activity.active ? 4 : 1)
+                    .frame(width: 8, height: 8).accessibilityHidden(true)
+                // Clients choose these labels, so show them verbatim.
+                Text(verbatim: identity).font(.system(size: 13, weight: .semibold))
+                    .lineLimit(1).truncationMode(.tail).help(Text(verbatim: identity))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Button(action: disconnect) {
+                    Text("Disconnect").font(.system(size: 12, weight: .semibold)).foregroundStyle(Palette.accent)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).focused($focused).focusEffectDisabled()
+                .overlay {
+                    if focused { RoundedRectangle(cornerRadius: 3).stroke(Palette.accent, lineWidth: 2).padding(-3) }
+                }
+                .fixedSize()
+                .accessibilityLabel(Text(verbatim: "Disconnect \(identity)"))
+            }
+            .frame(height: 17)
+            HStack(spacing: 8) {
+                Text(verbatim: activity.action).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+                Text(verbatim: activity.age).monospacedDigit().foregroundStyle(Palette.muted).fixedSize()
+            }
+            .font(.system(size: 13)).frame(height: 17).padding(.leading, 16)
+            Text(verbatim: usage.host.isEmpty ? count : "\(usage.host) · \(count)")
+                .font(.system(size: 12)).monospacedDigit().foregroundStyle(Palette.muted)
+                .lineLimit(1).truncationMode(.tail).frame(height: 16).padding(.leading, 16)
+        }
+        .padding(.bottom, 8)
+        // Room for the focus ring, which the scroll view would otherwise clip.
+        .padding(.trailing, 4)
     }
 }

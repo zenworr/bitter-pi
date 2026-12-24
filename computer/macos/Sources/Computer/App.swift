@@ -83,6 +83,9 @@ import SwiftUI
             let window = NSWindow(contentViewController: NSHostingController(rootView: Panel(access: access)))
             window.title = "Bitter Computer"
             window.styleMask = [.titled, .closable]
+            window.appearance = NSAppearance(named: .darkAqua)
+            window.titlebarAppearsTransparent = true
+            window.backgroundColor = NSColor(Palette.header)
             window.isReleasedWhenClosed = false
             window.delegate = self
             window.center()
@@ -97,7 +100,9 @@ import SwiftUI
     func windowDidChangeOcclusionState(_: Notification) {
         timer?.invalidate()
         timer = nil
-        guard window?.occlusionState.contains(.visible) == true else { return }
+        let visible = window?.occlusionState.contains(.visible) == true
+        access?.monitor.visible = visible
+        guard visible else { return }
         timer = .scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.access?.refresh(periodic: true) }
         }
