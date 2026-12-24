@@ -63,17 +63,21 @@ test('desktop clients in real Pi runs', async t => {
     const track = ({ socket }) => sockets.push(socket);
     clients.subscribe(track);
     t.after(() => clients.unsubscribe(track));
-    const faux = fauxProvider({ tokenSize: { min: 10000, max: 10000 }, models: [{ id: 'offline', contextWindow: 10000 }] });
+    // Keep the 9000-token threshold but leave room for the mid-loop prompt
+    // and tool results, including long macOS temporary paths, without overflow.
+    const contextWindow = mode === 'mid-loop' ? 20000 : 10000;
+    const faux = fauxProvider({ tokenSize: { min: 10000, max: 10000 }, models: [{ id: 'offline', contextWindow }] });
     const modelRuntime = await ModelRuntime.create({ credentials: new InMemoryCredentialStore(),
       modelsPath: null, modelsStorePath: join(cwd, 'catalog'), refreshOnCreate: false });
     modelRuntime.registerNativeProvider(faux.provider);
     const sessionManager = SessionManager.inMemory(cwd);
     sessionManager.appendMessage({ role: 'user', content: 'Previous task', timestamp: Date.now() });
-    sessionManager.appendMessage(reply('Previous answer. '.repeat(100)));
-    // Cross the threshold with the final answer, not between tool turns. Keep
-    // the whole recent task together so Pi needs only one summary request.
+    sessionManager.appendMessage(reply('Previous answer. '.repeat(mode === 'mid-loop' ? 1200 : 100)));
+    // In mid-loop mode, summarizing the previous task drops below threshold.
+    // Keep the cut before the recent prompt even with long tool result paths.
+    const keepRecentTokens = mode === 'threshold' ? 8500 : mode === 'mid-loop' ? 1000 : 256;
     const settingsManager = SettingsManager.inMemory({ cacheWarming: 'off', retry: { enabled: false },
-      compaction: { enabled: true, reserveTokens: 1000, keepRecentTokens: mode === 'threshold' ? 8500 : 256 } });
+      compaction: { enabled: true, reserveTokens: contextWindow - 9000, keepRecentTokens } });
     const resourceLoader = new DefaultResourceLoader({
       cwd, agentDir: cwd, settingsManager, noExtensions: true, noSkills: true, noThemes: true,
       noPromptTemplates: true, noContextFiles: true,
@@ -97,7 +101,7 @@ test('desktop clients in real Pi runs', async t => {
     });
     const start = tools.map(name => call(name, requests[name]));
     if (mode === 'mid-loop') {
-      // This prompt alone exceeds the threshold before the next tool turn. The
+      // The two tasks together exceed the threshold before the next tool turn. The
       // observer above runs first, before Computer can release its input socket.
       const subscribe = () => call('computer', { method: 'atspi.subscribe', params: { events: ['object:state-changed:focused'] } });
       faux.setResponses([
@@ -106,7 +110,7 @@ test('desktop clients in real Pi runs', async t => {
         () => { observe('next turn'); return reply([call('browser', requests.browser), subscribe()], { stopReason: 'toolUse' }); },
         () => reply('Done'),
       ]);
-      await agent.prompt('Recent evidence. '.repeat(2500));
+      await agent.prompt('Recent evidence. '.repeat(1200));
       observe('settled');
       assert.deepEqual(errors, []);
       assert.deepEqual(observations, [
