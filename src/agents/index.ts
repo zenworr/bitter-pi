@@ -21,8 +21,9 @@ export default function agents(pi: ExtensionAPI) {
     profiles: () => app.reload(),
     stop: id => app.stop(app.jobs.get(id)), steer: (id, message) => app.steer(app.jobs.get(id), message),
     launch(ctx, item, prompt) {
-      app.spawn(ctx, { description: prompt.slice(0, 80), prompt,
-        ...('status' in item ? { resume: item.id } : { subagent_type: item.name }) }, undefined, true);
+      const target = 'status' in item ? { resume: item.id, description: item.handle ?? item.type }
+        : { subagent_type: item.name, description: item.name };
+      app.spawn(ctx, { ...target, prompt }, undefined, true);
     },
   });
   app.refresh = panel.schedule;

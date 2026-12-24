@@ -21,6 +21,9 @@ const ownerKey = (owner?: Owner) => owner?.program ? owner : owner?.id;
 let runtime: Promise<typeof import('./runner.ts')> | undefined;
 const runner = () => runtime ??= import('./runner.ts');
 
+// A queued warm resume already has a session, but no run to consume steering.
+export const steeringSession = (j: Job) => j.status === 'running' && j.session?.isStreaming ? j.session : undefined;
+
 export class Agents {
   ctx?: Context;
   hub!: Processes;
@@ -375,8 +378,12 @@ export class Agents {
   }
   steer(j: Job | undefined, message: string) {
     if (!j || j.settled || j.controller.signal.aborted || !message.trim()) return false;
-    if (j.isolated && j.session) void j.session.steer(message).catch(error => this.ctx?.ui.notify(errorText(error), 'warning'));
-    else if (j.lineage.box && !j.lineage.box.closed) j.lineage.box.post(this.hub.root, { input: message });
+    if (j.isolated) {
+      const session = steeringSession(j);
+      if (!session) return false;
+      // Isolated sessions have no input hooks or skills. Queue literal input before cancellation can intervene.
+      session.agent.steer({ role: 'user', content: [{ type: 'text', text: message }], timestamp: Date.now() });
+    } else if (j.lineage.box && !j.lineage.box.closed) j.lineage.box.post(this.hub.root, { input: message });
     else return false;
     return true;
   }
