@@ -53,15 +53,15 @@ Bitter Pi includes the desktop helpers. Installing or loading Pi doesn't start t
 **If Pi runs elsewhere**, run these commands in a terminal **on the desktop**. You need Node.js 24 or later and Git there, but not Pi. Replace `dev` with your SSH destination. For example, to share only Computer:
 
 ```sh
-npx github:zenworr/bitter-pi computer
-npx github:zenworr/bitter-pi connect dev computer
+npx --allow-git=root github:zenworr/bitter-pi computer
+npx --allow-git=root github:zenworr/bitter-pi connect dev computer
 ```
 
 For Browser, replace `computer` with `browser` in both commands. Leave the second command running. [Remote setup](docs/connect.md) explains how to share both, disconnect and handle a remote machine that already has a helper.
 
 Anyone who can reach a forwarded socket can use that access while it’s on. Connect only to a machine and account you trust.
 
-The `bitter-pi` commands in the guides are also available as `node bin/bitter-pi.mjs` from a checkout or `npx github:zenworr/bitter-pi` without one.
+The `bitter-pi` commands in the guides are also available as `node bin/bitter-pi.mjs` from a checkout or `npx --allow-git=root github:zenworr/bitter-pi` without one.
 
 ### Updating and removing
 

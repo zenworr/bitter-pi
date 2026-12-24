@@ -9,8 +9,8 @@ export async function run(args) {
 
   const { SSH_CONNECTION, SSH_CLIENT, SSH_TTY, WAYLAND_DISPLAY } = process.env;
   if (action === 'open' && (SSH_CONNECTION || SSH_CLIENT || SSH_TTY || (process.platform === 'linux' && !WAYLAND_DISPLAY))) {
-    return 'On the desktop (Wayland or macOS), run /computer in Pi or npx github:zenworr/bitter-pi computer in a terminal.\n' +
-      'For remote Pi, also run npx github:zenworr/bitter-pi connect HOST computer there and keep it running. HOST is the SSH destination for the Pi machine.';
+    return 'On the desktop (Wayland or macOS), run /computer in Pi or npx --allow-git=root github:zenworr/bitter-pi computer in a terminal.\n' +
+      'For remote Pi, also run npx --allow-git=root github:zenworr/bitter-pi connect HOST computer there and keep it running. HOST is the SSH destination for the Pi machine.';
   }
   if (process.platform === 'linux') return (await import('./setup-linux.mjs')).linuxSetup(action);
   if (process.platform === 'darwin') return (await import('./setup-macos.mjs')).macSetup(action);

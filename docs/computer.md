@@ -7,12 +7,12 @@
 In interactive Pi on the desktop, type **`/computer`**. The first open sets up the app for your account. Opening it again brings back the access switch. No Pi on the desktop? With Node.js 24 or later and Git, run:
 
 ```sh
-npx github:zenworr/bitter-pi computer
+npx --allow-git=root github:zenworr/bitter-pi computer
 ```
 
 - **Linux:** Use a Wayland session on KDE Plasma or GNOME. The package includes the [helper](../computer/kde/README.md#requirements). No build, AppImage or FUSE is needed. If desktop dependencies are missing, the command explains what to install. GNOME has [input limitations](#screens-and-input).
 - **macOS 14 or later (experimental):** The first open builds [Bitter Computer](../computer/macos/README.md) locally in `~/Applications`. Install Apple’s Command Line Tools with `xcode-select --install` if prompted. The app is signed locally, not notarized. Lock detection is **unverified**. Turn access off before leaving a test session unattended.
-- **Pi over SSH:** Open the app on the desktop as above. From the same desktop, [connect to the Pi host](connect.md) with `npx github:zenworr/bitter-pi connect HOST computer`. Keep it running. Replace `HOST` with the SSH destination for the Pi machine.
+- **Pi over SSH:** Open the app on the desktop as above. From the same desktop, [connect to the Pi host](connect.md) with `npx --allow-git=root github:zenworr/bitter-pi connect HOST computer`. Keep it running. Replace `HOST` with the SSH destination for the Pi machine.
 
 ## Access and privacy
 
