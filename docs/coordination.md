@@ -86,7 +86,7 @@ Use either `messageFrom` or `completionOf`, not both. Only `completionOf` accept
 
 A `message` contains `from`, an agent’s `invocation` when applicable, and either `input` or `completion`. Pi automatically delivers uncollected messages and notices to agents as JSON in the conversation. JavaScript jobs receive them only through `wait`.
 
-A `completionOf` wait returns `results` in request order for every selected ID, including unfinished tasks on timeout or in `"any"` mode. For large batches, Pi may shorten the displayed results to states or a count. Code Mode receives the complete structured results.
+A `completionOf` wait returns `results` in request order for every selected ID, including unfinished tasks on timeout or in `"any"` mode. For large batches, Pi may shorten the displayed results to states or a count. Code Mode receives the complete structured results. Filter the original batch in Code Mode before resuming agents: later waits by ID select the current invocation.
 
 For a subagent, `result` is the final answer. If the same run produced other complete answers, `earlierAnswers` lists them oldest first, even if the final turn failed. An empty final turn is an error, not a repeat of an earlier answer.
 
