@@ -284,8 +284,9 @@ class Boundaries(unittest.IsolatedAsyncioTestCase):
         await self.greet(me, method='atspi.tree')
         await self.greet(me, method='input')
         await self.greet(me, method='unknown')
+        await self.greet(me, method='org.freedesktop.DBus.Properties.Get')
         self.assertEqual(row.tooltip, 'Worker · site · dev\nSession 1234abcd · Run 6f1c1f0a\n'
-                                      '1 capture · 2 inputs · 1 accessibility call')
+                                      '1 capture · 1 input · 2 accessibility calls')
         _, _, other = await self.greet({'id': OTHER, 'session': '1234ABCD'})
         self.assertEqual(other.tooltip, 'Unknown client\nRun a81bc81b\n0 captures · 0 inputs · 0 accessibility calls')
         _, _, anonymous = await self.greet({'session': '1234abcd'})

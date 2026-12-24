@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { homedir } from 'node:os';
 import { test } from 'node:test';
 import { monitorClient, setMonitorName } from '../../src/shared/monitor-client.ts';
 
@@ -20,6 +21,8 @@ test('only explicit agent names, never session titles or paths', () => {
   const { name, project } = monitorClient(ctx, {});
   assert.equal(name, 'Code Review');
   assert.equal(project, 'Project');
+  ctx.cwd = homedir();
+  assert.equal(monitorClient(ctx, {}).project, '');
   const long = '𐐀'.repeat(65);
   setMonitorName(ctx.sessionManager, long);
   ctx.cwd = '/private/' + long;

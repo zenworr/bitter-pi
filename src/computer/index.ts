@@ -41,7 +41,7 @@ function failure(error: string | { message: string }) {
 }
 
 const runEnded = 'Run ended. Requests may have taken effect.';
-const disconnected = 'Computer disconnected. Requests may have taken effect. Check that Bitter Computer is switched on.';
+const disconnected = 'Computer disconnected. Requests may have taken effect. The user may have disconnected this agent or switched access off.';
 
 class Connection {
   private socket: Socket;

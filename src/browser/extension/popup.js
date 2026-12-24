@@ -20,6 +20,7 @@ function countdown(until) {
   timer = setTimeout(() => countdown(until), ms % 1000 || 1000);
 }
 function render({ status, until }) {
+  if (until && !monitor) watch();
   access.checked = !!until;
   access.disabled = false;
   access.hidden = false;
@@ -72,9 +73,7 @@ chrome.storage.onChanged.addListener((changes) => {
 chrome.runtime.onMessage.addListener((message) => {
   if (message.action === 'unsaved') update();
 });
-update();
-
-const monitor = chrome.runtime.connect({ name: 'monitor' });
+let monitor;
 const rows = new Map();
 let aging;
 function ageRows() {
@@ -138,5 +137,13 @@ function showClients({ on, canDisconnect, clients }) {
     aging = undefined;
   }
 }
-monitor.onMessage.addListener(showClients);
-monitor.onDisconnect.addListener(() => showClients({ on: false, clients: [] }));
+// An idle service worker can close its ports while the popup is still open.
+function watch() {
+  monitor = chrome.runtime.connect({ name: 'monitor' });
+  monitor.onMessage.addListener(showClients);
+  monitor.onDisconnect.addListener(() => {
+    monitor = undefined;
+    showClients({ on: false, clients: [] });
+  });
+}
+update();

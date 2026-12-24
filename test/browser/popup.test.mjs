@@ -18,6 +18,7 @@ async function popup(t) {
     storage: { onChanged: { addListener() {} } },
     runtime: {
       connect({ name }) {
+        port.opens = (port.opens ?? 0) + 1;
         assert.equal(name, 'monitor');
         return port;
       },
@@ -60,10 +61,20 @@ test('only the switch grants access and the duration picker cannot renew it', as
   await setImmediate();
   assert.equal(options.hidden, false);
   assert.deepEqual(calls.map((m) => m.action), ['get', 'on', 'off']);
+  view.port.close(); // Worker went idle with access off.
+  assert.equal(view.port.opens, 1);
+  access.checked = true;
+  access.onchange();
+  await setImmediate();
+  assert.equal(view.port.opens, 2);
 });
 
 test('monitor updates details and quiet subscriptions without replacing focused rows', async (t) => {
   const { elements, port, messages } = await popup(t);
+  elements.access.checked = true;
+  elements.duration.value = '-1';
+  elements.access.onchange();
+  await setImmediate();
   const rows = new Set();
   elements.clients = { append: row => rows.add(row) };
   elements.count = { focus() { document.activeElement = this; } };

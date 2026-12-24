@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { hostname } from 'node:os';
+import { homedir, hostname } from 'node:os';
 import { basename } from 'node:path';
 import type { ExtensionContext } from '@earendil-works/pi-coding-agent';
 
@@ -35,6 +35,6 @@ export function monitorClient({ cwd, sessionManager }: ExtensionContext, run: ob
   const { alias, name = '' } = session(sessionManager);
   return {
     id, session: alias, name: name.includes(sessionManager.getSessionId()) ? 'Pi' : label(name) || 'Pi',
-    project: label(basename(cwd ?? '')), host: label(hostname().split('.')[0]),
+    project: cwd && cwd !== homedir() ? label(basename(cwd)) : '', host: label(hostname().split('.')[0]),
   };
 }

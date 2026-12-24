@@ -3,10 +3,10 @@
 <meta charset="utf-8">
 <title>Bitter Browser</title>
 <style>
-  :root { color-scheme: light dark; font: 14px/1.45 system-ui; }
+  :root { color-scheme: dark; }
   body {
-    width: 292px; margin: 0; padding: 16px 18px;
-    color: light-dark(#14392d, #faf9ea); background: light-dark(#fffef8, #12241e);
+    width: 292px; margin: 0; padding: 16px 18px; font: 14px/1.45 system-ui;
+    color: #faf9ea; background: #12241e;
   }
   header {
     display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 4px;
@@ -18,19 +18,19 @@
   #state, #remaining { color: #bafb81; font-variant-numeric: tabular-nums; }
   #access:not(:checked) + div #state { color: #faf9ea; }
   p { margin: 14px 0 0; font-size: 13px; }
-  #monitor { margin-top: 14px; --muted: light-dark(#48665c, #afc5bb); --accent: light-dark(#00674f, #bafb81); }
+  #monitor { margin-top: 14px; --muted: #afc5bb; --accent: #bafb81; }
   #count { font: 600 14px/20px system-ui; margin: 0; }
   #clients { list-style: none; padding: 0; margin: 8px 0 0; overflow-y: auto; }
   #clients:has(li:nth-child(4)) { max-height: 168px; }
   #clients:empty, #clients:empty + p { display: none; }
   #clients li {
     display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 8px;
-    padding: 8px 0 8px 16px; border-top: 1px solid light-dark(#ccd9d3, #355047);
+    padding: 8px 0 8px 16px; border-top: 1px solid #355047;
     font: 13px/17px system-ui; position: relative; font-variant-numeric: tabular-nums;
   }
   #clients li::before {
     content: ''; position: absolute; top: 13px; left: 0; width: 8px; height: 8px;
-    box-sizing: border-box; border-radius: 50%; border: 1px solid light-dark(#59796e, #9db5ac);
+    box-sizing: border-box; border-radius: 50%; border: 1px solid #9db5ac;
   }
   #clients li.active::before { background: var(--accent); border: none; }
   #clients b, #clients small { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -49,10 +49,10 @@
   #custom { margin-top: 10px; }
   select, input[type=number] {
     display: block; box-sizing: border-box; width: 100%; margin-top: 5px; padding: 8px;
-    font: 400 14px system-ui; border: 1px solid light-dark(#99afa7, #557268); border-radius: 6px;
-    background: light-dark(white, #19382e); color: inherit;
+    font: 400 14px system-ui; border: 1px solid #557268; border-radius: 6px;
+    background: #19382e; color: inherit;
   }
-  :focus-visible { outline: 2px solid light-dark(#00674f, #bafb81); outline-offset: 3px; }
+  :focus-visible { outline: 2px solid #bafb81; outline-offset: 3px; }
   #access { width: 44px; height: 26px; margin: 0; cursor: pointer; outline-color: #bafb81; }
   @media (forced-colors: none) {
     #access { appearance: none; padding: 3px; border-radius: 20px; background: #78918a; }

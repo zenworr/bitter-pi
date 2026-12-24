@@ -16,7 +16,7 @@ import * as ai from '@earendil-works/pi-ai';
 const root = resolve(import.meta.dirname, '../..');
 const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
 const view = { source: 42, geometry: 'g1', logical: [20, 40, 100, 200], pixels: [1, 1], frame: [1200, 900] };
-const disconnected = 'Computer disconnected. Requests may have taken effect. Check that Bitter Computer is switched on.';
+const disconnected = 'Computer disconnected. Requests may have taken effect. The user may have disconnected this agent or switched access off.';
 const nodes = Array.from({ length: 5000 }, (_, i) => ({ ref: [':1.2', `/n/${i}`], parent: i ? [':1.2', '/n/0'] : null, name: 'intermediate' }));
 const focused = { method: 'atspi.event', params: { event: 'object:state-changed:focused', ref: [':1.2', '/n/1'], detail1: 1, detail2: 0, data: 0 } };
 

@@ -98,15 +98,15 @@ import Foundation
     func start(_ request: Request) -> Int? {
         let action: String
         switch request.method {
-        case "ping", "capabilities", "cancel": return nil
         case "capture":
             captures += 1
             action = "Capturing screen"
         case "ax.subscribe": action = "Listening"
         case let method where method.hasPrefix("ax.") || method.hasPrefix("AX"): action = "Accessibility"
-        default:
+        case "input":
             inputs += 1
             action = request.inputAction
+        default: return nil
         }
         calls += 1
         running[calls] = action
@@ -132,7 +132,7 @@ import Foundation
 
 private extension Request {
     var inputAction: String {
-        guard method == "input", let events = params["events"] as? [[String: Any]] else { return "Desktop input" }
+        guard let events = params["events"] as? [[String: Any]] else { return "Desktop input" }
         var keyboard = false, pointer = false
         for event in events {
             switch event["type"] as? String {

@@ -142,7 +142,7 @@ export default function browser(pi: ExtensionAPI) {
   }
   async function listen(s: Socket) {
     const tail: Buffer[] = [];
-    const lost = 'Browser disconnected. Commands may have run. Check that Bitter Browser is switched on.';
+    const lost = 'Browser disconnected. Commands may have run. The user may have disconnected this agent or switched access off.';
     try {
       for await (const chunk of s) {
         if (s !== socket) return;

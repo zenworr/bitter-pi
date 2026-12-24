@@ -36,7 +36,8 @@ export function disconnect(client) {
   }
 }
 export function listening(client) {
-  return [...sessions.values()].some((s) => s.subscribers.has(client));
+  for (const s of sessions.values()) if (s.subscribers.has(client)) return true;
+  return false;
 }
 export function onDetach(target, reason) {
   const s = sessions.get(key(target));

@@ -30,23 +30,23 @@ CSS = '''
 .bitter-title { font-weight: 600; }
 .bitter-body { background: #12241e; color: #faf9ea; padding: 14px 18px 18px; }
 .bitter-body label { line-height: 1.35; }
-.bitter-body > label { font-size: 13px; line-height: 18px; }
+.bitter-body > label { font-size: 9.75pt; line-height: 13.5pt; }
 .bitter-body button, .bitter-body spinbutton { background: #19382e; color: #faf9ea; border: 1px solid #557268;
                                              border-radius: 6px; box-shadow: none; text-shadow: none; }
 .bitter-body button:hover { background: #255142; }
 .bitter-body button:active { background: #0c332a; }
-.bitter-agents .heading { font-size: 14px; font-weight: 600; margin-bottom: 8px; }
+.bitter-agents .heading { font-size: 10.5pt; font-weight: 600; margin-bottom: 8px; }
 .bitter-agents:focus:focus-visible { outline: 2px solid #bafb81; outline-offset: 4px; }
-.bitter-agents .footer { color: #afc5bb; font-size: 12px; margin-top: 8px; }
+.bitter-agents .footer { color: #afc5bb; font-size: 9pt; margin-top: 8px; }
 .bitter-agent { border-top: 1px solid #355047; padding: 8px 0; }
-.bitter-agent label { font-size: 13px; line-height: 17px; }
+.bitter-agent label { font-size: 9.75pt; line-height: 12.75pt; }
 .bitter-agent .identity { font-weight: 600; }
 .bitter-agent .age { color: #afc5bb; font-variant-numeric: tabular-nums; }
-.bitter-agent .meta { color: #afc5bb; font-size: 12px; line-height: 16px; }
+.bitter-agent .meta { color: #afc5bb; font-size: 9pt; line-height: 12pt; }
 .bitter-agent .dot { min-width: 6px; min-height: 6px; border: 1px solid #9db5ac; border-radius: 50%; }
 .bitter-agent.active .dot { background: #bafb81; border-color: #bafb81; }
 .bitter-agent button { min-width: 0; min-height: 0; padding: 0 3px; border: 0; background: none; color: #bafb81; }
-.bitter-agent button label { font-size: 12px; font-weight: 600; }
+.bitter-agent button label { font-size: 9pt; font-weight: 600; }
 .bitter-agent button:hover { background: #255142; }
 .bitter-agent button:focus-visible { outline: 1px solid #bafb81; outline-offset: -1px; }
 '''

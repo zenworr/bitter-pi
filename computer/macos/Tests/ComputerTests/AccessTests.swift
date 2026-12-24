@@ -422,7 +422,6 @@ private final class Peer: @unchecked Sendable {
             ("ax.subscribe", [], "Listening"),
             ("ax.tree", [], "Accessibility"),
             ("AXPrivate", [], "Accessibility"),
-            ("private.method", [], "Desktop input"),
             ("input", ["move", "scroll"], "Pointer input"),
             ("input", ["button", "text"], "Desktop input"),
         ] as [(String, [String], String)] {
@@ -434,7 +433,9 @@ private final class Peer: @unchecked Sendable {
             row.finish(key)
             XCTAssertEqual(row.activity().action, label)
         }
-        XCTAssertEqual(row.tooltip, "Unknown client\n1 capture · 3 inputs · 3 accessibility calls")
+        let unknown = try Request(Data(#"{"id":1,"method":"private.method"}"#.utf8)) { _ in }
+        XCTAssertNil(row.start(unknown))
+        XCTAssertEqual(row.tooltip, "Unknown client\n1 capture · 2 inputs · 3 accessibility calls")
     }
 
     func testMonitorKeepsConnectionOrderDuringChurn() {

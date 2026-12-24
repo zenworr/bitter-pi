@@ -251,7 +251,7 @@ test('a reset after receipt reports uncertainty for every pending request', asyn
   const [data] = await once(socket, 'data');
   assert.match(data.toString().split('\n')[0], /"id":2/);
   socket.destroy();
-  await Promise.all([first, second].map(p => assert.rejects(p, /Commands may have run.*switched on.*(?:EPIPE|ECONNRESET)/)));
+  await Promise.all([first, second].map(p => assert.rejects(p, /Commands may have run.*switched access off.*(?:EPIPE|ECONNRESET)/)));
 });
 
 for (const failure of ['idle', 'partial', 'disconnect']) test('a failed event log is not silently reused: ' + failure, async t => {

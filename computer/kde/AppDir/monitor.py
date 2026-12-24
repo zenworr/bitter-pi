@@ -5,7 +5,6 @@ import time
 AGENT = re.compile('[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}')
 # Paths, control, line and bidirectional formatting characters, and surrogates GTK can't encode.
 UNSAFE = re.compile(r'[/\\\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069\ud800-\udfff]')
-BOOKKEEPING = 'ping', 'cancel', 'capabilities'
 DEVICES = {'key': 'Keyboard', 'text': 'Keyboard', 'move': 'Pointer', 'button': 'Pointer', 'scroll': 'Pointer'}
 
 
@@ -113,7 +112,7 @@ class Monitor:
             self.changed()
 
     def track(self, row, task, method, params):
-        if method in BOOKKEEPING:
+        if method not in ('input', 'capture') and not method.startswith(('atspi.', 'org.a11y.atspi.', 'org.freedesktop.DBus.Properties.')):
             return
 
         def finish(task):
