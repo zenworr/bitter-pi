@@ -55,77 +55,27 @@ struct Panel: View {
     @ObservedObject var access: Access
     @State private var duration = 1
     @State private var hours = 1.5
+    @State private var showPath = false
+    @State private var contentHeight: CGFloat = 580
+
+    private var waiting: Bool { access.reason == Access.waiting }
 
     var body: some View {
+        // Reserve room for the header and title bar. Only the body scrolls on short displays.
+        let available = (NSScreen.main?.visibleFrame.height ?? 900) - 165
         VStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 4) {
-                HStack {
-                    if let wordmark = Self.wordmark {
-                        Image(nsImage: wordmark).resizable().scaledToFit().frame(width: 182, height: 55)
-                            .padding(.leading, -15).accessibilityLabel("Bitter Pi")
-                    } else {
-                        Text("Bitter Pi").font(.title.bold())
-                    }
-                    Spacer()
-                    accessSwitch
-                }
-                let state = Text(access.status).foregroundStyle(access.on ? Palette.accent : Palette.text)
-                Text("\(Text("Desktop access:").fontWeight(.semibold)) \(state)")
-                    .font(.system(size: 13)).monospacedDigit()
-            }
-            .padding(.horizontal, 18).padding(.top, 5).padding(.bottom, 13)
-            .background(Palette.header)
-
-            VStack(alignment: .leading, spacing: 14) {
-                if access.on { Agents(access: access, monitor: access.monitor) }
-                if !access.detail.isEmpty { Text(access.detail) }
-                if access.grant == nil {
-                    Picker("Allow access for", selection: $duration) {
-                        ForEach(durations.indices, id: \.self) { Text(durations[$0].label).tag($0) }
-                        Text("Custom hours").tag(custom)
-                    }
-                    if duration == custom {
-                        TextField("Hours", value: $hours, format: .number)
-                    }
-                } else if !access.on, access.reason != Access.waiting {
-                    Button("Reconnect") { access.open() }
-                }
-                let allowed = access.panelPermissions
-                permission("Screen Recording", allowed.contains(.screen), Permissions.requestScreen)
-                let controlAllowed = Permissions.controlAllowed(allowed)
-                permission(Permissions.control, controlAllowed, Permissions.requestControl)
-                if !controlAllowed {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("In System Settings → Privacy & Security → \(Permissions.control), "
-                            + "turn on Bitter Computer. If it’s missing, click + and add this app:")
-                        Text(verbatim: Bundle.main.bundleURL.path(percentEncoded: false))
-                            .textSelection(.enabled).foregroundStyle(Palette.secondary)
-                        HStack {
-                            Link("Open Accessibility Settings…", destination: Permissions.controlSettings)
-                                .foregroundStyle(Palette.accent)
-                            Spacer()
-                            Button("Recheck") { access.refresh() }
+            header
+            ScrollView {
+                contents.background {
+                    GeometryReader { proxy in
+                        Color.clear.onChange(of: proxy.size.height, initial: true) { _, height in
+                            contentHeight = height
                         }
                     }
-                    .font(.callout)
-                }
-                if access.grant != nil && allowed.count < Permission.allCases.count {
-                    Text("Agents can use new permissions immediately. To prevent this, turn off Desktop access "
-                        + "above before granting more.")
-                        .font(.callout).fontWeight(.medium)
-                }
-                Text("While access is on, any program that connects to Bitter Computer, even over SSH, "
-                    + "can use the permissions shown here. Screen Recording covers all displays. "
-                    + "Accessibility can let agents read text and use app controls. "
-                    + "Data sent to a model may leave this computer and stay in chat history.")
-                    .font(.system(size: 13)).lineSpacing(3)
-                    .foregroundStyle(Palette.secondary)
-                HStack {
-                    Spacer()
-                    Button("Quit") { NSApp.terminate(nil) }
                 }
             }
-            .padding(.horizontal, 18).padding(.top, 14).padding(.bottom, 16)
+            .scrollBounceBehavior(.basedOnSize)
+            .frame(height: min(contentHeight, max(180, available)))
             .background(Palette.body)
         }
         .foregroundStyle(Palette.text)
@@ -134,39 +84,189 @@ struct Panel: View {
         .fixedSize(horizontal: false, vertical: true)
     }
 
-    private func permission(_ name: String, _ granted: Bool, _ request: @escaping () -> Void) -> some View {
-        HStack {
-            Text(name)
-            Spacer()
-            if granted {
-                Text("Allowed").foregroundStyle(Palette.secondary)
+    private var contents: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            if access.on {
+                Agents(access: access, monitor: access.monitor)
+            } else if access.grant == nil {
+                durationFields
+                if !access.detail.isEmpty { Text(access.detail) }
             } else {
-                Button("Allow…") {
-                    // A direct shell launch would request permissions for the terminal instead.
-                    do {
-                        _ = try codeIdentity()
-                        request()
-                    } catch {
-                        NSAlert(error: error).runModal()
-                    }
-                }
-                .accessibilityLabel("Allow \(name)")
+                pending
             }
+            Palette.divider.frame(height: 1)
+            permissions
+            Palette.divider.frame(height: 1)
+            VStack(alignment: .leading, spacing: 6) {
+                heading("Privacy")
+                Group {
+                    Text("Any program connected to Bitter Computer can use this access, including over SSH.")
+                    Text("Pi can send screenshots and app text to your AI provider. "
+                        + "They may stay in chat history.")
+                }
+                .foregroundStyle(Palette.secondary)
+            }
+            HStack(spacing: 12) {
+                if access.grant != nil {
+                    Text("Quit disconnects everyone. Access can resume when you reopen the app.")
+                        .font(.system(size: 12)).foregroundStyle(Palette.muted)
+                }
+                Spacer(minLength: 0)
+                Button("Quit") { NSApp.terminate(nil) }.fixedSize()
+            }
+        }
+        .font(.system(size: 13)).lineSpacing(2)
+        .padding(.horizontal, 18).padding(.top, 14).padding(.bottom, 16)
+    }
+
+    private var header: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if let wordmark = Self.wordmark {
+                Image(nsImage: wordmark).resizable().scaledToFit().frame(width: 182, height: 55)
+                    .padding(.leading, -15).accessibilityLabel("Bitter Pi")
+            } else {
+                Text("Bitter Pi").font(.title.bold()).frame(height: 55)
+            }
+            HStack {
+                // The switch has the same accessible name.
+                Text("Desktop access").font(.system(size: 15, weight: .semibold)).accessibilityHidden(true)
+                Spacer()
+                accessSwitch
+            }
+            .frame(height: 26).padding(.top, 4)
+            Text(access.grant != nil && !access.on && !waiting ? "Paused" : access.status).font(.system(size: 13)).monospacedDigit()
+                .foregroundStyle(access.on ? Palette.accent : Palette.text)
+                .frame(minHeight: 18)
+        }
+        .padding(.horizontal, 18).padding(.top, 5).padding(.bottom, 13)
+        .background(Palette.header)
+    }
+
+    @ViewBuilder private var durationFields: some View {
+        field("Allow access for") {
+            Picker("Allow access for", selection: $duration) {
+                ForEach(durations.indices, id: \.self) { Text(durations[$0].label).tag($0) }
+                Text("Custom hours").tag(custom)
+            }
+            .labelsHidden().fixedSize()
+        }
+        if duration == custom {
+            field("Hours") {
+                TextField("Hours", value: $hours, format: .number)
+                    .multilineTextAlignment(.trailing).frame(width: 80).accessibilityLabel("Hours")
+            }
+        }
+    }
+
+    /// Access is off here, but the saved grant can still turn it on.
+    private var pending: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if !waiting { Text(access.reason) }
+            Text(access.detail).monospacedDigit()
+            Text((waiting ? "Access turns on as soon as you allow a permission below. "
+                : "Access can resume automatically with every permission allowed below. ")
+                + "To prevent this, turn off Desktop access above.")
+            if !waiting { Button("Reconnect") { access.open() } }
+        }
+    }
+
+    private var permissions: some View {
+        let allowed = access.panelPermissions
+        let controlAllowed = Permissions.controlAllowed(allowed)
+        return VStack(alignment: .leading, spacing: 10) {
+            heading("macOS permissions")
+            if access.on && allowed.count < Permission.allCases.count {
+                Text("Agents can use new permissions immediately. "
+                    + "To prevent this, turn off Desktop access above first.")
+            }
+            permission("Screen Recording", "Lets agents see every display.",
+                       allowed.contains(.screen), Permissions.requestScreen)
+            permission(Permissions.control, "Lets agents click, type, read app text and use app controls.",
+                       controlAllowed, Permissions.requestControl)
+            if !controlAllowed {
+                // One row covers two permissions, so say which one is missing.
+                if access.on, allowed.contains(.input) || allowed.contains(.accessibility) { Text(access.detail) }
+                HStack {
+                    Link("Open Accessibility Settings…", destination: Permissions.controlSettings)
+                        .foregroundStyle(Palette.accent)
+                    Spacer()
+                    Button("Recheck") { access.refresh() }
+                }
+                DisclosureGroup(isExpanded: $showPath) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("In Privacy & Security → \(Permissions.control), "
+                            + "click + and add this app, then turn it on:")
+                        Text(verbatim: Bundle.main.bundleURL.path(percentEncoded: false)).textSelection(.enabled)
+                    }
+                    .foregroundStyle(Palette.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 6)
+                } label: {
+                    // macOS only makes the arrow clickable.
+                    Text("Bitter Computer isn’t listed?").contentShape(Rectangle())
+                        .onTapGesture { showPath.toggle() }
+                }
+            }
+        }
+    }
+
+    private func heading(_ title: String) -> some View {
+        Text(title).font(.system(size: 14, weight: .semibold)).accessibilityAddTraits(.isHeader)
+    }
+
+    /// The control supplies the accessible name.
+    private func field(_ title: String, @ViewBuilder control: () -> some View) -> some View {
+        HStack {
+            Text(title).font(.system(size: 14, weight: .semibold)).accessibilityHidden(true)
+            Spacer()
+            control()
+        }
+    }
+
+    private func permission(_ name: String, _ use: String, _ granted: Bool,
+                            _ request: @escaping () -> Void) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(name)
+                Spacer()
+                if granted {
+                    Text("Allowed").foregroundStyle(Palette.secondary)
+                } else {
+                    Button("Allow…") {
+                        // A direct shell launch would request permissions for the terminal instead.
+                        do {
+                            _ = try codeIdentity()
+                            request()
+                        } catch {
+                            NSAlert(error: error).runModal()
+                        }
+                    }
+                    .fixedSize().accessibilityLabel("Allow \(name)")
+                }
+            }
+            Text(use).foregroundStyle(Palette.secondary)
         }
     }
 
     private var accessSwitch: some View {
         let grant = Binding(get: { access.grant != nil }, set: toggle)
         let on = grant.wrappedValue
+        // Lime means access is on. A waiting or paused grant can still be turned off.
         return Button { grant.wrappedValue.toggle() } label: {
-            Circle().fill(on ? Palette.header : Color.white)
+            Circle().fill(access.on ? Palette.header : Color.white)
                 .frame(width: 20, height: 20).padding(3)
                 .frame(width: 44, height: 26, alignment: on ? .trailing : .leading)
-                .background(on ? Palette.accent : Palette.off, in: Capsule())
+                .background(access.on ? Palette.accent : Palette.off, in: Capsule())
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityRepresentation { Toggle("Desktop access", isOn: grant).toggleStyle(.switch) }
+        .accessibilityRepresentation {
+            let toggle = Toggle("Desktop access", isOn: grant).toggleStyle(.switch)
+            if on && !access.on {
+                toggle.accessibilityValue(waiting ? "Waiting for permission" : "Paused")
+            } else {
+                toggle
+            }
+        }
     }
 
     private func toggle(_ wanted: Bool) {

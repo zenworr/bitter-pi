@@ -511,7 +511,7 @@ private final class Peer: @unchecked Sendable {
         let end = try await peer.next()
         XCTAssertNil(end)
         XCTAssertNil(access.grant)
-        XCTAssertEqual(access.reason, "Expired")
+        XCTAssertEqual(access.reason, "Time limit reached. Turn on Desktop access to share again.")
         XCTAssertTrue(access.monitor.rows.isEmpty)
         XCTAssertFalse(exists(state))
     }
@@ -523,6 +523,7 @@ private final class Peer: @unchecked Sendable {
         XCTAssertNotNil(access.grant)
         for _ in 0..<200 where access.grant != nil { try await Task.sleep(for: .milliseconds(20)) }
         XCTAssertNil(access.grant)
+        XCTAssertEqual(access.reason, "Time limit reached. Turn on Desktop access to share again.")
         XCTAssertFalse(exists(state))
     }
 
@@ -707,12 +708,33 @@ private final class Peer: @unchecked Sendable {
 
     func testDamagedGrantIsNotAccess() throws {
         for text in ["", "{}", #"{"code":"a","permissions":[]}"#, #"{"until":"x","code":"a","permissions":[]}"#,
-                     #"{"until":null,"code":"a","permissions":["other"]}"#, #"{"until":1,"code":"a","permissions":[]}"#,
+                     #"{"until":null,"code":"a","permissions":["other"]}"#,
                      #"{"until":1e100,"code":"a","permissions":[]}"#] {
             try Data(text.utf8).write(to: state)
-            XCTAssertNil(makeAccess().grant, text)
+            let access = makeAccess()
+            XCTAssertNil(access.grant, text)
+            XCTAssertEqual(access.reason,
+                           "Couldn’t read the saved access setting. Turn on Desktop access to share again.", text)
             XCTAssertFalse(exists(state), text)
         }
+    }
+
+    func testUnreadableGrantIsNotAccess() throws {
+        // Reading a directory as a file fails, even for root.
+        try FileManager.default.createDirectory(at: state, withIntermediateDirectories: false)
+        let access = makeAccess()
+        XCTAssertNil(access.grant)
+        XCTAssertEqual(access.reason,
+                       "Couldn’t read the saved access setting. Turn on Desktop access to share again.")
+        XCTAssertFalse(exists(state))
+    }
+
+    func testExpiredSavedGrantIsNotAccess() throws {
+        try Data(#"{"until":1,"code":"a","permissions":[]}"#.utf8).write(to: state)
+        let access = makeAccess()
+        XCTAssertNil(access.grant)
+        XCTAssertEqual(access.reason, "Time limit reached. Turn on Desktop access to share again.")
+        XCTAssertFalse(exists(state))
     }
 
     func testDesktopState() {

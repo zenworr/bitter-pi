@@ -51,6 +51,8 @@ struct Grant: Equatable {
 /// A paused grant keeps its deadline but has no session, socket or clients.
 @MainActor final class Access: ObservableObject {
     static let waiting = "Waiting for macOS permission"
+    static let expired = "Time limit reached. Turn on Desktop access to share again."
+    static let unreadable = "Couldn’t read the saved access setting. Turn on Desktop access to share again."
     private static let removed = "A macOS permission was removed. Check the permissions below, "
         + "then turn on Desktop access again."
 
@@ -77,8 +79,12 @@ struct Grant: Equatable {
         self.system = system
         self.make = make
         guard FileManager.default.fileExists(atPath: state.path) else { return }
-        guard let data = try? Data(contentsOf: state), let saved = Grant(data), !saved.expired else {
-            stop("Expired")
+        guard let data = try? Data(contentsOf: state), let saved = Grant(data) else {
+            stop(Access.unreadable)
+            return
+        }
+        guard !saved.expired else {
+            stop(Access.expired)
             return
         }
         // macOS ties an ad hoc-signed app's permissions to its exact code. So does this grant.
@@ -108,7 +114,7 @@ struct Grant: Equatable {
     /// Open the socket for an existing grant if the desktop and macOS permissions allow it.
     func open() {
         guard let current = grant, !on else { return }
-        if current.expired { return stop("Expired") }
+        if current.expired { return stop(Access.expired) }
         if let blocked = system.blocked() { return stop(blocked, keep: true) }
         let granted = system.granted()
         guard granted.isSuperset(of: current.permissions) else { return stop(Access.removed) }
@@ -147,7 +153,7 @@ struct Grant: Equatable {
     func check() throws {
         guard on, let current = grant else { throw CancellationError() }
         if current.expired {
-            stop("Expired")
+            stop(Access.expired)
         } else if let blocked = system.blocked() {
             stop(blocked, keep: true)
         } else {
@@ -240,7 +246,7 @@ struct Grant: Equatable {
         timer.setEventHandler { [weak self] in
             MainActor.assumeIsolated {
                 guard let self, let grant = self.grant else { return }
-                if grant.expired { self.stop("Expired") } else { self.arm() }
+                if grant.expired { self.stop(Access.expired) } else { self.arm() }
             }
         }
         self.timer = timer
