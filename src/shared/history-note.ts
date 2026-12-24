@@ -1,7 +1,6 @@
 import type { ContextWithSystemEvent, ExtensionAPI } from '@earendil-works/pi-coding-agent';
 
 export const branchHistory = 'Export the current conversation branch.';
-export const scriptExpiry = 'In Code Mode, the current branch transcript expires at script end.';
 const note = 'The history tool includes messages and tool results from before compaction.';
 
 // Native compaction bypasses context_with_system. Keep this note at

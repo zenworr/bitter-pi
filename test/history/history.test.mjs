@@ -119,7 +119,7 @@ test('a single factual availability note without tool recipes', async (t) => {
   const prompt = f.session.systemPrompt + JSON.stringify(sent);
   assert.equal(prompt.match(/The history tool includes messages and tool results from before compaction/g)?.length, 1);
   assert.match(text, /oldest first/);
-  assert.match(prompt, /path returned by history expires/);
+  assert.match(text, /Path expires at run end.*transcript expires at script end/);
   assert.match(text, /Read-only JSONL/);
   assert.match(text, /compaction.*native.*text.*tokensBefore/);
   assert.doesNotMatch(text, /\b(?:python|jq|node|rg|bash)\b/i);
