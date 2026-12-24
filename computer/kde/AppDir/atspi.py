@@ -11,6 +11,7 @@ V = GLib.Variant
 PREFIX = 'org.a11y.atspi.'
 REGISTRY = PREFIX + 'Registry'
 ROOT = (REGISTRY, '/org/a11y/atspi/accessible/root')
+NULL = '/org/a11y/atspi/null'
 # Input signatures from at-spi2-core. Members not listed take no arguments.
 # Registry, Socket and DeviceEventController are not offered.
 INPUTS = {
@@ -55,7 +56,8 @@ INPUTS = {
     },
     'Value': {},
 }
-PROPERTIES = {'Get': 'ss', 'GetAll': 's', 'Set': 'ssv'}
+# No GetAll: on Qt 6.8 it never returns data and can crash the application.
+PROPERTIES = {'Get': 'ss', 'Set': 'ssv'}
 # AtspiStateType, in bit order.
 STATES = '''invalid active armed busy checked collapsed defunct editable enabled expandable expanded focusable focused
 has-tooltip horizontal iconified modal multi-line multiselectable opaque pressed resizable selectable selected
@@ -215,7 +217,7 @@ class Atspi:
                 children = node.pop('children')
                 node['childCount'] = len(children)
                 below.extend(({'ref': child, 'parent': ref}, [], None if left is None else left - 1)
-                             for child in children if child[0])
+                             for child in children if child[0] and child[1] != NULL)
 
         # A few workers per application: an unresponsive one only delays itself, and
         # cancelling a large read stays cheap.

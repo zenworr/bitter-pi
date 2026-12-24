@@ -49,7 +49,7 @@ class App:
     def __init__(self, bus, children):
         self.bus, self.children = bus, children
         self.calls, self.held, self.hang = [], [], set()
-        self.value = 1.5
+        self.value, self.nulls = 1.5, set()
         for path in children:
             text = ['Text', 'Action', 'Value'] if not children[path] else []
             serve(bus, APP + path, A11Y + 'Accessible', {
@@ -78,7 +78,8 @@ class App:
         elif method == 'Set':
             self.value, result = args[2], None
         elif method == 'GetChildren':
-            result = V('(a(so))', ([self.ref(child) for child in children],))
+            result = V('(a(so))', ([self.ref(child) for child in children]
+                                       + [(self.bus.get_unique_name(), atspi.NULL)] * (path in self.nulls),))
         elif method == 'GetRoleName':
             result = V('(s)', ('panel' if children else 'text',))
         elif method == 'GetState':
@@ -103,6 +104,7 @@ class Calls(unittest.TestCase):
                 ('org.freedesktop.DBus.ListNames', []), (A11Y + 'Registry.RegisterEvent', ['object:']),
                 (A11Y + 'DeviceEventController.GenerateKeyboardEvent', [1, '', 0]), (A11Y + 'Socket.Unembed', []),
                 (PROPS + '.Get', ['org.a11y.Status', 'IsEnabled']), (PROPS + '.Get', []),
+                (PROPS + '.GetAll', [A11Y + 'Text']),
                 (A11Y + 'Action.DoAction', []), (A11Y + 'Action.DoAction', ['x']), (A11Y + 'Action.DoAction', [1, 2]),
                 (A11Y + 'Action.Do Action', []), (A11Y + 'Accessible.GetRole', [1]),
                 (PROPS + '.Set', [A11Y + 'Value', 'CurrentValue', [1]])):
@@ -202,6 +204,7 @@ class Bus(unittest.IsolatedAsyncioTestCase):
 
     async def test_tree_order_depth_reads_and_cycles(self):
         app = await self.app({'0': ['1', '4'], '1': ['2', '3'], '2': [], '3': [], '4': ['5', '0'], '5': []})
+        app.nulls.add('1')
         ref = app.ref('0')
         nodes = await self.request('atspi.tree', ref=ref, get={
             'text': [A11Y + 'Text.GetText', 0, -1], 'value': [PROPS + '.Get', A11Y + 'Value', 'CurrentValue']})
