@@ -28,8 +28,8 @@ it('distinguishes launch, resume and stop without echoing the task or message', 
   const task = { description: 'Audit', prompt: 'SECRET' };
   expect(draw('agent_run', task, { id: 'id', invocation: 1 }).collapsed).toBe('↗ Audit');
   expect(draw('agent_run', { ...task, resume: 'id' }, { id: 'id', invocation: 2 }).collapsed).toMatch(/Audit · run 2/);
-  expect(draw('send', { to: 'id', input: 'SECRET' }, { id: 'id' }).collapsed).toBe('✓ Send · id');
-  expect(draw('stop', { id: 'id' }, { id: 'id' }).collapsed).toBe('✓ Stop · id');
+  expect(draw('send', { to: 'id', input: 'SECRET' }, { id: 'id' }).collapsed).toBe('✓ Sent · id');
+  expect(draw('stop', { id: 'id' }, { id: 'id' }).collapsed).toBe('✓ Stop requested · id');
 });
 
 it.each(['SECRET', 'SECRET'.padEnd(238, 'a'), 'SECRET'.padEnd(239, 'a'), 'SECRET\n' + 'more text\n'.repeat(1000)])(
@@ -47,7 +47,7 @@ it('shows launch limits and ordinary failures but never dumps rejected arguments
     '↗ Audit · 1m 30s limit'
   );
   expect(draw('job_run', { label: 'Integration tests', notify: true, timeoutSeconds: 600 }, { id: 'j' }).collapsed).toBe(
-    '↗ Integration tests · notify · 10m 0s limit'
+    '↗ Integration tests · notify when done · 10m 0s limit'
   );
   expect(draw('send', { input: 'SECRET' }, 'Process closed: j', true).collapsed).toBe('✗ Send failed · Process closed: j');
   expect(draw('wait', {}, 'Choose completionOf or messageFrom.', true).collapsed).toContain('Choose completionOf');
@@ -58,7 +58,7 @@ it('shows launch limits and ordinary failures but never dumps rejected arguments
     'Validation failed for tool "send":\nReceived arguments:\n{"input":"SECRET"}',
     'Invalid arguments for tool "send": SECRET',
   ])
-    expect(draw('send', {}, text, true).collapsed).toBe('✗ Send failed · Invalid arguments');
+    expect(draw('send', {}, text, true).collapsed).toBe('✗ Send failed · Invalid tool input');
   expect(draw('send', { input: 'SECRET' }, 'Rejected SECRET', true).collapsed).not.toContain('SECRET');
   expect(draw('job_run', { code: 'SECRET' }, 'Failed: SECRET', true).collapsed).not.toContain('SECRET');
 });
@@ -89,14 +89,14 @@ it.each(['agent_run', 'job_run'] as const)('reserves the launch limit for long %
   const args = name === 'agent_run' ? { description, notify: false, max_minutes: 12 } : { label: description, timeoutSeconds: 720 };
   const result = { content: [{ type: 'text', text: '{"id":"a"}' }] };
   const card = processCard(name).renderResult!(result as never, {} as never, theme as never, { args } as never);
-  for (const width of [80, 100, 130]) {
+  for (const width of [26, 80, 100, 130]) {
     const lines = card.render(width);
     expect(card.render(width)).toBe(lines);
     expect(lines).toHaveLength(1);
     expect(visibleWidth(lines[0])).toBeLessThanOrEqual(width);
     expect(stripTerminalSequences(lines[0])).toMatch(/^↗ Review .* · 12m 0s limit$/);
   }
-  expect(draw(name, args, { id: 'a' }).expanded).toMatch(/12m 0s\s+limit/);
+  expect(draw(name, args, { id: 'a' }).expanded).toMatch(name === 'agent_run' ? /12m 0s\s+limit,\s+then 1m to finish/ : /12m 0s\s+limit/);
 });
 
 it.each([5000, '5000'])('counts from execution on natural Pi redraws with timeout %j', timeout_ms => {
@@ -212,15 +212,27 @@ it('separates the outcome of a wait from the outcome of the work', () => {
   const timeout = { event: 'timeout', results: [running] };
   expect(draw('wait', { timeout_ms: 10 }, timeout).collapsed).toBe('◷ Wait timed out · Parser · running');
   for (const timeout_ms of [0, '0']) expect(draw('wait', { timeout_ms }, timeout).collapsed).toBe('○ Parser · running');
-  expect(draw('wait', {}, { event: 'closed' }).collapsed).toBe('○ Sender closed');
+  expect(draw('wait', {}, { event: 'closed' }).collapsed).toBe('○ Sender unavailable');
   const any = draw('wait', {}, { event: 'ready', results: [running, failed] });
-  expect(any.collapsed).toBe('✗ 1/2 finished · 1 failed');
+  expect(any.collapsed).toBe('✗ 1/2 finished · 1 with errors');
   expect(any.expanded).toMatch(/Format · exit 7[\s\S]*bad field/);
   expect(draw('wait', {}, { event: 'ready', results: [{ ...failed, reason: 'cancelled' }] }).collapsed).toMatch(/^○ Format/);
   const completion = { name: 'Parser', state: 'completed', limit: 'time' };
   const notice = { event: 'ready', message: { from: 'a', completion } };
-  expect(draw('wait', {}, notice).collapsed).toBe('✓ Parser · completed');
-  expect(draw('send', { input: null }, { id: 'a' }).collapsed).toBe('✓ Closed stdin · a');
+  expect(draw('wait', {}, notice).collapsed).toBe('✓ Parser · completed after time warning');
+  expect(draw('send', { input: null }, { id: 'a' }).collapsed).toBe('✓ Input closed · a');
+});
+
+it('distinguishes a stop in progress from a completed stop and a log problem from a failed command', () => {
+  const job = { name: 'Build', state: 'stopping', reason: 'cancelled' };
+  const poll = draw('wait', { timeout_ms: 0 }, { event: 'timeout', results: [job] });
+  expect(poll.collapsed).toBe('○ Build · stopping');
+  const done = { ...job, state: 'finished', reason: 'exit', exitCode: 0, outputFileError: 'Disk full' };
+  const result = draw('wait', {}, { event: 'ready', results: [done] });
+  expect(result.collapsed).toBe('✓ Build · exit 0 · output file error');
+  expect(result.expanded).toContain('Disk full');
+  const replay = { ...done, exitCode: '7\n\x1b[31mred\u202e' };
+  expect(draw('wait', {}, { event: 'ready', results: [replay] }).collapsed).toContain('exit 7 red');
 });
 
 it('counts logical agent completions separately from stops that are still unwinding', () => {
@@ -228,7 +240,7 @@ it('counts logical agent completions separately from stops that are still unwind
   const job = { id: 'j', state: 'finished', reason: 'exit', exitCode: 0 };
   const poll = draw('wait', { timeout_ms: 0 }, { event: 'timeout', results: [job, stopped] });
   expect(poll.collapsed).toBe('○ 1/2 finished');
-  expect(poll.expanded).toContain('a · stopped · settling');
+  expect(poll.expanded).toContain('a · stopped · cleanup pending');
   for (const settling of [true, undefined]) {
     const results = [job, { ...stopped, settling, completedAt: 123 }];
     expect(draw('wait', {}, { event: 'ready', results }).collapsed).toBe('○ 2/2 finished · 1 stopped');
@@ -266,18 +278,21 @@ it('distinguishes successful wrap-up and failed work in a batch of process notic
       .map(s => stripTerminalSequences(s).trim())
       .join('\n');
   };
-  for (const [reason, title] of [['timeout', '◷ timeout'], ['cancelled', '○ cancelled'], ['cleanup_error', '✗ cleanup error']]) {
+  for (const [reason, title] of [['timeout', '◷ timed out'], ['cancelled', '○ stopped'], ['cleanup_error', '✗ cleanup failed']]) {
     const completion = { state: 'finished', reason, signal: 'SIGKILL', outputFileError: 'Disk full' };
     const row = { from: 'job', completion };
-    expect(show([row])).toBe(title + ' · SIGKILL');
+    expect(show([row])).toBe(title + ' · SIGKILL · output file error');
     expect(show([row], true)).toContain('Disk full');
     const card = draw('wait', {}, { event: 'ready', results: [completion] });
-    expect(card.collapsed).toBe(title + ' · SIGKILL');
+    expect(card.collapsed).toBe(title + ' · SIGKILL · output file error');
     expect(card.expanded).toContain('Disk full');
   }
-  expect(show([parser])).toBe('✓ Parser · completed');
-  expect(show([parser, check])).toBe('✗ 2 process messages · 1 failed');
+  expect(show([parser])).toBe('✓ Parser · completed after time warning');
+  expect(show([parser, check])).toBe('✗ 2 messages · 1 with errors');
+  const usage = { from: 'j', completion: { reason: 'completed', error: 'Could not record usage' } };
+  expect(show([parser, usage])).toBe('✗ 2 messages · 1 with errors');
+  expect(show([parser, usage], true)).toContain('Could not record usage');
   expect(show([parser, check], true)).toContain(
-    'a · run 2\nZero is valid.\nEarlier answer 1: Initial report\n\n✗ Format · exit 7\nb\nA\nB'
+    'ID: a · run 2\nZero is valid.\nEarlier answer 1: Initial report\n\n✗ Format · exit 7\nID: b\nA\nB'
   );
 });

@@ -31,15 +31,32 @@ module.exports = function cards(tui, display) {
     return '✓';
   }
   /** @param {Row} r */
+  function status(r) {
+    if (r.state === 'stopping') return r.reason === 'timeout' ? 'timed out · stopping' : 'stopping';
+    switch (r.reason || r.state) {
+      case 'exit': return label(`exit ${r.exitCode}`);
+      case 'completed': return r.limit === 'time' ? 'completed after time warning' : 'completed';
+      case 'draining': return 'finishing';
+      case 'start_error': return 'failed to start';
+      case 'script_error': return 'script failed';
+      case 'cleanup_error': return 'cleanup failed';
+      case 'signal': return 'ended by signal';
+      case 'cancelled': return 'stopped';
+      case 'timeout': return 'timed out';
+      case 'aborted': return r.limit === 'time' ? 'timed out' : 'aborted';
+      default: return label(r.reason || r.state).replaceAll('_', ' ');
+    }
+  }
+  /** @param {Row} r */
   function outcome(r) {
-    const state = r.reason === 'exit' ? `exit ${r.exitCode}` : r.reason || r.state;
     return [
       label(r.name || r.label || r.kind || r.id),
-      label(state).replaceAll('_', ' '),
+      status(r),
       label(r.signal),
-      r.settling && 'settling',
-      r.truncated && 'truncated',
-      r.outputIncomplete && 'incomplete',
+      r.settling && 'cleanup pending',
+      r.outputFileError && 'output file error',
+      r.outputIncomplete && 'output incomplete',
+      r.truncated && (r.reason || r.kind === 'bash' || r.kind === 'javascript' ? 'output shortened' : 'full result omitted'),
     ]
       .filter(Boolean)
       .join(' · ');
@@ -47,9 +64,9 @@ module.exports = function cards(tui, display) {
   /** @param {Row} r */
   function details(r) {
     return [
-      label(r.id),
+      r.id && `ID: ${label(r.id)}`,
       r.invocation && `run ${r.invocation}`,
-      r.notice && `notice ${label(r.notice)}`,
+      r.notice === 'enabled' ? 'notice on completion' : r.notice && `notice ${label(r.notice)}`,
       r.bytes != null && `${r.bytes} B`,
     ]
       .filter(Boolean)
@@ -90,7 +107,7 @@ module.exports = function cards(tui, display) {
       }
       const failures = rows.filter(row => mark(row.completion ?? {}) === '✗').length;
       const senders = names && [...new Set(names.map(label).filter(Boolean))].join(', ');
-      const title = [`${rows.length} process messages`, failures && `${failures} failed`, senders].filter(Boolean).join(' · ');
+      const title = [`${rows.length} messages`, failures && `${failures} with errors`, senders].filter(Boolean).join(' · ');
       return single(header(theme, failures ? '✗' : '↳', title));
     } catch {
       return single(theme.fg('dim', label(content)));
@@ -119,7 +136,7 @@ module.exports = function cards(tui, display) {
   /** @param {Row} value @param {boolean} poll @param {boolean} expanded @param {Theme} theme @param {string} [sender] */
   function collected(value, poll, expanded, theme, sender) {
     if (value.message) return message(/** @type {Row} */ (value.message), expanded, theme, sender);
-    if (value.event === 'closed') return header(theme, '○', 'Sender closed');
+    if (value.event === 'closed') return header(theme, '○', 'Sender unavailable');
     const rows = /** @type {Row[]} */ (value.results ?? []);
     const timeout = value.event === 'timeout';
     /** @type {string[]} */ const parts = timeout && !poll ? ['Wait timed out'] : [];
@@ -142,7 +159,7 @@ module.exports = function cards(tui, display) {
       }
       parts.push(`${done}/${rows.length} finished`);
       if (failed) {
-        parts.push(`${failed} failed`);
+        parts.push(`${failed} with errors`);
         icon = '✗';
       }
       if (stopped) {
@@ -170,7 +187,7 @@ module.exports = function cards(tui, display) {
   // Recognize it before taking a bounded preview of an ordinary diagnostic.
   /** @param {string} text */
   function failure(text) {
-    if (/^(Validation failed for tool |Invalid arguments for tool )/.test(text)) return 'Invalid arguments';
+    if (/^(Validation failed for tool |Invalid arguments for tool )/.test(text)) return 'Invalid tool input';
     if (/^(Rejected\b|Failed:)/.test(text) || / failed validation$/m.test(text)) return '';
     return label(text.slice(0, 256).split(/[\r\n]/, 1)[0]);
   }
@@ -261,12 +278,12 @@ module.exports = function cards(tui, display) {
             else {
               const launch = name === 'agent_run' || name === 'job_run';
               const task = label(args.label ?? args.description) || title;
-              const note = name === 'agent_run' ? args.notify === false && 'quiet' : args.notify && 'notify';
+              const note = name === 'agent_run' ? args.notify === false && 'no completion notice' : args.notify && 'notify when done';
               const ms = name === 'agent_run' ? Number(args.max_minutes) * 60000 : Number(args.timeoutSeconds) * 1000;
-              if (launch && ms) limit = theme.fg('muted', ` · ${elapsed(ms)} limit`);
+              if (launch && ms) limit = theme.fg('muted', ` · ${elapsed(ms)} limit${expanded && name === 'agent_run' ? ', then 1m to finish' : ''}`);
               const line = launch
-                ? [task, note, args.stdin && 'stdin', args.resume && `run ${value.invocation}`].filter(Boolean).join(' · ')
-                : `${name === 'send' && args.input === null ? 'Closed stdin' : title} · ${label(target) || label(value.id)}`;
+                ? [task, note, args.stdin && 'input open', args.resume && `run ${value.invocation}`].filter(Boolean).join(' · ')
+                : `${name === 'stop' ? 'Stop requested' : args.input === null ? 'Input closed' : 'Sent'} · ${label(target) || label(value.id)}`;
               summary = header(theme, launch ? '↗' : '✓', line) + (expanded ? limit + '\n' + details(value) : '');
             }
           } catch {

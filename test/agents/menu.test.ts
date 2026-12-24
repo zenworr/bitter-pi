@@ -84,9 +84,14 @@ describe('/agents', () => {
     expect(tui.requestRender).not.toHaveBeenCalled();
     key(down, enter);
     expect(text()).toContain('2m 0s, then 1m 0s to finish');
+    first.limit = 'time';
+    vi.advanceTimersByTime(1000);
+    expect(text()).toContain('Time warning');
+    expect(text()).not.toContain('Stop reason');
     Object.assign(first, { status: 'aborted', completedAt: 60000, limit: 'time', sessionFile: 'unread', settled: false });
     refresh();
     expect(text()).toContain('◷ timed out');
+    expect(text()).toMatch(/Stop reason +time limit reached/);
     expect(text()).not.toContain('Resume');
     first.settled = true;
     refresh();
@@ -466,7 +471,7 @@ describe('/agents', () => {
     const { key, text, refresh, done } = setup([run]);
     const hint = (width: number) => text(width).split('\n').at(-1);
     for (const width of [24, 30, 38, 50, 80]) {
-      expect(flat(empty.text(width))).toContain('No agent runs yet. Press Tab to open Profiles and start an agent.');
+      expect(flat(empty.text(width))).toContain('No agent runs yet. Press Tab to view Profiles.');
       expect(hint(width)).toMatch(/Esc/);
       expect(hint(width)).not.toContain('…');
     }

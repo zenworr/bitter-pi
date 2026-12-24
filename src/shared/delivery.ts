@@ -66,7 +66,7 @@ export function delivery(pi: ExtensionAPI, inbox: () => Inbox | undefined, root?
     } catch (error) {
       draft = undefined;
       paused = true;
-      root?.ctx.ui.notify(`Process messages pending: ${error}`, 'warning');
+      root?.ctx.ui.notify(`Messages are still queued. Pi could not add them to the conversation: ${error}`, 'warning');
     }
   }
   // message_end handlers run *before* persistence and may replace the message.
@@ -138,7 +138,7 @@ export function delivery(pi: ExtensionAPI, inbox: () => Inbox | undefined, root?
     // A veto emits no session_tree. Pi exposes waitForIdle only to commands,
     // which run before user input processing and add no conversation entry.
     pi.registerCommand(dispatch, {
-      description: 'Internal: deliver pending process messages when Pi is idle.',
+      description: 'Internal: deliver queued messages when Pi is idle.',
       async handler(_, ctx) {
         if (!waiting) return;
         await ctx.waitForIdle();

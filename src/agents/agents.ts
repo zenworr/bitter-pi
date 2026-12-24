@@ -190,7 +190,9 @@ export class Agents {
     if (depth > 1 && this.slots >= opts.maxConcurrent) throw Error(`Concurrent subagent limit reached (${opts.maxConcurrent}). Nested launches do not queue.`);
     if (live?.session) {
       if (live.session.sessionFile && !savesSession(p, owner, opts))
-        throw Error('Saving is now off for this agent. Start a new one, or run /reload in Pi, then resume this one without saving. Reloading stops running agents and jobs.');
+        throw Error('Transcript saving is now off. Existing files remain, and Pi may still save answers in the main session. '
+          + (owner ? 'Start a new agent. Nested agents cannot resume after a reload.'
+            : 'Start a new agent or run /reload in Pi before resuming. Reloading stops running agents and jobs.'));
       const capabilities = ({ tools, disallowedTools, extensions, skills, allowedSubagents, isolated, inheritContext }: Profile) =>
         JSON.stringify([tools, disallowedTools, extensions, skills, allowedSubagents, isolated, inheritContext]);
       if (capabilities(live.profile) !== capabilities(p)) throw Error('Agent permissions changed. Start a new agent.');

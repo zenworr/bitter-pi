@@ -180,7 +180,7 @@ it.each(['profile', 'settings'])('honors a new %s persistence opt-out without ch
   const file = t.saved().sessionFile!, original = read(file), dir = dirname(file), files = readdirSync(dir);
   if (source === 'profile') {
     t.profile('audit', 'model: [faux/reviewer]\ntools: read\nextensions: false\nskills: false\npersist_session: false');
-    await expect(t.agent('warm task', id)).rejects.toThrow(/saving is now off/i);
+    await expect(t.agent('warm task', id)).rejects.toThrow(/Transcript saving is now off.*may still save answers.*Reloading stops running agents and jobs/);
     expect(t.faux.state.callCount).toBe(1);
     expect(read(file)).toBe(original);
   } else writeFileSync(join(t.cwd, '.pi', 'subagents.json'), JSON.stringify({ rememberAgents: false }));

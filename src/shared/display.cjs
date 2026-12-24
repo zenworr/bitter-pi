@@ -80,7 +80,7 @@ module.exports = function display(tui) {
           try { return draw(text, theme, expanded, /** @type {Record<string, unknown>} */ (ctx.args ?? {})); }
           catch { /* Malformed tool result. */ }
         }
-        const reason = ctx.isError && validation(text) ? 'Invalid arguments' : clean(text.slice(0, expanded ? 4096 : 180));
+        const reason = ctx.isError && validation(text) ? 'Invalid tool input' : clean(text.slice(0, expanded ? 4096 : 180));
         const label = theme.fg(ctx.isError ? 'error' : 'dim', ctx.isError ? '✗ ' : '? ') + title;
         const body = label + (reason ? theme.fg('muted', ` · ${reason}`) : '');
         return expanded ? new Text(body, 0, 0) : single(body);

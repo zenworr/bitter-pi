@@ -241,8 +241,8 @@ async function inspect(ctx, c, events) {
             }
             rows.push(text);
           }
-          if (!items.length) rows.push(clip(theme.fg("muted", "No background jobs in this conversation branch")));
-          help = !items.length ? "Esc close" : compact ? "↑↓  Enter open  Esc close" : "↑↓ select  Enter open  Esc close";
+          if (!items.length) rows.push(clip(theme.fg("muted", w < 46 ? "No jobs on this branch" : "No background jobs in this conversation branch")));
+          help = !items.length ? "Esc close" : compact ? "↑↓ Enter open Esc close" : "↑↓ select  Enter open  Esc close";
           if (!compact && items.length > page) {
             const paged = help + "  PgUp/Dn page";
             if (visibleWidth(hint(paged)) <= w) help = paged;

@@ -46,6 +46,14 @@ async function fixture(...items) {
   return { view, items, warning, terminal, calls, change, draw, press };
 }
 
+test("the empty state and list controls fit in 24 columns", async () => {
+  const empty = await fixture();
+  assert.match(empty.draw(24), /No jobs on this branch\nEsc close/);
+  assert.match(empty.draw(), /No background jobs in this conversation branch/);
+  const active = await fixture(job("Build"));
+  assert.match(active.draw(24), /↑↓ Enter open Esc close/);
+});
+
 test("one row per job, active first; launch options are fixed and process stop requires confirmation", async t => {
   t.mock.method(Date, "now", () => 6000);
   const j = job("Compile", { kind: "javascript", wake: "enabled", output: "building…" });

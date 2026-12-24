@@ -860,9 +860,9 @@ test('process cards resolve agent and job names without putting them in tool con
   assert.equal(pending({ completionOf: [id, agent.id] }), '… Wait · Integration tests, auth-review');
   assert.equal(pending({ messageFrom: id }), '… Wait · Integration tests');
   for (const [name, args, expected] of [
-    ['send', { to: id, input: 'secret' }, '✓ Send · Integration tests'],
-    ['stop', { id }, '✓ Stop · Integration tests'],
-    ['stop', { id: agent.id }, '✓ Stop · auth-review'],
+    ['send', { to: id, input: 'secret' }, '✓ Sent · Integration tests'],
+    ['stop', { id }, '✓ Stop requested · Integration tests'],
+    ['stop', { id: agent.id }, '✓ Stop requested · auth-review'],
   ]) {
     const context = f.session.extensionRunner.createToolContext('sdk');
     const result = await tool(name).execute('sdk', args, undefined, undefined, context);
@@ -903,7 +903,7 @@ test('mail keeps the sending invocation’s name through resume, claim and batch
   f.respond(() => reply('Read.'));
   await f.session.prompt('Check.');
   assert.equal(draft.content, [first, second].map(row => JSON.stringify(row)).join('\n'));
-  assert.equal(draft.frame, '↳ 2 process messages · auth-review, docs');
+  assert.equal(draft.frame, '↳ 2 messages · auth-review, docs');
   const result = await claim;
   assert.deepEqual(result.structuredContent, { event: 'ready', message: first });
   assert.equal(contentText(result.content), JSON.stringify(result.structuredContent));
@@ -911,7 +911,7 @@ test('mail keeps the sending invocation’s name through resume, claim and batch
   const [rebuilt] = f.sm.getBranch().filter(mail);
   assert.equal(rebuilt.content, JSON.stringify(second));
   assert.equal(render(card(rebuilt)), '↳ docs: Question 3');
-  assert.match(render(card(rebuilt, true)), new RegExp(`Message from docs\\n${id} · run 2\\nQuestion 3`));
+  assert.match(render(card(rebuilt, true)), new RegExp(`Message from docs\\nID: ${id} · run 2\\nQuestion 3`));
   assert(!JSON.stringify(rebuilt.details).includes('auth-review'));
   const delivered = f.requests.at(-1).messages.findLast(m => m.role === 'user');
   assert.equal(contentText(delivered.content), rebuilt.content);

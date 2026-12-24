@@ -91,9 +91,10 @@ function details(ctx: Context, item: Item | undefined, settings: Settings, width
     rows.push(theme.bold('Current settings') + theme.fg('dim', ' · read-only'));
     for (const [k, v] of Object.entries(settings)) field(k, v);
     const paths = settingsPaths(ctx);
-    rows.push(theme.bold('Settings files'), theme.fg('muted', 'To change settings, create or change '
-      + (paths.length > 1 ? 'these files. Project settings (second file) override global settings.' : 'this file.')
-      + ' When no agents or jobs are running, run /reload in Pi to apply the changes.'));
+    rows.push(theme.bold('Settings files'), theme.fg('muted', (paths.length > 1
+      ? 'Set defaults in the first file. Use the second file to override them for this project.'
+      : 'Create or change this file to set defaults.')
+      + ' Run /reload in Pi to apply changes when no agents or jobs are running.'));
     for (const path of paths) rows.push(theme.fg('muted', clean(path)));
   } else if (!('status' in item)) {
     const { name, description, prompt, path, enabled, ...fields } = item;
@@ -111,8 +112,9 @@ function details(ctx: Context, item: Item | undefined, settings: Settings, width
     field('Run number', j.invocation);
     if (isLive(j)) field('Started by', j.owner && label(j.owner));
     field('Error', j.error);
-    const reason = j.stopReason ?? j.limit;
-    if (j.status !== 'completed') field('Stop reason', reason && (reasons[reason] ?? reason));
+    const reason = j.stopReason ?? (j.status === 'aborted' ? j.limit : undefined);
+    if (reason) field('Stop reason', reasons[reason] ?? reason);
+    else if (j.limit && active(j)) field('Time warning', '1 minute to finish after the warning');
     if (isLive(j)) {
       if (j.maxMinutes) field('Time limit', elapsed(j.maxMinutes * 60000) + ', then ' + elapsed(60000) + ' to finish');
       field('Last tool', j.lastTool);
@@ -206,7 +208,7 @@ export function pick(ctx: Context, app: API, actions: (item: Item) => string[],
     function list(width: number, now: number) {
       const rows: string[] = [];
       const pos = cursor[tab], count = tab ? profiles!.length : runs.length;
-      if (!count) return wrapTextWithAnsi(theme.fg('muted', tab ? 'No profiles available.' : 'No agent runs yet. Press Tab to open Profiles and start an agent.'), Math.max(2, width));
+      if (!count) return wrapTextWithAnsi(theme.fg('muted', tab ? 'No profiles available.' : 'No agent runs yet. Press Tab to view Profiles.'), Math.max(2, width));
       const start = clamp(pos - Math.floor(page / 2), count - page);
       let prev = -1;
       for (let i = start; i < Math.min(count, start + page); i++) {

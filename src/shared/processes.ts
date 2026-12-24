@@ -128,7 +128,7 @@ export class Processes {
     });
     const listener = address((from, input) => {
       this.root.box!.post({ id: from, depth: 0, anchor: sm.getLeafId() }, { input });
-    }, error => ctx.ui.notify(`Session socket: ${error}`, 'warning'));
+    }, error => ctx.ui.notify(`Other programs may not be able to send messages to this session: ${error}`, 'warning'));
     this.socket = listener?.path;
     for (const tool of this.tools(() => this.root, this.files)) pi.registerTool(tool);
     // A completion addressed to the idle main session can start its next turn.
