@@ -85,7 +85,7 @@ An OpenAI checkpoint contains encrypted conversation state. The extension also k
 
 If the provider returns an ordinary answer or reports a recoverable error such as overload or a timeout, Checkpoints asks Pi to summarize in text instead. In interactive sessions, the warning includes the provider’s reason when available. This fallback runs once per compaction. It doesn’t repeat the user’s task or run tools again. To request text directly, use `/compact` with instructions.
 
-The extra requests can cost money, even if the native request timed out. Pi may summarize the history and part of a long turn separately, and its normal retry settings apply. For an earlier encrypted checkpoint, Checkpoints first reuses saved text or asks the original model for a readable summary.
+The extra requests can cost money, even if the native request timed out. Pi may summarize the history and part of a long turn separately, and its normal retry settings apply. For an earlier encrypted checkpoint, Checkpoints first reuses saved text or requests a readable summary.
 
 If the request for readable text fails with a temporary provider or network error, Pi can keep working with the previous encrypted checkpoint. It must still be usable on the same model and branch, with room left in the context window. This applies at the automatic threshold and when the model calls `compact()`. The model can resume with a failure notice, without paying for the same attempt again. Pi skips further automatic threshold attempts for that checkpoint until the run ends or the window fills up. A new `compact()` request gets its own attempt.
 
@@ -99,7 +99,9 @@ The installed Claude Code provider handles signing. If it lacks signed compactio
 
 Keep Checkpoints enabled when reopening a session that uses an encrypted OpenAI checkpoint. Without the extension, Pi may see only a placeholder instead of the earlier conversation.
 
-If the next model can’t read the checkpoint and no text summary is available, Pi makes a separate request to the original model for one. That request requires access to the original provider, API, base URL and model. If it fails, Pi stops the chat or compaction. In interactive sessions, Checkpoints shows the provider’s error when available.
+If the next model can’t read the checkpoint and no text summary is available, Pi requests one using the original provider, API, base URL and requested model ID. If it fails, Pi stops the chat or compaction. In interactive sessions, Checkpoints shows the provider’s error when available.
+
+For OpenAI and Codex, the requested model ID doesn’t verify which model answered. Pi 1.11 can’t reliably distinguish an alias resolving to a specific version from a provider switching models. Checkpoints may save and replay a checkpoint or cache its text summary even when the response reports a different model ID.
 
 When a provider specifically rejects a checkpoint, Pi can retry the failed request once with a saved text summary. It won’t do this if the rejection could refer to other encrypted content in the request. Without a readable summary, Pi stops the request. Use `/tree` to resume from a point before the compaction.
 
