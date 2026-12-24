@@ -46,4 +46,8 @@ test("store_keys lists only current-branch keys and their JSON storage cost", as
   await check([]);
   append(entry({ ["__proto__"]: false }), entry([true]));
   await check([{ key: "__proto__", chars: 14 }, { key: "0", chars: 5 }]);
+
+  const cancelled = { get sessionManager() { throw Error("read the session after cancellation"); } };
+  await assert.rejects(tool.execute("id", {}, AbortSignal.abort(), undefined, cancelled), { name: "AbortError" });
+  assert.deepEqual(events, []);
 });

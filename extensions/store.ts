@@ -10,7 +10,8 @@ export default function (pi: ExtensionAPI) {
     parameters: Type.Object({}),
     outputSchema: Type.Array(Type.Object({ key: Type.String(), chars: Type.Integer() })),
     annotations: { readOnlyHint: true },
-    async execute(_call, _args, _signal, _update, ctx) {
+    async execute(_call, _args, signal, _update, ctx) {
+      signal?.throwIfAborted();
       // Walk back without copying the entire branch, then replay writes in commit order.
       const writes: CodemodeStoreEntryData[] = [];
       const session = ctx.sessionManager;
