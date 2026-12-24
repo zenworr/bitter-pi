@@ -2,6 +2,7 @@
 import asyncio
 import json
 import os
+import stat
 import time
 
 LINE = 1024 * 1024
@@ -135,16 +136,16 @@ class Access:
             grant = json.loads(state.read_text())
             until, token = grant['until'], grant['token']
             # The largest deadline timerfd accepts here is in 2242.
-            if not (until is None or type(until) in (int, float) and until < 2 ** 33) or \
+            if not (until is None or type(until) in (int, float) and time.time() < until < 2 ** 33) or \
                     not (token is None or type(token) is str):
                 raise TypeError
         except FileNotFoundError:
             return
         except (ValueError, KeyError, TypeError):
-            state.unlink()
-            return
-        if until is not None and not until > time.time():  # NaN is expired too.
-            state.unlink()
+            try:
+                state.unlink()
+            except OSError:
+                pass  # An invalid grant stays off even in a read-only directory.
             return
         self.grant = {'until': until, 'token': token}
         self.resumes = token is not None
@@ -205,6 +206,20 @@ class Access:
             if self.portal is portal:
                 self.stop(str(error) or type(error).__name__, keep=not isinstance(error, Refused))
 
+    def forget(self):
+        try:
+            self.state.unlink(missing_ok=True)
+        except PermissionError:
+            # The directory may be read-only while the grant itself is still writable.
+            fd = os.open(self.state, os.O_WRONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            try:
+                info = os.fstat(fd)
+                if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1:
+                    raise
+                os.ftruncate(fd, 0)
+            finally:
+                os.close(fd)
+
     def stop(self, reason, keep=False, resume=False):
         keep = keep and self.grant is not None
         self.resumes = resume and keep and self.grant['token'] is not None
@@ -226,7 +241,7 @@ class Access:
         if not keep:
             self.grant = self.until = None
             try:
-                self.state.unlink(missing_ok=True)
+                self.forget()
             except OSError as error:
                 reason += f', but the saved setting couldn’t be removed. It may turn on again next time. {error}'
         self.reason = reason

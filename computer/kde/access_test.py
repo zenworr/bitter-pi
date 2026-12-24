@@ -247,8 +247,26 @@ class Boundaries(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await reader.read(), b'')
         self.assertEqual(self.access.reason, 'Expired')
 
-    async def test_off_reports_a_grant_it_cannot_delete(self):
+    async def test_off_invalidates_a_writable_grant_in_a_read_only_directory(self):
         with patch.object(Path, 'unlink', side_effect=PermissionError('Denied')):
+            self.access.stop('Off')
+            self.assertEqual(self.access.reason, 'Off')
+            self.assertEqual(self.state.read_bytes(), b'')
+            reopened = Access(self.path, self.state, lambda: None, FakePortal)
+            self.assertIsNone(reopened.grant)
+
+    async def test_off_does_not_truncate_a_linked_file(self):
+        other = self.state.with_name('other')
+        other.hardlink_to(self.state)
+        saved = other.read_bytes()
+        with patch.object(Path, 'unlink', side_effect=PermissionError('Denied')):
+            self.access.stop('Off')
+        self.assertEqual(other.read_bytes(), saved)
+        self.assertIn('couldn’t be removed', self.access.reason)
+
+    async def test_off_reports_a_grant_it_cannot_delete(self):
+        with (patch.object(Path, 'unlink', side_effect=PermissionError('Denied')),
+              patch.object(os, 'open', side_effect=PermissionError('Read-only'))):
             self.access.stop('Off')
         self.assertIn('couldn’t be removed', self.access.reason)
         self.assertIsNone(self.access.grant)

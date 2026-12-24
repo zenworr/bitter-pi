@@ -102,11 +102,11 @@ async def test(root, address):
         assert 'result' in reply, reply
         return reply['result']
 
-    async def pixels(fd, node):
+    async def pixels(fd, node, *args):
         assert os.read(fd, 1) == b'' and node == 42
         frame = GdkPixbuf.Pixbuf.new(0, False, 8, 1200, 900)
         frame.fill(0x001122ff)
-        return frame
+        return capture.image(frame, *args)
 
     found = await request('capabilities')
     assert found['capture'] == {'available': True, 'sources': [{'source': 42, 'size': [800, 600], 'position': [10, 20]}]}

@@ -1,14 +1,20 @@
 """One frame per request from the ScreenCast session."""
-import asyncio
 import base64
+import json
 import os
+import sys
 
 import gi
 
 gi.require_version('GdkPixbuf', '2.0')
-from gi.repository import GdkPixbuf, GLib
+from gi.repository import GdkPixbuf, Gio, GLib
 
-from bus import DESKTOP, ROOT, SCREEN, pending
+if __name__ != '__main__':
+    import asyncio
+    from bus import DESKTOP, ROOT, SCREEN, pending
+
+    # Allow another capture during a stall without starting a process for every queued request.
+    slots = asyncio.Semaphore(2)
 
 
 async def capture(portal, check, source=None, region=None, size=None, format='png'):
@@ -18,17 +24,20 @@ async def capture(portal, check, source=None, region=None, size=None, format='pn
         raise ValueError(f'Expected a source from capabilities: {list(portal.streams)}')
     if format not in ('png', 'jpeg'):
         raise ValueError('format must be png or jpeg')
+    async with slots:
+        return await take_frame(portal, check, source, region, size, format)
+
+
+async def take_frame(portal, check, source, region, size, format):
     await check()
     reply, fds = await pending(portal.bus.call_with_unix_fd_list(
         DESKTOP, ROOT, SCREEN, 'OpenPipeWireRemote', GLib.Variant('(oa{sv})', (portal.session, {})),
         None, 0, -1, None))
     fd = fds.get(reply.unpack()[0])
     try:
-        pixels = await frame(fd, source)
+        data, view = await frame(fd, source, portal.streams[source]['size'], region, size, format)
     finally:
         os.close(fd)
-    # Encoding a large frame takes long enough to delay the Off button.
-    data, view = await asyncio.to_thread(image, pixels, portal.streams[source]['size'], region, size, format)
     # A layout change or lock ends the session, so this view cannot outlive its geometry.
     await check()
     return {'data': data, 'mimeType': 'image/' + format,
@@ -42,29 +51,34 @@ def rgb_pipeline(source):
                             'appsink name=sink wait-on-eos=false sync=false')
 
 
-def frame(fd, source):
-    return read_frame(rgb_pipeline(f'pipewiresrc fd={fd} path={source}'))
+async def frame(fd, source, logical, region, size, format):
+    # PipeWire can block even in set_state(NULL). A process lets Off stop it without
+    # waiting on GStreamer or closing a descriptor still in use by another thread.
+    launcher = Gio.SubprocessLauncher.new(Gio.SubprocessFlags.STDIN_PIPE | Gio.SubprocessFlags.STDOUT_PIPE)
+    launcher.take_fd(os.dup(fd), 3)
+    try:
+        process = launcher.spawnv([sys.executable, '-I', __file__, str(os.getpid())])
+    finally:
+        launcher.close()
+    try:
+        args = json.dumps([source, logical, region, size, format])
+        _, output, _ = await pending(process.communicate_utf8_async(args, None))
+    except BaseException:
+        process.force_exit()
+        raise
+    if not process.get_successful():
+        raise RuntimeError(output or 'Capture process stopped unexpectedly')
+    return json.loads(output)
 
 
-async def read_frame(pipeline):
+def read_frame(pipeline):
     gi.require_version('GstVideo', '1.0')
     from gi.repository import Gst, GstVideo
-    bus = pipeline.get_bus()
-    result = asyncio.get_running_loop().create_future()
-
-    def receive(bus, message):
-        if result.done():
-            return
-        if message.type == Gst.MessageType.ERROR:
-            result.set_exception(message.parse_error()[0])
-        elif message.type == Gst.MessageType.EOS:
-            result.set_result(None)
-
-    bus.add_signal_watch()
-    handler = bus.connect('message', receive)
     try:
         pipeline.set_state(Gst.State.PLAYING)
-        await result
+        message = pipeline.get_bus().timed_pop_filtered(Gst.CLOCK_TIME_NONE, Gst.MessageType.ERROR | Gst.MessageType.EOS)
+        if message.type == Gst.MessageType.ERROR:
+            raise message.parse_error()[0]
         sample = pipeline.get_by_name('sink').emit('try-pull-sample', 0)
         if sample is None:
             raise RuntimeError('End of stream before first frame')
@@ -79,8 +93,6 @@ async def read_frame(pipeline):
                                                info.width, info.height, stride)
     finally:
         pipeline.set_state(Gst.State.NULL)
-        bus.disconnect(handler)
-        bus.remove_signal_watch()
 
 
 def image(pixels, logical, region, size, format):
@@ -103,3 +115,22 @@ def image(pixels, logical, region, size, format):
     return base64.b64encode(data).decode(), {
         'frame': [w, h], 'pixels': [crop.get_width(), crop.get_height()],
         'logical': [x * width / w, y * height / h, cw * width / w, ch * height / h]}
+
+
+if __name__ == '__main__':
+    import ctypes
+    import signal
+
+    # Linux PR_SET_PDEATHSIG. Check for a parent exit before prctl took effect too.
+    if ctypes.CDLL(None).prctl(1, signal.SIGKILL, 0, 0, 0) or os.getppid() != int(sys.argv[1]):
+        sys.exit(1)
+    try:
+        source, logical, region, size, format = json.load(sys.stdin)
+        gi.require_version('Gst', '1.0')
+        from gi.repository import Gst
+        Gst.init(None)
+        pixels = read_frame(rgb_pipeline(f'pipewiresrc fd=3 path={int(source)}'))
+        json.dump(image(pixels, logical, region, size, format), sys.stdout)
+    except Exception as error:
+        sys.stdout.write(str(error))
+        sys.exit(1)
