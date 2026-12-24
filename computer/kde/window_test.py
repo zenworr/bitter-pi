@@ -31,6 +31,7 @@ import tray, window
 
 V, state = GLib.Variant, Path(os.environ['XDG_STATE_HOME']) / 'bitter-computer/grant'
 socket = Path(os.environ['XDG_RUNTIME_DIR']) / 'bitter-computer/control.sock'
+HELD = []  # The lock query, unanswered until startup() has checked the window.
 
 
 class Fake:
@@ -124,22 +125,22 @@ async def accessibility(win, service):
     assert 'Couldn’t' in win.a11y.get_label()
     service.enabled = False
     win.enable.emit('clicked')
-    await until(lambda: 'Accessibility is off' in win.a11y.get_label() and button('Enable accessibility'))
+    await until(lambda: win.a11y.get_label().startswith('Off. ') and button('Enable accessibility'))
     assert service.calls == ['read', 'read']
 
-    for ignored, text in (True, 'Couldn’t'), (False, 'Accessibility is on'):
+    for ignored, text in (True, 'Couldn’t'), (False, 'On. '):
         service.ignore = ignored
         service.calls.clear()
         win.enable.emit('clicked')
-        await until(lambda: text in win.a11y.get_label())
+        await until(lambda: win.a11y.get_label().startswith(text))
         assert service.calls == [('IsEnabled', True), 'read'], service.calls
         assert not win.access.grant and not Fake.tokens and not socket.exists() and not state.exists()
         if ignored:
-            assert button('Enable accessibility')
+            assert 'Off. ' in win.a11y.get_label() and button('Enable accessibility')
     assert not win.enable.get_visible()
     service.calls.clear()
     service.external(False)
-    await until(lambda: 'Accessibility is off' in win.a11y.get_label() and button('Enable accessibility'))
+    await until(lambda: win.a11y.get_label().startswith('Off. ') and button('Enable accessibility'))
 
 
 def uuid(n):
@@ -153,6 +154,24 @@ async def connect(method='input', **client):
     if method != 'capture':
         await reader.readline()
     return reader, writer
+
+
+async def startup(win):
+    """Focus starts on the header, which does nothing, and stays there when the switch becomes usable."""
+    async def resting(ready):
+        await until(lambda: win.access.ready == win.switch.get_sensitive() == ready and win.get_focus() is win.header)
+        await asyncio.sleep(.1)
+        assert win.get_focus() is win.header and win.body.get_vadjustment().get_value() == 0
+        assert not win.header.activate() and not win.access.grant and not win.access.portal
+
+    await until(lambda: HELD)
+    await resting(False)
+    await shot(win, 'startup')
+    HELD.pop().return_value(V('(b)', (False,)))
+    await resting(True)
+    win.child_focus(Gtk.DirectionType.TAB_FORWARD)
+    assert win.get_focus() is win.switch
+    win.header.grab_focus()
 
 
 async def agents(win):
@@ -200,6 +219,17 @@ async def agents(win):
     assert text(shown()[2])[:3] == ['Unknown client', 'Idle', '0 actions']
     assert win.get_width() == width, (win.get_width(), width)
 
+    # On a short screen the body scrolls instead of squeezing the list. Counters don't move it.
+    natural = win.list.measure(Gtk.Orientation.VERTICAL, win.list.get_width()).natural
+    assert win.scroller.get_height() == natural, (win.scroller.get_height(), natural)
+    screen = win.get_display().get_monitors().get_item(0).get_geometry().height
+    assert win.get_height() <= screen, (win.get_height(), screen)
+    scroll = win.body.get_vadjustment()
+    room = scroll.get_upper() - scroll.get_page_size()
+    assert room > 0 or screen > 600
+    scroll.set_value(room / 2)
+    position = scroll.get_value()
+
     # Work in flight stays active, finished work ages, and an unlimited grant still refreshes.
     until_, access.until = access.until, None
     monitor.rows[uuid(1)].last -= 240
@@ -208,6 +238,8 @@ async def agents(win):
     assert not shown()[0].has_css_class('active')
     assert text(shown()[1])[1::2] == ['Capturing screen', 'now'] and shown()[1].has_css_class('active')
     await asyncio.sleep(.1)  # Lay out the new text before drawing it.
+    assert scroll.get_value() == position, (scroll.get_value(), position)
+    scroll.set_value(0)
     await shot(win, 'agents-mixed')
     peer = next(iter(monitor.rows[uuid(1)].clients))
     peer.atspi = SimpleNamespace(listening=True)
@@ -243,7 +275,9 @@ async def agents(win):
 
     many = [await connect(id=uuid(n), name=f'Worker {n}', project='bitter-pi', host='dev') for n in range(10, 130)]
     await settle(123)
-    assert win.heading.get_label() == '123 agents connected' and win.scroller.get_height() == 168
+    row = shown()[0].measure(Gtk.Orientation.VERTICAL, -1).natural
+    assert win.heading.get_label() == '123 agents connected'
+    assert win.scroller.get_height() == max(168, row * 5 // 2), (win.scroller.get_height(), row)
     assert win.get_width() == width, (win.get_width(), width)
     await shot(win, 'agents-many')
     # Focusing a row outside the view scrolls to it.
@@ -287,6 +321,7 @@ async def drive(task, service):
     win, item = window.Window.last, tray.Tray.last
     bus = item.bus
     access = win.access
+    await startup(win)
     await until(lambda: access.ready and win.switch.get_sensitive())
     assert not socket.exists() and not state.exists() and not win.switch.get_active()
     # The taskbar needs the launcher and lemon on first show, before any access request.
@@ -300,12 +335,24 @@ async def drive(task, service):
     assert icon.read_bytes() == (app.HERE / 'icons/128.png').read_bytes()
     await accessibility(win, service)
     await asyncio.sleep(.3)
-    assert f'{window.DESKTOP} may ask which screens to share' in win.notice.get_label()
-    assert 'over SSH' in win.notice.get_label() and 'chat history' in win.notice.get_label()
+    assert win.prompt.get_mapped() and f'Desktop access above, {window.DESKTOP} may ask which screens to share' in win.prompt.get_label()
+    assert 'read text, type or click on other screens' in win.sharing.get_label()
+    assert win.status.get_label() == 'Off' and win.options.get_visible()
+    assert not any(widget.get_visible() for widget in (win.detail, win.change, win.agents, win.leaving))
+    privacy = ' '.join(label.get_label() for label in win.privacy if label.get_mapped())
+    assert 'over SSH' in privacy and 'AI provider' in privacy and 'chat history' in privacy
+    # The switch ends the row that starts with its label.
+    ok, bounds = win.switch.compute_bounds(win.header)
+    assert ok and (bounds.size.width, bounds.size.height) == (44, 26), (bounds.size.width, bounds.size.height)
+    assert bounds.origin.x + bounds.size.width == win.header.get_width() and win.get_width() == 328
+    assert win.switch.get_prev_sibling().get_label() == 'Desktop access'
     await shot(win, 'off')
     Fake.gate = asyncio.Event()
     win.switch.set_active(True)
     assert access.portal and win.switch.get_active() and not win.switch.get_state()
+    assert win.status.get_label() == 'Waiting for permission…' and not win.header.has_css_class('on')
+    assert win.detail.get_visible() and 'sharing dialog' in win.detail.get_label()
+    assert not any(widget.get_visible() for widget in (win.prompt, win.change, win.leaving))
     await asyncio.sleep(.3)
     await shot(win, 'waiting')
     Fake.gate.set()
@@ -315,19 +362,23 @@ async def drive(task, service):
     for devices, action in enumerate(('read text or use controls', 'type', 'click', 'type and click')):
         access.portal.devices = devices
         access.changed()
-        assert ('Relative motion' in win.detail.get_label()) == bool(devices & 2)
-        assert f'{window.DESKTOP} is sharing' in win.detail.get_label()
-        assert f'{action} in apps on any screen' in win.detail.get_label()
-        assert 'turn Desktop access off and back on' in win.notice.get_label()
-        assert 'disconnects everyone' in win.notice.get_label()
-        assert ('type' in win.detail.get_label()) == bool(devices & 1)
-        assert ('click' in win.detail.get_label()) == bool(devices & 2)
+        sharing = win.sharing.get_label()
+        assert ('Relative motion' in sharing) == bool(devices & 2)
+        assert f'{window.DESKTOP} is sharing 1 screen for screenshots.' in sharing
+        assert f'{action} on any screen' in sharing
+        assert ('type' in sharing) == bool(devices & 1)
+        assert ('click' in sharing) == bool(devices & 2)
+    assert not win.detail.get_visible() and win.leaving.get_visible() and win.header.has_css_class('on')
+    assert win.change.get_visible() and not win.change.get_expanded()
+    change = win.change.get_child().get_label()
+    assert 'Turn off Desktop access above' in change and 'disconnects everyone' in change
+    assert f'{window.DESKTOP}’s sharing dialog' in change
     access.portal.absolute_error = window.SCALED
     access.changed()
-    assert 'scaled GNOME displays' in win.detail.get_label()
+    assert 'A display is scaled' in win.sharing.get_label()
     access.portal.streams = {}
     access.changed()
-    assert 'No screens are shared' in win.detail.get_label() and 'any screen' in win.detail.get_label()
+    assert 'No screens are shared' in win.sharing.get_label() and 'any screen' in win.sharing.get_label()
     access.portal.streams, access.portal.absolute_error = Fake.streams, ''
     access.changed()
     assert 899 - 5 < access.until - time.time() <= 900
@@ -346,12 +397,15 @@ async def drive(task, service):
 
     # Lock and sleep suspend the original deadline. Waking while locked does not resume.
     deadline = access.until
+    scroll = win.body.get_vadjustment()
+    scroll.set_value(scroll.get_upper())
     def lock(on): FAKE.emit_signal(None, LOCK_PATH, LOCK, 'ActiveChanged', V('(b)', (on,)))
     def sleep(on): FAKE.emit_signal(None, '/org/freedesktop/login1', LOGIN + '.Manager', 'PrepareForSleep', V('(b)', (on,)))
     lock(True)
     await until(lambda: not access.portal)
     assert not socket.exists() and state.exists() and win.switch.get_active() and not win.switch.get_state()
     assert 'Access resumes automatically' in win.detail.get_label() and 'left' in win.detail.get_label()
+    assert win.detail.get_visible() and scroll.get_value() == 0
     # Nothing redraws a paused tooltip, so it must not count down.
     assert time.strftime('%c', time.localtime(deadline)) in item.detail and ' left' not in item.detail, item.detail
     await asyncio.sleep(.3)
@@ -383,6 +437,9 @@ async def drive(task, service):
     # The switch clears the grant. Refusal explains why it is off.
     win.switch.set_active(False)
     assert not state.exists() and not socket.exists() and not win.switch.get_active()
+    access.stop('Expired')
+    for text in win.detail.get_label(), item.detail:
+        assert 'Time limit reached' in text and 'Expired' not in text, text
     Fake.refuse = True
     win.duration.set_selected(5)
     win.switch.set_active(True)
@@ -443,10 +500,10 @@ async def main():
         state.parent.mkdir()
         state.write_text(json.dumps({'until': time.time() + 900, 'token': 'token'}))
     def reply(conn, sender, path, interface, method, args, invocation):
-        if broken and method == 'GetActive':
-            return invocation.return_dbus_error('org.example.Failed', 'no lock service')
-        invocation.return_value(V('(b)', (False,)) if method == 'GetActive' else
-                                V('(v)', (V('b', False),)) if method == 'Get' else None)
+        if method == 'GetActive':
+            return (invocation.return_dbus_error('org.example.Failed', 'no lock service') if broken
+                    else HELD.append(invocation))
+        invocation.return_value(V('(v)', (V('b', False),)) if method == 'Get' else None)
     for path, name, body in ((LOCK_PATH, LOCK, '<method name="GetActive"><arg type="b" direction="out"/></method>'),
             ('/org/freedesktop/login1', PROPS, '<method name="Get"><arg type="s" direction="in"/><arg type="s" direction="in"/><arg type="v" direction="out"/></method>'),
             ('/StatusNotifierWatcher', tray.WATCHER, '<method name="RegisterStatusNotifierItem"><arg type="s" direction="in"/></method>')):
@@ -460,6 +517,7 @@ with asyncio.Runner(loop_factory=lambda: gi.events.GLibEventLoop(GLib.MainContex
     runner.run(main())
 '''
 
+# GNOME also covers a short screen.
 for desktop, case in ('KDE', 'normal'), ('ubuntu:GNOME', 'normal'), ('KDE', 'unwatched'), ('KDE', 'unwatched-off'):
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
@@ -467,8 +525,9 @@ for desktop, case in ('KDE', 'normal'), ('ubuntu:GNOME', 'normal'), ('KDE', 'unw
         config.write_text(f'''<busconfig><listen>unix:tmpdir={root}</listen>
           <policy context="default"><allow user="*"/><allow own="*"/>
           <allow send_destination="*"/><allow receive_sender="*"/></policy></busconfig>''')
+        height = 600 if 'GNOME' in desktop else 768
         ready, display = os.pipe()
-        server = subprocess.Popen(['Xvfb', '-displayfd', str(display), '-screen', '0', '1024x768x24', '-nolisten', 'tcp'],
+        server = subprocess.Popen(['Xvfb', '-displayfd', str(display), '-screen', '0', f'1024x{height}x24', '-nolisten', 'tcp'],
                                   pass_fds=[display], stderr=subprocess.DEVNULL)
         os.close(display)
         daemon = subprocess.Popen(['dbus-daemon', '--config-file=' + str(config), '--nofork', '--print-address=1'],

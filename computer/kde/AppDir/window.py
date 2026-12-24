@@ -14,14 +14,15 @@ HERE = Path(__file__).resolve().parent
 MINUTES = (5, 15, 60, 240, 960, None)
 LABELS = ['5 minutes', '15 minutes', '1 hour', '4 hours', '16 hours', 'Indefinitely', 'Custom hours']
 DESKTOP = 'GNOME' if GNOME else 'KDE' if 'KDE' in os.environ.get('XDG_CURRENT_DESKTOP', '').split(':') else 'your desktop'
-NOTICE = ('Any program connected to Bitter Computer can use these permissions, even over SSH. '
-          'Pi can send screenshots and app text to your AI provider. They may stay in chat history.')
+PRIVACY = ('Any program connected to Bitter Computer can use this access, including over SSH.',
+           'Pi can send screenshots and app text to your AI provider. They may stay in chat history.')
 CSS = '''
 .bitter-header { background: #0c332a; color: #faf9ea; padding: 5px 18px 13px 3px; }
 .bitter-brand { background: url("BRAND_URI") no-repeat left center; background-size: 182px 55px; }
-.bitter-header .state { font-variant-numeric: tabular-nums; }
+.bitter-title { font-size: 11.25pt; font-weight: 600; }
+.bitter-header .state { font-size: 9.75pt; line-height: 13.5pt; font-variant-numeric: tabular-nums; }
 .bitter-header.on .state { color: #bafb81; }
-.bitter-header switch { min-width: 38px; min-height: 20px; padding: 3px; border: 0; border-radius: 20px;
+.bitter-header switch { min-width: 38px; min-height: 20px; padding: 3px 2px; border: 0; border-radius: 20px;
                         background: #78918a; box-shadow: none; }
 .bitter-header switch slider { min-width: 20px; min-height: 20px; margin: 0; border: 0; border-radius: 50%;
                                background: white; box-shadow: none; }
@@ -29,15 +30,25 @@ CSS = '''
 .bitter-header switch:checked slider { background: #0c332a; }
 .bitter-header switch image { opacity: 0; }
 .bitter-header switch:focus-visible { outline: 2px solid #bafb81; outline-offset: 3px; }
-.bitter-title { font-weight: 600; }
-.bitter-body { background: #12241e; color: #faf9ea; padding: 14px 18px 18px; }
+.bitter-scroll { background: #12241e; }
+.bitter-scroll > scrollbar { background: #12241e; border: 0; }
+.bitter-scroll > scrollbar slider { background: #78918a; min-width: 5px; border: 3px solid #12241e; }
+.bitter-header:focus-visible { outline: 2px solid #bafb81; outline-offset: -3px; }
+.bitter-body button:focus-visible, .bitter-body spinbutton:focus-within { outline: 2px solid #bafb81; outline-offset: 2px; }
+.bitter-body { background: #12241e; color: #faf9ea; padding: 14px 18px; }
 .bitter-body label { line-height: 1.35; }
-.bitter-body > label { font-size: 9.75pt; line-height: 13.5pt; }
+.bitter-body .text { font-size: 9.75pt; line-height: 13.5pt; }
+.bitter-body .muted { color: #afc5bb; font-size: 9pt; line-height: 12pt; }
+.bitter-body .heading { font-size: 10.5pt; font-weight: 600; }
+.bitter-section { border-top: 1px solid #355047; padding-top: 10px; }
+.bitter-section expander-widget title { color: #bafb81; }
+.bitter-section expander-widget:focus:focus-visible > box > title { outline: 2px solid #bafb81; outline-offset: 2px; }
+.bitter-section button { min-height: 0; padding: 3px 10px; }
 .bitter-body button, .bitter-body spinbutton { background: #19382e; color: #faf9ea; border: 1px solid #557268;
                                              border-radius: 6px; box-shadow: none; text-shadow: none; }
 .bitter-body button:hover { background: #255142; }
 .bitter-body button:active { background: #0c332a; }
-.bitter-agents .heading { font-size: 10.5pt; font-weight: 600; margin-bottom: 8px; }
+.bitter-agents .heading { margin-bottom: 8px; }
 .bitter-agents:focus:focus-visible { outline: 2px solid #bafb81; outline-offset: 4px; }
 .bitter-agents .footer { color: #afc5bb; font-size: 9pt; margin-top: 8px; }
 .bitter-agent { border-top: 1px solid #355047; padding: 8px 0; }
@@ -68,14 +79,20 @@ def ago(seconds):
     return f'{seconds // size}{unit} ago'
 
 
-def notice(access):
-    if not access.server:
-        prompt = '' if access.portal or access.grant else (
-            f'When you turn on Desktop access, {DESKTOP} may ask which screens to share. ')
-        return (prompt + 'Only shared screens appear in screenshots. Agents may still read text, type or click '
-                'in apps on other screens. ' + NOTICE)
-    return ('To change what you share, turn Desktop access off and back on. This disconnects everyone.\n\n'
-            + NOTICE)
+def text(label=''):
+    return Gtk.Label(label=label, xalign=0, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR, max_width_chars=44,
+                     css_classes=['text'])
+
+
+def section(title, *children):
+    """Group controls and text under a heading."""
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, accessible_role=Gtk.AccessibleRole.GROUP,
+                  css_classes=['bitter-section'])
+    heading = Gtk.Label(label=title, xalign=0, wrap=True, css_classes=['heading'])
+    box.update_relation([Gtk.AccessibleRelation.LABELLED_BY], [Gtk.AccessibleList.new_from_list([heading])])
+    for widget in (heading, *children):
+        box.append(widget)
+    return box
 
 
 def describe(access, now=None):
@@ -98,17 +115,19 @@ def describe(access, now=None):
         screens = (f'{desktop} is sharing {count} screen' + 's' * (count != 1) + ' for screenshots.'
                    if count else 'No screens are shared for screenshots.')
         action = ('may still read text or use controls', 'can type', 'can click', 'can type and click')
-        detail = f'{screens} Agents {action[portal.devices & 3]} in apps on any screen.'
+        detail = f'{screens}\nAgents {action[portal.devices & 3]} on any screen.'
         if portal.devices & 2 and portal.absolute_error:
-            detail += (' On scaled GNOME displays, agents can move the pointer by a distance, not to a screen position.'
-                       if portal.absolute_error == SCALED else f' {portal.absolute_error}')
+            detail += ('\nA display is scaled, so agents can move the pointer by a distance, not to a set position on any screen.'
+                       if portal.absolute_error == SCALED else f'\n{portal.absolute_error}')
         return True, status, detail
     if portal:
         return False, 'Waiting for permission…', f'If {DESKTOP} opens a sharing dialog, choose what to share there.'
     if access.grant:
         reason = access.reason or 'Not connected'
         return False, f'Paused · {reason}', rest + (' Access resumes automatically.' if access.resumes and access.ready else '')
-    return False, 'Off', '' if access.reason in ('', 'Off') else access.reason
+    if access.reason == 'Expired':
+        return False, 'Off', 'Time limit reached. Turn on Desktop access to share again.'
+    return False, 'Off', '' if access.reason in ('', 'Off') else access.reason.replace('Expired.', 'Time limit reached.', 1)
 
 
 class Agent(Gtk.Grid):
@@ -157,7 +176,7 @@ class Window(Gtk.ApplicationWindow):
     def __init__(self, app, access, quit):
         super().__init__(application=app, title='Bitter Computer', resizable=False, default_width=328)
         self.access = access
-        self.timer = self.refreshing = None
+        self.timer = self.refreshing = self.shown = None
         css = Gtk.CssProvider()
         css.load_from_string(CSS.replace('BRAND_URI', (HERE / 'bitter-pi.svg').as_uri()))
         Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), css,
@@ -165,22 +184,33 @@ class Window(Gtk.ApplicationWindow):
         page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         self.set_child(page)
 
-        self.header = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, css_classes=['bitter-header'])
+        self.header = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, focusable=True,
+                              accessible_role=Gtk.AccessibleRole.GROUP, css_classes=['bitter-header'])
+        self.header.update_property([Gtk.AccessibleProperty.LABEL], ['Bitter Computer'])
         page.append(self.header)
-        top = Gtk.Box(height_request=55, css_classes=['bitter-brand'])
-        self.header.append(top)
-        self.switch = Gtk.Switch(valign=Gtk.Align.CENTER, halign=Gtk.Align.END, hexpand=True)
+        # Until the lock watcher is ready, GTK would otherwise give initial focus to Quit.
+        self.set_focus(self.header)
+        self.header.append(Gtk.Box(height_request=55, css_classes=['bitter-brand']))
+        self.switch = Gtk.Switch(valign=Gtk.Align.CENTER)
         self.switch.update_property([Gtk.AccessibleProperty.LABEL], ['Desktop access'])
         self.handler = self.switch.connect('state-set', self.toggled)
-        top.append(self.switch)
-        line = Gtk.Box(spacing=4, margin_start=15)
+        line = Gtk.Box(spacing=8, height_request=26, margin_top=4, margin_start=15)
+        line.append(Gtk.Label(label='Desktop access', xalign=0, hexpand=True, wrap=True, mnemonic_widget=self.switch,
+                              css_classes=['bitter-title']))
+        line.append(self.switch)
         self.header.append(line)
-        line.append(Gtk.Label(label='Desktop access:', valign=Gtk.Align.START, css_classes=['bitter-title']))
-        self.status = Gtk.Label(xalign=0, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR, css_classes=['state'])
-        line.append(self.status)
+        self.status = Gtk.Label(xalign=0, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR, margin_start=15,
+                                css_classes=['state'])
+        self.switch.update_relation([Gtk.AccessibleRelation.DESCRIBED_BY], [Gtk.AccessibleList.new_from_list([self.status])])
+        self.header.append(self.status)
 
-        body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, css_classes=['bitter-body'])
-        page.append(body)
+        body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, css_classes=['bitter-body'])
+        # On short screens the body scrolls, so the switch stays in view.
+        self.body = Gtk.ScrolledWindow(child=body, hscrollbar_policy=Gtk.PolicyType.NEVER, overlay_scrolling=False,
+                                       propagate_natural_height=True, css_classes=['bitter-scroll'])
+        # The default policy would shrink the agent list to its minimum height when the body overflows.
+        self.body.get_child().set_vscroll_policy(Gtk.ScrollablePolicy.NATURAL)
+        page.append(self.body)
         self.agents = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, focusable=True,
                               accessible_role=Gtk.AccessibleRole.GROUP, css_classes=['bitter-agents'])
         self.heading = Gtk.Label(xalign=0, css_classes=['heading'])
@@ -189,23 +219,29 @@ class Window(Gtk.ApplicationWindow):
         self.list = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         self.scroller = Gtk.ScrolledWindow(child=self.list, hscrollbar_policy=Gtk.PolicyType.NEVER,
                                            propagate_natural_height=True)
-        self.footer = Gtk.Label(label='Names aren’t verified. Agents can reconnect.', xalign=0, css_classes=['footer'])
+        self.footer = Gtk.Label(label='Names aren’t verified. Agents can reconnect.', xalign=0, wrap=True,
+                                css_classes=['footer'])
         for widget in (self.heading, self.scroller, self.footer):
             self.agents.append(widget)
         access.monitor.changed = self.monitor_changed
-        self.detail = Gtk.Label(xalign=0, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR, max_width_chars=44)
+        self.detail, self.sharing, self.a11y = text(), text(), text()
+        self.prompt = text(f'When you turn on Desktop access above, {DESKTOP} may ask which screens to share.')
         self.reconnect = Gtk.Button(label='Reconnect')
         self.reconnect.connect('clicked', lambda *_: access.resume())
         # Desktop-wide AT-SPI is independent of the screen share. Only a local button requests a change.
         self.bus = app.get_dbus_connection()
-        self.a11y = Gtk.Label(xalign=0, wrap=True, max_width_chars=44)
-        self.enable = Gtk.Button(visible=False)
+        self.enable = Gtk.Button(visible=False, halign=Gtk.Align.START)
         self.enable.connect('clicked', lambda *_: self.check_accessibility(enable=self.listed is False))
         self.listed = self.checking = None
         self.bus.signal_subscribe('org.a11y.Bus', PROPS, 'PropertiesChanged', '/org/a11y/bus', 'org.a11y.Status',
                                   0, lambda *_: self.check_accessibility())
         self.connect('map', lambda *_: self.check_accessibility())
-        self.notice = Gtk.Label(xalign=0, wrap=True, max_width_chars=44)
+        change = text('Turn off Desktop access above. This disconnects everyone. '
+                      f'Turn it back on, then choose screens in {DESKTOP}’s sharing dialog if it appears.')
+        change.set_margin_top(6)
+        self.change = Gtk.Expander(label='How to change screens', child=change)
+        self.change.get_label_widget().add_css_class('text')
+        self.privacy = [text(line) for line in PRIVACY]
         self.options = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         self.duration = Gtk.DropDown.new_from_strings(LABELS)
         self.duration.set_selected(1)
@@ -216,12 +252,20 @@ class Window(Gtk.ApplicationWindow):
         self.hours.update_property([Gtk.AccessibleProperty.LABEL], ['Hours'])
         self.duration.connect('notify::selected',
                               lambda *_: self.hours.set_visible(self.duration.get_selected() == len(MINUTES)))
-        label = Gtk.Label(label='Allow access for', xalign=0, mnemonic_widget=self.duration, css_classes=['bitter-title'])
+        label = Gtk.Label(label='Allow access for', xalign=0, mnemonic_widget=self.duration, css_classes=['heading'])
         for widget in (label, self.duration, self.hours):
             self.options.append(widget)
-        leave = Gtk.Button(label='Quit', halign=Gtk.Align.END)
-        leave.connect('clicked', lambda *_: quit())
-        for widget in (self.agents, self.detail, self.reconnect, self.a11y, self.enable, self.notice, self.options, leave):
+        self.leaving = text('Quit disconnects everyone. Access can resume when you reopen the app.')
+        self.leaving.add_css_class('muted')
+        button = Gtk.Button(label='Quit', halign=Gtk.Align.END, valign=Gtk.Align.END, hexpand=True)
+        button.connect('clicked', lambda *_: quit())
+        leave = Gtk.Box(spacing=12)
+        leave.append(self.leaving)
+        leave.append(button)
+        for widget in (self.agents, self.detail, self.reconnect, self.options,
+                       section('Screen sharing', self.prompt, self.sharing, self.change),
+                       section('Accessibility', self.a11y, self.enable),
+                       section('Privacy', *self.privacy), leave):
             body.append(widget)
         # Count down only while somebody can see it.
         self.connect('map', lambda *_: self.render())
@@ -241,13 +285,13 @@ class Window(Gtk.ApplicationWindow):
         except GLib.Error:
             self.listed = None
         if self.listed:
-            message = 'Accessibility is on. During sharing, agents may read text and use controls across your desktop.'
+            message = 'On. During sharing, agents may read text and use controls across your desktop.'
         elif self.listed is False:
             message = ('Couldn’t enable accessibility. ' if enable else '') + (
-                'Accessibility is off. Turning it on can let agents read text and use controls in more apps. '
+                'Off. Turning it on can let agents read text and use controls in more apps. '
                 'It stays on after sharing stops.')
         else:
-            message = ('Couldn’t check accessibility. Review your desktop’s accessibility settings, then choose Check again. '
+            message = ('Couldn’t check. Review your desktop’s accessibility settings, then choose Check again. '
                        'Screenshots and input work separately.')
         self.a11y.set_label(message)
         self.enable.set_label('Enable accessibility' if self.listed is False else 'Check again')
@@ -269,22 +313,34 @@ class Window(Gtk.ApplicationWindow):
     def render(self):
         on, status, detail = describe(self.access, time.time())
         requested = bool(self.access.portal or self.access.grant)
-        if self.notice.get_label() != (warning := notice(self.access)):
-            self.notice.set_label(warning)
+        # Show the top after a state change, but keep the scroll position while times and counts update.
+        shown = on, bool(self.access.portal), bool(self.access.grant), self.access.reason
+        if self.shown != shown:
+            self.shown = shown
+            self.body.get_vadjustment().set_value(0)
         self.status.set_label(status)
-        self.detail.set_label(detail)
-        self.detail.set_visible(bool(detail))
+        self.detail.set_label('' if on else detail)
+        self.detail.set_visible(bool(detail) and not on)
+        self.prompt.set_visible(not requested and self.access.ready)
+        self.sharing.set_label(detail if on else 'Only shared screens appear in screenshots. '
+                               'Agents may still read text, type or click on other screens.')
+        self.change.set_visible(on)
         (self.header.add_css_class if on else self.header.remove_css_class)('on')
         with self.switch.handler_block(self.handler):
             self.switch.set_active(requested)
             self.switch.set_state(on)
         self.switch.set_sensitive(self.access.ready or requested)
+        self.leaving.set_visible(bool(self.access.grant))
         self.options.set_visible(self.access.ready and not requested)
         self.reconnect.set_visible(bool(self.access.grant and not self.access.portal and not self.access.resumes and self.access.ready))
         if self.timer:
             GLib.source_remove(self.timer)
             self.timer = None
         self.agents.set_visible(on)
+        # Leave 80 pixels for the title bar and desktop panels.
+        screen = min((monitor.get_geometry().height for monitor in self.get_display().get_monitors()), default=768)
+        header = self.header.measure(Gtk.Orientation.VERTICAL, 328).natural
+        self.body.set_max_content_height(max(160, screen - header - 80))
         self.refresh()
 
     def monitor_changed(self):
@@ -317,7 +373,11 @@ class Window(Gtk.ApplicationWindow):
             self.rows[row].update(now)
         self.heading.set_label(f'{len(current) or "No"} agent' + 's' * (len(current) != 1) + ' connected')
         # Cut a row in half when there are more, so the list looks scrollable.
-        self.scroller.set_max_content_height(168 if len(current) > 3 else 201)
+        if len(current) > 3:
+            row_height = self.list.get_first_child().measure(Gtk.Orientation.VERTICAL, -1).natural
+            self.scroller.set_max_content_height(max(168, row_height * 5 // 2))
+        else:
+            self.scroller.set_max_content_height(-1)
         self.scroller.set_visible(bool(current))
         self.footer.set_visible(bool(current))
         counting = (self.access.portal or self.access.grant) and self.access.until is not None
