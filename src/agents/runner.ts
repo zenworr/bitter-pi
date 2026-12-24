@@ -9,6 +9,7 @@ import { inherited } from './prompt.ts';
 import { scope } from './scope.ts';
 import { ancestors } from '../shared/branch.ts';
 import { inChild } from '../shared/children.ts';
+import { cancel, later } from '../jobs/timer.cjs';
 import type { ChildOptions, Job } from './types.ts';
 
 const closed = new WeakSet<AgentSession>();
@@ -218,16 +219,21 @@ async function drive(o: ChildOptions, task: string, hooks: Hooks) {
     : await inChild(() => open(o, hooks));
   if (!fresh) ready(job, session, hooks);
   signal.throwIfAborted();
-  let grace: NodeJS.Timeout | undefined, clock: NodeJS.Timeout | undefined;
+  const box = job.lineage.box;
+  let grace: NodeJS.Timeout | undefined, clock: ReturnType<typeof later> | undefined;
+  let warning: Parameters<AgentSession['sendCustomMessage']>[0] | undefined;
   let delta = '', progress = '';
   let answer: string | undefined;
-  if (job.maxMinutes) clock = setTimeout(() => {
+  if (job.maxMinutes) clock = later(() => {
     if (signal.aborted) return;
     job.limit = 'time';
-    session.agent.steer({ role: 'custom', customType: 'subagent-time-limit', display: true, timestamp: Date.now(),
-      content: 'Your time limit has been reached. This run will stop in one minute.' });
+    const message = { customType: 'subagent-time-limit', display: true,
+      content: 'Your time limit has been reached. This run will stop in one minute.' };
+    // Between turns a lead waiting for delegates has no active steering loop.
+    if (box?.changed) { warning = message; box.changed(); }
+    else session.agent.steer({ role: 'custom', timestamp: Date.now(), ...message });
     grace = setTimeout(() => job.controller.abort(), 60_000).unref();
-  }, Math.min(job.maxMinutes * 60_000, 2 ** 31 - 1)).unref();
+  }, Math.round(job.maxMinutes * 60_000));
   let selected = session.model, physical = selected;
   function meter() {
     const entries = appended();
@@ -318,9 +324,9 @@ async function drive(o: ChildOptions, task: string, hooks: Hooks) {
     await session.prompt(prefix + limit + task, { expandPromptTemplates: false });
     // An agent remains an address while its delegates settle. Mail, including
     // a question from a child, can resume the conversation before they finish.
-    const box = job.lineage.box;
     while (box && !signal.aborted && !job.error) {
-      const message = job.delivery?.propose();
+      const message = warning ?? job.delivery?.propose();
+      warning = undefined;
       if (message) {
         await session.sendCustomMessage(message, { triggerTurn: true });
         continue;
@@ -336,7 +342,7 @@ async function drive(o: ChildOptions, task: string, hooks: Hooks) {
       else job.error = 'Agent ended without a final answer.';
     }
   } finally {
-    off(); clearTimeout(clock); clearTimeout(grace);
+    off(); cancel(clock); clearTimeout(grace);
     // The logical stop freezes the answer, not the cost of a late tool result.
     meter();
     if (!job.abandoned && !job.result) partial();

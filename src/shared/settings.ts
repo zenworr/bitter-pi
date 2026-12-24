@@ -18,12 +18,12 @@ export function settings(cwd: string, trusted: boolean): Settings {
   const project = trusted ? json(join(cwd, '.pi', 'subagents.json')) : {};
   // An invalid project value must not erase a valid global limit.
   const get = <T>(key: keyof Settings, parse: (value: unknown) => T) => parse(project[key]) ?? parse(global[key]);
-  const integer = (key: keyof Settings, min: number, max: number, fallback: number) => get(key, value =>
-    typeof value === 'number' && Number.isInteger(value) && value >= min && value <= max ? value : undefined) ?? fallback;
+  const integer = (key: keyof Settings, min: number, fallback: number) => get(key, value =>
+    typeof value === 'number' && Number.isSafeInteger(value) && value >= min ? value : undefined) ?? fallback;
   return {
-    maxConcurrent: integer('maxConcurrent', 1, 1024, defaultMaxConcurrent),
-    maxSubagentDepth: integer('maxSubagentDepth', 0, 16, 2),
-    headlessWaitMinutes: integer('headlessWaitMinutes', 0, 1440, 0),
+    maxConcurrent: integer('maxConcurrent', 1, defaultMaxConcurrent),
+    maxSubagentDepth: integer('maxSubagentDepth', 0, 2),
+    headlessWaitMinutes: integer('headlessWaitMinutes', 0, 0),
     widgetMode: get('widgetMode', v => v === 'all' || v === 'off' ? v : undefined) ?? 'all',
     rememberAgents: get('rememberAgents', flag) ?? true,
     showModel: get('showModel', flag) ?? false,

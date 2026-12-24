@@ -3,6 +3,7 @@ import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { captureHistory, historyFiles } from './history.ts';
 import { profiles, settings, select, choose } from './profiles.ts';
 import { add } from '../shared/usage.ts';
+import { cancel, later } from '../jobs/timer.cjs';
 import { errorText, isLive, preview, Records, resumable, summary, type Charge } from './records.ts';
 import { launchTurns, type Lineage, type ProgramAgents } from '../shared/children.ts';
 import { agentHistory, current, launch } from './controls.ts';
@@ -24,7 +25,7 @@ export class Agents {
   ctx?: Context;
   hub!: Processes;
   private active = new Set<Job>();
-  private deadline?: NodeJS.Timeout;
+  private deadline?: ReturnType<typeof later>;
   cwd = process.cwd();
   settings = settings(this.cwd, false);
   registry = profiles(this.cwd, false);
@@ -413,16 +414,16 @@ export class Agents {
   settled() {
     // A standalone compact settles a run before its continuation.
     if (this.deadline && this.headless()) return;
-    clearTimeout(this.deadline);
+    cancel(this.deadline);
     this.deadline = undefined;
   }
   async drain() {
     const box = this.hub.root.box!;
     const minutes = this.settings.headlessWaitMinutes;
     while (!this.closing && !box.first() && this.headless()) {
-      if (minutes) this.deadline ??= setTimeout(() => {
+      if (minutes) this.deadline ??= later(() => {
         for (const j of this.running('headless')) this.stop(j, 'session_end');
-      }, minutes * 60_000);
+      }, minutes * 60_000, true);
       const next = Promise.withResolvers<void>();
       box.changed = next.resolve;
       await next.promise;
@@ -462,7 +463,7 @@ export class Agents {
   async close() {
     if (this.closing) return;
     this.closing = true;
-    clearTimeout(this.deadline);
+    cancel(this.deadline);
     this.hub?.root.box?.changed?.();
     for (const j of this.running()) this.stop(j, 'session_end');
     await this.waitForAll();

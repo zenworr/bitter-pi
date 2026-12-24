@@ -70,6 +70,15 @@ test('rebind replaces the old claim and reads only valid, trusted project limits
   assert.equal(process.env[variable], '257');
   project(1025);
   session.start('next', true);
+  assert.equal(process.env[variable], '1026');
+  project(Number.MAX_SAFE_INTEGER);
+  session.start('next', true);
+  const release = claimWorker();
+  t.after(release);
+  assert.equal(process.env[variable], '9007199254740993');
+  release();
+  project(2 ** 53);
+  session.start('next', true);
   assert.equal(process.env[variable], '3');
   session.stop();
   const handlers = {};

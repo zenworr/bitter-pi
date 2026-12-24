@@ -140,7 +140,7 @@ it('does not promote a complete answer when cancelled during compaction before t
   expect(r.result).toBeUndefined();
 });
 
-it('drops a queued time warning when the last delegate finishes during grace', async () => {
+it('wakes a waiting lead for its time warning without queuing it again on resume', async () => {
   const t = await setup();
   t.profile('audit', 'extensions: false\nallowed_subagents: leaf');
   t.profile('leaf', 'extensions: false');
@@ -157,12 +157,19 @@ it('drops a queued time warning when the last delegate finishes during grace', a
       await vi.advanceTimersByTimeAsync(60_000);
       return fauxAssistantMessage('child');
     },
-    ctx => fauxAssistantMessage(JSON.stringify(ctx.messages).includes('time limit has been reached') ? 'leaked' : 'fresh'),
+    ctx => fauxAssistantMessage(!current().settled && JSON.stringify(ctx.messages.at(-1)).includes('time limit has been reached')
+      ? 'wrap up' : 'missed'),
+    ctx => {
+      const history = JSON.stringify(ctx.messages);
+      return fauxAssistantMessage(history.match(/time limit has been reached/g)?.length === 1 &&
+        JSON.stringify(ctx.messages.at(-1)).includes('no deadline') ? 'fresh' : 'leaked');
+    },
   ]);
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   try {
     const r = await runAgent(t.parent, { subagent_type: 'audit', description: 'review', prompt: 'first', max_minutes: 1 });
-    expect(r).toMatchObject({ state: 'completed', limit: 'time' });
+    expect(r).toMatchObject({ state: 'completed', limit: 'time', earlierAnswers: ['parent'], result: 'wrap up' });
+    expect(t.saved().earlierAnswers).toEqual(['parent']);
     expect(await t.agent('no deadline', r.id)).toMatchObject({ result: 'fresh' });
   } finally { gate.resolve(); vi.useRealTimers(); }
 });
@@ -179,6 +186,53 @@ it('keeps the only copy of a memory-only child past ten minutes without saving i
     expect(await t.agent('resume', id)).toMatchObject({ state: 'completed', result: 'answer two' });
     expect(current().session).toBe(child);
   } finally { vi.useRealTimers(); }
+});
+
+it('warns at the requested millisecond on both sides of the Node timer boundary', async () => {
+  const t = await setup(), current = trackJobs();
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    for (const ms of [2 ** 31 - 2, 2 ** 31 - 1, 2 ** 31]) {
+      let early: string | undefined;
+      t.faux.setResponses([async () => {
+        await vi.advanceTimersByTimeAsync(ms - 1);
+        early = current().limit;
+        await vi.advanceTimersByTimeAsync(1);
+        return fauxAssistantMessage('draft');
+      }, fauxAssistantMessage('done')]);
+      const r = await runAgent(t.parent, { subagent_type: 'audit', description: 'review', prompt: 'first', max_minutes: ms / 60_000 });
+      expect(early).toBeUndefined();
+      expect(r).toMatchObject({ state: 'completed', result: 'done', limit: 'time' });
+    }
+  } finally { vi.useRealTimers(); }
+});
+
+it('keeps long headless and agent deadlines independent across Node timer segments', async () => {
+  const minutes = 36_000, segment = 2 ** 31 - 1;
+  const t = await setup({ headlessWaitMinutes: minutes });
+  const spawn = vi.spyOn(Agents.prototype, 'spawn');
+  onTestFinished(() => spawn.mockRestore());
+  const ready = Promise.withResolvers<void>(), finish = Promise.withResolvers<void>();
+  t.faux.setResponses([async () => { ready.resolve(); await finish.promise; return fauxAssistantMessage('done'); }]);
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+  try {
+    await start(t.parent, { subagent_type: 'audit', prompt: 'first', description: 'test', max_minutes: minutes * 2 });
+    await ready.promise;
+    const app = spawn.mock.contexts[0] as Agents;
+    const [job] = app.running();
+    const drain = app.drain();
+    await vi.advanceTimersByTimeAsync(segment);
+    expect(job.limit).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(minutes * 60_000 - segment - 1);
+    expect(job.controller.signal.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(job.stopReason).toBe('session_end');
+    finish.resolve();
+    await drain;
+    app.settled();
+    await vi.advanceTimersByTimeAsync(660_000); // Let the ten-minute eviction timer expire.
+    expect(vi.getTimerCount()).toBe(0);
+  } finally { finish.resolve(); vi.useRealTimers(); }
 });
 
 it('states the limit on the initial and resumed task and reports completion during grace', async () => {
