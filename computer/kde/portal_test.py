@@ -5,7 +5,6 @@ import struct
 import json
 import os
 from pathlib import Path
-import runpy
 import subprocess
 import sys
 import tempfile
@@ -14,7 +13,11 @@ import gi.events
 gi.require_version('GdkPixbuf', '2.0')
 from gi.repository import GdkPixbuf, Gio, GLib
 
-app = runpy.run_path(sys.argv[1] if len(sys.argv) > 1 else str(Path(__file__).parent / 'AppDir/AppRun'))
+sys.path.insert(0, sys.argv[1] if len(sys.argv) > 1 else str(Path(__file__).parent / 'AppDir'))
+import capture
+from access import Access
+from bus import DESKTOP, LOCK, LOGIN, PROPS, REMOTE, ROOT, SCREEN, call
+from portal import APP, Portal
 V = GLib.Variant
 
 
@@ -22,49 +25,42 @@ async def test(root, address):
     flags = Gio.DBusConnectionFlags
     bus = await Gio.DBusConnection.new_for_address(
         address, flags.AUTHENTICATION_CLIENT | flags.MESSAGE_BUS_CONNECTION, None)
-    for name in (app['DESKTOP'], app['LOCK'], app['LOGIN'], 'org.a11y.Bus', 'org.a11y.atspi.Registry'):
-        await app['call'](bus, 'org.freedesktop.DBus', '/org/freedesktop/DBus',
+    for name in (DESKTOP, LOCK, LOGIN):
+        await call(bus, 'org.freedesktop.DBus', '/org/freedesktop/DBus',
                           'org.freedesktop.DBus', 'RequestName', V('(su)', (name, 0)))
     calls = []
-    obj = '/org/example/Editor/a11y/12c6fb9d_b490_4c20_9a93_601247e865e3'
-    ref = (bus.get_unique_name(), obj)
-    motion = None
-    devices = 2
+    motion, locked = None, False
+    devices, code, token = 3, 0, 'one'
 
     def reply(conn, sender, path, interface, method, args, invocation):
         calls.append((method, args.unpack()))
         if method == 'GetActive':
-            invocation.return_value(V('(b)', (False,)))
+            invocation.return_value(V('(b)', (locked,)))
         elif method == 'OpenPipeWireRemote':
             fds = Gio.UnixFDList.new_from_array([os.open(os.devnull, os.O_RDONLY)])
             invocation.return_value_with_unix_fd_list(V('(h)', (0,)), fds)
-        elif method == 'GetAddress':
-            invocation.return_value(V('(s)', (address,)))
-        elif method == 'GetChildren':
-            invocation.return_value(V('(a(so))', ([] if path == obj else [ref],)))
         elif method == 'Get':
-            invocation.return_value(V('(v)', (V('s', 'Control'),)))
-        elif method == 'GetActions':
-            invocation.return_value(V('(a(sss))', ([('press', '', '')],)))
-        elif method == 'DoAction':
-            invocation.return_value(V('(b)', (args.unpack() == (0,),)))
-        elif method == 'NotifyPointerMotionAbsolute' and motion:
+            invocation.return_value(V('(v)', (V('u', 7),)))
+        elif method == 'NotifyPointerMotion' and motion:
             motion.set_result(invocation)
         elif method.startswith('Notify') or method == 'Register':
             invocation.return_value(None)
         else:
             options = args.unpack()[-1]
             prefix = sender[1:].replace('.', '_') + '/'
-            request = app['ROOT'] + '/request/' + prefix + options['handle_token']
+            request = ROOT + '/request/' + prefix + options['handle_token']
             result = {}
             if method == 'CreateSession':
-                session = app['ROOT'] + '/session/' + prefix + options['session_handle_token']
+                session = ROOT + '/session/' + prefix + options['session_handle_token']
                 result['session_handle'] = V('s', session)
             if method == 'Start':
                 result['devices'] = V('u', devices)
-                result['streams'] = V('a(ua{sv})', [(42, {'size': V('(ii)', (800, 600))})])
+                result['streams'] = V('a(ua{sv})', [(42, {'size': V('(ii)', (800, 600)),
+                                                               'position': V('(ii)', (10, 20))})])
+                if token:
+                    result['restore_token'] = V('s', token)
             conn.emit_signal(sender, request, 'org.freedesktop.portal.Request', 'Response',
-                             V('(ua{sv})', (0, result)))
+                             V('(ua{sv})', (code if method == 'Start' else 0, result)))
             invocation.return_value(V('(o)', (request,)))
 
     def register(path, interface, methods):
@@ -77,24 +73,28 @@ async def test(root, address):
         info = Gio.DBusNodeInfo.new_for_xml(xml + '</interface></node>')
         bus.register_object(path, info.interfaces[0], reply, None, None)
 
-    register('/org/a11y/bus', 'org.a11y.Bus', {'GetAddress': '+s'})
-    register('/org/a11y/atspi/accessible/root', 'org.a11y.atspi.Accessible', {'GetChildren': '+a(so)'})
-    register(obj, 'org.a11y.atspi.Accessible', {'GetChildren': '+a(so)'})
-    register(obj, app['PROPS'], {'Get': 's s +v'})
-    register(obj, 'org.a11y.atspi.Action', {'GetActions': '+a(sss)', 'DoAction': 'i +b'})
-    register('/ScreenSaver', app['LOCK'], {'GetActive': '+b'})
-    register(app['ROOT'], 'org.freedesktop.host.portal.Registry', {'Register': 's a{sv}'})
-    register(app['ROOT'], app['SCREEN'], {'SelectSources': 'o a{sv} +o', 'OpenPipeWireRemote': 'o a{sv} +h'})
-    register(app['ROOT'], app['REMOTE'], {
+    register(ROOT, PROPS, {'Get': 's s +v'})
+    register('/ScreenSaver', LOCK, {'GetActive': '+b'})
+    register(ROOT, 'org.freedesktop.host.portal.Registry', {'Register': 's a{sv}'})
+    register(ROOT, SCREEN, {'SelectSources': 'o a{sv} +o', 'OpenPipeWireRemote': 'o a{sv} +h'})
+    register(ROOT, REMOTE, {
         'CreateSession': 'a{sv} +o', 'SelectDevices': 'o a{sv} +o', 'Start': 'o s a{sv} +o',
-        'NotifyPointerMotionAbsolute': 'o a{sv} u d d', 'NotifyPointerButton': 'o a{sv} i u'})
-    status = []
-    access = app['Access'](root / 'socket', root / 'state', status.append, app['Portal'])
+        'NotifyPointerMotion': 'o a{sv} d d', 'NotifyPointerMotionAbsolute': 'o a{sv} u d d', 'NotifyPointerButton': 'o a{sv} i u',
+        'NotifyKeyboardKeysym': 'o a{sv} i u'})
+    access = Access(root / 'socket', root / 'state', lambda: None, Portal)
     await access.enable(None)
-    assert status[-1] == 'On', status
-    assert calls[0] == ('Register', (app['APP'], {}))
-    assert not any(name.startswith('Notify') for name, _ in calls)
-    reader, writer = await asyncio.open_unix_connection(access.path)
+    assert access.server, access.reason
+    assert calls[0] == ('Register', (APP, {}))
+    options = {name: args[-1] for name, args in calls if name.startswith('Select')}
+    assert options['SelectDevices']['types'] == 3 and options['SelectDevices']['persist_mode'] == 2
+    assert options['SelectSources']['cursor_mode'] == 2 and options['SelectSources']['multiple']
+
+    def notified():
+        return [(name.removeprefix('Notify'), args[2:]) for name, args in calls if name.startswith('Notify')]
+
+    assert not notified()
+    reader, writer = await asyncio.open_unix_connection(access.path, limit=1 << 24)
+
     async def request(method, **params):
         writer.write(json.dumps(dict(id=2, method=method, params=params)).encode() + b'\n')
         reply = json.loads(await reader.readline())
@@ -107,42 +107,82 @@ async def test(root, address):
         frame.fill(0x001122ff)
         return frame
 
-    assert not (await request('capabilities'))['restoreTokenIssued']
+    found = await request('capabilities')
+    assert found['capture'] == {'available': True, 'sources': [{'source': 42, 'size': [800, 600], 'position': [10, 20]}]}
+    assert found['input'] == {'available': True, 'devices': ['pointer', 'keyboard']}
+    assert not found['accessibility']['available'] and found['accessibility']['reason']
     assert all(method != 'OpenPipeWireRemote' for method, _ in calls)
-    app['Portal'].capture.__globals__['frame'] = pixels
-    crop = await request('capture', source=42, region=[30, 60, 150, 300], size=[25, 50])
-    assert crop['logical'] == [20, 40, 100, 200]
-    assert struct.unpack_from('>II', base64.b64decode(crop['png']), 16) == (25, 50)
-    assert await request('GetChildren') == [{'ref': list(ref), 'name': 'Control'}]
-    assert await request('GetChildren', ref=ref) == []
-    assert await request('GetActions', ref=ref) == [['press', '', '']]
-    assert await request('DoAction', ref=ref, index=0)
-    click = b'{"id":1,"method":"input","params":{"source":42,"x":1.25,"y":26}}\n'
-    writer.write(click)
-    assert json.loads(await reader.readline()) == {'id': 1, 'result': {'submitted': 3}}
-    assert [(name, args[2:]) for name, args in calls if name.startswith('Notify')] == [
-        ('NotifyPointerMotionAbsolute', (42, 1.25, 26.0)),
-        ('NotifyPointerButton', (272, 1)), ('NotifyPointerButton', (272, 0))]
+    capture.frame = pixels
+    crop = await request('capture', region=[30, 60, 150, 300], size=[25, 50])
+    assert crop['view']['logical'] == [20, 40, 100, 200]
+    assert struct.unpack_from('>II', base64.b64decode(crop['data']), 16) == (25, 50)
+    view = crop['view']
+    click = [{'type': 'move', 'x': 0, 'y': 0}, {'type': 'button', 'button': 272}]
+    assert await request('input', view=view, events=click) == {'submitted': 2}
+    assert notified() == [('PointerMotionAbsolute', (42, 22.0, 42.0)),
+                          ('PointerButton', (272, 1)), ('PointerButton', (272, 0))]
+
+    # Another client's disconnect releases only its key. Off releases the rest before the bus closes.
+    _, other = await asyncio.open_unix_connection(access.path)
+    other.write(b'{"id":1,"method":"input","params":{"events":[{"type":"key","keysym":"Shift_L","down":true}]}}\n')
+    await request('input', events=[{'type': 'button', 'button': 273, 'down': True}])
+    while ('KeyboardKeysym', (0xffe1, 1)) not in notified():
+        await asyncio.sleep(0)
+    del calls[:]
+    other.close()
+    while not notified():
+        await asyncio.sleep(0)
+    assert notified() == [('KeyboardKeysym', (0xffe1, 0))]
+
+    # Stop Sharing clears the grant and disconnects everyone.
     bus.emit_signal(None, access.portal.session, 'org.freedesktop.portal.Session', 'Closed',
                     V('(a{sv})', ({},)))
     assert await reader.read() == b''
-    assert not access.path.exists() and not access.state.exists(), status
+    assert not access.path.exists() and not access.state.exists(), access.reason
     writer.close()
+    while ('PointerButton', (273, 0)) not in notified():
+        await asyncio.sleep(0)
+
+    # A lock stops a pending batch. The next session reuses the token once and saves its replacement.
+    token = 'two'
     await access.enable(None)
     reader, writer = await asyncio.open_unix_connection(access.path)
+    del calls[:]
     motion = asyncio.get_running_loop().create_future()
-    writer.write(click + click)
+    move = b'{"id":1,"method":"input","params":{"events":[{"type":"move","dx":1,"dy":1},{"type":"button","button":272}]}}\n'
+    writer.write(move + move)
     pending = await motion
-    bus.emit_signal(None, '/ScreenSaver', app['LOCK'], 'ActiveChanged', V('(b)', (True,)))
+    locked = True
+    bus.emit_signal(None, '/ScreenSaver', LOCK, 'ActiveChanged', V('(b)', (True,)))
+    writer.write(b'{"id":3,"method":"ping"}\n')
     assert await reader.read() == b''
     pending.return_value(None)
-    assert status[-1] == 'Locked' and access.state.exists(), status
-    assert [name for name, _ in calls if name.startswith('Notify')][3:] == ['NotifyPointerMotionAbsolute']
+    assert access.reason == 'Locked' and json.loads(access.state.read_text())['token'] == 'two'
+    assert [name for name, _ in notified()] == ['PointerMotion']
     writer.close()
+    motion = None
+    await asyncio.gather(access.resume(), return_exceptions=True)
+    assert access.reason == 'Locked' and access.grant and not access.path.exists()
+    locked, token = False, 'three'
+    del calls[:]
+    await access.resume()
+    assert access.server, access.reason
+    restored, = (args[-1].get('restore_token') for name, args in calls if name == 'SelectDevices')
+    assert restored == 'two' and access.grant['token'] == 'three'
+
+    # KDE may refuse to persist, share only part of the request, or be cancelled by the user.
     access.stop('Off')
-    devices = 0
+    token, devices = None, 1
     await access.enable(None)
-    assert 'did not grant' in status[-1] and not access.path.exists() and not access.state.exists()
+    assert access.server and access.grant == {'until': None, 'token': None}
+    reader, writer = await asyncio.open_unix_connection(access.path)
+    assert (await request('capabilities'))['input']['devices'] == ['keyboard']
+    writer.close()
+    access.stop('Locked', keep=True)
+    code = 1
+    await access.resume()
+    assert access.reason == 'Permission declined' and not access.grant and not access.state.exists()
+    assert not access.path.exists()
     await bus.close()
 
 

@@ -1,0 +1,211 @@
+"""Run the packaged app on a private X display and private buses, and draw its window states.
+
+GTK draws the same window on Xvfb. This checks startup, the switch and the tray item, not Wayland.
+"""
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import textwrap
+
+APPDIR = Path(sys.argv[1] if len(sys.argv) > 1 else Path(__file__).parent / 'AppDir').resolve()
+SHOTS = os.environ.get('BITTER_COMPUTER_SHOTS')
+if not shutil.which('Xvfb') or not shutil.which('dbus-daemon'):
+    print('SKIPPED: needs Xvfb and dbus-daemon')
+    sys.exit()
+
+INNER = r'''
+import asyncio, json, os, sys, time
+from pathlib import Path
+sys.dont_write_bytecode = True
+sys.path.insert(0, sys.argv[1])
+import app
+from access import Refused
+from gi.repository import Gio, GLib, Gtk, Gdk
+from bus import LOCK, LOGIN, PROPS, call
+import tray, window
+
+V, state = GLib.Variant, Path(os.environ['XDG_STATE_HOME']) / 'bitter-computer/grant'
+socket = Path(os.environ['XDG_RUNTIME_DIR']) / 'bitter-computer/control.sock'
+
+
+class Fake:
+    streams, devices = {42: {'size': (800, 600)}}, 3
+    gate, refuse, tokens, apps_listed = None, False, [], False
+
+    def __init__(self, access):
+        self.access = access
+        Fake.access = access
+
+    async def start(self, token):
+        app.register()
+        self.tokens.append(token)
+        if self.gate:
+            await self.gate.wait()
+        if self.refuse:
+            raise Refused('Permission declined')
+        return 'token'
+
+    async def check(self):
+        self.access.check()
+
+    def release(self, client): pass
+    def close(self): pass
+
+
+async def until(test):
+    async with asyncio.timeout(5):
+        while not test():
+            await asyncio.sleep(.01)
+
+
+def shot(win, name):
+    if not (folder := os.environ.get('BITTER_COMPUTER_SHOTS')):
+        return
+    paint = Gtk.WidgetPaintable.new(win)
+    snapshot = Gtk.Snapshot()
+    paint.snapshot(snapshot, win.get_width(), win.get_height())
+    win.get_renderer().render_texture(snapshot.to_node(), None).save_to_png(f'{folder}/{name}.png')
+
+
+async def drive(task):
+    await until(lambda: hasattr(window.Window, 'last') and tray.Tray.last.visible)
+    win, item = window.Window.last, tray.Tray.last
+    bus = item.bus
+    access = win.access
+    assert not socket.exists() and not state.exists() and not win.switch.get_active()
+    await asyncio.sleep(.3)
+    shot(win, 'off')
+    Fake.gate = asyncio.Event()
+    win.switch.set_active(True)
+    assert access.portal and win.switch.get_active() and not win.switch.get_state()
+    await asyncio.sleep(.3)
+    shot(win, 'waiting')
+    Fake.gate.set()
+    await until(lambda: access.server)
+    assert win.switch.get_state() and socket.exists()
+    assert 'Accessibility is off' in win.detail.get_label()
+    assert 899 - 5 < access.until - time.time() <= 900
+    await asyncio.sleep(.3)
+    shot(win, 'on')
+    entry = Path(os.environ['XDG_DATA_HOME']) / f'applications/{app.APP}.desktop'
+    info = Gio.DesktopAppInfo.new_from_filename(str(entry))
+    ok, argv = GLib.shell_parse_argv(info.get_commandline())
+    assert argv == [sys.argv[1] + '/AppRun'], argv
+    props = (await call(bus, bus.get_unique_name(), tray.PATH, PROPS, 'GetAll', V('(s)', (tray.ITEM,)))).unpack()[0]
+    assert props['IconPixmap'][0][:2] == (16, 16) and len(props['IconPixmap'][0][2]) == 16 * 16 * 4
+    assert 'On until' in props['ToolTip'][3], props['ToolTip']
+
+    # Closing the window leaves access and the tray item. The tray opens it again.
+    win.close()
+    assert not win.get_visible() and access.server and not win.timer
+    await call(bus, bus.get_unique_name(), tray.PATH, tray.ITEM, 'Activate', V('(ii)', (0, 0)))
+    await until(win.get_visible)
+
+    # Lock and sleep suspend the original deadline. Waking while locked does not resume.
+    deadline = access.until
+    def lock(on): FAKE.emit_signal(None, '/ScreenSaver', LOCK, 'ActiveChanged', V('(b)', (on,)))
+    def sleep(on): FAKE.emit_signal(None, '/org/freedesktop/login1', LOGIN + '.Manager', 'PrepareForSleep', V('(b)', (on,)))
+    lock(True)
+    await until(lambda: not access.portal)
+    assert not socket.exists() and state.exists() and win.switch.get_active() and not win.switch.get_state()
+    await asyncio.sleep(.3)
+    shot(win, 'locked')
+    sleep(True); sleep(False)
+    await asyncio.sleep(.1)
+    assert not access.portal
+    lock(False)
+    await until(lambda: access.server)
+    assert access.until == deadline and Fake.tokens == [None, 'token']
+    sleep(True)
+    await until(lambda: not access.portal)
+    sleep(False)
+    await until(lambda: access.server)
+
+    # The switch clears the grant. Refusal explains why it is off.
+    win.switch.set_active(False)
+    assert not state.exists() and not socket.exists() and not win.switch.get_active()
+    Fake.refuse = True
+    win.duration.set_selected(5)
+    win.switch.set_active(True)
+    await until(lambda: not access.portal)
+    assert win.detail.get_label() == 'Permission declined' and not win.switch.get_active()
+    await asyncio.sleep(.3)
+    shot(win, 'refused')
+    Fake.refuse = False
+    win.duration.set_selected(6)
+    win.hours.set_value(2)
+    win.switch.set_active(True)
+    await until(lambda: access.server)
+    assert 7190 < access.until - time.time() <= 7200
+    os.kill(os.getpid(), 15)
+    await task
+    assert state.exists() and not socket.exists()
+
+
+for cls in (window.Window, tray.Tray):
+    def record(self, *args, _init=cls.__init__, _cls=cls):
+        _cls.last = self
+        _init(self, *args)
+    cls.__init__ = record
+app.Registered = Fake
+
+
+async def main():
+    global FAKE
+    flags = Gio.DBusConnectionFlags
+    FAKE = await Gio.DBusConnection.new_for_address(os.environ['DBUS_SESSION_BUS_ADDRESS'],
+        flags.AUTHENTICATION_CLIENT | flags.MESSAGE_BUS_CONNECTION, None)
+    for name in (LOCK, LOGIN, tray.WATCHER):
+        await call(FAKE, 'org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus', 'RequestName', V('(su)', (name, 0)))
+    def reply(conn, sender, path, interface, method, args, invocation):
+        invocation.return_value(V('(b)', (False,)) if method == 'GetActive' else None)
+    for path, name, body in (('/ScreenSaver', LOCK, '<method name="GetActive"><arg type="b" direction="out"/></method>'),
+            ('/StatusNotifierWatcher', tray.WATCHER, '<method name="RegisterStatusNotifierItem"><arg type="s" direction="in"/></method>')):
+        FAKE.register_object(path, Gio.DBusNodeInfo.new_for_xml(f'<node><interface name="{name}">{body}</interface></node>').interfaces[0], reply, None, None)
+    task = asyncio.create_task(app.main())
+    await asyncio.wait_for(drive(task), 30)
+
+import gi.events
+with asyncio.Runner(loop_factory=lambda: gi.events.GLibEventLoop(GLib.MainContext.default())) as runner:
+    runner.run(main())
+'''
+
+with tempfile.TemporaryDirectory() as directory:
+    root = Path(directory)
+    config = root / 'bus.xml'
+    config.write_text(f'''<busconfig><listen>unix:tmpdir={root}</listen>
+      <policy context="default"><allow user="*"/><allow own="*"/>
+      <allow send_destination="*"/><allow receive_sender="*"/></policy></busconfig>''')
+    ready, display = os.pipe()
+    server = subprocess.Popen(['Xvfb', '-displayfd', str(display), '-screen', '0', '1024x768x24', '-nolisten', 'tcp'],
+                              pass_fds=[display], stderr=subprocess.DEVNULL)
+    os.close(display)
+    daemon = subprocess.Popen(['dbus-daemon', '--config-file=' + str(config), '--nofork', '--print-address=1'],
+                              stdout=subprocess.PIPE, text=True)
+    try:
+        address = daemon.stdout.readline().strip()
+        assert address.startswith('unix:')
+        number = os.read(ready, 16).decode().strip()
+        env = {'PATH': os.environ['PATH'], 'DISPLAY': ':' + number, 'GDK_BACKEND': 'x11', 'GSK_RENDERER': 'cairo',
+               'GTK_A11Y': 'none', 'GSETTINGS_BACKEND': 'memory', 'LC_ALL': 'C.UTF-8',
+               'DBUS_SESSION_BUS_ADDRESS': address, 'DBUS_SYSTEM_BUS_ADDRESS': address, 'HOME': str(root)}
+        for name in ('RUNTIME_DIR', 'STATE_HOME', 'DATA_HOME', 'CONFIG_HOME', 'CACHE_HOME'):
+            (root / name).mkdir(mode=0o700)
+            env['XDG_' + name] = str(root / name)
+        if SHOTS:
+            env['BITTER_COMPUTER_SHOTS'] = SHOTS
+        script = root / 'inner.py'
+        script.write_text(textwrap.dedent(INNER))
+        subprocess.run(['/usr/bin/python3', '-I', str(script), str(APPDIR)], env=env, check=True, timeout=60)
+        grant = json.loads((root / 'STATE_HOME/bitter-computer/grant').read_text())
+        assert grant['token'] == 'token'
+    finally:
+        daemon.terminate()
+        server.terminate()
+        daemon.wait()
+        server.wait()
+print('Window and tray OK')

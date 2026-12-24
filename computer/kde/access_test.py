@@ -1,9 +1,8 @@
-"""Offline checks. Load the packaged entry point without running its GTK main."""
+"""Grant, deadline and socket boundaries with a fake portal. No desktop or bus."""
 import asyncio
 import json
 import os
 from pathlib import Path
-import runpy
 import socket
 import stat
 import sys
@@ -12,23 +11,14 @@ import time
 import unittest
 from unittest.mock import patch
 
-app = runpy.run_path(sys.argv.pop(1) if len(sys.argv) > 1 else str(Path(__file__).parent / 'AppDir/AppRun'))
-
-
-class Geometry(unittest.TestCase):
-    def test_fractional_crop_would_truncate_and_misreport_origin(self):
-        import gi
-        gi.require_version('GdkPixbuf', '2.0')
-        from gi.repository import GdkPixbuf
-        pixels = GdkPixbuf.Pixbuf.new(0, False, 8, 4, 4)
-        with self.assertRaises(ValueError):
-            app['image'](pixels, 1, 4, 4, [0.7, 1, 2.4, 1], None)
+sys.path.insert(0, sys.argv.pop(1) if len(sys.argv) > 1 else str(Path(__file__).parent / 'AppDir'))
+from access import Access, Refused, UNREAD
 
 
 class FakePortal:
     def __init__(self, access):
         self.access = access
-        self.events = []
+        self.events, self.released = [], []
         self.locked = self.closed = False
         self.wait = asyncio.Event()
 
@@ -41,11 +31,14 @@ class FakePortal:
             self.access.stop('Locked', keep=True)
         self.access.check()
 
-    async def dispatch(self, method, params, check):
+    async def dispatch(self, client, method, params):
         if method == 'capture':
             await self.wait.wait()
         self.events.append(method)
         return params
+
+    def release(self, client):
+        self.released.append(client)
 
     def close(self):
         self.closed = True
@@ -57,7 +50,7 @@ class Boundaries(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(directory.cleanup)
         self.path = Path(directory.name) / 'control.sock'
         self.state = self.path.with_name('grant')
-        self.access = app['Access'](self.path, self.state, lambda status: None, FakePortal)
+        self.access = Access(self.path, self.state, lambda: None, FakePortal)
         self.addCleanup(self.access.stop, 'Done')
         self.until = time.time() + 300
         self.assertFalse(self.path.exists())
@@ -83,7 +76,7 @@ class Boundaries(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.portal.events, ['ping'])
         self.assertFalse(self.path.exists() or self.state.exists())
 
-    async def test_lock_requires_new_session_same_deadline(self):
+    async def test_lock_needs_a_new_session_and_keeps_the_deadline(self):
         reader, writer = await self.connect()
         self.portal.locked = True
         writer.write(b'{"id":1,"method":"input"}\n')
@@ -95,9 +88,9 @@ class Boundaries(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.access.portal.token, 'replacement')
         self.assertEqual(self.portal.events, [])
 
-    async def test_restart_requires_local_resume(self):
+    async def test_restart_reconnects_with_the_original_deadline(self):
         self.access.stop('Quit', keep=True)
-        resumed = app['Access'](self.path, self.state, lambda status: None, FakePortal)
+        resumed = Access(self.path, self.state, lambda: None, FakePortal)
         self.addCleanup(resumed.stop, 'Done')
         self.assertIsNone(resumed.portal)
         self.assertFalse(self.path.exists())
@@ -109,14 +102,14 @@ class Boundaries(unittest.IsolatedAsyncioTestCase):
         started, cancelled = asyncio.Event(), asyncio.Event()
         original = self.portal.dispatch
 
-        async def hold(method, params, check):
+        async def hold(client, method, params):
             if method == 'input':
                 started.set()
                 try:
                     await self.portal.wait.wait()
                 finally:
                     cancelled.set()
-            return await original(method, params, check)
+            return await original(client, method, params)
 
         self.portal.dispatch = hold
         _, writer = await self.connect()
@@ -129,13 +122,13 @@ class Boundaries(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(json.loads(await reader.readline())['id'], 2)
         self.assertEqual(self.portal.events, ['ping'])
 
-    async def test_eof_during_post_motion_check(self):
-        await self.disconnect_after_motion(reset=False)
+    async def test_eof_after_a_side_effect(self):
+        await self.disconnect_between_checks(reset=False)
 
-    async def test_reset_with_unread_reply_during_post_motion_check(self):
-        await self.disconnect_after_motion(reset=True)
+    async def test_reset_with_unread_reply_after_a_side_effect(self):
+        await self.disconnect_between_checks(reset=True)
 
-    async def disconnect_after_motion(self, reset):
+    async def disconnect_between_checks(self, reset):
         peer = socket.socket(socket.AF_UNIX)
         self.addCleanup(peer.close)
         peer.setblocking(False)
@@ -143,38 +136,104 @@ class Boundaries(unittest.IsolatedAsyncioTestCase):
         await loop.sock_connect(peer, str(self.path))
         moved, release = asyncio.Event(), asyncio.Event()
         calls = []
-        portal = app['Portal'](self.access)
-        portal.bus, portal.session = None, '/session'
-        portal.node, portal.width, portal.height = 42, 800, 600
 
-        def notify(bus, name, path, interface, method, args):
-            calls.append(method)
+        async def dispatch(client, method, params):
+            if method == 'ping':
+                return 'connected'
+            calls.append('first')
             moved.set()
-            return asyncio.sleep(0)
+            await client.check()
+            calls.append('second')
 
         async def check():
             if moved.is_set():
                 await release.wait()
 
-        self.portal.check = check
-        self.portal.dispatch = portal.dispatch
-        with patch.dict(portal.click.__globals__, call=notify):
-            if reset:
-                await loop.sock_sendall(peer, b'{"id":0,"method":"ping"}\n')
-            await loop.sock_sendall(peer, b'{"id":1,"method":"input","params":{"source":42,"x":8,"y":9}}\n')
-            await moved.wait()
-            client, = self.access.clients
-            if reset:
-                # Closing a Unix socket with an unread reply resets the connection, skipping EOF.
-                self.assertIn(b'connected', peer.recv(128, socket.MSG_PEEK))
-                peer.close()
-            else:
-                peer.shutdown(socket.SHUT_WR)
-            # Complete the lock check in the same turn as the observed disconnect.
-            loop.call_soon(release.set)
-            await asyncio.gather(*client.pending, return_exceptions=True)
-            self.assertTrue(client.transport.is_closing())
-            self.assertEqual(calls, ['NotifyPointerMotionAbsolute'])
+        self.portal.check, self.portal.dispatch = check, dispatch
+        if reset:
+            await loop.sock_sendall(peer, b'{"id":0,"method":"ping"}\n')
+        await loop.sock_sendall(peer, b'{"id":1,"method":"input"}\n')
+        await moved.wait()
+        client, = self.access.clients
+        pending = tuple(client.pending)
+        if reset:
+            # Closing a Unix socket with an unread reply resets the connection, skipping EOF.
+            self.assertIn(b'connected', peer.recv(128, socket.MSG_PEEK))
+            peer.close()
+        else:
+            peer.shutdown(socket.SHUT_WR)
+        # Complete the lock check in the same turn as the observed disconnect.
+        loop.call_soon(release.set)
+        await asyncio.gather(*pending, return_exceptions=True)
+        self.assertTrue(client.transport.is_closing())
+        self.assertEqual(calls, ['first'])
+        await asyncio.sleep(0)
+        self.assertIn(client, self.portal.released)
+
+    async def test_malformed_requests_close_only_their_connection(self):
+        good = await self.connect()
+        for line in (b'nonsense', b'[]', b'{"id":1.5,"method":"ping"}', b'{"id":1,"method":"ping","params":[]}',
+                     b'{"id":1,"method":"ping","params":{"x":NaN}}', b'[' * 100_000, b' ' * (1024 * 1024 + 1)):
+            reader, writer = await self.connect()
+            writer.write(line + b'\n{"id":2,"method":"input"}\n')
+            reply = json.loads(await reader.readline())
+            self.assertEqual(list(reply), ['error'])
+            self.assertIsInstance(reply['error']['message'], str)
+            self.assertEqual(await reader.read(), b'')
+        good[1].write(b'{"id":3,"method":"ping"}\n')
+        self.assertEqual(json.loads(await good[0].readline())['id'], 3)
+        self.assertEqual(self.portal.events, ['ping'])
+
+    async def test_errors_keep_native_fields_and_unencodable_results(self):
+        class Partial(Exception):
+            data = {'submitted': 2, 'uncertain': True}
+
+        async def dispatch(client, method, params):
+            if method == 'nan':
+                return float('nan')
+            raise Partial('Stopped')
+
+        self.portal.dispatch = dispatch
+        reader, writer = await self.connect()
+        writer.write(b'{"id":1,"method":"input"}\n')
+        self.assertEqual(json.loads(await reader.readline()),
+                         {'id': 1, 'error': {'submitted': 2, 'uncertain': True, 'message': 'Stopped'}})
+        writer.write(b'{"id":2,"method":"nan"}\n')
+        self.assertIn('error', json.loads(await reader.readline()))
+
+    async def test_client_that_stops_reading_is_disconnected(self):
+        _, writer = await self.connect()
+        writer.write(b'{"id":1,"method":"ping"}\n')
+        while not self.portal.events:
+            await asyncio.sleep(0)
+        client, = self.access.clients
+        client.send({'method': 'big', 'params': 'x' * (UNREAD + 1024 * 1024)})
+        self.assertFalse(client.transport.is_closing())
+        client.send({'method': 'next'})
+        self.assertTrue(client.transport.is_closing())
+        self.assertNotIn(client, self.access.clients)
+
+    async def test_failure_keeps_a_saved_grant_but_refusal_clears_it(self):
+        async def start(portal, token):
+            raise error
+
+        for error, kept in ((RuntimeError('Portal is starting'), True), (Refused('Permission declined'), False)):
+            self.access.stop('Locked', keep=True)
+            with patch.object(FakePortal, 'start', start):
+                await self.access.resume()
+            self.assertEqual((self.access.reason, bool(self.access.grant), self.state.exists()),
+                             (str(error), kept, kept))
+            self.assertFalse(self.path.exists())
+
+    async def test_unusable_saved_grants_stay_off(self):
+        self.access.stop('Off')
+        for text in ('', '{', '[]', '{"until":"soon","token":null}', '{"until":1,"token":"old"}',
+                     '{"until":NaN,"token":"x"}', '{"until":Infinity,"token":"x"}', '{"until":1e300,"token":"x"}',
+                     '{"until":true,"token":"x"}', '{"until":null,"token":5}', '{"until":null}'):
+            self.state.write_text(text)
+            access = Access(self.path, self.state, lambda: None, FakePortal)
+            self.assertIsNone(access.grant, text)
+            self.assertFalse(self.state.exists(), text)
 
     async def test_off_during_listener_creation(self):
         self.access.stop('Off')
