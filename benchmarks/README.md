@@ -119,14 +119,14 @@ TMPDIR=/var/tmp pi-extcheck . --scenario stress
 
 #### Typing during a run
 
-Here are two passing `pi-extcheck` runs with Pi 1.11.0. Each cell shows the typical delay and the longest block in milliseconds. These are different workloads on different hosts, not a speed comparison.
+These `pi-extcheck` runs used Pi 1.11.0 and Node 24.24.0 on GitHub-hosted Ubuntu 22.04 runners with four CPUs. Each cell shows the typical delay and the longest block in milliseconds.
 
 | Scenario | Before | During | After |
 | --- | ---: | ---: | ---: |
-| `agents` · 35 subagents, 37 jobs | 1.7 (44) | 6.8 (417) | 1.9 (39) |
+| `agents` · 35 subagents, 37 jobs | 1.8 (48) | 9.0 (732) | 1.9 (42) |
 | `stress` · 1,000 subagents, 240 jobs | 1.5 (37) | 2.5 (3,700) | 1.5 (37) |
 
-`agents` ran three rounds on a shared Debian container (Core i7-9700T, Node 24.22.3). `stress` ran one round on a GitHub-hosted Ubuntu 22.04 runner (four CPUs, Node 24.24.0). Pi took 18.04 s to start and 39.77 s to finish the work, peaking at 5,280 MiB. The **3.7-second pause** passed because the [limit during the burst](../extcheck/stress.ts) is 4.5 seconds. Afterward the limit drops to 500 ms.
+`agents` ran three rounds. In the single `stress` round, Pi took 18.04 s to start and 39.77 s to finish the work, peaking at 5,280 MiB. The **3.7-second pause** passed because the [limit during the burst](../extcheck/stress.ts) is 4.5 seconds. Afterward the limit drops to 500 ms.
 
 ### What CI checks
 
