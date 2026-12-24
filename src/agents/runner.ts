@@ -181,14 +181,25 @@ function additions(manager: SessionManager) {
 }
 
 interface Hooks {
+  reply?(stop: AbortSignal, run?: AbortSignal): Promise<void> | void;
   ready(): void;
   usage(value: Usage, provider: string, model: string): void;
 }
 
 // Abort during a slow preflight must not start a provider request after the hook returns.
-function guardRequests(session: AgentSession, job: Job) {
+function guardRequests(session: AgentSession, job: Job, reply: Hooks['reply']) {
   const { signal: stop } = job.controller;
   const agent = session.agent, original = agent.transformContext, prepare = agent.prepareRequest;
+  const next = agent.prepareNextTurnWithContext;
+  let resume: typeof next;
+  if (next && reply) agent.prepareNextTurnWithContext = resume = (turn, signal) => {
+    const wait = turn.toolResults.length && reply(stop, signal);
+    if (!wait) return next.call(agent, turn, signal);
+    return wait.then(() => {
+      stop.throwIfAborted(); signal?.throwIfAborted();
+      return next.call(agent, turn, signal);
+    });
+  };
   const expected = job.profile.model ? job.model : undefined;
   const pin = job.profile.thinking;
   const matches = (m: Job['model']) => !expected || (m?.provider === expected.provider && m.id === expected.id && m.api === expected.api);
@@ -215,6 +226,7 @@ function guardRequests(session: AgentSession, job: Job) {
   };
   agent.transformContext = guard;
   return async () => {
+    if (resume && agent.prepareNextTurnWithContext === resume) agent.prepareNextTurnWithContext = next;
     if (agent.transformContext === guard) agent.transformContext = original;
     if (agent.prepareRequest === checked) agent.prepareRequest = prepare;
     if (expected && !matches(session.model)) {
@@ -331,7 +343,7 @@ async function drive(o: ChildOptions, task: string, hooks: Hooks) {
       : m.stopReason === 'toolUse' && !calls ? 'The run ended before the tool returned a result.' : undefined;
     delta = '';
   });
-  const restore = guardRequests(session, job);
+  const restore = guardRequests(session, job, hooks.reply);
   function partial() {
     const text = delta.trim() || progress;
     if (text) { job.result = text; job.partial = true; }

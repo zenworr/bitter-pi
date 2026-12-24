@@ -24,6 +24,35 @@ const runner = () => runtime ??= import('./runner.ts');
 // A queued warm resume already has a session, but no run to consume steering.
 export const steeringSession = (j: Job) => j.status === 'running' && j.session?.isStreaming ? j.session : undefined;
 
+// A wave of tool replies can otherwise run every child's next request in
+// one microtask drain. Only overflow waits, never an ordinary continuation.
+const replyWidth = 128;
+function replyTurns(width: number) {
+  const pending = new Set<() => void>();
+  let used = 0;
+  function drain() {
+    used = 0;
+    for (const resume of pending) {
+      resume();
+      if (++used === width) break;
+    }
+    if (used) setImmediate(drain);
+  }
+  return (stop: AbortSignal, run?: AbortSignal) => {
+    if (stop.aborted || run?.aborted) return;
+    if (used < width) {
+      if (used++ === 0) setImmediate(drain);
+      return;
+    }
+    const signal = run ? AbortSignal.any([stop, run]) : stop;
+    return new Promise<void>(resolve => {
+      function resume() { pending.delete(resume); signal.removeEventListener('abort', resume); resolve(); }
+      pending.add(resume);
+      signal.addEventListener('abort', resume);
+    });
+  };
+}
+
 export class Agents {
   ctx?: Context;
   hub!: Processes;
@@ -40,6 +69,7 @@ export class Agents {
   private settling = 0;
   private publishingEnd = false;
   private launchTurn = launchTurns();
+  private replyTurn?: ReturnType<typeof replyTurns>;
   private queue = new Map<Job, () => void>();
   private closing = false;
   private discovered = false;
@@ -327,6 +357,8 @@ export class Agents {
           ? (j.owner?.program ? j.owner.creator?.tools : undefined) ?? parent.getAllTools() : undefined,
         customTools: customTools.filter(t => !j.profile.disallowedTools?.includes(t.name)), resetHistory: j.files.reset,
       }, text, {
+        reply: this.ctx?.mode === 'tui' && this.settings.maxConcurrent > replyWidth
+          ? this.replyTurn ??= replyTurns(replyWidth) : undefined,
         ready: () => { if (j.sessionFile) this.records.save(j); this.refresh(); },
         usage: (usage, provider, model) => {
           j.ownUsage = add(j.ownUsage, usage);
