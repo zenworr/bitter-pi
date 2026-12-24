@@ -163,6 +163,35 @@ it.each([3824, 4096])('previews each earlier answer independently of a %i-charac
   expect(text).toContain('Earlieranswer2:' + 'B'.repeat(4096) + '…');
 });
 
+it('keeps the log tail and later failures visible in a bounded expanded wait', () => {
+  const build = { id: 'j', name: 'Build', state: 'finished', reason: 'exit', exitCode: 0,
+    outputFile: '/tmp/build.log', output: 'START' + '\x1b[31mx'.repeat(4500) + '\n\x1b[32mBuild completed.\x1b[0m' };
+  const review = { id: 'a', name: 'Review', state: 'completed', result: 'Verdict: ' + 'y'.repeat(8000) };
+  const failure = { id: 'b', name: 'Tests', state: 'finished', reason: 'exit', exitCode: 2, output: 'Missing fixture' };
+  for (const results of [[build], [build, review, failure]]) {
+    const content = [{ type: 'text', text: JSON.stringify({ event: 'ready', results }) }];
+    const card = processCard('wait').renderResult!({ content } as never, { expanded: true } as never, theme as never, {} as never);
+    for (const width of [20, 40, 100]) {
+      const lines = card.render(width);
+      expect(lines.every(s => visibleWidth(s) <= width)).toBe(true);
+      const text = lines.join('').replace(/\s/g, '');
+      expect(text.length).toBeLessThan(4200);
+      expect(text).not.toContain('START');
+      expect(text).toMatch(/Log:\/tmp\/build\.log…x+Buildcompleted/);
+      if (results.length > 1) expect(text).toMatch(/Verdict:y+…Tests·exit2ID:bMissingfixture/);
+    }
+  }
+});
+
+it('leaves room for diagnostics when other processes have little or no output', () => {
+  const job = { id: 'build', state: 'finished', output: 'x'.repeat(2000) + 'Cause: missing input\n' + 'y'.repeat(2800) };
+  const others = [{ id: 'done', state: 'completed', result: 'OK' }, { id: 'next', state: 'running' }];
+  for (const results of [[job, ...others], [...others, job]]) {
+    const { expanded } = draw('wait', {}, { event: 'ready', results });
+    expect(expanded.replace(/\s/g, '')).toContain('Cause:missinginput');
+  }
+});
+
 it('identifies earlier answers from later rows after a long job log', () => {
   const results = [
     { id: 'log', state: 'finished', output: 'X'.repeat(5000) },

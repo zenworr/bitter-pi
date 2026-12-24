@@ -170,16 +170,28 @@ module.exports = function cards(tui, display) {
     if (value.truncated) parts.push('summary only');
     const title = header(theme, icon, parts.join(' · ') || 'No message yet');
     if (!expanded) return title;
-    let body = '', answers = '';
+    // Reserve room for later outcomes before a verbose job takes the whole
+    // preview. Logs end with diagnostics; agent answers start with the answer.
+    let answers = '', room = 4096;
+    const sections = [];
     for (const r of rows) {
       if (r.earlierAnswers) answers += '\n\n' + (rows.length > 1 ? details(r) + '\n' : '') + earlier(r);
-      if (body.length > 4096) continue;
-      body +=
-        (rows.length > 1 ? '\n\n' : '\n') +
-        [rows.length > 1 && outcome(r), details(r), r.error, r.outputFileError, r.outputFile && 'Log: ' + r.outputFile, r.result, r.output]
-          .filter(Boolean)
-          .join('\n');
+      if (room < 0) continue;
+      const head = (rows.length > 1 ? '\n\n' : '\n') +
+        [rows.length > 1 && outcome(r), details(r), r.error, r.outputFileError, r.outputFile && 'Log: ' + r.outputFile]
+          .filter(Boolean).join('\n');
+      const text = plain(r.result || r.output);
+      room -= head.length + (text ? 1 : 0);
+      sections.push({ head, text, log: !!r.output });
     }
+    // Fit short bodies first so they leave their unused space to longer ones.
+    const previews = sections.filter(s => s.text).sort((a, b) => a.text.length - b.text.length);
+    for (const [i, s] of previews.entries()) {
+      const n = Math.max(1, Math.floor(room / (previews.length - i)));
+      if (s.text.length > n) s.text = s.log ? '…' + s.text.slice(s.text.length - n + 1) : s.text.slice(0, n - 1) + '…';
+      room -= s.text.length;
+    }
+    const body = sections.map(({ head, text }) => text ? head + '\n' + text : head).join('');
     return title + preview(body || (value.details ? '\n' + value.details : '')) + answers;
   }
 
