@@ -1,15 +1,29 @@
 # Checking Bitter Pi in a terminal
 
-Run [pi-extcheck](https://github.com/zenworr/pi-extcheck) from the root of this checkout on Linux with Pi 1.11, Node 24 and user namespaces enabled. The scenarios use the checker’s `t.session` API (tested with pi-extcheck 0.1.0). They run the package with synthetic data, not your sessions, browser or model subscriptions.
+[pi-extcheck](https://github.com/zenworr/pi-extcheck) runs the extensions in a real Pi terminal with synthetic sessions and scripted replies. It doesn’t use your sessions, browser, desktop or model subscriptions.
+
+Use Linux 5.12 or later with unprivileged user namespaces and mounts allowed, Python 3.11 or later, Node 24, Git, Bash, ripgrep and util-linux (`unshare`, `setpriv`, `pivot_root`). Some containers and distributions restrict the namespaces the checker needs.
+
+Install Pi **outside** the package. The checker counts everything inside it as the extensions’ own work, so a local Pi can cause false findings about session history. From the repository root, this creates a disposable copy of the committed files and installs the locked Pi 1.11 beside it, where the scenarios can also import Pi’s packages:
 
 ```sh
+export TMPDIR=/var/tmp
+work=$(mktemp -d)
+mkdir "$work/bitter-pi"
+git archive HEAD | tar -x -C "$work/bitter-pi"
+cd "$work"
+git clone https://github.com/zenworr/pi-extcheck.git
+git -C pi-extcheck checkout 785453255ee2d5d3fae760153e5875647daa4a62
+cp bitter-pi/package.json bitter-pi/package-lock.json .
+npm ci --ignore-scripts
+export PATH="$PWD/pi-extcheck:$PWD/node_modules/.bin:$PATH"
+export PI_CLI="$PWD/node_modules/.bin/pi"
 ulimit -Sn 16384
-pi-extcheck . --list
-pi-extcheck . --scenario conversation --prove
-pi-extcheck .                         # standard check and all scenarios not marked slow
+cd bitter-pi
+pi-extcheck . --pi "$PI_CLI" --list
+pi-extcheck . --pi "$PI_CLI" --scenario conversation --prove
+pi-extcheck . --pi "$PI_CLI"          # standard check and all scenarios not marked slow
 ```
-
-Use a Pi installed **outside** this checkout. If it isn’t on `PATH`, pass its `cli.js` with `--pi`. The checker counts everything inside the package as the extensions’ own work, so a Pi in `node_modules` here causes false findings about the session history. The scenarios still import Pi’s packages from `node_modules` in this directory or any directory above it.
 
 The standard check doesn’t drive Bitter’s commands. Its “Not tested” list describes that part of the run only. The scenarios below exercise real extensions together; they don’t isolate the cost of loading each one.
 
@@ -52,7 +66,7 @@ Run timing checks on a quiet host, one at a time. The checker judges limits acro
 
 ## Known regressions
 
-`--prove` removes the whole package and, where applicable, drops measured keys and delays redraws. That doesn’t show that a scenario notices the bug it was written for. [`controls.mjs`](controls.mjs) does. It breaks one line at a time in a copy of the package and expects the scenario to fail with a particular message:
+`--prove` removes the whole package and, where applicable, drops measured keys and delays redraws. That doesn’t show that a scenario notices the bug it was written for. [`controls.mjs`](controls.mjs) does. It introduces one regression at a time in a copy of the package and expects the scenario to fail with a particular message:
 
 ```sh
 node extcheck/controls.mjs            # all of them
@@ -64,17 +78,19 @@ Set `PI_CLI` to choose Pi’s `cli.js`. The controls for a scenario are in `cont
 To compare two revisions, use the same scenarios against both revisions. For example, with a throwaway directory containing the package from before `f195df6`:
 
 ```sh
-pi-extcheck /path/to/old-package --scenarios "$PWD/extcheck" --scenario coordination
+pi-extcheck /path/to/old-package --pi "$PI_CLI" --scenarios "$PWD/extcheck" --scenario coordination
 ```
 
 Expect the old version to miss `earlierAnswers`. A broken flow can be inconclusive (exit 2), not necessarily a timing failure (exit 1). The old viewer before `c503a5a` can show the next invocation’s answer; that race depends on frame timing.
 
 ## Slow scenarios
 
-These run only when named. `node extcheck/slow.mjs` lists them. Use disk-backed scratch with hard links. For `stress` and `soak`, allow at least 9 GiB each of free memory and disk space. Both set an 8 GiB heap limit.
+These run only when named. `node extcheck/slow.mjs` lists them. Use disk-backed scratch with hard links. For `stress` and `soak`, allow at least 9 GiB each of free memory and disk space. Both set an 8 GiB heap limit. Slow scenarios start with one timed round. The checker can run two more when the result is unclear or over budget.
+
+The limits catch regressions, not every visible pause. `stress` allows a 4.5-second block during a burst and `compactions-stress` allows 4 seconds during compaction. Both require recovery afterward. Scripted peers delay replies with timers or deliberately withhold them. The results measure Pi’s response, not real network, browser or desktop latency. Retained-heap checks force garbage collection at comparison points. They don’t predict when a normal session will collect garbage or how much memory the OS will reclaim.
 
 ```sh
-TMPDIR=/var/tmp pi-extcheck . --scenario stress
+TMPDIR=/var/tmp pi-extcheck . --pi "$PI_CLI" --scenario stress
 ```
 
 | Scenario | Load |
@@ -83,7 +99,7 @@ TMPDIR=/var/tmp pi-extcheck . --scenario stress
 | `soak` | Up to 112 generations of 50 agents, with earlier agents still available to resume. |
 | `archive-churn-stress` | 12,000 saved sessions shared between profiles. |
 | `history-branches-stress` | 50,000 exchanges (200,000 entries) before the branch point. |
-| `compactions-stress` | 1,800 prior compactions, repeated native cuts in one process and a cold reopen. |
+| `compactions-stress` | 1,800 prior compactions, 39 more in one process and a cold reopen. |
 | `browser-stress` | 100 agents, a million debugger events and a 48 MiB response. |
 | `computer-stress` | 100 agents, 200 connections and a 32,768-node accessibility tree. |
 | `events-sustained` | Three bursts of up to 200 jobs and 20 agents each. |
