@@ -66,7 +66,7 @@ On GNOME, if **any** display is scaled, the helper refuses absolute moves becaus
 
 On Plasma 6.8.4, typing a character outside the current keyboard layout can release held keys.
 
-`submitted` counts events handed to the OS, not application responses. The default reply timeout is 30 seconds; `timeoutMs: 0` waits indefinitely. A timeout doesn’t mean the action stopped. An input timeout closes that input connection, so other batches on it may also fail after partial delivery. Held input is released where possible. Pi doesn’t replay events. Other requests use a separate connection and can still take effect after timing out.
+`submitted` counts events handed to the OS, not application responses. The default reply timeout is 30 seconds; `timeoutMs: 0` disables Pi’s timer, not the desktop’s own limits. Pi asks the helper to cancel abandoned captures and tree reads. A native call already in progress may still finish. A timeout doesn’t mean the action stopped. An input timeout closes that input connection, so other batches on it may also fail after partial delivery. Held input is released where possible. Pi doesn’t replay events. Other requests use a separate connection and can still take effect after timing out.
 
 ### Accessibility
 

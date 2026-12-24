@@ -108,7 +108,7 @@ The example uses the Linux code for the left button.
 
 The whole batch is validated before the first event. The result is `{ submitted }`, the number of events handed to the operating system. It doesn’t confirm that an application reacted. If a batch fails partway, the error includes `submitted` and `uncertain`, which is `true` if the next event may also have been handed over.
 
-Buttons and keys left down belong to the connection. They stay down across batches and are released when the connection closes or a batch fails. On Plasma 6.8.4, typing a character outside the current keyboard layout also releases held keys. Closing the connection cancels undelivered events where possible. Nothing is replayed.
+Buttons and keys left down belong to the connection. They stay down across batches. When the connection closes or a batch fails, the helper tries to release them. Linux rejects a batch before sending it if another connection holds the same button, keycode or keysym. Keycodes and keysyms are separate: different codes can still operate the same physical key. On Plasma 6.8.4, typing a character outside the current keyboard layout also releases held keys. Closing the connection cancels undelivered events where possible. Nothing is replayed.
 
 Pi uses one connection for input and another for everything else. If an input call times out or is cancelled, Pi closes the input connection. Other input calls waiting on it fail and may have been partly delivered.
 
@@ -122,7 +122,7 @@ Objects are referenced as `[busName, objectPath]`. Omitting `ref` selects the de
 | --- | --- |
 | `org.a11y.atspi.<Interface>.<Member>` | `{ ref?, args? }`. Calls a method defined in `atspi`, for example `org.a11y.atspi.Action.DoAction` with `args: [0]`. Returns its value, an array when there are several or `null` when there are none. |
 | `org.freedesktop.DBus.Properties.Get`, `Set` | `{ ref?, args }`, for example `args: ["org.a11y.atspi.Accessible", "Name"]`. `Set` uses the property type declared in the XML. |
-| `atspi.tree` | `{ ref?, depth?, get? }`. Returns the subtree as an array in preorder. |
+| `atspi.tree` | `{ ref?, depth?, get? }`. Returns the subtree as an array in preorder. If given, `depth` must be a nonnegative integer. |
 | `atspi.subscribe` | `{ events, app? }`, for example `events: ["object:state-changed:focused"]`. `app` is a bus name. Returns `{ events }`. |
 
 Each tree node is `{ ref, parent, name, role, states, interfaces, childCount, errors? }`. `parent` is a reference or `null`. `errors` maps a failed member to its message, and the matching field is missing. A `depth` of 0 returns only the starting node; omitting it returns the whole subtree. `get` adds the results of native `Get*` members to nodes that implement them:
