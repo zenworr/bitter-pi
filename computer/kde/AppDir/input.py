@@ -46,6 +46,7 @@ class Input:
         self.portal = portal
         self.lock = asyncio.Lock()
         self.held = {}
+        self.pressing = None
 
     async def dispatch(self, owner, check, events, view=None):
         # Reject a malformed batch before sending any of it.
@@ -70,7 +71,7 @@ class Input:
         return {'submitted': submitted}
 
     def prepare(self, events, view):
-        """Return one iterable per event. Items are a delay or calls sent without a gap."""
+        """Return one iterable per event. Items are a delay or a list of calls."""
         if type(events) is not list:
             raise ValueError('events must be an array')
         kinds = {'move': self.move, 'button': self.button, 'key': self.key,
@@ -156,23 +157,32 @@ class Input:
         return [ms / 1000]
 
     async def send(self, owner, calls):
-        # Queue a press with its release before yielding, so cancellation cannot split them.
-        replies = []
+        # The portal handles each call on its own thread, so only a reply guarantees order.
         for method, signature, args, hold in calls:
             if hold:
                 *press, down = hold
+                press = tuple(press)
                 held = self.held.setdefault(owner, {})
                 if down:
-                    held[tuple(press)] = None
-                else:
-                    held.pop(tuple(press), None)
-            replies.append(call(self.portal.bus, DESKTOP, ROOT, REMOTE, method, self.variant(signature, args)))
-        await asyncio.gather(*replies)
+                    held[press] = None
+                    self.pressing = press
+            try:
+                await call(self.portal.bus, DESKTOP, ROOT, REMOTE, method, self.variant(signature, args))
+            finally:
+                self.pressing = None
+            if hold and not down:
+                held.pop(press, None)
 
     def release(self, owner=None):
-        """Queue releases without waiting. With no owner, release for every connection."""
+        """Release before returning. With no owner, release for every connection."""
         owners = tuple(self.held) if owner is None else (owner,)
-        for each in owners:
-            for method, signature, code in reversed(self.held.pop(each, {})):
-                self.portal.bus.call(DESKTOP, ROOT, REMOTE, method, self.variant(signature, (code, 0)),
-                                     None, 0, -1, None, lambda *_: None)
+        presses = [press for each in owners for press in reversed(self.held.pop(each, {}))]
+        if self.pressing in presses:
+            # Its press has no reply yet, so the first release could overtake it. KWin ignores a spare one.
+            presses.append(self.pressing)
+        try:
+            for method, signature, code in presses:
+                self.portal.bus.call_sync(DESKTOP, ROOT, REMOTE, method, self.variant(signature, (code, 0)),
+                                          None, 0, 500, None)
+        except GLib.Error:
+            pass  # The portal is gone or stuck. Ending the session is all that is left.

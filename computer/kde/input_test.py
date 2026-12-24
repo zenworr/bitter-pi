@@ -18,9 +18,9 @@ VIEW = {'source': 42, 'geometry': 'now', 'logical': [100, 50, 400, 300], 'pixels
 class Batches(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.calls = []
-        self.fail_at = None
+        self.fail_at = self.replies = None
         released = lambda name, path, iface, method, args, *_: self.record(method, args, 'released')
-        self.portal = SimpleNamespace(bus=SimpleNamespace(call=released), session='/session', geometry='now',
+        self.portal = SimpleNamespace(bus=SimpleNamespace(call_sync=released), session='/session', geometry='now',
                                       devices=3, streams={42: {'size': (800, 600)}})
         self.input = module.Input(self.portal)
         for name, value in ('call', self.call), ('KDE', False):
@@ -36,6 +36,8 @@ class Batches(unittest.IsolatedAsyncioTestCase):
         future = asyncio.get_running_loop().create_future()
         if self.fail_at == len(self.calls):
             future.set_exception(RuntimeError('refused'))
+        elif self.replies is not None:
+            self.replies.append(future)
         else:
             future.set_result(None)
         return future
@@ -133,6 +135,28 @@ class Batches(unittest.IsolatedAsyncioTestCase):
         steps = self.input.prepare([{'type': 'text', 'text': 'aé' * 500_000}] + [{'type': 'button', 'button': LEFT}] * 30_000, None)
         self.assertLess(time.perf_counter() - started, 0.5)
         self.assertEqual([args for _, _, args, _ in next(iter(steps[0]))], [(97, 1), (97, 0)])
+
+    async def test_release_waits_for_its_press_to_be_handled(self):
+        self.replies = []
+        batch = asyncio.create_task(self.run_batch({'type': 'key', 'keysym': 'a'}))
+        await asyncio.sleep(.01)
+        self.assertEqual(self.calls, [('KeyboardKeysym', 97, 1)])
+        self.replies.pop().set_result(None)
+        await asyncio.sleep(.01)
+        self.assertEqual(self.calls[1:], [('KeyboardKeysym', 97, 0)])
+        self.replies.pop().set_result(None)
+        await batch
+        self.input.release()
+        self.assertEqual(len(self.calls), 2)
+
+    async def test_disconnect_during_a_press_releases_again_in_case_the_first_overtakes(self):
+        self.replies = []
+        batch = asyncio.create_task(self.run_batch({'type': 'key', 'keysym': 'a'}))
+        await asyncio.sleep(.01)
+        batch.cancel()
+        self.input.release('a')
+        await asyncio.gather(batch, return_exceptions=True)
+        self.assertEqual(self.calls[1:], [('KeyboardKeysym', 97, 0, 'released')] * 2)
 
 
 if __name__ == '__main__':
