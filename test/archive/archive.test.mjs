@@ -436,6 +436,31 @@ test('detail lookup skips a link swapped in below a cached profile root, just li
   assert.deepEqual(view(undefined, profile).rows, []);
 });
 
+test('the outer profile cannot expand sessions indexed under an excluded directory', (t) => {
+  const { roots, view } = fixture(t);
+  for (const name of ['tasks', 'subagents', 'ordinary']) {
+    const dir = join(roots.pi, 'project', name);
+    mkdirSync(dir, { recursive: true });
+    const profile = { ...roots, pi: join(roots.cache, name) };
+    symlinkSync(dir, profile.pi);
+    writeFileSync(join(dir, 'child.jsonl'), lines({ ...header, id: name }, message('u', name)));
+    assert.deepEqual(view(undefined, profile).texts, [name]);
+    assert.deepEqual(view(`local:pi:${name}`, profile).texts, [name]);
+    if (name === 'ordinary') assert.deepEqual(view(`local:pi:${name}`).texts, [name]);
+    else assert.throws(() => view(`local:pi:${name}`), /not found/i);
+  }
+  assert.deepEqual(view().texts.sort(), ['first', 'ordinary']);
+});
+
+test('a cached session replaced by a directory is no longer a detail candidate', (t) => {
+  const { file, view } = fixture(t);
+  view();
+  unlinkSync(file);
+  mkdirSync(file);
+  assert.throws(() => view('local:pi:one'), /not found/i);
+  assert.deepEqual(view().rows, []);
+});
+
 test('concurrent cold readers share one pinned snapshot across a later refresh', async (t) => {
   const { roots, file, view } = fixture(t);
   const peer = join(roots.cache, 'peer.jsonl');
