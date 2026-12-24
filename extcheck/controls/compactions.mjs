@@ -9,8 +9,8 @@ export default [
   {
     breaks: 'the replay leaves the kept prompts out',
     file: 'src/checkpoints/native.ts',
-    from: 'input.splice(i, 1, ...window.users, window.item);',
-    to: 'input.splice(i, 1, window.item);',
+    from: 'input.splice(i, 1, ...outgoing(window.users), outgoing(window.item));',
+    to: 'input.splice(i, 1, outgoing(window.item));',
     expect: /kept the wrong prompts/,
   },
   {

@@ -119,10 +119,21 @@ export function readable(text: unknown): text is string {
 export function rejected(message: AssistantMessage, saved: Details) {
   if (message.stopReason !== 'error' || message.rawStopReason === 'compaction' || message.content.length) return false;
   const [provider, api, , model] = JSON.parse(saved.native);
-  if (message.provider !== provider || message.api !== api || message.model !== model) return false;
+  if (message.provider !== provider || message.api !== api || message.model !== model ||
+      (message.responseModel !== undefined && message.responseModel !== model)) return false;
   const error = message.errorMessage ?? '';
   if ('item' in saved.window) return /\binvalid_encrypted_content\b|encrypted content.{0,80}could not be verified/i.test(error);
-  return /tool_changes\b.*tool_reference_unresolved|\bcompaction\b/i.test(error);
+  return /\btool_changes\b.*\btool_reference_unresolved\b|\binvalid compaction signature\b|\blost a compaction block\b|\binput tag 'compaction' does not match/i.test(error);
+}
+
+// Later hooks may edit the wire payload. Copy only the checkpoint's JSON
+// containers, sharing immutable strings (including large encrypted values).
+function outgoing<T>(value: T): T {
+  if (!value || typeof value !== 'object') return value;
+  if (Array.isArray(value)) return value.map(outgoing) as T;
+  const copy = { ...value };
+  for (const key in copy) copy[key] = outgoing(copy[key]);
+  return copy;
 }
 
 // Match Pi's summary, not a user message another extension may have prepended.
@@ -136,7 +147,7 @@ export function restore(ctx: ExtensionContext, payload: unknown, model: Model<Ap
   if ('block' in window) {
     const content = (api === model.api ? frames?.[0]?.message : messages?.[0])?.content;
     if (content?.[0]?.text !== text || !nativeModel(ctx) || !compatible(body, window.block)) return;
-    content[0] = window.block;
+    content[0] = outgoing(window.block);
     if (messages) addCompactionBeta(body);
     return saved;
   }
@@ -148,7 +159,7 @@ export function restore(ctx: ExtensionContext, payload: unknown, model: Model<Ap
     if (i < 0) return false;
     // A verification failure could instead refer to retained encrypted reasoning.
     const ambiguous = input.some((item) => 'encrypted_content' in item && item.encrypted_content);
-    input.splice(i, 1, ...window.users, window.item);
+    input.splice(i, 1, ...outgoing(window.users), outgoing(window.item));
     return ambiguous ? undefined : saved;
   } catch {
     return false; // Malformed input items or a read-only array.
@@ -301,7 +312,7 @@ export async function handoff(
       onPayload(payload) {
         const body = payload as Request;
         if (!body.input) throw new Error('Missing Responses input');
-        return { ...body, input: [...window.users, window.item, ...body.input] };
+        return { ...body, input: [...outgoing(window.users), outgoing(window.item), ...body.input] };
       },
     },
   );
@@ -331,7 +342,7 @@ export async function compact(
   // Allow one extra tail of prompts across cuts without inflating the default replay budget.
   const allowance = Math.min(2 * keep, DEFAULT_COMPACTION_SETTINGS.keepRecentTokens, Math.floor(model.contextWindow / 10));
   const users = keep > 0 && (model.provider === 'openai' || model.provider === 'openai-codex')
-    ? recentUsers(prefix, earlier, Math.max(keep, allowance)) : [];
+    ? recentUsers(messages, earlier, Math.max(keep, allowance)) : [];
   const result = await request(pi, op, ctx, model, convertToLlm(prefix), {
     reasoning: ctx.thinkingLevel === 'off' ? undefined : ctx.thinkingLevel,
     sessionId: ctx.sessionManager.getSessionId(),
@@ -370,7 +381,7 @@ export async function compact(
   });
   if (billingStop(result)) throw new Error(result.errorMessage);
   const routed = result.responseModel !== undefined && result.responseModel !== model.id;
-  if (!routed && inserted && rejected(result, inserted)) return { rejected: result.errorMessage! };
+  if (inserted && rejected(result, inserted)) return { rejected: result.errorMessage! };
   if (result.stopReason === 'aborted' || (result.stopReason === 'error' && result.rawStopReason !== 'compaction'))
     throw new Error(result.errorMessage || `Provider returned ${result.stopReason}`);
   if (routed) return { routed: `Compaction answered by ${result.responseModel} instead of ${model.id}` };

@@ -399,23 +399,23 @@ export default function checkpoints(pi: ExtensionAPI) {
       cancel();
       return ctx.abort(); // Do not let Pi start a recovery summary after a billing error.
     }
-    if (inserted && rejected(message, inserted) && ctx.model && route(ctx.model) === turnRoute) {
+    if (inserted && rejected(message, inserted)) {
       const { id } = inserted;
-      const saved = current(ctx);
-      if (!saved || saved.id !== id || branchChanged(ctx)) return;
-      if (!readable(saved.summary)) {
-        pi.appendEntry(rejectedType, { id });
-        ctx.ui.notify('Provider rejected the encrypted checkpoint. No saved text summary is available. Use /tree to resume before this compaction.', 'error');
-        return ctx.abort();
-      }
-      // Pi drains steering before settlement. Commit the text fallback at the
-      // failed turn boundary, before any queued message starts another request.
+      // Pi replaces message_end results in place. Recheck the persisted failure
+      // before disabling replay, but before Pi drains any queued steering.
       offRetry = pi.on('turn_end', (event, ctx) => {
         clearRetry();
         const last = event.context.contextEntries.findLast((e) => e.messages.length)?.sourceEntry;
         const saved = current(ctx);
         if (event.outcome !== 'error' || event.message !== message || last?.id !== event.messageEntryId ||
-            !ctx.model || route(ctx.model) !== turnRoute || !saved || saved.id !== id) return;
+            ctx.signal?.aborted || branchChanged(ctx) || !ctx.model || route(ctx.model) !== turnRoute ||
+            !saved || saved.id !== id || !rejected(message, saved)) return;
+        const entries = [...event.entries, { type: 'custom' as const, customType: rejectedType, data: { id } }];
+        if (!readable(saved.summary)) {
+          ctx.ui.notify('Provider rejected the encrypted checkpoint. No saved text summary is available. Use /tree to resume before this compaction.', 'error');
+          ctx.abort();
+          return { entries };
+        }
         // Pi omits its own retry attempts, including cancelled ones. Only edit
         // a failure still in context; a queued turn may already have used text.
         offRetry = pi.on('agent_before_settle', (event, ctx) => {
@@ -431,7 +431,7 @@ export default function checkpoints(pi: ExtensionAPI) {
             continue: retry || event.continue,
           };
         });
-        return { entries: [...event.entries, { type: 'custom', customType: rejectedType, data: { id } }] };
+        return { entries };
       });
     }
   });
