@@ -11,7 +11,9 @@ from gi.repository import GdkPixbuf, Gio, GLib
 
 if __name__ != '__main__':
     import asyncio
-    from bus import DESKTOP, ROOT, SCREEN, pending
+    from bus import DESKTOP, ROOT, SCREEN, Failure, pending
+
+    CAPTURE_TIMEOUT = 20
 
     # Allow another capture during a stall without starting a process for every queued request.
     slots = asyncio.Semaphore(2)
@@ -25,7 +27,11 @@ async def capture(portal, check, source=None, region=None, size=None, format='pn
     if format not in ('png', 'jpeg'):
         raise ValueError('format must be png or jpeg')
     async with slots:
-        return await take_frame(portal, check, source, region, size, format)
+        try:
+            async with asyncio.timeout(CAPTURE_TIMEOUT):
+                return await take_frame(portal, check, source, region, size, format)
+        except TimeoutError:
+            raise Failure(f'Linux capture timed out after {CAPTURE_TIMEOUT} seconds', timedOut=True) from None
 
 
 async def take_frame(portal, check, source, region, size, format):

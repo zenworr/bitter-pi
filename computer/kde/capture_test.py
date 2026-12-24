@@ -2,15 +2,18 @@
 import asyncio
 import base64
 import gc
+import os
 from pathlib import Path
 import socket
 import sys
 import unittest
+from unittest.mock import AsyncMock, Mock, patch
 
 import gi.events
 
 sys.path.insert(0, sys.argv.pop(1) if len(sys.argv) > 1 else str(Path(__file__).parent / 'AppDir'))
-from capture import frame, image, read_frame, rgb_pipeline
+from bus import Failure
+from capture import capture, frame, image, read_frame, rgb_pipeline
 from gi.repository import GdkPixbuf, GLib
 
 try:
@@ -46,6 +49,38 @@ class Geometry(unittest.TestCase):
                              ([0, 0, 9], None), (None, [0, 9]), (None, [9.5, 9]), (None, [9])]:
             with self.subTest(region=region, size=size), self.assertRaises(ValueError):
                 image(self.pixels, (800, 600), region, size, 'png')
+
+
+class Watchdog(unittest.IsolatedAsyncioTestCase):
+    async def test_stalled_portal_and_child_release_both_slots(self):
+        portal = Mock(session='/test', streams={42: {'size': [640, 480]}}, geometry='g')
+        opening, reading = asyncio.Future(), asyncio.Future()
+        reply, fds = Mock(), Mock()
+        reply.unpack.return_value = (0,)
+        fds.get.side_effect = lambda _: os.open(os.devnull, os.O_RDONLY)
+        ready = asyncio.Future()
+        ready.set_result((reply, fds))
+        portal.bus.call_with_unix_fd_list.side_effect = [opening, ready, ready]
+        descriptors = []
+
+        async def stalled(fd, *args):
+            descriptors.append(fd)
+            if len(descriptors) == 1:
+                await reading
+            return 'data', {}
+
+        with patch('capture.CAPTURE_TIMEOUT', .05), patch('capture.pending', lambda f: f), \
+                patch('capture.frame', stalled), patch('capture.slots', asyncio.Semaphore(2)):
+            results = await asyncio.gather(*(capture(portal, AsyncMock()) for _ in range(3)), return_exceptions=True)
+        for fd in descriptors:
+            with self.assertRaises(OSError):
+                os.fstat(fd)
+        self.assertTrue(opening.cancelled() and reading.cancelled())
+        for error in results[:2]:
+            self.assertIsInstance(error, Failure)
+            self.assertEqual(error.data, {'timedOut': True})
+            self.assertIn('Linux capture timed out', str(error))
+        self.assertEqual(results[2]['data'], 'data')
 
 
 @unittest.skipUnless(Gst, 'GStreamer bindings are not installed')

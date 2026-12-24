@@ -17,10 +17,10 @@ On Debian 13, the build and tests need:
 
 ```sh
 apt-get install --no-install-recommends make git ca-certificates curl python3-gi gir1.2-gtk-4.0 \
-  gir1.2-gst-plugins-base-1.0 gstreamer1.0-plugins-base dbus-daemon xvfb
+  gir1.2-gst-plugins-base-1.0 gstreamer1.0-plugins-base gstreamer1.0-pipewire dbus-daemon xvfb
 ```
 
-Without GStreamer the frame test is skipped. Without Xvfb or dbus-daemon the window test is skipped. Both say so.
+Missing GStreamer bindings skip the frame tests. Without `pipewiresrc`, the stalled capture test is skipped. The window test needs Xvfb and dbus-daemon. The test output reports skips.
 
 ## Requirements
 
@@ -41,11 +41,11 @@ The AppImage contains only the application. The desktop provides the rest:
 - **Launcher entry.** Portals identify an app by its installed desktop entry. Turning access on therefore writes `io.github.zenworr.BitterComputer.desktop` under `~/.local/share/applications` and an icon under `~/.local/share/icons`. They are updated if the AppImage moves.
 - **Closing the window** leaves access on if the desktop has a tray. The tray icon, or opening the application again, brings the window back. Without a tray, closing the window quits.
 - **Off, expiry, Stop Sharing or declining permission** clears the grant and disconnects every client. Held keys and buttons are released where possible. Actions already delivered can't be undone.
-- **Locking, sleep and display changes** disconnect every client. Access resumes by itself if the desktop issued a restore token, although the desktop may ask again. Otherwise the window offers **Reconnect**. The deadline doesn't move, and time locked or asleep counts.
+- **Locking, sleep and detected display changes** disconnect every client. Access resumes by itself if the desktop issued a restore token, although the desktop may ask again. Otherwise the window offers **Reconnect**. The deadline doesn't move, and time locked or asleep counts.
 - **Locking on GNOME** may turn access off instead. GNOME can end the sharing session as it locks, which looks the same as Stop Sharing. Turn access on again after unlocking.
 - **Quitting** disconnects every client. Opening the application again resumes a grant that hasn't expired. It never starts at login by itself.
 - **Accessibility.** KDE and other Qt apps can be missing until accessibility is enabled for the desktop. The window reports this. The helper never changes the setting.
-- **Scaled displays on GNOME.** Clicking a position from a capture is refused, because GNOME puts the pointer elsewhere. `capabilities` gives the reason. Relative motion, keys and capture remain available.
+- **Scaled displays on GNOME.** Clicking a position from a capture is refused, because GNOME puts the pointer elsewhere. `capabilities` gives the reason. Relative motion and keys still work. GNOME 48.7 with GTK 4.18.6 can miss scale changes. Clients may stay connected with stale views, capture can fail, and absolute motion can stay disabled at 100%. Quit and reopen the helper after changing scale.
 
 The grant is one file, `$XDG_STATE_HOME/bitter-computer/grant`, normally under `~/.local/state`. The socket is `$XDG_RUNTIME_DIR/bitter-computer/control.sock`, readable only by its owner. It is there only while access is on. Clients are disconnected if a request line exceeds 1 MiB or if they leave more than 64 MiB unread.
 
