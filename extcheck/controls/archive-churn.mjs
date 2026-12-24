@@ -18,6 +18,6 @@ export default [
     file: 'src/archive/pi.mjs',
     from: "if (e?.type === 'context_edit' && e.targetId) edited.add(e.targetId);",
     to: '',
-    expect: /round 0: \d+ rows, not \d+/,
+    expect: /export 2: expected \d+ rows/,
   },
 ];
