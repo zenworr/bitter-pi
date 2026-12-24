@@ -516,7 +516,8 @@ function* candidates(roots, source, id) {
   const known = index && 'inputs' in index
     ? index.inputs.find((x) => x.source === source && x.id === id)
     : undefined;
-  if (known && known.path.startsWith(root + sep) && stamp(known.path))
+  // Like files(), don't follow a link introduced below the root since the last scan.
+  if (known && known.path.startsWith(root + sep) && resolve(known.path) === known.path)
     yield { source, path: known.path };
   for (const path of files(root)) if (path !== known?.path) yield { source, path };
 }
