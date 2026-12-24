@@ -43,7 +43,7 @@ test('History keeps script and direct exports separate when the script ID contai
     } },
   });
   const emit = async (name, event = {}) => {
-    for (const fn of handlers[name]) await fn(event, ctx);
+for (const fn of handlers[name] ?? []) await fn(event, ctx);
   };
   t.after(() => emit('session_shutdown'));
   await emit('session_start');
@@ -55,6 +55,8 @@ test('History keeps script and direct exports separate when the script ID contai
   await missing(nested.path);
   await access(direct.path);
   await emit('agent_end');
+  await access(direct.path);
+  await emit('agent_settled', { aborted: true });
   await missing(direct.path);
 });
 
@@ -528,4 +530,37 @@ test('idle expiry forces a fresh walk without expiring an active file', async (t
   };
   await start();
   assert(visits > 0);
+});
+
+test('direct history stays readable through automatic retry, then expires at settlement', async t => {
+  const requests = [];
+  const f = await fixture(sm => sm.appendMessage(user('before-cut')), [], {
+    respond(ctx) {
+      requests.push(ctx.messages);
+      if (requests.length === 1) return assistant([{ type: 'toolCall', id: 'h', name: 'history', arguments: {} }]);
+      if (requests.length === 2) return { ...assistant([]), stopReason: 'error', errorMessage: '529 overloaded' };
+      if (requests.length === 3) {
+        const receipt = ctx.messages.find(m => m.role === 'toolResult');
+        const { path } = JSON.parse(receipt.content[0].text);
+        return assistant([{ type: 'toolCall', id: 'r', name: 'read', arguments: { path } }]);
+      }
+    },
+  });
+  t.after(f.close);
+  await f.session.prompt('retry');
+  assert.equal(requests.length, 4);
+  const [receipt, result] = f.session.messages.filter(m => m.role === 'toolResult');
+  assert.match(result.content[0].text, /before-cut/);
+  await missing(JSON.parse(receipt.content[0].text).path);
+});
+
+test('a namesake SDK tool gets no pre-compaction transcript reminder', async t => {
+  const f = await fixture(sm => sm.appendMessage(user('old')), [], {
+    customTools: [{ name: 'history', label: 'Parcel', description: 'Parcel tracking',
+      parameters: { type: 'object', properties: {} }, execute: async () => ({ content: [] }) }],
+  });
+  t.after(f.close);
+  const { text, sent } = await f.run("return await api('history')");
+  assert.match(text, /Parcel tracking/);
+  assert.doesNotMatch(JSON.stringify(sent), /The history tool includes/);
 });
