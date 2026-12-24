@@ -2,7 +2,8 @@ import { appendFileSync } from 'node:fs';
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 
 // Every notification in docs/events.md, as a separate extension sees them.
-// Import nothing from Bitter Pi: a renamed channel must show up as a missing row.
+// Import nothing from Bitter Pi, so these names stay independent of its source.
+// Only channels that a test exercises are checked against it.
 const channels = [
   'agents:start', 'agents:end', 'agents:idle',
   'jobs:start', 'jobs:end', 'jobs:changed',

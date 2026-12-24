@@ -53,13 +53,15 @@ Every notification includes `sessionId`. An extension that isn’t loaded emits 
 
 ### Agents
 
-`agents:start` fires once per accepted run, with `state` of `queued` or `running`. A queued agent doesn’t send a second event when it begins. Rejected launches send nothing. Resuming an agent keeps its `id` and increments `invocation`, so identify a run by both.
+`agents:start` fires once per accepted run, with `state` of `queued` or `running`. A queued agent doesn’t send a second event when it begins. Rejected launches send nothing. `id` matches the one `agent_run` returned. Resuming an agent keeps its `id` and increments `invocation`.
 
-`agents:end` fires once at logical completion, with `state` of `completed`, `error`, `stopped` or `aborted`. `aborted` means it reached its time limit. Cancelling a queued agent also ends it.
+Use `id` and `invocation` to match an end to its start while the run is live, not as a permanent key. If you resume the same agent from two conversation branches, both runs can have the same `invocation`. To count runs, count every start.
 
-`agents:idle` fires when no subagents are running or cleaning up. If completion notices are still pending, it fires again when the last one drains. **It doesn’t mean the session is idle.** [Check the status](#checking-for-activity) first.
+`agents:end` fires once at logical completion, after any completion notice has been posted or collected, with `state` of `completed`, `error`, `stopped` or `aborted`. `aborted` means it reached its time limit. Cancelling a queued agent also ends it.
 
-Nested agents and agents started by JavaScript jobs are included. `parentId` is the immediate parent: the main session, a job or another agent. `parentInvocation` is set when the parent is an agent.
+`agents:idle` fires when no subagents are queued, running or cleaning up after cancellation. If completion notices are still pending, it fires again when the last one drains. **It doesn’t mean the session is idle.** [Check the status](#checking-for-activity) first.
+
+Nested agents and agents started by JavaScript jobs are included. `parentId` is the immediate parent: the main session, a job or another agent. `parentInvocation` is the parent’s run number when the parent is an agent.
 
 ### Jobs
 
@@ -96,7 +98,7 @@ These events fire once per successful call, just before the tool returns. Failed
 
 ### Compaction and checkpoints
 
-`session:continuation` reports how a model’s [`compact`](context.md#session) request ended. `outcome` is `success` or `error` when Pi resumes with that result. It’s `cancelled` when Pi won’t resume, because the user cancelled, sent another message or switched sessions or branches. A request still open at shutdown may end without an event.
+`session:continuation` reports how a model’s [`compact`](context.md#session) request ended. `outcome` is `success` or `error` when Pi resumes with that result. It’s `cancelled` when Pi won’t resume, because the user cancelled, sent another message or switched sessions or branches. Switching sessions while Pi is compacting can end the request without an event, so also stop tracking it on `session_shutdown`.
 
 Manual `/compact` and automatic compaction send nothing. Use Pi’s `session_compact` for those.
 
@@ -139,12 +141,14 @@ When the connection closes, `reason` is `ended` if the run finished or was cance
 
 **No reply means that the extension isn’t loaded, hasn’t started or belongs to another session.** Don’t wait for one.
 
-- **`running`** means work is executing, queued (agents) or still cleaning up.
-- **`busy`** also covers pending notices, messages waiting for the main session and shutdown.
-- **`visibleCount`** is the number of jobs to display. It’s zero when Pi’s activity panel already shows them.
+- **`running`** means work is executing, queued (agents) or still cleaning up. This includes jobs that are stopping after you moved to another branch.
+- **`busy`** also covers pending notices, messages waiting for the main session and shutdown. Agent notices waiting on another branch count too. A `cleanup_error` alone doesn’t keep a session busy.
+- **`visibleCount`** is the number of jobs to display, including finished jobs with pending notices. It’s zero when Pi’s activity panel already shows them.
 - **`continuing`** is true from an accepted `compact` request until its `session:continuation` event or shutdown.
 
-`agents:status` also accepts a bare callback and replies with `{ running, busy }`. When sessions share a bus, every one of them answers.
+`agents:status` also accepts a bare callback and replies with `{ running, busy }`.
+
+**Requests without a `sessionId` reach the whole bus.** When sessions share one, each of them answers a bare `agents:status` or `system:policy` callback, and `children:root-only` exclusions apply to all of them.
 
 `system:policy` returns System’s general instructions and the paths to Pi’s documentation. It doesn’t include tool descriptions, your instructions or project instructions, and it replies even when a custom prompt is in use.
 
@@ -183,7 +187,7 @@ export default function (pi: ExtensionAPI) {
 }
 ```
 
-`busy` doesn’t cover the main conversation. Before maintenance such as a reload, also check Pi’s `ctx.isIdle()`.
+`busy` doesn’t cover the main conversation or a pending `compact` request. Before maintenance such as a reload, also check that `ctx.isIdle()` is true and that `session:status` doesn’t report `continuing: true`.
 
 ### Keeping an extension out of subagents
 
@@ -196,7 +200,7 @@ Each main session, subagent and JavaScript job normally has its own event bus. E
 - **Agent and job events** go to the main session’s bus, however deeply the work is nested. `sessionId` is the main session’s ID.
 - **All other events** stay on the bus of the session where they happened. For example, a subagent’s `history` call isn’t visible to an extension in the main session.
 
-If you embed Pi and give several sessions the same bus, compare `sessionId` before acting on an event.
+If you embed Pi and give several sessions the same bus, give each session a distinct ID and compare `sessionId` before acting on an event.
 
 ## Reloads and shutdown
 
@@ -207,6 +211,8 @@ If you embed Pi and give several sessions the same bus, compare `sessionId` befo
 ## Handling failures
 
 Pi calls listeners synchronously and doesn’t wait for promises. Keep them short, because the work that sent the event continues only after they return. If a listener throws or rejects, Pi reports an extension error. The tool and other listeners carry on.
+
+In a JavaScript job, an error in a listener for one of these notifications is ignored; it doesn’t fail the job. An error from a listener on any other channel, or from a Pi hook, does.
 
 A notification can’t block or change the action it reports. To intercept a tool call, use Pi’s own `tool_call` event. For the start, end and errors of every tool call, use `tool_execution_start` and `tool_execution_end`.
 
