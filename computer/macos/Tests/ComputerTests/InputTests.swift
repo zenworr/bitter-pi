@@ -187,6 +187,90 @@ final class InputTests: XCTestCase {
         XCTAssertEqual(types[4], .leftMouseUp)
     }
 
+    private func assertConflict(_ batch: [[String: Any]], at index: Int, line: UInt = #line) async throws {
+        let count = events.count
+        do {
+            try await run(batch, owner: b)
+            XCTFail("Used another connection's button or key", line: line)
+        } catch let error as Failure {
+            XCTAssertEqual(error.message, "events[\(index)]: Another connection holds this button or key", line: line)
+            XCTAssertEqual(error.data["submitted"] as? Int, 0, line: line)
+            XCTAssertEqual(error.data["uncertain"] as? Bool, false, line: line)
+        }
+        XCTAssertEqual(events.count, count, line: line)
+    }
+
+    func testAnotherConnectionCannotUseAHeldButtonOrKey() async throws {
+        let items: [[String: Any]] = [["type": "button", "button": 0], ["type": "key", "keycode": 0],
+                                      ["type": "key", "keycode": 56]]
+        for item in items {
+            events = []
+            let down = item.merging(["down": true]) { $1 }, up = item.merging(["down": false]) { $1 }
+            try await run([down])
+            for event in [item, down, up] {
+                // The earlier move is not posted either.
+                try await assertConflict([["type": "move", "dx": 1, "dy": 1], event], at: 1)
+            }
+            // The owner still holds it and can press it again and release it.
+            try await run([["type": "move", "dx": 1, "dy": 1], down, up])
+            XCTAssertEqual(events.count, 4)
+            input.release(ObjectIdentifier(a))
+            XCTAssertEqual(events.count, 4)
+            // Once released, the other connection can use it.
+            try await run([item], owner: b)
+            XCTAssertEqual(events.count, 6)
+        }
+    }
+
+    func testAConflictReleasesOnlyTheRejectedConnection() async throws {
+        try await run([["type": "button", "button": 0, "down": true]])
+        try await run([["type": "button", "button": 1, "down": true]], owner: b)
+        do {
+            try await run([["type": "button", "button": 0]], owner: b)
+            XCTFail("Used another connection's button")
+        } catch is Failure {}
+        XCTAssertEqual(types, [.leftMouseDown, .rightMouseDown, .rightMouseUp])
+        try await run([["type": "move", "dx": 1, "dy": 1]])
+        XCTAssertEqual(types.last, .leftMouseDragged)
+    }
+
+    func testTextCannotUseAnotherConnectionsHeldKey() async throws {
+        for (code, conflicts, allowed) in [
+            (0, ["a", "\n\té"], "\r\n\t"), (36, ["\n", "a\r", "a\r\n"], "a\t"), (48, ["\t", "a\t"], "a\n"),
+            (56, [], "a\n\t"),
+        ] as [(Int, [String], String)] {
+            events = []
+            try await run([["type": "key", "keycode": code, "down": true]])
+            for text in conflicts { try await assertConflict([["type": "text", "text": text]], at: 0) }
+            try await run([["type": "text", "text": allowed]], owner: b)
+            XCTAssertEqual(events.count, 1 + 2 * allowed.count)
+            // The same connection may still type while it holds the key.
+            try await run([["type": "text", "text": "a\n\t"]])
+            XCTAssertEqual(events.count, 7 + 2 * allowed.count)
+            // Its text posted key-ups for 0, Return and Tab, but not Shift.
+            if code != 56 { try await run([["type": "key", "keycode": code]], owner: b) }
+            let beforeRelease = events.count
+            input.release(ObjectIdentifier(a))
+            XCTAssertEqual(events.count - beforeRelease, code == 56 ? 1 : 0)
+        }
+    }
+
+    func testOnlyWhatIsStillHeldConflicts() async throws {
+        let button: [String: Any] = ["type": "button", "button": 0], key: [String: Any] = ["type": "key", "keycode": 0]
+        try await run([button.merging(["down": true]) { $1 }, key.merging(["down": true]) { $1 }])
+        // Button 0 and key 0 are different. So are other buttons and keys.
+        try await run([["type": "button", "button": 1], ["type": "key", "keycode": 1]], owner: b)
+        XCTAssertEqual(events.count, 6)
+        try await run([key.merging(["down": false]) { $1 }])
+        try await run([key, ["type": "text", "text": "a"]], owner: b)
+        XCTAssertEqual(events.count, 11)
+        try await assertConflict([button], at: 0)
+        input.release(ObjectIdentifier(a))
+        try await run([button], owner: b)
+        XCTAssertEqual(events.count, 14)
+        XCTAssertEqual(Array(types.suffix(3)), [.leftMouseUp, .leftMouseDown, .leftMouseUp])
+    }
+
     func testCancellationReleasesAndLetsTheNextBatchRun() async throws {
         let first = Task { try await run([["type": "button", "button": 0, "down": true], ["type": "wait", "ms": 60000],
                                           ["type": "move", "dx": 9, "dy": 9]]) }
