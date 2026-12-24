@@ -115,6 +115,24 @@ async function savedChild() {
   return { file, child, parent, jsonl, history };
 }
 
+it('keeps unedited branch summaries before compaction in both live and saved transcripts', async () => {
+  const { file, child, jsonl, history } = await savedChild();
+  const base = user(child, 'base');
+  user(child, 'another branch');
+  const summary = child.branchWithSummary(base, 'branch evidence');
+  const retained = user(child, 'retained');
+  child.appendCompaction('compact', retained, 100);
+  for (const edited of [false, true]) {
+    if (edited) child.appendContextEdit(summary, null);
+    await writeFile(file, jsonl());
+    const live = await run(captureHistory(child));
+    expect((await history(child.getLeafId()!)).rows).toEqual(live.rows);
+    expect(live.rows.filter(row => row.role === 'branchSummary')).toMatchObject(
+      edited ? [] : [{ id: summary, text: 'branch evidence' }]);
+    expect(live.raw).not.toContain('another branch');
+  }
+});
+
 it("decodes saved UTF-8 across chunks and keeps the final unterminated row", async () => {
   const { file, child, jsonl, history } = await savedChild();
   // Three-byte characters span multiple 256 KiB reads and exceed the write buffer.
