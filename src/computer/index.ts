@@ -5,10 +5,11 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { JsonValue } from '@earendil-works/pi-ai';
-import { DEFAULT_MAX_BYTES, type ExtensionAPI } from '@earendil-works/pi-coding-agent';
+import { DEFAULT_MAX_BYTES, type ExtensionAPI, type ExtensionContext } from '@earendil-works/pi-coding-agent';
 import { Type } from 'typebox';
 import { privateDir } from '../shared/disk.cjs';
 import { codeLoadout, ours } from '../shared/loadout.ts';
+import { monitorClient } from '../shared/monitor-client.ts';
 import { onSessionClose } from '../shared/session-close.ts';
 
 const runtime = process.platform === 'darwin'
@@ -208,19 +209,20 @@ export default function computer(pi: ExtensionAPI) {
   pi.on('agent_settled', cleanup);
   onSessionClose(pi, cleanup);
 
-  function connection(method: string) {
+  function connect(method: string) {
     // Closing the input connection cancels undelivered input and releases what it holds,
     // so it must not carry reads or event subscriptions.
-    if (method === 'input') return input = !input || input.closed ? new Connection(() => {}, () => {}) : input;
-    return shared = !shared || shared.closed
-      ? new Connection(lines => record(Buffer.concat(lines)), () => record('{"method":"disconnect"}\n'))
-      : shared;
+    if (method === 'input') return input = new Connection(() => {}, () => {});
+    return shared = new Connection(lines => record(Buffer.concat(lines)), () => record('{"method":"disconnect"}\n'));
   }
 
-  async function send(method: string, params: object | undefined, timeoutMs: number, signal?: AbortSignal) {
+  async function send(ctx: ExtensionContext, method: string, params: object | undefined, timeoutMs: number, signal?: AbortSignal) {
     const id = ++sequence;
-    const line = JSON.stringify({ id, method, params }) + '\n';
-    const target = connection(method);
+    let target = method === 'input' ? input : shared;
+    if (target?.closed) target = undefined;
+    const client = target ? undefined : monitorClient(ctx, run.signal ?? run);
+    const line = JSON.stringify({ id, method, params, client }) + '\n';
+    target ??= connect(method);
     const reply = target.request(id, line);
     const stop = (reason: unknown) => {
       reply.reject(reason);
@@ -295,7 +297,7 @@ export default function computer(pi: ExtensionAPI) {
         if (call && (!started.signal || started.signal.aborted || started !== run)) throw Error('Run ended');
         if (method === 'cancel') throw Error('cancel is reserved for internal use.');
         const log = subscribes(method) ? subscription() : undefined;
-        const result = method === 'schema' ? schema : await send(method, params, timeoutMs ?? 30000, signal);
+        const result = method === 'schema' ? schema : await send(ctx, method, params, timeoutMs ?? 30000, signal);
         // Cleanup can run between the reply and this continuation. Don't create files after it.
         if (run !== started) throw Error(runEnded);
         if (method === 'capture') {

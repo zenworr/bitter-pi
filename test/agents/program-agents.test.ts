@@ -18,6 +18,32 @@ async function read(parent: AgentSession, id: string) {
   return JSON.parse(result.output.split('Output:\n')[1]);
 }
 
+it('identifies a job, its nested agent and a renamed resume without task labels', async () => {
+  const workspace = project();
+  workspace.profile('worker');
+  const seen: { id: string; session: string; name: string }[] = [];
+  vi.stubGlobal('monitorRuns', seen);
+  onTestFinished(() => { vi.unstubAllGlobals(); });
+  const fixture = join(workspace.agentDir, 'observe.ts');
+  const helper = fileURLToPath(new URL('../../src/shared/monitor-client.ts', import.meta.url));
+  writeFileSync(fixture, `import { monitorClient } from ${JSON.stringify(helper)};
+    export default pi => pi.on('agent_start', (_, ctx) => { globalThis.monitorRuns.push(monitorClient(ctx, ctx.signal)); });`);
+  workspace.extensions(fixture);
+  const { parentSession } = await runPrintMode({ workspace, extensionPaths: [jobs], codemode: true, respond: () => 'ok' });
+  const { id } = await execute(parentSession, 'job_run', { label: 'private label', code: `
+    const task = ${JSON.stringify(task)};
+    const child = await tools.agent_run({ ...task, name: 'First Worker', notify: false });
+    await tools.wait({ completionOf: child.id });
+    const next = await tools.agent_run({ ...task, resume: child.id, name: 'Renamed', notify: false });
+    return (await tools.wait({ completionOf: next.id })).results[0];
+  ` });
+  expect(await read(parentSession, id)).toMatchObject({ state: 'completed' });
+  expect(seen.map(c => c.name)).toEqual(['Job', 'First Worker', 'Renamed']);
+  expect(new Set(seen.map(c => c.id)).size).toBe(3);
+  expect(seen[1].session).toBe(seen[2].session);
+  expect(seen[0].session).not.toBe(seen[1].session);
+});
+
 it('filters exact root-only files before loading JS jobs and nested agents, without modifying settings', async () => {
   const workspace = project();
   workspace.profile('lead', 'allowed_subagents: worker');

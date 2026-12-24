@@ -234,8 +234,9 @@ for (const [method, timeout] of [['capture', true], ['atspi.tree', false], ['ax.
     assert.equal(await call('ping'), 'connected');
     assert.equal(await pending, true);
     assert.equal(connections.length, 1);
+    assert.equal(requests[0].client.name, 'Pi');
     assert.deepEqual(requests, [
-      { connection: 0, id: 1, method: action },
+      { connection: 0, id: 1, method: action, client: requests[0].client },
       { connection: 0, id: 2, method },
       { connection: 0, id: 3, method: 'cancel', params: { id: 2 } },
       { connection: 0, id: 4, method: 'ping' },

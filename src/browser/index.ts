@@ -9,6 +9,7 @@ import { DEFAULT_MAX_BYTES, type ExtensionAPI } from '@earendil-works/pi-coding-
 import { Type } from 'typebox';
 import { privateDir } from '../shared/disk.cjs';
 import { codeLoadout, ours } from '../shared/loadout.ts';
+import { monitorClient } from '../shared/monitor-client.ts';
 
 const runtime = process.platform === 'darwin'
   ? join(homedir(), 'Library/Caches')
@@ -206,7 +207,11 @@ export default function browser(pi: ExtensionAPI) {
       let raw: string | Buffer;
       if (method === 'schema') raw = JSON.stringify(schema);
       else {
-        const payload = JSON.stringify({ ...request, id }) + '\n';
+        const client = socket ? undefined : monitorClient(ctx, run.signal ?? run);
+        let payload = JSON.stringify({ ...request, id, client }) + '\n';
+        // Optional metadata must leave room for the native [channel, request] envelope.
+        if (client && Buffer.byteLength(payload) > 1024 * 1024 - 24)
+          payload = JSON.stringify({ ...request, id, client: undefined }) + '\n';
         if (Buffer.byteLength(payload) > 1024 * 1024) throw Error('Browser request exceeds 1 MiB');
         const reply = Promise.withResolvers<string | Buffer>();
         const timer = timeoutMs ? setTimeout(() => {

@@ -10,6 +10,7 @@ import { inherited } from './prompt.ts';
 import { scope } from './scope.ts';
 import { ancestors } from '../shared/branch.ts';
 import { inChild } from '../shared/children.ts';
+import { setMonitorName } from '../shared/monitor-client.ts';
 import { cancel, later } from '../jobs/timer.cjs';
 import type { ChildOptions, Job } from './types.ts';
 
@@ -236,6 +237,8 @@ async function drive(o: ChildOptions, task: string, hooks: Hooks) {
   const fresh = !job.session;
   const { session, appended } = job.session ? { session: job.session, appended: additions(job.session.sessionManager) }
     : await inChild(() => open(o, hooks));
+  // A resume can rename an agent while its extensions stay loaded.
+  setMonitorName(session.sessionManager, job.handle ?? job.type);
   if (!fresh) ready(job, session, hooks);
   signal.throwIfAborted();
   const box = job.lineage.box;

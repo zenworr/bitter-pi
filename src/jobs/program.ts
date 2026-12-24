@@ -10,6 +10,7 @@ import {
 import { Type } from 'typebox';
 import { add } from '../shared/usage.ts';
 import { inChild } from '../shared/children.ts';
+import { setMonitorName } from '../shared/monitor-client.ts';
 import { childSettings } from '../shared/settings.ts';
 
 interface Options {
@@ -326,6 +327,7 @@ export async function program(opts: Options): Promise<void> {
         charge(value, provider, model);
       }
     });
+    setMonitorName(session.sessionManager, 'Job');
     return drive(session, opts);
   }
   signal.addEventListener('abort', stop, { once: true });
