@@ -7,7 +7,7 @@ from time import monotonic_ns
 import gi
 
 gi.require_version('Gdk', '4.0')
-from gi.repository import Gdk, GLib
+from gi.repository import Gdk, Gio, GLib
 
 from bus import DESKTOP, REMOTE, ROOT, Failure, call
 
@@ -48,11 +48,13 @@ class Input:
     def __init__(self, portal):
         self.portal = portal
         self.lock = asyncio.Lock()
+        self.owner = None
         self.held = {}
         self.pressing = None
 
     async def dispatch(self, owner, check, params):
         async with self.lock:
+            self.owner = owner
             submitted, sending = 0, False
             try:
                 # Reject a malformed or outdated batch before sending any of it.
@@ -63,7 +65,7 @@ class Input:
                             await asyncio.sleep(item)
                         else:
                             sending = True
-                            await self.send(owner, item)
+                            await self.send(item)
                     submitted, sending = submitted + 1, False
             except BaseException as error:
                 self.release(owner)
@@ -71,7 +73,7 @@ class Input:
                     raise Failure(str(error), submitted=submitted, uncertain=sending) from error
                 raise
             finally:
-                self.pressing = None
+                self.owner = self.pressing = None
         return {'submitted': submitted}
 
     def prepare(self, events, view=None):
@@ -120,8 +122,12 @@ class Input:
     def press(self, device, method, signature, code, down):
         if down is not None and type(down) is not bool:
             raise ValueError('down must be a boolean')
+        # Check during batch validation, including each distinct character of text.
+        press = method, signature, code
+        if press in self.held and self.held[press] != self.owner:
+            raise ValueError('Key or button held by another connection')
         states = (True, False) if down is None else (down,)
-        return [self.notify(device, method, signature, code, int(state), hold=(method, signature, code, state))
+        return [self.notify(device, method, signature, code, int(state), hold=(press, state))
                 for state in states]
 
     def move(self, view, x=None, y=None, dx=None, dy=None):
@@ -174,23 +180,21 @@ class Input:
             raise ValueError('ms must not be negative')
         return [ms / 1000]
 
-    async def send(self, owner, calls):
+    async def send(self, calls):
         # The portal handles each call on its own thread, so only a reply guarantees order.
         for method, signature, args, hold in calls:
             if hold:
-                *press, down = hold
-                press = tuple(press)
-                held = self.held.setdefault(owner, {})
+                press, down = hold
                 if down:
-                    held[press] = None
+                    self.held[press] = self.owner
                     self.pressing = press
             await call(self.portal.bus, DESKTOP, ROOT, REMOTE, method, self.variant(signature, args))
             self.pressing = None
             if hold and not down:
-                held.pop(press, None)
+                self.held.pop(press, None)
 
     def release(self, owner=None):
-        """Release before returning. With no owner, release for every connection."""
+        """Submit releases before returning. With no owner, release for every connection."""
         if not self.held:
             return
         # Access.stop detaches the portal before aborting clients one at a time.
@@ -198,25 +202,24 @@ class Input:
         if self.portal.access.portal is None:
             owner = None
         deadline = monotonic_ns() + 500_000_000
-        if owner is None:
-            pending = list(dict.fromkeys(press for held in self.held.values() for press in reversed(held)))
-            self.held.clear()
-        else:
-            held = self.held.pop(owner, {})
-            if not held:
-                return
-            shared = set().union(*self.held.values())
-            pending = [press for press in reversed(held) if press not in shared]
+        pending = [press for press, client in reversed(self.held.items()) if owner is None or client == owner]
+        for press in pending:
+            del self.held[press]
         if self.pressing in pending:
             # Its press has no reply yet, so the first release could overtake it. KWin ignores a spare one.
             pending.append(self.pressing)
         for index, (method, signature, code) in enumerate(pending):
+            args = self.variant(signature, (code, 0))
             remaining = deadline - monotonic_ns()
-            if remaining <= 0:
-                break
-            timeout = max(1, remaining // (len(pending) - index) // 1_000_000)
             try:
-                self.portal.bus.call_sync(DESKTOP, ROOT, REMOTE, method, self.variant(signature, (code, 0)),
-                                          None, 0, timeout, None)
+                if remaining > 0:
+                    timeout = max(1, remaining // (len(pending) - index) // 1_000_000)
+                    self.portal.bus.call_sync(DESKTOP, ROOT, REMOTE, method, args, None, 0, timeout, None)
+                else:
+                    # No more blocking or delayed retries that could release a later hold.
+                    message = Gio.DBusMessage.new_method_call(DESKTOP, ROOT, REMOTE, method)
+                    message.set_flags(Gio.DBusMessageFlags.NO_REPLY_EXPECTED)
+                    message.set_body(args)
+                    self.portal.bus.send_message(message, Gio.DBusSendMessageFlags.NONE)
             except GLib.Error:
                 continue  # One failed release must not strand the other keys or buttons.
