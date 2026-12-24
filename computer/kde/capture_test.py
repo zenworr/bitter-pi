@@ -152,9 +152,16 @@ class Frames(unittest.TestCase):
                     client.close()
                     self.assertEqual(await asyncio.get_running_loop().sock_recv(peer, 1), b'')
             self.assertEqual(len(children), 1)
+            client, peer = socket.socketpair()
+            with client, peer, patch('capture.IDLE_SECONDS', .05):
+                await frame(portal, client.fileno(), 4, [320, 240], None, None, 'png')
+                await self.wait_reaped(next(iter(children)))
+                self.assertFalse(workers[portal])
+                await frame(portal, client.fileno(), 6, [320, 240], None, None, 'png')
+                restarted = self.child(portal)
         finally:
             stop_capture(portal)
-        await self.wait_reaped(children.pop())
+        await self.wait_reaped(restarted)
 
     def test_disconnect_during_pipewire_startup(self):
         if not Gst.ElementFactory.find('pipewiresrc'):

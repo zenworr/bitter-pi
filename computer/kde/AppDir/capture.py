@@ -15,6 +15,7 @@ if __name__ != '__main__':
     from bus import DESKTOP, ROOT, SCREEN, Failure, pending
 
     CAPTURE_TIMEOUT = 20
+    IDLE_SECONDS = 30
 
     # Allow another capture during a stall without starting a process for every queued request.
     slots = asyncio.Semaphore(2)
@@ -63,7 +64,7 @@ class Worker:
     # PipeWire can block even in set_state(NULL). Reuse Python and Gst, never the
     # remote or pipeline. One outstanding request per process; cancel kills it.
     def __init__(self):
-        self.busy = False
+        self.expiry = None
         self.channel, child = socket.socketpair()
         self.channel.setblocking(False)
         launcher = Gio.SubprocessLauncher.new(Gio.SubprocessFlags.NONE)
@@ -77,6 +78,8 @@ class Worker:
             launcher.close()
 
     def stop(self):
+        if self.expiry:
+            self.expiry.cancel()
         self.process.force_exit()
         self.channel.close()
 
@@ -108,19 +111,26 @@ def stop_capture(portal):
 
 async def frame(portal, fd, source, logical, region, size, format):
     pool = workers.setdefault(portal, set())
-    worker = next((w for w in pool if not w.busy), None)
+    worker = next((w for w in pool if w.expiry), None)
     if worker is None:
         worker = Worker()
         pool.add(worker)
-    worker.busy = True
-    try:
-        return await worker.request(fd, [source, logical, region, size, format])
-    except BaseException:
+    else:
+        worker.expiry.cancel()
+        worker.expiry = None
+
+    def discard():
         pool.discard(worker)
         worker.stop()
+
+    try:
+        result = await worker.request(fd, [source, logical, region, size, format])
+    except BaseException:
+        discard()
         raise
-    finally:
-        worker.busy = False
+    # Keep imports warm between calls, not for the lifetime of an indefinite grant.
+    worker.expiry = asyncio.get_running_loop().call_later(IDLE_SECONDS, discard)
+    return result
 
 
 def read_frame(pipeline):
