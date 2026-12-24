@@ -76,7 +76,7 @@ export async function compactFixture(t, options = {}) {
       else summaries.push(prompt);
       await options.onSummary?.(opts.signal);
       if (opts.signal.aborted) return { ...assistant(''), stopReason: 'aborted' };
-      if (options.fail) return { ...assistant(''), stopReason: 'error', errorMessage: 'fixture summary error' };
+      if (options.fail) return { ...assistant(''), stopReason: 'error', errorMessage: options.fail === true ? 'fixture summary error' : options.fail };
       if (isNative) {
         const item = { type: 'compaction', id: `cmp_${native.length}`, encrypted_content: 'sealed-fixture' };
         await opts.onProviderStreamEvent({ type: 'response.completed', response: { status: 'completed', output: [item] } }, target);
@@ -115,7 +115,9 @@ export async function compactFixture(t, options = {}) {
           ...(options.code ? [createCodemodeExtension({ mode: options.code, models: false })] : []),
           pi => { pi.on('session_shutdown', event => { events.push(event); }); },
           ...(options.checkpoints ? [checkpoints] : []),
+          ...(options.before ?? []),
           session,
+          ...(options.after ?? []),
         ],
       },
     });

@@ -66,6 +66,9 @@ export function registerHistory(pi: ExtensionAPI, ctx: ExtensionContext, source:
         if (!read) throw Error('History unavailable.');
         const owner = parents.get(call);
         const structuredContent = await read(id ?? owner ?? '', context, signal);
+        pi.events.emit('bitter-pi:history:exported', {
+          sessionId: manager.getSessionId(), source: id === undefined ? 'current' : 'agent', count: structuredContent.count,
+        });
         const content = owner ? [] : [{ type: 'text' as const, text: JSON.stringify(structuredContent) }];
         return { content, details: {}, structuredContent };
       },

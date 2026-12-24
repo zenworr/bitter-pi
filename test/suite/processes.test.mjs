@@ -514,7 +514,10 @@ test('resuming a delegate keeps its creator, not the invocation which asked it t
 });
 
 test('a program reads its delegate’s conversation before returning and releases its grant', async t => {
-  const f = await fixture(t);
+  const exported = [];
+  const f = await fixture(t, { setup(pi) {
+    pi.events.on('bitter-pi:history:exported', event => { exported.push(event); });
+  } });
   const { id } = await f.run('job_run', {
     code: `
     const run=await tools.agent_run(${JSON.stringify(ask)});
@@ -530,6 +533,13 @@ test('a program reads its delegate’s conversation before returning and release
   assert(!existsSync(path));
   assert.equal(f.requests.filter(r => r.child).length, 1);
   assert.equal((await f.rows()).length, 2);
+  // The program's export stays on its own session's bus. Failures emit nothing.
+  await assert.rejects(f.run('history', { id: 'missing' }), /unavailable/);
+  assert.deepEqual(exported, []);
+  const own = await f.run('agent_run', ask);
+  await f.get(own.id);
+  const { count } = await f.run('history', { id: own.id });
+  assert.deepEqual(exported, [{ sessionId: f.sm.getSessionId(), source: 'agent', count }]);
 });
 
 for (const operation of ['wait', 'stop'])

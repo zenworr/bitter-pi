@@ -37,7 +37,7 @@ export default function archive(pi: ExtensionAPI) {
       ),
     }),
     outputSchema: Type.Object({ path: Type.String(), count: Type.Integer() }),
-    async execute(_call, { session }, signal) {
+    async execute(_call, { session }, signal, _update, ctx) {
       signal?.throwIfAborted();
       const cache = join(process.env.XDG_CACHE_HOME || join(homedir(), '.cache'), 'pi-global-memory');
       await mkdir(cache, { recursive: true, mode: 0o700 });
@@ -59,6 +59,9 @@ export default function archive(pi: ExtensionAPI) {
         }
         signal?.throwIfAborted();
         if (!active.has(work)) throw Error('Archive request expired.');
+        pi.events.emit('bitter-pi:archive:exported', {
+          sessionId: ctx.sessionManager.getSessionId(), source: session ? 'session' : 'index', count: result.count,
+        });
         return {
           content: [{ type: 'text', text: JSON.stringify(result) }],
           details: {},
