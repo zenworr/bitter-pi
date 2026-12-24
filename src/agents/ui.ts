@@ -101,13 +101,15 @@ export function ui(pi: ExtensionAPI, app: API) {
     updateMenu?.(app.withSaved(app.list()));
   }
   async function open(ctx: Context) {
-    if (!ctx.hasUI || opening) return;
+    const original = screen;
+    if (!original || !ctx.hasUI || opening) return;
     opening = true;
     try {
       const { menu } = await import('./menu.ts');
+      if (screen !== original) return;
       await menu(ctx, { ...app, ticking: () => !!view?.ticking() }, listener => { updateMenu = listener; });
     }
-    catch (error) { ctx.ui.notify(line(String(error)), 'error'); }
+    catch (error) { if (screen === original) original.notify(line(String(error)), 'error'); }
     finally { opening = false; updateMenu = undefined; }
     refresh();
   }
