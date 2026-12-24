@@ -347,10 +347,42 @@ private final class Peer: @unchecked Sendable {
         XCTAssertNil(end)
     }
 
+    func testControlRequestsOnlyMissingPermissions() {
+        XCTAssertEqual(Permissions.controlSettings.absoluteString,
+                       "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
+        let cases: [Set<Permission>] = [[], [.screen], [.input], [.accessibility], [.input, .accessibility]]
+        for granted in cases {
+            var requested: [Permission] = []
+            Permissions.requestControl(granted: granted, requestAX: { requested.append(.accessibility) },
+                                       requestInput: { requested.append(.input) })
+            let missing = [Permission.accessibility, .input].filter { !granted.contains($0) }
+            XCTAssertEqual(requested, missing)
+            // A suppressed or denied prompt leaves the Settings link visible.
+            XCTAssertEqual(Permissions.controlAllowed(granted), missing.isEmpty)
+        }
+    }
+
+    func testRecheckingControlWhileOffDoesNotGrantAccess() {
+        granted = []
+        let access = makeAccess()
+        let cases: [Set<Permission>] = [[], [.accessibility], [.accessibility, .input]]
+        for permissions in cases {
+            granted = permissions
+            access.refresh()
+            XCTAssertEqual(access.panelPermissions, granted)
+            XCTAssertNil(access.grant)
+            XCTAssertFalse(access.on)
+            XCTAssertFalse(exists(socket))
+            XCTAssertFalse(exists(state))
+        }
+        XCTAssertTrue(sessions.isEmpty)
+    }
+
     func testWaitsForPermission() {
         granted = []
         let access = makeAccess()
-        access.enable(until: nil)
+        let until = Date(timeIntervalSinceNow: 60)
+        access.enable(until: until)
         XCTAssertFalse(access.on)
         XCTAssertFalse(exists(socket))
         XCTAssertEqual(access.status, Access.waiting)
@@ -360,6 +392,7 @@ private final class Peer: @unchecked Sendable {
         granted = [.screen, .input]
         access.refresh()
         XCTAssertEqual(access.grant?.permissions, [.screen, .input])
+        XCTAssertEqual(access.grant?.until, until)
         access.stop("Off")
     }
 

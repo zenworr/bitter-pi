@@ -33,7 +33,12 @@ Hosted macOS 26 runners on Apple Silicon and Intel each passed 50 offline tests,
 
 Use a test account with the desktop owner’s consent. [Install the app](#install), or move a packaged build to Applications and open it from Finder. The app refuses to enable access when launched directly from a shell or when macOS runs it from a temporary location. If Gatekeeper blocks a trusted build, use Apple’s [per-app approval](https://support.apple.com/en-us/102445#openanyway) where available. Don’t disable Gatekeeper.
 
-Choose **Allow…** for **Screen Recording** or **Accessibility** in the app. The control pane is called **System & App Protection Override** on macOS 27.3 and later. Grant permission to Bitter Computer, not Pi or the terminal. macOS may require reopening the app. Choose a duration and turn on **Desktop access**.
+1. Leave **Desktop access** off during setup. In Bitter Computer, choose **Allow…** next to **Accessibility** to request the missing macOS permissions for accessibility and posting input. **Screen Recording** has its own **Allow…** button.
+2. If you previously denied access or no prompt appears, choose **Open Accessibility Settings…**. This link stays available until both control permissions are detected. You can also go to **System Settings → Privacy & Security → Accessibility** (**System & App Protection Override** on macOS 27.3 and later).
+3. Turn on **Bitter Computer**, not Pi or the terminal. If it’s missing, click **+**, press **⌘⇧G** and paste the app path shown in the panel (normally `~/Applications/Bitter Computer.app`). Approve the change yourself in macOS.
+4. Return to the app. The visible panel checks automatically, or choose **Recheck**. If macOS requires it, quit and reopen the same app. Choose a duration and turn on **Desktop access** when ready.
+
+Requesting permissions, opening Settings and rechecking don’t create a grant or extend its deadline. **With an existing grant, new permissions can become available immediately**, including starting a connection that was waiting for its first permission. Turn off Desktop access before making changes if you don’t want to share them.
 
 The switch and OS permissions are separate. The socket opens only with a valid grant and at least one available permission. `capabilities` reports capture, input and [AX accessibility](../../src/computer/reference/ax.md) separately. It can’t guarantee control of a particular app. Posting a Core Graphics event doesn’t confirm delivery to its target.
 

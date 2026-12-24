@@ -35,10 +35,25 @@ enum Permissions {
         if !CGRequestScreenCaptureAccess() { settings("Privacy_ScreenCapture") }
     }
 
+    static let controlSettings = URL(string:
+        "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!
+
+    static func controlAllowed(_ granted: Set<Permission>) -> Bool {
+        granted.contains(.accessibility) && granted.contains(.input)
+    }
+
     static func requestControl() {
-        let prompt = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
-        let trusted = AXIsProcessTrustedWithOptions([prompt: true] as CFDictionary)
-        if !trusted || !CGRequestPostEventAccess() { settings("Privacy_Accessibility") }
+        requestControl(granted: granted, requestAX: {
+            let prompt = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
+            _ = AXIsProcessTrustedWithOptions([prompt: true] as CFDictionary)
+        }, requestInput: { _ = CGRequestPostEventAccess() })
+    }
+
+    /// AX prompts asynchronously. Its immediate answer must not short-circuit the input request.
+    /// Keep the Settings link available independently: macOS may suppress repeat prompts.
+    static func requestControl(granted: Set<Permission>, requestAX: () -> Void, requestInput: () -> Void) {
+        if !granted.contains(.accessibility) { requestAX() }
+        if !granted.contains(.input) { requestInput() }
     }
 
     private static func settings(_ pane: String) {

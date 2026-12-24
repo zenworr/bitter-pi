@@ -79,8 +79,26 @@ struct Panel: View {
                 }
                 let allowed = access.panelPermissions
                 permission("Screen Recording", allowed.contains(.screen), Permissions.requestScreen)
-                permission(Permissions.control, allowed.contains(.input) && allowed.contains(.accessibility),
-                           Permissions.requestControl)
+                let controlAllowed = Permissions.controlAllowed(allowed)
+                permission(Permissions.control, controlAllowed, Permissions.requestControl)
+                if !controlAllowed {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("In Privacy & Security → \(Permissions.control), turn on Bitter Computer. "
+                            + "If it’s missing, use + to add this app:")
+                        Text(verbatim: Bundle.main.bundleURL.path(percentEncoded: false))
+                            .textSelection(.enabled).foregroundStyle(.secondary)
+                        HStack {
+                            Link("Open Accessibility Settings…", destination: Permissions.controlSettings)
+                            Spacer()
+                            Button("Recheck") { access.refresh() }
+                        }
+                    }
+                    .font(.callout)
+                }
+                if access.grant != nil && allowed.count < Permission.allCases.count {
+                    Text("New permissions can take effect immediately. Turn off Desktop access first to keep them private.")
+                        .font(.callout).fontWeight(.medium)
+                }
                 Text("While access is on, any program that can reach the socket, including over a forwarded "
                     + "connection, can see and operate your desktop. macOS may limit which apps it can control. "
                     + "Content sent to a model can leave this Mac and stay in its history.")
@@ -106,7 +124,16 @@ struct Panel: View {
             if granted {
                 Text("Allowed").foregroundStyle(.secondary)
             } else {
-                Button("Allow…", action: request).accessibilityLabel("Allow \(name)")
+                Button("Allow…") {
+                    // A direct shell launch would request permissions for the terminal instead.
+                    do {
+                        _ = try codeIdentity()
+                        request()
+                    } catch {
+                        NSAlert(error: error).runModal()
+                    }
+                }
+                .accessibilityLabel("Allow \(name)")
             }
         }
     }
