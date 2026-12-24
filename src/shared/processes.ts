@@ -395,7 +395,7 @@ export class Processes {
         name: 'stop',
         label: 'Stop',
         description:
-          'Cancel work you control and its descendants. For finished work, withdraw only its pending completion notice.',
+          'Cancel work you control and its descendants (Bash: original process group). For finished work, withdraw only its pending notice.',
         parameters: Type.Object({ id: Type.String({ minLength: 1, description: 'Process ID.' }) }, strict),
         outputSchema: ok,
         async execute(_, { id }, signal) {

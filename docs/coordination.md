@@ -90,7 +90,7 @@ A `completionOf` wait returns `results` in request order for every selected ID, 
 
 For a subagent, `result` is the final answer. If the same run produced other complete answers, `earlierAnswers` lists them oldest first, even if the final turn failed. An empty final turn is an error, not a repeat of an earlier answer.
 
-**`ready` doesn’t mean success.** Failed and cancelled tasks count as finished. For example, `wait` can return `event: "ready"` for a Bash job with `exitCode: 1`.
+**`ready` doesn’t mean success.** Failed and cancelled tasks count as finished once a result is available. A stopped agent with `settling: true` and no `completedAt` is still stopping. After a bounded stop its result can be ready while cleanup and usage accounting finish. For example, `wait` can return `event: "ready"` for a Bash job with `exitCode: 1`.
 
 Esc interrupts a wait without stopping the tasks. Sending another instruction while Pi is working (Enter or RPC `steer`) can interrupt `wait()` without arguments. If the wait specifies a target or timeout, the instruction stays queued.
 
@@ -108,6 +108,6 @@ With `cacheWarming` set to `"idle"`, Pi may refresh the prompt cache while the m
 
 ## `stop`
 
-`stop({ id })` cancels an active task and its descendants, including queued launches and Bash process groups. Cancellation with `stop` doesn’t send a completion notice.
+`stop({ id })` cancels an active task and its descendants, including queued launches. For Bash, cancellation targets the original process group. Processes that change groups or start a new session can survive. Cancellation with `stop` doesn’t send a completion notice.
 
 For finished work, `stop` only withdraws the pending notice. Stop any surviving jobs by their own IDs.
