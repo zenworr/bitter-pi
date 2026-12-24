@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Run `/computer` or `/browser` in interactive Pi to set up desktop access. Both helpers ship with Bitter Pi. You can also [connect a remote Pi over SSH](docs/connect.md) without installing Pi on the desktop.
+
 - [Computer](docs/computer.md) lets Pi inspect and operate a desktop through a separate helper. Installing Bitter Pi doesn’t start the helper or grant access. You turn access on at the desktop.
 - Other Pi extensions can [subscribe to events](docs/events.md) from every Bitter Pi extension, check activity by session and keep themselves out of delegated sessions.
 - Archive reuses its index when two profiles link to the same sessions directory. Switching between them no longer re-reads every saved conversation.
