@@ -13,6 +13,7 @@ const PACKAGE = ['package.json', 'extensions', 'src', 'extcheck', 'test/events']
 const TIMEOUT_MS = 600_000;
 const known = readdirSync(join(root, 'extcheck/controls')).map(file => file.replace(/\.mjs$/, ''));
 const names = process.argv.length > 2 ? process.argv.slice(2) : known;
+if (!names.length) throw Error('No controls found');
 const unknown = names.filter(name => !known.includes(name));
 if (unknown.length) throw Error(`No controls for ${unknown.join(', ')}. There are: ${known.join(', ')}`);
 
@@ -31,9 +32,13 @@ function missed(scenario, { file, from, to, expect }) {
     if (run.error) throw run.error;
     if (run.signal) throw Error(`pi-extcheck was stopped by ${run.signal}`);
     if (run.status !== 1 && run.status !== 2) return run.status ? `the check itself failed: ${run.stderr.slice(-1000)}` : 'the scenario passed';
-    const findings = JSON.parse(run.stdout).findings.filter(f => f.level === 'fail' || f.level === 'unclear').map(f => stripVTControlCharacters([f.title, ...f.details].join('\n')));
+    if (!run.stdout.trim()) return `no report from pi-extcheck: ${run.stderr.slice(-1000)}`;
+    const findings = JSON.parse(run.stdout).findings
+      .filter(f => f.level === 'fail' || f.level === 'unclear')
+      .map(f => stripVTControlCharacters([f.title, ...f.details].join('\n')));
     // Another failure proves nothing about this line.
-    if (!findings.some(text => expect.test(text))) return `expected ${expect}, got:\n${findings.join('\n').slice(0, 2000)}`;
+    if (!findings.some(text => text.startsWith(`${scenario}: `) && expect.test(text)))
+      return `expected ${expect}, got:\n${findings.join('\n').slice(0, 2000)}`;
   } finally { rmSync(copy, { recursive: true, force: true }); }
 }
 
@@ -41,9 +46,13 @@ mkdirSync(scratch, { recursive: true });
 let failed = 0;
 for (const scenario of names) {
   const { default: controls } = await import(`./controls/${scenario}.mjs`);
+  if (!controls.length) throw Error(`No controls for ${scenario}`);
+  console.log(`Checking ${scenario} (node extcheck/controls.mjs ${scenario})`);
   for (const control of controls) {
+    const start = performance.now();
     const problem = missed(scenario, control);
-    console.log(`${problem ? '✖' : '✔'} ${scenario}: ${control.breaks}${problem ? `\n    ${problem.replaceAll('\n', '\n    ')}` : ''}`);
+    const elapsed = ((performance.now() - start) / 1000).toFixed(1);
+    console.log(`${problem ? '✖' : '✔'} ${scenario}: ${control.breaks} (${elapsed}s)${problem ? `\n    ${problem.replaceAll('\n', '\n    ')}` : ''}`);
     if (problem) failed++;
   }
 }
