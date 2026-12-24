@@ -17,7 +17,7 @@ const runtime = process.platform === 'darwin'
 const reference = fileURLToPath(new URL('./reference/', import.meta.url));
 const schema = {
   protocol: join(reference, 'protocol.md'),
-  accessibility: join(reference, 'atspi'),
+  accessibility: { 'at-spi2': join(reference, 'atspi') },
   socket: process.env.BITTER_COMPUTER_SOCKET || `${runtime}/bitter-computer/control.sock`,
 };
 
@@ -26,10 +26,11 @@ type Image = { type: 'image'; data: string; mimeType: string };
 type Reply = { id?: number; result?: JsonValue; error?: string | { message: string }; method?: string };
 
 const actions = new Set(['schema', 'ping', 'capabilities', 'capture', 'input']);
+const subscribes = (method: string) => method === 'atspi.subscribe' || method === 'ax.subscribe';
 function action(method: string) {
   if (actions.has(method)) return method;
-  if (method === 'atspi.subscribe') return 'subscribe';
-  return method === 'atspi.tree' || /^org\.(a11y\.atspi|freedesktop\.DBus\.Properties)\./.test(method) ? 'accessibility' : 'unknown';
+  if (subscribes(method)) return 'subscribe';
+  return /^(atspi\.|ax\.|AXUIElement|org\.a11y\.atspi\.|org\.freedesktop\.DBus\.Properties\.)/.test(method) ? 'accessibility' : 'unknown';
 }
 
 // Delivery details such as submitted and uncertain must reach the model with the message.
@@ -150,7 +151,7 @@ export default function computer(pi: ExtensionAPI) {
     const line = JSON.stringify({ id, method, params }) + '\n';
     if (Buffer.byteLength(line) > 1024 * 1024) throw Error('Computer request exceeds 1 MiB');
     signal?.throwIfAborted();
-    if (method === 'atspi.subscribe') events ??= openSync(temp('events.jsonl'), 'wx', 0o400);
+    if (subscribes(method)) events ??= openSync(temp('events.jsonl'), 'wx', 0o400);
     const target = connection(method);
     const reply = target.request(id, line);
     const stop = (reason: unknown) => {
@@ -192,7 +193,7 @@ export default function computer(pi: ExtensionAPI) {
       const image: Image = { type: 'image', data, mimeType };
       return { value: { ...image, view }, image };
     }
-    if (method === 'atspi.subscribe') return { value: { ...result as object, path: temp('events.jsonl') } };
+    if (subscribes(method)) return { value: { ...result as object, path: temp('events.jsonl') } };
     const text = nested && !file ? '' : JSON.stringify(result);
     if (!file && Buffer.byteLength(text) <= DEFAULT_MAX_BYTES) return { value: result };
     const path = Array.isArray(result)
@@ -228,6 +229,7 @@ export default function computer(pi: ExtensionAPI) {
     outputSchema: Type.Unknown(),
     async execute(call, { method, params, file, timeoutMs }, signal, _update, ctx) {
       const nested = /\/\d+$/.test(call); // Pi gives nested calls the ID <caller>/<n>.
+      const sessionId = ctx.sessionManager.getSessionId();
       let outcome = 'ok';
       try {
         const { value, image } = await run(nested, method, params, file, timeoutMs, signal);
@@ -237,9 +239,8 @@ export default function computer(pi: ExtensionAPI) {
         outcome = signal?.aborted ? 'cancelled' : e instanceof DOMException && e.name === 'TimeoutError' ? 'timeout' : 'error';
         throw e;
       } finally {
-        pi.events.emit('bitter-pi:computer:used', {
-          sessionId: ctx.sessionManager.getSessionId(), action: action(method), outcome,
-        });
+        // Pi rejects events from a disposed session. Keep the tool's own result or error.
+        try { pi.events.emit('bitter-pi:computer:used', { sessionId, action: action(method), outcome }); } catch {}
       }
     },
   });

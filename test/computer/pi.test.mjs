@@ -92,7 +92,7 @@ for (const [mode, flags] of [
   assert.deepEqual(events, ['schema ok', 'capture ok', 'capture ok', 'accessibility ok', 'subscribe ok']);
   const [schema, shot, saved, tree, subscription] = results.map(r => JSON.parse(r.content.at(-1).text));
   const reference = resolve(root, 'src/computer/reference');
-  assert.deepEqual(schema, { protocol: `${reference}/protocol.md`, accessibility: `${reference}/atspi`, socket: path });
+  assert.deepEqual(schema, { protocol: `${reference}/protocol.md`, accessibility: { 'at-spi2': `${reference}/atspi` }, socket: path });
   assert.deepEqual(shot, { view });
   assert.deepEqual(saved.view, view);
   assert.equal(files[saved.path], PNG);
@@ -175,6 +175,22 @@ test('cancelling one input call closes its connection but keeps other work', asy
   assert.deepEqual(used, ['ping ok', 'input cancelled', 'ping ok']);
 });
 
+test('macOS accessibility names use the same connection, events file and activity kinds', async t => {
+  const line = { method: 'ax.event', params: { notification: 'AXFocusedUIElementChanged', ref: 'a:1' } };
+  const { call, connections, used } = await client(t, ({ method }, { send, reply }) => {
+    if (method === 'ax.subscribe') { reply({ notifications: ['AXFocusedUIElementChanged'] }); send(line); }
+    else reply([]);
+  });
+  const { path, notifications } = await call('ax.subscribe', { params: { ref: 'a:1' } });
+  assert.deepEqual(notifications, ['AXFocusedUIElementChanged']);
+  await call('AXUIElementCopyActionNames');
+  await call('ax.tree');
+  await call('axe');
+  assert.deepEqual(JSON.parse(readFileSync(path)), line);
+  assert.equal(connections.length, 1);
+  assert.deepEqual(used, ['subscribe ok', 'accessibility ok', 'accessibility ok', 'unknown ok']);
+});
+
 test('a late reply to a timed-out read is ignored', async t => {
   let late;
   const { call, connections } = await client(t, (request, { reply }) => {
@@ -250,4 +266,33 @@ test('an unavailable helper is distinguished from a lost request', async t => {
   });
   await assert.rejects(call('input', { params: { events: ['x'.repeat(1024 * 1024)] } }), { message: 'Computer request exceeds 1 MiB' });
   assert.deepEqual(used, ['input error', 'input error']);
+});
+
+test('disposing an SDK session during a call keeps the tool error', async t => {
+  const { path, cwd, connections } = await peer(t, () => {});
+  const sdk = await import('@earendil-works/pi-coding-agent');
+  const old = process.env.BITTER_COMPUTER_SOCKET;
+  process.env.BITTER_COMPUTER_SOCKET = path;
+  t.after(() => { if (old === undefined) delete process.env.BITTER_COMPUTER_SOCKET; else process.env.BITTER_COMPUTER_SOCKET = old; });
+  const { default: computer } = await import('../../src/computer/index.ts?disposal');
+  let tool, api, ctx;
+  const settingsManager = sdk.SettingsManager.inMemory();
+  const resourceLoader = new sdk.DefaultResourceLoader({
+    cwd, agentDir: cwd, settingsManager, noExtensions: true, noSkills: true, noThemes: true, noContextFiles: true, noPromptTemplates: true,
+    extensionFactories: [pi => {
+      api = pi;
+      pi.on('session_start', (_, context) => { ctx = context; });
+      computer(new Proxy(pi, { get: (target, key) => key === 'registerTool'
+        ? definition => { tool = definition; target.registerTool(definition); } : target[key] }));
+    }],
+  });
+  await resourceLoader.reload();
+  assert.deepEqual(resourceLoader.getExtensions().errors, []);
+  const { session } = await sdk.createAgentSession({ cwd, agentDir: cwd, settingsManager, resourceLoader, sessionManager: sdk.SessionManager.inMemory(cwd) });
+  await session.bindExtensions({});
+  const failed = assert.rejects(tool.execute('a', { method: 'capabilities' }, undefined, undefined, ctx), { message: 'Run ended' });
+  while (!connections.length) await new Promise(setImmediate);
+  session.dispose();
+  assert.throws(() => api.events.emit('fixture', {}), /stale|dispos/i);
+  await failed;
 });

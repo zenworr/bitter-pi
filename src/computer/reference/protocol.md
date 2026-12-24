@@ -23,7 +23,7 @@ In Pi, call `computer({ method, params?, file?, timeoutMs? })`. `schema`, `file`
 
 ```ts
 {
-  platform: "linux", desktop: string, version: string,
+  platform: "linux" | "macos", desktop?: string, version: string,
   capture: { available: boolean, reason?: string,
     sources: { source: number, size: [w, h], position?: [x, y] }[] },  // logical units
   input: { available: boolean, reason?: string, devices: ("pointer" | "keyboard")[] },
@@ -79,13 +79,15 @@ await tools.computer({ method: 'input', params: { view: shot.view, events: [
 ] } });
 ```
 
+These codes are for Linux. On macOS, `button` is 0 (left), 1 (right) or 2 (middle), `keycode` is a macOS virtual key code, `keysym` isn’t supported and `scroll` uses points for `dx` and `dy`. `capabilities.platform` tells you which applies.
+
 The whole batch is validated before the first event. The result is `{ submitted }`, the number of events handed to the operating system. It doesn’t confirm that an application reacted. If a batch fails partway, the error includes `submitted` and `uncertain`.
 
 Buttons and keys left down belong to the connection. They stay down across batches and are released when the connection closes or a batch fails. Closing the connection cancels undelivered events where possible. Nothing is replayed.
 
 Pi uses one connection for input and another for everything else. If an input call times out or is cancelled, Pi closes the input connection. Other input calls waiting on it fail and may have been partly delivered.
 
-## Accessibility
+## Accessibility on Linux
 
 The [`atspi`](atspi) directory contains the AT-SPI interface definitions, with members, signatures and documentation.
 
@@ -94,15 +96,21 @@ Objects are referenced as `[busName, objectPath]`. Omitting `ref` selects the de
 | Method | Parameters and result |
 | --- | --- |
 | `org.a11y.atspi.<Interface>.<Member>` | `{ ref?, args? }`. Calls the member, for example `org.a11y.atspi.Action.DoAction` with `args: [0]`. Returns its value, an array when there are several or `null` when there are none. |
-| `org.freedesktop.DBus.Properties.Get`, `GetAll`, `Set` | `{ ref?, args }`, for example `args: ["org.a11y.atspi.Accessible", "Name"]`. `Set` accepts a number, boolean or string. |
+| `org.freedesktop.DBus.Properties.Get`, `Set` | `{ ref?, args }`, for example `args: ["org.a11y.atspi.Accessible", "Name"]`. `Set` accepts a number, boolean or string. |
 | `atspi.tree` | `{ ref?, depth?, get? }`. Returns the subtree as an array in preorder. |
 | `atspi.subscribe` | `{ events, app? }`, for example `events: ["object:state-changed:focused"]`. `app` is a bus name. Returns `{ events }`. |
 
 Each tree node is `{ ref, parent, name, role, states, interfaces, childCount, errors? }`. `parent` is a reference or `null`. `errors` maps a failed member to its message, and the matching field is missing. A `depth` of 0 returns only the starting node; omitting it returns the whole subtree. `get` adds the results of native `Get*` members to nodes that implement them:
 
 ```js
-{ get: { extents: ["org.a11y.atspi.Component.GetExtents", 0], text: ["org.a11y.atspi.Text.GetText", 0, -1] } }
+{ get: { extents: ["org.a11y.atspi.Component.GetExtents", 1], text: ["org.a11y.atspi.Text.GetText", 0, 2147483647] } }
 ```
+
+`GetExtents` with coordinate type 1 is relative to the window. On Wayland, type 0 doesn’t give a usable screen position, so use a capture to find where to click. The end offset 2147483647 reads all text; GTK 4 returns an empty string for -1.
+
+KDE and Qt applications are missing from the tree while the desktop’s `org.a11y.Status` property `IsEnabled` is false. The helper doesn’t change it.
+
+An error with `timedOut: true` means the application didn’t answer within 25 seconds. An action may still have run. Reading one application’s subtree avoids waiting for others that don’t respond.
 
 Subscribed events arrive as `{ method: "atspi.event", params: { event, ref, detail1, detail2, data, properties? } }` until the connection closes. They can precede the subscription’s reply. Overlapping subscriptions each send the event.
 
