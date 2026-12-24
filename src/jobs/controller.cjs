@@ -47,11 +47,15 @@ function controller(pi, programTools, install) {
     }
   }
 
+  // Processes closes the inbox and discards notices before our shutdown handler runs.
+  const shuttingDown = () => closing || hub?.root.box?.closed;
+
   /** @returns {Status} */
   function snapshot() {
     const running = !!(active.size || detached.size);
-    return { sessionId, running, busy: !!(running || closing || pending.size || hub?.root.box?.first()),
-      visibleCount: panel || closing ? 0 : active.size + pending.size };
+    const stopping = shuttingDown();
+    return { sessionId, running, busy: !!(running || stopping || pending.size || hub?.root.box?.first()),
+      visibleCount: panel || stopping ? 0 : active.size + pending.size };
   }
   function releasePanel() {
     if (!panel) return;
@@ -63,7 +67,7 @@ function controller(pi, programTools, install) {
     scheduled = true;
     queueMicrotask(() => {
       scheduled = false;
-      if (closing) return;
+      if (shuttingDown()) return;
       if (panel) {
         try { panel.update(active, pending); }
         catch { releasePanel(); }
