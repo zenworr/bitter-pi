@@ -51,6 +51,7 @@ class Boundaries(unittest.IsolatedAsyncioTestCase):
         self.path = Path(directory.name) / 'control.sock'
         self.state = self.path.with_name('grant')
         self.access = Access(self.path, self.state, lambda: None, FakePortal)
+        self.access.ready = True
         self.addCleanup(self.access.stop, 'Done')
         self.until = time.time() + 300
         self.assertFalse(self.path.exists())
@@ -92,6 +93,8 @@ class Boundaries(unittest.IsolatedAsyncioTestCase):
         self.access.stop('Quit', keep=True)
         resumed = Access(self.path, self.state, lambda: None, FakePortal)
         self.addCleanup(resumed.stop, 'Done')
+        self.assertIsNone(resumed.resume())
+        resumed.ready = True
         self.assertIsNone(resumed.portal)
         self.assertFalse(self.path.exists())
         await resumed.enable(**resumed.grant)
@@ -211,7 +214,52 @@ class Boundaries(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(client.transport.is_closing())
         client.send({'method': 'next'})
         self.assertTrue(client.transport.is_closing())
-        self.assertNotIn(client, self.access.clients)
+
+    async def test_off_discards_unsent_replies_of_a_closing_client(self):
+        for finish in (lambda peer: peer.shutdown(socket.SHUT_WR), lambda peer: peer.send(b'bad\n')):
+            peer = socket.socket(socket.AF_UNIX)
+            self.addCleanup(peer.close)
+            peer.setblocking(False)
+            loop = asyncio.get_running_loop()
+            await loop.sock_connect(peer, str(self.path))
+            await loop.sock_sendall(peer, b'{"id":1,"method":"ping"}\n')
+            while not self.access.clients:
+                await asyncio.sleep(0)
+            client, = self.access.clients
+            client.send({'id': 2, 'result': 'x' * 4_000_000})
+            finish(peer)
+            await asyncio.sleep(.02)
+            self.access.stop('Off')
+            received = 0
+            while data := await loop.sock_recv(peer, 1 << 20):
+                received += len(data)
+            self.assertLess(received, 2_000_000)
+            self.assertFalse(self.access.clients)
+            await self.access.enable(None)
+
+    async def test_event_after_the_deadline_is_not_sent(self):
+        reader, writer = await self.connect()
+        writer.write(b'{"id":1,"method":"ping"}\n')
+        await reader.readline()
+        client, = self.access.clients
+        with patch.object(time, 'time', return_value=self.until):
+            client.send({'method': 'atspi.event', 'params': {}})
+        self.assertEqual(await reader.read(), b'')
+        self.assertEqual(self.access.reason, 'Expired')
+
+    async def test_off_reports_a_grant_it_cannot_delete(self):
+        with patch.object(Path, 'unlink', side_effect=PermissionError('Denied')):
+            self.access.stop('Off')
+        self.assertIn('couldn’t be removed', self.access.reason)
+        self.assertIsNone(self.access.grant)
+        self.assertFalse(self.path.exists())
+
+    async def test_stays_off_until_the_desktop_is_watched(self):
+        self.access.stop('Off')
+        self.access.ready = False
+        with self.assertRaises(RuntimeError):
+            self.access.enable(None)
+        self.assertFalse(self.path.exists() or self.state.exists())
 
     async def test_failure_keeps_a_saved_grant_but_refusal_clears_it(self):
         async def start(portal, token):
@@ -223,7 +271,7 @@ class Boundaries(unittest.IsolatedAsyncioTestCase):
                 await self.access.resume()
             self.assertEqual((self.access.reason, bool(self.access.grant), self.state.exists()),
                              (str(error), kept, kept))
-            self.assertFalse(self.path.exists())
+            self.assertFalse(self.path.exists() or self.access.resumes)
 
     async def test_unusable_saved_grants_stay_off(self):
         self.access.stop('Off')

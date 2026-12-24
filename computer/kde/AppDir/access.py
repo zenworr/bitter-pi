@@ -61,7 +61,7 @@ class Client(asyncio.Protocol):
         return True
 
     def reject(self, message):
-        self.leave()
+        self.cancel()
         self.send({'error': {'message': message}})
         self.transport.close()
 
@@ -86,30 +86,38 @@ class Client(asyncio.Protocol):
 
     def send(self, message):
         data = json.dumps(message, separators=(',', ':'), allow_nan=False).encode() + b'\n'
+        try:
+            self.access.check()  # Events don't pass through a request's check.
+        except asyncio.CancelledError:
+            return
         if self.transport.is_closing():
             return
         # A client that stops reading must not grow the helper without bound.
         if self.transport.get_write_buffer_size() > UNREAD:
-            self.leave()
-            self.transport.abort()
+            self.abort()
         else:
             self.transport.write(data)
 
-    def leave(self):
+    def cancel(self):
         """Cancel this client's work and release what it holds. Safe to repeat."""
-        self.access.clients.discard(self)
         for task in self.pending:
             if task is not asyncio.current_task():
                 task.cancel()
         self.portal.release(self)
 
+    def abort(self):
+        """Also discard replies the client hasn't received."""
+        self.cancel()
+        self.transport.abort()
+
     def eof_received(self):
         # asyncio schedules connection_lost later, after already-ready tasks.
-        self.leave()
+        self.abort()
 
     def connection_lost(self, error):
-        self.leave()
-        self.transport.abort()
+        # Until now Access could still abort a closing client with unsent replies.
+        self.access.clients.discard(self)
+        self.cancel()
 
 
 class Access:
@@ -121,6 +129,8 @@ class Access:
         self.clients = set()
         self.portal = self.server = self.timer = self.starting = self.grant = self.until = None
         self.reason = ''
+        self.resumes = False  # Without a token the desktop would ask again, so wait for the user.
+        self.ready = False  # Set once locking and sleep are being watched.
         try:
             grant = json.loads(state.read_text())
             until, token = grant['until'], grant['token']
@@ -137,6 +147,7 @@ class Access:
             state.unlink()
             return
         self.grant = {'until': until, 'token': token}
+        self.resumes = token is not None
         self.arm(until)
 
     def check(self):
@@ -155,6 +166,8 @@ class Access:
             self.loop.add_reader(self.timer, self.stop, 'Expired')
 
     def enable(self, until, token=None):
+        if not self.ready:
+            raise RuntimeError('Not watching for locking and sleep')
         self.portal = self.factory(self)
         self.arm(until)
         self.starting = self.loop.create_task(self.open(self.portal, token))
@@ -164,7 +177,7 @@ class Access:
 
     def resume(self):
         """Reconnect a suspended grant with its original deadline."""
-        if self.grant and self.portal is None:
+        if self.ready and self.grant and self.portal is None:
             return self.enable(**self.grant)
 
     def save(self):
@@ -176,7 +189,7 @@ class Access:
         try:
             self.check()
             token = await portal.start(token)
-            # KDE's tokens work once, so save the replacement before anything else can fail.
+            # Restore tokens work once, so save the replacement before anything else can fail.
             self.check()
             self.grant = {'until': self.until, 'token': token}
             self.save()
@@ -192,8 +205,9 @@ class Access:
             if self.portal is portal:
                 self.stop(str(error) or type(error).__name__, keep=not isinstance(error, Refused))
 
-    def stop(self, reason, keep=False):
+    def stop(self, reason, keep=False, resume=False):
         keep = keep and self.grant is not None
+        self.resumes = resume and keep and self.grant['token'] is not None
         if self.timer is not None and not keep:
             self.loop.remove_reader(self.timer)
             os.close(self.timer)
@@ -206,11 +220,14 @@ class Access:
             self.server = None
         portal, self.portal = self.portal, None
         for client in tuple(self.clients):
-            client.connection_lost(None)
+            client.abort()
         if portal:
             portal.close()
         if not keep:
             self.grant = self.until = None
-            self.state.unlink(missing_ok=True)
+            try:
+                self.state.unlink(missing_ok=True)
+            except OSError as error:
+                reason += f', but the saved setting couldn’t be removed. It may turn on again next time. {error}'
         self.reason = reason
         self.changed()

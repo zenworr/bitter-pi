@@ -26,10 +26,6 @@ def remaining(until, now):
     return ' '.join(f'{n}{unit}' for n, unit in ((hours, 'h'), (minutes, 'm')) if n) or f'{seconds}s'
 
 
-def resumes(access):
-    return bool(access.grant and access.grant['token'] and access.reason in ('Locked', 'Sleep', 'Display changed'))
-
-
 def describe(access, now):
     """Return (on, status, detail) from the actual access state."""
     portal = access.portal
@@ -39,15 +35,16 @@ def describe(access, now):
         until = access.until
         status = 'On until you turn it off' if until is None else f'On · {remaining(until, now)} left'
         return True, status, f'Sharing {", ".join(shared)}.' + (
+            f' {portal.absolute_error}' if portal.absolute_error else '') + (
             '' if portal.apps_listed else ' Accessibility is off in this desktop, so many apps can’t be '
             'inspected or operated by name. Capture and input don’t need it.')
     if portal:
-        return False, 'Waiting for KDE…', 'Choose what to share if KDE asks.'
+        return False, 'Waiting for permission…', 'Choose what to share if your desktop asks.'
     if access.grant:
         reason = access.reason or 'Not connected'
         until = access.until
         rest = 'No time limit.' if until is None else f'{remaining(until, now)} left.'
-        return False, f'Paused · {reason}', rest + (' Resumes by itself.' if resumes(access) else '')
+        return False, f'Paused · {reason}', rest + (' Resumes by itself.' if access.resumes else '')
     return False, 'Off', '' if access.reason in ('', 'Off') else access.reason
 
 
@@ -127,8 +124,9 @@ class Window(Gtk.ApplicationWindow):
         with self.switch.handler_block(self.handler):
             self.switch.set_active(requested)
             self.switch.set_state(on)
+        self.switch.set_sensitive(self.access.ready or requested)
         self.options.set_visible(not requested)
-        self.reconnect.set_visible(bool(self.access.grant and not self.access.portal and not resumes(self.access)))
+        self.reconnect.set_visible(bool(self.access.grant and not self.access.portal and not self.access.resumes and self.access.ready))
         if self.timer:
             GLib.source_remove(self.timer)
             self.timer = None

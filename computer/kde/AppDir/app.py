@@ -14,7 +14,7 @@ for namespace, version in (('Gtk', '4.0'), ('Gdk', '4.0'), ('GdkPixbuf', '2.0'))
 from gi.repository import Gio, GLib, Gtk
 
 from access import Access
-from desktop import Desktop
+from desktop import Desktop, absolute_error
 from portal import APP, Portal
 from tray import Tray
 from window import Window, describe
@@ -53,6 +53,7 @@ class Registered(Portal):
         # Raised here, a missing package is explained in the window.
         check_gstreamer()
         register()
+        self.absolute_error = absolute_error()
         return await super().start(token)
 
 

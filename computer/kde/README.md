@@ -1,45 +1,55 @@
-# Bitter Computer · KDE proof
+# Bitter Computer for Linux
 
-A Wayland-only GTK window controls one portal session on the existing desktop. No Pi extension, login service or permission changes at installation. This is a desktop experiment, not a release.
+A Wayland desktop helper for [Computer](../../docs/computer.md). It shows the access switch and, while access is on, serves screen capture, input and accessibility on a Unix socket. The [protocol reference](../../src/computer/reference/protocol.md) describes the socket. KDE Plasma is the main target. It uses the desktop's own portal for permission and needs no root access.
 
-## Offline build and checks
+## Build
 
-From the repository root:
-
-```sh
-make -C computer/kde check
-```
-
-The output is `.cache/kde/BitterComputer.AppDir.tgz`. The checks extract the package in a fresh directory, load its entry point without launching GTK and use temporary Unix sockets. A private D-Bus daemon with no service activation stands in for both desktop and system buses. Its monitor is a synthetic 1200×900 image at 150% scale. These tests need Linux, make, tar, Python 3.13+ (timerfd and Unix server cleanup), PyGObject 3.50+ (GLib asyncio), Gio, GdkPixbuf and dbus-daemon. They do **not** exercise the desktop, GStreamer or an AppImage runtime.
-
-On a host with Gst and GstVideo 1.0 GI bindings, `appsrc`, `videoconvert` and `appsink`, run `python3 -I computer/kde/frame_test.py`. An optional argument selects an extracted `AppRun`. This test feeds synthetic odd-width RGB rows through the capture pipeline and compares the decoded PNG after pipeline teardown. It uses no portal or PipeWire source.
-
-For an offline x86-64 AppImage build, provide appimagetool on PATH and a matching local type-2 runtime:
+On x86-64 Linux, from the repository root:
 
 ```sh
-make -C computer/kde appimage RUNTIME=/absolute/path/to/runtime-x86_64
+make -C computer/kde check      # tests and .cache/kde/BitterComputer.AppDir.tgz
+make -C computer/kde appimage   # also .cache/kde/BitterComputer-x86_64.AppImage and its .sha256
 ```
 
-Output: `.cache/kde/BitterComputer-x86_64.AppImage`. The image packages the application, not its platform. The desktop needs the system Python and GI libraries above, GTK 4, Gst and GstVideo 1.0 GI bindings and the `pipewiresrc`, `videoconvert` and `appsink` elements. Check those names with `gst-inspect-1.0`. It also needs Plasma Wayland, a working KDE portal backend, PipeWire, the AT-SPI bus and accessible apps, the ScreenSaver lock service and logind. Verify the runtime's mount requirements on CachyOS.
+`appimage` downloads appimagetool and the AppImage runtime at the versions and SHA-256 checksums in the [Makefile](Makefile). It compares the finished image with the tested files. The build doesn't need FUSE. Builds from the same commit produced identical files on the same machine.
 
-## Owner's desktop check
+On Debian 13, the build and tests need:
 
-1. Run the AppImage at the desktop. It starts disconnected. **Any process with socket access, including forwarded clients, can see and operate the desktop while on.** Monitor selection limits pixels, not AT-SPI or the pointer. Use a harmless test window. Select a duration and turn on locally. Verify that cancelling the chooser leaves no listener. No client command enables or extends access.
-2. Record Plasma, portal frontend and KDE backend versions, actual devices, stream size, persistence and chooser behavior. Confirm the Registry accepts `io.github.zenworr.BitterComputer` and KDE sees that exact ID. Check whether a host desktop entry is required. Registration failure stops activation. Never pre-authorize an empty ID. On Plasma 6.3+ only the owner can decide whether to test [remote-desktop pre-authorization](https://develop.kde.org/docs/administration/portal-permissions/) for this ID. Whether it covers the combined session is unknown.
-3. With the owner's socket forward in place, use two connections. Capture a cropped, resized region on a fractionally scaled monitor, click a known target and inspect and invoke a native control in another app. Check the effect separately. Stop Sharing must disconnect both clients. Repeat with Off and expiry, including while a request is pending.
-4. Check lock, sleep, unlock, wake, quit, restart and refusal of persistence. Lock and sleep disconnect everyone. This proof requires local **Resume** after suspension or restart, with the original absolute deadline and a new OS session. Time asleep counts. The deadline and optional restore token live in `$XDG_STATE_HOME/bitter-computer/grant` (normally under `~/.local/state`). Off, expiry and portal revocation clear them. A saved token never starts access.
+```sh
+apt-get install --no-install-recommends make git ca-certificates curl python3-gi gir1.2-gtk-4.0 \
+  gir1.2-gst-plugins-base-1.0 gstreamer1.0-plugins-base dbus-daemon xvfb
+```
 
-## Socket
+Without GStreamer the frame test is skipped. Without Xvfb or dbus-daemon the window test is skipped. Both say so.
 
-`$XDG_RUNTIME_DIR/bitter-computer/control.sock` is present while enabled. Use newline-delimited JSON on a persistent connection. A request has an integer `id`, `method` and optional `params` object. Replies carry the same `id` and `result` or `error.message`. Replies may arrive out of order.
+## Requirements
 
-| Method | Parameters and result |
-| --- | --- |
-| `ping` | Returns `connected`. |
-| `capabilities` | Returns `source`, portal `stream` metadata, devices and whether a restore token was issued. No capture or app inspection. |
-| `capture` | `source`, optional `region: [x,y,w,h]` in full frame pixels and `size: [w,h]` in output pixels. Returns base64 `png`, `pixels: [W,H]`, `source` and source-local `logical: [L,T,w,h]`. |
-| `input` | One move and left click: `source`, `x`, `y`. Pixel (i,j) maps to (L+(i+0.5)w/W, T+(j+0.5)h/H). Returns submitted event count, not app confirmation. |
-| `GetChildren` | Omit `ref` for the AT-SPI desktop root or pass a returned `ref`. Returns child names and [bus name, object path] references. |
-| `GetActions`, `DoAction` | Supply `ref`. The first returns native action tuples; the second also takes a zero-based `index` and returns the native boolean. |
+The AppImage contains only the application. The desktop provides the rest:
 
-A timeout or error does not prove that input stopped or failed. Disconnect cancels outstanding work on that connection when observed; submitted events cannot be recalled. No replay. The proof assumes one unchanged monitor layout per session. It does not detect in-session scale or layout changes. It has no keyboard, drags, event subscriptions, tray integration or cross-platform API guarantee.
+- A Wayland session with xdg-desktop-portal, including its host app Registry, and a backend with RemoteDesktop and ScreenCast
+- `/usr/bin/python3` 3.13 or later with PyGObject 3.50 or later
+- GTK 4.14 or later, GdkPixbuf, and the GStreamer and GstVideo 1.0 introspection data
+- PipeWire and the GStreamer elements `pipewiresrc`, `videoconvert` and `appsink`
+- The desktop's screen-lock service and logind. Access can't be turned on if the helper can't watch for locking and sleep.
+- FUSE to run the AppImage directly, or start it with `APPIMAGE_EXTRACT_AND_RUN=1`
+
+## Behavior
+
+**Any program that can reach the socket can see and operate the desktop while access is on.** Sharing one screen limits pixels, not input or accessibility.
+
+- **Turning on.** Choose a duration and use the switch. The desktop then asks what to share. The socket appears only after it grants something. No socket command can turn on or extend access.
+- **Launcher entry.** Portals identify an app by its installed desktop entry. Turning access on therefore writes `io.github.zenworr.BitterComputer.desktop` under `~/.local/share/applications` and an icon under `~/.local/share/icons`. They are updated if the AppImage moves.
+- **Closing the window** leaves access on if the desktop has a tray. The tray icon, or opening the application again, brings the window back. Without a tray, closing the window quits.
+- **Off, expiry, Stop Sharing or declining permission** clears the grant and disconnects every client. Held keys and buttons are released where possible. Actions already delivered can't be undone.
+- **Locking, sleep and display changes** disconnect every client. Access resumes by itself if the desktop issued a restore token, although the desktop may ask again. Otherwise the window offers **Reconnect**. The deadline doesn't move, and time locked or asleep counts.
+- **Quitting** disconnects every client. Opening the application again resumes a grant that hasn't expired. It never starts at login by itself.
+- **Accessibility.** KDE and other Qt apps can be missing until accessibility is enabled for the desktop. The window reports this. The helper never changes the setting.
+- **Scaled displays on GNOME.** Clicking a position from a capture is refused, because GNOME puts the pointer elsewhere. `capabilities` gives the reason. Relative motion, keys and capture remain available.
+
+The grant is one file, `$XDG_STATE_HOME/bitter-computer/grant`, normally under `~/.local/state`. The socket is `$XDG_RUNTIME_DIR/bitter-computer/control.sock`, readable only by its owner. It is there only while access is on. Clients are disconnected if a request line exceeds 1 MiB or if they leave more than 64 MiB unread.
+
+To remove the helper, turn access off, quit, then delete the AppImage, the launcher entry, the icon and the state directory.
+
+## What the tests cover
+
+The checks use temporary sockets, private buses with a scripted portal, synthetic frames and a private X display. They never touch your desktop. They don't show that a real compositor grants permission, delivers input or restores a session.

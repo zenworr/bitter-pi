@@ -116,6 +116,8 @@ class Input:
             return [[self.notify(POINTER, 'NotifyPointerMotion', 'dd', number(dx, 'dx'), number(dy, 'dy'))]]
         if dx is not None or dy is not None:
             raise ValueError('Use x and y, or dx and dy')
+        if self.portal.absolute_error:
+            raise ValueError(self.portal.absolute_error)
         if view is None:
             raise ValueError('x and y need the view returned by capture')
         point = []
