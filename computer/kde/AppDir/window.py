@@ -105,7 +105,10 @@ class Agent(Gtk.Grid):
         # A width of one character lets long text shrink instead of widening the window.
         text = {'xalign': 0, 'hexpand': True, 'ellipsize': Pango.EllipsizeMode.END,
                 'single_line_mode': True, 'max_width_chars': 1}
-        self.identity = Gtk.Label(label=identity, **text, css_classes=['identity'])
+        self.count = None
+        self.identity = Gtk.Label(label=identity, **text, css_classes=['identity'], has_tooltip=True)
+        # Setting tooltip text on every counter change makes GTK recheck the pointer for every row.
+        self.identity.connect('query-tooltip', lambda widget, x, y, keyboard, tip: tip.set_text(row.tooltip) or True)
         self.action = Gtk.Label(**text)
         self.age = Gtk.Label(xalign=1, css_classes=['age'])
         # A long host must not hide the count after it.
@@ -127,11 +130,11 @@ class Agent(Gtk.Grid):
         (self.add_css_class if active else self.remove_css_class)('active')
         self.action.set_label(row.action if active else 'Listening' if row.listening else 'Idle')
         self.age.set_label(ago(age))
-        if self.identity.get_tooltip_text() != (tooltip := row.tooltip):
-            self.identity.set_tooltip_text(tooltip)
-            self.button.update_property([Gtk.AccessibleProperty.DESCRIPTION], [tooltip])
-        actions = f'{row.operations} action' + 's' * (row.operations != 1)
-        self.meta.set_label(' · '.join(filter(None, (row.host, actions))))
+        if self.count != row.operations:
+            self.count = row.operations
+            self.button.update_property([Gtk.AccessibleProperty.DESCRIPTION], [row.tooltip])
+            actions = f'{self.count} action' + 's' * (self.count != 1)
+            self.meta.set_label(' · '.join(filter(None, (row.host, actions))))
 
 
 class Window(Gtk.ApplicationWindow):

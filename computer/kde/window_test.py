@@ -185,7 +185,9 @@ async def agents(win):
     assert text(shown()[0]) == ['Pi · bitter-pi', 'Keyboard input', 'dev · 1 action', 'now']
     assert shown()[0].has_css_class('active')
     assert shown()[0].button.get_label() == 'Disconnect'
-    assert shown()[0].identity.get_tooltip_text() == ('Pi · bitter-pi · dev\nSession 12345678 · Run 00000000\n'
+    assert shown()[0].identity.get_has_tooltip()
+    assert shown()[0].identity.emit('query-tooltip', 0, 0, False, Gtk.Tooltip())
+    assert shown()[0].row.tooltip == ('Pi · bitter-pi · dev\nSession 12345678 · Run 00000000\n'
                                                        '0 captures · 1 input · 0 accessibility calls')
     await shot(win, 'agents-one')
 
@@ -213,7 +215,7 @@ async def agents(win):
     await until(lambda: text(shown()[0])[1] == 'Listening')
     assert not shown()[0].has_css_class('active')
     peer.atspi = None
-    assert [agent.identity.get_tooltip_text().count('\n') for agent in shown()] == [2, 2, 1]
+    assert [agent.row.tooltip.count('\n') for agent in shown()] == [2, 2, 1]
     access.until = until_
 
     # Disconnecting keeps the others, and pressing the key again can't reach one.
