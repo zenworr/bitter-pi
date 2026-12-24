@@ -105,7 +105,7 @@ it('hands off the captured active text, including summaries and edits but not ot
     '[Summary]: decision\n\n[Assistant]: one\ntwo\n\n---\n# Your Task (below)\n');
 });
 
-it('fails closed on absent, denied or stale grants, even if a leaf id is reused', () => {
+it('fails closed on absent or stale grants, even if a leaf id is reused', () => {
   const manager = SessionManager.inMemory(project);
   const empty = grant(manager);
   manager.appendMessage({ role: 'user', content: 'request', timestamp: 0 });
@@ -117,8 +117,7 @@ it('fails closed on absent, denied or stale grants, even if a leaf id is reused'
   expect(inherited({ ...job, inheritContext: false })).toBe('');
   expect(inherited({ ...job, parentHistory: { ...anchor, session: 'different' } })).toBe('');
   expect(inherited({ ...job, parentHistory: { ...anchor, leaf: { ...anchor.leaf! } } })).toBe('');
-  job.profile.disallowedTools = ['history'];
-  expect(inherited(job)).toBe('');
+  expect(inherited({ ...job, parentHistory: undefined })).toBe('');
 });
 
 it('bounds inherited projection by the newest retained range across older compactions and acceptance bursts', () => {

@@ -113,7 +113,7 @@ async function setup(settings = {}, withSystem = false) {
     expect(session.messages.some(m => m.role === 'custom' && m.customType === 'bitter-pi:mail')).toBe(false);
     return JSON.parse(output.split('Output:\n')[1]);
   }
-  return { direct, script, faux, sessionManager, runner: session.extensionRunner, session };
+  return { direct, script, faux, agentDir, profile, sessionManager, runner: session.extensionRunner, session };
 }
 
 it.each([true, false])('applies active cache economics to the idle caller only until completion (notify: %s)', async notify => {
@@ -396,6 +396,64 @@ it('leaves explicit mail queued while completing a strict wait and consuming the
   expect(mail).toMatchObject({ event: 'ready', message: { from: answer.results[0].id, invocation: 1, input: 'question' } });
   expect(answer.results[0].result).toBe('complete');
   expect(closed.event).toBe('closed');
+});
+
+it.each([false, true])('shares only permitted parent snapshots (isolated: %s)', async isolated => {
+  const { session, sessionManager, agentDir, profile, faux } = await setup();
+  profile('restricted', 'tools: read\ndisallowed_tools: history');
+  const kept = sessionManager.appendMessage({ role: 'user', content: 'ORIGINAL', timestamp: 0 });
+  sessionManager.appendCompaction('PARENT_SUMMARY', kept, 10);
+  sessionManager.appendContextEdit(kept, { content: 'PARENT_EDIT' });
+  const argv = process.argv;
+  onTestFinished(() => { process.argv = argv; });
+  async function check(allowed: boolean, args: string[], defaults: string[] = [], subagent_type = 'audit') {
+    process.argv = [process.execPath, 'pi', ...args];
+    writeFileSync(agentDir + '/settings.json', JSON.stringify({ defaultTools: defaults }));
+    let input = '', history = false;
+    faux.setResponses([ctx => {
+      input = firstUserText(ctx);
+      history = tools(ctx).includes('history');
+      return reply('checked');
+    }]);
+    const result = await runAgent(session, { ...task, isolated, inherit_context: true, subagent_type });
+    expect(result).toMatchObject({ result: 'checked' });
+    expect(history).toBe(allowed && !isolated);
+    expect(input).toBe(allowed && isolated
+      ? '# Parent Conversation Context\n[Summary]: PARENT_SUMMARY\n\n[User]: PARENT_EDIT\n\n---\n# Your Task (below)\ninspect'
+      : 'inspect');
+    expect(result.inheritContext).toBe(allowed);
+  }
+  await check(true, []);
+  await check(false, ['--exclude-tools', 'history']);
+  await check(false, ['--exclude-tools', 'h*st*y']);
+  await check(false, [], ['-history']);
+  await check(true, [], ['-history', '+history']);
+  await check(true, ['--tools', '+history'], ['-history']);
+  await check(false, ['--tools', '+history', '--exclude-tools', 'hist*']);
+  await check(false, ['--tools', 'agent_run,read']);
+  await check(true, ['--no-tools', '--tools', 'agent_run,hist*']);
+  await check(false, ['--no-tools', '--tools', '+agent_run']);
+  await check(true, ['--tools', '-history,+history']);
+  await check(false, ['--tools', '+history'], [], 'restricted');
+});
+
+it('keeps the child’s parent-history file across automatic retry, until settlement', async () => {
+  const { session, sessionManager, agentDir, faux } = await setup();
+  writeFileSync(agentDir + '/settings.json', JSON.stringify({ retry: { enabled: true, baseDelayMs: 1 } }));
+  sessionManager.appendMessage({ role: 'user', content: 'parent text', timestamp: 0 });
+  let path = '', contents = '';
+  faux.setResponses([
+    callTool('history', { id: sessionManager.getSessionId() }),
+    ctx => {
+      path = JSON.parse(toolResults(ctx, 'history')[0]).path;
+      return reply([], { stopReason: 'error', errorMessage: '529 overloaded' });
+    },
+    () => { contents = readFileSync(path, 'utf8'); return reply('checked'); },
+  ]);
+  const result = await runAgent(session, { ...task, inherit_context: true });
+  expect(result).toMatchObject({ result: 'checked' });
+  expect(contents).toContain('parent text');
+  expect(existsSync(path)).toBe(false);
 });
 
 it('describes a shared parent snapshot only for a child that received one', async () => {
