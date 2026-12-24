@@ -1,15 +1,16 @@
-"""Image geometry, and synthetic frames when GStreamer is installed. No desktop or PipeWire."""
+"""Image geometry, synthetic frames and a silent socket in place of a PipeWire server."""
 import asyncio
 import base64
 import gc
 from pathlib import Path
+import socket
 import sys
 import unittest
 
 import gi.events
 
 sys.path.insert(0, sys.argv.pop(1) if len(sys.argv) > 1 else str(Path(__file__).parent / 'AppDir'))
-from capture import image, read_frame, rgb_pipeline
+from capture import frame, image, read_frame, rgb_pipeline
 from gi.repository import GdkPixbuf, GLib
 
 try:
@@ -50,11 +51,10 @@ class Geometry(unittest.TestCase):
 @unittest.skipUnless(Gst, 'GStreamer bindings are not installed')
 class Frames(unittest.TestCase):
     def test_row_padding_and_offset(self):
-        with asyncio.Runner(loop_factory=lambda: gi.events.GLibEventLoop(GLib.MainContext.default())) as runner:
-            for case in (7, 0, 24), (9, 16, 40):
-                runner.run(self.frame(*case))
+        for case in (7, 0, 24), (9, 16, 40):
+            self.frame(*case)
 
-    async def frame(self, width, offset, stride, height=5):
+    def frame(self, width, offset, stride, height=5):
         rows = [bytes(n for x in range(width) for n in (x, y, 123)) for y in range(height)]
         pipeline = rgb_pipeline(f'appsrc name=src is-live=true caps=video/x-raw,format=RGB,'
                                 f'width={width},height={height},framerate=1/1')
@@ -63,13 +63,39 @@ class Frames(unittest.TestCase):
             GstVideo.buffer_add_video_meta_full(buffer, 0, GstVideo.VideoFormat.RGB, width, height, 1,
                                                 [offset, 0, 0, 0], [stride, 0, 0, 0])
         self.assertEqual(pipeline.get_by_name('src').emit('push-buffer', buffer), Gst.FlowReturn.OK)
-        pixels = await asyncio.wait_for(read_frame(pipeline), 5)
+        pixels = read_frame(pipeline)
         del pipeline, buffer
         gc.collect()
         decoded = decode(image(pixels, (width, height), None, None, 'png')[0])
         for y, row in enumerate(rows):
             start = y * decoded.get_rowstride()
             self.assertEqual(decoded.get_pixels()[start:start + len(row)], row)
+
+    def test_disconnect_during_pipewire_startup(self):
+        if not Gst.ElementFactory.find('pipewiresrc'):
+            self.skipTest('GStreamer PipeWire plugin is not installed')
+        with asyncio.Runner(loop_factory=lambda: gi.events.GLibEventLoop(GLib.MainContext.default())) as runner:
+            runner.run(asyncio.wait_for(self.stalled(), 5))
+
+    async def stalled(self):
+        loop = asyncio.get_running_loop()
+        client, peer = socket.socketpair()
+        with client, peer:
+            peer.setblocking(False)
+            task = asyncio.create_task(frame(client.fileno(), 42, [640, 480], None, None, 'png'))
+            # Never answer the PipeWire handshake. Off and connection_lost both cancel.
+            self.assertTrue(await loop.sock_recv(peer, 65536))
+            client.close()
+            task.cancel()
+            loop.call_soon(task.cancel)
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+            # The child may have sent more than one message before it stopped.
+            try:
+                while await loop.sock_recv(peer, 65536):
+                    pass
+            except ConnectionResetError:
+                pass
 
 
 if __name__ == '__main__':
