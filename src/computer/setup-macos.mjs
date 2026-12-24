@@ -42,7 +42,6 @@ export async function macSetup(action, run = system) {
   const source = installed?.isDirectory() && existsSync(stamp) ? readFileSync(stamp, 'utf8') : '';
   if (installed && !source) throw Error(`${app} wasn’t installed by Bitter Pi. Move it away first.`);
 
-
   /** Whether any copy is running. They all share one grant and socket. */
   const running = () => run('/usr/bin/pgrep', ['-x', '-U', String(process.getuid?.()), 'BitterComputer']).then(() => true, error => {
     if (error.code === 1) return false;

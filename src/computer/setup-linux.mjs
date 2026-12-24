@@ -1,6 +1,6 @@
 import { execFile, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, closeSync, copyFileSync, existsSync, globSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, closeSync, copyFileSync, existsSync, globSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -43,7 +43,7 @@ function install(app, digest) {
       copyFileSync(from, join(next, name));
     }
     chmodSync(join(next, 'AppRun'), 0o755);
-    writeFileSync(join(next, 'source'), digest);
+    writeFileSync(join(next, 'bitter-pi-source'), digest);
     rmSync(app, { recursive: true, force: true });
     renameSync(next, app);
   } finally {
@@ -105,12 +105,9 @@ export async function linuxSetup(action) {
   const data = XDG_DATA_HOME || join(homedir(), '.local/share');
   const state = join(XDG_STATE_HOME || join(homedir(), '.local/state'), 'bitter-computer');
   const app = join(data, 'bitter-computer/AppDir');
-  const installed = existsSync(app);
-  // Only copies made here have this file. It identifies their sources.
-  const stamp = join(app, 'source');
-  if (installed && !existsSync(stamp)) throw Error(`${app} wasn’t installed by Bitter Pi. Move it away first.`);
-  const digest = sourceDigest();
-  const current = installed && readFileSync(stamp, 'utf8') === digest;
+  const installed = lstatSync(app, { throwIfNoEntry: false });
+  const stamp = join(app, 'bitter-pi-source');
+  if (installed && (!installed.isDirectory() || !existsSync(stamp))) throw Error(`${app} wasn’t installed by Bitter Pi. Move it away first.`);
   const busy = await running(join(runtime, 'lock'));
 
   if (action === 'uninstall') {
@@ -119,16 +116,17 @@ export async function linuxSetup(action) {
     const id = 'io.github.zenworr.BitterComputer';
     const entry = join(data, `applications/${id}.desktop`);
     // Another copy, such as an AppImage, may have registered itself since.
-    if (existsSync(entry) && readFileSync(entry, 'utf8').includes(`Exec="${app}/AppRun"`)) {
+    if (existsSync(entry) && readFileSync(entry, 'utf8').includes(`Exec="${realpathSync(app)}/AppRun"`)) {
       rmSync(join(data, `icons/hicolor/128x128/apps/${id}.png`), { force: true });
       rmSync(entry);
     }
     // Last, so that a failed uninstall can be repeated.
     rmSync(app, { recursive: true });
-    for (const folder of [state, dirname(app)]) if (existsSync(folder) && !readdirSync(folder).length) rmdirSync(folder);
     return 'Bitter Computer is uninstalled. Packages from your distribution stay installed.';
   }
 
+  const digest = sourceDigest();
+  const current = installed && readFileSync(stamp, 'utf8') === digest;
   if (!busy) {
     const found = await problems();
     if (found) throw Error(`Bitter Computer can’t open here.\n${found}`);
