@@ -67,12 +67,12 @@ async function fixture(t, check = { missing: [], outdated: [] }) {
 
 linux('installs a complete copy that outlives the package, and a second open asks the running one to show its window', async t => {
   const { base, pack, app, runtime, started, linuxSetup } = await fixture(t);
-  assert.match(await linuxSetup('open'), /^Installed\. Asked Bitter Computer.*turn on Desktop access.*KDE or GNOME may then ask.*screens.*control apps on other screens/);
+  assert.match(await linuxSetup('open'), /^Installed\. Asked Bitter Computer.*choose a duration and turn on Desktop access if it’s off.*KDE or GNOME may then ask.*screens.*Only shared screens appear.*control apps on other screens/s);
   assert.equal(readFileSync(join(app, 'VERSION'), 'utf8').trim(), '2.3.4');
   const [pid, from, appimage, session] = started();
   assert.deepEqual([from, appimage, session], [app, 'None', 'True']);
   for (const name of ['bitter-pi.svg', 'icons/128.png', 'icons/off-16.png', 'atspi/Accessible.xml', 'COPYING.at-spi2-core']) assert(statSync(join(app, name)).size);
-  assert.equal(await linuxSetup('open'), 'Asked Bitter Computer to show its window. Check Desktop access in the app to see whether sharing is on.');
+  assert.equal(await linuxSetup('open'), 'Asked Bitter Computer to show its window.\nCheck Desktop access in the app to see whether sharing is on.');
   assert(existsSync(join(runtime, 'shown')));
   assert.equal(started()[0], pid);
   // npx can delete the package at any time.
@@ -103,7 +103,7 @@ print('{"missing":["GTK"],"outdated":[]}' if missing else '{"missing":[],"outdat
   await linuxSetup('open');
   await quit();
   writeFileSync(join(app, 'broken.py'), '');
-  await assert.rejects(linuxSetup('open'), /No module named broken\nMissing: GTK\.\nInstall /);
+  await assert.rejects(linuxSetup('open'), /No module named broken\n\nMissing: GTK\.\n\nInstall /);
   assert.equal(readFileSync(probes, 'utf8'), 'xx');
   rmSync(join(app, 'broken.py'));
   writeFileSync(join(app, 'AppRun'), '#!/bin/sh\necho other failure >&2\nexit 1');
@@ -120,11 +120,11 @@ linux('an update waits for the running helper to quit', async t => {
   rmSync(join(appdir, 'old.py'));
   writeFileSync(join(appdir, 'broken.py'), '');
   const message = await linuxSetup('open');
-  assert.match(message, /^Asked Bitter Computer to show its window\. To install the copy bundled with Bitter Pi/);
+  assert.match(message, /^Asked Bitter Computer to show its window\.\nTo update it, choose Quit/);
   assert.doesNotMatch(message, /turn .*off/i);
   rmSync(join(appdir, 'broken.py'));
   writeFileSync(join(appdir, 'new.py'), '');
-  assert.match(await linuxSetup('open'), /To install the copy bundled with Bitter Pi/);
+  assert.match(await linuxSetup('open'), /To update it, choose Quit/);
   assert(existsSync(join(app, 'old.py')) && !existsSync(join(app, 'new.py')));
   await quit();
   const updated = await linuxSetup('open');
@@ -144,7 +144,7 @@ assert os.environ['XDG_RUNTIME_DIR'] == ${JSON.stringify(process.env.XDG_RUNTIME
 child = subprocess.Popen([${JSON.stringify(join(app, 'AppRun'))}], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
 assert child.stdout.readline().strip() == b'open'
 print('{"missing": [], "outdated": []}')`);
-  assert.match(await linuxSetup('open'), /To install the copy bundled with Bitter Pi/);
+  assert.match(await linuxSetup('open'), /To update it, choose Quit/);
   assert(existsSync(join(runtime, 'shown')));
   assert(!existsSync(join(app, 'new.py')));
 });
@@ -193,7 +193,7 @@ linux('a folder it didn’t install is left alone', async t => {
 
 linux('missing packages stop it before anything is installed; a failed start shows why', async t => {
   const { app, appdir, linuxSetup } = await fixture(t, { missing: ['GStreamer element pipewiresrc'], outdated: ['GTK 4.14 or later (found 4.12)'] });
-  await assert.rejects(linuxSetup('open'), ({ message }) => /Missing: GStreamer element pipewiresrc\.\nInstall /.test(message) && /Needs GTK 4\.14/.test(message));
+  await assert.rejects(linuxSetup('open'), ({ message }) => /Missing: GStreamer element pipewiresrc\.\n\nInstall /.test(message) && /Needs GTK 4\.14/.test(message));
   assert(!existsSync(app));
   writeFileSync(join(appdir, 'check.py'), 'print(\'{"missing": [], "outdated": []}\')');
   writeFileSync(join(appdir, 'broken.py'), '');

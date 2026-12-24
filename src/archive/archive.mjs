@@ -135,21 +135,21 @@ function* lines(buffer, file, offset = 0, peerOutput) {
 }
 
 // A rule that cannot match would silently export what it was meant to hide.
-/** @param {string} problem */
-const badRules = (problem) =>
-  Error(`exclude.json ${problem}. Correct pi-global-memory/exclude.json in your config folder, then retry.`);
+/** @param {string} path @param {string} problem */
+const badRules = (path, problem) =>
+  Error(`exclude.json ${problem}. Correct ${path}, then retry.`);
 
-/** @param {unknown} rules @returns {{ sessions: string[]; labels: string[] }} */
-function checked(rules) {
-  if (!rules || typeof rules !== 'object' || Array.isArray(rules)) throw badRules('must contain a JSON object');
+/** @param {unknown} rules @param {string} path @returns {{ sessions: string[]; labels: string[] }} */
+function checked(rules, path) {
+  if (!rules || typeof rules !== 'object' || Array.isArray(rules)) throw badRules(path, 'must contain a JSON object');
   const { sessions = [], labels = [], ...rest } = /** @type {Record<string, unknown>} */ (rules);
   /** @param {unknown} list */
   const strings = (list) => Array.isArray(list) && list.every((x) => typeof x === 'string');
   if (Object.keys(rest).length || !strings(sessions) || !strings(labels))
-    throw badRules('may contain only "sessions" and "labels", each an array of strings');
+    throw badRules(path, 'may contain only "sessions" and "labels", each an array of strings');
   const ids = /** @type {string[]} */ (sessions);
   if (!ids.every((id) => /^(?:[^:]+:)?(?:pi|claude|codex|opencode):./s.test(id)))
-    throw badRules('has an invalid "sessions" entry. Use source:id or host:source:id, where source is pi, claude, codex or opencode');
+    throw badRules(path, 'has an invalid "sessions" entry. Use source:id or host:source:id, where source is pi, claude, codex or opencode');
   return { sessions: ids, labels: /** @type {string[]} */ (labels) };
 }
 
@@ -167,12 +167,12 @@ function exclusions({ exclude: path, host }) {
     policy = hash('sha256', data);
     rules = JSON.parse(data);
   } catch (error) {
-    if (error instanceof SyntaxError) throw badRules('contains invalid JSON');
+    if (error instanceof SyntaxError) throw badRules(path, 'contains invalid JSON');
     throw error;
   } finally {
     closeSync(fd);
   }
-  const { sessions, labels } = checked(rules);
+  const { sessions, labels } = checked(rules, path);
   const ids = new Set(sessions);
   /** @param {string} s */
   const normalize = (s) => s.normalize('NFKC').trim().toLowerCase();
@@ -649,7 +649,7 @@ function combinedView(roots, work, index) {
           try {
             JSON.parse(utf8.decode(line));
           } catch {
-            throw Error(`Invalid JSON in peer.jsonl at row ${peerCount + 1}. Replace pi-global-memory/peer.jsonl in your cache folder with a new export from the other computer.`);
+            throw Error(`Invalid JSON in peer.jsonl at row ${peerCount + 1}. Replace ${peer} with a new export from the other computer.`);
           }
           peerCount++;
         }

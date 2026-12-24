@@ -57,6 +57,7 @@ const reasons = {
   timeout: "Reached its time limit", signal: "A signal ended the command", start_error: "Could not start",
   script_error: "The script failed", cleanup_error: "Cleanup failed. The job may still be running",
 };
+const temporary = "Temporary file. Copy it to keep it after closing Pi, reloading or changing branches.";
 const notices = { off: "off", enabled: "on completion", pending: "waiting to be delivered", sent: "sent" };
 
 /** @param {Job} x @param {string} [readError] */
@@ -81,23 +82,25 @@ function wrap(text, width, limit) {
   return rows.length > limit ? [text] : rows;
 }
 
-// Beyond that, only the explicitly opened info page wraps. Don't ellipsize a copyable ID
+// Beyond that, only the explicitly opened info page wraps, prose at words. Don't ellipsize a copyable ID
 // or path, or segment a whole output tail on every resize.
 /** @param {Job} x @param {number} width @param {string} [readError] */
 function info(x, width, readError) {
-  const fields = ["Job ID: " + x.id];
+  const reason = x.reason && !live(x) ? "Reason: " + reasons[x.reason] : "";
+  const fields = reason ? [reason] : [];
+  if (x.exitCode != null) fields.push("Exit code: " + x.exitCode);
+  if (x.signal) fields.push("Signal: " + x.signal);
+  for (const error of [x.error, outputError(x, readError)]) if (error) fields.push(line(error));
+  if (x.file) fields.push("Output file", x.file, temporary);
+  fields.push("Job ID: " + x.id);
   if (x.kind) fields.push("Type: " + (x.kind === "bash" ? "Bash" : "JavaScript"));
   const parent = x.line?.parent;
   if (parent) fields.push("Started by: " + (parent.parent ? "" : "main session ") + parent.id + (parent.invocation ? ` · run ${parent.invocation}` : ""));
   if (x.deadlineAt) fields.push(`Time limit: ${elapsed(x.deadlineAt - (x.createdAt ?? x.startedAt ?? 0))}`);
   fields.push("Completion notice: " + notices[x.wake]);
-  if (x.file) fields.push("Output file", x.file, "Temporary file. Copy it to keep it after closing Pi, reloading or changing branches.");
-  if (x.reason && !live(x)) fields.push("Reason: " + reasons[x.reason]);
-  if (x.exitCode != null) fields.push("Exit code: " + x.exitCode);
-  if (x.signal) fields.push("Signal: " + x.signal);
-  for (const error of [x.error, outputError(x, readError)]) if (error) fields.push(line(error));
   const rows = [], segments = new Intl.Segmenter(undefined, { granularity: "grapheme" });
   for (const field of fields) {
+    if (width >= 12 && (field === reason || field === temporary)) { rows.push(...wrap(field, width, Infinity)); continue; }
     let row = "", used = 0;
     for (const { segment } of segments.segment(printable(stripTerminalSequences(field)).replaceAll("\n", " "))) {
       const n = visibleWidth(segment);
@@ -273,22 +276,25 @@ async function inspect(ctx, c, events) {
           page = Math.max(1, budget - rows.length - 2);
           const content = showInfo ? (infoRows ??= info(item, w, readError)) : body.length ? body
             : [readError ? "Output unavailable" : !live(item) ? "No output"
-              : item.kind === "javascript" ? "Output appears when the script finishes" : "No output yet"];
+              : item.kind === "javascript" ? w < 38 ? "Output appears at the end" : "Output appears when the script finishes" : "No output yet"];
           length = content.length;
           const end = Math.max(0, length - page);
           scroll = follow && !showInfo ? end : Math.min(scroll, end);
-          const mode = showInfo ? "Info" : !live(item) ? "Output" : follow ? "Following" : "Output paused";
+          const empty = !showInfo && !body.length;
+          const mode = showInfo ? "Info" : !live(item) || (empty && follow) ? "Output" : follow ? "Following" : "Following paused";
           const pan = column && !showInfo ? " · col " + (column + 1) : "";
-          rows.push(pair(theme.fg("muted", mode + pan), `${scroll + 1}–${Math.min(length, scroll + page)}/${length}`));
+          rows.push(pair(theme.fg("muted", mode + pan), empty ? "" : `${scroll + 1}–${Math.min(length, scroll + page)}/${length}`));
           for (let i = scroll; i < Math.min(length, scroll + page); i++) {
             const value = outputLine(content[i]);
             rows.push(theme.fg("text", clip(pan ? sliceByColumn(value, column, w, true) : value)));
           }
           const stop = stoppable(item) ? "  x stop" : "";
-          const toggle = live(item) ? follow ? "  f pause output" : "  f follow" : "";
-          const controls = (w >= 68 ? "  ←→ pan" : "") + toggle + stop + "  i info";
+          const toggle = live(item) && !(empty && follow) ? follow ? "  f pause following" : "  f follow" : "";
+          const controls = (w >= 68 && !empty ? "  ←→ pan" : "") + toggle + stop + "  i info";
           const short = "↑↓" + (toggle ? " f" : "") + (stop ? " x" : "") + " i Esc";
-          help = showInfo ? "↑↓ scroll  Esc back" : w >= controls.length + 20 ? "↑↓ scroll" + controls + "  Esc back"
+          help = showInfo ? "↑↓ scroll  Esc back"
+            : empty ? w >= controls.length + 8 ? controls.trimStart() + "  Esc back" : short.slice(3)
+            : w >= controls.length + 20 ? "↑↓ scroll" + controls + "  Esc back"
             : w >= controls.length + 7 ? "↑↓" + controls + "  Esc" : short;
         }
         if (confirm && item) {

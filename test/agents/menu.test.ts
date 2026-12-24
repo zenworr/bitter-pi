@@ -149,6 +149,8 @@ describe('/agents', () => {
     key('\x1b[F');
     expect(text()).toContain('› ● worker-299');
     key('\x1b[H', enter);
+    expect(text()).toContain('preview');
+    key('\x1b[F');
     expect(text()).toContain('6543');
     check();
     key('v');
@@ -211,7 +213,7 @@ describe('/agents', () => {
     const { tui, key, text, done } = setup([run]);
     tui.terminal.rows = 22;
     key(enter);
-    expect(text(38)).toMatch(/1 turn · 1 tool call · 1 token[\s\S]*Missing value[\s\S]*Conversation +Resume[\s\S]*Esc back/);
+    expect(text(38)).toMatch(/Find things\nResult +Missing value\nID[\s\S]*1 turn · 1 tool call · 1 token[\s\S]*Conversation +Resume[\s\S]*Esc back/);
     key(esc, esc);
     await done;
   });
@@ -389,7 +391,7 @@ describe('/agents', () => {
     const { tui, key, text, refresh, done } = setup([run], [], false);
     key(enter, enter);
     await tick();
-    expect(text()).toContain('No visible messages');
+    expect(text()).toContain('No messages yet');
     tui.requestRender.mockClear();
     const sm = SessionManager.inMemory();
     sm.appendMessage({ role: 'user', content: 'started', timestamp: 1 });
@@ -399,6 +401,29 @@ describe('/agents', () => {
     expect(text()).toContain('started');
     key(esc);
     await tick();
+    key(esc, esc);
+    await done;
+  });
+
+  it('keeps descriptions aligned and separate from the time in narrow lists', async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: 90000 });
+    const { text, key, done } = setup([job('one', { description: 'Review the login flow' }),
+      job('two', { description: 'Review the login flow', status: 'queued', startedAt: undefined })]);
+    expect(text(36)).toMatch(/● one .*Review.*… +1m 30s\n/);
+    for (const width of [36, 60, 100]) {
+      const rows = text(width).split('\n').filter(s => s.includes('Review'));
+      expect(rows).toHaveLength(2);
+      expect(rows[0].indexOf('Review')).toBe(rows[1].indexOf('Review'));
+    }
+    key(esc);
+    await done;
+  });
+
+  it('shows profile fields with their YAML names and values', async () => {
+    const { text, key, done } = setup([], [{ name: 'worker', description: 'Work', prompt: '', promptMode: 'append',
+      inheritContext: false, persistSession: true, tools: ['read', 'bash'], disallowedTools: ['wait'], allowedSubagents: [] }]);
+    key(tab, enter);
+    expect(text()).toMatch(/prompt_mode +append\ninherit_context\nfalse\npersist_session\ntrue\ntools +\[read, bash\]\ndisallowed_tools\n\[wait\]\nallowed_subagents\n\[\]/);
     key(esc, esc);
     await done;
   });
@@ -421,7 +446,7 @@ describe('/agents', () => {
     expect(text()).toMatch(/maxConcurrent +10/);
     expect(text()).not.toMatch(/\{|edit/i);
     key('\x1b[F');
-    expect(text()).toMatch(/showCost +off/);
+    expect(text()).toMatch(/showCost +false/);
     expect(text(160)).toContain(file);
     expect(text(160)).not.toContain('.pi/subagents.json');
     key(esc);

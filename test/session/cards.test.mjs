@@ -61,6 +61,21 @@ test('session shows only recorded costs and a bounded snapshot; expanded rows se
   const unknown = finish(JSON.stringify({ ...data, context: { ...data.context, used: null },
     usage: { sinceInput: null, session: { direct: totals(null), subagents: totals(0.1) } } }));
   assert.doesNotMatch(unknown.join(' '), /0%|\$|NaN|undefined/);
+  assert.match(unknown[1], /Context +unknown \/ 200k · 1 compaction$/);
+});
+
+test('narrow expanded sessions keep wrapped values and usage details under their columns', () => {
+  const { card, render, finish } = view('session');
+  finish(JSON.stringify(data));
+  card.setExpanded(true);
+  const rows = render(44);
+  const context = rows.findIndex(row => row.startsWith('  Context'));
+  assert.deepEqual(rows.slice(context, context + 2),
+    ['  Context      152,000 / 200,000 · 76% ·', '               48,000 remaining']);
+  for (const [name, indent] of [['Last reply', 4], ['↳ Direct', 6]]) {
+    const at = rows.findIndex(row => row.includes(name));
+    for (const row of rows.slice(at + 1, at + 3)) assert.equal(row.search(/\S/), indent, row);
+  }
 });
 
 test('session distinguishes recorded zero from unknown estimates in both scopes and layouts', () => {

@@ -622,7 +622,7 @@ test('malformed exclusion JSON names the file without quoting private rules', (t
   const { roots, view } = fixture(t);
   writeFileSync(roots.exclude, '{"labels":[private]}');
   assert.throws(view, { name: 'Error',
-    message: 'exclude.json contains invalid JSON. Correct pi-global-memory/exclude.json in your config folder, then retry.' });
+    message: `exclude.json contains invalid JSON. Correct ${roots.exclude}, then retry.` });
 });
 
 test('normalized whole labels exclude cached prose and direct expansion', (t) => {
@@ -872,7 +872,7 @@ test('invalid exclusion shapes fail before cold or warm publication and direct l
       { labels: [1] }, { sessions: [null] }, { sessions: ['one'] }, { sessions: ['pi:'] }, { sessions: ['private:one'] }]) {
       policy(rules);
       for (const id of [session, undefined]) {
-        assert.throws(() => view(id), (e) => /exclude\.json/.test(e.message) && !/private/.test(e.message));
+        assert.throws(() => view(id), (e) => e.message.includes(`Correct ${roots.exclude}, then retry.`) && !/private/.test(e.message.replace(roots.exclude, '')));
       }
     }
     if (!warm) assert.equal(fs.existsSync(join(roots.cache, 'local.jsonl')), false);

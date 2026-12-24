@@ -2,7 +2,7 @@
 /** @import { Snapshot } from './info.ts' */
 
 /** @param {typeof import('@earendil-works/pi-tui')} tui @param {import('../shared/activity.ts').Display} display */
-module.exports = function sessionCards({ Text, truncateToWidth, visibleWidth }, display) {
+module.exports = function sessionCards({ Text, truncateToWidth, visibleWidth, wrapTextWithAnsi }, display) {
   const { elapsed, short, money, card, clean, clipped, digits, single } = display;
   /** @param {unknown} value @returns {value is number} */
   const valid = (value) => typeof value === 'number' && Number.isFinite(value) && value >= 0;
@@ -41,7 +41,8 @@ module.exports = function sessionCards({ Text, truncateToWidth, visibleWidth }, 
       const bar = paint(color, '▰'.repeat(filled)) + paint('dim', '·'.repeat(8 - filled)) + ' ';
       /** @param {number | null} n */
       const tokens = (n) => valid(n) ? short(n) : '—';
-      const stats = paint(color, percent) + ` · ${tokens(used)} / ${tokens(window)}`;
+      const stats = pct == null ? `${valid(used) ? tokens(used) : 'unknown'} / ${valid(window) ? tokens(window) : 'unknown'}`
+        : paint(color, percent) + ` · ${tokens(used)} / ${tokens(window)}`;
       const cuts = paint('dim', ` · ${digits(compactions.count)} compaction${compactions.count === 1 ? '' : 's'}`);
       const since = money(total(sinceInput, 'costUsd')), all = money(total(session, 'costUsd'));
       const cost = label('Est. USD'), sessionOnly = all + paint('dim', ' session');
@@ -58,17 +59,22 @@ module.exports = function sessionCards({ Text, truncateToWidth, visibleWidth }, 
         ];
       });
     }
-    const title = head + modelName + paint('dim', ` · ${age}`);
+    // Continue long values under their column. Very narrow cards wrap normally.
+    /** @param {string} prefix @param {string} value */
+    const row = (prefix, value) => (/** @type {number} */ w) => {
+      const indent = visibleWidth(prefix);
+      return prefix + (w < 40 ? value : wrapTextWithAnsi(value, w - indent).join('\n' + ' '.repeat(indent)));
+    };
+    /** @param {string} name @param {string} value */
+    const field = (name, value) => row(paint('muted', '  ' + name.padEnd(13)), value);
     const { last } = compactions;
-    /** @param {string} name */
-    const field = (name) => paint('muted', '  ' + name.padEnd(13));
-    const rows = [title, field('Provider') + (clean(model.provider) || '—'),
-      field('Local time') + [clean(time.local), clean(time.timezone)].join(' '), field('UTC') + clean(time.utc),
-      field('Started') + (clean(time.sessionStartedAt) || '—'),
-      field('Last input') + (clean(time.lastUserInputAt) || '—') + (valid(time.sinceUserInputSeconds) ? ` · ${duration(time.sinceUserInputSeconds)} ago` : ''),
-      field('Context') + `${digits(used)} / ${digits(window)} · ${percent} · ${digits(context.remaining)} remaining`,
-      field('Auto-compact') + (context.autoCompaction ? `above ${digits(context.threshold)} tokens · ${digits(context.reserve)} reserved` : 'off'),
-      field('Compactions') + digits(compactions.count) + (last ? ` · last ${clean(last.timestamp) || '—'} · ${digits(last.tokensBefore)} tokens before` : '')];
+    const rows = [row(head, modelName + paint('dim', ` · ${age}`)), field('Provider', clean(model.provider) || '—'),
+      field('Local time', [clean(time.local), clean(time.timezone)].join(' ')), field('UTC', clean(time.utc)),
+      field('Started', clean(time.sessionStartedAt) || '—'),
+      field('Last input', (clean(time.lastUserInputAt) || '—') + (valid(time.sinceUserInputSeconds) ? ` · ${duration(time.sinceUserInputSeconds)} ago` : '')),
+      field('Context', `${digits(used)} / ${digits(window)} · ${percent} · ${digits(context.remaining)} remaining`),
+      field('Auto-compact', context.autoCompaction ? `above ${digits(context.threshold)} tokens · ${digits(context.reserve)} reserved` : 'off'),
+      field('Compactions', digits(compactions.count) + (last ? ` · last ${clean(last.timestamp) || '—'} · ${digits(last.tokensBefore)} tokens before` : ''))];
     /** @param {string} name @param {string[]} values @param {string} price */
     const columns = (name, values, price) => '  ' + name + values.map(n => n.padStart(11)).join(' ') + ' ' + price.padStart(10);
     const table = [paint('muted', columns('Usage'.padEnd(11), ['Input', 'Output', 'Cache read', 'Cache write'], 'Est. USD'))];
@@ -78,7 +84,8 @@ module.exports = function sessionCards({ Text, truncateToWidth, visibleWidth }, 
       const values = [value?.input, value?.output, value?.cacheRead, value?.cacheWrite].map(digits);
       const price = money(value?.costUsd);
       table.push(columns(paint('accent', name.padEnd(11)), values, price));
-      narrow.push('  ' + paint('accent', name) + ' · ' + price, `    Input ${values[0]} · Output ${values[1]}`, `  Cache ${values[2]} read · ${values[3]} write`);
+      narrow.push('  ' + paint('accent', name) + ' · ' + price,
+        ...[`Input ${values[0]} · Output ${values[1]}`, `Cache ${values[2]} read · ${values[3]} write`].map(s => (name.startsWith(' ') ? '      ' : '    ') + s));
     }
     /** @param {string} name @param {Scope} scope */
     function group(name, scope) {
@@ -93,12 +100,12 @@ module.exports = function sessionCards({ Text, truncateToWidth, visibleWidth }, 
     group('Session', session);
     const note = paint('dim', '  Pi estimates in USD · — means unknown');
     const block = new Text('', 0, 0);
-    /** @type {boolean | undefined} */ let wide;
+    /** @type {number | undefined} */ let width;
     return { invalidate: () => block.invalidate(), render(/** @type {number} */ w) {
       if (w < 2) return [];
-      if (wide !== (w >= 76)) {
-        wide = w >= 76;
-        block.setText([...rows, '', ...(wide ? table : narrow), note].join('\n'));
+      if (width !== w) {
+        width = w;
+        block.setText([...rows.map(draw => draw(w)), '', ...(w >= 76 ? table : narrow), note].join('\n'));
       }
       return block.render(w);
     } };

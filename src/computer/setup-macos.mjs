@@ -46,16 +46,18 @@ export async function macSetup(action, run = system, progress = message => { if 
     if (await running()) throw Error('Choose Quit in Bitter Computer, then run the uninstall command again.');
     rmSync(grant, { force: true });
     rmSync(app, { recursive: true });
-    return 'Removed Bitter Computer and cleared saved desktop access for this account. In System Settings → Privacy & Security, check the screen recording and accessibility settings. Remove Bitter Computer wherever it’s still listed.';
+    return 'Removed Bitter Computer and cleared saved desktop access for this account.\n\n' +
+      'In System Settings → Privacy & Security, remove Bitter Computer from\n' +
+      'Screen Recording and Accessibility (or System & App Protection Override).';
   }
 
   const source = sourceDigest();
   if (source === installed) {
     await run('/usr/bin/open', [app]);
-    return 'Asked macOS to open Bitter Computer. Check Desktop access in the app to see whether sharing is on.';
+    return 'Asked macOS to open Bitter Computer.\nCheck Desktop access in the app to see whether sharing is on.';
   }
 
-  const deferred = 'Bitter Computer is running. To update it, choose Quit in the app and run this command again.';
+  const deferred = 'Bitter Computer is running.\nTo update it, choose Quit in the app and run this command again.';
   if (await running()) {
     if (!installed) throw Error('Another copy of Bitter Computer is running. Choose Quit in that copy, then run setup again.');
     await run('/usr/bin/open', [app]);
@@ -92,7 +94,18 @@ export async function macSetup(action, run = system, progress = message => { if 
     rmSync(stage, { recursive: true, force: true });
   }
   await run('/usr/bin/open', [app]);
-  return `Bitter Computer is ${installed ? 'updated' : 'installed'}. Asked macOS to open it. `
-    + (installed ? 'macOS permissions may not carry over. In System Settings → Privacy & Security, check the screen recording and accessibility settings. Remove old Bitter Computer entries before approving the new app. ' : '')
-    + 'In Bitter Computer, click Allow… to request macOS approval for screenshots or app control. New permissions can take effect immediately if Desktop access is on. If it’s off, choose a duration and turn it on to share your desktop.';
+  const steps = [
+    ...(installed ? [`macOS permissions may not carry over.
+   Open System Settings → Privacy & Security.
+   Check both permissions listed below.
+   Remove old Bitter Computer entries before approving the new app.`] : []),
+    `In Bitter Computer, click Allow… for the permissions you need.
+   Screen Recording lets agents see every display.
+   Accessibility (or System & App Protection Override) lets agents
+   read app text, click and type.
+   With Desktop access switched on, permissions can take effect immediately.`,
+    'If Desktop access is off, choose a duration and turn it on.',
+  ];
+  return `Bitter Computer is ${installed ? 'updated' : 'installed'}. Asked macOS to open it.\n\n`
+    + steps.map((step, i) => `${i + 1}. ${step}`).join('\n\n');
 }

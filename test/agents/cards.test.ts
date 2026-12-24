@@ -215,6 +215,7 @@ it('separates the outcome of a wait from the outcome of the work', () => {
   expect(draw('wait', {}, { event: 'closed' }).collapsed).toBe('○ Sender unavailable');
   const any = draw('wait', {}, { event: 'ready', results: [running, failed] });
   expect(any.collapsed).toBe('✗ 1/2 finished · 1 with errors');
+  expect(any.expanded).toMatch(/ID: a *\n *\nFormat · exit 7/);
   expect(any.expanded).toMatch(/Format · exit 7[\s\S]*bad field/);
   expect(draw('wait', {}, { event: 'ready', results: [{ ...failed, reason: 'cancelled' }] }).collapsed).toMatch(/^○ Format/);
   const completion = { name: 'Parser', state: 'completed', limit: 'time' };

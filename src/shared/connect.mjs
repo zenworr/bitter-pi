@@ -33,17 +33,22 @@ exec >&2
 `;
 
 const publish = `
+echo "SSH forwarding on the remote host"
 fallback=
 for tool in $tools; do
   target=$runtime/bitter-$tool
   if [ ! -e "$target/lock" ] && mkdir -p "$target" && ln -s "$dir/$tool/control.sock" "$target/"; then
-    echo "SSH now forwards $tool connections from Pi’s default path on the remote host: $target/control.sock"
+    echo "  $tool: forwarded from Pi’s default path"
+    echo "    $target/control.sock"
   else
-    echo "Couldn’t forward $tool connections from this path on the remote host: $target/control.sock"
+    echo "  $tool: couldn’t use Pi’s default path"
+    echo "    $target/control.sock"
+    echo "    Another connection or helper may already be using it."
     fallback=yes
   fi
 done
 if [ -n "$fallback" ]; then
+  echo
   echo "Pi may still reach another desktop."
   echo "To use this connection, start Pi on the remote host with:"
   # Pin every requested tool, even if Pi inherits overrides for another desktop.
@@ -52,20 +57,33 @@ if [ -n "$fallback" ]; then
   done
   echo " pi"
 fi
-echo "While access is on at the desktop, any program in the remote account can use the shared tools."
-echo "Leave this command running. Press Ctrl+C to disconnect without turning off local access."
+echo
+echo "On this desktop, turn on access for the tools you want to share:"
+for tool in $tools; do
+  case $tool in
+    computer) echo "  Desktop access in Bitter Computer" ;;
+    browser) echo "  Browser access in the Bitter Browser extension" ;;
+  esac
+done
+echo "While access is on, any program in the remote account can use that tool."
+echo
+echo "Leave this command running. Press Ctrl+C to disconnect."
+echo "Disconnecting leaves local access unchanged."
 `;
 
 const usage = `Usage: bitter-pi connect HOST [computer|browser]
 
-Run this on the desktop. Replace HOST with the SSH destination for the account
-running Pi. Add computer or browser to share just one tool. Otherwise, Pi can
-use both Bitter Computer and Bitter Browser while this command runs.
+Run this on the desktop. HOST is the SSH destination for the account
+running Pi. By default, SSH forwards both tools. To forward just one:
 
-On the desktop, turn on Desktop access in Bitter Computer or Browser access
-in the Bitter Browser extension to allow sharing. While access is on, any
-program in the remote account can use that tool.
-Press Ctrl+C to disconnect without turning off local access.`;
+  computer   Forward only Bitter Computer (Desktop access)
+  browser    Forward only Bitter Browser (Browser access)
+
+Turn on the corresponding access switch on this desktop to start sharing.
+While access is on, any program in the remote account can use that tool.
+
+Leave this command running. Press Ctrl+C to disconnect.
+Disconnecting leaves local access unchanged.`;
 
 /** @param {string[]} args */
 export async function run(args) {

@@ -187,7 +187,7 @@ test('only complete peer rows enter the combined cache', t => {
   const pinned = view();
   for (const bad of ['\n', '{"private":', 'private\n', Buffer.from([34, 255, 34])]) {
     writeFileSync(peer, Buffer.concat([Buffer.from(peerRow('ok')), Buffer.from(bad)]));
-    assert.throws(view, e => /peer.jsonl/.test(e.message) && !/private/.test(e.message));
+    assert.throws(view, { message: `Invalid JSON in peer.jsonl at row 2. Replace ${peer} with a new export from the other computer.` });
     assert.equal(statSync(global).ino, statSync(pinned.path).ino);
   }
   const text = 'x'.repeat(8191 - peerRow('').indexOf('""') - 1) + '界';

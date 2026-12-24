@@ -42,7 +42,7 @@ async function inspect(ctx: Context, app: API, job: RecordData, action: string) 
   } else if (action === 'Details & usage') {
     await ctx.ui.editor(`${name} · ${action} · snapshot · edits not saved`, stripTerminalSequences(snapshot(job)));
   } else if (action === 'Stop') {
-    if (await ctx.ui.confirm('Stop this agent and all agents and jobs it started?', line(`${name} · ${job.description.slice(0, 512)}`)) && (!current() || !app.stop(job.id)))
+    if (await ctx.ui.confirm('Stop this run and all agents and jobs it started?', line(`${name} · ${job.description.slice(0, 512)}`)) && (!current() || !app.stop(job.id)))
       ctx.ui.notify('Nothing was stopped. This run already ended or changed.');
   } else {
     const available = () => current() && actions(job).includes(action);

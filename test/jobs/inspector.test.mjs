@@ -90,9 +90,9 @@ test("follow decodes only on byte changes; pause, info, resize and final output 
   f.change();
   f.draw();
   f.press("pageUp");
-  assert.match(f.draw(), /Output paused +9–19\/30/);
+  assert.match(f.draw(), /Following paused +9–19\/30/);
   f.press("w");
-  assert.match(f.draw(), /Output paused +9–19\/30[\s\S]*f follow/);
+  assert.match(f.draw(), /Following paused +9–19\/30[\s\S]*f follow/);
   f.press("w", "i");
   f.draw();
   f.press("esc");
@@ -104,7 +104,7 @@ test("follow decodes only on byte changes; pause, info, resize and final output 
   assert.match(f.draw(), /fresh/);
   assert.equal(f.calls.reads.length, 2);
   f.press("home");
-  assert.match(f.draw(), /Output paused +1–11\/31/);
+  assert.match(f.draw(), /Following paused +1–11\/31/);
   Object.assign(j, { state: "finished", endedAt: 8000, exitCode: 7, output: "final only", bytes: 100, incomplete: true });
   f.change();
   assert.match(f.draw(), /✗ Smoke +100 B +7s +exit 7\nOutput is incomplete.*\nOutput +1–1\/1\nfinal only/);
@@ -154,7 +154,8 @@ test("a JavaScript job explains when output appears, even if it finishes without
   const j = job("Program", { kind: "javascript" });
   const f = await fixture(j);
   f.press("enter");
-  assert.match(f.draw(), /Output appears when the script finishes/);
+  assert.match(f.draw(), /\nOutput *\nOutput appears when the script finishes\nx stop  i info  Esc back$/);
+  assert.match(f.draw(36), /\nOutput appears at the end\n/);
   Object.assign(j, { state: "finished", reason: "completed", endedAt: 2000 });
   f.change();
   assert.match(f.draw(), /\nNo output\n/);
@@ -174,6 +175,7 @@ test("safe Unicode cells, scrollable complete paths, current output and no stale
   assert.match(f.draw(), /hello/);
   assert.doesNotMatch(f.draw(), /danger|\x07|\x9b|\u202e/);
   f.press("i");
+  assert.match(f.draw(36), /Copy it to keep it\nafter closing Pi, reloading or\nchanging branches\./);
   assert(f.draw(16).replaceAll("\n", "").includes(file));
   f.press("esc", "x");
   f.items.pop();
@@ -200,6 +202,33 @@ test("process countdown uses existing redraws and wide output pans without re-re
   f.press("left");
   assert.doesNotMatch(f.draw(48), /TAIL/);
   assert.equal(f.calls.reads.length, 1);
+});
+
+test('an empty live job shows when following is paused and keeps its controls readable', async () => {
+  const j = job('Quiet', { kind: 'bash' });
+  const f = await fixture(j);
+  f.press('enter');
+  assert.match(f.draw(), /\nOutput *\nNo output yet\nx stop  i info  Esc back$/);
+  assert.match(f.draw(20), /\nx i Esc$/);
+  for (const key of ['up', 'f']) {
+    f.press(key);
+    assert.match(f.draw(), /\nFollowing paused *\nNo output yet\nf follow  x stop  i info  Esc back$/);
+    assert.match(f.draw(20), /\nf x i Esc$/);
+    f.press('f');
+    assert.match(f.draw(), /\nOutput *\nNo output yet\nx stop/);
+  }
+  Object.assign(j, { bytes: 5, output: 'ready' });
+  f.change();
+  f.press('f', 'f');
+  assert.match(f.draw(), /\nFollowing +1–1\/1\nready\n/);
+});
+
+test('info keeps the whole file note even when a word is wider than the terminal', async () => {
+  const f = await fixture(job('Build', { file: '/t' }));
+  f.terminal.rows = 60;
+  f.press('enter', 'i');
+  for (const width of [8, 11, 12, 36])
+    assert(f.draw(width).replace(/\s/g, '').includes('CopyittokeepitafterclosingPi,reloadingorchangingbranches.'), `width ${width}`);
 });
 
 test('a signal does not hide a cleanup failure in the job list', async () => {
@@ -255,7 +284,7 @@ test('finished jobs expose output errors and notice status but no rearming actio
   f.press('enter', 'w');
   assert.match(f.draw(), /Could not save output: disk full[\s\S]*failed/);
   f.press('i');
-  assert.match(f.draw(), /Completion notice: waiting to be delivered\nReason: A signal ended the command\nSignal: SIGINT/);
+  assert.match(f.draw(), /Reason: A signal ended the command\nSignal: SIGINT\nCould not save output: disk full\nJob ID: Build\nCompletion notice: waiting to be delivered/);
   assert.doesNotMatch(f.draw(), /w wake|x stop/);
 });
 
@@ -420,7 +449,7 @@ test('a failed log read is shown while the job stays intact, and reopening reads
   assert.match(f.draw(), /✓ Build[\s\S]*Could not read output: Error: EMFILE[\s\S]*Output unavailable/);
   assert.doesNotMatch(f.draw(), /incomplete|No output/);
   f.press('i');
-  assert.match(f.draw(), /\/tmp\/build\.log[\s\S]*Error: EMFILE/);
+  assert.match(f.draw(), /Error: EMFILE[\s\S]*\/tmp\/build\.log/);
   f.press('esc', 'esc');
   delete j.outputFileError;
   j.output = 'important';

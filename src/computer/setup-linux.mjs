@@ -82,13 +82,13 @@ async function problems() {
       const [command, packages] = commands[/** @type {keyof typeof commands} */ (id)];
       // Image-based systems such as Silverblue and Bazzite have dnf but can't install with it.
       const image = existsSync('/run/ostree-booted');
-      lines.push(`Install with: sudo ${image ? 'rpm-ostree install' : command} ${packages}${image ? '\nThen restart the computer.' : ''}`);
+      lines.push(`Install with:\n\nsudo ${image ? 'rpm-ostree install' : command} ${packages}${image ? '\n\nThen restart the computer.' : ''}`);
     } else {
       lines.push('Install PyGObject, GTK 4, the GStreamer base plugins and PipeWire’s GStreamer plugin, with their introspection data.');
     }
   }
   if (outdated.length) lines.push(`Needs ${outdated.join(' and ')}. You may need to upgrade your Linux distribution.`);
-  return lines.join('\n');
+  return lines.join('\n\n');
 }
 
 /**
@@ -130,7 +130,7 @@ export async function linuxSetup(action) {
   const preflight = !current && !busy;
   if (preflight) {
     const found = await problems();
-    if (found) throw Error(`Bitter Computer can’t start yet. Fix the issues below, then run this command again.\n${found}`);
+    if (found) throw Error(`Bitter Computer can’t start yet. Fix the issues below, then run this command again.\n\n${found}`);
     busy = !await install(app, installed, files, source, lock);
   }
   const env = { ...process.env };
@@ -153,15 +153,22 @@ export async function linuxSetup(action) {
     // Dependencies may have changed since installation. Diagnose without launching twice.
     if (!preflight && error instanceof Error) {
       const found = await problems().catch(() => '');
-      if (found) error.message += '\n' + found;
+      if (found) error.message += '\n\n' + found;
     }
     throw error;
   } finally {
     rmSync(temp, { recursive: true });
   }
   const request = 'Asked Bitter Computer to show its window.';
-  if (!current && busy) return request + ' To install the copy bundled with Bitter Pi, choose Quit in the app and run this command again.';
-  return (current ? '' : installed ? 'Updated. ' : 'Installed. ') + request + (current || installed
-    ? ' Check Desktop access in the app to see whether sharing is on.'
-    : ' If Desktop access is off, choose a duration in Bitter Computer and turn on Desktop access. KDE or GNOME may then ask which screens to share and whether to allow mouse and keyboard control. Only shared screens appear in screenshots. Agents may still control apps on other screens.');
+  if (!current && busy) return `${request}\nTo ${installed ? 'update it' : 'install the copy bundled with Bitter Pi'}, choose Quit in the app and run this command again.`;
+  if (current || installed) return `${current ? '' : 'Updated. '}${request}\nCheck Desktop access in the app to see whether sharing is on.`;
+  return `Installed. ${request}
+
+1. In Bitter Computer, choose a duration and turn on Desktop access if it’s off.
+
+2. KDE or GNOME may then ask which screens to share.
+   They may also ask whether to allow mouse and keyboard control.
+
+Only shared screens appear in screenshots.
+Agents may still control apps on other screens.`;
 }

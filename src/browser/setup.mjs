@@ -34,8 +34,10 @@ function discover() {
 
 const usage = `Usage: bitter-pi browser [--dir PATH] or /browser [--dir PATH]
 
-Install or update Bitter Browser for Chrome, Chromium, Brave and Edge on this computer.
+Install or update Bitter Browser on this computer.
+Works with Chrome, Chromium, Brave and Edge.
 Then load the extension and turn on Browser access in your browser.
+
 --dir PATH  Set up only this browser data directory, even over SSH.`;
 
 /**
@@ -49,15 +51,21 @@ export async function run(args) {
   const custom = args[1] && resolve(args[1].replace(/^~(?=\/|$)/, homedir()));
   if (custom && !statSync(custom, { throwIfNoEntry: false })?.isDirectory()) throw Error('Browser data directory not found: ' + custom);
   const { SSH_CONNECTION, SSH_CLIENT, SSH_TTY } = process.env;
-  const remote = 'On the computer where you browse, run /browser in Pi or use a terminal:\n' +
-    'npx --allow-git=root github:zenworr/bitter-pi browser\n' +
-    'If Pi runs on another machine, also run this on the desktop:\n' +
-    'npx --allow-git=root github:zenworr/bitter-pi connect HOST browser\n' +
-    'Replace HOST with the SSH destination for the account running Pi. Leave the connect command running.';
-  if (!custom && (SSH_CONNECTION || SSH_CLIENT || SSH_TTY)) return remote;
+  const remote = `1. On the computer where you browse, run /browser in Pi or use a terminal:
+
+   npx --allow-git=root github:zenworr/bitter-pi browser
+
+2. If Pi runs on another machine, also run this on the desktop:
+
+   npx --allow-git=root github:zenworr/bitter-pi connect HOST browser
+
+   Replace HOST with the SSH destination for the account running Pi.
+   Leave the connect command running.`;
+  if (!custom && (SSH_CONNECTION || SSH_CLIENT || SSH_TTY)) return 'Nothing was set up on this machine.\n\n' + remote;
   const roots = custom ? new Map([[custom, [custom]]]) : discover();
   if (!roots.size) {
-    throw Error('No browser profile found. Open Chrome, Chromium, Brave or Edge once and run setup again.\nFor a custom browser data directory, add --dir PATH.\n' + remote);
+    throw Error('No browser profile found.\n\nOpen Chrome, Chromium, Brave or Edge once and run setup again.\n' +
+      'For a custom browser data directory, add --dir PATH.\n\nIf you browse on another computer:\n\n' + remote);
   }
 
   const install = join(homedir(), '.local/share/bitter-browser');
@@ -119,15 +127,19 @@ export async function run(args) {
     `Fix the registration error above and run this command again. If you already loaded the extension from ${extension}, click Reload on Bitter Browser on your browser’s extensions page.`,
   ].join('\n'));
   return [
-    'Setup registered the Bitter Browser helper program for ' + registered.join(', ') + '.',
+    'Registered the Bitter Browser helper for ' + registered.join(', ') + '.',
     ...notes,
+    '',
+    'Finish in your browser:',
     '',
     '1. Open chrome://extensions, brave://extensions or edge://extensions.',
     '   Turn on Developer mode.',
+    '',
     '2. Click Load unpacked and choose this folder:',
     '   ' + extension,
     ...(process.platform === 'darwin' ? ['   Press Shift+Command+G to enter the path.'] : []),
-    '   If you already loaded this folder, click Reload on Bitter Browser instead.',
+    '   Already loaded it? Click Reload on Bitter Browser instead.',
+    '',
     '3. Open Bitter Browser from the extensions menu.',
     '   If access is off, choose a duration and turn on Browser access.',
   ].join('\n');

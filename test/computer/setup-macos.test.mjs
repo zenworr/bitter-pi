@@ -58,7 +58,7 @@ test('install, reopen without a rebuild and uninstall', async t => {
   assert.deepEqual(readdirSync(join(home, 'Applications')), ['Bitter Computer.app']);
 
   grant();
-  assert.equal(await setup('open'), 'Asked macOS to open Bitter Computer. Check Desktop access in the app to see whether sharing is on.');
+  assert.equal(await setup('open'), 'Asked macOS to open Bitter Computer.\nCheck Desktop access in the app to see whether sharing is on.');
   assert(!fake.calls.includes('make'));
   assert.equal(fake.progress.length, 1);
 
@@ -75,7 +75,7 @@ test('a saved grant without a running app does not block install or update', asy
   bundle(app, 'old');
   grant();
   fake.running = true;
-  const deferred = 'Bitter Computer is running. To update it, choose Quit in the app and run this command again.';
+  const deferred = 'Bitter Computer is running.\nTo update it, choose Quit in the app and run this command again.';
   assert.equal(await setup('open'), deferred);
   assert(fake.calls.includes('open') && !fake.calls.includes('make'));
   assert(existsSync(join(state, 'grant')));
@@ -88,7 +88,7 @@ test('a saved grant without a running app does not block install or update', asy
 
   fake.running = false;
   fake.during = undefined;
-  assert.match(await setup('open'), /updated\. Asked macOS to open.*Remove old Bitter Computer entries before approving the new app/);
+  assert.match(await setup('open'), /updated\. Asked macOS to open.*Remove old Bitter Computer entries before approving the new app.*read app text, click and type.*take effect immediately/s);
   assert.notEqual(source(), 'old');
   fake.running = false;
   rmSync(app, { recursive: true });

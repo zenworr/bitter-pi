@@ -172,11 +172,11 @@ module.exports = function cards(tui, display) {
     if (!expanded) return title;
     let body = '', answers = '';
     for (const r of rows) {
-      if (r.earlierAnswers) answers += '\n' + (rows.length > 1 ? details(r) + '\n' : '') + earlier(r);
+      if (r.earlierAnswers) answers += '\n\n' + (rows.length > 1 ? details(r) + '\n' : '') + earlier(r);
       if (body.length > 4096) continue;
       body +=
-        '\n' +
-        [rows.length > 1 && outcome(r), details(r), r.error, r.outputFileError, r.outputFile, r.result, r.output]
+        (rows.length > 1 ? '\n\n' : '\n') +
+        [rows.length > 1 && outcome(r), details(r), r.error, r.outputFileError, r.outputFile && 'Log: ' + r.outputFile, r.result, r.output]
           .filter(Boolean)
           .join('\n');
     }

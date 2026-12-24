@@ -73,8 +73,9 @@ export function settingsPaths(ctx: Context) {
 }
 
 function format(value: unknown): string {
-  if (Array.isArray(value)) return value.length ? value.slice(0, 20).map(format).join(', ') + (value.length > 20 ? '…' : '') : 'none';
-  return typeof value === 'boolean' ? value ? 'on' : 'off' : clean(String(value));
+  // Match the true/false and list spellings used in settings and profiles.
+  if (Array.isArray(value)) return `[${value.slice(0, 20).map(format).join(', ')}${value.length > 20 ? ', …' : ''}]`;
+  return clean(String(value));
 }
 
 function details(ctx: Context, item: Item | undefined, settings: Settings, width: number, theme: Theme, now: number) {
@@ -101,20 +102,21 @@ function details(ctx: Context, item: Item | undefined, settings: Settings, width
     rows.push(theme.fg('text', clean(description)));
     field('Status', enabled === false ? 'disabled' : 'enabled');
     field('Source', path ?? 'built-in');
-    for (const [k, v] of Object.entries(fields)) field(k, v);
+    for (const [k, v] of Object.entries(fields)) field(k.replace(/[A-Z]/g, c => '_' + c.toLowerCase()), v);
   } else {
     const j = item;
     const [color, icon] = mark[j.status] ?? mark.stopped;
     const clock = duration(j, now) ?? (j.startedAt != null ? 'started ' + new Date(j.startedAt).toLocaleTimeString()
       : j.invokedAt != null ? 'requested ' + new Date(j.invokedAt).toLocaleTimeString() : '');
     rows.push(theme.fg(color, `${icon} ${statusLabel(j)}`) + (clock ? theme.fg('muted', ` · ${clock}`) : ''), clean(j.description));
-    field('ID', j.id);
-    field('Run number', j.invocation);
-    if (isLive(j)) field('Started by', j.owner && label(j.owner));
     field('Error', j.error);
     const reason = j.stopReason ?? (j.status === 'aborted' ? j.limit : undefined);
     if (reason) field('Stop reason', reasons[reason] ?? reason);
-    else if (j.limit && active(j)) field('Time warning', '1 minute to finish after the warning');
+    field('Result', j.result);
+    field('ID', j.id);
+    field('Run number', j.invocation);
+    if (isLive(j)) field('Started by', j.owner && label(j.owner));
+    if (!reason && j.limit && active(j)) field('Time warning', '1 minute to finish after the warning');
     if (isLive(j)) {
       if (j.maxMinutes) field('Time limit', elapsed(j.maxMinutes * 60000) + ', then ' + elapsed(60000) + ' to finish');
       field('Last tool', j.lastTool);
@@ -137,7 +139,6 @@ function details(ctx: Context, item: Item | undefined, settings: Settings, width
       const align = (row: string[]) => row[0].padEnd(12) + row.slice(1).map((s, i) => s.padStart(Math.max(10, headers[i + 1].length))).join('  ');
       rows.push(theme.bold(align(headers)), ...table.map(align));
     }
-    field('Result', j.result);
     field('Profile', j.type);
     field('Session', j.sessionFile);
   }
@@ -147,10 +148,11 @@ function details(ctx: Context, item: Item | undefined, settings: Settings, width
 function runRow(j: RecordData, selected: boolean, width: number, theme: Theme, now: number) {
   const [color, icon] = mark[j.status] ?? mark.stopped;
   const name = (isLive(j) && j.owner ? '↳ ' : '') + clean(label(j));
-  const tail = (width >= 58 && isLive(j) && j.runTokens != null ? short(j.runTokens).padStart(5) + ' tok  ' : '')
-    + (width >= 22 ? duration(j, now)?.padStart(6) ?? '' : '');
+  // Reserve both columns so queued and saved runs align with running ones.
+  const tail = (width >= 58 ? (isLive(j) && j.runTokens != null ? short(j.runTokens).padStart(5) + ' tok' : '').padEnd(9) : '')
+    + (width >= 22 ? ' ' + (duration(j, now) ?? '').padStart(7) : '');
   const room = Math.max(0, width - visibleWidth(tail) - 4);
-  const size = room >= 25 ? Math.min(24, Math.floor(room * 0.42)) : room;
+  const size = room >= 22 ? Math.min(24, Math.floor(room * 0.42)) : room;
   const title = cell(name, size);
   return theme.fg(color, icon + ' ') + (selected ? theme.bold(theme.fg('accent', title)) : theme.fg('text', title))
     + (room > size ? theme.fg('muted', cell('  ' + clean(j.description), room - size)) : '') + theme.fg('dim', tail);
