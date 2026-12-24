@@ -719,7 +719,7 @@ test('copying adjacent cached ranges skips deletions and preserves subsequent of
   const before = view();
   rmSync(file(2));
   save(5, 'five 字');
-  const changed = view();
+  const changed = checkReads(t, file(4), view, 0); // Copy the unchanged neighbor from cache without reading its source.
   assert.deepEqual(changed.texts, ['first', '0', '1', '3', '4', 'five 字', '6', '7', '8']);
   save(1, 'one');
   const again = view();
