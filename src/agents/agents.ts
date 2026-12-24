@@ -129,6 +129,25 @@ export class Agents {
     }
   }
 
+  private lifecycle(phase: 'start' | 'end', j: Job) {
+    if (this.records.disposed) return; // Direct SDK disposal invalidates Pi before cleanup.
+    const parent = j.lineage.parent!;
+    this.pi.events.emit(`bitter-pi:agents:${phase}`, {
+      sessionId: this.hub.root.id, id: j.id, invocation: j.invocation, state: j.status,
+      parentId: parent.id, parentInvocation: parent.invocation,
+    });
+  }
+  private hasWork() { return !!(this.active.size || this.settling); }
+  private released(notice = false) {
+    // The hub can discard notices before our own SDK disposal callback.
+    if (this.closing || this.hub.root.box?.closed) return;
+    this.watch();
+    // Execution can stop long before a parked notice is delivered. Signal
+    // both the end of execution and the final notice drain, not every receipt.
+    if (!this.hasWork() && (!notice || !this.pending.size))
+      this.pi.events.emit('bitter-pi:agents:idle', { sessionId: this.hub.root.id });
+  }
+
   spawn(caller: Context, a: Args, owner?: Owner, fromMenu = false) {
     const parent = this.hub.check(owner?.lineage ?? this.hub.root);
     if (this.closing || owner?.settled || (!owner?.program && owner?.controller.signal.aborted))
@@ -234,22 +253,30 @@ export class Agents {
         j.error = errorText(error); j.status = 'error'; j.settled = true;
       }).finally(() => {
         this.slots--;
-        this.active.delete(j);
         if (owner && !owner.program) owner.delegates.delete(j);
-        if (!this.closing) this.watch();
+        // A waiting caller can consume the notice inside finish(). Keep this
+        // invocation active until then so idle cannot overtake its end.
         if (j.notify && !this.closing && !j.stoppedByCaller && !j.lineage.cancelled) {
           this.pending.add(j);
-          finish(j.lineage, preview(j), sent => { j.notice = sent ? 'sent' : 'off'; this.pending.delete(j); if (!this.closing) this.watch(); });
+          finish(j.lineage, preview(j), sent => {
+            j.notice = sent ? 'sent' : 'off';
+            this.pending.delete(j);
+            this.released(true);
+          });
         } else finish(j.lineage);
+        this.active.delete(j);
         parent.box?.changed?.();
         this.hub.root.box?.changed?.();
         done.resolve();
+        this.lifecycle('end', j);
+        this.released();
         this.admit();
         this.refresh();
       });
     };
     if (queued) this.queue.set(j, begin);
     else begin();
+    this.lifecycle('start', j);
     this.refresh();
     return j;
   }
@@ -273,7 +300,7 @@ export class Agents {
       const customTools = j.isolated ? [] : this.hub.tools(line, j.files);
       if (!j.isolated && delegate) customTools.push(launch(this, j));
       const parent = j.owner?.program ? this.pi : j.owner?.session ?? this.pi;
-      await run({ job: j, ctx, cwd: ctx.cwd, parentPrompt,
+      await run({ job: j, ctx, cwd: ctx.cwd, parentPrompt, rootEvents: this.pi.events,
         resumeFile: reopen ? old?.sessionFile : undefined, settings: this.settings,
         install: pi => {
           j.delivery = delivery(pi, () => line().box);
@@ -319,7 +346,7 @@ export class Agents {
         // Descendants can report final usage after their parent was stopped.
         if (this.jobs.get(j.id) === j && (children.length || (j.sessionFile && leaf !== j.sessionLeaf)))
           this.records.save(j);
-      }).catch(e => this.ctx?.ui.notify(errorText(e), 'warning')).finally(() => { this.settling--; j.abandoned = undefined; if (!this.closing) this.watch(); });
+      }).catch(e => this.ctx?.ui.notify(errorText(e), 'warning')).finally(() => { this.settling--; j.abandoned = undefined; this.released(); });
     }
     this.records.save(j);
   }
@@ -345,8 +372,9 @@ export class Agents {
     }
     return false;
   }
-  busy() {
-    return !!(this.closing || this.settling || this.pending.size || this.active.size || this.hub?.root.box?.first());
+  status() {
+    const running = this.hasWork();
+    return { running, busy: !!(running || this.closing || this.pending.size || this.hub?.root.box?.first()) };
   }
   running(scope: 'all' | 'headless' = 'all') {
     return scope === 'all' ? [...this.active] : [...this.active].filter(j => !root(j).program);

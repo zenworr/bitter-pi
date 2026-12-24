@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
@@ -18,12 +18,59 @@ async function read(parent: AgentSession, id: string) {
   return JSON.parse(result.output.split('Output:\n')[1]);
 }
 
+it('filters exact root-only files before loading JS jobs and nested agents, without modifying settings', async () => {
+  const workspace = project();
+  workspace.profile('lead', 'allowed_subagents: worker');
+  workspace.profile('worker');
+  const dir = join(workspace.agentDir, 'extensions');
+  mkdirSync(dir);
+  const hook = join(dir, 'hook.ts'), log = join(workspace.cwd, 'loads');
+  const fixture = (name: string) => `import { appendFileSync } from 'node:fs';
+    export default function() { appendFileSync(${JSON.stringify(log)}, '${name}'); }`;
+  writeFileSync(hook, fixture('H'));
+  writeFileSync(join(dir, 'neighbor.js'), fixture('N'));
+  const settings = join(workspace.agentDir, 'settings.json');
+  const original = JSON.stringify({ defaultTools: ['+codemode'], extensions: ['-extensions/disabled.ts'] });
+  writeFileSync(settings, original);
+  writeFileSync(join(dir, 'disabled.ts'), fixture('D'));
+  const eventBus = createEventBus();
+  const off = eventBus.on('bitter-pi:children:root-only', exclude => {
+    if (typeof exclude !== 'function') return;
+    exclude(hook);
+    exclude('extensions/neighbor.js');
+    exclude(join(dir, '*.js'));
+    exclude('builtin:codemode');
+    queueMicrotask(() => exclude(join(dir, 'neighbor.js'))); // Too late for this loader.
+  });
+  const { parentSession: parent } = await runPrintMode({
+    workspace, eventBus, extensionPaths: [jobs], codemode: true,
+    respond(ctx) {
+      if (firstUserText(ctx) === 'lead' && !toolResults(ctx).length) return fauxToolCall('agent_run', { ...task, notify: false });
+      return 'done';
+    },
+  });
+  const { id } = await execute(parent, 'job_run', { code: `
+    const child = await tools.agent_run({ subagent_type: 'lead', prompt: 'lead', description: 'lead', notify: false });
+    return (await tools.wait({ completionOf: child.id })).results[0];
+  ` });
+  expect(await read(parent, id)).toMatchObject({ state: 'completed' });
+  expect(readFileSync(log, 'utf8')).toBe('NNN'); // Program, lead and worker all loaded the neighbor.
+  off();
+  expect(await runAgent(parent, task)).toMatchObject({ state: 'completed' });
+  expect([...readFileSync(log, 'utf8')].sort().join('')).toBe('HNNNN');
+  expect(readFileSync(settings, 'utf8')).toBe(original);
+});
+
 it('collects quiet and notifying answers without synthetic history, parent notifications or double charges', async () => {
   const workspace = project({ maxConcurrent: 2, maxSubagentDepth: 0 });
   workspace.profile('worker', 'inherit_context: true');
   const inputs: string[] = [], grants: string[][] = [];
+  const eventBus = createEventBus();
+  const launched: unknown[] = [], ended: unknown[] = [];
+  eventBus.on('bitter-pi:agents:start', e => { launched.push(e); });
+  eventBus.on('bitter-pi:agents:end', e => { ended.push(e); });
   const { parentSession: parent } = await runPrintMode({
-    workspace, extensionPaths: [jobs], codemode: true,
+    workspace, eventBus, extensionPaths: [jobs], codemode: true,
     respond(ctx) {
       if (!isSubagentContext(ctx)) return 'ready';
       inputs.push(firstUserText(ctx));
@@ -42,6 +89,12 @@ it('collects quiet and notifying answers without synthetic history, parent notif
     { state: 'completed', result: 'answer: review', inheritContext: false },
     { state: 'completed', result: 'answer: check', inheritContext: false },
   ]);
+  const children = results.map((r: { id: string }) => ({
+    sessionId: parent.sessionManager.getSessionId(), id: r.id, invocation: 1, parentId: id,
+  }));
+  expect(launched).toMatchObject(children);
+  expect(ended).toHaveLength(2);
+  for (const child of children) expect(ended).toContainEqual({ ...child, state: 'completed' });
   expect(inputs.sort()).toEqual(['check', 'review']);
   for (const names of grants) {
     expect(names).not.toContain('history');

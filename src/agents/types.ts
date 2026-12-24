@@ -1,4 +1,4 @@
-import type { AgentSession, ExtensionContext, ToolDefinition } from '@earendil-works/pi-coding-agent';
+import type { AgentSession, ExtensionAPI, ExtensionContext, ToolDefinition } from '@earendil-works/pi-coding-agent';
 import type { Model, Usage } from '@earendil-works/pi-ai';
 import type { Lineage } from '../shared/children.ts';
 import type { HistoryAnchor } from './history.ts';
@@ -53,6 +53,6 @@ export interface Job extends RecordData {
 export type ChildOptions = {
   ctx: Context; job: Job; settings: Settings; cwd: string;
   resumeFile?: string; customTools: ToolDefinition[]; resetHistory: () => Promise<void>;
-  parentPrompt?: string; install?: (pi: import('@earendil-works/pi-coding-agent').ExtensionAPI) => void;
+  parentPrompt?: string; rootEvents?: ExtensionAPI['events']; install?: (pi: ExtensionAPI) => void;
   parentTools?: Pick<ToolDefinition, 'name' | 'promptGuidelines'>[];
 };

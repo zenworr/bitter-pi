@@ -10,10 +10,12 @@ import {
 import { Type } from 'typebox';
 import { add } from '../shared/usage.ts';
 import { inChild } from '../shared/children.ts';
+import { childSettings } from '../shared/settings.ts';
 
 interface Options {
   ctx: Pick<ExtensionToolContext, 'cwd' | 'model' | 'modelRegistry'> & { trusted: boolean; tools: readonly string[] };
   code: string;
+  rootEvents?: ExtensionAPI['events'];
   signal: AbortSignal;
   customTools: ToolDefinition[];
   models: boolean;
@@ -44,13 +46,13 @@ const resources = ['list_mcp_resources', 'list_mcp_resource_templates', 'read_mc
 
 // Snapshot the callable set before the first await. The creator may be gone by
 // the time the child connects; never execute a tool through the old context.
-function launch({ ctx, models, customTools, bind, signal, pending = [], excludeTools = [], finish }: Options,
+function launch({ ctx, rootEvents, models, customTools, bind, signal, pending = [], excludeTools = [], finish }: Options,
   registry: () => ModelRegistry) {
   const { cwd, model } = ctx;
   const agentDir = getAgentDir();
-  const settingsManager = SettingsManager.create(cwd, agentDir, { projectTrusted: ctx.trusted });
-  const settings = settingsManager.getSettings();
   const cli = parseArgs(process.argv.slice(2));
+  const settingsManager = childSettings(cwd, agentDir, ctx.trusted, cli.noExtensions ? undefined : rootEvents);
+  const settings = settingsManager.getSettings();
   const disabledBuiltinExtensions = (cli.extensions ?? []).flatMap(path =>
     path.startsWith('-builtin:') ? [path.slice('-builtin:'.length)] : []);
   const callable = new Set(ctx.tools);

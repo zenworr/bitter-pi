@@ -39,13 +39,16 @@ test('maintenance status counts active and pending work only; exports do not con
   const b = await f.start('printf private', { label: 'sensitive', notify: true });
   await t.waitFor(async () => assert.equal((await f.rows()).find(r => r.id === b)?.notice, 'pending'));
   assert.equal(f.snapshot().visibleCount, 2);
-  await f.cancel(b);
-  assert.equal(f.snapshot().visibleCount, 1);
+  assert.equal(f.snapshot().running, true);
   await f.cancel(a);
   await f.end(a);
-  assert.equal(f.snapshot().busy, false);
+  assert.deepEqual(f.snapshot(), { sessionId: f.manager.getSessionId(), busy: true, running: false, visibleCount: 1 });
   assert.deepEqual(snapshots.at(-1), f.snapshot());
-  for (const s of snapshots) assert.deepEqual(Object.keys(s).sort(), ['busy', 'sessionId', 'visibleCount']);
+  await f.cancel(b);
+  assert.equal(f.snapshot().busy, false);
+  assert.equal(f.snapshot().running, false);
+  assert.deepEqual(snapshots.at(-1), f.snapshot());
+  for (const s of snapshots) assert.deepEqual(Object.keys(s).sort(), ['busy', 'running', 'sessionId', 'visibleCount']);
 });
 
 test('private snapshots expire together at agent end without affecting logs, branch or the next run', async t => {

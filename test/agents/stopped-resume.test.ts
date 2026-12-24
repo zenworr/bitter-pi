@@ -67,11 +67,15 @@ async function setup(extension?: string) {
     eventBus.emit('bitter-pi:agents:status', (r: { busy: boolean }) => { value = r.busy; });
     return value;
   }
-  return { faux, call, start, resume, restart, charges, busy, read:(id:string,ms?:number)=>collect(parent,id,ms) };
+  return { eventBus, get parent() { return parent; }, faux, call, start, resume, restart, charges, busy, read:(id:string,ms?:number)=>collect(parent,id,ms) };
 }
 
 it('reopens a stopped child at the leaf written when its uncancellable tool finally returned', async () => {
-  const { faux, start, call, read, restart, resume, charges, busy } = await setup(fileURLToPath(new URL('./fixtures/blocking-tool-ext.mjs', import.meta.url)));
+  const { eventBus, faux, start, call, read, restart, resume, charges, busy } = await setup(fileURLToPath(new URL('./fixtures/blocking-tool-ext.mjs', import.meta.url)));
+  const phases: string[] = [];
+  for (const phase of ['start', 'end', 'idle']) eventBus.on(`bitter-pi:agents:${phase}`, () => {
+    eventBus.emit('bitter-pi:agents:status', ({ running }: { running: boolean }) => phases.push(`${phase}:${running}`));
+  });
   const entered = Promise.withResolvers<AbortSignal>(), release = Promise.withResolvers<void>();
   vi.stubGlobal(Symbol.for('pi-subagents:test:blocking-tool'), {
     entered: entered.resolve, release: release.promise, completed() {},
@@ -95,12 +99,14 @@ it('reopens a stopped child at the leaf written when its uncancellable tool fina
     expect(charges()).toMatchObject([{ kind: 'subagent', usage }]);
     expect(signal.aborted).toBe(true);
     expect(busy()).toBe(true);
+    expect(phases).toEqual(['start:true', 'end:true']);
   } finally { release.resolve(); }
   await vi.waitFor(async () => {
     const job = await read(id, 0);
     expect(job).toMatchObject({ id, state: 'stopped' });
     expect(job).not.toHaveProperty('settling');
     expect(busy()).toBe(false);
+    expect(phases).toEqual(['start:true', 'end:true', 'idle:false']);
   });
   async function history() {
     const { path } = await call('history', ref) as { path: string };
@@ -120,6 +126,37 @@ it('reopens a stopped child at the leaf written when its uncancellable tool fina
   await expect.soft(history()).resolves.toEqual(visible);
   const resumed = await resume(id) as { error?: string };
   expect(resumed, resumed.error).toMatchObject({ id, state: 'completed', result: 'blocking tool completed' });
+}, 15_000);
+
+it('signals the end of late cleanup even when another completion cannot yet be delivered', async () => {
+  const { eventBus, parent, faux, start, call, read } = await setup(fileURLToPath(new URL('./fixtures/blocking-tool-ext.mjs', import.meta.url)));
+  const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  vi.stubGlobal(Symbol.for('pi-subagents:test:blocking-tool'), {
+    entered: () => entered.resolve(), release: release.promise, completed() {},
+  });
+  onTestFinished(() => { release.resolve(); vi.unstubAllGlobals(); });
+  const idle: unknown[] = [];
+  eventBus.on('bitter-pi:agents:idle', () => {
+    eventBus.emit('bitter-pi:agents:status', (status: unknown) => idle.push(status));
+  });
+  faux.setResponses([
+    reply(fauxToolCall('blocking_tool', {}), { stopReason: 'toolUse' }), reply('pending'),
+  ]);
+  await parent.extensionRunner.emit({ type: 'ui_prompt_start', reason: 'ui_prompt', kind: 'confirm' });
+  const blocked = await start();
+  await entered.promise;
+  const ended = Promise.withResolvers<void>();
+  eventBus.on('bitter-pi:agents:end', () => ended.resolve());
+  const other = await call('agent_run', { subagent_type: 'audit', prompt: 'other', description: 'other' }) as { id: string };
+  await ended.promise;
+  await call('stop', { id: blocked });
+  expect(await read(blocked)).toMatchObject({ state: 'stopped', settling: true });
+  expect(idle).toEqual([]);
+  release.resolve();
+  await vi.waitFor(() => expect(idle).toEqual([{ busy: true, running: false }]));
+  expect(await read(other.id)).toMatchObject({ result: 'pending' });
+  await parent.extensionRunner.emit({ type: 'ui_prompt_end', reason: 'ui_prompt', kind: 'confirm' });
+  expect(idle).toEqual([{ busy: true, running: false }, { busy: false, running: false }]);
 }, 15_000);
 
 it('does not deliver pending steering from a stopped request on live resume', async () => {

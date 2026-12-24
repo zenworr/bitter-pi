@@ -2,7 +2,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai';
-import { copyToClipboard, type ExtensionAPI, SessionManager, Theme } from '@earendil-works/pi-coding-agent';
+import { copyToClipboard, createEventBus, type ExtensionAPI, SessionManager, Theme } from '@earendil-works/pi-coding-agent';
 import { type Component, getKeybindings, stripTerminalSequences, visibleWidth } from '@earendil-works/pi-tui';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import { Agents } from '../../src/agents/agents.ts';
@@ -200,7 +200,7 @@ it('follows a stopping run until it settles, without attaching a late copy notic
 async function running() {
   const { cwd, profile } = project();
   profile('reader');
-  const app = new Agents({ appendEntry() {} } as unknown as ExtensionAPI);
+  const app = new Agents({ events: createEventBus(), appendEntry() {} } as unknown as ExtensionAPI);
   app.cwd = cwd;
   const ctx = { cwd, mode: 'tui', thinkingLevel: 'off', sessionManager: SessionManager.inMemory(cwd),
     isProjectTrusted: () => true } as unknown as Context;

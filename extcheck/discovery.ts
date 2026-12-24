@@ -1,0 +1,52 @@
+import { deepStrictEqual } from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { contentText } from '@earendil-works/pi-ai';
+import type { Scenario } from 'pi-extcheck';
+
+// A factory with side effects must be excluded before Pi calls it. Its
+// neighbor should still run once in the root, program and both agents.
+const fixture = (name: string, register = '') => `
+  import { appendFileSync } from 'node:fs';
+  export default function (pi) {
+    appendFileSync('loads', '${name}');
+    ${register}
+  }`;
+
+export default {
+  session: 0,
+  pi: { extensions: ['builtin:codemode'], settings: { defaultTools: ['+codemode'] } },
+  files: () => ({
+    'agent/extensions/display.ts': fixture('D'),
+    'agent/extensions/neighbor.ts': fixture('N', `
+      pi.on('session_start', (_, ctx) => {
+        if (ctx.mode !== 'tui') return;
+        pi.events.on('bitter-pi:children:root-only', exclude => exclude(process.env.PI_CODING_AGENT_DIR + '/extensions/display.ts'));
+      });`),
+  }),
+  model({ agent, messages }, t) {
+    const last = messages.at(-1), text = contentText(last.content);
+    if (last.role === 'user') {
+      if (!agent) return t.call('job_run', { code: `
+        const agent = await tools.agent_run({ subagent_type: 'general-purpose', prompt: 'Delegate', description: 'Delegate', notify: false });
+        return (await tools.wait({ completionOf: agent.id })).results[0].result;` });
+      if (text === 'Inspect') return 'Checked';
+      return t.call('agent_run', { subagent_type: 'general-purpose', prompt: 'Inspect', description: 'Inspect', notify: false });
+    }
+    const data = JSON.parse(text);
+    if (last.toolName !== 'wait') return t.call('wait', { completionOf: data.id });
+    const [row] = data.results;
+    if (agent) return row.result;
+    t.check(row.reason === 'completed' && row.output.trim().endsWith('Checked'), 'nested result reached the root');
+    return 'Collected';
+  },
+  async run(t) {
+    const loads = () => [...readFileSync(`${t.project}/loads`, 'utf8')].sort().join('');
+    deepStrictEqual(loads(), 'DN');
+    await t.prompt('Run');
+    deepStrictEqual(loads(), 'DNNNN');
+    await t.prompt('/reload');
+    deepStrictEqual(loads(), 'DDNNNNN');
+    await t.prompt('Repeat');
+    deepStrictEqual(loads(), 'DDNNNNNNNN');
+  },
+} satisfies Scenario;

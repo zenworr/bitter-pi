@@ -1,11 +1,12 @@
 import { registerSessionResourceCleanup } from '@earendil-works/pi-ai';
 import {
-  type AgentSession, type ExtensionAPI, type ResourceLoader, createExtensionRuntime, DefaultResourceLoader, SettingsManager,
+  type AgentSession, type ExtensionAPI, type ResourceLoader, createExtensionRuntime, DefaultResourceLoader,
   createCodemodeExtension, createMcpExtension, createToolSearchExtension, getAgentDir, parseArgs,
 } from '@earendil-works/pi-coding-agent';
 import type { ChildOptions } from './types.ts';
 import { prompt, scopedRules } from './prompt.ts';
 import { builtins } from './profiles.ts';
+import { childSettings } from '../shared/settings.ts';
 import { describe, introduction } from '../system/index.ts';
 
 const reserved = ['agent_run', 'processes', 'send', 'wait', 'stop'];
@@ -29,8 +30,8 @@ export async function scope(o: ChildOptions, systemPrompt = prompt(o)) {
   const { ctx, job: { profile, isolated }, resetHistory } = o;
   const cli = parseArgs(process.argv.slice(2));
   const agentDir = getAgentDir();
-  const settingsManager = SettingsManager.create(ctx.cwd, agentDir, { projectTrusted: ctx.isProjectTrusted() });
   const disabled = isolated || profile.extensions === false || cli.noExtensions;
+  const settingsManager = childSettings(ctx.cwd, agentDir, ctx.isProjectTrusted(), disabled ? undefined : o.rootEvents);
   const noSkills = isolated || profile.skills === false || cli.noSkills;
   const disabledBuiltinExtensions = (cli.extensions ?? []).flatMap(entry =>
     entry.startsWith('-builtin:') ? [entry.slice('-builtin:'.length)] : []);

@@ -471,6 +471,23 @@ it('promotes only retained queued launches when an earlier navigation handler fr
   } finally { release.resolve(); }
 });
 
+it('discards a pending notice on direct SDK disposal without publishing through a stale API', async () => {
+  const current = trackJobs();
+  const t = await setup();
+  await start(t.parent, { subagent_type: 'audit', prompt: 'review', description: 'review', notify: true });
+  const job = current();
+  await job.done;
+  expect(job.lineage.notice).toBeDefined();
+  const errors = vi.spyOn(console, 'error');
+  try {
+    t.parent.dispose();
+    await new Promise(resolve => setImmediate(resolve));
+    expect(job.lineage.parent!.box!.closed).toBe(true);
+    expect(job.lineage.notice).toBeUndefined();
+    expect(errors).not.toHaveBeenCalled();
+  } finally { errors.mockRestore(); }
+});
+
 it('deletes saved result snapshots on direct SDK disposal', async () => {
   const t = await setup();
   await t.agent();

@@ -164,7 +164,31 @@ Subagents share the parent’s configured providers and virtual model routes. Pi
 
 When embedding Pi, bind [`commandContextActions.waitForIdle`](jobs.md#integration) to `() => session.waitForIdle()`. Otherwise, a cancelled `/tree` move can delay messages until the next turn.
 
-Extensions can call `pi.events.emit('bitter-pi:agents:status', callback)` for a synchronous `{ busy: boolean }` response. Queued, running and finishing agents and pending notices count as busy.
+Extensions can call `pi.events.emit('bitter-pi:agents:status', callback)` for a synchronous `{ running: boolean, busy: boolean }` response. `running` counts queued and executing agents and cancellation cleanup. `busy` also includes pending notices (even on parked branches), visible root inbox messages and shutdown. Use `busy` for maintenance checks.
+
+Subscribe with `pi.events.on` on the **root session** to observe delegated work, including nested and program-owned agents:
+
+- `bitter-pi:agents:start` fires once on acceptance, with `state` of `queued` or `running`. Admission from the queue is not a second start. Rejected launches emit nothing.
+- `bitter-pi:agents:end` fires once at logical completion, with `state` of `completed`, `error`, `stopped` or `aborted`. A queued cancellation also ends. Any completion notice has already been posted or collected. Check `:status` before declaring the session idle: notices or cancellation cleanup may remain.
+- `bitter-pi:agents:idle` carries only `{ sessionId }` when `running` becomes false, including after late cleanup. If notices remain, it fires again when the last one drains while no agents are running. **Idle does not mean the inbox is empty.** Query `:status` on this event and on Pi's `agent_settled` to account for other mail and turns.
+
+Start and end carry `{ sessionId, id, invocation, parentId, parentInvocation?, state }`. `sessionId` identifies the root, `id` matches the launch receipt and `invocation` increments on resume. The immediate parent can be the root, a job or another agent; `parentInvocation` identifies the parent’s current invocation when the parent is an agent. No prompts, names, results or error messages are included. These events are live, not replayed from history. Clear tracking on session shutdown or disposal.
+
+### Root-only extensions
+
+A trusted extension on the root Pi bus can keep a user extension out of new subagent and JavaScript job loaders, including nested work. For example, to keep a terminal display hook in the root:
+
+```ts
+import { join } from 'node:path';
+import { getAgentDir } from '@earendil-works/pi-coding-agent';
+
+// Inside the root extension factory:
+pi.events.on('bitter-pi:children:root-only', exclude => {
+  if (typeof exclude === 'function') exclude(join(getAgentDir(), 'extensions', 'display.ts'));
+});
+```
+
+Call `exclude` synchronously with a fixed absolute path to a `.js` or `.ts` file directly inside the user extensions directory. Pi applies an exact exclusion before import, not a glob. Use the discovered path, not a symlink target. This does not filter packages, built-ins, project extensions or directory entries such as `display/index.ts`. It doesn't change settings on disk or unload an existing session. Do not derive exclusions from model input.
 
 ## Attribution
 

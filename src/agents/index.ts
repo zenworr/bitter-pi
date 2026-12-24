@@ -71,7 +71,7 @@ export default function agents(pi: ExtensionAPI) {
       if (root === ctx.sessionManager) attach(app.program(line));
     });
     offStatus ??= pi.events.on('bitter-pi:agents:status', reply => {
-      if (typeof reply === 'function') reply({ busy: app.busy() });
+      if (typeof reply === 'function') reply(app.status());
     });
   });
   registerWorkers(pi, app.settings);

@@ -10,6 +10,7 @@ export interface Caller {
 export interface Status {
   sessionId: string;
   busy: boolean;
+  running: boolean;
   visibleCount: number;
 }
 

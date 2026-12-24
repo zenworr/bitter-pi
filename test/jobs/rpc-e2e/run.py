@@ -502,7 +502,7 @@ def status_bus_snapshot():
     try:
         pi.prompt()
         s = json.loads((pi.dir / "status.json").read_text())
-        assert s["sessionId"] and s == {"sessionId": s["sessionId"], "busy": True, "visibleCount": 1}, s
+        assert s["sessionId"] and s == {"sessionId": s["sessionId"], "busy": True, "running": True, "visibleCount": 1}, s
         assert pi.call("prompt", message="/e2e-status")["success"]
         assert [json.loads(line) for line in (pi.dir / "replies.log").read_text().splitlines()] == [s]
         # The private job details belong in the explicit /jobs response, not the bus.

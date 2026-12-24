@@ -230,7 +230,7 @@ it.each([false, true])('never starts queued inference on a different branch (que
   await vi.waitFor(() => {
     let status;
     eventBus.emit('bitter-pi:agents:status', (value: unknown) => { status = value; });
-    expect(status).toEqual({ busy: false });
+    expect(status).toEqual({ busy: false, running: false });
   });
   expect(attempts).toEqual([]);
   expect(await execute(parent,'processes')).toMatchObject({count:1});

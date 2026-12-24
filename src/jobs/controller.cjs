@@ -49,7 +49,8 @@ function controller(pi, programTools, install) {
 
   /** @returns {Status} */
   function snapshot() {
-    return { sessionId, busy: !!(closing || active.size || detached.size || pending.size || hub?.root.box?.first()),
+    const running = !!(active.size || detached.size);
+    return { sessionId, running, busy: !!(running || closing || pending.size || hub?.root.box?.first()),
       visibleCount: panel || closing ? 0 : active.size + pending.size };
   }
   function releasePanel() {
