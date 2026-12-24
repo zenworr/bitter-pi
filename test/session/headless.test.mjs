@@ -12,8 +12,10 @@ const pkg = join(repo, 'node_modules/@earendil-works/pi-coding-agent');
 const cli = join(pkg, JSON.parse(readFileSync(join(pkg, 'package.json'), 'utf8')).bin.pi);
 const prompt = 'Compact and finish.';
 const final = 'COMPACT_FINAL_42';
+const revised = 'REVISED_FINAL_43';
+const roles = entries => entries.map(e => e.message?.role ?? e.type);
 
-async function runPi(t, { rpc = false, short = false, repeat = false }) {
+async function runPi(t, { rpc = false, json = false, short = false, repeat = false, scenario = '', providerFirst = false }) {
   const home = mkdtempSync(join(tmpdir(), 'bitter-session-headless-'));
   t.after(() => rmSync(home, { recursive: true, force: true }));
   const agentDir = join(home, 'agent');
@@ -24,15 +26,21 @@ async function runPi(t, { rpc = false, short = false, repeat = false }) {
     quietStartup: true, cacheWarming: 'off', retry: { enabled: false },
     compaction: { keepRecentTokens: short ? 20000 : 1 },
   }));
+  const extensions = [join(repo, 'extensions/session.ts'), join(import.meta.dirname, 'fixtures/headless-provider.ts')];
+  if (providerFirst) extensions.reverse();
+  const mode = rpc ? ['--mode', 'rpc'] : [...(json ? ['--mode', 'json'] : []), '-p', prompt];
   const child = spawn(process.execPath, [
     cli, '-ne', '--no-mcp', '-ns', '-np', '-nc', '--no-session',
-    '-e', join(repo, 'extensions/session.ts'), '-e', join(import.meta.dirname, 'fixtures/headless-provider.ts'),
-    '--provider', 'faux', '--model', 'faux-1', ...(rpc ? ['--mode', 'rpc'] : ['-p', prompt]),
+    ...extensions.flatMap(path => ['-e', path]),
+    '--provider', 'faux', '--model', 'faux-1', ...mode,
   ], {
     cwd: home, timeout: 25000, killSignal: 'SIGKILL',
     env: {
       PATH: process.env.PATH, HOME: home, PI_CODING_AGENT_DIR: agentDir, PI_OFFLINE: '1',
-      HEADLESS_REPEAT: repeat ? '1' : '0',
+      PI_CODING_AGENT_SESSION_DIR: join(home, 'sessions'), XDG_CONFIG_HOME: join(home, 'config'),
+      XDG_STATE_HOME: join(home, 'state'), XDG_CACHE_HOME: join(home, 'cache'), XDG_DATA_HOME: join(home, 'data'),
+      BITTER_BROWSER_SOCKET: join(home, 'no-browser'), BITTER_COMPUTER_SOCKET: join(home, 'no-computer'),
+      HEADLESS_REPEAT: repeat ? '1' : '0', HEADLESS_SCENARIO: scenario,
     },
   });
   const closed = once(child, 'close');
@@ -47,10 +55,11 @@ async function runPi(t, { rpc = false, short = false, repeat = false }) {
   let settled = 0;
   try {
     for await (const line of lines) {
-      if (!rpc) { output.push(line); continue; }
+      if (!rpc) { output.push(json ? JSON.parse(line) : line); continue; }
       const event = JSON.parse(line);
       output.push(event);
       if (event.type === 'extension_error') assert.fail(event.error);
+      if (scenario === 'queue' && event.type === 'compaction_start') send({ type: 'steer', message: 'Changed my mind.' });
       if (event.type === 'agent_settled' && ++settled === 2) send({ type: 'get_state' });
       if (event.type === 'response') {
         assert.ok(event.success, event.error);
@@ -90,7 +99,7 @@ for (const rpc of [false, true]) {
       if (!rpc) assert.deepEqual(output, [final]);
       assert.equal(reason, 'quit');
       assert.equal(calls, 2);
-      assert.deepEqual(entries.map(e => e.message?.role ?? e.type), [
+      assert.deepEqual(roles(entries), [
         'user', 'assistant', 'toolResult', ...(short ? [] : ['compaction']), 'custom_message', 'assistant',
       ]);
       assert.equal(entries[2].message.toolName, 'compact');
@@ -121,6 +130,64 @@ test('pi -p: waits for a delayed final answer after two consecutive compact call
   assert.deepEqual({ calls, output }, { calls: 3, output: [final] });
   assert.match(continuation, /compacted/i);
   const cycle = ['assistant', 'toolResult', 'compaction', 'custom_message'];
-  assert.deepEqual(entries.map(e => e.message?.role ?? e.type), ['user', ...cycle, ...cycle, 'assistant']);
+  assert.deepEqual(roles(entries), ['user', ...cycle, ...cycle, 'assistant']);
   assert.equal(entries.at(-1).message.content[0].text, final);
+});
+
+const texts = output => output.filter(e => e.type === 'message_end' && e.message.role === 'assistant')
+  .map(e => e.message.content.find(block => block.type === 'text')?.text).filter(Boolean);
+
+// Exercise both extension orders across the two CLI formats.
+for (const json of [false, true]) {
+  const mode = json ? '--mode json' : '-p';
+  test(`pi ${mode}: waits for input superseding a second cut`, async t => {
+    const { output, calls, continuation, outcomes, entries } = await runPi(t, {
+      json, providerFirst: json, repeat: true, scenario: 'supersede',
+    });
+    assert.deepEqual(json ? texts(output) : output, [final]);
+    assert.equal(calls, 3);
+    assert.equal(continuation, 'Changed my mind.');
+    assert.deepEqual(outcomes, ['success', 'cancelled']);
+    const cycle = ['assistant', 'toolResult', 'compaction'];
+    assert.deepEqual(roles(entries), ['user', ...cycle, 'custom_message', ...cycle, 'user', 'assistant']);
+  });
+
+  test(`pi ${mode}: waits for a revision requested as the resumed run settles`, async t => {
+    const { output, calls, continuation, outcomes, entries } = await runPi(t, {
+      json, providerFirst: json, scenario: 'revise',
+    });
+    assert.deepEqual(json ? texts(output) : output, json ? [final, revised] : [revised]);
+    assert.equal(calls, 3);
+    assert.equal(continuation, 'Please revise.');
+    assert.deepEqual(outcomes, ['success']);
+    assert.deepEqual(roles(entries), [
+      'user', 'assistant', 'toolResult', 'compaction', 'custom_message', 'assistant', 'user', 'assistant',
+    ]);
+  });
+}
+
+test('pi --mode rpc: delivers steering accepted during a requested compaction', async t => {
+  const { output, calls, continuation, outcomes, entries } = await runPi(t, { rpc: true, scenario: 'queue' });
+  assert.equal(output.find(e => e.command === 'steer').data.disposition, 'queued');
+  assert.equal(calls, 2);
+  assert.equal(continuation, 'Changed my mind.');
+  assert.deepEqual(outcomes, ['success']);
+  assert.deepEqual(roles(entries), ['user', 'assistant', 'toolResult', 'compaction', 'custom_message', 'user', 'assistant']);
+});
+
+test('pi -p: a command collision after settlement dispatch never becomes user input', async t => {
+  const { entries, calls, outcomes } = await runPi(t, { scenario: 'collide' });
+  assert.deepEqual(roles(entries), ['user', 'assistant', 'toolResult', 'compaction']);
+  assert.equal(calls, 1);
+  assert.deepEqual(outcomes, ['cancelled']);
+});
+
+test('pi -p: an extension refusing the cut stops the conversation', async t => {
+  const { output, calls, entries, outcomes, failures } = await runPi(t, { scenario: 'refuse' });
+  // Pi currently exits 0 without a final answer. Session must not override the refusal.
+  assert.deepEqual(output, []);
+  assert.equal(calls, 1);
+  assert.deepEqual(roles(entries), ['user', 'assistant', 'toolResult']);
+  assert.deepEqual(outcomes, ['cancelled']);
+  assert.deepEqual(failures.map(f => f.aborted), [true]);
 });
