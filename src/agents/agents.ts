@@ -374,7 +374,8 @@ export class Agents {
   }
   status() {
     const running = this.hasWork();
-    return { running, busy: !!(running || this.closing || this.pending.size || this.hub?.root.box?.first()) };
+    const box = this.hub?.root.box;
+    return { running, busy: !!(running || this.closing || box?.closed || this.pending.size || box?.first()) };
   }
   running(scope: 'all' | 'headless' = 'all') {
     return scope === 'all' ? [...this.active] : [...this.active].filter(j => !root(j).program);
