@@ -25,7 +25,8 @@ struct Grant: Equatable {
               let until = object["until"], let code = object["code"] as? String,
               let names = object["permissions"] as? [String] else { return nil }
         if !(until is NSNull) {
-            guard let seconds = until as? Double, seconds.isFinite else { return nil }
+            // Beyond any deadline the window offers, and safe to convert to a timespec.
+            guard let seconds = until as? Double, seconds < 0x2_0000_0000 else { return nil }
             self.until = Date(timeIntervalSince1970: seconds)
         }
         self.code = code
@@ -64,6 +65,7 @@ struct Grant: Equatable {
     private var server: Server?
     private var clients: [ObjectIdentifier: Client] = [:]
     private var timer: DispatchSourceTimer?
+    private var watch: Timer?
     private var activity: NSObjectProtocol?
 
     init(socket: URL, state: URL, system: System, make: @escaping @MainActor () -> Session) {
@@ -130,6 +132,11 @@ struct Grant: Equatable {
             options: .userInitiatedAllowingIdleSystemSleep, reason: "Desktop access is on")
         reason = ""
         on = true
+        // macOS doesn't announce a removed permission, and clients can stay idle or hold a key down.
+        watch = .scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { try? self?.check() }
+        }
+        watch?.tolerance = 0.5
     }
 
     /// Stop access if the deadline, desktop or macOS permissions no longer allow it.
@@ -163,6 +170,8 @@ struct Grant: Equatable {
 
     func stop(_ reason: String, keep: Bool = false) {
         on = false
+        watch?.invalidate()
+        watch = nil
         // First, so no thread can start another action.
         lease?.close()
         lease = nil

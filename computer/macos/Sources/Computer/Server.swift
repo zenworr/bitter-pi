@@ -98,7 +98,7 @@ private func prepare(_ fd: Int32) {
 
     /// Send an event unless access has ended.
     func event(_ method: String, _ params: [String: Any]) {
-        guard active, (try? lease.check()) != nil else { return }
+        guard active, (try? lease.check()) != nil, (try? check()) != nil else { return }
         do {
             send(try Client.encode(["method": method, "params": params]))
         } catch {
