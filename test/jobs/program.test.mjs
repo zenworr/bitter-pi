@@ -338,8 +338,8 @@ test('Code Mode spill and image references remain readable after disposal', asyn
 
 test('bad sleep values fail; cancellation aborts sleep with no subsequent call or duplicate charge', async t => {
   const { ctx, run, output, controller, usage } = await fixture(t);
-  await run(`for(const seconds of [-1,0,1e15]) { try { await tools.sleep({seconds}); } catch { text('rejected'); } }`);
-  assert.equal(output[0][0].match(/rejected/g)?.length, 3);
+  await run(`for(const seconds of [-1,0,2147483.648,1e15]) { try { await tools.sleep({seconds}); } catch { text('rejected'); } }`);
+  assert.equal(output[0][0].match(/rejected/g)?.length, 4);
   ctx.tools = ['probe'];
   let calls = 0;
   const ready = Promise.withResolvers();
@@ -421,6 +421,50 @@ test('failed hooks and listeners on every other channel still fail the job', asy
   }
   for (const hook of ['session_start', 'before_agent_start'])
     await assert.rejects(run('return 42', { bind(pi) { pi.on(hook, fail); } }), { message: `${hook}: gate broke` });
+});
+
+for (const hook of ['tool_execution_end', 'turn_end', 'agent_end']) test(`a late ${hook} failure keeps the program’s output`, async t => {
+  const { run, output } = await fixture(t);
+  const bind = pi => pi.on(hook, () => { throw Error('late hook broke'); });
+  await assert.rejects(run(`text('evidence'); return 42`, { bind }), { message: `${hook}: late hook broke` });
+  assert.equal(output.length, 1);
+  assert.match(output[0][0], /evidence[\s\S]*42$/);
+  // The hook failure stays the outcome when the script fails too.
+  await assert.rejects(run(`text('partial'); throw Error('script broke')`, { bind }), { message: `${hook}: late hook broke` });
+  assert.match(output[1][0], /partial[\s\S]*script broke/);
+});
+
+test('output is withheld when a hook that can edit results fails', async t => {
+  const { ctx, run, output } = await fixture(t);
+  ctx.tools = ['probe'];
+  const customTools = [tool('probe', async () => result('unfiltered'))];
+  for (const [hook, matches] of [
+    ['tool_result', e => e.toolName === 'codemode'],
+    ['tool_result', e => e.toolName === 'probe'],
+    ['message_end', e => e.message.role === 'toolResult'],
+  ]) await assert.rejects(run('return await tools.probe({})', { customTools, bind(pi) {
+    pi.on(hook, e => { if (matches(e)) throw Error('filter broke'); });
+    pi.on('agent_end', () => { throw Error('late'); });
+  } }), { message: `${hook}: filter broke` });
+  // An earlier failure must not hide a failed filter.
+  await assert.rejects(run('return await tools.probe({})', { customTools, bind(pi) {
+    pi.on('tool_execution_end', e => { if (e.toolName === 'probe') throw Error('early'); });
+    pi.on('tool_result', e => { if (e.toolName === 'codemode') throw Error('filter broke'); });
+  } }), { message: 'tool_result: filter broke' });
+  assert.deepEqual(output, []);
+});
+
+test('a rejected result stays out of the log when a hook has also failed', async t => {
+  const { run, output } = await fixture(t);
+  await assert.rejects(run('return 42', { bind(pi) {
+    pi.on('tool_execution_end', () => { throw Error('hook broke'); });
+    pi.on('message_end', ({message:m}) => m.role === 'toolResult' ? { message:{...m, toolCallId:'wrong'} } : undefined);
+  } }), /Unexpected JavaScript job driver step/);
+  await assert.rejects(run('return 42', { bind(pi) {
+    pi.on('tool_call', e => { e.input.code = 'return 99'; });
+    pi.on('agent_end', () => { throw Error('hook broke'); });
+  } }), /Unexpected JavaScript job driver step/);
+  assert.deepEqual(output, []);
 });
 
 test('a failing listener does not hide a later hook failure or open a permission gate', async t => {

@@ -67,10 +67,8 @@ function runProgram(j, code, launch, root, manager, scope, customTools, usage, c
       if (launch.ctx.tools.includes('agent_run')) root.events.emit('bitter-pi:agents:program', {
         root: manager, line: j.line, attach(/** @type {ProgramAgents} */ owner) { agents = owner; customTools.push(...owner.tools); },
       });
-      j.startedAt = Date.now();
-      j.state = 'running';
-      changed();
       await program({ ...launch, code, signal, customTools, usage, finish, rootEvents: root.events, excludeTools: j.line.excludeTools,
+        start() { j.startedAt = Date.now(); j.state = 'running'; changed(); },
         bind(api) { scope.pi = api; agents?.bind(api); },
         output(text, incomplete) {
           const bytes = Buffer.from(text);
@@ -81,7 +79,7 @@ function runProgram(j, code, launch, root, manager, scope, customTools, usage, c
       });
     } catch (e) {
       if (e instanceof Error && e.name === 'CleanupError') { j.reason = 'cleanup_error'; fail(e); }
-      else if (!signal.aborted) { j.reason = 'script_error'; fail(e); }
+      else if (!signal.aborted) { j.reason = j.startedAt === undefined ? 'start_error' : 'script_error'; fail(e); }
     } finally {
       scope.line = undefined;
       if (scope.lists) await scope.lists.reset().catch(console.error);

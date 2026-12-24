@@ -22,6 +22,7 @@ interface Options {
   pending?: readonly string[];
   excludeTools?: readonly string[];
   bind(pi: ExtensionAPI): void;
+  start?(): void;
   finish?(): void;
   usage(value: Usage, provider?: string, model?: string): void;
   output(text: string, incomplete?: boolean): void;
@@ -34,8 +35,6 @@ function sleep(stop: AbortSignal): ToolDefinition {
     parameters: Type.Object({ seconds: Type.Number({ exclusiveMinimum: 0, maximum: 2147483.647, description: 'Positive duration in seconds. Fractions allowed.' }) }),
     async execute(_id, { seconds }, signal) {
       const ms = Math.ceil(seconds * 1000);
-      if (!Number.isSafeInteger(ms) || ms < 1 || ms > 2 ** 31 - 1)
-        throw Error('sleep requires a positive duration of at most 2147483.647 seconds.');
       await delay(ms, undefined, { signal: signal ? AbortSignal.any([stop, signal]) : stop });
       return { content: [], details: {} };
     },
@@ -46,7 +45,7 @@ const resources = ['list_mcp_resources', 'list_mcp_resource_templates', 'read_mc
 
 // Snapshot the callable set before the first await. The creator may be gone by
 // the time the child connects; never execute a tool through the old context.
-function launch({ ctx, rootEvents, models, customTools, bind, signal, pending = [], excludeTools = [], finish }: Options,
+function launch({ ctx, rootEvents, models, customTools, bind, signal, pending = [], excludeTools = [], start, finish }: Options,
   registry: () => ModelRegistry) {
   const { cwd, model } = ctx;
   const agentDir = getAgentDir();
@@ -80,6 +79,7 @@ function launch({ ctx, rootEvents, models, customTools, bind, signal, pending = 
     return createCodemodeExtension({ models })({ ...pi, registerTool(tool) {
       pi.registerTool({ ...tool, async execute(id, args, abort, update, context) {
         const script = models ? Object.create(context, { modelRegistry: { value: registry() } }) : context;
+        start?.();
         try { return await tool.execute(id, args, abort, undefined, script); }
         finally { finish?.(); }
       } });
@@ -122,7 +122,7 @@ const observed = new Set([
   'checkpoints:changed', 'browser:connection', 'computer:used',
 ].map(name => `events:bitter-pi:${name}`));
 
-function report(result: ToolResultMessage, { output, signal }: Options) {
+function report(result: ToolResultMessage, { output, signal }: Options, observerFailure?: string) {
   const text = contentText(result.content);
   const details = result.details as CodemodeToolDetails | undefined;
   // Pi writes spills and images to private temp files independent of the
@@ -132,6 +132,7 @@ function report(result: ToolResultMessage, { output, signal }: Options) {
     (result.content[i + 1]?.type === 'image' && /\[Image \([^\n]+\) could not be saved:/.test(block.text))));
   output(text, incomplete);
   signal.throwIfAborted();
+  if (observerFailure) throw Error(observerFailure);
   if (result.isError) throw Error(text.slice(-2048) || 'Code Mode failed without an error message.');
 }
 
@@ -142,6 +143,7 @@ async function drive(session: AgentSession, { signal, code }: Options) {
   let issued = false, called = false;
   let result: ToolResultMessage | undefined;
   let failure: string | undefined;
+  let observerFailure: string | undefined;
   function unexpected(): never {
     failure = 'Unexpected JavaScript job driver step.';
     throw Error(failure);
@@ -190,7 +192,14 @@ async function drive(session: AgentSession, { signal, code }: Options) {
   await session.bindExtensions({
     uiContext: { ...extensionRunner.getUIContext(), confirm: deny, select: deny, input: deny, editor: deny, custom: deny },
     abortHandler: abort, shutdownHandler: abort,
-    onError: e => { if (!observed.has(e.event)) failure ??= `${e.event}: ${e.error}`; },
+    onError: e => {
+      if (observed.has(e.event)) return;
+      // End observers cannot veto or filter a result. Still fail the job,
+      // but only after logging the validated result, unlike failed gates.
+      const message = `${e.event}: ${e.error}`;
+      if (e.event === 'tool_execution_end' || e.event === 'turn_end' || e.event === 'agent_end') observerFailure ??= message;
+      else failure ??= message;
+    },
   });
   signal.throwIfAborted();
   // In particular, Pi's MCP extension waits for direct servers here. Indirect
@@ -212,10 +221,10 @@ async function drive(session: AgentSession, { signal, code }: Options) {
   // as usual and let report log it before propagating cancellation.
   if (failure || !result) {
     signal.throwIfAborted();
-    throw Error(failure || agent.state.errorMessage || 'Missing Code Mode result.');
+    throw Error(failure || observerFailure || agent.state.errorMessage || 'Missing Code Mode result.');
   }
   if (result.toolCallId !== id || result.toolName !== 'codemode') unexpected();
-  return result;
+  return { result, observerFailure };
 }
 
 class CleanupError extends Error {
@@ -320,8 +329,8 @@ export async function program(opts: Options): Promise<void> {
   }
   signal.addEventListener('abort', stop, { once: true });
   try {
-    const result = await Promise.race([run(), deadline.promise]);
-    report(result, opts);
+    const { result, observerFailure } = await Promise.race([run(), deadline.promise]);
+    report(result, opts, observerFailure);
   } finally {
     signal.removeEventListener('abort', stop);
     clearTimeout(timer);
