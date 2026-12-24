@@ -9,6 +9,15 @@ const starts = f => f.events.filter(e => e.type === 'compaction_start').map(e =>
 const text = message => message.content.map(b => b.text).join('');
 const threshold = () => ({ ...batch(compact()), tokens: 9200 });
 
+const observe = outcomes => pi => {
+  pi.events.on('bitter-pi:session:continuation', e => outcomes.push(e.outcome));
+};
+const longError = 'summary failure: ' + 'detail '.repeat(180) + 'END_REASON';
+// Checkpoints records native usage separately. Pi only persists text summary
+// usage on a committed cut, not on a failed text response.
+const charges = f => f.entries.filter(e => (e.type === 'compaction' && e.usage) || e.type === 'usage')
+  .map(e => [e.usage.totalTokens, e.usage.cost.total]);
+
 function assertContinuation(f, { reason = 'manual', short = false } = {}) {
   assert.deepEqual(starts(f), [reason]);
   assert.deepEqual(f.results.map(r => [r.toolName, r.isError]), [['compact', false]]);
@@ -124,12 +133,17 @@ for (const checkpoints of [false, true]) {
   });
 
   test(`${mode}: failed summarization continues once without a second attempt`, async t => {
-    const f = await compactFixture(t, { checkpoints, fail: true });
+    const outcomes = [];
+    const f = await compactFixture(t, { checkpoints, fail: longError, after: [observe(outcomes)] });
     await f.run();
-    assert.match(assertContinuation(f), /fail|error/i);
+    assert.deepEqual(outcomes, ['error']);
+    const content = assertContinuation(f);
+    assert(content.includes(longError));
+    assert.equal(f.continuations[0].content, content);
+    assert.deepEqual(charges(f), checkpoints ? [[31, 0.25]] : []);
     const end = f.events.find(e => e.type === 'compaction_end');
     assert.equal(end.aborted, false);
-    assert.match(end.errorMessage, /fixture summary error/);
+    assert.equal(content, end.errorMessage);
     assert.equal(f.summaries.length, 1);
     assert.equal(f.native.length, Number(checkpoints));
     assert.equal(f.cuts.length, 0);
@@ -180,8 +194,7 @@ for (const checkpoints of [false, true]) {
       assert.equal(f.summaries.length + f.native.length, n);
       assert.equal(f.cuts.length, n);
       assert.equal(f.session.sessionManager.getBranch().filter(e => e.type === 'compaction').length, n === 4 ? 1 : n);
-      const charges = f.entries.filter(e => (e.type === 'compaction' && e.usage) || e.type === 'usage');
-      assert.deepEqual(charges.map(e => e.usage.totalTokens), Array(n).fill(100));
+      assert.deepEqual(charges(f), Array(n).fill([100, 0.125]));
       assert.equal(f.entries.some(e => e.type === 'custom'), false);
     }
     await f.run('Ordinary follow-up');
@@ -255,19 +268,58 @@ test('abort the tool run before settlement', async t => {
   assertNoRequest(f);
 });
 
-test('failed threshold compaction resumes once without adding a manual retry', async t => {
-  const f = await compactFixture(t, { fail: true, replies: [threshold()] });
-  await f.run();
-  // Pi 1.10 checks the still-high usage again *before* starting a new turn.
-  // Permit that SDK-owned attempt, but never a second extension request.
-  assert([1, 2].includes(starts(f).length));
-  assert(starts(f).every(reason => reason === 'threshold'));
-  assert.equal(f.summaries.length, starts(f).length);
-  assert.equal(f.cuts.length, 0);
-  assert.equal(f.continuations.length, 1);
-  assert.equal(f.chats.length, 2);
-  assert.match(text(f.chats[1].at(-1)), /fail|error/i);
-});
+// Pi rechecks the still-high usage before starting the resumed turn. Neither
+// attempt is a manual retry, and only the last outcome describes the context.
+for (const checkpoints of [false, true]) {
+  for (const outcome of ['success', 'error', 'cancelled']) {
+    test(`threshold failure then ${outcome} on recheck (Checkpoints: ${checkpoints})`, async t => {
+      const outcomes = [];
+      const f = await compactFixture(t, {
+        checkpoints, replies: [threshold()],
+        fail: () => starts(f).length === 1 ? 'temporary' : outcome === 'error' && longError,
+        after: [observe(outcomes)],
+      });
+      if (outcome === 'cancelled') f.session.subscribe(e => {
+        if (e.type === 'compaction_start' && starts(f).length === 2) f.session.abortCompaction();
+      });
+      await f.run();
+      assert.deepEqual(starts(f), ['threshold', 'threshold']);
+      const ends = f.events.filter(e => e.type === 'compaction_end');
+      assert.match(ends[0].errorMessage, /temporary/);
+      assert.deepEqual(ends.map(e => e.aborted), [false, outcome === 'cancelled']);
+      assert.deepEqual(outcomes, [outcome]);
+      const success = outcome === 'success';
+      const attempts = outcome === 'cancelled' ? 1 : 2;
+      assert.equal(f.native.length, checkpoints ? attempts : 0);
+      const failures = outcome === 'error' ? 2 : 1;
+      assert.equal(f.summaries.length, checkpoints ? failures : attempts);
+      const expected = checkpoints ? Array(failures).fill([31, 0.25]) : [];
+      if (success) expected.push([100, 0.125]);
+      assert.deepEqual(charges(f), expected);
+      assert.equal(f.cuts.length, Number(success));
+      assert.equal(f.continuations.length, 1);
+      if (outcome === 'cancelled') {
+        assert.equal(f.chats.length, 1);
+        assert.equal(f.continuations[0].content, 'Compaction cancelled.');
+        assert.equal(f.messages.at(-1).stopReason, 'aborted');
+        assert.equal(f.messages.at(-1).usage.totalTokens, 0);
+        return;
+      }
+      assert.equal(f.chats.length, 2);
+      if (success) {
+        assert.match(JSON.stringify(f.chats[1]), checkpoints ? /sealed-fixture/ : /Synthetic summary 2/);
+        assert.doesNotMatch(JSON.stringify(f.chats[1]), /Previous answer/);
+      } else {
+        assert.match(JSON.stringify(f.chats[1]), /Previous answer/);
+        assert(ends[1].errorMessage.includes(longError));
+      }
+      const content = success ? 'Context compacted.' : ends[1].errorMessage;
+      assert.equal(f.continuations[0].content, content);
+      assert.equal(text(f.chats[1].at(-1)), content);
+      assert.equal(f.session.getLastAssistantText(), 'Finished.');
+    });
+  }
+}
 
 test('abort an intervening auto-compaction without a manual fallback', async t => {
   const f = await compactFixture(t, { replies: [threshold()] });

@@ -21,11 +21,15 @@ export const batch = (...calls) => ({ content: calls });
 // legitimately issue *two* summary requests when splitting a turn.
 export const task = 'Keep working. ' + 'Recent evidence. '.repeat(100);
 
-function assistant(content, tokens = 100) {
+function assistant(content, tokens = 100, cost = 0) {
   const message = fauxAssistantMessage(content, { stopReason: Array.isArray(content) ? 'toolUse' : 'stop' });
+  const output = Math.min(tokens, 5);
   return {
     ...message, provider: model.provider, model: model.id, api: model.api,
-    usage: { ...message.usage, input: tokens - 5, output: 5, totalTokens: tokens },
+    usage: {
+      ...message.usage, input: tokens - output, output, totalTokens: tokens,
+      cost: { ...message.usage.cost, input: cost, total: cost },
+    },
   };
 }
 
@@ -61,6 +65,9 @@ export async function compactFixture(t, options = {}) {
   modelRuntime.getAuth = async () => ({ auth: { apiKey: 'fixture' } });
 
   async function respond(target, messages, opts) {
+    // Pi can reach the transport with an already-aborted signal after a
+    // pre-prompt compaction. No payload or billable request goes out then.
+    if (opts.signal?.aborted) return { ...assistant('', 0), stopReason: 'aborted' };
     const input = structuredClone(messages.filter(m => m.role !== 'system'));
     for (const m of input) {
       if (m.role !== 'user') continue;
@@ -76,12 +83,18 @@ export async function compactFixture(t, options = {}) {
       else summaries.push(prompt);
       await options.onSummary?.(opts.signal);
       if (opts.signal.aborted) return { ...assistant(''), stopReason: 'aborted' };
-      if (options.fail) return { ...assistant(''), stopReason: 'error', errorMessage: options.fail === true ? 'fixture summary error' : options.fail };
+      const fail = typeof options.fail === 'function' ? options.fail() : options.fail;
+      if (fail) {
+        // A successful ordinary response has no native checkpoint. Exercise Pi's
+        // failing text summary without relying on recovery from provider errors.
+        if (isNative) return assistant('No checkpoint.', 31, 0.25);
+        return { ...assistant(''), stopReason: 'error', errorMessage: fail === true ? 'fixture summary error' : fail };
+      }
       if (isNative) {
         const item = { type: 'compaction', id: `cmp_${native.length}`, encrypted_content: 'sealed-fixture' };
         await opts.onProviderStreamEvent({ type: 'response.completed', response: { status: 'completed', output: [item] } }, target);
       }
-      return assistant(`Synthetic summary ${summaries.length}`);
+      return assistant(`Synthetic summary ${summaries.length}`, 100, 0.125);
     }
     tools.push(getCurrentTools(messages).map(t => t.name));
     chats.push(request.input);
@@ -126,8 +139,11 @@ export async function compactFixture(t, options = {}) {
       services, sessionManager: target.sessionManager, sessionStartEvent: target.sessionStartEvent,
       model, noTools: options.code ? undefined : 'builtin',
     });
-    // No commandContextActions: as in delegated Agents, ctx.waitForIdle() is a no-op.
-    await result.session.bindExtensions({ onError: error => errors.push(error.error) });
+    // Default to unbound commands like delegated Agents. Print binds waitForIdle.
+    await result.session.bindExtensions({
+      commandContextActions: options.bound ? { waitForIdle: () => result.session.waitForIdle() } : undefined,
+      onError: error => errors.push(error.error),
+    });
     result.session.subscribe(event => {
       if (['agent_start', 'agent_end', 'agent_settled', 'compaction_start', 'compaction_end'].includes(event.type))
         events.push(event);
@@ -136,7 +152,7 @@ export async function compactFixture(t, options = {}) {
   }, { cwd, agentDir: cwd, sessionManager: manager });
 
   return {
-    runtime, events, chats, summaries, native, replies, tools,
+    runtime, events, chats, summaries, native, replies, tools, modelRuntime,
     get session() { return runtime.session; },
     get entries() { return runtime.session.sessionManager.getEntries(); },
     get messages() { return this.entries.filter(e => e.type === 'message').map(e => e.message); },
