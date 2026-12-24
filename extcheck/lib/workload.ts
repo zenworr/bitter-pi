@@ -21,7 +21,7 @@ const scroll = { scroll: /Jump to latest message/ };
 export function workload({ heapMiB, ...options }: Options): Scenario {
   // Pi loads one size per process, so this state belongs to one run.
   let root = '', turns = 0, asked = 0, done = 0, started = 0, groupMiB = 0, baseline = { fds: 0, threads: 0 };
-  let home = '', entries = 0, bytes = 0;
+  let home = '', entries = 0, bytes = 0, sessionMs = 0;
   const files: string[] = [], inodes = new Set<number>(), browserMs: number[] = [], archiveMs: number[] = [];
   const must = (ok: unknown, what: string) => { if (!ok) throw Error(what); };
   // An export that leaves most of the session out would be fast too.
@@ -100,7 +100,11 @@ export function workload({ heapMiB, ...options }: Options): Scenario {
 
   async function lead({ messages, sessionId }: Request, t: Tools) {
     const count = t.size, { jobs, cuts, retained } = loadFor(count), readers = Math.max(0, count - Math.min(20, count >> 1));
-    const last = messages.at(-1), text = contentText(last.content), script = (code: string) => t.call('codemode', { code });
+    const last = messages.at(-1), text = contentText(last.content);
+    // Distinguish the current inference from both live calls and the saved history.
+    const script = (code: string) => t.call('codemode', { code }, {
+      usage: { input: turns, output: 2 * turns, cacheRead: 3 * turns, cacheWrite: 4 * turns },
+    });
     root = sessionId;
     turns++;
     if (turns === 1) {
@@ -132,12 +136,26 @@ export function workload({ heapMiB, ...options }: Options): Scenario {
     if (turns === 2) {
       await t.arrived('launch', count);
       groupMiB = group();
+      // fixture.mjs charges each tool exchange, 20 verification exchanges and one
+      // cache warm per cut. Compute the oracle without scanning the session again.
+      const exchanges = (c: number) => 24 + 18 * ((c * 5 + 4) % 9);
+      let charges = 0;
+      for (let c = 0; c < cuts; c++) charges += exchanges(c) + 21;
       return script(`
       const [a,b] = await Promise.all([tools.processes(),tools.processes()]);
       if (a.count!==b.count || a.count!==${count + jobs + retained + 2}) throw Error('inventory '+a.count);
       const rows=(await tools.bash({command:'grep -c '+JSON.stringify('"accepts":"stdin"')+' '+JSON.stringify(a.path)})).output;
       if (Number(rows)!==${jobs}) throw Error('open pipes: '+rows);
-      if ((await tools.session()).compactions.count!==${cuts}) throw Error('wrong compaction count');
+      const start = Date.now();
+      const {compactions,usage} = await tools.session();
+      const sessionMs = Date.now() - start;
+      if (compactions.count!==${cuts} || compactions.last?.tokensBefore!==${90000 + exchanges(cuts - 1) * 500})
+        throw Error('wrong compaction totals');
+      const matches = (u,live,saved=0) => u && u.input===820*saved+live && u.output===216*saved+2*live &&
+        u.cacheRead===8192*saved+3*live && u.cacheWrite===4*live && u.costUsd===0;
+      if (!matches(usage.lastInference,2) || !matches(usage.sinceInput.direct,3) ||
+          !matches(usage.session.direct,3,${charges}) || usage.session.subagents || usage.sinceInput.subagents)
+        throw Error('wrong session usage: '+JSON.stringify(usage));
       const keys=new Map((await tools.store_keys()).map(v=>[v.key,v.chars]));
       if (load('proof')!=='saved' || !keys.has('proof')) throw Error('lost store');
       load('agents').forEach(({id},i)=>{
@@ -161,15 +179,16 @@ export function workload({ heapMiB, ...options }: Options): Scenario {
       const evidence=await tools.read({path:'note.txt'});
       await tools.edit({path:'note.txt',edits:[{oldText:'OK',newText:'checked'}]});
       if ((await tools.bash({command:'cat note.txt'})).output.trim()!=='checked') throw Error('bad edit');
-      return 'unrelated:'+evidence.trim()+' timings:'+times.archive+','+times.browser+' branch:'+branch.count+','+size.output.trim();`);
+      return 'unrelated:'+evidence.trim()+' timings:'+times.archive+','+times.browser+','+sessionMs+' branch:'+branch.count+','+size.output.trim();`);
     }
     if (turns === 3) {
       must(text.includes('unrelated:OK'), text.slice(0, 300));
-      const [archive, browser] = /timings:([\d.]+),([\d.]+)/.exec(text)!.slice(1).map(Number);
+      const [archive, browser, session] = /timings:([\d.]+),([\d.]+),(\d+) /.exec(text)!.slice(1).map(Number);
       const [rows, size] = /branch:(\d+),(\d+)/.exec(text)!.slice(1).map(Number);
       whole(rows, size, retained);
       archiveMs.push(archive);
       browserMs.push(browser);
+      sessionMs = session;
       t.signal('launch');
       return script(`
       const agents=load('agents'), jobs=load('jobs'), program=load('program');
@@ -235,6 +254,7 @@ export function workload({ heapMiB, ...options }: Options): Scenario {
       t.check(readFileSync(`${t.project}/note.txt`, 'utf8') === 'checked\n', 'the note was not edited');
       await t.typing('typing afterwards', () => t.sleep(3000), scroll);
       const used = process.cpuUsage(cpu);
+      t.value('session ms', sessionMs);
       t.value('archive ms', archiveMs[0]);
       t.value('browser ms', browserMs[0]);
       t.value('CPU ms', (used.user + used.system) / 1000);

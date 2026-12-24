@@ -13,6 +13,7 @@ export default workload({
     'typing afterwards': { ms: 20, worstMs: 500, why },
     'work ms': { max: 60_000, why },
     'start ms': { max: 35_000, why },
+    'session ms': { max: 1250, why: 'provisional: allow 1.25 seconds for accounting across 475,000 entries and 1,800 cuts' },
     'archive ms': { max: 10_000, why },
     'browser ms': { max: 1000, why },
     'CPU ms': { max: 85_000, why },

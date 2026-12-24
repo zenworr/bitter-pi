@@ -27,4 +27,12 @@ export default [
     to: "if (outcome === 'ok') pi.events.emit('bitter-pi:computer:used',",
     expect: /job listeners missed a failure or recovery/,
   },
+  {
+    breaks: 'a subagent also forwards its correctly tagged History export to the root bus',
+    file: 'src/agents/agents.ts',
+    from: 'j.delivery = delivery(pi, () => line().box);',
+    to: `j.delivery = delivery(pi, () => line().box);
+          pi.events.on('bitter-pi:history:exported', data => this.pi.events.emit('bitter-pi:history:exported', data));`,
+    expect: /History must reach only the exporting session/,
+  },
 ];

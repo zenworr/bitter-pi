@@ -21,7 +21,8 @@ const work = (root: string) => `
   return 'counts:' + JSON.stringify([history.count, archive.count]);`;
 const summary = 'Synthetic summary';
 let counts: number[] = [];
-let root = '', childExports = 0, reference = false;
+let root = '', reference = false;
+const exportsByChild: { sessionId: string; count: number }[] = [];
 
 export default {
   session: 0,
@@ -33,12 +34,27 @@ export default {
   // Both subscribers in the JavaScript job see failure and recovery. The root sees only the job.
   // Throwing observers are covered by test/jobs/program.test.mjs: extcheck flags even expected throws.
   files: () => ({
-    'agent/extensions/observer.ts': `
+    'agent/extensions/observer.ts': String.raw`
       import { appendFileSync } from 'node:fs';
       export default function (pi) {
-        for (const listener of ['first', 'second']) pi.events.on('bitter-pi:computer:used', ({ action, outcome }) => {
-          appendFileSync('listeners', [listener, action, outcome].join(' ') + '\\n');
+        let role, subscriber;
+        const record = (event, data) => appendFileSync('deliveries.jsonl',
+          JSON.stringify({ role, subscriber, event, data }) + '\n');
+        pi.on('session_start', (_, ctx) => {
+          subscriber = ctx.sessionManager.getSessionId();
+          role = ctx.mode === 'tui' ? 'root' : 'agent';
         });
+        // In this fixture only the JavaScript job runs Code Mode outside the TUI.
+        pi.on('tool_call', ({ toolName }) => {
+          if (role === 'agent' && toolName === 'codemode') {
+            role = 'job';
+            record('script');
+          }
+        });
+        // No sessionId filter: even a correctly tagged event on a foreign bus is a bug.
+        pi.events.on('bitter-pi:history:exported', data => record('history', data));
+        for (const listener of ['first', 'second'])
+          pi.events.on('bitter-pi:computer:used', data => record(listener, data));
       }`,
   }),
   async model({ kind, messages, sessionId }, t) {
@@ -46,7 +62,11 @@ export default {
     if (kind === 'other') return summary;
     if (kind === 'agent') {
       if (text === 'Block') await t.until('reloaded');
-      if (last.toolName === 'history' && !last.isError) childExports++;
+      if (last.toolName === 'history') {
+        const { count } = JSON.parse(text);
+        t.check(!last.isError && count > 0 && sessionId !== root, 'child transcript export');
+        exportsByChild.push({ sessionId, count });
+      }
       const id = user && /Inspect (\S+)$/.exec(text)?.[1];
       return id ? t.call('history', { id }) : 'Checked';
     }
@@ -80,9 +100,26 @@ export default {
     const probe = () => readFileSync(`${t.project}/probe.jsonl`, 'utf8').trim().split('\n').map(line => JSON.parse(line));
     await t.prompt('Reference');
     deepStrictEqual(take(t.project), ['jobs:start javascript', 'jobs:end completed null']);
-    deepStrictEqual(readFileSync(`${t.project}/listeners`, 'utf8').trim().split('\n'), [
-      'first ping error', 'second ping error', 'first schema ok', 'second schema ok',
-    ], 'job listeners missed a failure or recovery');
+    const deliveries = () => readFileSync(`${t.project}/deliveries.jsonl`, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+    const job = deliveries()[0].subscriber;
+    t.check(job && job !== root, 'a separate JavaScript job session');
+    const expected: { role: string; subscriber: string; event: string; data?: object }[] = [
+      { role: 'job', subscriber: job, event: 'script' },
+      ...[['ping', 'error'], ['schema', 'ok']].flatMap(([action, outcome]) => ['first', 'second'].map(event => ({
+        role: 'job', subscriber: job, event, data: { sessionId: job, action, outcome },
+      }))),
+    ];
+    deepStrictEqual(deliveries(), expected, 'job listeners missed a failure or recovery');
+
+    function checkHistory(index: number) {
+      deepStrictEqual(exportsByChild.length, index + 1);
+      const child = exportsByChild[index];
+      expected.push(
+        { role: 'root', subscriber: root, event: 'history', data: { sessionId: root, source: 'current', count: counts[0] } },
+        { role: 'agent', subscriber: child.sessionId, event: 'history', data: { ...child, source: 'agent' } },
+      );
+      deepStrictEqual(deliveries(), expected, 'History must reach only the exporting session');
+    }
 
     const exercise = (keys: number) => [
       `history:exported current ${counts[0]}`, `archive:exported index ${counts[1]}`, `store:listed ${keys}`,
@@ -90,7 +127,7 @@ export default {
     ];
     await t.prompt('Work');
     deepStrictEqual(take(t.project), exercise(0), 'a script lists what was committed before it');
-    t.check(childExports === 1, 'the subagent exported a transcript without a main session event');
+    checkHistory(0);
 
     await t.prompt('Compact now. ' + 'Recent evidence. '.repeat(100));
     deepStrictEqual(take(t.project), ['session:continuation success']);
@@ -115,6 +152,7 @@ export default {
     deepStrictEqual(take(t.project), ['system:prepared apply']);
     await t.prompt('Work');
     deepStrictEqual(take(t.project), exercise(1));
+    checkHistory(1);
     deepStrictEqual(probe().length, replies.length + 2, 'old subscriber survived reload');
     deepStrictEqual(ids.size, 0);
   }, async t => {

@@ -38,6 +38,8 @@ export default {
     env: { BITTER_EVENTS_FILE: '$PROJECT/events.jsonl' },
   },
   limits: {
+    'longest burst ms': { max: 2500, why: 'allow cold startup and a slower runner for 60 jobs, six agents and 60 listings' },
+    'ms per job': { max: 25, why: 'complete at least 40 jobs per second including subagents, listings and replies' },
     'typing during bursts': { ms: 32, growthMs: 16, worstMs: 1000, why: 'allow two frames while launching processes together' },
     'typing afterwards': { ms: 16, growthMs: 8, worstMs: 250, why: 'no processes or deliveries remain' },
     'job snapshots per job': { max: 6, why: 'launch, exit, cleanup and collection each change the status, with room for how they coincide' },
@@ -54,9 +56,12 @@ export default {
   async run(t) {
     let offset = 0, snapshots = 0;
     const seen = new Set<string>();
+    const elapsed: number[] = [];
     await t.typing('typing during bursts', async () => {
       for (let i = 0; i < rounds; i++) {
+        const start = performance.now();
         await t.prompt('Burst');
+        elapsed.push(performance.now() - start);
         t.check(receipts.length === i + 1 && receipts[i].length === t.size + t.size / 10, 'one receipt per task');
         const lines = readFileSync(`${t.project}/events.jsonl`, 'utf8').trim().split('\n');
         const pending = new Set(receipts[i]), live = new Set<string>();
@@ -101,6 +106,8 @@ export default {
     });
     t.check(seen.size === rounds * (t.size + t.size / 10), 'one start and end per task');
     t.value('job snapshots per job', snapshots / (rounds * t.size));
+    t.value('longest burst ms', Math.max(...elapsed));
+    t.value('ms per job', elapsed.reduce((sum, ms) => sum + ms, 0) / (rounds * t.size));
     await t.typing('typing afterwards', () => t.sleep(1500));
   },
 } satisfies Scenario;
