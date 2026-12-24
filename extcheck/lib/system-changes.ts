@@ -2,7 +2,7 @@ import { deepStrictEqual, strictEqual } from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import type { Limit, Scenario, Tools } from 'pi-extcheck';
 
-interface Sent { prompt: string; tools: string[]; systems: number }
+interface Sent { dispatched: number; prompt: string; tools: string[]; systems: number }
 let sent: Sent[] = [], loop = 0;
 const median = (times: number[]) => times.toSorted((a, b) => a - b)[times.length >> 1];
 // Pi puts a section that returns after the others. Its text and the rest must be the same.
@@ -15,8 +15,10 @@ const described = async (t: Tools): Promise<{ ms: number; chars: number; policie
 };
 
 const limits: Record<string, Limit> = {
-  'description ms': { max: 5, why: 'Pi asks for it before every model request' },
-  'description drift ms': { max: 2, why: 'earlier selections must not add work' },
+  'selection to dispatch ms': { max: 100, why: 'changing tools and preparing the next request should feel immediate' },
+  'dispatch drift ms': { max: 32, why: 'allow two extra frames for Pi to include the longer conversation' },
+  'description reread ms': { max: 5, why: 'reading the prepared prompt sections should take less than one frame' },
+  'reread drift ms': { max: 2, why: 'earlier selections must not add work' },
 };
 
 /** Switch between two halves of a tool catalog, with overrides, long runs and reloads in between. */
@@ -30,7 +32,7 @@ export function changeTools(changes: number, options: Partial<Scenario> = {}): S
   files: size => ({ 'project/tools.json': String(size) }),
   limits,
   model({ systemPrompt, tools, messages }, t) {
-    sent.push({ prompt: systemPrompt, tools: tools.map(tool => tool.name).sort(), systems: messages.filter(m => m.role === 'system').length });
+    sent.push({ dispatched: performance.now(), prompt: systemPrompt, tools: tools.map(tool => tool.name).sort(), systems: messages.filter(m => m.role === 'system').length });
     return loop-- > 0 ? t.call('read', { path: 'tools.json' }) : t.reply('OK');
   },
   async run(t) {
@@ -68,24 +70,32 @@ export function changeTools(changes: number, options: Partial<Scenario> = {}): S
       t.check(request.prompt === prompts[1] && request.systems === systems, 'the prompt changed without a reason');
     }
 
-    const first = await described(t), times: number[] = [], quarter = changes >> 2;
+    const first = await described(t), rereads: number[] = [], dispatch: number[] = [], quarter = changes >> 2;
     t.check(first.chars > t.size * 20, `too little was described: ${first.chars}`);
     await t.typing('typing while tools change', async () => {
       for (let i = 0; i < changes; i++) {
         const half = i % 2;
+        // Include eager work in selection or before_agent_start, stopping at the first provider call.
+        const start = performance.now();
         await select(half);
-        if (i % 25 === 24) {
-          const [{ prompt }] = await ask('temporary override');
-          t.check(prompt.startsWith('Temporary policy.') && !prompt.includes('<bitter_pi>'), 'the override was not respected');
-        }
-        const [{ prompt, tools }] = await ask();
+        const [{ dispatched, prompt, tools }] = await ask();
+        dispatch.push(dispatched - start);
         deepStrictEqual(tools, names[half].toSorted());
         deepStrictEqual(sections(prompt), sections(prompts[half]), `selection ${i} did not restore its prompt`);
-        times.push((await described(t)).ms);
+        rereads.push((await described(t)).ms);
+        if (i % 25 === 24) {
+          const [override] = await ask('temporary override');
+          t.check(override.prompt.startsWith('Temporary policy.') && !override.prompt.includes('<bitter_pi>'), 'the override was not respected');
+          const [restored] = await ask();
+          deepStrictEqual(sections(restored.prompt), sections(prompt), 'the override persisted');
+        }
       }
     });
-    t.value('description ms', median(times));
-    t.value('description drift ms', median(times.slice(-quarter)) - median(times.slice(0, quarter)));
+    const drift = (times: number[]) => median(times.slice(-quarter)) - median(times.slice(0, quarter));
+    t.value('selection to dispatch ms', median(dispatch));
+    t.value('dispatch drift ms', drift(dispatch));
+    t.value('description reread ms', median(rereads));
+    t.value('reread drift ms', drift(rereads));
 
     for (let i = 0; i < 4; i++) await t.prompt('/reload');
     await select(1);

@@ -1,9 +1,8 @@
 import { deepStrictEqual } from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { setFlagsFromString } from 'node:v8';
-import { runInNewContext } from 'node:vm';
 import { contentText } from '@earendil-works/pi-ai';
 import type { Request, Tools } from 'pi-extcheck';
+import { heapMiB } from './heap.ts';
 
 export type Values = Record<string, unknown>;
 interface Branch { leaf: string; values: Values }
@@ -58,10 +57,9 @@ export function scripts() {
   };
 }
 
-setFlagsFromString('--expose-gc');
-const gc = runInNewContext('gc') as () => void;
-/** Memory in use after a full collection, in MiB. */
+/** Let cleanup scheduled by the first collections run before sampling retained memory. */
 export async function heap(t: Tools) {
-  for (let i = 0; i < 3; i++) { gc(); await t.sleep(50); }
-  return process.memoryUsage().heapUsed / 2 ** 20;
+  heapMiB();
+  await t.sleep(150);
+  return heapMiB();
 }

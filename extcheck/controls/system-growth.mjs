@@ -7,5 +7,5 @@ export default [{
 }, {
   breaks: 'all tools are looked up again for each active one', file: 'src/system/index.ts',
   from: 'const builtin = tools.get(name)?.sourceInfo', to: 'const builtin = new Map(pi.getAllTools().map(t => [t.name, t])).get(name)?.sourceInfo',
-  expect: /"description ms" is too high/,
+  expect: /"description reread ms" is too high/,
 }];
