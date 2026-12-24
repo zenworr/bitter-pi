@@ -32,25 +32,27 @@ function setup(t, ms) {
 test('History keeps script and direct exports separate when the script ID contains slashes', async (t) => {
   const ctx = { sessionManager: SessionManager.inMemory() };
   ctx.sessionManager.appendMessage(user('message'));
-  let current;
+  let current, owner;
   const handlers = {};
   history({
+    getAllTools: () => [{ name: 'codemode', exposure: 'model-only', reachesTools() {},
+      parameters: { type: 'object', required: ['code'], properties: { code: { type: 'string' } } } }],
     on(name, fn) { (handlers[name] ??= []).push(fn); },
     events: { emit(name, request) {
       assert.equal(name, 'bitter-pi:history');
-      current = request.source.current;
+      ({ current, owner } = request.source);
       request.joined = true;
     } },
   });
   const emit = async (name, event = {}) => {
-for (const fn of handlers[name] ?? []) await fn(event, ctx);
+    for (const fn of handlers[name] ?? []) await fn(event, ctx);
   };
   t.after(() => emit('session_shutdown'));
   await emit('session_start');
   const code = { toolName: 'codemode', toolCallId: 'outer/code' };
   await emit('tool_execution_start', code);
   const direct = await current('', ctx);
-  const nested = await current(code.toolCallId, ctx);
+  const nested = await current(owner(code.toolCallId), ctx);
   await emit('tool_execution_end', code);
   await missing(nested.path);
   await access(direct.path);
