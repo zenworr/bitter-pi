@@ -1,0 +1,253 @@
+import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { once } from 'node:events';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { createServer } from 'node:net';
+import { tmpdir } from 'node:os';
+import { resolve } from 'node:path';
+import { createInterface } from 'node:readline';
+import { test } from 'node:test';
+import { promisify } from 'node:util';
+
+const root = resolve(import.meta.dirname, '../..');
+const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+const view = { source: 42, geometry: 'g1', logical: [20, 40, 100, 200], pixels: [1, 1], frame: [1200, 900] };
+const nodes = Array.from({ length: 5000 }, (_, i) => ({ ref: [':1.2', `/n/${i}`], parent: i ? [':1.2', '/n/0'] : null, name: 'intermediate' }));
+const focused = { method: 'atspi.event', params: { event: 'object:state-changed:focused', ref: [':1.2', '/n/1'], detail1: 1, detail2: 0, data: 0 } };
+
+// A peer on a private socket. It never touches a desktop.
+async function peer(t, answer) {
+  const cwd = mkdtempSync(resolve(tmpdir(), 'bc-'));
+  const path = `${cwd}/socket`;
+  const connections = [], requests = [];
+  const server = createServer(socket => {
+    const connection = connections.push(socket) - 1;
+    socket.on('error', () => {});
+    createInterface({ input: socket }).on('line', text => {
+      const request = JSON.parse(text);
+      requests.push({ ...request, connection });
+      const send = message => socket.write(JSON.stringify(message) + '\n');
+      answer(request, { send, reply: result => send({ id: request.id, result }), socket });
+    });
+  });
+  server.listen(path);
+  await once(server, 'listening');
+  t.after(() => {
+    for (const socket of connections) socket.destroy();
+    server.close();
+    rmSync(cwd, { recursive: true, force: true });
+  });
+  return { cwd, path, connections, requests };
+}
+
+function desktop({ id, method }, { send, reply }) {
+  if (method === 'capture') reply({ data: PNG, mimeType: 'image/png', view });
+  else if (method === 'atspi.tree') reply(nodes);
+  else if (method === 'input') reply({ submitted: 1 });
+  else if (method === 'atspi.subscribe') { send(focused); reply({ events: ['object:state-changed:focused'] }); }
+  else send({ id, error: { message: 'Index out of range', name: 'org.example.Error' } });
+}
+
+for (const [mode, flags] of [
+  ['direct', []],
+  ['nested', ['--tools', '+codemode']],
+]) test(`Pi: Computer ${mode}`, async t => {
+  const { cwd, path, connections, requests } = await peer(t, desktop);
+  const run = promisify(execFile)(process.execPath, [
+    resolve(root, 'node_modules/.bin/pi'), '--offline', '--no-session', '--no-mcp', '-ns', '-np', '-nc', '-ne',
+    ...['builtin:codemode', resolve(root, 'extensions/browser.ts'), resolve(root, 'extensions/computer.ts'),
+      resolve(import.meta.dirname, 'faux.ts')].flatMap(path => ['-e', path]),
+    ...flags, '--provider', 'faux', '--model', 'faux-1', '-p', 'fixture',
+  ], {
+    cwd, timeout: 20000,
+    env: {
+      HOME: cwd, XDG_RUNTIME_DIR: cwd, TMPDIR: cwd, PI_CODING_AGENT_DIR: `${cwd}/agent`, PI_OFFLINE: '1',
+      TEST_COMPUTER_MODE: mode, PATH: process.env.PATH, BITTER_COMPUTER_SOCKET: path,
+    },
+  });
+  run.child.stdin.end();
+  await run;
+  const { messages, files, used } = JSON.parse(readFileSync(`${cwd}/result.json`));
+  const results = messages.filter(m => m.role === 'toolResult');
+  assert.deepEqual(results.filter(r => r.isError), []);
+  const { toolsAdded } = messages[0];
+  assert.equal(toolsAdded.some(tool => tool.name === 'computer'), mode === 'direct');
+  assert(!JSON.stringify(messages).includes('intermediate'));
+  assert(results.flatMap(r => r.content).some(b => b.type === 'image' && b.data === PNG));
+  assert.equal(new Set(used.map(e => e.sessionId)).size, 1);
+  assert(used[0].sessionId);
+  assert.deepEqual(Object.keys(used[0]).sort(), ['action', 'outcome', 'sessionId']);
+  const events = used.map(e => `${e.action} ${e.outcome}`);
+  if (mode === 'nested') {
+    // Browser and Computer each add their own line.
+    assert.match(toolsAdded.find(tool => tool.name === 'codemode').description, /tools\.browser[^]*tools\.computer/);
+    assert.deepEqual(JSON.parse(results[0].content.at(-1).text),
+      [true, 5000, 1, 'Index out of range {"name":"org.example.Error"}']);
+    assert.deepEqual(requests.find(r => r.method === 'input').params.view, view);
+    assert.equal(connections.length, 2);
+    assert.deepEqual(events.sort(), ['accessibility error', 'accessibility ok', 'capture ok', 'input ok']);
+    return;
+  }
+  assert.equal(connections.length, 1);
+  assert.deepEqual(events, ['schema ok', 'capture ok', 'capture ok', 'accessibility ok', 'subscribe ok']);
+  const [schema, shot, saved, tree, subscription] = results.map(r => JSON.parse(r.content.at(-1).text));
+  const reference = resolve(root, 'src/computer/reference');
+  assert.deepEqual(schema, { protocol: `${reference}/protocol.md`, accessibility: `${reference}/atspi`, socket: path });
+  assert.deepEqual(shot, { view });
+  assert.deepEqual(saved.view, view);
+  assert.equal(files[saved.path], PNG);
+  assert.match(saved.path, /\.png$/);
+  const lines = path => Buffer.from(files[path], 'base64').toString().trim().split('\n').map(line => JSON.parse(line));
+  assert.deepEqual(lines(tree.path), nodes);
+  assert.deepEqual(lines(subscription.path), [focused]);
+  for (const file of Object.keys(files)) assert(!existsSync(file), file);
+});
+
+async function client(t, answer) {
+  const fixture = await peer(t, answer);
+  for (const [key, value] of Object.entries({ BITTER_COMPUTER_SOCKET: fixture.path, XDG_CACHE_HOME: fixture.cwd })) {
+    const old = process.env[key];
+    process.env[key] = value;
+    t.after(() => { if (old === undefined) delete process.env[key]; else process.env[key] = old; });
+  }
+  const { default: computer } = await import(`../../src/computer/index.ts?${encodeURIComponent(fixture.path)}`);
+  const hooks = {}, used = [];
+  let tool;
+  computer({
+    on(name, fn) { hooks[name] = fn; }, registerTool(definition) { tool = definition; },
+    events: { emit: (_, event) => used.push(`${event.action} ${event.outcome}`) },
+  });
+  const run = new AbortController();
+  hooks.agent_start({}, { signal: run.signal });
+  t.after(() => hooks.agent_settled());
+  const ctx = { sessionManager: { getSessionId: () => 's' } };
+  const call = (method, args = {}, signal = run.signal, id = 'a') =>
+    tool.execute(id, { method, ...args }, signal, undefined, ctx).then(r => r.structuredContent);
+  return { ...fixture, call, run, used, hooks };
+}
+
+test('loading and schema open no connection', async t => {
+  const { call, connections, cwd } = await client(t, desktop);
+  await call('schema');
+  assert.equal(connections.length, 0);
+  assert.deepEqual(readdirSync(cwd), ['socket']);
+});
+
+test('an input timeout closes only the input connection and never replays', async t => {
+  let release;
+  const { call, connections, requests, used } = await client(t, (request, { reply }) => {
+    if (request.method === 'atspi.tree') release = () => reply(['tree']);
+    else if (request.method === 'ping') reply('connected');
+    else if (request.params.events.length === 2) reply({ submitted: 2 });
+  });
+  const tree = call('atspi.tree');
+  await call('ping');
+  const slow = call('input', { params: { events: [1] }, timeoutMs: 50 });
+  const queued = call('input', { params: { events: [1, 2, 3] } });
+  const failures = Promise.all([
+    assert.rejects(slow, { name: 'TimeoutError', message: 'No reply within 50 ms. Input connection closed. Some events may have been delivered.' }),
+    assert.rejects(queued, { message: 'Input connection closed. Some events may have been delivered.' }),
+  ]);
+  while (connections.length < 2) await new Promise(setImmediate);
+  await Promise.all([failures, once(connections[1], 'close')]);
+  assert.deepEqual(await call('input', { params: { events: [1, 2] } }), { submitted: 2 });
+  release();
+  assert.deepEqual(await tree, ['tree']);
+  assert.equal(connections.length, 3);
+  assert.deepEqual(requests.filter(r => r.method === 'input').map(r => [r.connection, r.params.events.length]), [[1, 1], [1, 3], [2, 2]]);
+  assert.deepEqual(used, ['ping ok', 'input timeout', 'input error', 'input ok', 'accessibility ok']);
+});
+
+test('cancelling one input call closes its connection but keeps other work', async t => {
+  const { call, connections, used } = await client(t, (request, { reply }) => { if (request.method === 'ping') reply('connected'); });
+  await call('ping');
+  const cancel = new AbortController();
+  // Another listener on the signal must not suppress cancellation.
+  cancel.signal.addEventListener('abort', e => e.stopImmediatePropagation());
+  const input = call('input', { params: { events: [] }, timeoutMs: 0 }, cancel.signal);
+  while (connections.length < 2) await new Promise(setImmediate);
+  const closed = once(connections[1], 'close');
+  cancel.abort();
+  await assert.rejects(input, { name: 'AbortError' });
+  await closed;
+  assert.equal(await call('ping'), 'connected');
+  assert.equal(connections.length, 2);
+  assert.deepEqual(used, ['ping ok', 'input cancelled', 'ping ok']);
+});
+
+test('a late reply to a timed-out read is ignored', async t => {
+  let late;
+  const { call, connections } = await client(t, (request, { reply }) => {
+    if (request.method === 'org.a11y.atspi.Text.GetText') late = () => reply('late');
+    else { late(); reply('connected'); }
+  });
+  await assert.rejects(call('org.a11y.atspi.Text.GetText', { timeoutMs: 50, file: true }), {
+    name: 'TimeoutError', message: 'No reply within 50 ms. The request may still take effect.',
+  });
+  assert.equal(await call('ping'), 'connected');
+  assert.equal(connections.length, 1);
+});
+
+test('aborting the run closes both connections and deletes files before other tools settle', async t => {
+  const { call, connections, run, cwd } = await client(t, desktop);
+  const { path } = await call('atspi.subscribe', { params: { events: [] } });
+  await call('input', { params: { events: [] } });
+  assert.equal(statSync(path).mode & 0o777, 0o400);
+  const closed = Promise.all(connections.map(socket => once(socket, 'close')));
+  run.abort();
+  assert.deepEqual(readdirSync(`${cwd}/bitter-pi`), []);
+  await closed;
+  await assert.rejects(call('ping'), { name: 'AbortError' });
+  assert.equal(connections.length, 2);
+});
+
+test('a reply racing with cancellation leaves no files', async t => {
+  for (const method of ['capture', 'atspi.subscribe']) {
+    const { call, run, cwd } = await client(t, desktop);
+    const { signal } = new AbortController();
+    // Removing the listener is the last step before the tool resumes with its reply.
+    signal.removeEventListener = () => run.abort();
+    await assert.rejects(call(method, { file: true }, signal), { message: 'Run ended' });
+    assert.deepEqual(existsSync(`${cwd}/bitter-pi`) ? readdirSync(`${cwd}/bitter-pi`) : [], []);
+  }
+});
+
+test('fragmented UTF-8 events stay in order and a break is recorded', async t => {
+  const event = { method: 'atspi.event', params: { event: 'object:text-changed:insert', data: '🌐雪' } };
+  let socket;
+  const { call } = await client(t, (request, peer) => {
+    if (request.method === 'ping') { socket.write(bytes.subarray(cut)); peer.reply('connected'); }
+    else if (request.method === 'atspi.subscribe') { socket = peer.socket; peer.reply({ events: [] }); socket.write(bytes.subarray(0, cut)); }
+  });
+  const bytes = Buffer.from((JSON.stringify(event) + '\n').repeat(3000));
+  const cut = bytes.lastIndexOf('🌐') + 2;
+  const { path } = await call('atspi.subscribe', { params: { events: [] } });
+  await call('ping');
+  assert.equal(readFileSync(path, 'utf8'), bytes.toString());
+  const lost = call('org.a11y.atspi.Text.GetText');
+  socket.end('{"id":3,"result":"partial');
+  await assert.rejects(lost, { message: 'Computer disconnected. Requests may have taken effect.' });
+  assert.equal(readFileSync(path, 'utf8'), bytes.toString() + '{"method":"disconnect"}\n');
+});
+
+test('partial delivery and malformed replies reach the caller', async t => {
+  const { call, connections } = await client(t, (request, { send, socket }) => {
+    if (request.method === 'input') send({ id: request.id, error: { message: 'Portal failed', submitted: 3, uncertain: true } });
+    else if (request.method === 'ping') send({ error: { message: 'Expected an id' } });
+    else socket.write('not json\n');
+  });
+  await assert.rejects(call('input', { params: { events: [] } }), { message: 'Portal failed {"submitted":3,"uncertain":true}' });
+  await assert.rejects(call('ping'), { message: 'Expected an id' });
+  await assert.rejects(call('capabilities'), SyntaxError);
+  assert.equal(connections.length, 3);
+});
+
+test('an unavailable helper is distinguished from a lost request', async t => {
+  const { call, path, used } = await client(t, desktop);
+  rmSync(path);
+  await assert.rejects(call('input', { params: { events: [] } }), {
+    message: 'Can’t connect (ENOENT). Check that Bitter Computer is running and switched on.',
+  });
+  await assert.rejects(call('input', { params: { events: ['x'.repeat(1024 * 1024)] } }), { message: 'Computer request exceeds 1 MiB' });
+  assert.deepEqual(used, ['input error', 'input error']);
+});
