@@ -1,64 +1,81 @@
 # Computer
 
-**Computer** lets Pi see and operate a graphical desktop through **Bitter Computer**, a separate helper that runs in the desktop session.
+**Computer** lets Pi see and operate your existing desktop. A separate application, **Bitter Computer**, runs in the graphical session. Pi can run there or on another computer. Loading the extension doesn’t install the helper, connect to it or request permissions.
 
-**Status:** the helper is in development for KDE Plasma on Wayland and has no release yet. The Pi extension and its socket client are tested against a scripted helper, not a live desktop. Without a helper, only `schema` works. Loading the extension doesn’t install a helper, open a connection or turn on access.
+**In development.** There’s no desktop release yet. The [Linux helper](../computer/kde/README.md) targets KDE Plasma on Wayland. GNOME has [input limitations](#screens-and-input). The [macOS helper](../computer/macos/README.md) is experimental and available as source only, not for production.
+
+In isolated Wayland sessions, the AppImage from `a89224b` ran in extract-and-run mode with desktop consent. On Plasma 6.8.4, clicks from resized crops landed within half a pixel of their targets on two screens at 150% and one at 125%. On GNOME 48.7, a click landed on target at 100%. These tests don’t verify locking, sleep or wake on a physical desktop.
 
 ## Access and privacy
 
-**Any program that can reach the helper’s socket can see and operate the desktop while access is on.** Access is turned on at the desktop. Pi has no command to enable or extend it.
+**Any program that can reach the socket can see and operate the desktop while access is on.** Forwarding the socket extends that access to clients at the other end. Sharing one screen limits captured pixels, not necessarily the keyboard target, pointer or applications accessible by name. Native actions can affect background applications. On GNOME, turning off **Allow Remote Interaction** in the sharing dialog can still leave AT-SPI actions available. Turning [Browser](browser.md) off doesn’t hide browser windows from Computer.
 
-Screenshots and application content that Pi sends to the model go to your model provider and can remain in the conversation.
+Screenshots and application content sent to the model go to your model provider and can remain in conversation history. Code Mode can also leave [separate copies on disk](#results-and-retention).
+
+## Trying the Linux helper
+
+1. Check the [desktop requirements and build instructions](../computer/kde/README.md#build). The x86-64 AppImage needs libraries and services from the desktop. To run it without FUSE, use `APPIMAGE_EXTRACT_AND_RUN=1 .cache/kde/BitterComputer-x86_64.AppImage` from the repository root.
+2. Access starts **Off**. Choose 5 or 15 minutes (default 15), 1, 4 or 16 hours, **Custom hours** or **Indefinitely**. Turn on **Desktop access**. The helper installs a launcher entry and icon so the desktop can identify it.
+3. Choose what to share when the desktop asks. Wait for **On** and check which screens and devices are shared. Neither a saved OS permission nor a Pi command can turn on or extend a grant.
+
+With a tray, closing the window leaves the helper running. Click the tray icon or open the app again to see the switch. Without a tray, closing the window quits.
+
+- **Off**, expiry and **Stop Sharing** clear the grant and disconnect everyone. Already delivered actions can’t be undone.
+- Lock, sleep and display changes disconnect clients. The helper tries to resume if the desktop supplied a restore token. You may see another chooser or need to click **Reconnect**. GNOME can end sharing on lock, requiring a new grant.
+- **Quit** disconnects clients but keeps the grant. Reopening the app can restore it. The original deadline still applies, including time locked, asleep or away. The helper doesn’t start at login by itself.
 
 ## Using Computer in Pi
 
-Computer is included in Bitter Pi. If you [load selected extensions](../README.md#loading-selected-extensions), include `extensions/computer.ts`. It doesn’t need the Browser extension.
+Computer is included in Bitter Pi. If you [load selected extensions](../README.md#loading-selected-extensions), include `extensions/computer.ts`. Browser isn’t required.
 
-The model can call `computer` directly when [Code Mode](../README.md#enabling-code-mode) is off. In Code Mode, `await api('computer')` describes the tool.
+With [Code Mode](../README.md#enabling-code-mode) off, the model can call `computer` directly. In Code Mode, `await api('computer')` describes the tool. To check the connection and available operations without taking a screenshot or inspecting applications:
 
 ```js
-const shot = await tools.computer({ method: 'capture' });
-image(shot);
-await tools.computer({ method: 'input', params: { view: shot.view, events: [
-  { type: 'move', x: 412, y: 230 }, { type: 'button', button: 272 }
-] } });
+return await tools.computer({ method: 'capabilities' });
 ```
 
-Pass the `view` from a capture with positions measured in that image. The [protocol reference](../src/computer/reference/protocol.md) lists every method, input event and accessibility call. `method: "schema"` returns its local path, the path to the AT-SPI interface definitions and the configured `socket` without connecting.
+`method: 'schema'` works offline. It returns the configured socket path and local paths to the [protocol reference](../src/computer/reference/protocol.md), AT-SPI definitions and macOS AX reference.
 
-Pi connects on the first call that needs the desktop and disconnects when it finishes responding or you cancel the run. Each main session, subagent and JavaScript job uses its own connections, so several can work at once. They share the desktop’s pointer and keyboard.
+Pi connects on demand. Sessions, subagents and JavaScript jobs have separate connections but share your pointer and keyboard. Ending or cancelling a run closes its connections, not the desktop grant.
 
-### Results
+### Screens and input
 
-- `capture` returns an image and its `view`. With `file: true`, it returns the `path` to the decoded image instead.
-- Other results over Pi’s output limit are saved to a file when called directly. Lists are saved as JSONL.
-- `atspi.subscribe` returns the `path` to a live JSONL file shared by all subscriptions in the run. If the connection breaks, Pi records `{"method":"disconnect"}`. Reconnecting doesn’t restore subscriptions.
+When several screens are shared, specify a `source` from `capabilities` in the capture. To move to a point in a screenshot, pass the capture’s `view` with the input batch. Measure in **`view.pixels`**, the dimensions of the returned image, even for a resized crop. Pi or the model provider may display a smaller copy. A changed layout or sharing session can invalidate the view. See the [capture and input example](../src/computer/reference/protocol.md#input) for the coordinate mapping and platform-specific codes.
 
-Computer deletes these files when the run finishes or is cancelled.
+On GNOME, if **any** display is scaled, the helper refuses absolute moves because the pointer can land in the wrong place. Relative motion, keyboard input and capture remain available if granted. On Plasma 6.8.4, typing a character outside the current keyboard layout can release held keys.
 
-### Accessibility on KDE
+`submitted` counts events handed to the OS, not application responses. The default reply timeout is 30 seconds; `timeoutMs: 0` waits indefinitely. A timeout doesn’t mean the action stopped. An input timeout closes that input connection, so other batches on it may also fail after partial delivery. Held input is released where possible. Pi doesn’t replay events. Other requests use a separate connection and can still take effect after timing out.
 
-KDE and other Qt applications can be missing from accessibility results until accessibility is enabled for the desktop session. `capture` and `input` don’t depend on this setting. Bitter Computer doesn’t change it. To enable it yourself, run this in the desktop session:
+### Accessibility
+
+On Linux, [AT-SPI](../src/computer/reference/protocol.md#accessibility-on-linux) exposes application controls, actions and events. Don’t use its bounds as screen positions on Wayland. Qt applications can be missing when desktop accessibility is off. Capture and input don’t depend on this setting. The helper never changes it. To enable it yourself, run this in the desktop session:
 
 ```sh
 gdbus call --session -d org.a11y.Bus -o /org/a11y/bus -m org.freedesktop.DBus.Properties.Set org.a11y.Status IsEnabled '<true>'
 ```
 
-The setting persists. In a test session with Plasma 6.3 and Qt 6.8, a running Qt application appeared without a restart. This hasn’t been checked on other versions.
+The setting persists. A running Qt application appeared without restarting in a Plasma 6.3 and Qt 6.8 test session.
 
-Don’t use accessibility bounds as screen positions on Wayland. Take positions from a capture.
+On macOS, [AX](../src/computer/reference/ax.md) uses connection-specific element references and screen points, not image pixels. Notifications are per application or element. Neither platform guarantees that an application exposes a particular control or accepts an action.
 
-### Timeouts and partial input
+### Results and retention
 
-The default reply timeout is 30 seconds. Set `timeoutMs` to change it or use `0` to wait indefinitely.
+Computer writes files on the **Pi host**. `file: true` saves a capture as an image with its `view` returned separately, or saves data as JSON (JSONL for lists). Large direct JSON results also go to files. Code Mode can filter structured results before returning them to the model.
 
-If an `input` call times out or is cancelled, Pi closes its input connection. Some events may already have been delivered. Other input calls waiting on that connection fail too. Pi never sends them again. Captures and accessibility calls use a separate connection and continue.
+`atspi.subscribe` and `ax.subscribe` return the path to a shared live JSONL file for the run. A lost connection adds `{"method":"disconnect"}`. Reconnecting doesn’t restore subscriptions.
 
-`submitted` counts events handed to the operating system. It doesn’t confirm that an application reacted.
+Computer deletes its own files when the run ends or is cancelled. **Code Mode’s `image(shot)` also saves a separate temporary image** and reports its path. Computer doesn’t delete that copy or remove images from conversation history.
 
-## Socket path
+## Forwarding over SSH
 
-- **Linux:** `$XDG_RUNTIME_DIR/bitter-computer/control.sock`, using `/run/user/<uid>` if `XDG_RUNTIME_DIR` is unset or empty.
-- **macOS:** `~/Library/Caches/bitter-computer/control.sock`. The macOS helper isn’t supported yet.
+By default, Pi looks for `$XDG_RUNTIME_DIR/bitter-computer/control.sock` on Linux (falling back to `/run/user/<uid>/bitter-computer/control.sock`) or `~/Library/Caches/bitter-computer/control.sock` on macOS.
 
-Set `BITTER_COMPUTER_SOCKET` to use another path. Pi writes result files on the computer running Pi.
+For example, on the **Pi host**, replace `desktop` with the SSH destination and `/run/user/1000` with the desktop user’s actual runtime directory:
+
+```sh
+dir=$(mktemp -d) || exit 1
+echo "$dir/control.sock"
+ssh -N -o ExitOnForwardFailure=yes -L "$dir/control.sock:/run/user/1000/bitter-computer/control.sock" desktop
+```
+
+Keep SSH running. In another terminal on the Pi host, start `BITTER_COMPUTER_SOCKET=/path/printed/above pi` using the printed path. Stop SSH to close the forward. This doesn’t turn off access at the desktop.

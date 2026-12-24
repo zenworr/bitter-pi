@@ -28,13 +28,14 @@ In Pi, call `computer({ method, params?, file?, timeoutMs? })`. `schema`, `file`
   version: string,             // of the helper
   capture: { available: boolean, reason?: string,
     sources?: { source: number, size: [w, h], position?: [x, y] }[] },  // logical units
-  input: { available: boolean, reason?: string, devices?: ("pointer" | "keyboard")[] },
+  input: { available: boolean, reason?: string, devices?: ("pointer" | "keyboard")[],
+    absoluteMotion?: { available: boolean, reason?: string } },         // Linux
   accessibility: { available: boolean, reason?: string, api?: "at-spi2" | "ax",
     IsEnabled?: boolean, ScreenReaderEnabled?: boolean }               // Linux
 }
 ```
 
-It doesn’t capture the screen or inspect applications.
+It doesn’t capture the screen or inspect applications. On Linux, when input is available, `input.absoluteMotion` reports whether moves using a capture’s `view` are available. They require a shared pointer and screen and are unavailable on GNOME if any display is scaled.
 
 ## capture
 
