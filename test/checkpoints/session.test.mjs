@@ -62,6 +62,10 @@ const lookup = {
   parameters: { type: 'object', properties: { slug: { type: 'string' } }, required: ['slug'] },
 };
 
+// Claude Code's payload omits its tools, so record what each request declared.
+const declared = new WeakMap();
+const toolsOf = request => request.tools ?? request.input?.[0].tools ?? declared.get(request);
+
 // Real Pi dispatch, projection, disk, /compact and extension loader. Script only the model transport.
 async function fixture(t, model, options = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'native-test-'));
@@ -119,7 +123,7 @@ async function fixture(t, model, options = {}) {
         }));
       const payload =
         m.provider === 'claude-code'
-          ? { api: m.api, frames: chat.map((message) => ({ message })), tools }
+          ? { api: m.api, frames: chat.map((message) => ({ message })) }
           : m.provider === 'anthropic'
             ? { model: m.id, messages: chat, betas: ['base'], tools }
             : {
@@ -134,6 +138,7 @@ async function fixture(t, model, options = {}) {
       const request = options.wireKey
         ? await anthropicRequest(m, messages, opts, options.wireKey)
         : (await opts.onPayload?.(payload, m)) ?? payload;
+      if (m.provider === 'claude-code') declared.set(request, tools);
       let reply;
       if (request.compaction || request.input?.at(-1).type === 'compaction_trigger') {
         native.push({ request, signal: opts.signal, disableContinuation: opts.disableContinuation });
@@ -307,7 +312,7 @@ for (const model of [codex, claude, anthropic]) {
       assert.deepEqual(getCurrentTools(systems).find((tool) => tool.name === lookup.name), lookup);
     }
     for (const request of f.sent) {
-      assert.deepEqual((request.tools ?? request.input[0].tools).toSorted(), ['history', lookup.name]);
+      assert.deepEqual(toolsOf(request).toSorted(), ['history', lookup.name]);
     }
     assert.deepEqual(f.sm.getBranch()[0].message.toolsAdded, oldTools);
     assert.deepEqual(f.sm.getBranch().find((e) => e.type === 'compaction').systemMessage.toolsAdded, oldTools);
@@ -348,7 +353,7 @@ for (const model of [codex, claude, anthropic]) {
           item,
         );
       } else {
-        assert.deepEqual(wire.tools, ['history']);
+        assert.deepEqual(toolsOf(wire), ['history']);
         assert.deepEqual((wire.frames?.[0].message ?? wire.messages[0]).content[0], block);
         if (model === anthropic) assert.deepEqual(wire.betas, ['base', 'compact-2026-09-04']);
       }
@@ -730,14 +735,16 @@ for (const model of [claude, anthropic]) {
       const session = await f.reopen(model);
       await session.reload();
       await session.prompt('Continue.');
-      assert.deepEqual(f.sent[0].tools.toSorted(), ['history', lookup.name]);
+      assert.deepEqual(toolsOf(f.sent[0]).toSorted(), ['history', lookup.name]);
       assert.match(JSON.stringify(f.sent[0]), /Retained answer/);
       assert.deepEqual(getLatestCompactionEntry(session.sessionManager.getBranch()).details.window.block, saved);
       await session.compact();
       assert.equal(f.native.length, 1);
       for (const request of [f.sent[0], f.native[0].request]) {
         const first = (request.frames?.[0].message ?? request.messages[0]).content[0];
-        if (signed) assert.deepEqual(first, saved);
+        // Pi can't show a chat request's final declarations to extensions.
+        const verified = model !== claude || request.compaction || !tool_changes?.length;
+        if (signed && verified) assert.deepEqual(first, saved);
         else {
           assert.equal(first.type, 'text');
           assert(first.text.includes(saved.content));
@@ -879,6 +886,38 @@ for (const reset of ['none', 'tree', 'reload']) {
     assert(f.session.getActiveToolNames().includes('read'));
     assert.match(JSON.stringify(f.sent.at(-1)), /portable handoff/);
     assert.doesNotMatch(JSON.stringify(f.sent.at(-1)), /signed-test/);
+  });
+}
+
+for (const [name, signed] of [['codemode', true], ['history', false]]) {
+  test(`claude-code: native compaction ${signed ? 'keeps' : 'rejects'} a signed reference to ${signed ? 'visible' : 'hidden'} ${name}`, async t => {
+    const saved = { ...block, tool_changes: [{ type: 'tool_addition', tool: { type: 'tool_reference', name: `mcp__pi__${name}` } }] };
+    const f = await fixture(t, claude, {
+      enabled: false,
+      codeOnly: true,
+      seed(sm) {
+        sm.appendMessage(user('Earlier task'));
+        sm.appendCompaction(saved.content, null, 50000, { native: route(claude), window: { block: structuredClone(saved) } });
+      },
+    });
+    f.session.setActiveToolsByName(['history', 'codemode']);
+    await f.session.prompt('Continue.');
+    await f.session.compact();
+    assert(f.session.getActiveToolNames().includes(name));
+    const chat = f.sent[0], { request: cut } = f.native[0];
+    for (const request of [chat, cut]) assert.deepEqual(declared.get(request), ['codemode']);
+    assert.deepEqual(Object.keys(chat), ['api', 'frames']);
+    assert.deepEqual(Object.keys(cut), ['api', 'frames', 'compaction']);
+    // Without visible declarations, chat always sends the readable text.
+    assert.equal(chat.frames[0].message.content[0].type, 'text');
+    assert.match(chat.frames[0].message.content[0].text, /portable handoff/);
+    const [first] = cut.frames[0].message.content;
+    if (signed) assert.deepEqual(first, saved);
+    else {
+      assert.equal(first.type, 'text');
+      assert.match(first.text, /portable handoff/);
+      assert.doesNotMatch(JSON.stringify(cut), /signed-test|tool_changes/);
+    }
   });
 }
 

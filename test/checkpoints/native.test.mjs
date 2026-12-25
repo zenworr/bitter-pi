@@ -4,7 +4,7 @@ import { calculateCost } from '@earendil-works/pi-ai';
 import { getBuiltinModel } from '@earendil-works/pi-ai/providers/all';
 import { SessionManager } from '@earendil-works/pi-coding-agent';
 import checkpoints from '../../src/checkpoints/index.ts';
-import { checkpoint, compact, deferred, rejected, route } from '../../src/checkpoints/native.ts';
+import { checkpoint, compact, deferred, rejected, restore, route } from '../../src/checkpoints/native.ts';
 
 const anthropic = getBuiltinModel('anthropic', 'claude-opus-5-5');
 const shell = {
@@ -27,6 +27,35 @@ test('a compaction complaint must be an empty failure from the signed block’s 
     { provider: 'other' }, { api: 'other' }, { model: 'other' }, { stopReason: 'stop' },
     { content: [{ type: 'text', text: 'Partial' }] }, { rawStopReason: 'compaction' },
   ]) assert.equal(rejected({ ...reply, ...change }, saved), false);
+});
+
+test('only a Claude Code payload without tools uses the declarations in the sent messages', () => {
+  const claude = { ...anthropic, provider: 'claude-code', api: 'claude-code-stream-json' };
+  const ctx = model => ({ model, modelRegistry: { getRegisteredNativeProvider: () => ({ supportsSignedCompaction: true }) } });
+  const sent = [{ role: 'system', content: '', toolsAdded: [{ name: 'read' }] }];
+  for (const [model, tools, messages, signed] of [
+    [claude, undefined, sent, true],
+    [claude, undefined, undefined, false],
+    [claude, undefined, [...sent, { role: 'system', content: '', toolsRemoved: [{ name: 'read' }] }], false],
+    [claude, [], sent, false],
+    [anthropic, undefined, sent, false],
+    [anthropic, ['read'], undefined, true],
+  ]) {
+    const block = { ...shell, content: 'Summary' };
+    const saved = checkpoint({
+      type: 'compaction', id: 'cut', timestamp: new Date(0).toISOString(), summary: 'Summary',
+      details: { native: route(model), window: { block } },
+    });
+    const message = { role: 'user', content: [{ type: 'text', text: saved.text }] };
+    const payload = {
+      ...(model === claude ? { api: model.api, frames: [{ message }] } : { messages: [message] }),
+      ...(tools && { tools }),
+    };
+    const keys = Object.keys(payload);
+    assert.equal(!!restore(ctx(model), payload, model, saved, messages), signed);
+    assert.equal(message.content[0].type, signed ? 'compaction' : 'text');
+    if (model === claude) assert.deepEqual(Object.keys(payload), keys);
+  }
 });
 
 // Feed raw events alongside the top-level usage Pi exposes on its final message.

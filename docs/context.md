@@ -95,7 +95,7 @@ Checkpoints stops the compaction if you cancel or change the session, branch or 
 
 If a configured fallback model answers a native compaction request, Checkpoints discards its result. With a previous signed checkpoint, Pi can still summarize the saved text. It never uses the signature or encrypted block as a text summary.
 
-The installed Claude Code provider handles signing. If it lacks signed compaction support, Pi uses text summaries.
+The installed Claude Code provider handles signing. If it lacks signed compaction support, Pi uses text summaries. If a signed checkpoint records tool changes, Claude Code chat requests use its readable summary because Pi 1.11 can’t confirm which tools the final request declares. Later compactions can still reuse the signed checkpoint.
 
 ### Switching models
 

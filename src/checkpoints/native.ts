@@ -1,6 +1,7 @@
 import {
   calculateCost,
   contentText,
+  getCurrentTools,
   isContextOverflow,
   isRetryableAssistantError,
   type Api,
@@ -103,8 +104,11 @@ function isUser(item: object): item is User {
 
 // Signed changes must be replayed verbatim. Keep Pi's text if the current
 // loadout cannot substantiate the references, removals or inline definitions.
-function compatible({ tools }: Request, block: Block) {
+function compatible(body: Request, block: Block, messages?: Message[]) {
   if (!block.tool_changes?.length) return true;
+  // Claude Code's payload omits its tools. Only a direct request can supply the
+  // messages they come from: Pi hides chat declarations after every context hook.
+  const tools = body.tools === undefined && messages ? getCurrentTools(messages) : body.tools;
   // Active tools may be callable only through Code Mode. Check the actual declarations.
   if (!Array.isArray(tools)) return false;
   const active = new Set(tools.map(t => typeof t === 'string' ? t : t?.name));
@@ -139,7 +143,7 @@ function outgoing<T>(value: T): T {
 }
 
 // Match Pi's summary, not a user message another extension may have prepended.
-export function restore(ctx: ExtensionContext, payload: unknown, model: Model<Api>, saved: ReturnType<typeof checkpoint>) {
+export function restore(ctx: ExtensionContext, payload: unknown, model: Model<Api>, saved: ReturnType<typeof checkpoint>, sent?: Message[]) {
   if (!saved || saved.disabled || saved.native !== route(model)) return;
   if (!payload || typeof payload !== 'object') return 'item' in saved.window ? false : undefined;
   const body = payload as Request;
@@ -147,8 +151,9 @@ export function restore(ctx: ExtensionContext, payload: unknown, model: Model<Ap
   if (target !== undefined && target !== model.id) return 'item' in saved.window ? false : undefined;
   const { window, text } = saved;
   if ('block' in window) {
+    const claude = model.provider === 'claude-code' && api === model.api;
     const content = (api === model.api ? frames?.[0]?.message : messages?.[0])?.content;
-    if (content?.[0]?.text !== text || !nativeModel(ctx) || !compatible(body, window.block)) return;
+    if (content?.[0]?.text !== text || !nativeModel(ctx) || !compatible(body, window.block, claude ? sent : undefined)) return;
     content[0] = outgoing(window.block);
     if (messages) addCompactionBeta(body);
     return saved;
@@ -369,7 +374,8 @@ export async function compact(
   const allowance = Math.min(2 * keep, DEFAULT_COMPACTION_SETTINGS.keepRecentTokens, Math.floor(model.contextWindow / 10));
   const users = keep > 0 && (model.provider === 'openai' || model.provider === 'openai-codex')
     ? recentUsers(messages, earlier, Math.max(keep, allowance)) : [];
-  const result = await request(pi, op, ctx, model, convertToLlm(prefix), {
+  const sent = convertToLlm(prefix);
+  const result = await request(pi, op, ctx, model, sent, {
     reasoning: ctx.thinkingLevel === 'off' ? undefined : ctx.thinkingLevel,
     sessionId: ctx.sessionManager.getSessionId(),
     onResponse(response) {
@@ -377,7 +383,7 @@ export async function compact(
     },
     onPayload(payload) {
       const body = payload as Request;
-      inserted = restore(ctx, payload, model, previous);
+      inserted = restore(ctx, payload, model, previous, sent);
       if (inserted === false) throw new Error('Couldn’t add the earlier checkpoint to the request');
       if (body.messages) addCompactionBeta(body);
       let requestBody;
