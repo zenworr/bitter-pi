@@ -117,11 +117,15 @@ final class Input {
         var submitted = 0, uncertain = false, posts = 0
 
         /// Let the app handle Off between posts. Task.yield alone can starve the AppKit run loop.
-        func pause() async throws {
+        /// Returns whether it slept.
+        @discardableResult
+        func pause() async throws -> Bool {
             posts += 1
-            if posts % 32 == 0 { try await Task.sleep(nanoseconds: 1_000_000) }
+            let sleeps = posts % 32 == 0
+            if sleeps { try await Task.sleep(nanoseconds: 1_000_000) }
             try Task.checkCancellation()
             try check()
+            return sleeps
         }
 
         do {
@@ -134,14 +138,15 @@ final class Input {
             let geometry = capture.geometry(of: before)
             for event in events {
                 try await pause()
-                // Posting reports nothing back, so a missing permission would look like success.
-                guard allowed() else { throw Failure("macOS does not allow control") }
                 let displays = capture.displays
                 if capture.geometry(of: displays) != geometry, params["view"] != nil || position != nil {
                     // A point from the old layout may be over something else now.
                     position = nil
                     throw Failure("The display layout changed. Capture again.")
                 }
+                // Last, so nothing slow comes between this and posting.
+                // Posting reports nothing back, so a missing permission would look like success.
+                guard allowed() else { throw Failure("macOS does not allow control") }
                 switch event {
                 case let .moveTo(display, x, y):
                     guard let bounds = displays.first(where: { $0.id == display })?.bounds else {
@@ -162,7 +167,9 @@ final class Input {
                     if down != true { try press(.key(code), down: false, owner: owner) }
                 case let .text(text):
                     for character in text {
-                        try await pause()
+                        // Long text can outlast the permission. Checking after each sleep limits what macOS could
+                        // drop unnoticed without asking for every character.
+                        if try await pause(), !allowed() { throw Failure("macOS does not allow control") }
                         uncertain = true
                         try type(character, owner: owner)
                     }

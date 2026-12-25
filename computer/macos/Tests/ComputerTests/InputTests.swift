@@ -173,6 +173,83 @@ final class InputTests: XCTestCase {
         XCTAssertEqual(input.capabilities()["available"] as? Bool, false)
     }
 
+    func testPermissionRemovedDuringTextStopsTypingAndReleases() async throws {
+        var permitted = true
+        input.allowed = { permitted }
+        input.post = { [unowned self] in
+            events.append($0)
+            if events.count == 3 { permitted = false } // Shift, then the first character.
+        }
+        do {
+            try await run([["type": "key", "keycode": 56, "down": true],
+                           ["type": "text", "text": String(repeating: "a", count: 200)], ["type": "key", "keycode": 36]])
+            XCTFail("Reported text macOS would drop")
+        } catch let error as Failure {
+            XCTAssertEqual(error.message, "macOS does not allow control")
+            XCTAssertEqual(error.data["submitted"] as? Int, 1)
+            XCTAssertEqual(error.data["uncertain"] as? Bool, true)
+        }
+        // At most 32 characters, between the Shift press and its release.
+        XCTAssertLessThanOrEqual(events.count, 2 + 2 * 32)
+        XCTAssertEqual(events.last?.getIntegerValueField(.keyboardEventKeycode), 56)
+        XCTAssertFalse(events.last!.flags.contains(.maskShift))
+
+        // The rest is not typed once permission returns.
+        permitted = true
+        events = []
+        input.post = { [unowned self] in events.append($0) }
+        try await run([["type": "key", "keycode": 8]])
+        XCTAssertEqual(events.map { $0.getIntegerValueField(.keyboardEventKeycode) }, [8, 8])
+    }
+
+    func testLongTextDoesNotCheckPermissionForEveryCharacter() async throws {
+        var checks = 0
+        input.allowed = {
+            checks += 1
+            return true
+        }
+        try await run([["type": "text", "text": String(repeating: "a", count: 320)]])
+        XCTAssertEqual(events.count, 640)
+        XCTAssertEqual(checks, 11) // Once for the event and once per 32 posts.
+    }
+
+    func testPermissionRemovedDuringAWaitStopsTheNextEvent() async throws {
+        var checks = 0
+        input.allowed = {
+            checks += 1
+            return checks <= 2 // The press and the wait.
+        }
+        do {
+            try await run([["type": "button", "button": 0, "down": true], ["type": "wait", "ms": 1],
+                           ["type": "text", "text": "a"]])
+            XCTFail("Typed without permission")
+        } catch let error as Failure {
+            XCTAssertEqual(error.data["submitted"] as? Int, 2)
+            XCTAssertEqual(error.data["uncertain"] as? Bool, false)
+        }
+        XCTAssertEqual(types, [.leftMouseDown, .leftMouseUp])
+    }
+
+    func testPermissionIsCheckedAfterReadingDisplays() async throws {
+        var permitted = true, reads = 0
+        input = Input(capture: Capture(session: "now") { [unowned self] in
+            reads += 1
+            if reads == 2 { permitted = false } // Validation reads them first, then the event.
+            return displays
+        })
+        input.allowed = { permitted }
+        input.post = { [unowned self] in events.append($0) }
+        do {
+            try await run([["type": "key", "keycode": 8]])
+            XCTFail("Posted without permission")
+        } catch let error as Failure {
+            XCTAssertEqual(error.data["submitted"] as? Int, 0)
+            XCTAssertEqual(error.data["uncertain"] as? Bool, false)
+        }
+        XCTAssertEqual(reads, 2)
+        XCTAssertEqual(events.count, 0)
+    }
+
     func testHeldInputLastsUntilItsConnectionReleases() async throws {
         try await run([["type": "button", "button": 0, "down": true], ["type": "key", "keycode": 56, "down": true]])
         try await run([["type": "move", "dx": 1, "dy": 1]], owner: b)
