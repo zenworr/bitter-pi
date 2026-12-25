@@ -201,10 +201,20 @@ jobs:
                 gir1.2-gst-plugins-base-1.0 gstreamer1.0-plugins-base gstreamer1.0-pipewire
               make -C computer/kde appimage SOURCE_DATE_EPOCH="$SOURCE_DATE_EPOCH"
             '
-      - name: Computer on macOS (native tests, user installation and packaged app with access off)
+      # Split native checks so the last started phase
+      # is visible even if a hosted runner disappears before uploading logs.
+      - name: Computer on macOS (native tests)
         if: runner.os == 'macOS'
         timeout-minutes: 12
-        run: make -C computer/macos check setup smoke
+        run: make -C computer/macos check
+      - name: Computer on macOS (user installation)
+        if: runner.os == 'macOS'
+        timeout-minutes: 12
+        run: make -C computer/macos setup
+      - name: Computer on macOS (packaged app with access off)
+        if: runner.os == 'macOS'
+        timeout-minutes: 12
+        run: make -C computer/macos smoke
       - name: Browser with Chrome for Testing
         timeout-minutes: 6
         if: runner.os == 'macOS'
