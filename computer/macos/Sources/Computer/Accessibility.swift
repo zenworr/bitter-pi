@@ -367,7 +367,7 @@ struct AXTree {
 }
 
 /// Calls without a ref. macOS can resolve a system-wide element to this process, whatever was in front when
-/// the call began. So choose the application first and ask only that one, never the system-wide element.
+/// the call began. For focus and hit tests, choose the application first and ask only that one.
 @MainActor struct SystemWide {
     let targets: Targets
     let handles: Handles
@@ -379,50 +379,36 @@ struct AXTree {
         return try call.body(element, args, handles, lease)
     }
 
-    private static let attributes = ["AXRole", "AXFocusedApplication", "AXFocusedUIElement"]
-
     func call(_ method: String, _ args: [Any]) async throws -> Any {
         try lease.check()
         switch method {
-        case "AXUIElementCopyAttributeNames":
-            return SystemWide.attributes
+        case "AXUIElementCopyAttributeNames", "AXUIElementCopyActionNames":
+            return try await metadata(method, args)
         case "AXUIElementCopyAttributeValue":
             guard let name = args[0] as? String else { throw Failure("Expected a string") }
-            return try await value(name)
-        case "AXUIElementCopyMultipleAttributeValues":
-            guard let names = args[0] as? [String] else { throw Failure("Expected an array of strings") }
-            var values: [String: Any] = [:]
-            for name in names where values[name] == nil {
-                do {
-                    values[name] = try await value(name)
-                } catch let error as Failure {
-                    // As in a native bulk read, an AX error fills only its own place.
-                    guard let code = error.data["code"] as? Int else { throw error }
-                    values[name] = ["AXError": code]
-                }
+            switch name {
+            case "AXRole", "AXRoleDescription":
+                return try await metadata(method, args)
+            case "AXFocusedApplication":
+                guard let pid = frontmost(), pid > 0 else { throw failure(.noValue) }
+                return handles.encode(AXUIElementCreateApplication(pid))
+            case "AXFocusedUIElement":
+                return try await choose(frontmost(), method, args, "it is the frontmost application")
+            default:
+                throw failure(.attributeUnsupported)
             }
-            return names.map { json(values[$0]) }
         case "AXUIElementCopyElementAtPosition":
             guard let x = args[0] as? Double, let y = args[1] as? Double else { throw Failure("Expected two numbers") }
             return try await choose(owner(x, y), method, args, "its window is at that point")
         default:
-            throw Failure("\(method) needs a ref. Without one, only \(SystemWide.attributes.joined(separator: ", ")) "
-                + "and AXUIElementCopyElementAtPosition are available.")
+            throw Failure("\(method) needs a ref. Use an application or element from ax.applications or ax.tree.")
         }
     }
 
-    private func value(_ name: String) async throws -> Any {
-        switch name {
-        case "AXRole":
-            return "AXSystemWide"
-        case "AXFocusedApplication":
-            guard let pid = frontmost(), pid > 0 else { throw failure(.noValue) }
-            return handles.encode(AXUIElementCreateApplication(pid))
-        case "AXFocusedUIElement":
-            return try await choose(frontmost(), "AXUIElementCopyAttributeValue", [name], "it is the frontmost application")
-        default:
-            throw failure(.attributeUnsupported)
-        }
+    /// Only metadata of the system-wide element itself. Never ask it to look up another element.
+    private nonisolated func metadata(_ method: String, _ args: [Any]) async throws -> Any {
+        try lease.check()
+        return try AXCall.all[method]!.body(AXUIElementCreateSystemWide(), args, handles, lease)
     }
 
     private func choose(_ pid: pid_t?, _ method: String, _ args: [Any], _ reason: String) async throws -> Any {

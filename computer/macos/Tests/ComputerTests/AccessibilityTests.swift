@@ -383,18 +383,15 @@ final class AccessibilityTests: XCTestCase {
             asked.append(method)
             return "found"
         }
-        let names: [Any] = [["AXFocusedUIElement", "AXTitle", "AXFocusedApplication", "AXRole", "AXFocusedUIElement"]]
-        let values = try await system.call("AXUIElementCopyMultipleAttributeValues", names) as? [Any]
-        XCTAssertEqual(values?.count, 5)
-        XCTAssertEqual(values?[0] as? String, "found")
-        XCTAssertEqual(values?[1] as? [String: Int], ["AXError": Int(AXError.attributeUnsupported.rawValue)])
-        XCTAssertEqual(values?[2] as? [String: String], ["AXUIElement": handles.ref(element(other))])
-        XCTAssertEqual(values?[3] as? String, "AXSystemWide")
-        XCTAssertEqual(values?[4] as? String, "found")
+        let app = try await system.call("AXUIElementCopyAttributeValue", ["AXFocusedApplication"])
+        XCTAssertEqual(app as? [String: String], ["AXUIElement": handles.ref(element(other))])
+        let focused = try await system.call("AXUIElementCopyAttributeValue", ["AXFocusedUIElement"])
+        XCTAssertEqual(focused as? String, "found")
         let hit = try await system.call("AXUIElementCopyElementAtPosition", [1.0, 2.0])
         XCTAssertEqual(hit as? String, "found")
         XCTAssertEqual(asked, ["AXUIElementCopyAttributeValue", "AXUIElementCopyElementAtPosition"])
         for (method, args) in [
+            ("AXUIElementCopyMultipleAttributeValues", [["AXRole", "AXFocusedUIElement"]]),
             ("AXUIElementCopyElementAtPosition", [5.0, 5.0]), ("AXUIElementPerformAction", ["AXPress"]),
             ("AXUIElementSetAttributeValue", ["AXFocusedUIElement", 1]), ("AXUIElementCopyAttributeValue", ["AXTitle"]),
         ] as [(String, [Any])] {
@@ -416,7 +413,6 @@ final class AccessibilityTests: XCTestCase {
         }
         for (method, args) in [
             ("AXUIElementCopyAttributeValue", ["AXFocusedUIElement"]),
-            ("AXUIElementCopyMultipleAttributeValues", [["AXRole", "AXFocusedUIElement"]]),
             ("AXUIElementCopyElementAtPosition", [1.0, 2.0]),
         ] as [(String, [Any])] {
             do {
