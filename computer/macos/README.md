@@ -1,12 +1,12 @@
 # Bitter Computer for macOS
 
-**Experimental, source only.** `/computer` builds the app on your Mac. There’s no ZIP to download. This menu bar app lets Pi see and control your Mac. It’s designed for macOS 14 and later on Apple Silicon and Intel, but isn’t ready for everyday use. Don’t publish a ZIP until the [checks below](#before-distribution) pass on real Macs.
+**Experimental, source only.** `/computer` builds the app on your Mac. There’s no ZIP to download. This menu bar app lets Pi see and control your Mac. It’s designed for macOS 14 and later on Apple Silicon and Intel, but isn’t ready for everyday use. Don’t publish a ZIP until the [checks below](#before-distributing-a-zip) pass on real Macs.
 
 **While access is on, any program that can connect to Bitter Computer, even over SSH, can use the permissions you give the app.** These can include screenshots of every display, mouse and keyboard control, and reading text or using controls in other apps. Screenshots and app data sent to a model may leave this Mac and stay in chat history. See [Computer](../../docs/computer.md) for Pi setup and how long files are kept.
 
 ## Install
 
-Run `/computer` in Pi on the Mac. The first run builds the app on your Mac, installs it in `~/Applications` and asks macOS to open it. Allow several minutes. A timer shows that setup is still running. The build needs Apple’s Command Line Tools. If they’re missing, run `xcode-select --install`. Bitter Pi doesn’t download anything for this build. Access stays **Off** until you turn it on in the app.
+Run `/computer` in Pi on the Mac. The first run builds the app on your Mac, installs it in `~/Applications` and asks macOS to open it. Allow several minutes. You can keep using Pi while the build timer runs. The build needs Apple’s Command Line Tools. If they’re missing, run `xcode-select --install`. Bitter Pi doesn’t download anything for this build. Access stays **Off** until you turn it on in the app.
 
 After a package update, the next `/computer` replaces the app only if its source code changed. If the app is running, choose **Quit** in the Bitter Computer window, then run `/computer` again to update it. macOS permissions apply to one exact build. After an update, remove the old Bitter Computer entries in **System Settings → Privacy & Security** and allow the permissions again.
 
@@ -27,7 +27,7 @@ make -C computer/macos zip
 
 `make -C computer/macos setup` builds from a read-only copy of the npm package, then installs, updates and removes the app in a temporary home. It doesn’t open the app or touch your own copy.
 
-On hosted macOS 26 machines, one Apple Silicon and one Intel, all 50 offline tests, the packaging checks and the startup check passed. These runs didn’t turn on Desktop access or install a downloaded copy.
+Hosted macOS 26 checks on Apple Silicon and Intel cover offline tests, packaging and startup. They don’t turn on Desktop access or install a downloaded copy.
 
 On one Intel Mac running macOS Sequoia, the installer took 4 min 36 s on the first run and 2 min 40 s in a separate clean build. The first screenshot succeeded, but an [extra macOS dialog](../../docs/computer.md#macos-asks-about-the-private-window-picker) took focus until the owner chose **Allow**. This doesn’t cover the ZIP, Apple Silicon or macOS 27.
 
@@ -49,11 +49,11 @@ Desktop access and macOS permissions are separate. Agents can connect only while
 - Locking the Mac, putting it to sleep or switching users is intended to disconnect agents and pause access. When you return, access can resume if time remains and the permissions are still allowed. Time spent locked or asleep counts toward the limit.
 - **Quit** disconnects agents but keeps the saved access file. Reopening the same build can resume access if time remains or you chose **Indefinitely**. To prevent this, turn off Desktop access before quitting. The app doesn’t start at login. After the app changes, turn on Desktop access again. macOS may also ask for its permissions again.
 
-**Lock detection is unverified.** The app relies on undocumented session state and lock notifications. It refuses access if `CGSessionCopyCurrentDictionary()` returns no session or `kCGSSessionOnConsoleKey` isn’t true. It treats a missing `CGSSessionScreenIsLocked` key or a value of `false` as unlocked. Any other value blocks access. If macOS stops supplying that key while locked, the check could miss a lock. Turn off Desktop access before leaving the Mac unattended.
+**Lock detection is unverified.** The app relies on undocumented session state and lock notifications. It refuses access if `CGSessionCopyCurrentDictionary()` returns no session or `kCGSSessionOnConsoleKey` isn’t true. It treats a missing `CGSSessionScreenIsLocked` key or a value of `false` as unlocked. Any other value blocks access. A lock notification also pauses access until an unlock notification arrives, even across wake or a user switch. If the unlock notification is missed, quit and reopen the app after unlocking. If both the lock notification and the key are missing, the app can miss a lock. Turn off Desktop access before leaving the Mac unattended.
 
 The saved access file is `~/Library/Application Support/bitter-computer/grant`. The [socket](../../src/computer/reference/protocol.md) is `~/Library/Caches/bitter-computer/control.sock`.
 
-## Before distribution
+## Before distributing a ZIP
 
 Test all of the following on both Apple Silicon and Intel:
 

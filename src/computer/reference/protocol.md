@@ -13,7 +13,7 @@ One JSON object per line over a Unix socket. The socket exists only while access
 
 The first request on a connection can include a top-level `client: { id, session?, name?, project?, host? }` for the live list. Use a random lowercase UUIDv4 per run, shared by its connections, and an optional random eight-character lowercase hex session alias. Labels are display hints, not credentials. Omit private details and paths.
 
-A malformed request gets an error without an `id`, then the connection closes. Turning access off, expiry, locking, sleep and losing an operating system permission also close every connection. Access can be enabled only at the desktop.
+A malformed request gets an error without an `id`, then the connection closes. Every connection closes when access is turned off or expires, or when the helper detects a locked screen, sleep or a lost system permission. Access can be enabled only at the desktop.
 
 In Pi, call `computer({ method, params?, file?, timeoutMs? })`. `schema`, `file`, `timeoutMs` and result files are Pi features, not socket messages. Saved trees use JSONL, captures use image files, and other values use JSON, including arrays.
 

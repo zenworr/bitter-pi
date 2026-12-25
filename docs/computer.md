@@ -26,7 +26,7 @@ Setup checks dependencies before installing or updating and if opening fails. It
 
 ### macOS (experimental)
 
-You need macOS 14 or later. The first run builds [Bitter Computer](../computer/macos/README.md) from source and installs it in `~/Applications`. Allow several minutes: the first installation took 4 min 36 s on a 2018 Intel MacBook Pro running macOS Sequoia. A timer shows that setup is still running. If setup says Apple’s Command Line Tools are missing, run `xcode-select --install` in a terminal on the Mac.
+You need macOS 14 or later. The first run builds [Bitter Computer](../computer/macos/README.md) from source and installs it in `~/Applications`. Allow several minutes: the first installation took 4 min 36 s on a 2018 Intel MacBook Pro running macOS Sequoia. Pi shows elapsed time while it builds. You can keep using Pi. If setup says Apple’s Command Line Tools are missing, run `xcode-select --install` in a terminal on the Mac.
 
 The app is signed locally, not notarized, and there’s no ZIP to download. Lock detection is **unverified**, so turn **Desktop access** off before leaving a test session unattended.
 
@@ -123,7 +123,7 @@ Turn **Desktop access** off in Bitter Computer. Everyone also disconnects when t
 ### If access pauses or won’t stay off
 
 - **The time limit was reached:** Choose a duration and turn **Desktop access** on again.
-- **The computer locked or went to sleep:** Clients are disconnected when the app detects this. If Bitter Computer shows **Reconnect**, click it to resume with the time you have left. GNOME can end sharing when it locks. If so, turn **Desktop access** on again after unlocking.
+- **The computer locked or went to sleep:** Clients are disconnected when the app detects this. If Bitter Computer shows **Reconnect**, click it to resume with the time you have left. On a Mac that still says **Locked** after you unlock it, quit and reopen Bitter Computer. GNOME can end sharing when it locks. If so, turn **Desktop access** on again after unlocking.
 - **Displays changed on Linux:** This can also disconnect clients. The helper tries to resume if the desktop allows it. KDE or GNOME may show its sharing dialog again.
 - **Bitter Computer can’t remove the saved setting:** Access may turn on again. Choose **Quit** in the app and delete the saved file before reopening it:
   - **Linux:** `~/.local/state/bitter-computer/grant`, or `$XDG_STATE_HOME/bitter-computer/grant` if `XDG_STATE_HOME` is set
