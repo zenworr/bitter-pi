@@ -16,9 +16,9 @@ RUNTIME_SHA256 = 2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260
 check:
 	mkdir -p $(OUT)
 	python3 -I -c 'import json; print(json.load(open("../../package.json"))["version"])' > $(OUT)/VERSION
-	tar chf - --sort=name --hard-dereference --owner=0 --group=0 --numeric-owner --mode=u+rw,go+r,go-w \
+	tar chf $(ARCHIVE) -I 'gzip -n' --sort=name --hard-dereference --owner=0 --group=0 --numeric-owner --mode=u+rw,go+r,go-w \
 	  --mtime=@$(SOURCE_DATE_EPOCH) --exclude=__pycache__ AppDir \
-	  -C $(OUT) --transform='s,^VERSION$$,AppDir/VERSION,' VERSION | gzip -n > $(ARCHIVE)
+	  -C $(OUT) --transform='s,^VERSION$$,AppDir/VERSION,' VERSION
 	set -e; dir=$$(mktemp -d); trap 'rm -rf "$$dir"' EXIT; \
 	  tar xzf $(ARCHIVE) -C "$$dir"; \
 	  test -x "$$dir/AppDir/AppRun"; \

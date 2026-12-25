@@ -192,8 +192,8 @@ jobs:
         if: runner.os == 'Linux'
         timeout-minutes: 8
         run: |
-          git archive HEAD computer/kde src/browser/extension/icons src/computer/reference licenses/at-spi2-core.txt LICENSE package.json |
-            docker run --rm -i -w /build -e SOURCE_DATE_EPOCH="$(git log -1 --format=%ct -- computer/kde/AppDir src/browser/extension/icons src/computer/reference/atspi licenses/at-spi2-core.txt package.json)" debian:trixie-slim bash -euc '
+          git archive HEAD computer/kde src/browser/extension/icons src/browser/extension/bitter-pi.svg src/computer/reference licenses/at-spi2-core.txt LICENSE package.json |
+            docker run --rm -i -w /build -e SOURCE_DATE_EPOCH="$(git log -1 --format=%ct -- computer/kde/AppDir src/browser/extension/icons src/browser/extension/bitter-pi.svg src/computer/reference/atspi licenses/at-spi2-core.txt package.json)" debian:trixie-slim bash -euc '
               tar xf -
               apt-get update -qq
               apt-get install -y --no-install-recommends make curl ca-certificates file \
