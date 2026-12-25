@@ -61,7 +61,7 @@ Add `--help` after a command to see its options.
 
 ## Updating
 
-Let running subagents and jobs finish and save any job logs you need. Restarting Pi stops that work and clears the logs. Turn off access before updating a helper if you don’t want it to resume automatically.
+Let subagents and jobs finish, save any job logs you need, then **quit Pi before updating**. A running session can mix old and new code and fail to start agents or jobs. Quitting clears job logs. Turn off access before updating a helper if you don’t want it to resume automatically.
 
 1. In a terminal on each machine where you installed Bitter Pi, run:
 
@@ -69,7 +69,7 @@ Let running subagents and jobs finish and save any job logs you need. Restarting
    pi update git:github.com/zenworr/bitter-pi
    ```
 
-2. Restart Pi to make sure all changes take effect. Don’t rely on `/reload`.
+2. Start Pi again. Don’t rely on `/reload` to switch versions.
 3. Update the helpers you use on the desktop:
    - **[Bitter Computer](computer.md#updating-and-removing):** Choose **Quit** in the app, then run `/computer` in Pi on the desktop.
    - **[Bitter Browser](browser.md#updating-and-removing):** Run `/browser` in Pi on the desktop. Then open `chrome://extensions` in the browser and click **Reload** for Bitter Browser.

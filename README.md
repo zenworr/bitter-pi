@@ -186,7 +186,7 @@ Start Pi with `pi --tools +codemode` or [enable Code Mode by default](docs/setup
 
 ## Updating and removing
 
-After [updating Bitter Pi](docs/setup.md#updating), restart Pi to make sure all changes take effect. Update any desktop helpers separately.
+Let agents and jobs finish, quit Pi, then [update Bitter Pi](docs/setup.md#updating) and start it again. Update any desktop helpers separately.
 
 [Removing Bitter Pi](docs/setup.md#removing) doesn’t remove desktop helpers or turn off access. Turn off access in each helper.
 
