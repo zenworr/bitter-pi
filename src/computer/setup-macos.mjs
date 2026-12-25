@@ -27,7 +27,7 @@ function sourceDigest() {
  * @param {(message: string) => void} [progress]
  * @returns {Promise<string>}
  */
-export async function macSetup(action, run = system, progress = message => { if (process.stderr.isTTY) console.error(message); }) {
+export async function macSetup(action, run = system, progress) {
   const home = realpathSync(homedir());
   const applications = join(home, 'Applications');
   const app = join(applications, 'Bitter Computer.app');
@@ -71,17 +71,31 @@ export async function macSetup(action, run = system, progress = message => { if 
     throw Error('To build Bitter Computer on this Mac, install Apple’s Command Line Tools. Run xcode-select --install in Terminal, then run setup again.');
   }
 
-  progress('Building Bitter Computer on this Mac. This can take a few minutes…');
   mkdirSync(applications, { recursive: true });
   // On the same volume as the app, so replacing it is a rename.
   const stage = mkdtempSync(join(applications, '.bitter-computer-'));
+  const terminal = !progress && process.stderr.isTTY;
+  if (terminal) progress = message => { process.stderr.write(`\r\x1b[2K${message}`); };
+  const start = performance.now();
+  const elapsed = () => {
+    const seconds = Math.floor((performance.now() - start) / 1000);
+    return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
+  };
+  const frames = '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏';
+  let frame = 0;
+  const tick = () => progress?.(`${frames[frame++ % frames.length]} Building Bitter Computer… ${elapsed()}`);
   try {
+    tick();
+    const timer = progress && setInterval(tick, 500);
     try {
       await run('/usr/bin/make', ['-C', join(root, 'computer/macos'), 'app', `OUT=${stage}`, 'ARCHS=', `SOURCE=${source}`]);
     } catch (e) {
       const { message, stdout = '', stderr = '' } = /** @type {Error & { stdout?: string, stderr?: string }} */ (e);
       throw Error(`Can’t build Bitter Computer.\n${`${stdout}\n${stderr}`.trim().slice(-4000) || message}`);
+    } finally {
+      clearInterval(timer);
     }
+    progress?.(`Installing Bitter Computer… ${elapsed()}`);
     const next = join(stage, 'Bitter Computer.app');
     await run('/usr/bin/codesign', ['--verify', '--strict', next]);
     // Someone may have opened a copy during the build.
@@ -90,10 +104,12 @@ export async function macSetup(action, run = system, progress = message => { if 
       throw Error('Another copy of Bitter Computer was opened during the build. Choose Quit in that copy, then run setup again.');
     }
     replace(app, stage, installed);
+    progress?.(`Opening Bitter Computer… ${elapsed()}`);
+    await run('/usr/bin/open', [app]);
   } finally {
     rmSync(stage, { recursive: true, force: true });
+    if (terminal) process.stderr.write('\r\x1b[2K');
   }
-  await run('/usr/bin/open', [app]);
   const steps = [
     ...(installed ? [`macOS permissions may not carry over.
    Open System Settings → Privacy & Security.
@@ -106,6 +122,6 @@ export async function macSetup(action, run = system, progress = message => { if 
    With Desktop access switched on, permissions can take effect immediately.`,
     'To start sharing, choose a duration and turn on Desktop access.',
   ];
-  return `Bitter Computer is ${installed ? 'updated' : 'installed'}. Asked macOS to open it.\n\n`
+  return `Bitter Computer is ${installed ? 'updated' : 'installed'} in ${elapsed()}. Asked macOS to open it.\n\n`
     + steps.map((step, i) => `${i + 1}. ${step}`).join('\n\n');
 }

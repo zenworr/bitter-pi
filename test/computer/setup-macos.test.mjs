@@ -52,7 +52,7 @@ function mac(t) {
 
 test('install, reopen without a rebuild and uninstall', async t => {
   const { home, app, state, fake, setup, grant, source } = mac(t);
-  assert.match(await setup('open'), /installed\. Asked macOS to open/);
+  assert.match(await setup('open'), /installed in \d+s\. Asked macOS to open/);
   assert.match(source(), /^[0-9a-f]{64}$/);
   assert(fake.calls.indexOf('codesign') < fake.calls.indexOf('open'));
   assert.deepEqual(readdirSync(join(home, 'Applications')), ['Bitter Computer.app']);
@@ -60,7 +60,7 @@ test('install, reopen without a rebuild and uninstall', async t => {
   grant();
   assert.equal(await setup('open'), 'Asked macOS to open Bitter Computer.\nCheck Desktop access in the app to see whether sharing is on.');
   assert(!fake.calls.includes('make'));
-  assert.equal(fake.progress.length, 1);
+  assert.deepEqual(fake.progress.map(line => line.split('…')[0]), ['⠋ Building Bitter Computer', 'Installing Bitter Computer', 'Opening Bitter Computer']);
 
   await assert.rejects(setup('uninstall'), /Choose Quit in Bitter Computer/);
   assert(existsSync(app) && existsSync(join(state, 'grant')));
@@ -88,13 +88,13 @@ test('a saved grant without a running app does not block install or update', asy
 
   fake.running = false;
   fake.during = undefined;
-  assert.match(await setup('open'), /updated\. Asked macOS to open.*Remove old Bitter Computer entries before approving the new app.*read app text, click and type.*take effect immediately/s);
+  assert.match(await setup('open'), /updated in \d+s\. Asked macOS to open.*Remove old Bitter Computer entries before approving the new app.*read app text, click and type.*take effect immediately/s);
   assert.notEqual(source(), 'old');
   fake.running = false;
   rmSync(app, { recursive: true });
   assert.match(await setup('uninstall'), /Bitter Pi couldn’t find its copy of Bitter Computer/);
   assert(existsSync(join(state, 'grant')));
-  assert.match(await setup('open'), /installed\. Asked macOS to open/);
+  assert.match(await setup('open'), /installed in \d+s\. Asked macOS to open/);
 });
 
 test('a failed build or signature check leaves the old app alone', async t => {
@@ -133,4 +133,22 @@ test('copies from elsewhere are left alone', async t => {
     assert(existsSync(app));
   }
   assert(existsSync(target));
+});
+
+
+test('build status advances while waiting and stops on success or error', async t => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const { fake, setup } = mac(t);
+  fake.during = () => t.mock.timers.tick(1000);
+  fake.fail = 'make';
+  await assert.rejects(setup('open'), /real reason/);
+  t.mock.timers.tick(1500);
+  assert.equal(fake.progress.length, 1);
+  fake.progress.length = 0;
+  fake.fail = undefined;
+  await setup('open');
+  t.mock.timers.tick(1500);
+  assert.equal(fake.progress.length, 5);
+  assert.match(fake.progress[1], /^⠙ Building Bitter Computer… /);
+  assert.match(fake.progress.at(-1), /Opening/);
 });
