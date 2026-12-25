@@ -492,6 +492,28 @@ it('rejects a virtual route overriding pinned thinking before a physical request
   expect(t.faux.state.callCount).toBe(0);
 });
 
+it.each([
+  { selection: 'pinned', level: 'high', accepted: true },
+  { selection: 'pinned', level: 'low', accepted: false },
+  { selection: 'inherited', level: 'high', accepted: true },
+  { selection: 'inherited', level: 'low', accepted: false },
+] as const)('checks the physical effort behind a $selection router without levels: high pin, $level route', async ({ selection, level, accepted }) => {
+  const t = await setup(), runtime = t.parent.modelRuntime;
+  const model = runtime.getPhysicalModel('faux', 'reviewer')!;
+  runtime.registerVirtualModel({ provider: 'faux', id: 'router', name: 'Router', route: () => ({ model, thinkingLevel: level }) });
+  if (selection === 'inherited') await t.parent.setModel(runtime.getModel('faux', 'router')!);
+  t.profile('audit', `${selection === 'pinned' ? 'model: faux/router\n' : ''}thinking: high\nextensions: false`);
+  const requests: unknown[] = [];
+  t.faux.setResponses([(_, options, _state, physical) => {
+    requests.push([physical.id, options?.reasoning]);
+    return fauxAssistantMessage('routed');
+  }]);
+  const result = await runAgent(t.parent, { subagent_type: 'audit', prompt: 'task', description: 'task' });
+  expect(result).toMatchObject(accepted ? { state: 'completed', result: 'routed', model: 'faux/router' }
+    : { state: 'error', error: expect.stringContaining('routed to a different thinking level') });
+  expect(requests).toEqual(accepted ? [['reviewer', 'high']] : []);
+});
+
 it('uses the physical context window behind a virtual selection', async () => {
   const t = await setup(), current = trackJobs();
   const model = t.parent.modelRuntime.getPhysicalModel('faux', 'reviewer')!;

@@ -212,11 +212,14 @@ function guardRequests(session: AgentSession, job: Job, reply: Hooks['reply']) {
     if (!matches(session.model)) throw Error('Agent model changed from the one selected for this run.');
     const effort = pin && clampThinkingLevel(session.model ?? request.model, pin);
     if (effort && session.thinkingLevel !== effort) throw Error('Agent thinking level changed from the one set in its profile.');
+    const virtual = session.model?.api === 'pi-virtual';
     const update = await prepare?.(request, signal);
     const model = update?.model ?? request.model;
     if (expected?.api !== 'pi-virtual' && !matches(model))
       throw Error('Agent request routed to a different model.');
-    if (effort && (update?.thinkingLevel ?? request.thinkingLevel) !== clampThinkingLevel(model, effort))
+    const level = update?.thinkingLevel ?? request.thinkingLevel;
+    // A virtual model's own levels can clamp the pin, even to off. Its router may still honor the original.
+    if (effort && level !== clampThinkingLevel(model, effort) && !(virtual && level === clampThinkingLevel(model, pin)))
       throw Error('Agent request routed to a different thinking level.');
     return update || undefined;
   };
