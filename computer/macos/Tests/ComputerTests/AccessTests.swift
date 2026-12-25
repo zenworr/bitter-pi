@@ -392,6 +392,7 @@ private final class Peer: @unchecked Sendable {
         // Exercise real ownership through the socket, but never post desktop events.
         let input = Input(capture: Capture(session: "now") { [] })
         input.allowed = { true }
+        input.blocked = { nil }
         input.post = { _ in }
         input.cursor = { .zero }
         session.input = input

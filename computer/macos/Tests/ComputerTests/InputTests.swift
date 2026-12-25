@@ -24,6 +24,7 @@ final class InputTests: XCTestCase {
         }
         input = Input(capture: capture)
         input.allowed = { true }
+        input.blocked = { nil }
         input.post = { [unowned self] in events.append($0) }
         input.cursor = { CGPoint(x: 10, y: 20) }
     }
@@ -173,6 +174,51 @@ final class InputTests: XCTestCase {
         XCTAssertEqual(input.capabilities()["available"] as? Bool, false)
     }
 
+    func testLockSnapshotAfterWaitStopsInputAndReleasesButton() async throws {
+        var snapshots = 0
+        input.blocked = {
+            snapshots += 1
+            return snapshots == 1 ? nil : "Locked"
+        }
+        do {
+            try await run([["type": "button", "button": 0, "down": true], ["type": "wait", "ms": 1],
+                           ["type": "text", "text": "a"]])
+            XCTFail("Typed on a locked desktop")
+        } catch let error as Failure {
+            XCTAssertEqual(error.message, "Locked")
+            XCTAssertEqual(error.data["submitted"] as? Int, 2)
+            XCTAssertEqual(error.data["uncertain"] as? Bool, false)
+        }
+        XCTAssertEqual(types, [.leftMouseDown, .leftMouseUp])
+        XCTAssertEqual(snapshots, 2)
+    }
+
+    func testLockSnapshotBeforeFirstPostAndDuringLongText() async throws {
+        var snapshots = 0
+        input.blocked = {
+            snapshots += 1
+            return snapshots == 1 ? nil : "Locked"
+        }
+        for _ in 0..<2 {
+            do {
+                try await run([["type": "text", "text": String(repeating: "a", count: 100)]])
+                XCTFail("Typed on a locked desktop")
+            } catch let error as Failure {
+                XCTAssertEqual(error.message, "Locked")
+                XCTAssertEqual(error.data["submitted"] as? Int, 0)
+                XCTAssertEqual(error.data["uncertain"] as? Bool, !events.isEmpty)
+            }
+            if snapshots == 2 {
+                XCTAssertGreaterThan(events.count, 0)
+                XCTAssertLessThanOrEqual(events.count, 64)
+            } else {
+                XCTAssertEqual(events.count, 0)
+            }
+            events = []
+        }
+        XCTAssertEqual(snapshots, 3)
+    }
+
     func testPermissionRemovedDuringTextStopsTypingAndReleases() async throws {
         var permitted = true
         input.allowed = { permitted }
@@ -238,6 +284,7 @@ final class InputTests: XCTestCase {
             return displays
         })
         input.allowed = { permitted }
+        input.blocked = { nil }
         input.post = { [unowned self] in events.append($0) }
         do {
             try await run([["type": "key", "keycode": 8]])

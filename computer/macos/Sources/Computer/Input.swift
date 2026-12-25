@@ -35,6 +35,7 @@ final class Input {
     private var click = (button: -1, count: 0, time: 0.0, point: CGPoint.zero)
     /// Replaced by tests. The permission check never prompts.
     var allowed: () -> Bool = { CGPreflightPostEventAccess() }
+    var blocked: () -> String? = { Desktop.blocked() }
     var post: (CGEvent) -> Void = { $0.post(tap: .cghidEventTap) }
     var cursor: () -> CGPoint = { CGEvent(source: nil)?.location ?? .zero }
 
@@ -115,6 +116,7 @@ final class Input {
         position = nil
         defer { position = nil }
         var submitted = 0, uncertain = false, posts = 0
+        var needsSnapshot = false
 
         /// Let the app handle Off between posts. Task.yield alone can starve the AppKit run loop.
         /// Returns whether it slept.
@@ -125,6 +127,12 @@ final class Input {
             if sleeps { try await Task.sleep(nanoseconds: 1_000_000) }
             try Task.checkCancellation()
             try check()
+            // The desktop may have locked without a notification. Read its state after waiting,
+            // not for every character in a long text event.
+            if sleeps || needsSnapshot {
+                if let reason = blocked() { throw Failure(reason) }
+                needsSnapshot = false
+            }
             return sleeps
         }
 
@@ -136,6 +144,7 @@ final class Input {
             let events = try parse(params["events"], view: params["view"], displays: before)
             try rejectConflicts(events, owner: owner)
             let geometry = capture.geometry(of: before)
+            needsSnapshot = true // The batch may have waited in the queue or taken time to validate.
             for event in events {
                 try await pause()
                 let displays = capture.displays
@@ -181,6 +190,7 @@ final class Input {
                     send(event)
                 case let .wait(milliseconds):
                     try await Task.sleep(nanoseconds: UInt64(milliseconds * 1_000_000))
+                    needsSnapshot = true
                 }
                 submitted += 1
                 uncertain = false
