@@ -187,7 +187,8 @@ private func prepare(_ fd: Int32) {
             // Permission, deadline or lock state may have changed during the request.
             try check(.all)
         } catch {
-            guard active, tasks[key] != nil else { return }
+            // The failure may be the first sign of a removed permission. If so, end access instead of replying.
+            guard active, tasks[key] != nil, (try? check(.all)) != nil else { return }
             var fields = (error as? Failure)?.data ?? [:]
             fields["message"] = error is CancellationError ? "Cancelled" : error.localizedDescription
             data = (try? Client.encode(["id": request.id, "error": fields]))

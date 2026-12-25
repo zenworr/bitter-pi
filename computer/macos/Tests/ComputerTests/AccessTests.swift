@@ -170,36 +170,45 @@ private final class Peer: @unchecked Sendable {
         XCTAssertEqual(access.status, "Off")
     }
 
-    func testLockNoticedDuringInputStopsEveryClient() async throws {
-        let access = makeAccess()
-        access.enable(until: nil)
-        defer { access.stop("Off") }
-        let session = try XCTUnwrap(sessions.last)
-        let input = Input(capture: Capture(session: "now") { [] })
-        input.allowed = { true }
-        input.cursor = { .zero }
-        var events: [CGEventType] = []
-        input.post = { [unowned self] event in
-            events.append(event.type)
-            if event.type == .rightMouseDown { self.blocked = "Locked" } // No notification.
+    func testLockOrRemovedPermissionNoticedDuringInputStopsEveryClient() async throws {
+        for removed in [false, true] {
+            let access = makeAccess()
+            access.enable(until: nil)
+            defer { access.stop("Off") }
+            let session = try XCTUnwrap(sessions.last)
+            let input = Input(capture: Capture(session: "now") { [] })
+            input.allowed = { [unowned self] in self.granted.contains(.input) }
+            input.cursor = { .zero }
+            var events: [CGEventType] = []
+            input.post = { [unowned self] event in
+                events.append(event.type)
+                guard event.type == .rightMouseDown else { return }
+                // Neither sends a notification.
+                if removed { self.granted.remove(.input) } else { self.blocked = "Locked" }
+            }
+            session.input = input
+            let first = try Peer(socket.path), second = try Peer(socket.path)
+            await first.send(#"{"id":1,"method":"input","params":{"events":[{"type":"button","button":0,"down":true}]}}"# + "\n")
+            let held = try await first.next()
+            XCTAssertNotNil(held?["result"])
+            await second.send(#"{"id":1,"method":"input","params":{"events":[{"type":"button","button":1,"down":true},{"type":"wait","ms":1},{"type":"key","keycode":8}]}}"# + "\n")
+            let reply = try await second.next()
+            XCTAssertNil(reply)
+            // Restored before the watchdog could notice. Access must already be off.
+            blocked = nil
+            granted.insert(.input)
+            XCTAssertFalse(access.on)
+            let idle = try await first.next()
+            XCTAssertNil(idle)
+            XCTAssertFalse(exists(socket))
+            XCTAssertTrue(session.closed)
+            XCTAssertEqual(session.released, 2)
+            XCTAssertEqual(access.grant == nil, removed) // A lock only pauses access.
+            XCTAssertTrue(access.reason.hasPrefix(removed ? "A macOS permission was removed." : "Locked"))
+            XCTAssertEqual(events.count, 4)
+            XCTAssertTrue(events.contains(.leftMouseUp))
+            XCTAssertTrue(events.contains(.rightMouseUp))
         }
-        session.input = input
-        let first = try Peer(socket.path), second = try Peer(socket.path)
-        await first.send(#"{"id":1,"method":"input","params":{"events":[{"type":"button","button":0,"down":true}]}}"# + "\n")
-        let held = try await first.next()
-        XCTAssertNotNil(held?["result"])
-        await second.send(#"{"id":1,"method":"input","params":{"events":[{"type":"button","button":1,"down":true},{"type":"wait","ms":1},{"type":"key","keycode":8}]}}"# + "\n")
-        let reply = try await second.next(), idle = try await first.next()
-        XCTAssertNil(reply)
-        XCTAssertNil(idle)
-        XCTAssertFalse(access.on)
-        XCTAssertFalse(exists(socket))
-        XCTAssertTrue(session.closed)
-        XCTAssertEqual(session.released, 2)
-        XCTAssertEqual(access.reason, "Locked")
-        XCTAssertEqual(events.count, 4)
-        XCTAssertTrue(events.contains(.leftMouseUp))
-        XCTAssertTrue(events.contains(.rightMouseUp))
     }
 
     func testRepliesErrorsAndEvents() async throws {
