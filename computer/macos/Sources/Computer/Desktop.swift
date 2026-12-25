@@ -68,23 +68,25 @@ enum Permissions {
 }
 
 /// Lock, sleep and user switching. macOS has no public API for the lock state, so this reads the session
-/// dictionary and listens for the notifications macOS posts.
+/// dictionary and listens for the notifications macOS posts. Either one can block access. Only the matching
+/// notification ends a block that a notification began, so waking up doesn't undo a lock.
 @MainActor final class Desktop {
+    /// Blocks that began and haven't ended, oldest first. Shared because every access check reads them.
+    private static var outstanding: [String] = []
+
     private let access: Access
     private var observers: [(NotificationCenter, NSObjectProtocol)] = []
 
-    init(_ access: Access) {
+    /// Tests replace the notification centers.
+    init(_ access: Access, workspace: NotificationCenter = NSWorkspace.shared.notificationCenter,
+         distributed: NotificationCenter = DistributedNotificationCenter.default()) {
         self.access = access
-        let workspace = NSWorkspace.shared.notificationCenter
-        let distributed = DistributedNotificationCenter.default()
         let locked = Notification.Name("com.apple.screenIsLocked")
         let unlocked = Notification.Name("com.apple.screenIsUnlocked")
-        pause(workspace, NSWorkspace.willSleepNotification, "Asleep")
-        pause(workspace, NSWorkspace.sessionDidResignActiveNotification, "Another user is active")
-        pause(distributed, locked, "Locked")
-        resume(workspace, NSWorkspace.didWakeNotification)
-        resume(workspace, NSWorkspace.sessionDidBecomeActiveNotification)
-        resume(distributed, unlocked)
+        observe(workspace, "Asleep", from: NSWorkspace.willSleepNotification, to: NSWorkspace.didWakeNotification)
+        observe(workspace, "Another user is active", from: NSWorkspace.sessionDidResignActiveNotification,
+                to: NSWorkspace.sessionDidBecomeActiveNotification)
+        observe(distributed, "Locked", from: locked, to: unlocked)
     }
 
     static func blocked() -> String? {
@@ -96,17 +98,20 @@ enum Permissions {
         if session["kCGSSessionOnConsoleKey"] as? Bool != true { return "Another user is active" }
         // Present only while locked.
         if let locked = session["CGSSessionScreenIsLocked"], locked as? Bool != false { return "Locked" }
-        return nil
+        return outstanding.first
     }
 
-    private func pause(_ center: NotificationCenter, _ name: Notification.Name, _ reason: String) {
-        observe(center, name) { access in
+    private func observe(_ center: NotificationCenter, _ reason: String,
+                         from start: Notification.Name, to end: Notification.Name) {
+        observe(center, start) { access in
+            // Even without a grant, since the window can turn access on before the block ends.
+            if !Desktop.outstanding.contains(reason) { Desktop.outstanding.append(reason) }
             if access.grant != nil { access.stop(reason, keep: true) }
         }
-    }
-
-    private func resume(_ center: NotificationCenter, _ name: Notification.Name) {
-        observe(center, name) { access in access.resume() }
+        observe(center, end) { access in
+            Desktop.outstanding.removeAll { $0 == reason }
+            access.resume()
+        }
     }
 
     private func observe(_ center: NotificationCenter, _ name: Notification.Name,
