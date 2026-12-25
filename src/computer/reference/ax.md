@@ -6,7 +6,11 @@ An element is a `ref`: an opaque string that works only on the connection that r
 
 ## Native functions
 
-`params` is `{ ref?, args? }`. `args` holds the input parameters after the element, in C order. The result is the function’s output parameter, or `null` if it has none. Omitting `ref` selects the system-wide element, which has attributes such as `AXFocusedApplication` and `AXFocusedUIElement`.
+`params` is `{ ref?, args? }`. `args` holds the input parameters after the element, in C order. The result is the function’s output parameter, or `null` if it has none.
+
+Without a `ref`, `AXUIElementCopyAttributeValue` reads `AXFocusedApplication` or `AXFocusedUIElement` from the frontmost app, or `AXRole` and `AXRoleDescription` from the system-wide element. `AXUIElementCopyElementAtPosition` asks the app that owns the frontmost window at that point. Focus can differ in nonactivating panels. You can also omit `ref` for attribute names, action names and `AXUIElementGetPid`. Other calls, including bulk reads, require a `ref`.
+
+Bitter Computer lists itself and can identify its own refs by PID, but refuses to query or control its own interface through AX. macOS can deadlock on those calls.
 
 | Method | `args` | Result |
 | --- | --- | --- |
@@ -22,16 +26,21 @@ An element is a `ref`: an opaque string that works only on the connection that r
 | `AXUIElementCopyActionNames` | | names |
 | `AXUIElementCopyActionDescription` | `[action]` | localized text |
 | `AXUIElementPerformAction` | `[action]` | `null` |
-| `AXUIElementCopyElementAtPosition` | `[x, y]` | element. `ref` is an application or the system-wide element. |
+| `AXUIElementCopyElementAtPosition` | `[x, y]` | element. Pass an application ref or omit it. |
 | `AXUIElementGetPid` | | process ID |
 
+Read related attributes together. For example, given the intended field’s `ref`, check its selection before replacing it:
+
 ```js
-const apps = await tools.computer({ method: 'ax.applications' });
-const { ref } = apps.find(app => app.bundleIdentifier === 'com.apple.TextEdit');
-const focused = await tools.computer({ method: 'AXUIElementCopyAttributeValue', params: { ref, args: ['AXFocusedUIElement'] } });
-await tools.computer({ method: 'AXUIElementSetAttributeValue', params: {
-  ref: focused.AXUIElement, args: ['AXSelectedTextRange', { CFRange: [0, 5] }] } });
+const ax = (method, ...args) => tools.computer({ method, params: { ref, args } });
+if (!await ax('AXUIElementIsAttributeSettable', 'AXSelectedText')) throw Error('Selection is read-only');
+const [focused, selected] = await ax('AXUIElementCopyMultipleAttributeValues', ['AXFocused', 'AXSelectedText']);
+if (focused !== true || selected !== expected) throw Error('Unexpected focus or selection');
+await ax('AXUIElementSetAttributeValue', 'AXSelectedText', replacement);
+const value = await ax('AXUIElementCopyAttributeValue', 'AXValue');
 ```
+
+Where supported, setting `AXSelectedText` replaces the selection or inserts at the cursor. It targets the field directly and can be faster than typing. The check and edit aren’t atomic: verify the result. Typed input goes to whatever has focus and may be autocorrected after the call returns.
 
 ## Values
 
@@ -71,7 +80,7 @@ Strings, numbers, booleans, arrays and `null` are plain JSON. Other values are a
 
 Errors from macOS are `{ message, code, name }`, for example `-25204` and `kAXErrorCannotComplete`.
 
-- `kAXErrorCannotComplete`: the application didn’t answer. Bitter Computer waits 5 seconds per call. With `uncertain: true`, an action or change may still have happened; an action that opens a dialog can cause this.
+- `kAXErrorCannotComplete`: the application didn’t answer. Bitter Computer waits 5 seconds per call. With `uncertain: true`, an action or change may still have happened; an action that opens a dialog can cause this. During launch, a read may succeed on a later attempt. Check the effect before repeating any action.
 - `kAXErrorAPIDisabled`: Bitter Computer has no accessibility permission. This applies to every method on this page.
 - `kAXErrorInvalidUIElement`: the element no longer exists.
 
