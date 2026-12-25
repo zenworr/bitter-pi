@@ -10,7 +10,7 @@ control your desktop, subject to your system permissions.
 
 uninstall  Remove the app and clear saved desktop access for this account.`;
 
-/** @param {string[]} args @param {(message: string) => void} [progress] @param {AbortSignal} [signal] Stops progress, not setup. */
+/** @param {string[]} args @param {(message: string) => void} [progress] @param {AbortSignal} [signal] Stops the progress timer, not setup. */
 export async function run(args, progress, signal) {
   if (args.length === 1 && args[0] === '--help') return usage;
   if (args.length && (args.length !== 1 || args[0] !== 'uninstall')) throw Error(usage);

@@ -41,7 +41,7 @@ test('/computer sends setup help and errors only to the human', async () => {
 });
 
 // Pi rejects a captured ctx once its session is replaced, reloaded or disposed.
-for (const close of ['session_shutdown', 'disposal', 'agent_end']) for (const outcome of ['installed', 'failed']) {
+for (const close of ['early session_shutdown', 'session_shutdown', 'disposal', 'agent_end']) for (const outcome of ['installed', 'failed']) {
   test(`Mac build ${outcome} after ${close}`, async t => {
     const home = realpathSync(mkdtempSync(join(tmpdir(), 'bp mac ')));
     t.after(() => rmSync(home, { recursive: true, force: true }));
@@ -88,23 +88,47 @@ for (const close of ['session_shutdown', 'disposal', 'agent_end']) for (const ou
     } };
     const emit = name => { for (const fn of hooks[name] ?? []) fn({}, ctx); };
     emit('session_start');
-    const setup = command.handler('', ctx);
-    const finish = await Promise.race([building.promise, setup]);
-    assert.equal(typeof finish, 'function', `Setup ended before the build: ${shown}`);
+    const key = Symbol.for('bitter-pi:computer:setup');
+    t.after(() => { delete process[key]; });
+    const early = close.startsWith('early');
+    const handled = command.handler('', ctx);
+    if (early) { emit('session_shutdown'); stale = true; }
+    // Pi holds prompts until the handler returns. The build is still waiting here.
+    await handled;
+    assert(calls.includes('make'), `Setup ended before the build: ${shown}`);
+    const finish = await building.promise;
     t.mock.timers.tick(500);
-    assert.equal(shown.length, 2);
+    const before = early ? 0 : 2;
+    assert.equal(shown.length, before);
 
-    if (close === 'disposal') { stale = true; cleanupSessionResources('mac-build'); } else emit(close);
+    if (close === 'disposal') { stale = true; cleanupSessionResources('mac-build'); } else if (!early) emit(close);
     stale = close !== 'agent_end';
     t.mock.timers.tick(1500);
-    assert.equal(shown.length, stale ? 2 : 5);
+    assert.equal(shown.length, stale ? before : 5);
+
+    // A reload evaluates the module again. Neither setup nor uninstall may overlap the build.
+    const { default: reloaded } = await import(`../../src/computer/index.ts?${encodeURIComponent(t.name)}`);
+    let next;
+    const messages = [];
+    reloaded({ on() {}, registerTool() {}, registerCommand(_name, definition) { next = definition; } });
+    const nextCtx = { hasUI: true, mode: 'tui', ui: { setStatus: () => assert.fail('A refused call must not change the status'),
+      notify: text => messages.push(text) } };
+    const count = calls.length;
+    await Promise.all([next.handler('', nextCtx), next.handler('uninstall', nextCtx)]);
+    assert.equal(messages.length, 2);
+    for (const text of messages) assert.match(text, /still running/);
+    assert.equal(calls.length, count);
+
     finish();
-    await setup;
+    while (process[key]) await new Promise(setImmediate);
     t.mock.timers.tick(1500);
+    nextCtx.ui.setStatus = () => {};
+    await next.handler('--help', nextCtx);
+    assert.match(messages.at(-1), /^Usage:/);
     const installed = outcome === 'installed';
     assert.equal(existsSync(join(home, 'Applications/Bitter Computer.app')), installed);
     assert.equal(calls.includes('open'), installed);
-    if (stale) assert.equal(shown.length, 2);
+    if (stale) assert.equal(shown.length, before);
     else {
       assert.match(shown.at(-2), installed ? /installed in/ : /real reason/);
       assert.equal(shown.at(-1), undefined);

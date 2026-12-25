@@ -25,7 +25,7 @@ function sourceDigest() {
  * @param {'open' | 'uninstall'} action
  * @param {Run} run Tests replace the system commands.
  * @param {(message: string) => void} [progress]
- * @param {AbortSignal} [signal] Stops progress. A build in flight still finishes, installs and opens.
+ * @param {AbortSignal} [signal] Stops the progress timer. A build in flight still finishes, installs and opens.
  * @returns {Promise<string>}
  */
 export async function macSetup(action, run = system, progress, signal) {
@@ -86,7 +86,8 @@ export async function macSetup(action, run = system, progress, signal) {
   let frame = 0;
   let phase = 'Building';
   const tick = () => {
-    if (!progress || signal?.aborted) return clearInterval(timer);
+    if (signal?.aborted) clearInterval(timer);
+    if (!progress) return;
     const prefix = phase === 'Building' ? `${frames[frame++ % frames.length]} ` : '';
     const time = elapsed();
     const line = `${prefix}${phase} Bitter Computer… ${time}`;

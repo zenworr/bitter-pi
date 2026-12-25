@@ -130,6 +130,9 @@ class Connection {
   }
 }
 
+// A reload loads this module again while setup keeps running, so the process holds the guard.
+const setupKey = Symbol.for('bitter-pi:computer:setup');
+
 export default function computer(pi: ExtensionAPI) {
   // Setup can outlive the session that started it. Its UI must not be used after that.
   let session = new AbortController();
@@ -141,17 +144,34 @@ export default function computer(pi: ExtensionAPI) {
     description: 'Install, open or uninstall Bitter Computer on this computer',
     async handler(args, ctx) {
       if (!ctx.hasUI || ctx.mode !== 'tui') throw Error('On the desktop, run /computer in interactive Pi or npx --allow-git=root github:zenworr/bitter-pi computer in a terminal.');
-      const { signal } = session;
-      try {
-        const { run } = await import('./setup.mjs');
-        const text = args.trim();
-        const result = await run(text ? [text] : [], message => ctx.ui.setStatus('computer', message), signal);
-        if (!signal.aborted) ctx.ui.notify(result, 'info');
-      } catch (error) {
-        if (!signal.aborted) ctx.ui.notify(error instanceof Error ? error.message : String(error), 'error');
-      } finally {
-        if (!signal.aborted) ctx.ui.setStatus('computer', undefined);
+      if (Reflect.get(process, setupKey)) {
+        ctx.ui.notify('Bitter Computer setup is still running. Run /computer again when it finishes.', 'info');
+        return;
       }
+      Reflect.set(process, setupKey, true);
+      const { signal } = session;
+      const building = Promise.withResolvers<void>();
+      async function setup() {
+        try {
+          const { run } = await import('./setup.mjs');
+          const text = args.trim();
+          const result = await run(text ? [text] : [], message => {
+            building.resolve();
+            if (!signal.aborted) ctx.ui.setStatus('computer', message);
+          }, signal);
+          if (!signal.aborted) ctx.ui.notify(result, 'info');
+        } catch (error) {
+          if (!signal.aborted) ctx.ui.notify(error instanceof Error ? error.message : String(error), 'error');
+        } finally {
+          Reflect.deleteProperty(process, setupKey);
+          if (!signal.aborted) ctx.ui.setStatus('computer', undefined);
+        }
+      }
+      // Pi holds new prompts until a command returns, so a build continues in the background.
+      // Don't return on session close: Pi would send held prompts to the closing session.
+      const finished = setup();
+      finished.catch(console.error);
+      await Promise.race([finished, building.promise]);
     },
   });
 
