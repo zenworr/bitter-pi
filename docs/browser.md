@@ -106,7 +106,12 @@ If a browser is already registered to use another installed copy of the helper, 
 
 ### Installing without Node.js
 
-Extract the [Browser release archive](https://github.com/zenworr/bitter-pi/releases/latest) to a permanent location. From there run `src/browser/bitter-browser register "PATH"` with the [registration directory](#registration-directories), then [load](#installing-bitter-browser) `src/browser/extension` in the browser.
+1. Extract the [Browser release archive](https://github.com/zenworr/bitter-pi/releases/latest) to a permanent location. It creates a `bitter-browser-VERSION` folder.
+2. If you use Brave on macOS without Chrome, create the registration directory if it doesn’t exist: `mkdir -p ~/Library/"Application Support"/Google/Chrome`.
+3. In a terminal, go to the extracted folder and run `src/browser/bitter-browser register "PATH"` with the full path to the [registration directory](#registration-directories).
+4. [Load](#installing-bitter-browser) `src/browser/extension` from that folder in the browser.
+
+To update, follow [these steps](#updating-without-nodejs) instead of moving or renaming the folder.
 
 ## Using Browser in Pi
 
@@ -188,6 +193,20 @@ Keep each request line within 1 MiB. Native messages, including routing metadata
 3. Open `chrome://extensions` in the browser and click **Reload** for Bitter Browser.
 
 Keep the same extension directory: Chromium uses the path to identify it.
+
+### Updating without Node.js
+
+If you [installed from the release archive](#installing-without-nodejs), update that copy. `/browser` and the `npx` command leave it unchanged while it’s registered.
+
+1. Extract the new archive to a temporary location.
+2. Copy its files over the original installation. Keep the original folder’s path, even if its name contains an older version:
+
+   ```sh
+   cp -R "/path/to/new/bitter-browser-VERSION/src/browser/." "/path/to/original/bitter-browser-VERSION/src/browser/"
+   ```
+
+   This replaces the `bitter-browser` helper and the contents of the `extension` folder beside it, and adds any new files.
+3. Open `chrome://extensions` in the browser and click **Reload** for Bitter Browser. You don’t need to register or load it again.
 
 ### Removing
 
