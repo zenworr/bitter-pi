@@ -71,7 +71,7 @@ private func prepare(_ fd: Int32) {
     private(set) var usage: Usage?
     private let fd: Int32
     private let session: Session
-    private let check: @MainActor () throws -> Void
+    let check: @MainActor (Access.Check) throws -> Void
     private let left: @MainActor (Client) -> Void
     private var reader: DispatchSourceRead?
     private var writer: DispatchSourceWrite?
@@ -84,7 +84,7 @@ private func prepare(_ fd: Int32) {
     private var active = true
 
     init(fd: Int32, session: Session, lease: Lease, monitor: Monitor? = nil,
-         check: @escaping @MainActor () throws -> Void,
+         check: @escaping @MainActor (Access.Check) throws -> Void,
          left: @escaping @MainActor (Client) -> Void) {
         self.fd = fd
         self.session = session
@@ -105,7 +105,7 @@ private func prepare(_ fd: Int32) {
 
     /// Send an event unless access has ended.
     func event(_ method: String, _ params: [String: Any]) {
-        guard active, (try? lease.check()) != nil, (try? check()) != nil else { return }
+        guard active, (try? lease.check()) != nil, (try? check(.all)) != nil else { return }
         do {
             send(try Client.encode(["method": method, "params": params]))
         } catch {
@@ -150,7 +150,7 @@ private func prepare(_ fd: Int32) {
         if request.method == "cancel" {
             do {
                 try lease.check()
-                try check()
+                try check(.all)
                 let cancelled = cancelRead(request.params["id"])
                 send(try Client.encode(["id": request.id, "result": cancelled]))
             } catch { close() }
@@ -180,12 +180,12 @@ private func prepare(_ fd: Int32) {
         var data: Data?
         do {
             try lease.check()
-            try check()
+            try check(.all)
             let result = try await session.dispatch(self, request.method, request.params)
             guard tasks[key] != nil else { return }
             data = try await Client.encoded(["id": request.id, "result": result])
             // Permission, deadline or lock state may have changed during the request.
-            try check()
+            try check(.all)
         } catch {
             guard active, tasks[key] != nil else { return }
             var fields = (error as? Failure)?.data ?? [:]

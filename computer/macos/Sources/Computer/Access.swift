@@ -173,14 +173,16 @@ struct Grant: Equatable {
         }
     }
 
-    /// Stop access if the deadline, desktop or macOS permissions no longer allow it.
-    func check() throws {
+    enum Check { case all, desktop }
+
+    /// Input already checks posting permission. Avoid asking about unrelated permissions after every yield.
+    func check(_ scope: Check = .all) throws {
         guard on, let current = grant else { throw CancellationError() }
         if current.expired {
             stop(Access.expired)
         } else if let blocked = system.blocked() {
             stop(blocked, keep: true)
-        } else {
+        } else if scope == .all {
             let granted = system.granted()
             if !granted.isSuperset(of: current.permissions) {
                 stop(Access.removed)
@@ -245,9 +247,9 @@ struct Grant: Equatable {
     private func accept(_ fd: Int32, _ session: Session, _ parent: Lease) {
         let client = Client(
             fd: fd, session: session, lease: Lease(parent: parent), monitor: monitor,
-            check: { [weak self] in
+            check: { [weak self] scope in
                 guard let self else { throw CancellationError() }
-                try self.check()
+                try self.check(scope)
             },
             left: { [weak self] in self?.clients[ObjectIdentifier($0)] = nil })
         clients[ObjectIdentifier(client)] = client

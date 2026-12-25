@@ -271,7 +271,7 @@ final class AccessibilityTests: XCTestCase {
         }
         var sockets: [Int32] = [0, 0]
         XCTAssertEqual(socketpair(AF_UNIX, SOCK_STREAM, 0, &sockets), 0)
-        let client = Client(fd: sockets[0], session: NoSession(), lease: Lease(), check: {}, left: { _ in })
+        let client = Client(fd: sockets[0], session: NoSession(), lease: Lease(), check: { _ in }, left: { _ in })
         defer {
             client.close()
             Darwin.close(sockets[1])

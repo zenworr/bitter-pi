@@ -35,7 +35,6 @@ final class Input {
     private var click = (button: -1, count: 0, time: 0.0, point: CGPoint.zero)
     /// Replaced by tests. The permission check never prompts.
     var allowed: () -> Bool = { CGPreflightPostEventAccess() }
-    var blocked: () -> String? = { Desktop.blocked() }
     var post: (CGEvent) -> Void = { $0.post(tap: .cghidEventTap) }
     var cursor: () -> CGPoint = { CGEvent(source: nil)?.location ?? .zero }
 
@@ -53,14 +52,14 @@ final class Input {
         let owner = ObjectIdentifier(client), lease = client.lease
         // A completed click leaves an empty list.
         defer { client.usage?.holding(client, held[owner]?.isEmpty == false) }
-        return try await dispatch(owner, params) { try lease.check() }
+        return try await dispatch(owner, params, revalidate: { try client.check(.desktop) }) { try lease.check() }
     }
 
     func dispatch(_ owner: ObjectIdentifier, _ params: [String: Any],
-                  check: @escaping () throws -> Void) async throws -> [String: Any] {
+                  revalidate: @MainActor () throws -> Void, check: @escaping () throws -> Void) async throws -> [String: Any] {
         try await waitForTurn()
         defer { finishTurn() }
-        return ["submitted": try await run(params, owner: owner, check: check)]
+        return ["submitted": try await run(params, owner: owner, revalidate: revalidate, check: check)]
     }
 
     /// Batches run in arrival order. A cancelled one leaves the queue without waiting for those ahead.
@@ -112,7 +111,7 @@ final class Input {
     }
 
     private func run(_ params: [String: Any], owner: ObjectIdentifier,
-                     check: () throws -> Void) async throws -> Int {
+                     revalidate: @MainActor () throws -> Void, check: () throws -> Void) async throws -> Int {
         position = nil
         defer { position = nil }
         var submitted = 0, uncertain = false, posts = 0
@@ -127,10 +126,10 @@ final class Input {
             if sleeps { try await Task.sleep(nanoseconds: 1_000_000) }
             try Task.checkCancellation()
             try check()
-            // The desktop may have locked without a notification. Read its state after waiting,
-            // not for every character in a long text event.
+            // Only a live lease may recheck shared access. If the desktop locked without a
+            // notification, stop every client, including those still holding keys or buttons.
             if sleeps || needsSnapshot {
-                if let reason = blocked() { throw Failure(reason) }
+                try revalidate()
                 needsSnapshot = false
             }
             return sleeps

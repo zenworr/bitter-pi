@@ -13,6 +13,7 @@ final class InputTests: XCTestCase {
     private var events = [CGEvent]()
     private var capture: Capture!
     private var input: Input!
+    private var revalidate: @MainActor () throws -> Void = {}
 
     override func setUp() async throws {
         displays = [Display(id: 1, bounds: CGRect(x: 0, y: 0, width: 1000, height: 800), pixels: [2000, 1600], rotation: 0),
@@ -24,7 +25,6 @@ final class InputTests: XCTestCase {
         }
         input = Input(capture: capture)
         input.allowed = { true }
-        input.blocked = { nil }
         input.post = { [unowned self] in events.append($0) }
         input.cursor = { CGPoint(x: 10, y: 20) }
     }
@@ -42,7 +42,7 @@ final class InputTests: XCTestCase {
         // Pass through JSON, as real requests do.
         let data = try JSONSerialization.data(withJSONObject: params)
         let parsed = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
-        return try await input.dispatch(ObjectIdentifier(owner ?? a), parsed, check: check)["submitted"] as? Int
+        return try await input.dispatch(ObjectIdentifier(owner ?? a), parsed, revalidate: revalidate, check: check)["submitted"] as? Int
     }
 
     private var types: [CGEventType] { events.map(\.type) }
@@ -176,9 +176,9 @@ final class InputTests: XCTestCase {
 
     func testLockSnapshotAfterWaitStopsInputAndReleasesButton() async throws {
         var snapshots = 0
-        input.blocked = {
+        revalidate = {
             snapshots += 1
-            return snapshots == 1 ? nil : "Locked"
+            if snapshots > 1 { throw Failure("Locked") }
         }
         do {
             try await run([["type": "button", "button": 0, "down": true], ["type": "wait", "ms": 1],
@@ -195,9 +195,9 @@ final class InputTests: XCTestCase {
 
     func testLockSnapshotBeforeFirstPostAndDuringLongText() async throws {
         var snapshots = 0
-        input.blocked = {
+        revalidate = {
             snapshots += 1
-            return snapshots == 1 ? nil : "Locked"
+            if snapshots > 1 { throw Failure("Locked") }
         }
         for _ in 0..<2 {
             do {
@@ -284,7 +284,6 @@ final class InputTests: XCTestCase {
             return displays
         })
         input.allowed = { permitted }
-        input.blocked = { nil }
         input.post = { [unowned self] in events.append($0) }
         do {
             try await run([["type": "key", "keycode": 8]])

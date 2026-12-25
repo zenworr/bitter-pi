@@ -1,3 +1,4 @@
+import CoreGraphics
 import XCTest
 @testable import Computer
 
@@ -167,6 +168,38 @@ private final class Peer: @unchecked Sendable {
         XCTAssertFalse(exists(socket))
         XCTAssertFalse(exists(state))
         XCTAssertEqual(access.status, "Off")
+    }
+
+    func testLockNoticedDuringInputStopsEveryClient() async throws {
+        let access = makeAccess()
+        access.enable(until: nil)
+        defer { access.stop("Off") }
+        let session = try XCTUnwrap(sessions.last)
+        let input = Input(capture: Capture(session: "now") { [] })
+        input.allowed = { true }
+        input.cursor = { .zero }
+        var events: [CGEventType] = []
+        input.post = { [unowned self] event in
+            events.append(event.type)
+            if event.type == .rightMouseDown { self.blocked = "Locked" } // No notification.
+        }
+        session.input = input
+        let first = try Peer(socket.path), second = try Peer(socket.path)
+        await first.send(#"{"id":1,"method":"input","params":{"events":[{"type":"button","button":0,"down":true}]}}"# + "\n")
+        let held = try await first.next()
+        XCTAssertNotNil(held?["result"])
+        await second.send(#"{"id":1,"method":"input","params":{"events":[{"type":"button","button":1,"down":true},{"type":"wait","ms":1},{"type":"key","keycode":8}]}}"# + "\n")
+        let reply = try await second.next(), idle = try await first.next()
+        XCTAssertNil(reply)
+        XCTAssertNil(idle)
+        XCTAssertFalse(access.on)
+        XCTAssertFalse(exists(socket))
+        XCTAssertTrue(session.closed)
+        XCTAssertEqual(session.released, 2)
+        XCTAssertEqual(access.reason, "Locked")
+        XCTAssertEqual(events.count, 4)
+        XCTAssertTrue(events.contains(.leftMouseUp))
+        XCTAssertTrue(events.contains(.rightMouseUp))
     }
 
     func testRepliesErrorsAndEvents() async throws {
@@ -392,7 +425,6 @@ private final class Peer: @unchecked Sendable {
         // Exercise real ownership through the socket, but never post desktop events.
         let input = Input(capture: Capture(session: "now") { [] })
         input.allowed = { true }
-        input.blocked = { nil }
         input.post = { _ in }
         input.cursor = { .zero }
         session.input = input
