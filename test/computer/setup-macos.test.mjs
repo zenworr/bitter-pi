@@ -23,6 +23,7 @@ function mac(t) {
   async function run(file, args) {
     const name = basename(file);
     fake.calls.push(name);
+    fake.wait?.(name);
     if (fake.fail === name) throw Object.assign(Error(`${name} failed`), { code: 2, stdout: 'error: real reason' });
     if (name === 'pgrep') {
       if (!fake.running) throw Object.assign(Error('no match'), { code: 1 });
@@ -47,7 +48,7 @@ function mac(t) {
     writeFileSync(join(state, 'grant'), '{"until":1}');
   }
   const source = () => readFileSync(join(app, 'Contents/Resources/bitter-pi-source'), 'utf8');
-  return { home, app, state, fake, bundle, setup, grant, source };
+  return { home, app, state, fake, bundle, setup, run, grant, source };
 }
 
 test('install, reopen without a rebuild and uninstall', async t => {
@@ -135,15 +136,14 @@ test('copies from elsewhere are left alone', async t => {
   assert(existsSync(target));
 });
 
-
 test('build status advances while waiting and stops on success or error', async t => {
   t.mock.timers.enable({ apis: ['setInterval'] });
   const { fake, setup } = mac(t);
-  fake.during = () => t.mock.timers.tick(1000);
+  fake.wait = name => { if (name === 'make') t.mock.timers.tick(1000); };
   fake.fail = 'make';
   await assert.rejects(setup('open'), /real reason/);
   t.mock.timers.tick(1500);
-  assert.equal(fake.progress.length, 1);
+  assert.equal(fake.progress.length, 3);
   fake.progress.length = 0;
   fake.fail = undefined;
   await setup('open');
@@ -151,4 +151,26 @@ test('build status advances while waiting and stops on success or error', async 
   assert.equal(fake.progress.length, 5);
   assert.match(fake.progress[1], /^⠙ Building Bitter Computer… /);
   assert.match(fake.progress.at(-1), /Opening/);
+});
+
+test('narrow CLI keeps elapsed time through slow stages and clears on launch failure', async t => {
+  const { fake, run, home } = mac(t);
+  const writes = [];
+  t.mock.getter(process, 'stderr', () => ({ isTTY: true, columns: 24, write: line => writes.push(line) }));
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  fake.wait = name => {
+    if (!['make', 'codesign', 'open'].includes(name)) return;
+    now += name === 'make' ? 61000 : 1000;
+    t.mock.timers.tick(500);
+  };
+  fake.fail = 'open';
+  await assert.rejects(macSetup('open', run), /open failed/);
+  t.mock.timers.tick(1500);
+  assert.deepEqual(writes, [
+    '⠋ Building… 0s', '⠙ Building… 1m 1s', 'Installing… 1m 1s', 'Installing… 1m 2s',
+    'Opening… 1m 2s', 'Opening… 1m 3s', '',
+  ].map(line => `\r\x1b[2K${line}`));
+  assert.deepEqual(readdirSync(join(home, 'Applications')), ['Bitter Computer.app']);
 });

@@ -83,19 +83,27 @@ export async function macSetup(action, run = system, progress) {
   };
   const frames = '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏';
   let frame = 0;
-  const tick = () => progress?.(`${frames[frame++ % frames.length]} Building Bitter Computer… ${elapsed()}`);
+  let phase = 'Building';
+  const tick = () => {
+    if (!progress) return;
+    const prefix = phase === 'Building' ? `${frames[frame++ % frames.length]} ` : '';
+    const time = elapsed();
+    const line = `${prefix}${phase} Bitter Computer… ${time}`;
+    // Pi truncates its footer; a wrapped CLI line would survive the next erase.
+    const width = (terminal ? process.stderr : process.stdout).columns || 80;
+    progress(line.length <= width ? line : `${prefix}${phase}… ${time}`.slice(0, width));
+  };
+  const timer = progress && setInterval(tick, 500);
   try {
     tick();
-    const timer = progress && setInterval(tick, 500);
     try {
       await run('/usr/bin/make', ['-C', join(root, 'computer/macos'), 'app', `OUT=${stage}`, 'ARCHS=', `SOURCE=${source}`]);
     } catch (e) {
       const { message, stdout = '', stderr = '' } = /** @type {Error & { stdout?: string, stderr?: string }} */ (e);
       throw Error(`Can’t build Bitter Computer.\n${`${stdout}\n${stderr}`.trim().slice(-4000) || message}`);
-    } finally {
-      clearInterval(timer);
     }
-    progress?.(`Installing Bitter Computer… ${elapsed()}`);
+    phase = 'Installing';
+    tick();
     const next = join(stage, 'Bitter Computer.app');
     await run('/usr/bin/codesign', ['--verify', '--strict', next]);
     // Someone may have opened a copy during the build.
@@ -104,9 +112,11 @@ export async function macSetup(action, run = system, progress) {
       throw Error('Another copy of Bitter Computer was opened during the build. Choose Quit in that copy, then run setup again.');
     }
     replace(app, stage, installed);
-    progress?.(`Opening Bitter Computer… ${elapsed()}`);
+    phase = 'Opening';
+    tick();
     await run('/usr/bin/open', [app]);
   } finally {
+    clearInterval(timer);
     rmSync(stage, { recursive: true, force: true });
     if (terminal) process.stderr.write('\r\x1b[2K');
   }
