@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "incognito": "not_allowed",
   "name": "Bitter Browser",
-  "version": "1.5.2",
+  "version": "1.6.0",
   "description": "Let Pi and other programs on this computer use your browser for as long as you choose.",
   "permissions": ["debugger", "tabs", "storage", "nativeMessaging"],
   "icons": {"16": "icons/16.png", "24": "icons/24.png", "32": "icons/32.png", "48": "icons/48.png", "128": "icons/128.png"},

@@ -24,11 +24,11 @@ Opening Bitter Computer adds it to your app launcher and installs its taskbar ic
 
 Setup checks dependencies before installing or updating and if opening fails. It reports problems in Pi or the terminal where you ran it. For missing components reported later, see the [Linux requirements](../computer/kde/README.md#requirements). GNOME has [input limitations](#screens-and-input).
 
-### macOS (experimental)
+### macOS
 
 You need macOS 14 or later. The first run builds [Bitter Computer](../computer/macos/README.md) from source and installs it in `~/Applications`. Allow several minutes: the first installation took 4 min 36 s on a 2018 Intel MacBook Pro running macOS Sequoia. Pi shows elapsed time while it builds. You can keep using Pi. If setup says Apple’s Command Line Tools are missing, run `xcode-select --install` in a terminal on the Mac.
 
-The app is signed locally, not notarized, and there’s no ZIP to download. Lock detection is **unverified**, so turn **Desktop access** off before leaving a test session unattended.
+The app is signed locally, not notarized, and there’s no ZIP to download. Don’t rely on locking the screen to stop sharing. Turn **Desktop access** off before leaving the Mac unattended.
 
 ### Pi over SSH
 

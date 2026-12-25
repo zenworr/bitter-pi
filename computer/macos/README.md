@@ -1,6 +1,6 @@
 # Bitter Computer for macOS
 
-**Experimental, source only.** `/computer` builds the app on your Mac. There’s no ZIP to download. This menu bar app lets Pi see and control your Mac. It’s designed for macOS 14 and later on Apple Silicon and Intel, but isn’t ready for everyday use. Don’t publish a ZIP until the [checks below](#before-distributing-a-zip) pass on real Macs.
+Bitter Computer is a menu bar app for macOS 14 or later on Apple Silicon and Intel. It lets Pi see and control your Mac. Run `/computer` in Pi to build and install it locally. There’s no ZIP to download.
 
 **While access is on, any program that can connect to Bitter Computer, even over SSH, can use the permissions you give the app.** These can include screenshots of every display, mouse and keyboard control, and reading text or using controls in other apps. Screenshots and app data sent to a model may leave this Mac and stay in chat history. See [Computer](../../docs/computer.md) for Pi setup and how long files are kept.
 

@@ -84,7 +84,7 @@ Select a job in `/jobs` and press **Enter** to follow its output. Press **f** to
 ## Desktop setup
 
 - **[Browser](docs/browser.md#registration-and-troubleshooting):** Chrome, Chromium, Brave or Edge on Linux or macOS with Python 3.9 or later.
-- **[Computer](docs/computer.md#open-bitter-computer):** KDE Plasma or GNOME on Wayland with Python 3.13 or later, or macOS 14 or later (experimental).
+- **[Computer](docs/computer.md#open-bitter-computer):** KDE Plasma or GNOME on Wayland with Python 3.13 or later, or macOS 14 or later with Apple’s Command Line Tools.
 
 **Who gets access?** While the switch is on, other programs under your account can control your [browser profile](docs/browser.md#access-and-privacy) or [desktop](docs/computer.md#access-and-privacy). If you forward access, programs running under your remote account can use it too.
 
