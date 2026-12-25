@@ -1,6 +1,6 @@
 'use strict';
 const { spawn } = require('node:child_process');
-const { mkdtempSync, writeFileSync, rmSync } = require('node:fs');
+const { existsSync, mkdtempSync, writeFileSync, rmSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { appendTail } = require('./output.cjs');
@@ -77,9 +77,9 @@ function run(j, command, cwd, timeout, onChange, onDone, out, input = false, env
       signal?.throwIfAborted();
       if (!pipe.writable) throw Error('Bash input is closed.');
       if (text === null) { closed(); pipe.end(); return; }
-      if (pipe.writableNeedDrain) throw Error('Bash input is full. Retry after the preceding write.');
+      if (pipe.writableNeedDrain) throw Error('Bash input is full. Input was not submitted.');
       await new Promise((resolve, reject) => {
-        const abort = () => reject(signal?.reason);
+        const abort = () => reject(Error('Interrupted. The input may still be delivered.'));
         signal?.addEventListener('abort', abort, { once: true });
         pipe.write(text, 'utf8', error => {
           signal?.removeEventListener('abort', abort);
@@ -89,17 +89,27 @@ function run(j, command, cwd, timeout, onChange, onDone, out, input = false, env
     };
   }
   let killed = false;
+  let darwinDone = false;
   function kill() {
-    if (!child.pid) return;
+    if (!child.pid || darwinDone) return;
     // On macOS a dying child can wake Bash before the group kill reaches it.
-    if (process.platform === 'darwin') {
+    const darwin = process.platform === 'darwin';
+    if (darwin) {
       try { process.kill(-child.pid, 'SIGSTOP'); } catch { /* Still attempt SIGKILL. */ }
     }
     try {
       process.kill(-child.pid, 'SIGKILL');
+      if (darwin) {
+        // Guard against a stopped member surviving the first group signal.
+        // Sweep now, not after the leader exits and its group ID can be reused.
+        darwinDone = true;
+        process.kill(-child.pid, 'SIGKILL');
+      }
     } catch (e) {
-      if (e instanceof Error && 'code' in e && typeof e.code === 'string' && e.code !== 'ESRCH')
-        cleanupError = e.code;
+      if (!(e instanceof Error && 'code' in e && typeof e.code === 'string')) return;
+      // Darwin can return EPERM when the first pass left only zombies.
+      if (e.code === 'ESRCH') darwinDone = darwin;
+      else if (!darwinDone || e.code !== 'EPERM') cleanupError ??= e.code;
     }
   }
   // The host can exit before the asynchronous 'spawn' event.
@@ -110,8 +120,7 @@ function run(j, command, cwd, timeout, onChange, onDone, out, input = false, env
     clearTimeout(quiet);
     quiet = undefined;
     untrack?.();
-    // Darwin can return EPERM for a group of zombies after a successful stop.
-    if (!killed || cleanupError || process.platform !== 'darwin') kill();
+    kill();
   }
   function cutOff() {
     j.incomplete = true;
@@ -150,7 +159,7 @@ function run(j, command, cwd, timeout, onChange, onDone, out, input = false, env
   child.once('error', (/** @type {NodeJS.ErrnoException} */ e) => {
     removeScript();
     reason = 'start_error';
-    j.error = e.code ?? 'spawn failed';
+    j.error = e.code === 'ENOENT' && !existsSync(cwd) ? e.message + ': missing working directory ' + cwd : e.message;
   });
   child.once('exit', () => {
     j.write = undefined;
@@ -181,7 +190,7 @@ function run(j, command, cwd, timeout, onChange, onDone, out, input = false, env
     j.reason = cleanupError ? 'cleanup_error' : (reason ?? (signal ? 'signal' : 'exit'));
     j.endedAt = Date.now();
     j.stop = undefined;
-    if (cleanupError) j.error = cleanupError;
+    if (cleanupError) j.error = 'Could not stop the job\'s processes: ' + cleanupError;
     onDone();
   });
   const deadline = timeout ? later(() => j.stop?.('timeout'), timeout * 1000) : undefined;

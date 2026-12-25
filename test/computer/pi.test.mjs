@@ -1,17 +1,22 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import fs, { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+import { Type } from 'typebox';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { test } from 'node:test';
 import { promisify } from 'node:util';
+import { crc32, deflateSync } from 'node:zlib';
+import * as ai from '@earendil-works/pi-ai';
 
 const root = resolve(import.meta.dirname, '../..');
 const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
 const view = { source: 42, geometry: 'g1', logical: [20, 40, 100, 200], pixels: [1, 1], frame: [1200, 900] };
+const disconnected = 'Computer disconnected. Requests may have taken effect. The user may have disconnected this agent or switched access off.';
 const nodes = Array.from({ length: 5000 }, (_, i) => ({ ref: [':1.2', `/n/${i}`], parent: i ? [':1.2', '/n/0'] : null, name: 'intermediate' }));
 const focused = { method: 'atspi.event', params: { event: 'object:state-changed:focused', ref: [':1.2', '/n/1'], detail1: 1, detail2: 0, data: 0 } };
 
@@ -23,6 +28,7 @@ async function peer(t, answer) {
   const server = createServer(socket => {
     const connection = connections.push(socket) - 1;
     socket.on('error', () => {});
+    if (!answer) return socket.destroy();
     createInterface({ input: socket }).on('line', text => {
       const request = JSON.parse(text);
       requests.push({ ...request, connection });
@@ -37,7 +43,7 @@ async function peer(t, answer) {
     server.close();
     rmSync(cwd, { recursive: true, force: true });
   });
-  return { cwd, path, connections, requests };
+  return { cwd, path, server, connections, requests };
 }
 
 function desktop({ id, method }, { send, reply }) {
@@ -103,7 +109,7 @@ for (const [mode, flags] of [
   for (const file of Object.keys(files)) assert(!existsSync(file), file);
 });
 
-async function client(t, answer) {
+async function fixtureWithComputer(t, answer) {
   const fixture = await peer(t, answer);
   for (const [key, value] of Object.entries({ BITTER_COMPUTER_SOCKET: fixture.path, XDG_CACHE_HOME: fixture.cwd })) {
     const old = process.env[key];
@@ -111,6 +117,12 @@ async function client(t, answer) {
     t.after(() => { if (old === undefined) delete process.env[key]; else process.env[key] = old; });
   }
   const { default: computer } = await import(`../../src/computer/index.ts?${encodeURIComponent(fixture.path)}`);
+  return { ...fixture, computer };
+}
+
+async function client(t, answer) {
+  const fixture = await fixtureWithComputer(t, answer);
+  const { computer } = fixture;
   const hooks = {}, used = [];
   let tool;
   computer({
@@ -145,8 +157,8 @@ test('an input timeout closes only the input connection and never replays', asyn
   const slow = call('input', { params: { events: [1] }, timeoutMs: 50 });
   const queued = call('input', { params: { events: [1, 2, 3] } });
   const failures = Promise.all([
-    assert.rejects(slow, { name: 'TimeoutError', message: 'No reply within 50 ms. Input connection closed. Some events may have been delivered.' }),
-    assert.rejects(queued, { message: 'Input connection closed. Some events may have been delivered.' }),
+    assert.rejects(slow, { name: 'TimeoutError', message: 'No reply within 50 ms. Pi closed the agent’s mouse and keyboard connection. Some input may have been delivered or may still reach the desktop.' }),
+    assert.rejects(queued, { message: 'Pi closed the agent’s mouse and keyboard connection. Some input may have been delivered or may still reach the desktop.' }),
   ]);
   while (connections.length < 2) await new Promise(setImmediate);
   await Promise.all([failures, once(connections[1], 'close')]);
@@ -168,7 +180,8 @@ test('cancelling one input call closes its connection but keeps other work', asy
   while (connections.length < 2) await new Promise(setImmediate);
   const closed = once(connections[1], 'close');
   cancel.abort();
-  await assert.rejects(input, { name: 'AbortError' });
+  await assert.rejects(input, { name: 'AbortError', cause: cancel.signal.reason,
+    message: 'This operation was aborted. Requests may have taken effect.' });
   await closed;
   assert.equal(await call('ping'), 'connected');
   assert.equal(connections.length, 2);
@@ -194,6 +207,54 @@ test('macOS accessibility names use the same connection, events file and activit
   assert.deepEqual(JSON.parse(readFileSync(path)), line);
   assert.equal(connections.length, 1);
   assert.deepEqual(used, ['subscribe ok', 'accessibility ok', 'accessibility ok', 'unknown ok', 'accessibility error']);
+});
+
+for (const [method, timeout] of [['capture', true], ['atspi.tree', false], ['ax.tree', false]])
+  test(`${method} ${timeout ? 'timeout' : 'abort'} sends cancel without interrupting a shared action`, async t => {
+    const received = Promise.withResolvers();
+    const action = method === 'ax.tree' ? 'AXUIElementPerformAction' : 'org.a11y.atspi.Action.DoAction';
+    let finish;
+    const { call, requests, connections } = await client(t, (request, { send, reply }) => {
+      if (request.method === action) finish = () => reply(true);
+      else if (request.method === method) received.resolve();
+      else if (request.method === 'cancel') {
+        if (timeout) { // Older helpers reject cancel and still return the original result.
+          send({ id: request.id, error: { message: 'Unknown method: cancel' } });
+          send({ id: request.params.id, result: 'late' });
+        } else reply(true);
+      } else if (request.method === 'ping') { finish(); reply('connected'); }
+    });
+    const pending = call(action);
+    const controller = new AbortController();
+    const stopped = assert.rejects(call(method, { timeoutMs: timeout ? 50 : 0 }, controller.signal),
+      { name: timeout ? 'TimeoutError' : 'AbortError' });
+    await received.promise;
+    if (!timeout) controller.abort();
+    await stopped;
+    assert.equal(await call('ping'), 'connected');
+    assert.equal(await pending, true);
+    assert.equal(connections.length, 1);
+    assert.equal(requests[0].client.name, 'Pi');
+    assert.deepEqual(requests, [
+      { connection: 0, id: 1, method: action, client: requests[0].client },
+      { connection: 0, id: 2, method },
+      { connection: 0, id: 3, method: 'cancel', params: { id: 2 } },
+      { connection: 0, id: 4, method: 'ping' },
+    ]);
+  });
+
+test('cancel is reserved and never sent for native calls', async t => {
+  const { call, requests } = await client(t, ({ method }, { reply }) => {
+    if (method === 'ping' || method === 'cancel') reply(null);
+  });
+  const controller = new AbortController();
+  const methods = ['org.a11y.atspi.Action.DoAction', 'AXUIElementPerformAction'];
+  const pending = methods.map(method => assert.rejects(call(method, {}, controller.signal), { name: 'AbortError' }));
+  await assert.rejects(call('cancel', { params: { id: 1 } }), /reserved/);
+  controller.abort();
+  await Promise.all(pending);
+  await call('ping');
+  assert.deepEqual(requests.map(r => r.method), [...methods, 'ping']);
 });
 
 test('a late reply to a timed-out read is ignored', async t => {
@@ -228,7 +289,7 @@ test('a reply racing with cancellation leaves no files', async t => {
     const { signal } = new AbortController();
     // Removing the listener is the last step before the tool resumes with its reply.
     signal.removeEventListener = () => run.abort();
-    await assert.rejects(call(method, { file: true }, signal), { message: 'Run ended' });
+    await assert.rejects(call(method, { file: true }, signal), { message: 'The agent’s run ended. Requests may have taken effect.' });
     assert.deepEqual(existsSync(`${cwd}/bitter-pi`) ? readdirSync(`${cwd}/bitter-pi`) : [], []);
   }
 });
@@ -247,8 +308,25 @@ test('fragmented UTF-8 events stay in order and a break is recorded', async t =>
   assert.equal(readFileSync(path, 'utf8'), bytes.toString());
   const lost = call('org.a11y.atspi.Text.GetText');
   socket.end('{"id":3,"result":"partial');
-  await assert.rejects(lost, { message: 'Computer disconnected. Requests may have taken effect.' });
+  await assert.rejects(lost, { message: disconnected });
   assert.equal(readFileSync(path, 'utf8'), bytes.toString() + '{"method":"disconnect"}\n');
+});
+
+test('complete events survive a malformed frame in the same read before disconnect', async t => {
+  const events = JSON.stringify(focused) + '\n{ "method": "ax.event", "params": {"ref":"雪"} }\n';
+  for (const [frame, error] of [['not json', SyntaxError], ['{"error":{"message":"Expected an id"}}', /Expected an id/]]) {
+    const { call, run, connections } = await client(t, ({ method }, { reply, socket }) => {
+      if (method === 'atspi.subscribe') reply({ events: [] });
+      else socket.end(events + frame + '\n');
+    });
+    const { path } = await call('atspi.subscribe');
+    const closed = once(connections[0], 'close');
+    await assert.rejects(call('ping'), error);
+    await closed;
+    assert.equal(readFileSync(path, 'utf8'), events + '{"method":"disconnect"}\n');
+    run.abort();
+    assert(!existsSync(path));
+  }
 });
 
 test('partial delivery and malformed replies reach the caller', async t => {
@@ -267,9 +345,20 @@ test('an unavailable helper is distinguished from a lost request', async t => {
   const { call, path, used } = await client(t, desktop);
   rmSync(path);
   await assert.rejects(call('input', { params: { events: [] } }), {
-    message: 'Can’t connect (ENOENT). Check that Bitter Computer is running and switched on.',
+    message: 'Can’t connect to Bitter Computer (ENOENT). On the desktop, open Bitter Computer and check that Desktop access is switched on. ' +
+      'If it isn’t installed, run /computer in Pi for setup steps. If Pi runs on another computer, check that bitter-pi connect is still running on the desktop.',
   });
   assert.deepEqual(used, ['input error']);
+});
+
+const lost = e => e.message === disconnected || (e.message.startsWith(disconnected) && /EPIPE|ECONNRESET/.test(e.message));
+
+test('a peer that accepts and closes, as SSH does while access is off, points to the switch', async t => {
+  const { call, connections } = await client(t, null);
+  for (const method of ['ping', 'input', 'ping']) {
+    await assert.rejects(call(method), lost);
+  }
+  assert.equal(connections.length, 3);
 });
 
 test('a large input batch crosses the socket intact exactly once', async t => {
@@ -314,9 +403,217 @@ test('disposing an SDK session during a call keeps the tool error', async t => {
   assert.deepEqual(resourceLoader.getExtensions().errors, []);
   const { session } = await sdk.createAgentSession({ cwd, agentDir: cwd, settingsManager, resourceLoader, sessionManager: sdk.SessionManager.inMemory(cwd) });
   await session.bindExtensions({});
-  const failed = assert.rejects(tool.execute('a', { method: 'capabilities' }, undefined, undefined, ctx), { message: 'Run ended' });
+  const failed = assert.rejects(tool.execute('a', { method: 'capabilities' }, undefined, undefined, ctx), { message: 'The agent’s run ended. Requests may have taken effect.' });
   while (!connections.length) await new Promise(setImmediate);
   session.dispose();
   assert.throws(() => api.events.emit('fixture', {}), /stale|dispos/i);
   await failed;
+});
+
+// A real SDK session: Pi's hooks, image normalization and saved results, with a scripted provider.
+async function sdkSession(t, answer, responses, extensions = []) {
+  const fixture = await fixtureWithComputer(t, answer);
+  const { cwd, computer } = fixture;
+  const sdk = await import('@earendil-works/pi-coding-agent');
+  const faux = ai.fauxProvider({ models: [{ id: 'offline', input: ['text', 'image'], contextWindow: 200000 }] });
+  faux.setResponses(responses);
+  const modelRuntime = await sdk.ModelRuntime.create({ credentials: new ai.InMemoryCredentialStore(),
+    modelsPath: null, modelsStorePath: `${cwd}/catalog`, refreshOnCreate: false });
+  modelRuntime.registerNativeProvider(faux.provider);
+  const settingsManager = sdk.SettingsManager.inMemory({ cacheWarming: 'off', retry: { enabled: false }, compaction: { enabled: false } });
+  const resourceLoader = new sdk.DefaultResourceLoader({
+    cwd, agentDir: cwd, settingsManager, noExtensions: true, noSkills: true, noThemes: true, noContextFiles: true, noPromptTemplates: true,
+    extensionFactories: [computer, ...extensions],
+  });
+  await resourceLoader.reload();
+  assert.deepEqual(resourceLoader.getExtensions().errors, []);
+  const sessionManager = sdk.SessionManager.inMemory(cwd);
+  const { session: agent } = await sdk.createAgentSession({ cwd, agentDir: cwd, modelRuntime, model: faux.getModel(),
+    noTools: 'builtin', settingsManager, resourceLoader, sessionManager });
+  t.after(() => agent.dispose());
+  await agent.bindExtensions({});
+  const results = () => sessionManager.getEntries().map(e => e.message).filter(m => m?.role === 'toolResult');
+  return { ...fixture, agent, results };
+}
+const toolUse = (name, args) => ai.fauxAssistantMessage(ai.fauxToolCall(name, args), { stopReason: 'toolUse' });
+
+for (const method of ['input', 'org.a11y.atspi.Action.DoAction'])
+  test(`aborting after the peer receives ${method} saves an uncertain result`, { timeout: 10000 }, async t => {
+    const received = Promise.withResolvers();
+    const { agent, requests, results } = await sdkSession(t, received.resolve,
+      [toolUse('computer', { method, params: { events: [] } })]);
+    const run = agent.prompt('fixture');
+    await received.promise;
+    await agent.abort();
+    await run;
+    assert.deepEqual(results().map(r => [r.isError, r.content]),
+      [[true, [{ type: 'text', text: 'The agent’s run ended. Requests may have taken effect.' }]]]);
+    assert.equal(requests.length, 1);
+  });
+
+test('coordinates from a preview Pi resized reach the edge of the original view', { timeout: 20000 }, async t => {
+  const [W, H] = [3456, 2234];
+  const chunk = (type, data) => {
+    const body = Buffer.concat([Buffer.from(type), data]), size = Buffer.alloc(4), sum = Buffer.alloc(4);
+    size.writeUInt32BE(data.length);
+    sum.writeUInt32BE(crc32(body));
+    return Buffer.concat([size, body, sum]);
+  };
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(W, 0);
+  header.writeUInt32BE(H, 4);
+  header[8] = 8; // 8-bit grayscale
+  const png = Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), chunk('IHDR', header),
+    chunk('IDAT', deflateSync(Buffer.alloc((W + 1) * H))), chunk('IEND', Buffer.alloc(0))]).toString('base64');
+  const original = { ...view, pixels: [W, H], frame: [W, H] };
+  const { agent, requests, results } = await sdkSession(t, ({ method }, { reply }) =>
+    reply(method === 'capture' ? { data: png, mimeType: 'image/png', view: original } : { submitted: 1 }), [
+    toolUse('computer', { method: 'capture' }),
+    ({ messages }) => {
+      // Exactly what the provider receives: the preview, Pi's note, then the original view.
+      const { content } = messages.at(-1);
+      const [image, note, text] = content;
+      assert.deepEqual(content.map(b => b.type), ['image', 'text', 'text']);
+      assert.notEqual(image.data, png);
+      const [, ow, oh, w, h] = note.text.match(/original (\d+)x(\d+), displayed at (\d+)x(\d+)/).map(Number);
+      const { view } = JSON.parse(text.text);
+      assert.deepEqual([[ow, oh], view], [[W, H], original]);
+      assert(w < W && h < H);
+      assert.equal(image.mimeType, 'image/png');
+      const preview = Buffer.from(image.data, 'base64');
+      assert.deepEqual([preview.readUInt32BE(16), preview.readUInt32BE(20)], [w, h]);
+      // Match the helpers' pixel-center convention on each axis.
+      const last = (size, preview) => (preview - 0.5) * size / preview - 0.5;
+      return toolUse('computer', { method: 'input', params: { view, events: [
+        { type: 'move', x: last(view.pixels[0], w), y: last(view.pixels[1], h) }] } });
+    },
+    ai.fauxAssistantMessage('Done'),
+  ]);
+  await agent.prompt('fixture');
+  assert.deepEqual(results().map(r => r.isError), [false, false]);
+  const { view: sent, events: [{ x, y }] } = requests.find(r => r.method === 'input').params;
+  assert.deepEqual(sent, original);
+  // The helpers accept 0 to W - 1 and 0 to H - 1.
+  assert(x > W - 2 && x <= W - 1 && y > H - 2 && y <= H - 1, `${x}, ${y}`);
+  assert.match(agent.agent.state.tools.find(tool => tool.name === 'computer').description,
+    /absolute moves require the capture's view; x\/y are zero-based in view\.pixels, not a resized preview\./);
+});
+
+for (const stage of ['abort', 'settlement', 'next run'])
+  test(`a nested Computer call with a fresh signal cannot outlive its run: ${stage}`, { timeout: 10000 }, async t => {
+    const entered = Promise.withResolvers(), release = Promise.withResolvers();
+    let nested;
+    const { agent, cwd, connections, requests } = await sdkSession(t, desktop,
+      [toolUse('parent', {}), ai.fauxAssistantMessage('Done'), ai.fauxAssistantMessage('Done')], [pi => {
+        pi.registerTool({
+          name: 'parent', label: 'Parent', description: 'Parent', parameters: Type.Object({}),
+          async execute(_id, _args, _signal, _update, ctx) {
+            nested = ctx.executeTool('computer', { method: stage === 'abort' ? 'input' : 'atspi.subscribe' },
+              { signal: new AbortController().signal });
+            await entered.promise;
+            if (stage === 'abort') await nested;
+            return { content: [{ type: 'text', text: 'done' }], details: {} };
+          },
+        });
+        pi.on('tool_call', async (e, ctx) => {
+          if (e.toolName !== 'computer') return;
+          entered.resolve();
+          if (stage === 'abort') ctx.abort();
+          else await release.promise;
+        });
+        pi.on('agent_start', async () => {
+          if (nested) { release.resolve(); await nested; }
+        });
+      }]);
+    await agent.prompt('fixture');
+    if (stage === 'next run') await agent.prompt('next');
+    else release.resolve();
+    const result = await nested;
+    assert.deepEqual([requests.length, connections.length], [0, 0]);
+    assert.equal(result.isError, true);
+    assert.deepEqual(existsSync(`${cwd}/bitter-pi`) ? readdirSync(`${cwd}/bitter-pi`) : [], []);
+  });
+
+test('failed connections do not add disconnects before the first subscription', async t => {
+  const { call, server, path } = await client(t, desktop);
+  server.close();
+  await once(server, 'close');
+  await assert.rejects(call('atspi.subscribe'), /ENOENT/);
+  await assert.rejects(call('ping'), /ENOENT/);
+  server.listen(path);
+  await once(server, 'listening');
+  const log = await call('atspi.subscribe');
+  assert.deepEqual(JSON.parse(readFileSync(log.path)), focused);
+});
+
+function failEventWrites(t) {
+  const { writeFileSync } = fs;
+  const fail = t.mock.method(fs, 'writeFileSync', (fd, data, options) => {
+    if (typeof fd === 'number' && String(data).includes('"method"')) throw Error('ENOSPC: fixture');
+    return writeFileSync(fd, data, options);
+  });
+  syncBuiltinESMExports();
+  return () => { fail.mock.restore(); syncBuiltinESMExports(); };
+}
+
+for (const pending of [false, true])
+  test(`a failed event and disconnect write cannot silently join logs (pending: ${pending})`, async t => {
+    const { call, connections } = await client(t, (request, peer) => {
+      if (request.method === 'ax.tree') peer.send(focused);
+      else desktop(request, peer);
+    });
+    const first = await call('atspi.subscribe');
+    const restore = failEventWrites(t);
+    try {
+      const closed = once(connections[0], 'close');
+      if (pending) await assert.rejects(call('ax.tree'), /ENOSPC/);
+      else connections[0].write(JSON.stringify(focused) + '\n');
+      await closed;
+    } finally {
+      restore();
+    }
+    await call('input');
+    await assert.rejects(call('atspi.subscribe'), /Subscription not sent.*ENOSPC/);
+    const next = await call('atspi.subscribe');
+    assert.notEqual(first.path, next.path);
+    for (const { path } of [first, next]) assert.deepEqual(JSON.parse(readFileSync(path)), focused);
+  });
+
+test('independent cancellation distinguishes an unsent call from a submitted action', async t => {
+  const received = Promise.withResolvers();
+  const { call, requests, used } = await client(t, received.resolve);
+  const cancel = new AbortController();
+  const result = call('AXUIElementPerformAction', {}, cancel.signal);
+  await received.promise;
+  const cause = Error('Stopped by parent');
+  cancel.abort(cause);
+  await assert.rejects(result, { name: 'AbortError', cause, message: 'Stopped by parent. Requests may have taken effect.' });
+  await assert.rejects(call('input', {}, cancel.signal), e => e === cause);
+  assert.equal(requests.length, 1);
+  assert.deepEqual(used, ['accessibility cancelled', 'input cancelled']);
+});
+
+test('concurrent subscription replies share their failed log; a pending action remains uncertain', async t => {
+  const replies = [];
+  const { call } = await client(t, ({ method, id }, { socket }) => {
+    if (method === 'atspi.subscribe') replies.push({ id, result: { events: [] } });
+    else socket.write([...replies, focused].map(row => JSON.stringify(row) + '\n').join(''));
+  });
+  const restore = failEventWrites(t);
+  try {
+    await Promise.all([
+      assert.rejects(call('atspi.subscribe'), /event log is incomplete.*ENOSPC/),
+      assert.rejects(call('atspi.subscribe'), /event log is incomplete.*ENOSPC/),
+      assert.rejects(call('org.a11y.atspi.Action.DoAction'), /Requests may have taken effect.*ENOSPC/),
+    ]);
+  } finally { restore(); }
+});
+
+test('a break after receiving an action keeps both pending requests uncertain without replay', async t => {
+  const { call, requests } = await client(t, (_, { socket }) => socket.destroy());
+  await Promise.all([
+    assert.rejects(call('AXUIElementPerformAction'), lost),
+    assert.rejects(call('ax.tree', { params: { data: 'x'.repeat(1024 * 1024) } }), lost),
+  ]);
+  assert.deepEqual(requests.map(r => r.method), ['AXUIElementPerformAction']);
 });

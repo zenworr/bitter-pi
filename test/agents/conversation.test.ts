@@ -157,11 +157,25 @@ it('follows new leaves and edits, pins the selected preview while reading and ca
   expect(view.text(80)).toContain('last line');
 });
 
+it('shows when an empty conversation is paused and how to resume it', async () => {
+  const sm = SessionManager.inMemory();
+  const view = await open({ status: 'running', session: live(sm) });
+  expect(view.text()).toMatch(/No messages yet\s+Esc back/);
+  view.key('\x1b[H');
+  expect(view.text()).toMatch(/Conversation  paused\s+No messages yet\s+End latest  Esc back/);
+  user(sm, 'new task');
+  expect(view.text()).not.toContain('new task');
+  expect(view.text()).toContain('End latest');
+  view.key('\x1b[F');
+  expect(view.text()).toContain('new task');
+  expect(view.text()).not.toContain('paused');
+});
+
 it('sees a queued session start, requests redraws without a panel clock, and stops on close', async () => {
   const sm = SessionManager.inMemory(), off = vi.fn();
   const subscribe = vi.fn((_listener: (event: { type: string }) => void) => off);
   const view = await open({ status: 'queued' });
-  expect(view.text()).toContain('No visible messages');
+  expect(view.text()).toMatch(/No messages yet\s+Esc back/);
   Object.assign(view.job, { status: 'running', session: { sessionManager: sm, subscribe } });
   user(sm, 'new task');
   expect(view.text()).toContain('new task');
@@ -193,7 +207,7 @@ it('follows a stopping run until it settles, without attaching a late copy notic
   view.job.settled = true;
   expect(view.text()).toContain('last output');
   await Promise.resolve();
-  expect(view.text()).not.toContain('Copied preview');
+  expect(view.text()).not.toContain('Message copied');
 });
 
 // Drive real settlement and warm reuse, replacing only the runner's model/tool work.
@@ -314,7 +328,7 @@ it('scrolls a bounded cell-safe viewport and copies only sanitized, unwrapped, t
   expect(view.text(32)).toBe(initial.replace('latest', 'paused'));
   view.key('c');
   await Promise.resolve();
-  expect(view.text(32)).toContain('Copied (truncated)');
+  expect(view.text(32)).toContain('Copied shortened message');
   const copied = vi.mocked(copyToClipboard).mock.calls[0][0];
   expect(copied).toContain('開始👨‍👩‍👧‍👦 e\u0301red\n');
   expect(copied).toContain('x'.repeat(1800));

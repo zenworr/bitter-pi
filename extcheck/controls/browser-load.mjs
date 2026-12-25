@@ -16,7 +16,7 @@ export default [
   {
     breaks: 'events after the last reply in a chunk are lost',
     file: 'src/browser/index.ts',
-    from: 'if (events !== undefined && data.length > logged) writeFileSync(events, data.subarray(logged));',
+    from: 'if (events !== undefined && data.length > logged) record(events, data.subarray(logged));',
     to: '',
     expect: /every event once and in order|agent events/,
   },

@@ -60,7 +60,7 @@ function suffix(j, length, fd) {
         : Buffer.concat([j.tail.subarray(start), j.tail.subarray(0, stop - TAIL_BYTES)]);
     }
     const data = Buffer.allocUnsafe(n);
-    if (readSync(fd, data, 0, n, offset) !== n) throw Error('Short job log');
+    if (readSync(fd, data, 0, n, offset) !== n) throw Error('The output file is shorter than expected');
     return data;
   }
   // Start at an unambiguous nonblank character outside Pi's byte window.
@@ -80,14 +80,15 @@ function readOutput(j, from = 0) {
   const length = j.bytes - Math.max(from, tailStart);
   // Finished jobs release their ring. Read the bounded suffix only on explicit
   // collection or inspection, never to populate the process table.
-  let slice;
+  let slice, fileError = j.fileError;
   if (!j.tail.length && j.file && j.bytes) {
     let fd;
     try {
       fd = openSync(j.file, 'r');
       slice = suffix(j, length, fd);
     } catch (e) {
-      j.fileError = String(e); j.incomplete = true; j.file = undefined;
+      // Collection can fail independently of capture. Keep ownership for later reads and cleanup.
+      fileError = String(e);
       slice = Buffer.alloc(0);
     } finally { if (fd !== undefined) closeSync(fd); }
   } else slice = suffix(j, length);
@@ -101,7 +102,8 @@ function readOutput(j, from = 0) {
   return {
     output: t.content,
     ...(t.truncated || from < tailStart ? { truncated: true } : {}),
-    ...(j.file ? { outputFile: j.file } : j.fileError ? { outputFileError: j.fileError } : {}),
+    ...(j.file ? { outputFile: j.file } : {}),
+    ...(fileError ? { outputFileError: fileError } : {}),
     outputIncomplete: j.incomplete,
   };
 }
@@ -117,22 +119,34 @@ function prefix(text, n) {
 /** @param {unknown} value */
 const size = value => Buffer.byteLength(JSON.stringify(value));
 
+// Reserve the single-result wait envelope (timeout is the longest event name).
+const ROW_BYTES = DEFAULT_MAX_BYTES - size({ event: 'timeout', results: [] });
+
 /**
  * Cap the serialized read result, including JSON escaping.
  * @template {{name?: string, output?: string, truncated?: boolean}} T
  * @param {T} value
  */
 function capResult(value) {
-  if (size(value) <= DEFAULT_MAX_BYTES) return value;
+  if (size(value) <= ROW_BYTES) return value;
   value = { ...value };
-  if (value.name && Buffer.byteLength(value.name) > 200) value.name = prefix(value.name, 200) + '…';
-  while (value.output) {
-    const over = size(value) - DEFAULT_MAX_BYTES;
-    if (over <= 0) break;
-    const bytes = Buffer.from(value.output);
-    value.output = decode(bytes.subarray(Math.max(over, Math.ceil(bytes.length / 4))));
-    value.truncated = true;
+  if (value.name && Buffer.byteLength(value.name) > 200) {
+    value.name = prefix(value.name, 200) + '…';
+    if (size(value) <= ROW_BYTES) return value;
   }
+  if (!value.output) return value;
+  value.truncated = true;
+  let over = size(value) - ROW_BYTES;
+  const bytes = Buffer.from(value.output);
+  // Count each removed UTF-8 byte at its JSON cost. Controls use either a
+  // two-byte escape (\b, \t, \n, \f, \r) or six bytes (\u00xx).
+  let start = 0;
+  while (over > 0 && start < bytes.length) {
+    const b = bytes[start++];
+    if (b < 32) over -= b === 8 || b === 9 || b === 10 || b === 12 || b === 13 ? 2 : 6;
+    else over -= b === 34 || b === 92 ? 2 : 1;
+  }
+  value.output = decode(bytes.subarray(start));
   return value;
 }
 

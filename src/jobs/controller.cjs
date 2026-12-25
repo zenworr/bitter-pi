@@ -3,7 +3,7 @@ const { randomUUID } = require('node:crypto');
 const { bashEnv, onDispose, launchTurns, loadActivity, processes, mail } = require('./host.cjs');
 const { CHANGED, REQUEST, START, END } = require('./status.cjs');
 const { roster } = require('./roster.cjs');
-const { render } = require('./notices.cjs');
+const { clean, render, report } = require('./notices.cjs');
 const { snapshots } = require('../shared/snapshots.cjs');
 const { readOutput, capResult } = require('./output.cjs');
 const { outputFiles } = require('./files.cjs');
@@ -80,7 +80,19 @@ function controller(pi, programTools, install) {
     if (hub && r?.sessionId === sessionId && typeof r.respond === 'function') r.respond(snapshot());
   });
 
-  /** @typedef {Parameters<ExtensionAPI['appendUsage']>[0]} Charge */
+  /** @typedef {Parameters<ExtensionAPI['appendUsage']>[0] & {note: string}} Charge */
+  // An append may have committed before throwing. Report it without replaying
+  // the charge, masking execution failures or interrupting later appends.
+  /** @param {Charge} charge */
+  function publish(charge) {
+    try { pi.appendUsage(charge); }
+    catch (e) {
+      const message = 'Could not confirm that this job\'s model usage was recorded: ' + clean(e instanceof Error ? e.message : String(e)).slice(-400);
+      const job = records.get(charge.note);
+      if (!job) console.error(charge.note + ': ' + message);
+      else job.error = job.error ? job.error + '; ' + message : message;
+    }
+  }
   /** @type {Map<string, Charge[]>} */ const parked = new Map();
   /** @param {Job} j @returns {import('./javascript.cjs').Options['usage']} */
   function meter(j) {
@@ -88,7 +100,7 @@ function controller(pi, programTools, install) {
       if (!usage.totalTokens && !usage.cost.total) return;
       const record = { kind: 'job', note: j.id, provider, model, usage };
       const { anchor } = j.line;
-      if (!anchor || (!j.line.away && !hub.moved())) return pi.appendUsage(record);
+      if (!anchor || (!j.line.away && !hub.moved())) return publish(record);
       const charges = parked.get(anchor) ?? [];
       charges.push(record);
       parked.set(anchor, charges);
@@ -105,7 +117,7 @@ function controller(pi, programTools, install) {
     if (('code' in p) === ('command' in p) || !(p.code ?? p.command)?.trim())
       throw Error('invalid: supply exactly one non-empty command or code');
     if (p.command && process.platform === 'win32') throw Error('invalid: Bash jobs require POSIX');
-    if (p.code && 'stdin' in p) throw Error('invalid: stdin requires a Bash command');
+    if (p.code && p.stdin) throw Error('invalid: stdin requires a Bash command');
     const api = caller?.pi ?? pi;
     if (p.code && !api.getActiveTools?.().includes('codemode')) throw Error('unavailable: Code Mode is disabled');
     const script = p.code ? require('./javascript.cjs').capture(ctx, api, caller?.program) : undefined;
@@ -156,7 +168,7 @@ function controller(pi, programTools, install) {
       } else run(j, p.command ?? '', ctx.cwd, p.timeoutSeconds, changed, done, out, p.stdin, bashEnv(ctx));
     } catch (e) {
       j.state = 'finished'; j.reason = 'start_error';
-      j.error = e && typeof e === 'object' && 'code' in e && typeof e.code === 'string' ? e.code : 'spawn failed';
+      j.error = e instanceof Error ? e.message : String(e);
       j.endedAt = Date.now();
       void out.close().then(done);
     }
@@ -192,7 +204,7 @@ function controller(pi, programTools, install) {
   function read({ id }) { return readOutput(get(id)); }
   /** @param {{id:string}} p */
   function cancel({ id }) { mail.cancelTree(get(id).line); }
-  const warning = () => uncertain ? { warning: 'Job cleanup could not be confirmed; inspect the host before a manual reload.' } : {};
+  const warning = () => uncertain ? { warning: 'A job may still be running. Before /reload, check the computer running Pi for commands the job started.' } : {};
 
   /** @param {Set<string>} path */
   async function navigate(path) {
@@ -211,7 +223,7 @@ function controller(pi, programTools, install) {
     for (const j of detached) if (j.line.anchor) j.line.away = !path.has(j.line.anchor);
     for (const [anchor, charges] of parked) if (path.has(anchor)) {
       parked.delete(anchor);
-      for (const charge of charges) pi.appendUsage(charge);
+      for (const charge of charges) publish(charge);
     }
     changed();
     // Unlink only abandoned logs. One long-running process mustn't delay a
@@ -238,13 +250,14 @@ function controller(pi, programTools, install) {
     }
     disposed = true; // Pi rejects events from a job that outlives this drain.
     await files.clear();
-    if (uncertain && offDispose) hub.ctx.ui.notify('Job cleanup could not be confirmed.', 'warning');
+    if (uncertain && offDispose) report(hub.ctx, 'A job may still be running. Check the computer running Pi for commands the job started.', 'warning');
     offStatus?.();
   }
   /** @type {(() => void) | undefined} */ let offDispose;
   pi.on('session_start', async (_, ctx) => {
     sessionId = ctx.sessionManager.getSessionId();
     hub = processes(pi, ctx);
+    if (hub.root.box) hub.root.box.occupied = changed;
     // Disconnect waiters before draining jobs. A shutdown isn't a branch change:
     // final usage still belongs to the selected path.
     // An end listener can dispose the SDK session while other jobs drain.
@@ -286,6 +299,6 @@ function controller(pi, programTools, install) {
     changed();
   });
   return { start, read, cancel, snapshot, activity: () => ({ ...warning(), items: [...active, ...pending] }),
-    inspectItem: records.get.bind(records), inspectAll: () => ({ ...warning(), items: [...records.values()] }) };
+    warning, inspectItem: records.get.bind(records), inspectAll: () => ({ ...warning(), items: [...records.values()] }) };
 }
 module.exports = { controller };

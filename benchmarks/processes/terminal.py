@@ -42,7 +42,7 @@ def resident(pid):
     return round(pages * os.sysconf('SC_PAGE_SIZE') / 2**20, 2)
 
 
-def run(home, scale, label, package, heap):
+def run(home, scale, label, package, heap, *, fresh=False):
     cwd = home / 'project'
     (cwd / '.git').mkdir(parents=True)
     agent = home / 'agent'
@@ -52,10 +52,10 @@ def run(home, scale, label, package, heap):
     cuts, retained, count, jobs = LOADS[scale] if scale in LOADS else (*SESSIONS[scale], 0, 0)
     spec = dict(count=count, jobs=jobs, readers=max(0, count-min(20, count//2)), retained=retained, cuts=cuts)
     # Same installation and transform cache on repeat launches; never reuse a profile or session.
-    temp = home.parent / f'{scale}-{label}'
+    temp = (home if fresh else home.parent) / f'{scale}-{label}'
     temp.mkdir(exist_ok=True)
     env = dict(PATH=os.environ['PATH'], HOME=str(home), TMPDIR=str(temp), PI_CODING_AGENT_DIR=str(agent),
-               PI_CODING_AGENT_SESSION_DIR=str(home / 'sessions'), PI_OFFLINE='1', JITI_FS_CACHE=str(temp / 'jiti'),
+               PI_OFFLINE='1', JITI_FS_CACHE=str(temp / 'jiti'),
                PI_TERMINAL_CASE=json.dumps(spec), BITTER_BROWSER_SOCKET='./browser.sock', TERM='xterm-256color', LANG='en_US.UTF-8')
     (agent / 'settings.json').write_text(json.dumps({'tuiMode':'fullscreen','defaultTools':['+codemode'],
         'packages':[str(package)] if package else [],
@@ -201,7 +201,6 @@ def run(home, scale, label, package, heap):
         else:
             answer = turn(b'Summarize the report.', b'Report reviewed.')
             assert events['work']['system'] == bool(package)
-            assert sorted(events['work']['indirect']) == (['browser','store_keys'] if package else [])
             del events['settled']
             timings = {'replyMs': answer, 'changeMs': turn(b'Update and verify the note.', b'Change verified.')}
         for _ in range(10):
@@ -211,6 +210,7 @@ def run(home, scale, label, package, heap):
         direct = {'read', 'bash', 'edit', 'write', 'codemode'}
         if package:
             direct.update({'agent_run','job_run','archive','session','compact','processes','send','wait','stop','history'})
+        assert sorted(events['work']['indirect']) == (['browser','computer','store_keys'] if package else [])
         assert set(events['work']['declarations']) == direct
         assert (cwd/'note.txt').read_text()=='checked\n'
         os.write(fd,b'\x15')
@@ -269,6 +269,11 @@ OVERHEAD = {
     'idlePaint': (1.6, 20, 120), 'resize': (1.6, 80, 400),
     'cpu': (1.18, 350, 45000), 'peakMiB': (1.12, 210, 7200),
 }
+# A single cold launch is noisy. Gate the median added time
+# across paired launches, each with an empty transform cache: target, tolerance.
+PAIRED_STARTS = ('normal', 'big')
+COLD_PAIRS = 3
+COLD_OVERHEAD = (1000, 100)
 # Stock Pi cannot run the load. Check absolute limits for the whole workload.
 STRESS = {
     'startup': 35000, 'repeat': 35000, 'work': 60000, 'archive': 10000, 'browser': 1000,
@@ -277,14 +282,14 @@ STRESS = {
 }
 
 
-def measures(rows):
+def measures(rows, cold=()):
     first, *repeat = rows
     def typical(read):
         return statistics.median(read(r) for r in rows)
     def idle(r, ops):
         return max(r['paintMs'][k][op]['median'] for k in ('initial', 'after') for op in ops)
     common = dict(startup=first['startupMs'], repeat=statistics.median(r['startupMs'] for r in repeat),
-                  cpu=typical(lambda r:r['cpuMs']), peakMiB=max(r['peakMiB'] for r in rows),
+                  cpu=typical(lambda r:r['cpuMs']), peakMiB=max(r['peakMiB'] for r in [*rows, *cold]),
                   idlePaint=typical(lambda r:idle(r, ('type','edit','scroll'))),
                   resize=typical(lambda r:idle(r, ('resize',))))
     if not first['count']:
@@ -296,14 +301,40 @@ def measures(rows):
                 loopStall=typical(lambda r:r['lagMs']['max']), p95Deadline=typical(lambda r:r['deadlineMs']['p95']))
 
 
-def gate(scale, runs):
-    current = measures(runs['bitter'])
+def cold_start(scale, stock, bitter):
+    assert len(stock) == len(bitter) == COLD_PAIRS, 'missing cold launches'
+    pairs = [(s['startupMs'], b['startupMs']) for s, b in zip(stock, bitter)]
+    deltas = [round(b-s, 2) for s, b in pairs]
+    target, tolerance = COLD_OVERHEAD
+    for n, ((s, b), delta) in enumerate(zip(pairs, deltas), 1):
+        miss = ', over target' if delta > target else ''
+        print(f'{scale} cold start {n}: {b:.2f}, stock {s:.2f}, added {delta:.2f}{miss}', file=sys.stderr)
+    added, limit, ceiling = statistics.median(deltas), target+tolerance, OVERHEAD['startup'][2]
+    print(f'{scale} startup: median added {added:.2f}, target {target:.2f}, limit {limit:.2f}', file=sys.stderr)
+    failures = []
+    if not all(0 < ms <= ceiling for pair in pairs for ms in pair):
+        failures.append(f'startup sample invalid or over the {ceiling} ms ceiling')
+    if not added <= limit:
+        failures.append('startup')
+    elif added > target:
+        # GitHub shows this as an annotation without failing the job.
+        print(f'::warning::{scale} cold startup added {added:.2f} ms (median), over the {target} ms target', file=sys.stderr)
+    return failures
+
+
+def gate(scale, runs, cold=None):
+    # cold: extra first launches per profile. Only their startup and peak memory count.
+    cold = cold or {k:[] for k in runs}
+    current = measures(runs['bitter'], cold['bitter'])
     limits = STRESS
     if 'stock' in runs:
-        base = measures(runs['stock'])
+        base = measures(runs['stock'], cold['stock'])
         limits = {k:min(ceiling, max(base[k]+extra, base[k]*ratio)) for k, (ratio, extra, ceiling) in OVERHEAD.items()}
     assert current.keys() == limits.keys()
     failures = []
+    if scale in PAIRED_STARTS:
+        failures += cold_start(scale, *(cold[k] + runs[k][:1] for k in ('stock', 'bitter')))
+        del limits['startup']
     for key, limit in limits.items():
         control = f", stock {base[key]:.2f}" if 'stock' in runs else ''
         print(f'{scale} {key}: {current[key]:.2f}{control}, limit {limit:.2f}', file=sys.stderr)
@@ -339,15 +370,22 @@ def main():
             packages = {'stock':None, **packages}
         for scale in SESSIONS if args.workload == 'compare' else [args.workload]:
             runs = {k:[] for k in packages}
-            for n in range({'smoke':1, 'stress':3, 'compare':6}[args.workload]):
+            cold = {k:[] for k in packages}
+            count = {'smoke':1, 'stress':3, 'compare':6}[args.workload]
+            extra = COLD_PAIRS - 1 if args.check and scale in PAIRED_STARTS else 0
+            for n in range(count + extra):
+                # Give the extra cold pairs private caches but keep every home path the
+                # same length: the fixture header includes the working directory.
+                fresh = n < extra
                 for label in (reversed(packages) if n%2 else packages):
                     with tempfile.TemporaryDirectory(dir=d) as h:
-                        row = run(Path(h), scale, label, packages[label], args.heap_mib)
-                        runs[label].append(row)
-                        print(json.dumps({**row,'run':n+1,'versions':versions},separators=(',',':')),flush=True)
-            assert all(row['fixture'] == runs['bitter'][0]['fixture'] for rows in runs.values() for row in rows)
+                        row = run(Path(h), scale, label, packages[label], args.heap_mib, fresh=fresh)
+                        (cold if fresh else runs)[label].append(row)
+                        sample = {'coldRun':n+1} if fresh else {'run':n-extra+1}
+                        print(json.dumps({**row,**sample,'versions':versions},separators=(',',':')),flush=True)
+            assert all(row['fixture'] == runs['bitter'][0]['fixture'] for group in (runs, cold) for rows in group.values() for row in rows)
             if args.check:
-                gate(scale, runs)
+                gate(scale, runs, cold)
 
 
 if __name__ == '__main__':

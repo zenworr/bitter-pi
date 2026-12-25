@@ -1,8 +1,10 @@
 // Run with Chrome for Testing. Only the disposable browser's debugger pipe is exposed.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { createConnection } from 'node:net';
 import { setTimeout as sleep } from 'node:timers/promises';
 import test from 'node:test';
 
@@ -52,14 +54,15 @@ test('Bitter Browser: toolbar → native helper → Pi → page', { timeout: 180
   });
   // Resolve the socket from this temporary home, not an existing browser session.
   const { default: browser } = await import('../../src/browser/index.ts');
+  const connections = [];
   browser({
     registerCommand(name, command) { if (name === 'browser') setup = command.handler; },
     on(name, fn) { if (name === 'agent_settled') cleanup = fn; },
     registerTool(def) { tool = def; },
-    events: { emit() {} },
+    events: { emit(name, event) { if (name === 'bitter-pi:browser:connection') connections.push(event.connected); } },
   });
   const call = async (method, args) => (await tool.execute('test', { method, ...args }, undefined, undefined,
-    { sessionManager: { getSessionId: () => 'test' } })).structuredContent;
+    { cwd: '/fake/project', sessionManager: { getSessionId: () => 'test', getSessionName: () => 'Example' } })).structuredContent;
   mkdirSync(profile);
   await setup(`--dir "${profile}"`, { mode: 'tui', hasUI: true, ui: { notify: console.log } });
   const [origin] = JSON.parse(readFileSync(`${profile}/NativeMessagingHosts/org.bitter_browser.host.json`)).allowed_origins;
@@ -76,27 +79,46 @@ test('Bitter Browser: toolbar → native helper → Pi → page', { timeout: 180
     const { targetId } = await until(file, async () =>
       (await cdp('Target.getTargets')).targetInfos.find(t => t.url === origin + file));
     const { sessionId } = await cdp('Target.attachToTarget', { targetId, flatten: true });
-    return async expression => {
-      const r = await cdp('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true }, sessionId);
+    const send = (method, params) => cdp(method, params, sessionId);
+    const evaluate = async expression => {
+      const r = await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
       if (r.exceptionDetails) throw Error(r.result.description);
       return r.result.value;
     };
+    return { evaluate, send };
   }
   console.log('Waiting for extension worker');
-  const worker = await attach('switch.js');
+  const { evaluate: worker } = await attach('switch.js');
   await until('extension startup', () => worker('!!globalThis.chrome?.action'));
   console.log('Opening popup');
   await worker('chrome.action.openPopup()');
-  const ui = await attach('popup.html');
+  const { evaluate: ui, send } = await attach('popup.html');
   const state = label => until(label, async () =>
     await ui(`globalThis.document?.getElementById('state')?.textContent`) === label &&
     await worker('chrome.action.getTitle({})') === `Bitter Browser: ${label}`);
+  const monitor = () => ui(`document.querySelector('#monitor').checkVisibility()
+    ? document.querySelector('#monitor').innerText : ''`);
   await state('Off');
+  await until('monitor hidden', async () => !(await monitor()));
+  assert.equal(await ui(`document.getElementById('access').labels[0].textContent.trim()`), 'Browser access');
+  assert.ok(await ui(`(() => {
+    const control = document.getElementById('access');
+    const label = control.labels[0].getBoundingClientRect();
+    const toggle = control.getBoundingClientRect();
+    const duration = document.getElementById('duration').getBoundingClientRect();
+    const privacy = document.getElementById(control.getAttribute('aria-describedby'));
+    return label.left < toggle.left && label.top < toggle.bottom && label.bottom > toggle.top &&
+      document.getElementById('state').getBoundingClientRect().top >= label.bottom &&
+      duration.bottom <= privacy.getBoundingClientRect().top && privacy.checkVisibility();
+  })()`), 'Switch beside its label, state below it, privacy visible after duration');
   console.log('Enabling access');
   await ui(`document.getElementById('access').click()`);
   await state('On');
   assert.equal(await worker('chrome.action.getBadgeText({})'), '');
+  await until('empty monitor', async () => (await monitor()).includes('No agents connected'));
   assert.equal(await call('ping'), 'connected');
+  await until('connected Pi', async () => (await monitor()).includes('1 agent connected'));
+  assert.match(await monitor(), /Idle.*0 requests/s);
   console.log('Checking page title through Pi');
   const url = 'data:text/html,%3Ctitle%3EBitter%3C/title%3E';
   const { id: tabId, windowId } = await call('tabs.create', { params: [{ url, active: false }] });
@@ -110,13 +132,82 @@ test('Bitter Browser: toolbar → native helper → Pi → page', { timeout: 180
   const window = await call('windows.get', { params: [windowId, { populate: true }] });
   assert.equal(window.tabs.find(t => t.id === tabId).url, url);
   const blank = window.tabs.find(t => t.url === 'about:blank');
-  await call('debugger.events', { tabId: blank.id });
+
+  const { socket } = await call('schema');
+  const client = { id: randomUUID(), session: '1234abcd', name: 'Reviewer', project: 'sample', host: 'dev' };
+  function connect(request) {
+    const s = createConnection(socket);
+    t.after(() => s.destroy());
+    s.resume();
+    s.write(JSON.stringify({ client, id: 1, ...request }) + '\n');
+    return s;
+  }
+  const rows = () => ui(`Array.from(document.querySelectorAll('#clients > li'), li => li.innerText)`);
+  const active = n => ui(`document.querySelectorAll('#clients > li')[${n}].classList.contains('active')`);
+  console.log('Checking a quiet subscription until another agent detaches it');
+  await call('debugger.events', { tabId });
+  await until('quiet listener', async () => /Listening.*\ds ago/s.test((await rows())[0]));
+  assert.equal(await active(0), false);
+  const detaching = connect({ method: 'debugger.detach', tabId });
+  await until('no listener', async () => /Idle.*\ds ago/s.test((await rows())[0]));
+  await call('Runtime.evaluate', { tabId, params: { expression: '1' } });
+
+  console.log('Checking three connections grouped as one more agent');
+  // Keep an evaluation pending while another socket shares Pi's attachment.
+  const evaluating = connect({ method: 'Runtime.evaluate', tabId: blank.id,
+    params: { expression: 'window.pending = new Promise(() => {})', awaitPromise: true } });
+  await until('evaluation', async () => /Browser action.*2 requests/s.test((await rows())[1]));
+  for (const [id, method, params] of [[2, 'Input.insertText', { text: 'secret' }], [3, 'Page.captureScreenshot']])
+    evaluating.write(JSON.stringify({ id, method, tabId: blank.id, params }) + '\n');
+  const listening = connect({ method: 'debugger.events', tabId });
+  await until('grouped counter', async () => (await rows())[1]?.includes('5 requests'));
+  await until('Pi idle', async () => /Idle.*\ds ago/s.test((await rows())[0]));
+  const text = await monitor();
+  assert.match(text, /2 agents connected/);
+  assert.match(text, /Reviewer · sample.*Browser action.*now.*dev · 5 requests/s);
+  assert.doesNotMatch(text, /Runtime|evaluate|Promise|secret|document\.title|Bitter|data:text|debugger\.events/);
+  // Only the popup can open this port. It never receives the full run ID.
+  const snapshot = () => ui(`new Promise(resolve => {
+    const port = chrome.runtime.connect({ name: 'monitor' });
+    port.onMessage.addListener(state => { port.disconnect(); resolve(state); });
+  })`);
+  const { clients } = await snapshot();
+  assert.ok(!JSON.stringify(clients).includes(client.id));
+  const { id: handle, at, ...reviewer } = clients[1];
+  assert.deepEqual(reviewer, {
+    name: 'Reviewer', project: 'sample', host: 'dev', actions: 5, action: 'Browser action', active: true,
+    captures: 1, inputs: 1, calls: 3, session: '1234abcd', run: client.id.slice(0, 8), listening: true,
+  });
+  for (const c of clients) {
+    assert.equal(c.captures + c.inputs + c.calls, c.actions);
+    for (const alias of [c.session, c.run]) assert.match(alias, /^([0-9a-f]{8})?$/);
+  }
+  assert.equal(await ui(`document.querySelector('#clients > li:nth-child(2) b').title`),
+    `Reviewer · sample · dev\nSession 1234abcd · Run ${client.id.slice(0, 8)}\n1 capture · 1 input · 3 browser calls`);
   const attached = () => worker(`chrome.debugger.getTargets().then(ts =>
     ts.filter(t => [${tabId}, ${blank.id}].includes(t.tabId) && t.attached).length)`);
   assert.equal(await attached(), 2);
+  console.log('Disconnecting only the second agent by keyboard');
+  // The macOS setting for Tab navigation varies. Activate the focused button with Enter.
+  assert.match(await ui(`document.querySelector('#clients > li:nth-child(2) button').focus();
+    document.activeElement.getAttribute('aria-label')`), /Disconnect Reviewer/);
+  await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', windowsVirtualKeyCode: 13, text: '\r' });
+  await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', windowsVirtualKeyCode: 13 });
+  await until('both selected sockets closed', () => [detaching, evaluating, listening].every(s => s.closed));
+  await until('one remaining agent', async () => (await monitor()).includes('1 agent connected'));
+  assert.doesNotMatch(await monitor(), /Reviewer/);
+  assert.equal(await ui('document.activeElement.id'), 'count');
+  await state('On');
+  await until('only shared attachment remains', async () => (await attached()) === 1);
+  assert.equal(await call('ping'), 'connected');
+  assert.deepEqual(connections, [true]);
+  await call('debugger.events', { tabId: blank.id });
+  assert.equal(await attached(), 2);
+
   console.log('Disabling access');
   await ui(`document.getElementById('access').click()`);
   await state('Off');
+  await until('monitor hidden', async () => !(await monitor()));
   await until('debugger detach', async () => (await attached()) === 0);
   await assert.rejects(call('ping'), /disconnected|connect|ECONNRESET|EPIPE/i);
   console.log('Closing Chrome');

@@ -46,6 +46,7 @@ async function fixture(t, tui = false, paths = extensions) {
     sessions.add(session);
     const panel = { mounts: 0, renders: 0, inputs: new Set() };
     const uiContext = tui ? {
+      getEditorText: () => panel.draft ?? '',
       onTerminalInput(listener) {
         panel.inputs.add(listener);
         return () => {
@@ -75,6 +76,22 @@ async function fixture(t, tui = false, paths = extensions) {
   return { cwd, sm, answer, errors, live: await open(sm, paths), duplicate: paths => open(SessionManager.open(sm.getSessionFile(), cwd), paths) };
 }
 const task = { prompt: 'work', description: 'work', subagent_type: 'general-purpose', notify: false };
+
+test('direct disposal disconnects readers and removes listings even when draft unsubscription throws', async t => {
+  const { live, errors } = await fixture(t, true, [extensions[1]]);
+  const { path, self } = await live.run('processes');
+  live.panel.draft = 'unsent';
+  const manager = live.session.extensionRunner.createToolContext('draft').sessionManager;
+  live.eventBus.emit('bitter-pi:processes', { manager, accept: hub => hub.root.box.post({ id: 'peer' }, { input: 'pending' }) });
+  await t.waitFor(() => assert.equal(live.panel.inputs.size, 1));
+  const waiting = assert.rejects(live.run('wait', { messageFrom: self, timeout_ms: 1000 }), /disconnected/);
+  live.panel.closed = true;
+  live.dispose();
+  await waiting;
+  await t.waitFor(() => assert(!existsSync(path)));
+  assert.equal(live.panel.inputs.size, 0);
+  assert.deepEqual(errors, []);
+});
 
 test('direct SDK disposal releases the shared activity clock and terminal input only for its own TUI', async t => {
   const { live, duplicate, errors } = await fixture(t, true);

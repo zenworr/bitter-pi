@@ -171,6 +171,10 @@ test('wait describes automatic delivery and separate answers in results and noti
     assert.equal(row.properties.state.type, 'string');
     assert.equal(row.properties.earlierAnswers.type, 'array');
     assert.equal(row.properties.earlierAnswers.items.type, 'string');
+    assert.equal(row.properties.outputFileError.type, 'string');
+    assert.deepEqual(row.properties.signal.anyOf.map(x => x.type).sort(), ['null', 'string']);
+    assert(!row.required.includes('outputFileError'));
+    assert(!row.required.includes('signal'));
     assert(!row.required.includes('earlierAnswers'));
   }
   assert.match(wait.description, /messages and notices automatically/i);
@@ -594,7 +598,7 @@ test('a fork ending at a running checkpoint cannot recover a later private conve
   assert.equal((await f.get(id)).state, 'stopped');
   await assert.rejects(f.run('history', { id }), /unavailable/);
   await f.run('agent_run', { ...ask, resume: id });
-  assert.match((await f.get(id)).error, /branch changed/);
+  assert.match((await f.get(id)).error, /Saved agent conversation changed and cannot be resumed from this point/);
   await assert.rejects(f.run('history', { id }), /unavailable/);
   assert.equal(turns, 2);
 });
@@ -856,9 +860,9 @@ test('process cards resolve agent and job names without putting them in tool con
   assert.equal(pending({ completionOf: [id, agent.id] }), '… Wait · Integration tests, auth-review');
   assert.equal(pending({ messageFrom: id }), '… Wait · Integration tests');
   for (const [name, args, expected] of [
-    ['send', { to: id, input: 'secret' }, '✓ Send · Integration tests'],
-    ['stop', { id }, '✓ Stop · Integration tests'],
-    ['stop', { id: agent.id }, '✓ Stop · auth-review'],
+    ['send', { to: id, input: 'secret' }, '✓ Sent · Integration tests'],
+    ['stop', { id }, '✓ Stop requested · Integration tests'],
+    ['stop', { id: agent.id }, '✓ Stop requested · auth-review'],
   ]) {
     const context = f.session.extensionRunner.createToolContext('sdk');
     const result = await tool(name).execute('sdk', args, undefined, undefined, context);
@@ -899,7 +903,7 @@ test('mail keeps the sending invocation’s name through resume, claim and batch
   f.respond(() => reply('Read.'));
   await f.session.prompt('Check.');
   assert.equal(draft.content, [first, second].map(row => JSON.stringify(row)).join('\n'));
-  assert.equal(draft.frame, '↳ 2 process messages · auth-review, docs');
+  assert.equal(draft.frame, '↳ 2 messages · auth-review, docs');
   const result = await claim;
   assert.deepEqual(result.structuredContent, { event: 'ready', message: first });
   assert.equal(contentText(result.content), JSON.stringify(result.structuredContent));
@@ -907,7 +911,7 @@ test('mail keeps the sending invocation’s name through resume, claim and batch
   const [rebuilt] = f.sm.getBranch().filter(mail);
   assert.equal(rebuilt.content, JSON.stringify(second));
   assert.equal(render(card(rebuilt)), '↳ docs: Question 3');
-  assert.match(render(card(rebuilt, true)), new RegExp(`Message from docs\\n${id} · run 2\\nQuestion 3`));
+  assert.match(render(card(rebuilt, true)), new RegExp(`Message from docs\\nID: ${id} · run 2\\nQuestion 3`));
   assert(!JSON.stringify(rebuilt.details).includes('auth-review'));
   const delivered = f.requests.at(-1).messages.findLast(m => m.role === 'user');
   assert.equal(contentText(delivered.content), rebuilt.content);

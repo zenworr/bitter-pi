@@ -1,7 +1,7 @@
 import { listing as jobRows } from "../shared/listing.mjs";
 import assert from "node:assert/strict";
 import { ChildProcess } from "node:child_process";
-import { getEventListeners } from "node:events";
+import { getEventListeners, once } from "node:events";
 import { readFile, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -218,6 +218,7 @@ test("failed launch becomes a terminal result", async (t) => {
   const r = await p.end(id);
   assert.equal(r.reason, "start_error");
   assert.match(r.error, /ENOENT/);
+  assert.ok(r.error.includes(join(p.cwd, "missing")));
   assert.equal(await p.warm(), undefined);
 });
 
@@ -265,7 +266,8 @@ test("every tool result stays within Pi's 50 KB, even with escaping and long lab
     label: "L".repeat(200000),
   });
   const read = await p.end(id);
-  assert.ok(Buffer.byteLength(JSON.stringify(read)) <= 50 * 1024);
+  assert.ok(read.output.endsWith('"'));
+  assert.ok(Buffer.byteLength(JSON.stringify({ event: 'ready', results: [read] })) <= 50 * 1024);
   assert.equal(read.truncated, true);
   assert.ok(read.outputFile);
   assert.equal((await readFile(read.outputFile, "utf8")).length, 51200);
@@ -336,6 +338,31 @@ test('stopping a job signals the group before closing stdin can wake a reader', 
   assert.equal(result.signal, 'SIGKILL');
 });
 
+test('Bash backpressure refuses new input without retracting interrupted writes', async t => {
+  const p = await setup(t);
+  const spawn = t.mock.method(ChildProcess.prototype, 'spawn');
+  const id = await p.start('until test -e go; do sleep .01; done; cat', { stdin: true });
+  const controller = new AbortController();
+  const data = 'x'.repeat(1 << 20);
+  const pending = p.send(id, data, controller.signal);
+  controller.abort();
+  await assert.rejects(pending, /input may still be delivered/i);
+  const pipe = spawn.mock.calls[0].this.stdin;
+  assert.equal(pipe.writableNeedDrain, true);
+  const queued = pipe.writableLength;
+  const attempts = Promise.allSettled(['first', 'second', 'third'].map(s => p.send(id, s)));
+  assert.equal(pipe.writableLength, queued);
+  const drained = once(pipe, 'drain');
+  await writeFile(join(p.cwd, 'go'), '');
+  await drained;
+  for (const result of await attempts) {
+    assert.equal(result.status, 'rejected');
+    assert.match(result.reason.message, /input is full.*not submitted/i);
+  }
+  await Promise.all([p.send(id, 'end'), p.send(id, null)]);
+  assert.equal(await readFile((await p.end(id)).outputFile, 'utf8'), data + 'end');
+});
+
 test('closing stdin early and killing a blocked writer do not hang or abort the host', async t => {
   const p = await setup(t);
   const early = await p.start('exec 0<&-; printf closed; exec sleep 20', { stdin: true });
@@ -343,9 +370,10 @@ test('closing stdin early and killing a blocked writer do not hang or abort the 
   await assert.rejects(p.send(early, 'input'), /accept|EPIPE|closed/);
   const slow = await p.start('exec sleep 20', { stdin: true });
   const write = assert.rejects(p.send(slow, 'x'.repeat(8 << 20)));
-  await assert.rejects(p.send(slow, 'more'), /full/);
+  const next = assert.rejects(p.send(slow, 'more'), /not submitted/);
+  await p.send(slow, null);
   await p.cancel(slow);
-  await write;
+  await Promise.all([write, next]);
   assert.equal((await p.end(slow)).reason, 'cancelled');
 });
 
@@ -353,6 +381,7 @@ test('synchronous spawn failures close the log and leave usable records', async 
   const p=await setup(t);
   const failed=await p.end(await p.start('echo \0'));
   assert.equal(failed.reason,'start_error');
+  assert.match(failed.error, /null bytes/i);
   assert.equal(failed.startedAt,undefined);
   assert.equal((await stat(failed.outputFile)).size,0);
 });

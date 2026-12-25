@@ -4,7 +4,6 @@ import fcntl
 import os
 from pathlib import Path
 import signal
-import time
 
 import gi
 import gi.events
@@ -24,13 +23,15 @@ HERE = Path(__file__).resolve().parent
 
 
 def register():
-    """Portals identify a host app by an installed desktop entry with its ID."""
+    """Portals and taskbars identify an app by an installed desktop entry with its ID."""
     command = os.environ.get('APPIMAGE') or str(HERE / 'AppRun')
     data = Path(GLib.get_user_data_dir())
     icon = data / f'icons/hicolor/128x128/apps/{APP}.png'
     entry = data / f'applications/{APP}.desktop'
     quoted = ''.join('\\' + c if c in '"`$\\' else '%%' if c == '%' else c for c in command)
     text = (HERE / f'{APP}.desktop').read_text().replace('Exec=AppRun', 'Exec="' + quoted.replace('\\', '\\\\') + '"')
+    # A running Plasma can miss an icon folder created after it started, so give the full path.
+    text = text.replace(f'\nIcon={APP}', '\nIcon=' + str(icon).replace('\\', '\\\\'))
     for path, content in ((icon, (HERE / 'icons/128.png').read_bytes()), (entry, text.encode())):
         if not path.exists() or path.read_bytes() != content:
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -43,7 +44,7 @@ class Registered(Portal):
     async def start(self, token):
         # Raised here, a missing package is explained in the window.
         if missing := gstreamer():
-            raise RuntimeError('Missing ' + ', '.join(missing))
+            raise RuntimeError(f'Missing {", ".join(missing)}. Install what’s missing on this computer, then quit and reopen Bitter Computer.')
         register()
         self.absolute_error = absolute_error()
         return await super().start(token)
@@ -63,26 +64,29 @@ async def main():
     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     state = Path(GLib.get_user_state_dir()) / 'bitter-computer'
     state.mkdir(parents=True, exist_ok=True)
-    done = asyncio.Event()
+    try:
+        register()  # KDE looks up the taskbar icon when the window opens.
+    except (OSError, UnicodeError):
+        pass  # Turning on access tries again and shows the error.
+    # Quit must also interrupt startup if a lock or sleep query is stuck.
+    quit = asyncio.current_task().cancel
     window = tray = None
 
     def changed():
         if window:
             window.render()
         if tray:
-            on, status, detail = describe(access, time.time())
-            # A tooltip isn't redrawn every second, so show the deadline instead.
-            if on and access.until is not None:
-                status = 'On until ' + time.strftime('%c', time.localtime(access.until))
+            on, status, detail = describe(access)
             tray.update(on, ' '.join(filter(None, (status, detail))))
 
     access = Access(runtime / 'control.sock', state / 'grant', changed, Registered)
-    window = Window(app, access, done.set)
+    Gtk.Window.set_default_icon_name(APP)
+    window = Window(app, access, quit)
     tray = Tray(app.get_dbus_connection(), 'Bitter Computer', window.present)
 
     def close(*_):
         if not tray.visible:
-            done.set()
+            quit()
         window.set_visible(False)
         return True
 
@@ -92,14 +96,18 @@ async def main():
     print('open', flush=True)  # Setup waits for this.
     loop = asyncio.get_running_loop()
     for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
-        loop.add_signal_handler(number, done.set)
+        loop.add_signal_handler(number, quit)
     try:
         try:
             await Desktop(access).start()
         except GLib.Error as error:
-            access.reason = f'Can’t watch for locking and sleep: {error.message}'
+            failure = ('Desktop access is unavailable because Bitter Computer can’t watch for locking and sleep. '
+                       f'Quit and reopen the app to try again. {error.message}')
+            access.reason = ' '.join(filter(None, (access.reason, failure)))
         changed()
-        await done.wait()
+        await loop.create_future()  # Wait for Quit.
+    except asyncio.CancelledError:
+        pass
     finally:
         access.stop('Quit', keep=True)
 

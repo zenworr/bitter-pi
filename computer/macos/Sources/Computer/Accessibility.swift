@@ -42,6 +42,9 @@ private func bulkCall(_ call: () -> AXError) throws -> AXError {
 
 /// AX calls block until the application answers. Each application has its own serial queue, so an
 /// unresponsive one delays only itself and never the main thread.
+///
+/// Calls to this process are refused. macOS answers them on the calling thread, where AppKit and SwiftUI
+/// can deadlock with the main thread, and the messaging timeout doesn't apply.
 final class Targets: @unchecked Sendable {
     private let lock = NSLock()
     private var queues: [pid_t: DispatchQueue] = [:]
@@ -51,9 +54,19 @@ final class Targets: @unchecked Sendable {
         return AXUIElementGetPid(element, &pid) == .success ? pid : 0
     }
 
+    static let own = Failure("Bitter Computer can’t use accessibility on itself")
+
+    /// The process that will answer for `element`. A system-wide element has none, and macOS could choose this one.
+    static func answering(_ element: AXUIElement) throws -> pid_t {
+        let pid = Targets.pid(element)
+        if pid == getpid() { throw own }
+        guard pid > 0 else { throw failure(.invalidUIElement) }
+        return pid
+    }
+
     /// Run `body` once this application's earlier calls finish, unless access ends first.
     func run<T>(_ element: AXUIElement, _ lease: Lease, _ body: @escaping () throws -> T) async throws -> T {
-        let pid = Targets.pid(element)
+        let pid = try Targets.answering(element)
         let queue = lock.withLock {
             if let queue = queues[pid] { return queue }
             let queue = DispatchQueue(label: "ax.\(pid)", qos: .userInitiated)
@@ -76,12 +89,14 @@ final class Targets: @unchecked Sendable {
 
 extension Targets {
     /// Register one notification at a time, so none follows the end of access. Returns those that failed.
+    @MainActor
     func register(_ notifications: [String], _ element: AXUIElement, _ lease: Lease,
-                  add: @escaping (String) -> AXError) async throws -> [(String, AXError)] {
+                  registered: () -> Void = {}, add: @escaping (String) -> AXError) async throws -> [(String, AXError)] {
         var failures: [(String, AXError)] = []
         for name in notifications {
             let error = try await run(element, lease) { try bulkCall { add(name) } }
-            if error != .success, error != .notificationAlreadyRegistered { failures.append((name, error)) }
+            if error == .success || error == .notificationAlreadyRegistered { registered() }
+            else { failures.append((name, error)) }
         }
         return failures
     }
@@ -89,11 +104,17 @@ extension Targets {
 
 /// One AXUIElement function: its input parameters after the element, and the call.
 struct AXCall {
-    typealias Body = (AXUIElement, [Any], Handles) throws -> Any
+    typealias Body = (AXUIElement, [Any], Handles, Lease) throws -> Any
     let parameters: [String]
     let body: Body
 
-    init(_ parameters: String..., body: @escaping Body) {
+    init(_ parameters: String..., body: @escaping (AXUIElement, [Any], Handles) throws -> Any) {
+        self.parameters = parameters
+        self.body = { element, args, handles, _ in try body(element, args, handles) }
+    }
+
+    /// For a call that must check the lease itself.
+    init(leased parameters: String..., body: @escaping Body) {
         self.parameters = parameters
         self.body = body
     }
@@ -130,9 +151,11 @@ struct AXCall {
             try verify(AXUIElementIsAttributeSettable(element, try string(args[0]), &settable))
             return settable.boolValue
         },
-        "AXUIElementSetAttributeValue": AXCall("attribute", "value") { element, args, handles in
-            let value = try handles.decode(args[1])
-            try verify(AXUIElementSetAttributeValue(element, try string(args[0]), value), acts: true)
+        "AXUIElementSetAttributeValue": AXCall(leased: "attribute", "value") { element, args, handles, lease in
+            let attribute = try string(args[0]), value = try handles.decode(args[1])
+            // Access may have ended while a large value was decoded.
+            try lease.check()
+            try verify(AXUIElementSetAttributeValue(element, attribute, value), acts: true)
             return NSNull()
         },
         "AXUIElementCopyParameterizedAttributeNames": AXCall { element, _, handles in
@@ -264,18 +287,37 @@ struct AXTree {
     let targets: Targets
     let handles: Handles
     let lease: Lease
-    var read: (AXUIElement, _ expand: Bool) throws -> AXNode
+    var read: (AXUIElement, _ expand: Bool, Lease) throws -> AXNode
 
     func nodes(_ root: AXUIElement, depth: Int?) async throws -> [[String: Any]] {
+        // Dispatch queues don't inherit task cancellation. Stop only this walk between AX calls.
+        let walk = Lease(parent: lease)
+        return try await withTaskCancellationHandler {
+            try await nodes(root, depth: depth, lease: walk)
+        } onCancel: { walk.close() }
+    }
+
+    private func nodes(_ root: AXUIElement, depth: Int?, lease: Lease) async throws -> [[String: Any]] {
         var result: [[String: Any]] = []
         var stack: [(element: AXUIElement, parent: String?, left: Int?)] = [(root, nil, depth)]
         var seen: Set<String> = []
         while let (element, parent, left) = stack.popLast() {
+            try lease.check()
             let ref = handles.ref(element)
             var fields: [String: Any] = ["ref": ref, "parent": json(parent)]
+            // An element that can't be asked, inside another application's tree, must not discard the rest.
+            if parent != nil {
+                do { _ = try Targets.answering(element) } catch {
+                    fields["attributes"] = [String: Any]()
+                    fields["errors"] = ["AXUIElement": error.localizedDescription]
+                    result.append(fields)
+                    continue
+                }
+            }
             let expand = left != 0 && seen.insert(ref).inserted
             let (node, attributes) = try await targets.run(element, lease) {
-                let node = try read(element, expand)
+                let node = try read(element, expand, lease)
+                try lease.check()
                 return (node, node.attributes.mapValues(handles.encode))
             }
             fields["attributes"] = attributes
@@ -324,6 +366,70 @@ struct AXTree {
     }
 }
 
+/// Calls without a ref. macOS can resolve a system-wide element to this process, whatever was in front when
+/// the call began. For focus and hit tests, choose the application first and ask only that one.
+@MainActor struct SystemWide {
+    let targets: Targets
+    let handles: Handles
+    let lease: Lease
+    var frontmost: @MainActor () -> pid_t? = { NSWorkspace.shared.frontmostApplication?.processIdentifier }
+    var owner: @MainActor (Double, Double) -> pid_t? = windowOwner
+    var ask: (_ method: String, AXUIElement, [Any], Handles, Lease) throws -> Any = { method, element, args, handles, lease in
+        guard let call = AXCall.all[method] else { throw Failure("Unknown method: \(method)") }
+        return try call.body(element, args, handles, lease)
+    }
+
+    func call(_ method: String, _ args: [Any]) async throws -> Any {
+        try lease.check()
+        switch method {
+        case "AXUIElementCopyAttributeNames", "AXUIElementCopyActionNames":
+            return try await metadata(method, args)
+        case "AXUIElementCopyAttributeValue":
+            guard let name = args[0] as? String else { throw Failure("Expected a string") }
+            switch name {
+            case "AXRole", "AXRoleDescription":
+                return try await metadata(method, args)
+            case "AXFocusedApplication":
+                guard let pid = frontmost(), pid > 0 else { throw failure(.noValue) }
+                return handles.encode(AXUIElementCreateApplication(pid))
+            case "AXFocusedUIElement":
+                return try await choose(frontmost(), method, args, "it is the frontmost application")
+            default:
+                throw failure(.attributeUnsupported)
+            }
+        case "AXUIElementCopyElementAtPosition":
+            guard let x = args[0] as? Double, let y = args[1] as? Double else { throw Failure("Expected two numbers") }
+            return try await choose(owner(x, y), method, args, "its window is at that point")
+        default:
+            throw Failure("\(method) needs a ref. Use an application or element from ax.applications or ax.tree.")
+        }
+    }
+
+    /// Only metadata of the system-wide element itself. Never ask it to look up another element.
+    private nonisolated func metadata(_ method: String, _ args: [Any]) async throws -> Any {
+        try lease.check()
+        return try AXCall.all[method]!.body(AXUIElementCreateSystemWide(), args, handles, lease)
+    }
+
+    private func choose(_ pid: pid_t?, _ method: String, _ args: [Any], _ reason: String) async throws -> Any {
+        guard let pid, pid > 0 else { throw failure(.noValue) }
+        if pid == getpid() {
+            throw Failure("\(Targets.own.message), and \(reason). Use another application’s ref.")
+        }
+        let element = AXUIElementCreateApplication(pid), ask = self.ask, handles = self.handles, lease = self.lease
+        return try await targets.run(element, lease) { try ask(method, element, args, handles, lease) }
+    }
+}
+
+/// The process owning the frontmost window at a point measured from the top left of the main display.
+@MainActor private func windowOwner(_ x: Double, _ y: Double) -> pid_t? {
+    guard let top = NSScreen.screens.first?.frame.maxY else { return nil }
+    let number = NSWindow.windowNumber(at: NSPoint(x: x, y: top - y), belowWindowWithWindowNumber: 0)
+    guard number > 0, let id = CGWindowID(exactly: number),
+          let windows = CGWindowListCopyWindowInfo(.optionIncludingWindow, id) as? [[String: Any]] else { return nil }
+    return (windows.first?[kCGWindowOwnerPID as String] as? Int).flatMap { pid_t(exactly: $0) }
+}
+
 /// Native accessibility for clients. Refs and subscriptions belong to one connection.
 @MainActor final class Accessibility {
     private final class Connection {
@@ -368,9 +474,8 @@ struct AXTree {
                   let depth = (params["depth"] ?? Int.max) as? Int, depth >= 0 else {
                 throw Failure("ax.tree: expected {ref, depth?: integer, attributes?: [string], actions?: boolean}")
             }
-            let lease = client.lease
-            let tree = AXTree(targets: targets, handles: handles, lease: lease) {
-                try AXNode.read($0, attributes, actions: actions, expand: $1, lease: lease)
+            let tree = AXTree(targets: targets, handles: handles, lease: client.lease) {
+                try AXNode.read($0, attributes, actions: actions, expand: $1, lease: $2)
             }
             return try await tree.nodes(element, depth: depth)
         case "ax.subscribe":
@@ -383,11 +488,20 @@ struct AXTree {
         default:
             guard let call = AXCall.all[method] else { throw Failure("Unknown method: \(method)") }
             try allow(method, params, ["ref", "args"])
-            let element = try params["ref"].map { try handles.element($0) } ?? AXUIElementCreateSystemWide()
+            let element = try params["ref"].map { try handles.element($0) }
             guard let args = (params["args"] ?? []) as? [Any], args.count == call.parameters.count else {
                 throw Failure("\(method): expected args [\(call.parameters.joined(separator: ", "))]")
             }
-            return try await targets.run(element, client.lease) { try call.body(element, args, handles) }
+            let lease = client.lease
+            if method == "AXUIElementGetPid" {
+                // Read from the ref itself, without asking any application.
+                try lease.check()
+                return try call.body(element ?? AXUIElementCreateSystemWide(), args, handles, lease)
+            }
+            guard let element else {
+                return try await SystemWide(targets: targets, handles: handles, lease: lease).call(method, args)
+            }
+            return try await targets.run(element, lease) { try call.body(element, args, handles, lease) }
         }
     }
 
@@ -428,13 +542,13 @@ struct AXTree {
 
     private func subscribe(_ client: Client, _ connection: Connection, _ element: AXUIElement,
                            _ notifications: [String]) async throws -> [String: Any] {
-        let pid = Targets.pid(element)
+        let pid = try Targets.answering(element)
         let observation = try connection.observations[pid] ?? Observation(pid, client, connection.handles)
         connection.observations[pid] = observation
         let observer = observation.observer
         // Unretained: closing the observation on the main thread ends its callbacks first.
         let context = Unmanaged.passUnretained(observation).toOpaque()
-        let failures = try await targets.register(notifications, element, client.lease) {
+        let failures = try await targets.register(notifications, element, client.lease, registered: client.listening) {
             AXObserverAddNotification(observer, element, $0 as CFString, context)
         }
         if failures.count == notifications.count { try verify(failures[0].1) }

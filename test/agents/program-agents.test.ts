@@ -2,7 +2,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { fauxToolCall } from '@earendil-works/pi-ai';
+import { fauxToolCall, getCurrentSystemPrompt } from '@earendil-works/pi-ai';
 import { createEventBus, SessionManager, type AgentSession } from '@earendil-works/pi-coding-agent';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import type { Lineage, ProgramAgents } from '../../src/shared/children.ts';
@@ -17,6 +17,32 @@ async function read(parent: AgentSession, id: string) {
   expect(result, JSON.stringify(result)).toMatchObject({ state: 'finished', reason: 'completed' });
   return JSON.parse(result.output.split('Output:\n')[1]);
 }
+
+it('identifies a job, its nested agent and a renamed resume without task labels', async () => {
+  const workspace = project();
+  workspace.profile('worker');
+  const seen: { id: string; session: string; name: string }[] = [];
+  vi.stubGlobal('monitorRuns', seen);
+  onTestFinished(() => { vi.unstubAllGlobals(); });
+  const fixture = join(workspace.agentDir, 'observe.ts');
+  const helper = fileURLToPath(new URL('../../src/shared/monitor-client.ts', import.meta.url));
+  writeFileSync(fixture, `import { monitorClient } from ${JSON.stringify(helper)};
+    export default pi => pi.on('agent_start', (_, ctx) => { globalThis.monitorRuns.push(monitorClient(ctx, ctx.signal)); });`);
+  workspace.extensions(fixture);
+  const { parentSession } = await runPrintMode({ workspace, extensionPaths: [jobs], codemode: true, respond: () => 'ok' });
+  const { id } = await execute(parentSession, 'job_run', { label: 'private label', code: `
+    const task = ${JSON.stringify(task)};
+    const child = await tools.agent_run({ ...task, name: 'First Worker', notify: false });
+    await tools.wait({ completionOf: child.id });
+    const next = await tools.agent_run({ ...task, resume: child.id, name: 'Renamed', notify: false });
+    return (await tools.wait({ completionOf: next.id })).results[0];
+  ` });
+  expect(await read(parentSession, id)).toMatchObject({ state: 'completed' });
+  expect(seen.map(c => c.name)).toEqual(['Job', 'First Worker', 'Renamed']);
+  expect(new Set(seen.map(c => c.id)).size).toBe(3);
+  expect(seen[1].session).toBe(seen[2].session);
+  expect(seen[0].session).not.toBe(seen[1].session);
+});
 
 it('filters exact root-only files before loading JS jobs and nested agents, without modifying settings', async () => {
   const workspace = project();
@@ -111,12 +137,13 @@ it('collects quiet and notifying answers without synthetic history, parent notif
 it('keeps the settled creator’s delegation and depth through nested programs', async () => {
   const workspace = project({ maxSubagentDepth: 2 });
   writeFileSync(join(workspace.agentDir, 'settings.json'), JSON.stringify({ defaultTools: ['+codemode'] }));
-  workspace.profile('lead', 'model: faux/creator\nallowed_subagents: worker\ndisallowed_tools: [stop, mcp__example__secret]');
-  workspace.profile('worker', 'allowed_subagents: all');
+  workspace.profile('lead', 'model: faux/creator\nthinking: low\nallowed_subagents: worker\ndisallowed_tools: [stop, mcp__example__secret]', 'LEAD_POLICY');
+  workspace.profile('worker', 'allowed_subagents: all\nprompt_mode: append');
   workspace.profile('other');
   const eventBus = createEventBus();
   const lines: Lineage[] = [];
   eventBus.on('bitter-pi:agents:program', data => { lines.push((data as { line: Lineage }).line); });
+  let instructions = '', reasoning: string | undefined;
   let creatorDone = false, granted: string[] = [], workerRanAfterExit = false;
   const nested = `
     const task = ${JSON.stringify(task)};
@@ -128,7 +155,7 @@ it('keeps the settled creator’s delegation and depth through nested programs',
   `;
   const { parentSession: parent } = await runPrintMode({
     workspace, eventBus, extensionPaths: [jobs], codemode: true,
-    respond(ctx) {
+    respond(ctx, options) {
       if (!isSubagentContext(ctx)) return 'ready';
       if (firstUserText(ctx) === 'launch') {
         const [receipt] = toolResults(ctx, 'job_run');
@@ -138,6 +165,8 @@ it('keeps the settled creator’s delegation and depth through nested programs',
           return await tools.job_run({ code: ${JSON.stringify(nested)} });
         ` });
       }
+      instructions = getCurrentSystemPrompt(ctx.messages);
+      reasoning = options?.reasoning;
       workerRanAfterExit = creatorDone;
       granted = tools(ctx);
       return 'allowed worker';
@@ -152,6 +181,9 @@ it('keeps the settled creator’s delegation and depth through nested programs',
   expect(JSON.stringify(answer.denied)).toContain('Nested agent not allowed: other');
   expect(answer.answer).toMatchObject({ state: 'completed', result: 'allowed worker', model: 'faux/creator' });
   expect(workerRanAfterExit).toBe(true);
+  expect(instructions).toContain('LEAD_POLICY');
+  expect(instructions).not.toContain('Delegate work with the agent_run');
+  expect(reasoning).toBe('low');
   expect(granted).toContain('job_run');
   expect(granted).not.toContain('agent_run');
   expect(lines).toHaveLength(2);
@@ -323,7 +355,7 @@ it('disposes even a delegate that ignores cancellation and reports incomplete cl
     await entered.promise;
     await execute(parent, 'stop', { id });
     expect(await collect(parent,id,10000)).toMatchObject({
-      state: 'finished', reason: 'cleanup_error', error: expect.stringContaining('still settling'),
+      state: 'finished', reason: 'cleanup_error', error: expect.stringContaining('still cleaning up'),
     });
     expect(events).toEqual(['shutdown:subagent-worker', 'dispose:subagent-worker']);
   } finally { release.resolve('discarded'); }

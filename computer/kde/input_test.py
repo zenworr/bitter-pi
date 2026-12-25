@@ -10,6 +10,7 @@ from unittest.mock import patch
 sys.path.insert(0, sys.argv.pop(1) if len(sys.argv) > 1 else str(Path(__file__).parent / 'AppDir'))
 import input as module
 from bus import Failure
+from gi.repository import Gio
 
 LEFT, SHIFT = 272, 0xffe1
 VIEW = {'source': 42, 'geometry': 'now', 'logical': [100, 50, 400, 300], 'pixels': [200, 150]}
@@ -22,6 +23,7 @@ class Batches(unittest.IsolatedAsyncioTestCase):
         released = lambda name, path, iface, method, args, *_: self.record(method, args, 'released')
         self.portal = SimpleNamespace(bus=SimpleNamespace(call_sync=released), session='/session', geometry='now', absolute_error='',
                                       devices=3, streams={42: {'size': (800, 600)}})
+        self.portal.access = SimpleNamespace(portal=self.portal)
         self.input = module.Input(self.portal)
         for name, value in ('call', self.call), ('KDE', False):
             patcher = patch.object(module, name, value)
@@ -47,6 +49,11 @@ class Batches(unittest.IsolatedAsyncioTestCase):
 
     def run_batch(self, *events, owner='a', view=None):
         return self.input.dispatch(owner, self.check, {'events': list(events), 'view': view})
+
+    async def test_notification_wire_types(self):
+        for signature, args in [('iu', (-1, 1)), ('dd', (-3, 0.25)), ('udd', (2**32 - 1, 1.5, 2))]:
+            expected = module.GLib.Variant(f'(oa{{sv}}{signature})', (self.portal.session, {}, *args))
+            self.assertEqual(self.input.variant(signature, args), expected)
 
     async def test_image_pixels_map_through_crop_and_scale(self):
         await self.run_batch({'type': 'move', 'x': 0, 'y': 0}, {'type': 'move', 'x': 199, 'y': 149}, view=VIEW)
@@ -120,6 +127,7 @@ class Batches(unittest.IsolatedAsyncioTestCase):
                                  {'type': 'button', 'button': LEFT, 'down': False})
         self.assertEqual(raised.exception.data, {'submitted': 1, 'uncertain': True})
         self.assertEqual(self.calls[2:], [('PointerButton', LEFT, 0, 'released')])
+        self.assertEqual(self.input.holding, {})
 
     async def test_held_input_lasts_until_its_connection_releases(self):
         await self.run_batch({'type': 'button', 'button': LEFT, 'down': True},
@@ -130,6 +138,131 @@ class Batches(unittest.IsolatedAsyncioTestCase):
         self.input.release('a')
         self.input.release()
         self.assertEqual(self.calls[3:], [('KeyboardKeysym', SHIFT, 0, 'released'), ('PointerButton', LEFT, 0, 'released')])
+
+    async def test_one_failed_release_does_not_skip_the_rest_or_mask_the_batch_error(self):
+        await self.run_batch({'type': 'button', 'button': LEFT, 'down': True},
+                             {'type': 'key', 'keycode': 30, 'down': True})
+        record = self.portal.bus.call_sync
+
+        def fail_first(*args):
+            record(*args)
+            if len(self.calls) == 3:
+                raise module.GLib.Error('refused')
+
+        self.portal.bus.call_sync = fail_first
+        with self.assertRaisesRegex(Failure, 'Unknown type'):
+            await self.run_batch({'type': 'bad'})
+        self.input.release()
+        self.assertEqual(self.calls[2:], [('KeyboardKeycode', 30, 0, 'released'),
+                                          ('PointerButton', LEFT, 0, 'released')])
+
+    async def test_stalled_releases_share_one_budget_across_clients_on_stop(self):
+        for owner, start in (('a', 10), ('b', 20)):
+            await self.run_batch(*({'type': 'key', 'keycode': i, 'down': True}
+                                   for i in range(start, start + 10)), owner=owner)
+        elapsed = 0
+        attempts = []
+
+        def stall(name, path, iface, method, args, reply, flags, timeout, cancellable):
+            nonlocal elapsed
+            self.assertGreater(timeout, 0)
+            elapsed += timeout
+            attempts.append(args.unpack()[2])
+            raise module.GLib.Error('timeout')
+
+        self.portal.bus.call_sync = stall
+        self.portal.access.portal = None
+        with patch.object(module, 'monotonic_ns', lambda: elapsed * 1_000_000):
+            self.input.release('a')
+            self.input.release('b')
+            self.input.release()
+        self.assertLessEqual(elapsed, 500)
+        self.assertEqual(self.input.holding, {})
+        self.assertCountEqual(attempts, range(10, 30))
+
+    async def test_disconnect_still_sends_every_release_after_the_wait_budget_expires(self):
+        await self.run_batch({'type': 'button', 'button': LEFT, 'down': True},
+                             *({'type': 'key', 'keycode': i, 'down': True} for i in range(29)))
+        elapsed = 0
+        attempts = []
+        queued = []
+
+        def stall(name, path, iface, method, args, reply, flags, timeout, cancellable):
+            nonlocal elapsed
+            self.assertLess(elapsed, 500)
+            elapsed += timeout + 5  # Scheduling overhead, even when the bus honors the timeout.
+            attempts.append((method, *args.unpack()[2:]))
+            raise module.GLib.Error('timeout')
+
+        def send(message, flags):
+            self.assertTrue(message.get_flags() & Gio.DBusMessageFlags.NO_REPLY_EXPECTED)
+            self.assertEqual(message.get_destination(), module.DESKTOP)
+            self.assertEqual(message.get_path(), module.ROOT)
+            self.assertEqual(message.get_interface(), module.REMOTE)
+            queued.append((message.get_member(), *message.get_body().unpack()[2:]))
+
+        self.portal.bus.call_sync = stall
+        self.portal.bus.send_message = send
+        with patch.object(module, 'monotonic_ns', lambda: elapsed * 1_000_000):
+            self.input.release('a')
+            self.input.release('a')
+        self.assertLessEqual(elapsed, 505)
+        self.assertEqual(queued[-1], ('NotifyPointerButton', LEFT, 0))
+        self.assertEqual(attempts + queued, [('NotifyKeyboardKeycode', i, 0) for i in reversed(range(29))] +
+                         [('NotifyPointerButton', LEFT, 0)])
+        await self.run_batch({'type': 'button', 'button': LEFT, 'down': True}, owner='b')
+        self.input.release('a')
+        self.assertEqual(len(attempts) + len(queued), 30)
+
+    async def test_other_owners_holds_reject_the_whole_batch_even_for_text_or_raw_up(self):
+        key = {'type': 'key', 'keysym': 'a'}
+        button = {'type': 'button', 'button': LEFT}
+        await self.run_batch(dict(key, down=True), dict(button, down=True))
+        for conflict in (key, dict(key, down=True), dict(key, down=False), button, dict(button, down=False),
+                         {'type': 'text', 'text': 'xyzab'}):
+            with self.subTest(conflict=conflict), self.assertRaisesRegex(Failure, 'another connection') as raised:
+                await self.run_batch({'type': 'move', 'dx': 1, 'dy': 2}, conflict, owner='b')
+            self.assertEqual(raised.exception.data, {'submitted': 0, 'uncertain': False})
+        self.assertEqual(self.calls, [('KeyboardKeysym', 97, 1), ('PointerButton', LEFT, 1)])
+        # Raw up remains legal without a conflicting hold. Keycode 97 isn't keysym 97.
+        await self.run_batch({'type': 'key', 'keycode': 97, 'down': False}, owner='b')
+        self.assertEqual(self.input.holding, {'a': 2})
+        await self.run_batch(dict(key, down=True), dict(key, down=False))
+        self.assertEqual(self.input.holding, {'a': 1})
+        self.input.release('a')
+        await self.run_batch(button, owner='b')
+        self.assertEqual(self.input.holding, {})
+        self.assertEqual(self.calls[2:], [('KeyboardKeycode', 97, 0), ('KeyboardKeysym', 97, 1),
+                                          ('KeyboardKeysym', 97, 0), ('PointerButton', LEFT, 0, 'released'),
+                                          ('PointerButton', LEFT, 1), ('PointerButton', LEFT, 0)])
+
+    async def test_disconnect_leaves_another_owners_pending_press_alone(self):
+        await self.run_batch({'type': 'button', 'button': LEFT, 'down': True})
+        self.replies = []
+        batch = asyncio.create_task(self.run_batch({'type': 'key', 'keysym': 'a', 'down': True}, owner='b'))
+        async with asyncio.timeout(1):
+            while not self.replies:
+                await asyncio.sleep(0)
+        self.input.release('a')
+        self.assertEqual(self.calls[2:], [('PointerButton', LEFT, 0, 'released')])
+        self.assertEqual(self.input.holding, {'b': 1})
+        self.replies.pop().set_result(None)
+        await batch
+        self.input.release('b')
+        self.assertEqual(self.calls[3:], [('KeyboardKeysym', 97, 0, 'released')])
+        self.assertEqual(self.input.holding, {})
+
+    async def test_cancelled_press_retries_even_without_synchronous_disconnect(self):
+        self.replies = []
+        batch = asyncio.create_task(self.run_batch({'type': 'key', 'keysym': 'a'}))
+        async with asyncio.timeout(1):
+            while not self.replies:
+                await asyncio.sleep(0)
+        batch.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await batch
+        self.assertEqual(self.calls[1:], [('KeyboardKeysym', 97, 0, 'released')] * 2)
+        self.assertEqual(self.input.holding, {})
 
     async def test_cancellation_during_wait_releases_and_unblocks_the_next_batch(self):
         first = asyncio.create_task(self.run_batch({'type': 'button', 'button': LEFT, 'down': True},

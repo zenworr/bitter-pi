@@ -37,20 +37,23 @@ test('direct and Code Mode calls share the archive across sessions', async (t) =
   modelRuntime.hasConfiguredAuth = () => true;
   modelRuntime.checkAuth = async () => ({ type: 'api_key' });
   modelRuntime.getAuth = async () => ({ auth: { apiKey: 'offline' } });
+  const overloaded = Symbol('retryable provider error');
   const calls = [], exported = [];
   let seq = 0;
   modelRuntime.streamSimple = (_model, ctx) => {
     const stream = createAssistantMessageEventStream();
     const step = calls.shift();
-    const call = typeof step === 'function' ? step(ctx.messages.at(-1)) : step;
+    const failed = step === overloaded;
+    const call = typeof step === 'function' ? step(ctx.messages.at(-1)) : failed ? undefined : step;
     const message = {
       role: 'assistant',
       api: model.api,
       provider: model.provider,
       model: model.id,
       timestamp: Date.now(),
-      stopReason: call ? 'toolUse' : 'stop',
-      content: [call ? { type: 'toolCall', id: `c${++seq}`, ...call } : { type: 'text', text: 'answer' }],
+      stopReason: failed ? 'error' : call ? 'toolUse' : 'stop',
+      ...(failed && { errorMessage: '529 overloaded' }),
+      content: failed ? [] : [call ? { type: 'toolCall', id: `c${++seq}`, ...call } : { type: 'text', text: 'answer' }],
       usage: {
         input: 1,
         output: 1,
@@ -61,7 +64,8 @@ test('direct and Code Mode calls share the archive across sessions', async (t) =
       },
     };
     stream.push({ type: 'start', partial: message });
-    stream.push({ type: 'done', reason: message.stopReason, message });
+    if (failed) stream.push({ type: 'error', reason: 'error', error: message });
+    else stream.push({ type: 'done', reason: message.stopReason, message });
     stream.end();
     return stream;
   };
@@ -76,6 +80,7 @@ test('direct and Code Mode calls share the archive across sessions', async (t) =
     const settingsManager = SettingsManager.inMemory({
       cacheWarming: 'off',
       compaction: { enabled: false },
+      retry: { enabled: true, maxRetries: 1, baseDelayMs: 1 },
       ...(code && { defaultTools: ['+codemode'] }),
     });
     const resourceLoader = new DefaultResourceLoader({
@@ -119,6 +124,8 @@ test('direct and Code Mode calls share the archive across sessions', async (t) =
       if (excluded) return;
       const { description } = session.getAllTools().find((tool) => tool.name === name);
       assert.match(description, /JSONL/i);
+      assert.match(description, /expires at run end/);
+      assert.match(description, /Omits excluded and recognized subagent sessions/);
       assert.doesNotMatch(description, /\b(always|must|should|grep|rg|jq|python|node|hindsight)\b/i);
       assert.doesNotMatch(session.systemPrompt, /example output|hindsight/i);
       session.subscribe((e) => {
@@ -127,7 +134,7 @@ test('direct and Code Mode calls share the archive across sessions', async (t) =
       calls.push(...script);
       await session.prompt('question');
       assert.deepEqual(errors, []);
-      assert.equal(results.length, script.length);
+      assert.equal(results.length, script.filter(step => step !== overloaded).length);
       if (results[0]?.structuredContent?.path)
         assert.equal(existsSync(results[0].structuredContent.path), false);
       return results;
@@ -141,7 +148,8 @@ test('direct and Code Mode calls share the archive across sessions', async (t) =
   await copyFile(original.getSessionFile(), saved);
   await run({ excluded: 'exclude' });
   await run({ excluded: 'modifier' });
-  const [direct, prose] = await run({}, { name, arguments: {} }, (result) => ({
+  // An automatic retry ends the agent loop, but not the run that owns the export.
+  const [direct, prose] = await run({}, { name, arguments: {} }, overloaded, (result) => ({
     name: 'read',
     arguments: { path: JSON.parse(result.content[0].text).path },
   }));

@@ -1,6 +1,6 @@
 // Do the scenarios notice the regressions they were written for? Each control breaks one line in a
 // copy of the package. Its scenario must then fail for the expected reason.
-//   node extcheck/controls.mjs [SCENARIO...]
+//   node extcheck/controls.mjs [--check] [SCENARIO...]
 import { spawnSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -12,20 +12,43 @@ const scratch = join(root, '.cache');
 const PACKAGE = ['package.json', 'extensions', 'src', 'extcheck', 'test/events']; // One scenario shares a fixture with the tests.
 const TIMEOUT_MS = 600_000;
 const known = readdirSync(join(root, 'extcheck/controls')).map(file => file.replace(/\.mjs$/, ''));
-const names = process.argv.length > 2 ? process.argv.slice(2) : known;
+const checkOnly = process.argv[2] === '--check';
+const selected = process.argv.slice(checkOnly ? 3 : 2);
+const names = selected.length ? selected : known;
 if (!names.length) throw Error('No controls found');
 const unknown = names.filter(name => !known.includes(name));
 if (unknown.length) throw Error(`No controls for ${unknown.join(', ')}. There are: ${known.join(', ')}`);
 
+function mutated(root, scenario, { file, from, to, breaks }) {
+  const text = readFileSync(join(root, file), 'utf8');
+  const found = from === to ? 0 : text.split(from).length - 1;
+  if (found !== 1) throw Error(`${scenario}: ${breaks}: expected one edit in ${file}, found ${found}. Update the control.`);
+  return text.replace(from, () => to);
+}
+
+// Catch stale mutations before spending minutes running unrelated scenarios.
+const groups = [];
+let edits = 0;
+for (const scenario of names) {
+  const { default: controls } = await import(`./controls/${scenario}.mjs`);
+  if (!controls.length) throw Error(`No controls for ${scenario}`);
+  for (const control of controls) mutated(root, scenario, control);
+  edits += controls.length;
+  groups.push({ scenario, controls });
+}
+if (checkOnly) {
+  console.log(`Checked ${edits} control edits. No scenarios run.`);
+  process.exit(0);
+}
+
 /** Why the control failed, or nothing if the scenario noticed. */
-function missed(scenario, { file, from, to, expect }) {
-  const text = readFileSync(join(root, file), 'utf8'), found = text.split(from).length - 1;
-  if (found !== 1) return `${file} contains the line to break ${found} times, not once. Update the control.`;
+function missed(scenario, control) {
+  const { file, expect } = control;
   const copy = mkdtempSync(join(scratch, 'control-'));
   try {
     // The scenarios too: some of them name the package they belong to.
     for (const name of PACKAGE) if (existsSync(join(root, name))) cpSync(join(root, name), join(copy, name), { recursive: true });
-    writeFileSync(join(copy, file), text.replace(from, () => to));
+    writeFileSync(join(copy, file), mutated(copy, scenario, control));
     const run = spawnSync('pi-extcheck', [copy, '--scenario', scenario, '--json', ...(pi ? ['--pi', pi] : [])], {
       encoding: 'utf8', maxBuffer: 2 ** 28, timeout: TIMEOUT_MS });
     if (run.error?.code === 'ETIMEDOUT') return `no result after ${TIMEOUT_MS / 60_000} minutes`;
@@ -44,9 +67,7 @@ function missed(scenario, { file, from, to, expect }) {
 
 mkdirSync(scratch, { recursive: true });
 let failed = 0;
-for (const scenario of names) {
-  const { default: controls } = await import(`./controls/${scenario}.mjs`);
-  if (!controls.length) throw Error(`No controls for ${scenario}`);
+for (const { scenario, controls } of groups) {
   console.log(`Checking ${scenario} (node extcheck/controls.mjs ${scenario})`);
   for (const control of controls) {
     const start = performance.now();

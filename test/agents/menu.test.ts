@@ -83,10 +83,15 @@ describe('/agents', () => {
     expect(text()).toContain('1m 0s');
     expect(tui.requestRender).not.toHaveBeenCalled();
     key(down, enter);
-    expect(text()).toContain('2m 0s + 1m 0s wrap-up');
+    expect(text()).toContain('2m 0s, then 1m 0s to finish');
+    first.limit = 'time';
+    vi.advanceTimersByTime(1000);
+    expect(text()).toContain('Time warning');
+    expect(text()).not.toContain('Stop reason');
     Object.assign(first, { status: 'aborted', completedAt: 60000, limit: 'time', sessionFile: 'unread', settled: false });
     refresh();
-    expect(text()).toContain('◷ aborted');
+    expect(text()).toContain('◷ timed out');
+    expect(text()).toMatch(/Stop reason +time limit reached/);
     expect(text()).not.toContain('Resume');
     first.settled = true;
     refresh();
@@ -144,10 +149,12 @@ describe('/agents', () => {
     key('\x1b[F');
     expect(text()).toContain('› ● worker-299');
     key('\x1b[H', enter);
+    expect(text()).toContain('preview');
+    key('\x1b[F');
     expect(text()).toContain('6543');
     check();
     key('v');
-    expect(text()).toContain('Snapshot');
+    expect(text()).toContain('Raw data');
     key('\x1b[F');
     expect(text()).not.toContain('HIDDEN');
     key(esc, esc, tab);
@@ -170,11 +177,11 @@ describe('/agents', () => {
     const parent = job('parent'), child = job('inner', { type: 'nested', owner: parent });
     const { key, text, ctx, ui, app, done } = setup([parent, child], [], true, [saved, { ...saved, id: parent.id }]);
     expect(text()).toMatch(/Running  2\n› ● parent.*\n.*↳ inner.*\nFinished  1\n.*✓ old/);
-    expect(text()).toContain('3 lifetime tools');
+    expect(text()).toContain('3 total tool calls');
     key(down, down);
-    expect(text()).toContain('7 lifetime tools');
+    expect(text()).toContain('7 total tool calls');
     key(enter);
-    expect(text()).toMatch(/Lifetime tools\s+7[\s\S]*Tokens +321/);
+    expect(text()).toMatch(/All tool calls\s+7[\s\S]*Tokens +321/);
     expect(text()).not.toMatch(/This run|undefined|Message|Stop|Detach/);
     ui.editor.mockResolvedValueOnce('continue');
     key(right, enter);
@@ -189,7 +196,7 @@ describe('/agents', () => {
     expect(text()).toContain('worker');
     expect(text()).not.toMatch(/undefined|tools|turns/);
     key(enter);
-    expect(text()).not.toMatch(/Resume|This run|Lifetime tools|undefined/);
+    expect(text()).not.toMatch(/Resume|This run|All tool calls|undefined/);
     key(enter);
     await vi.waitFor(() => expect(ui.custom).toHaveBeenCalledTimes(2));
     expect(text()).toContain('cached answer');
@@ -206,7 +213,7 @@ describe('/agents', () => {
     const { tui, key, text, done } = setup([run]);
     tui.terminal.rows = 22;
     key(enter);
-    expect(text(38)).toMatch(/1 turn · 1 tool · 1 token[\s\S]*Missing value[\s\S]*Conversation +Resume[\s\S]*Esc back/);
+    expect(text(38)).toMatch(/Find things\nResult +Missing value\nID[\s\S]*1 turn · 1 tool call · 1 token[\s\S]*Conversation +Resume[\s\S]*Esc back/);
     key(esc, esc);
     await done;
   });
@@ -263,7 +270,7 @@ describe('/agents', () => {
     const { text, key, done } = setup([other, grandchild, child, root]);
     expect(text()).toMatch(/owner.*\n.*↳ child.*\n.*↳ grandchild.*\n.*other/);
     key(enter);
-    expect(text()).toMatch(/Lifetime +Own +Inclusive\nTokens +173 +418/);
+    expect(text()).toMatch(/All runs +This agent +With subagents\nTokens +173 +418/);
     expect(text()).toMatch(/Cost +\$0.17 +\$0.42/);
     key(esc, esc);
     await done;
@@ -275,7 +282,7 @@ describe('/agents', () => {
     const { key, text, view, done, ui } = setup([root, child]);
     key(down, enter);
     const detail = view();
-    expect(text()).toContain('Parent');
+    expect(text()).toContain('Started by');
     expect(text()).not.toMatch(/Message|Stop|Detach|Resume/);
     key(enter);
     await vi.waitFor(() => expect(ui.custom).toHaveBeenCalledTimes(2));
@@ -311,7 +318,7 @@ describe('/agents', () => {
     await two.done;
     expect(two.ui.confirm).toHaveBeenCalledOnce();
     expect(two.app.stop).not.toHaveBeenCalled();
-    expect(two.ui.notify).toHaveBeenCalledWith('Agent no longer running');
+    expect(two.ui.notify).toHaveBeenCalledWith('Nothing was stopped. This run already ended or changed.');
   });
 
   it('returns to the selected run after Message and Stop, including cancel and a change of order', async () => {
@@ -384,7 +391,7 @@ describe('/agents', () => {
     const { tui, key, text, refresh, done } = setup([run], [], false);
     key(enter, enter);
     await tick();
-    expect(text()).toContain('No visible messages');
+    expect(text()).toContain('No messages yet');
     tui.requestRender.mockClear();
     const sm = SessionManager.inMemory();
     sm.appendMessage({ role: 'user', content: 'started', timestamp: 1 });
@@ -394,6 +401,29 @@ describe('/agents', () => {
     expect(text()).toContain('started');
     key(esc);
     await tick();
+    key(esc, esc);
+    await done;
+  });
+
+  it('keeps descriptions aligned and separate from the time in narrow lists', async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: 90000 });
+    const { text, key, done } = setup([job('one', { description: 'Review the login flow' }),
+      job('two', { description: 'Review the login flow', status: 'queued', startedAt: undefined })]);
+    expect(text(36)).toMatch(/● one .*Review.*… +1m 30s\n/);
+    for (const width of [36, 60, 100]) {
+      const rows = text(width).split('\n').filter(s => s.includes('Review'));
+      expect(rows).toHaveLength(2);
+      expect(rows[0].indexOf('Review')).toBe(rows[1].indexOf('Review'));
+    }
+    key(esc);
+    await done;
+  });
+
+  it('shows profile fields with their YAML names and values', async () => {
+    const { text, key, done } = setup([], [{ name: 'worker', description: 'Work', prompt: '', promptMode: 'append',
+      inheritContext: false, persistSession: true, tools: ['read', 'bash'], disallowedTools: ['wait'], allowedSubagents: [] }]);
+    key(tab, enter);
+    expect(text()).toMatch(/prompt_mode +append\ninherit_context\nfalse\npersist_session\ntrue\ntools +\[read, bash\]\ndisallowed_tools\n\[wait\]\nallowed_subagents\n\[\]/);
     key(esc, esc);
     await done;
   });
@@ -412,11 +442,11 @@ describe('/agents', () => {
     const file = join(ctx.cwd, 'subagents.json');
     writeFileSync(file, '{"existing":42}');
     key(left, enter);
-    expect(text()).toContain('Effective settings');
+    expect(text()).toContain('Current settings');
     expect(text()).toMatch(/maxConcurrent +10/);
     expect(text()).not.toMatch(/\{|edit/i);
     key('\x1b[F');
-    expect(text()).toMatch(/showCost +off/);
+    expect(text()).toMatch(/showCost +false/);
     expect(text(160)).toContain(file);
     expect(text(160)).not.toContain('.pi/subagents.json');
     key(esc);
@@ -431,7 +461,7 @@ describe('/agents', () => {
   it('keeps disabled profiles inspectable without any action', async () => {
     const prof = { name: 'custom', enabled: false, description: 'Look around', prompt: 'secret', path: '/profiles/custom.md' };
     const { text, ui, key, app, done } = setup([], [prof]);
-    expect(text()).toContain('No runs');
+    expect(text()).toContain('No agent runs yet');
     key(enter, tab);
     expect(text()).toContain('disabled');
     expect(text()).not.toContain('Create');
@@ -459,6 +489,26 @@ describe('/agents', () => {
     expect(app.steer).not.toHaveBeenCalled();
   });
 
+  it('fits empty, changed and key hint text in narrow terminals', async () => {
+    const flat = (s: string) => s.replace(/\s+/g, ' ');
+    const empty = setup([]);
+    const run = job('done', { status: 'completed', completedAt: 1000, settled: true, sessionFile: 'unread' });
+    const { key, text, refresh, done } = setup([run]);
+    const hint = (width: number) => text(width).split('\n').at(-1);
+    for (const width of [24, 30, 38, 50, 80]) {
+      expect(flat(empty.text(width))).toContain('No agent runs yet. Press Tab to view Profiles.');
+      expect(hint(width)).toMatch(/Esc/);
+      expect(hint(width)).not.toContain('…');
+    }
+    key(enter);
+    for (const width of [24, 30, 38, 50, 80]) expect(hint(width)).not.toContain('…');
+    refresh([]);
+    for (const width of [24, 38]) expect(flat(text(width))).toContain('This run changed or is no longer available. Esc back');
+    key(esc, esc);
+    empty.key(esc);
+    await Promise.all([done, empty.done]);
+  });
+
   it('keeps empty profiles navigable and handles cancellation and launch errors', async () => {
     const empty = setup([]);
     empty.key(tab, down, enter);
@@ -478,5 +528,24 @@ describe('/agents', () => {
     failed.key(tab, enter, enter);
     await failed.done;
     expect(failed.ui.notify).toHaveBeenCalledWith('Error: Unavailable now', 'error');
+  });
+
+  it('names the selected run in its summary without crowding out the error', async () => {
+    const parent = job('parent');
+    const { key, text, done } = setup([parent, job('child', { owner: parent }),
+      job('a-very-long-agent-name-indeed', { status: 'error', error: 'Overloaded', completedAt: 2 }),
+      job('another-long-agent-name', { status: 'error', error: 'Provider overloaded: 529', completedAt: 1 })]);
+    const summary = (width: number) => text(width).split('\n').at(-2);
+    expect(summary(80)).toMatch(/^  parent · running · 2 turns/);
+    key(down);
+    expect(summary(80)).toMatch(/^  child · running · .*started by parent/);
+    key(down);
+    expect(summary(80)).toMatch(/^  a-very-long-agent-name-…? ?· error · Overloaded/);
+    expect(summary(38)).toMatch(/^  a-very-lon… · error · Overloaded/);
+    expect(summary(24)).toMatch(/^  error · Overloaded/);
+    key(down);
+    for (const width of [35, 36, 40]) expect(summary(width)).toMatch(/^  error · Provider overloaded: 529/);
+    key(esc);
+    await done;
   });
 });

@@ -13,6 +13,7 @@ final class InputTests: XCTestCase {
     private var events = [CGEvent]()
     private var capture: Capture!
     private var input: Input!
+    private var revalidate: @MainActor () throws -> Void = {}
 
     override func setUp() async throws {
         displays = [Display(id: 1, bounds: CGRect(x: 0, y: 0, width: 1000, height: 800), pixels: [2000, 1600], rotation: 0),
@@ -41,7 +42,7 @@ final class InputTests: XCTestCase {
         // Pass through JSON, as real requests do.
         let data = try JSONSerialization.data(withJSONObject: params)
         let parsed = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
-        return try await input.dispatch(ObjectIdentifier(owner ?? a), parsed, check: check)["submitted"] as? Int
+        return try await input.dispatch(ObjectIdentifier(owner ?? a), parsed, revalidate: revalidate, check: check)["submitted"] as? Int
     }
 
     private var types: [CGEventType] { events.map(\.type) }
@@ -173,6 +174,128 @@ final class InputTests: XCTestCase {
         XCTAssertEqual(input.capabilities()["available"] as? Bool, false)
     }
 
+    func testLockSnapshotAfterWaitStopsInputAndReleasesButton() async throws {
+        var snapshots = 0
+        revalidate = {
+            snapshots += 1
+            if snapshots > 1 { throw Failure("Locked") }
+        }
+        do {
+            try await run([["type": "button", "button": 0, "down": true], ["type": "wait", "ms": 1],
+                           ["type": "text", "text": "a"]])
+            XCTFail("Typed on a locked desktop")
+        } catch let error as Failure {
+            XCTAssertEqual(error.message, "Locked")
+            XCTAssertEqual(error.data["submitted"] as? Int, 2)
+            XCTAssertEqual(error.data["uncertain"] as? Bool, false)
+        }
+        XCTAssertEqual(types, [.leftMouseDown, .leftMouseUp])
+        XCTAssertEqual(snapshots, 2)
+    }
+
+    func testLockSnapshotBeforeFirstPostAndDuringLongText() async throws {
+        var snapshots = 0
+        revalidate = {
+            snapshots += 1
+            if snapshots > 1 { throw Failure("Locked") }
+        }
+        for _ in 0..<2 {
+            do {
+                try await run([["type": "text", "text": String(repeating: "a", count: 100)]])
+                XCTFail("Typed on a locked desktop")
+            } catch let error as Failure {
+                XCTAssertEqual(error.message, "Locked")
+                XCTAssertEqual(error.data["submitted"] as? Int, 0)
+                XCTAssertEqual(error.data["uncertain"] as? Bool, !events.isEmpty)
+            }
+            if snapshots == 2 {
+                XCTAssertGreaterThan(events.count, 0)
+                XCTAssertLessThanOrEqual(events.count, 64)
+            } else {
+                XCTAssertEqual(events.count, 0)
+            }
+            events = []
+        }
+        XCTAssertEqual(snapshots, 3)
+    }
+
+    func testPermissionRemovedDuringTextStopsTypingAndReleases() async throws {
+        var permitted = true
+        input.allowed = { permitted }
+        input.post = { [unowned self] in
+            events.append($0)
+            if events.count == 3 { permitted = false } // Shift, then the first character.
+        }
+        do {
+            try await run([["type": "key", "keycode": 56, "down": true],
+                           ["type": "text", "text": String(repeating: "a", count: 200)], ["type": "key", "keycode": 36]])
+            XCTFail("Reported text macOS would drop")
+        } catch let error as Failure {
+            XCTAssertEqual(error.message, "macOS does not allow control")
+            XCTAssertEqual(error.data["submitted"] as? Int, 1)
+            XCTAssertEqual(error.data["uncertain"] as? Bool, true)
+        }
+        // At most 32 characters, between the Shift press and its release.
+        XCTAssertLessThanOrEqual(events.count, 2 + 2 * 32)
+        XCTAssertEqual(events.last?.getIntegerValueField(.keyboardEventKeycode), 56)
+        XCTAssertFalse(events.last!.flags.contains(.maskShift))
+
+        // The rest is not typed once permission returns.
+        permitted = true
+        events = []
+        input.post = { [unowned self] in events.append($0) }
+        try await run([["type": "key", "keycode": 8]])
+        XCTAssertEqual(events.map { $0.getIntegerValueField(.keyboardEventKeycode) }, [8, 8])
+    }
+
+    func testLongTextDoesNotCheckPermissionForEveryCharacter() async throws {
+        var checks = 0
+        input.allowed = {
+            checks += 1
+            return true
+        }
+        try await run([["type": "text", "text": String(repeating: "a", count: 320)]])
+        XCTAssertEqual(events.count, 640)
+        XCTAssertEqual(checks, 11) // Once for the event and once per 32 posts.
+    }
+
+    func testPermissionRemovedDuringAWaitStopsTheNextEvent() async throws {
+        var checks = 0
+        input.allowed = {
+            checks += 1
+            return checks <= 2 // The press and the wait.
+        }
+        do {
+            try await run([["type": "button", "button": 0, "down": true], ["type": "wait", "ms": 1],
+                           ["type": "text", "text": "a"]])
+            XCTFail("Typed without permission")
+        } catch let error as Failure {
+            XCTAssertEqual(error.data["submitted"] as? Int, 2)
+            XCTAssertEqual(error.data["uncertain"] as? Bool, false)
+        }
+        XCTAssertEqual(types, [.leftMouseDown, .leftMouseUp])
+    }
+
+    func testPermissionIsCheckedAfterReadingDisplays() async throws {
+        var permitted = true, reads = 0
+        input = Input(capture: Capture(session: "now") { [unowned self] in
+            reads += 1
+            if reads == 2 { permitted = false } // Validation reads them first, then the event.
+            return displays
+        })
+        input.allowed = { permitted }
+        input.post = { [unowned self] in events.append($0) }
+        do {
+            try await run([["type": "key", "keycode": 8]])
+            XCTFail("Posted without permission")
+        } catch let error as Failure {
+            XCTAssertEqual(error.data["submitted"] as? Int, 0)
+            XCTAssertEqual(error.data["uncertain"] as? Bool, false)
+        }
+        XCTAssertEqual(reads, 2)
+        XCTAssertEqual(events.count, 0)
+    }
+
     func testHeldInputLastsUntilItsConnectionReleases() async throws {
         try await run([["type": "button", "button": 0, "down": true], ["type": "key", "keycode": 56, "down": true]])
         try await run([["type": "move", "dx": 1, "dy": 1]], owner: b)
@@ -185,6 +308,90 @@ final class InputTests: XCTestCase {
         XCTAssertEqual(events[3].getIntegerValueField(.keyboardEventKeycode), 56)
         XCTAssertFalse(events[3].flags.contains(.maskShift))
         XCTAssertEqual(types[4], .leftMouseUp)
+    }
+
+    private func assertConflict(_ batch: [[String: Any]], at index: Int, line: UInt = #line) async throws {
+        let count = events.count
+        do {
+            try await run(batch, owner: b)
+            XCTFail("Used another connection's button or key", line: line)
+        } catch let error as Failure {
+            XCTAssertEqual(error.message, "events[\(index)]: Another connection holds this button or key", line: line)
+            XCTAssertEqual(error.data["submitted"] as? Int, 0, line: line)
+            XCTAssertEqual(error.data["uncertain"] as? Bool, false, line: line)
+        }
+        XCTAssertEqual(events.count, count, line: line)
+    }
+
+    func testAnotherConnectionCannotUseAHeldButtonOrKey() async throws {
+        let items: [[String: Any]] = [["type": "button", "button": 0], ["type": "key", "keycode": 0],
+                                      ["type": "key", "keycode": 56]]
+        for item in items {
+            events = []
+            let down = item.merging(["down": true]) { $1 }, up = item.merging(["down": false]) { $1 }
+            try await run([down])
+            for event in [item, down, up] {
+                // The earlier move is not posted either.
+                try await assertConflict([["type": "move", "dx": 1, "dy": 1], event], at: 1)
+            }
+            // The owner still holds it and can press it again and release it.
+            try await run([["type": "move", "dx": 1, "dy": 1], down, up])
+            XCTAssertEqual(events.count, 4)
+            input.release(ObjectIdentifier(a))
+            XCTAssertEqual(events.count, 4)
+            // Once released, the other connection can use it.
+            try await run([item], owner: b)
+            XCTAssertEqual(events.count, 6)
+        }
+    }
+
+    func testAConflictReleasesOnlyTheRejectedConnection() async throws {
+        try await run([["type": "button", "button": 0, "down": true]])
+        try await run([["type": "button", "button": 1, "down": true]], owner: b)
+        do {
+            try await run([["type": "button", "button": 0]], owner: b)
+            XCTFail("Used another connection's button")
+        } catch is Failure {}
+        XCTAssertEqual(types, [.leftMouseDown, .rightMouseDown, .rightMouseUp])
+        try await run([["type": "move", "dx": 1, "dy": 1]])
+        XCTAssertEqual(types.last, .leftMouseDragged)
+    }
+
+    func testTextCannotUseAnotherConnectionsHeldKey() async throws {
+        for (code, conflicts, allowed) in [
+            (0, ["a", "\n\té"], "\r\n\t"), (36, ["\n", "a\r", "a\r\n"], "a\t"), (48, ["\t", "a\t"], "a\n"),
+            (56, [], "a\n\t"),
+        ] as [(Int, [String], String)] {
+            events = []
+            try await run([["type": "key", "keycode": code, "down": true]])
+            for text in conflicts { try await assertConflict([["type": "text", "text": text]], at: 0) }
+            try await run([["type": "text", "text": allowed]], owner: b)
+            XCTAssertEqual(events.count, 1 + 2 * allowed.count)
+            // The same connection may still type while it holds the key.
+            try await run([["type": "text", "text": "a\n\t"]])
+            XCTAssertEqual(events.count, 7 + 2 * allowed.count)
+            // Its text posted key-ups for 0, Return and Tab, but not Shift.
+            if code != 56 { try await run([["type": "key", "keycode": code]], owner: b) }
+            let beforeRelease = events.count
+            input.release(ObjectIdentifier(a))
+            XCTAssertEqual(events.count - beforeRelease, code == 56 ? 1 : 0)
+        }
+    }
+
+    func testOnlyWhatIsStillHeldConflicts() async throws {
+        let button: [String: Any] = ["type": "button", "button": 0], key: [String: Any] = ["type": "key", "keycode": 0]
+        try await run([button.merging(["down": true]) { $1 }, key.merging(["down": true]) { $1 }])
+        // Button 0 and key 0 are different. So are other buttons and keys.
+        try await run([["type": "button", "button": 1], ["type": "key", "keycode": 1]], owner: b)
+        XCTAssertEqual(events.count, 6)
+        try await run([key.merging(["down": false]) { $1 }])
+        try await run([key, ["type": "text", "text": "a"]], owner: b)
+        XCTAssertEqual(events.count, 11)
+        try await assertConflict([button], at: 0)
+        input.release(ObjectIdentifier(a))
+        try await run([button], owner: b)
+        XCTAssertEqual(events.count, 14)
+        XCTAssertEqual(Array(types.suffix(3)), [.leftMouseUp, .leftMouseDown, .leftMouseUp])
     }
 
     func testCancellationReleasesAndLetsTheNextBatchRun() async throws {

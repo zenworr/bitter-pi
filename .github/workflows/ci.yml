@@ -71,6 +71,8 @@ jobs:
         with:
           node-version: 24
       - run: npm ci --ignore-scripts
+      - name: Check terminal budget decisions
+        run: python3 -B benchmarks/processes/test_terminal.py
       - name: Compare against stock Pi and stress the full suite
         run: |
           command -v rg || { sudo apt-get update && sudo apt-get install -y ripgrep; }
@@ -169,7 +171,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # Hosted ARM capacity can expire before a single step runs. Keep Intel on PRs;
+        # require both Macs on main and on the full manual release check.
         os: [ubuntu-latest, macos-26, macos-26-intel, windows-latest]
+        exclude: ${{ fromJSON(github.event_name == 'pull_request' && '[{"os":"macos-26"}]' || '[]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 32
     # POSIX job control is not available on native Windows.
@@ -187,8 +192,8 @@ jobs:
         if: runner.os == 'Linux'
         timeout-minutes: 8
         run: |
-          git archive HEAD computer/kde src/browser/extension/icons src/computer/reference licenses/at-spi2-core.txt LICENSE package.json |
-            docker run --rm -i -w /build -e SOURCE_DATE_EPOCH="$(git log -1 --format=%ct -- computer/kde/AppDir src/browser/extension/icons src/computer/reference/atspi licenses/at-spi2-core.txt)" debian:trixie-slim bash -euc '
+          git archive HEAD computer/kde src/browser/extension/icons src/browser/extension/bitter-pi.svg src/computer/reference licenses/at-spi2-core.txt LICENSE package.json |
+            docker run --rm -i -w /build -e SOURCE_DATE_EPOCH="$(git log -1 --format=%ct -- computer/kde/AppDir src/browser/extension/icons src/browser/extension/bitter-pi.svg src/computer/reference/atspi licenses/at-spi2-core.txt package.json)" debian:trixie-slim bash -euc '
               tar xf -
               apt-get update -qq
               apt-get install -y --no-install-recommends make curl ca-certificates file \
@@ -196,10 +201,20 @@ jobs:
                 gir1.2-gst-plugins-base-1.0 gstreamer1.0-plugins-base gstreamer1.0-pipewire
               make -C computer/kde appimage SOURCE_DATE_EPOCH="$SOURCE_DATE_EPOCH"
             '
-      - name: Computer on macOS (native tests, user installation and packaged app with access off)
+      # Split native checks so the last started phase
+      # is visible even if a hosted runner disappears before uploading logs.
+      - name: Computer on macOS (native tests)
         if: runner.os == 'macOS'
         timeout-minutes: 12
-        run: make -C computer/macos check setup smoke
+        run: make -C computer/macos check
+      - name: Computer on macOS (user installation)
+        if: runner.os == 'macOS'
+        timeout-minutes: 12
+        run: make -C computer/macos setup
+      - name: Computer on macOS (packaged app with access off)
+        if: runner.os == 'macOS'
+        timeout-minutes: 12
+        run: make -C computer/macos smoke
       - name: Browser with Chrome for Testing
         timeout-minutes: 6
         if: runner.os == 'macOS'

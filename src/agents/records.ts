@@ -2,7 +2,7 @@ import { add } from '../shared/usage.ts';
 import { existsSync } from 'node:fs';
 import type { Usage } from '@earendil-works/pi-ai';
 import { type SessionEntry, type ExtensionAPI } from '@earendil-works/pi-coding-agent';
-import type { Context, Job, RecordData } from './types.ts';
+import type { Context, Job, RecordData, Settings } from './types.ts';
 
 export type Charge = { provider: string; model: string; note: string; usage: Usage };
 const recordType = 'subagents:record';
@@ -27,6 +27,9 @@ export function summary(r: RecordData, result = true) {
     ...(result && (!isLive(r) || r.settled) ? { result: r.result, earlierAnswers: r.earlierAnswers, error: r.error } : {}),
   };
 }
+
+export const savesSession = (profile: Job['profile'], owner: Job['owner'], settings: Settings) =>
+  profile.persistSession ?? (!owner && settings.rememberAgents);
 
 export const resumable = (r: RecordData) => !!(r.sessionFile || (isLive(r) && r.session));
 
@@ -107,11 +110,13 @@ export class Records {
     if (!path) return;
     for (const [j, data] of this.deferred) if (!j.anchor || path.has(j.anchor)) {
       j.lineage.away = false;
-      this.save(j, data);
+      try { this.save(j, data); }
+      catch (error) { ctx.ui.notify('Could not confirm that agent status was saved: ' + errorText(error), 'warning'); }
     }
     for (const [anchor, charges] of this.charges) if (path.has(anchor)) {
       this.charges.delete(anchor);
-      for (const charge of charges) this.pi.appendUsage({ kind: 'subagent', ...charge });
+      const warning = this.appendCharges(charges);
+      if (warning) ctx.ui.notify(warning, 'warning');
     }
   }
   here(j: Job) { return !j.lineage.away; }
@@ -123,7 +128,19 @@ export class Records {
       this.charges.set(j.anchor, parked);
       return;
     }
-    for (const charge of charges) this.pi.appendUsage({ kind: 'subagent', ...charge });
+    return this.appendCharges(charges);
+  }
+  private appendCharges(charges: Iterable<Charge>) {
+    // A write can succeed before throwing. Continue with the next charge, never replay the batch.
+    let warning: string | undefined;
+    for (const charge of charges) {
+      try { this.pi.appendUsage({ kind: 'subagent', ...charge }); }
+      catch (error) {
+        const message = 'Could not confirm that agent usage was saved: ' + errorText(error);
+        warning = warning ? warning + '; ' + message : message;
+      }
+    }
+    return warning;
   }
   save(j: Job, data?: RecordData) {
     if (this.disposed || j.owner) return;

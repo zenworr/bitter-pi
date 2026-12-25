@@ -27,7 +27,7 @@ function update() {
   // Root registrations vote by maximum, not sum: installing both extensions
   // contributes the same base as either alone. Only live jobs are additive.
   const slots = roots.size ? Math.max(...roots.values()) : defaultMaxConcurrent;
-  const value = String(slots + 1 + jobs.size);
+  const value = String(BigInt(slots) + BigInt(1 + jobs.size));
   if (value !== policy.managed) process.env[variable] = policy.managed = value;
 }
 

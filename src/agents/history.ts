@@ -43,7 +43,12 @@ export async function readSaved({ file, leafId, parent }: Omit<Saved, 'leafId'> 
       }
       if (start < chunk.length) tail.push(chunk.subarray(start));
     }
-    if (tail.length) entries.push(JSON.parse(Buffer.concat(tail).toString()));
+    // A final interrupted write can follow a complete checkpoint. Never skip
+    // malformed interior lines: they can contain ancestry or context edits.
+    if (tail.length) {
+      try { entries.push(JSON.parse(Buffer.concat(tail).toString())); }
+      catch (error) { if (!(error instanceof SyntaxError)) throw error; }
+    }
     const header = entries[0];
     // A missing session ID turns SDK disposal into global cleanup. V1 has no
     // stable branch IDs; Pi migrates v2 message roles losslessly in memory.
@@ -61,8 +66,13 @@ export async function readSaved({ file, leafId, parent }: Omit<Saved, 'leafId'> 
       const history = captureHistory(SessionManager.inMemory(header.cwd, undefined, entries));
       if (history.leaf && (leafId === undefined || matchesSavedLeaf(history, leafId))) return history;
     }
-  } catch { signal.throwIfAborted(); }
-  throw new Error("Subagent history unavailable.");
+  } catch (error) {
+    signal.throwIfAborted();
+    const { code } = error as NodeJS.ErrnoException;
+    throw Error('Agent conversation unavailable: ' + (code ? `could not read the saved file (${code}).`
+      : `the saved file is damaged (${error instanceof SyntaxError ? 'invalid JSON' : 'broken message order'}).`));
+  }
+  throw Error('Agent conversation unavailable: the saved file is unsupported or does not match this run.');
 }
 
 // Trailing acceptance records, labels and charges don't add transcript rows.
@@ -89,7 +99,7 @@ async function write(path: string, source: HistoryAnchor, signal: AbortSignal) {
   let start = performance.now();
   for (const e of walk(source.manager, source.leaf)) {
     if (e.type === 'context_edit') edited.add(e.targetId);
-    else if (!edited.has(e.id) && ['message', 'compaction', 'custom_message'].includes(e.type)) entries.push(e);
+    else if (!edited.has(e.id) && ['message', 'compaction', 'custom_message', 'branch_summary'].includes(e.type)) entries.push(e);
     if (performance.now() - start > 3) { await setImmediate(undefined, { signal }); start = performance.now(); }
   }
   const stats = { count: 0 };

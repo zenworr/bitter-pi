@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { test } from 'node:test';
+import { Type } from 'typebox';
 import { fauxAssistantMessage as reply, fauxProvider, fauxToolCall, InMemoryCredentialStore } from '@earendil-works/pi-ai';
 import {
   createAgentSession, createEventBus, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager,
@@ -74,6 +75,43 @@ async function fixture(t, { listen = true, extension, onRequest = (id, socket) =
     },
   };
 }
+
+for (const end of ['abort', 'settlement', 'idle between runs']) test(`nested Browser call cannot start after ${end}`, { timeout: 10000 }, async t => {
+  const paused = Promise.withResolvers(), resume = Promise.withResolvers();
+  let start, nested;
+  const f = await fixture(t, { extension(pi) {
+    pi.registerTool({
+      name: 'parent', label: 'Parent', description: 'Parent', parameters: Type.Object({}),
+      async execute(_id, _args, _signal, _update, ctx) {
+        start = () => ctx.executeTool('browser', { method: 'debugger.events', tabId: 7 }, { signal: new AbortController().signal });
+        if (end !== 'idle between runs') {
+          nested = start();
+          await (end === 'abort' ? nested : paused.promise);
+        }
+        return { content: [{ type: 'text', text: 'done' }], details: {} };
+      },
+    });
+    pi.on('tool_call', async (event, ctx) => {
+      if (event.toolName !== 'browser') return;
+      paused.resolve();
+      if (end === 'abort') ctx.abort();
+      else await resume.promise;
+    });
+  } });
+  await f.run(reply(fauxToolCall('parent', {}), { stopReason: 'toolUse' }));
+  if (end === 'idle between runs') {
+    nested = start();
+    await paused.promise;
+    await f.run(async () => {
+      resume.resolve();
+      await nested;
+      return reply('done');
+    });
+  } else resume.resolve();
+  assert.equal((await nested).isError, true);
+  assert.equal(f.connections(), 0);
+  assert.deepEqual(f.seen, []);
+});
 
 test('concurrent and repeated calls report one connection per run, across a reload', async t => {
   const f = await fixture(t);

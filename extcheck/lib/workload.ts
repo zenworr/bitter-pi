@@ -57,7 +57,8 @@ export function workload({ heapMiB, ...options }: Options): Scenario {
       must(getCurrentTools(messages).some(tool => tool.name === 'archive'), 'reader extensions disabled');
       started++;
       await t.until('launch');
-      return i < readers ? t.call('history', { id: root }) : t.call('processes', {});
+      // Both names for the launch snapshot must share one export, even under contention.
+      return i < readers ? t.call('history', { id: i === 1 ? 'parent' : root }) : t.call('processes', {});
     }
     must(!last.isError, `${last.toolName}: ${text.slice(0, 150)}`);
     if (last.toolName === 'history') {

@@ -43,12 +43,13 @@ export function assistant(content) {
     },
   };
 }
-export async function fixture(seed, extra = []) {
+export async function fixture(seed, extra = [], { customTools, respond } = {}) {
   const cwd = await mkdtemp(join(tmpdir(), 'pi-test-history-'));
   const sm = SessionManager.inMemory(cwd);
   const settingsManager = SettingsManager.inMemory({
     defaultTools: ['+codemode'],
     cacheWarming: 'off',
+    retry: { enabled: true, baseDelayMs: 1, maxRetries: 1 },
     compaction: { enabled: false },
   });
   const runtime = await ModelRuntime.create({
@@ -84,7 +85,7 @@ export async function fixture(seed, extra = []) {
     output;
   runtime.streamSimple = (_model, ctx) => {
     const stream = createAssistantMessageEventStream();
-    const m = assistant(
+    const m = respond?.(ctx) ?? assistant(
       script
         ? [{ type: 'toolCall', id: `code${++seq}`, name: 'codemode', arguments: { code: script } }]
         : [{ type: 'text', text: 'done' }],
@@ -92,13 +93,15 @@ export async function fixture(seed, extra = []) {
     if (script) script = null;
     else sent = ctx.messages;
     stream.push({ type: 'start', partial: m });
-    stream.push({ type: 'done', reason: m.stopReason, message: m });
+    if (m.stopReason === 'error') stream.push({ type: 'error', reason: 'error', error: m });
+    else stream.push({ type: 'done', reason: m.stopReason, message: m });
     stream.end();
     return stream;
   };
   const { session } = await createAgentSession({
     model,
     modelRuntime: runtime,
+    customTools,
     sessionManager: sm,
     cwd,
     agentDir: cwd,

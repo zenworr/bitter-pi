@@ -33,31 +33,59 @@ exec >&2
 `;
 
 const publish = `
+echo "SSH forwarding from the remote Pi host to this desktop"
 fallback=
 for tool in $tools; do
   target=$runtime/bitter-$tool
   if [ ! -e "$target/lock" ] && mkdir -p "$target" && ln -s "$dir/$tool/control.sock" "$target/"; then
-    echo "Forwarded $tool to the remote default path: $target/control.sock"
+    echo "  $tool: using Pi’s default path on the remote host"
+    echo "    $target/control.sock"
   else
+    echo "  $tool: couldn’t use Pi’s default path"
+    echo "    $target/control.sock"
+    echo "    Another connection or helper may already be using it."
     fallback=yes
   fi
 done
 if [ -n "$fallback" ]; then
-  echo "Left unavailable paths unchanged. To use the forwarded sockets, start Pi on the remote host with:"
+  echo
+  echo "Pi may still reach another desktop."
+  echo "To use this connection, start Pi on the remote host with:"
   # Pin every requested tool, even if Pi inherits overrides for another desktop.
   for tool in $tools; do
     printf ' BITTER_%s_SOCKET=%s/control.sock' "$(echo $tool | tr a-z A-Z)" "$dir/$tool"
   done
   echo " pi"
 fi
-echo "Keep this running. Press Ctrl+C to disconnect."
+echo
+echo "Control sharing on this desktop:"
+for tool in $tools; do
+  case $tool in
+    computer) echo "  Desktop access in Bitter Computer" ;;
+    browser) echo "  Browser access in the Bitter Browser extension" ;;
+  esac
+done
+echo "If access is already on, sharing starts immediately."
+echo "While access is on, any program in the remote account can use that tool."
+echo
+echo "Leave this command running. Press Ctrl+C to disconnect."
+echo "Disconnecting leaves local access unchanged."
 `;
 
 const usage = `Usage: bitter-pi connect HOST [computer|browser]
 
-Let Pi on HOST use Bitter Computer and Bitter Browser on this desktop while the
-command runs. HOST is any destination your ssh command accepts.
-Other programs in that remote account can use them too while access is on.`;
+Run this on the desktop. HOST is the SSH destination for the account
+running Pi. By default, SSH forwards both tools. To forward just one:
+
+  computer   Forward only Bitter Computer (Desktop access)
+  browser    Forward only Bitter Browser (Browser access)
+
+Check the access switches on this desktop before connecting.
+If access is already on, sharing starts immediately.
+While access is on, any program in the remote account can use that tool.
+
+Leave this command running. Press Ctrl+C to disconnect.
+Disconnecting leaves local access unchanged.`;
 
 /** @param {string[]} args */
 export async function run(args) {
@@ -70,7 +98,7 @@ export async function run(args) {
   const runtime = process.platform === 'darwin'
     ? `${homedir()}/Library/Caches`
     : process.env.XDG_RUNTIME_DIR || `/run/user/${process.getuid?.()}`;
-  if (runtime.includes('${')) throw Error('OpenSSH would expand variables in the desktop socket path: ' + runtime);
+  if (runtime.includes('${')) throw Error('Can’t connect because OpenSSH would change the desktop socket path. Check for variable references in: ' + runtime);
   // ssh -R splits at colons, unescapes backslashes and expands percent tokens.
   const local = runtime.replace(/[\\:]/g, '\\$&').replaceAll('%', '%%');
 
@@ -112,7 +140,12 @@ export async function run(args) {
     });
     const [code, signal] = await once(ssh, 'close');
     if (stopped) return 'Disconnected.';
-    throw Error(`SSH connection to ${host} ended (${signal ?? `exit ${code}`})`);
+    throw Error(`SSH connection to ${host} ended (${signal ?? `exit ${code}`}). Run the connect command again on the desktop to reconnect.`);
+  } catch (e) {
+    if (/** @type {NodeJS.ErrnoException} */ (e).code === 'ENOENT') {
+      throw Error('Can’t find ssh. Install the OpenSSH client (8.7 or later) on this desktop, then run connect again.');
+    }
+    throw e;
   } finally {
     for (const signal of signals) process.off(signal, stop);
     cleanup();

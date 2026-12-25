@@ -2,8 +2,11 @@
 import asyncio
 import json
 import os
+import re
 import stat
 import time
+
+from monitor import Monitor
 
 UNREAD = 64 * 1024 * 1024
 
@@ -20,8 +23,8 @@ class Client(asyncio.Protocol):
     def __init__(self, access, portal):
         self.access, self.portal = access, portal
         self.buffer = bytearray()
-        self.pending = set()
-        self.atspi = None
+        self.pending = {}
+        self.atspi = self.row = None
 
     def connection_made(self, transport):
         self.transport = transport
@@ -33,7 +36,7 @@ class Client(asyncio.Protocol):
     def data_received(self, data):
         start = len(self.buffer)  # Earlier bytes hold no newline.
         self.buffer.extend(data)
-        while (end := self.buffer.find(b'\n', start)) >= 0:
+        while not self.transport.is_closing() and (end := self.buffer.find(b'\n', start)) >= 0:
             line = bytes(self.buffer[:end])
             del self.buffer[:end + 1]
             start = 0
@@ -53,10 +56,24 @@ class Client(asyncio.Protocol):
         except (ValueError, RecursionError) as error:
             self.reject(str(error))
             return False
+        if self.row is None:
+            self.row = self.access.monitor.join(self, request.get('client'))
+        if method == 'cancel':
+            # Act before tasks from earlier lines in this batch can start.
+            target = params.get('id')
+            cancelled = type(target) is int and any(
+                task.cancel() for task, key in self.pending.items() if key == target)
+            self.send({'id': rid, 'result': cancelled})
+            return True
         task = asyncio.create_task(self.reply(rid, method, params))
-        self.pending.add(task)
-        task.add_done_callback(self.pending.discard)
+        self.pending[task] = rid if method in ('capture', 'atspi.tree') else None
+        task.add_done_callback(self.finished)
+        self.access.monitor.track(self.row, task, method, params)
         return True
+
+    def finished(self, task):
+        self.pending.pop(task)
+        self.access.monitor.finish(self.row, task)
 
     def reject(self, message):
         self.cancel()
@@ -102,6 +119,7 @@ class Client(asyncio.Protocol):
             if task is not asyncio.current_task():
                 task.cancel()
         self.portal.release(self)
+        self.access.monitor.leave(self)
 
     def abort(self):
         """Also discard replies the client hasn't received."""
@@ -125,6 +143,7 @@ class Access:
         self.path, self.state, self.changed, self.factory = path, state, changed, factory
         self.loop = asyncio.get_running_loop()
         self.clients = set()
+        self.monitor = Monitor(self.clients)
         self.portal = self.server = self.timer = self.starting = self.grant = self.until = None
         self.reason = ''
         self.resumes = False  # Without a token the desktop would ask again, so wait for the user.
@@ -183,6 +202,21 @@ class Access:
         partial.write_text(json.dumps(self.grant))
         partial.replace(self.state)
 
+    def clear_forward(self):
+        # The app holds the helper lock. Local sharing supersedes a connect forward,
+        # even if SSH has already removed its socket. Never remove the target.
+        try:
+            link = self.path.lstat()
+            if not stat.S_ISLNK(link.st_mode):
+                return
+            # connect uses mktemp -d /tmp/bitter-pi.XXXXXX.
+            if not (re.fullmatch(r'/tmp/bitter-pi\.[A-Za-z0-9]{6}/computer/control\.sock', os.readlink(self.path))
+                    and os.path.samestat(link, self.path.lstat())):
+                raise RuntimeError(f'Check the symbolic link at {self.path} before reconnecting.')
+            self.path.unlink()
+        except FileNotFoundError:
+            pass  # No link, or connect just cleaned it up.
+
     async def open(self, portal, token):
         try:
             self.check()
@@ -192,6 +226,7 @@ class Access:
             self.grant = {'until': self.until, 'token': token}
             self.save()
             await portal.check()
+            self.clear_forward()
             self.server = await self.loop.create_unix_server(
                 lambda: Client(self, portal), self.path, start_serving=False)
             self.path.chmod(0o600)
@@ -240,6 +275,10 @@ class Access:
             try:
                 self.forget()
             except OSError as error:
-                reason += f', but the saved setting couldn’t be removed. It may turn on again next time. {error}'
+                reason = (f'{reason.rstrip(".")}. The saved access setting couldn’t be removed. Delete {self.state} before '
+                          f'you reopen Bitter Computer, or access may turn on again. {error}')
+            # Clearing a saved grant doesn't repair a failed lock/sleep watcher.
+            if not self.ready and self.reason:
+                reason = f'{reason.rstrip(".")}. {self.reason}'
         self.reason = reason
         self.changed()

@@ -92,7 +92,7 @@ async function measure(paths) {
     model, modelRuntime, sessionManager: SessionManager.create(cwd, agentDir) });
   try {
     await session.bindExtensions({ mode: 'rpc', onError: e => failures.push(e.error) });
-    for (const name of ['store_keys', 'browser']) assert.equal(session.getCallableToolNames().includes(name), all);
+    for (const name of ['store_keys', 'browser', 'computer']) assert.equal(session.getCallableToolNames().includes(name), all);
     if (stress) return await checkpoints(session, script, rows);
     for (const round of all ? [1, 2] : [1]) {
       script.push(...files.map(name => read(round, name)), message(round));

@@ -10,13 +10,14 @@ export default function (pi) {
   let sequence = 0;
   const call = (name, args) => reply(fauxToolCall(name, args, { id: `provider/${++sequence}` }), { stopReason: 'toolUse' });
   const code = `
-    const doc = JSON.stringify(await api('computer'));
+    const docs = [await describeTool('computer'), await api('computer')];
+    const documented = docs.every(doc => ['capture.sources', 'view.pixels', 'timeoutMs'].every(key => doc.includes(key)));
     const [shot, tree] = await Promise.all([
       tools.computer({ method: 'capture' }), tools.computer({ method: 'atspi.tree' })]);
     image(shot);
-    const input = await tools.computer({ method: 'input', params: { view: shot.view, events: [{ type: 'move', x: 1, y: 2 }] } });
+    const input = await tools.computer({ method: 'input', params: { view: shot.view, events: [{ type: 'move', x: 0, y: 0 }] } });
     const error = await tools.computer({ method: 'org.a11y.atspi.Action.DoAction', params: { args: [9] } }).catch(e => e.message);
-    return [doc.includes('timeoutMs'), tree.length, input.submitted, error];`;
+    return [documented, tree.length, input.submitted, error];`;
   const steps = process.env.TEST_COMPUTER_MODE === 'nested' ? [call('codemode', { code })] : [
     { method: 'schema' },
     { method: 'capture' },

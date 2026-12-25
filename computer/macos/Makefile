@@ -3,7 +3,8 @@
 OUT = $(abspath ../../.cache/macos)
 APP = $(OUT)/Bitter Computer.app
 ID = io.github.zenworr.BitterComputer
-ICONS = ../../src/browser/extension/icons
+EXTENSION = ../../src/browser/extension
+ICONS = $(EXTENSION)/icons
 # Building for one architecture needs only the Command Line Tools.
 ARCHS = --arch arm64 --arch x86_64
 # Identifies the sources of an installed copy.
@@ -19,7 +20,7 @@ app:
 	rm -rf "$(APP)" "$(OUT)/icon.iconset"
 	mkdir -p "$(APP)/Contents/MacOS" "$(APP)/Contents/Resources" "$(OUT)/icon.iconset"
 	cp "$$($(BUILD) --show-bin-path)/BitterComputer" "$(APP)/Contents/MacOS/"
-	cp Info.plist "$(APP)/Contents/"
+	install -m 0644 Info.plist "$(APP)/Contents/Info.plist"
 	version=$$(plutil -extract version raw -o - ../../package.json); \
 	  plutil -replace CFBundleShortVersionString -string "$$version" "$(APP)/Contents/Info.plist"; \
 	  plutil -replace CFBundleVersion -string "$$version" "$(APP)/Contents/Info.plist"
@@ -28,7 +29,7 @@ app:
 	cp $(ICONS)/32.png "$(OUT)/icon.iconset/icon_32x32.png"
 	cp $(ICONS)/128.png "$(OUT)/icon.iconset/icon_128x128.png"
 	iconutil -c icns -o "$(APP)/Contents/Resources/BitterComputer.icns" "$(OUT)/icon.iconset"
-	cp $(ICONS)/128.png "$(APP)/Contents/Resources/logo.png"
+	cp $(EXTENSION)/bitter-pi.svg "$(APP)/Contents/Resources/"
 	for state in on off; do \
 	  cp $(ICONS)/$$state-16.png "$(APP)/Contents/Resources/$$state.png"; \
 	  cp $(ICONS)/$$state-32.png "$(APP)/Contents/Resources/$$state@2x.png"; done
@@ -46,6 +47,7 @@ zip: app
 	  codesign --verify --strict --verbose=2 "$$app"; \
 	  codesign -d --verbose=2 "$$app" 2>&1 | grep -qx 'Identifier=$(ID)'; \
 	  plutil -lint "$$app/Contents/Info.plist"; \
+	  (cd "$$app/Contents/Resources" && swift -e 'import AppKit; let image = NSImage(contentsOfFile: "bitter-pi.svg")!; precondition(image.isValid && abs(image.size.height / image.size.width - 0.3) < 0.001)'); \
 	  lipo "$$app/Contents/MacOS/BitterComputer" -verify_arch arm64 x86_64
 
 # Opens the packaged app. Use a disposable account without a running copy.

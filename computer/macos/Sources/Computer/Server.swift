@@ -67,9 +67,11 @@ private func prepare(_ fd: Int32) {
     static let unread = 64 * 1024 * 1024
 
     let lease: Lease
+    private let monitor: Monitor?
+    private(set) var usage: Usage?
     private let fd: Int32
     private let session: Session
-    private let check: @MainActor () throws -> Void
+    let check: @MainActor (Access.Check) throws -> Void
     private let left: @MainActor (Client) -> Void
     private var reader: DispatchSourceRead?
     private var writer: DispatchSourceWrite?
@@ -77,15 +79,17 @@ private func prepare(_ fd: Int32) {
     private var output: [Data] = []
     private var written = 0
     private var queued = 0
-    private var tasks: [Int: Task<Void, Never>] = [:]
+    private var tasks: [Int: (readID: Int?, operation: Int?, task: Task<Void, Never>)] = [:]
     private var sequence = 0
     private var active = true
 
-    init(fd: Int32, session: Session, lease: Lease, check: @escaping @MainActor () throws -> Void,
+    init(fd: Int32, session: Session, lease: Lease, monitor: Monitor? = nil,
+         check: @escaping @MainActor (Access.Check) throws -> Void,
          left: @escaping @MainActor (Client) -> Void) {
         self.fd = fd
         self.session = session
         self.lease = lease
+        self.monitor = monitor
         self.check = check
         self.left = left
         let reader = DispatchSource.makeReadSource(fileDescriptor: fd, queue: .main)
@@ -95,9 +99,13 @@ private func prepare(_ fd: Int32) {
         reader.resume()
     }
 
+    func listening() {
+        if active { usage?.listening(self, true) }
+    }
+
     /// Send an event unless access has ended.
     func event(_ method: String, _ params: [String: Any]) {
-        guard active, (try? lease.check()) != nil, (try? check()) != nil else { return }
+        guard active, (try? lease.check()) != nil, (try? check(.all)) != nil else { return }
         do {
             send(try Client.encode(["method": method, "params": params]))
         } catch {
@@ -133,37 +141,66 @@ private func prepare(_ fd: Int32) {
 
     private func receive(_ line: Data) {
         let request: Request
-        do { request = try Request(line) } catch { return reject(error.localizedDescription) }
+        do {
+            request = try Request(line) { metadata in
+                if usage == nil { usage = monitor?.join(metadata) }
+            }
+        } catch { return reject(error.localizedDescription) }
+        // Cancel before tasks from earlier lines in this batch can start.
+        if request.method == "cancel" {
+            do {
+                try lease.check()
+                try check(.all)
+                let cancelled = cancelRead(request.params["id"])
+                send(try Client.encode(["id": request.id, "result": cancelled]))
+            } catch { close() }
+            return
+        }
         sequence += 1
         let key = sequence
-        tasks[key] = Task {
-            await reply(to: request)
-            tasks[key] = nil
-        }
+        let readID = request.method == "capture" || request.method == "ax.tree" ? request.id : nil
+        tasks[key] = (readID, usage?.start(request), Task {
+            await reply(to: request, key: key)
+            let finished = tasks.removeValue(forKey: key)
+            usage?.finish(finished?.operation)
+        })
     }
 
-    private func reply(to request: Request) async {
+    private func cancelRead(_ target: Any?) -> Bool {
+        guard let id = Request.identifier(target),
+              let pending = tasks.first(where: { $0.value.readID == id }) else { return false }
+        // Only an explicit cancel suppresses a reply. Other calls can throw CancellationError.
+        tasks[pending.key] = nil
+        usage?.finish(pending.value.operation)
+        pending.value.task.cancel()
+        return true
+    }
+
+    private func reply(to request: Request, key: Int) async {
         var data: Data?
         do {
             try lease.check()
-            try check()
+            try check(.all)
             let result = try await session.dispatch(self, request.method, request.params)
+            guard tasks[key] != nil else { return }
             data = try await Client.encoded(["id": request.id, "result": result])
             // Permission, deadline or lock state may have changed during the request.
-            try check()
+            try check(.all)
         } catch {
-            guard active else { return }
+            // The failure may be the first sign of a removed permission. If so, end access instead of replying.
+            guard active, tasks[key] != nil, (try? check(.all)) != nil else { return }
             var fields = (error as? Failure)?.data ?? [:]
             fields["message"] = error is CancellationError ? "Cancelled" : error.localizedDescription
             data = (try? Client.encode(["id": request.id, "error": fields]))
                 ?? (try? Client.encode(["id": request.id, "error": ["message": fields["message"]!]]))
         }
-        if let data { send(data) }
+        if let data, tasks[key] != nil { send(data) }
     }
 
     /// Images and trees can be large, so encode them off the main thread.
     private nonisolated static func encoded(_ message: [String: Any]) async throws -> Data {
-        try encode(message)
+        try Task.checkCancellation()
+        return try encode(message)
     }
 
     private nonisolated static func encode(_ message: [String: Any]) throws -> Data {
@@ -184,8 +221,13 @@ private func prepare(_ fd: Int32) {
         guard active else { return }
         active = false
         lease.close()
-        for task in tasks.values { task.cancel() }
+        for pending in tasks.values {
+            pending.task.cancel()
+            usage?.finish(pending.operation)
+        }
+        tasks.removeAll()
         session.release(self)
+        usage?.listening(self, false)
     }
 
     private func send(_ data: Data) {
@@ -238,6 +280,8 @@ private func prepare(_ fd: Int32) {
         writer = nil
         reader.cancel()
         // Only now: a rejected client can still have replies to write, which Off must be able to discard.
+        if let usage { monitor?.leave(usage) }
+        usage = nil
         left(self)
     }
 }
@@ -247,17 +291,22 @@ struct Request {
     let method: String
     let params: [String: Any]
 
-    init(_ line: Data) throws {
+    static func identifier(_ value: Any?) -> Int? {
+        guard let id = value as? NSNumber, CFGetTypeID(id) == CFNumberGetTypeID(),
+              !CFNumberIsFloatType(id), abs(id.doubleValue) < 9_007_199_254_740_992 else { return nil }
+        return id.intValue
+    }
+
+    init(_ line: Data, identify: ([String: Any]?) -> Void) throws {
         guard let object = try? JSONSerialization.jsonObject(with: line) else { throw Failure("Invalid JSON") }
         guard let object = object as? [String: Any] else { throw Failure("Expected a JSON object") }
-        guard let id = object["id"] as? NSNumber, CFGetTypeID(id) == CFNumberGetTypeID(),
-              !CFNumberIsFloatType(id), abs(id.doubleValue) < 9_007_199_254_740_992,
-              let method = object["method"] as? String else {
+        guard let id = Request.identifier(object["id"]), let method = object["method"] as? String else {
             throw Failure("Expected a safe integer id and a method string")
         }
         let params = object["params"] ?? [String: Any]()
         guard let params = params as? [String: Any] else { throw Failure("Expected params to be an object") }
-        self.id = id.intValue
+        identify(object["client"] as? [String: Any])
+        self.id = id
         self.method = method
         self.params = params
     }

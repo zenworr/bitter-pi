@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { existsSync, readFileSync } from 'node:fs';
+import { setImmediate as tick } from 'node:timers/promises';
 import { DEFAULT_MAX_BYTES } from '@earendil-works/pi-coding-agent';
 import { registerHistory } from '../../src/shared/history-tool.ts';
 import { Inbox } from '../../src/shared/mail.ts';
@@ -15,7 +17,11 @@ function fixture(t) {
   };
   const sm = { getSessionId: () => 'synthetic' };
   const ctx = { sessionManager: sm, isIdle: () => false };
-  const emit = async (name, data) => { for (const fn of hooks[name] ?? []) await fn(data, ctx); };
+  const emit = async (name, data) => {
+    let result;
+    for (const fn of hooks[name] ?? []) result = await fn(data, ctx);
+    return result;
+  };
   const hub = new Processes(pi, ctx);
   t.after(() => emit('session_shutdown'));
   return { hub, tools, pi, sm, ctx, emit };
@@ -50,6 +56,128 @@ test('targeted and wildcard readers compete in arrival order; closing rejects ev
   assert.equal(moves.size, 0);
 });
 
+test('visible root inbox transitions follow consumption and navigation, not letter counts', async t => {
+  const { hub, sm, emit, tools } = fixture(t);
+  const box = hub.root.box, events = [];
+  let arrivals = 0;
+  box.changed = () => arrivals++;
+  box.occupied = () => events.push(!!box.first());
+  const sender = { id: 'peer', anchor: 'branch' };
+  box.post(sender, { input: 'first' });
+  box.post(sender, { input: 'second' });
+  await tools.wait.execute('read', {});
+  assert.deepEqual(events, [true]);
+  sm.getLeafEntry = () => ({ id: 'other' });
+  await emit('session_tree');
+  box.post(sender, { input: 'hidden' });
+  assert.deepEqual(events, [true, false]);
+  sm.getLeafEntry = () => ({ id: 'branch' });
+  await emit('session_tree');
+  await tools.wait.execute('read', {});
+  await tools.wait.execute('read', {});
+  assert.deepEqual(events, [true, false, true, false]);
+  assert.equal(arrivals, 3);
+  const waiting = tools.wait.execute('read', {});
+  box.post(sender, { input: 'immediate' });
+  await waiting;
+  box.post(sender, { input: 'shutdown' });
+  await emit('session_shutdown');
+  assert.deepEqual(events, [true, false, true, false, true]);
+});
+
+test('targeted reads and confirmed deliveries do not revisit a hidden prefix for each letter', async t => {
+  const { hub, sm, emit, tools } = fixture(t);
+  const box = hub.root.box;
+  let changes = 0;
+  box.occupied = () => changes++;
+  await emit('agent_start'); // No idle delivery competes with the readers.
+  let probes = 0, hidden = false;
+  const old = { id: 'old', anchor: 'old', get away() { probes++; return hidden; }, set away(v) { hidden = v; } };
+  const peer = { id: 'peer' };
+  for (let i = 0; i < 64; i++) box.post(old, { input: String(i) });
+  sm.getLeafEntry = () => ({ id: 'other' });
+  await emit('session_tree');
+  probes = 0;
+  for (let i = 0; i < 32; i++) box.post(peer, { input: String(i) });
+  assert.equal(probes, 0);
+  for (let i = 0; i < 16; i++) {
+    const result = await tools.wait.execute('read', { messageFrom: peer.id });
+    assert.equal(result.structuredContent.message.input, String(i));
+  }
+  const targeted = probes;
+  const { message } = await emit('before_agent_start');
+  sm.getLeafId = () => null;
+  sm.getLeafEntry = () => ({ ...message, type: 'custom_message', id: 'saved' });
+  await emit('message_end', { message: { ...message, role: 'custom' } });
+  probes = 0;
+  await emit('message_start');
+  assert.deepEqual({ targeted, confirmed: probes }, { targeted: 0, confirmed: 0 });
+  assert.equal(box.queued.size, 64);
+  const waiting = tools.wait.execute('read', {});
+  sm.getLeafEntry = () => ({ id: 'old' });
+  await emit('session_tree');
+  assert.equal((await waiting).structuredContent.message.input, '0');
+  assert.equal(changes, 5);
+});
+
+for (const route of ['submit', 'collect', 'shutdown']) test(`draft input listener released on ${route}`, async t => {
+  const { hub, tools, ctx, sm, emit } = fixture(t);
+  let listeners = 0;
+  ctx.isIdle = () => true;
+  ctx.hasPendingMessages = () => false;
+  ctx.ui = {
+    getEditorText: () => 'draft',
+    onTerminalInput() {
+      listeners++;
+      return () => {
+        listeners--;
+        if (route === 'shutdown') throw Error('terminal already closed');
+      };
+    },
+  };
+  hub.root.box.post({ id: 'peer' }, { input: 'waiting' });
+  await tick();
+  assert.equal(listeners, 1);
+  if (route === 'submit') {
+    const { message } = await emit('before_agent_start');
+    assert.equal(listeners, 0);
+    sm.getLeafId = () => null;
+    sm.getLeafEntry = () => ({ ...message, type: 'custom_message', id: 'saved' });
+    await emit('message_end', { message: { ...message, role: 'custom' } });
+    await emit('message_start');
+    assert(!hub.root.box.first());
+  } else if (route === 'collect') {
+    await tools.wait.execute('read', {});
+  } else {
+    const { path } = (await tools.processes.execute('list', {})).structuredContent;
+    const waiting = assert.rejects(tools.wait.execute('read', { messageFrom: hub.root.id, timeout_ms: 1000 }), /disconnected/);
+    await emit('session_shutdown');
+    await waiting;
+    assert(!existsSync(path));
+  }
+  assert.equal(listeners, 0);
+});
+
+test('process listings reflect rename and name clearing without changing identity', async t => {
+  const { sm, tools } = fixture(t);
+  for (const name of ['new name', undefined]) {
+    sm.getSessionName = () => name;
+    const { path, self } = (await tools.processes.execute('list', {})).structuredContent;
+    const row = JSON.parse(readFileSync(path, 'utf8'));
+    assert.equal(row.name, name);
+    assert.equal(row.id, self);
+  }
+});
+
+test('both wait outcome schemas expose termination and log failures', t => {
+  const { results, message } = fixture(t).tools.wait.outputSchema.properties;
+  for (const row of [results.items, message.properties.completion]) {
+    assert.equal(row.properties.outputFileError.type, 'string');
+    assert.deepEqual(row.properties.signal.anyOf.map(s => s.type), ['string', 'null']);
+    assert(!row.required.includes('outputFileError') && !row.required.includes('signal'));
+  }
+});
+
 test('large wait batches preserve JSON normalization, duplicates, isolation and exact byte limits', async t => {
   const { hub, tools } = fixture(t);
   const a = { id: 'a', state: 'finished', kind: 'bash', output: '🌱\n"', exitCode: 0, error: undefined };
@@ -68,7 +196,10 @@ test('large wait batches preserve JSON normalization, duplicates, isolation and 
   const over = await call(['a','b']);
   assert.equal(over.text.truncated, true);
   assert.equal(over.text.results[0].output, undefined);
+  Object.assign(b, { state: 'stopped', settling: true, completedAt: 123 });
   const repeated = await call(['b','a','b']);
+  assert.equal(repeated.text.results[0].settling, true);
+  assert.equal(repeated.text.results[0].completedAt, 123);
   repeated.full.results[0].usage.cost.total = 1;
   assert.equal(repeated.full.results[2].usage.cost.total, null);
   assert(Number.isNaN(b.usage.cost.total));
@@ -81,7 +212,8 @@ test('branch membership covers retired senders and manager anchors without index
   const sender = { id: 'retired', anchor: 'old' };
   hub.root.box.post(sender, { input: 'saved' });
   let entries = [{ id: 'other' }, { id: 'agent' }, { id: 'job' }], path;
-  sm.getBranch = () => entries;
+  let scans = 0;
+  sm.getBranch = () => { scans++; return entries; };
   hub.agents = { *anchors() { yield 'agent'; }, restore(_, branch, ids) { assert.equal(branch, entries); path = ids; } };
   hub.jobs = { *anchors() { yield 'job'; }, navigate(ids) { assert.equal(ids, path); } };
   await emit('session_tree');
@@ -90,6 +222,7 @@ test('branch membership covers retired senders and manager anchors without index
   entries = [...entries, { id: 'old' }];
   await emit('session_tree');
   assert.equal(hub.root.box.first().source, sender);
+  assert.equal(scans, 2); // One ordered replay per switch; anchors reuse it.
   hub.agents = undefined;
   sm.getBranch = () => assert.fail('jobs alone must not materialize a branch');
   sm.getLeafEntry = () => ({ id: 'job', parentId: 'old' });
@@ -127,29 +260,44 @@ test('opaque IDs with slashes are not parents: use Pi nested-call events for his
   registerHistory(pi, ctx, { current: async owner => ({ path: owner || 'direct', count: owner.length }) });
   sm.getLeafEntry = () => ({ type: 'message', id: 'request', message: { role: 'assistant', content: [{ type: 'toolCall', id: 'a/b' }] } });
   sm.getLeafId = () => 'later';
-  await emit('tool_call', { toolCallId: 'a/b' });
-  const nested = { toolName: 'history', toolCallId: 'a/b/1', parentToolCallId: 'a/b' };
+  await emit('tool_execution_start', { toolCallId: 'a/b' });
+  const nested = { input: {}, toolName: 'history', toolCallId: 'a/b/1', parentToolCallId: 'a/b' };
   await emit('tool_execution_start', nested);
   await emit('tool_call', nested);
   assert.equal(hub.position('a/b/1'), 'request');
   assert.equal(hub.position('a/1'), 'later');
-  const result = await tools.history.execute('a/b/1', {});
+  const result = await tools.history.execute('a/b/1', nested.input);
   assert.deepEqual(result.content, []);
   assert.deepEqual(result.structuredContent, { path: 'a/b', count: 'a/b'.length });
   await emit('tool_execution_end', nested);
+  assert.equal(hub.position('a/b/1'), 'later');
   await emit('turn_start');
   const previous = sm.getLeafEntry();
   sm.getLeafEntry = () => ({ ...previous, id: 'next-turn' });
-  await emit('tool_call', { toolCallId: 'a/b' });
+  await emit('tool_execution_start', { toolCallId: 'a/b' });
+  await emit('tool_execution_start', nested);
   await emit('tool_call', nested);
   assert.equal(hub.position('a/b'), 'next-turn');
   assert.equal(hub.position('a/b/1'), 'next-turn');
-  await emit('tool_call', { toolCallId: 'a/b/1/1', parentToolCallId: 'a/b/1' });
+  await emit('tool_execution_start', { toolCallId: 'a/b/1/1', parentToolCallId: 'a/b/1' });
   assert.equal(hub.position('a/b/1/1'), 'next-turn');
+  await emit('tool_execution_end', nested);
   for (const id of ['a/1', 'a/b/1']) {
     const direct = await tools.history.execute(id, {});
     assert.equal(JSON.parse(direct.content[0].text).path, 'direct');
   }
+});
+
+test('an empty parent ID still marks a temporary nested process anchor', async t => {
+  const { hub, sm, emit } = fixture(t);
+  sm.getLeafEntry = () => ({ type: 'message', id: 'request', message: { role: 'assistant', content: [{ type: 'toolCall', id: '' }] } });
+  sm.getLeafId = () => 'later';
+  await emit('tool_execution_start', { toolCallId: '' });
+  const nested = { toolCallId: '/1', parentToolCallId: '' };
+  await emit('tool_execution_start', nested);
+  assert.equal(hub.position('/1'), 'request');
+  await emit('tool_execution_end', nested);
+  assert.equal(hub.position('/1'), 'later');
 });
 
 test('a pending reader leaves mail from another branch queued until navigation', async () => {

@@ -156,6 +156,8 @@ for (const [platform, remote] of [['linux', 'linux'], ['darwin', 'darwin']]) {
     const run = await f.connect();
     assert.deepEqual(run.overrides, {});
     assert.match(run.output, /default path/);
+    assert.match(run.output, /Desktop access in Bitter Computer/);
+    assert.match(run.output, /Browser access in the Bitter Browser extension/);
     const [control, sockets] = run.dirs;
     assert(!existsSync(control)); // Nothing local is left to clean up, even after SIGKILL.
     assert.equal(mode(sockets), 0o700);
@@ -191,6 +193,8 @@ sshTest('one tool works alone with awkward paths and an ssh_config that shares c
     'RemoteCommand exit 9\nRequestTTY force\nForkAfterAuthentication yes\nSessionType none\nStdinNull yes\nExitOnForwardFailure yes\nRemoteForward /nonexistent/sock /nonexistent/sock' });
   await serve(t, f.local('browser'), 'browser');
   const run = await f.connect(['browser']);
+  assert.match(run.output, /Browser access in the Bitter Browser extension/);
+  assert.doesNotMatch(run.output, /Desktop access/);
   assert.equal(await f.reach('browser'), 'browser');
   assert(!entry(dirname(f.published('computer'))));
   await run.stop('SIGTERM');
@@ -219,14 +223,15 @@ sshTest('occupied paths are kept and get a working override; connections end ind
   assert.equal(readlinkSync(f.published('browser')), stale);
 });
 
-sshTest('a remote desktop app keeps its default path even while its access is off', async t => {
-  const f = await fixture(t), lock = join(dirname(f.published('computer')), 'lock');
+for (const reserved of both) sshTest(`a remote ${reserved} lock reserves its default path even while off`, async t => {
+  const f = await fixture(t), lock = join(dirname(f.published(reserved)), 'lock');
   for (const tool of both) await serve(t, f.local(tool), tool);
   mkdirSync(dirname(lock));
   writeFileSync(lock, '');
   const run = await f.connect();
   assert.match(run.output, /^\s*BITTER_COMPUTER_SOCKET=\S+ BITTER_BROWSER_SOCKET=\S+ pi$/m);
-  assert(!entry(f.published('computer')));
+  assert.match(run.output, /Pi may still reach another desktop/);
+  assert(!entry(f.published(reserved)));
   for (const tool of both) assert.equal(await f.reach(tool, run.overrides), tool);
   await run.stop('SIGINT');
   assert(entry(lock));

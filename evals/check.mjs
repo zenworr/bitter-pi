@@ -34,7 +34,8 @@ async function checkPair(row) {
       assert.equal(messages.length, row.turns.length + row.turns.filter(t => t.tool).length);
       opts.onProviderStreamEvent({ type: 'response.completed', response: { status: 'completed', output: [item] } }, model);
     } else {
-      assert.equal(wire.at(-2), item);
+      assert.deepEqual(wire.at(-2), item);
+      assert.notEqual(wire.at(-2), item); // Request hooks must not mutate the retained checkpoint.
       assert.equal(wire[0].content[0].text, row.turns[0].user);
       prompts.push(messages[0].content);
     }

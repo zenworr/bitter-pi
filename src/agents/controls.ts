@@ -1,5 +1,6 @@
 import { defineTool, type ExtensionAPI, type ExtensionContext, type ToolDefinition } from '@earendil-works/pi-coding-agent';
 import { Type } from 'typebox';
+import { ours } from '../shared/loadout.ts';
 import type { Agents } from './agents.ts';
 import { captureHistory } from './history.ts';
 import { registerHistory } from '../shared/history-tool.ts';
@@ -30,7 +31,7 @@ export function agentHistory(pi: ExtensionAPI, ctx: ExtensionContext, app: Agent
     async agent(id, context, signal) {
       const owner = current(app, initial);
       app.hub.check(owner?.lineage ?? app.hub.root);
-      if (owner && !owner.program && owner.parentHistory && id === owner.parentId)
+      if (owner && !owner.program && owner.parentHistory && (id === 'parent' || id === owner.parentId))
         return files.get(owner.parentHistory, signal);
       const record = app.find(id, owner);
       if (record && isLive(record) && record.session)
@@ -55,7 +56,7 @@ export function launch(app: Agents, initial?: Owner): ToolDefinition {
     label: 'Run agent',
     description: description(app, initial),
     outputSchema: Type.Object({ id: Type.String(), invocation: Type.Integer() }),
-    parameters: Type.Object(
+    parameters: ours(Type.Object(
       {
         prompt: field('Assignment or follow-up on resume.'),
         description: field('Short task description visible in the terminal and to peers.'),
@@ -76,7 +77,7 @@ export function launch(app: Agents, initial?: Owner): ToolDefinition {
         notify: bool('Notify the caller on completion (default true).'),
         resume: Type.Optional(
           field(
-            'ID of a finished agent. Preserves its conversation, profile, model and reasoning effort. Reopening from disk does not restore parent history access.'
+            'ID of a finished agent. Keeps its conversation, profile, model and unpinned effort. Reopening from disk does not restore parent history access.'
           )
         ),
         isolated: bool('New agents only. Built-in tools, shared filesystem. No extensions, skills, delegation or peer messaging. Default false.'),
@@ -87,7 +88,7 @@ export function launch(app: Agents, initial?: Owner): ToolDefinition {
         }),
       },
       { additionalProperties: false }
-    ),
+    )),
     async execute(_, args, signal, _update, ctx) {
       signal?.throwIfAborted();
       if (args.thinking && !['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'].includes(args.thinking))

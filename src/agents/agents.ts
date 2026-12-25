@@ -3,7 +3,8 @@ import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { captureHistory, historyFiles } from './history.ts';
 import { profiles, settings, select, choose } from './profiles.ts';
 import { add } from '../shared/usage.ts';
-import { errorText, isLive, preview, Records, resumable, summary, type Charge } from './records.ts';
+import { cancel, later } from '../jobs/timer.cjs';
+import { errorText, isLive, preview, Records, resumable, savesSession, summary, type Charge } from './records.ts';
 import { launchTurns, type Lineage, type ProgramAgents } from '../shared/children.ts';
 import { agentHistory, current, launch } from './controls.ts';
 import { attach, cancelTree, finish, Inbox } from '../shared/mail.ts';
@@ -20,11 +21,42 @@ const ownerKey = (owner?: Owner) => owner?.program ? owner : owner?.id;
 let runtime: Promise<typeof import('./runner.ts')> | undefined;
 const runner = () => runtime ??= import('./runner.ts');
 
+// A queued warm resume already has a session, but no run to consume steering.
+export const steeringSession = (j: Job) => j.status === 'running' && j.session?.isStreaming ? j.session : undefined;
+
+// A wave of tool replies can otherwise run every child's next request in
+// one microtask drain. Only overflow waits, never an ordinary continuation.
+const replyWidth = 128;
+function replyTurns(width: number) {
+  const pending = new Set<() => void>();
+  let used = 0;
+  function drain() {
+    used = 0;
+    for (const resume of pending) {
+      resume();
+      if (++used === width) break;
+    }
+    if (used) setImmediate(drain);
+  }
+  return (stop: AbortSignal, run?: AbortSignal) => {
+    if (used < width) {
+      if (used++ === 0) setImmediate(drain);
+      return;
+    }
+    const signal = run ? AbortSignal.any([stop, run]) : stop;
+    return new Promise<void>(resolve => {
+      function resume() { pending.delete(resume); signal.removeEventListener('abort', resume); resolve(); }
+      pending.add(resume);
+      signal.addEventListener('abort', resume);
+    });
+  };
+}
+
 export class Agents {
   ctx?: Context;
   hub!: Processes;
   private active = new Set<Job>();
-  private deadline?: NodeJS.Timeout;
+  private deadline?: ReturnType<typeof later>;
   cwd = process.cwd();
   settings = settings(this.cwd, false);
   registry = profiles(this.cwd, false);
@@ -34,7 +66,9 @@ export class Agents {
   pending = new Set<Job>();
   private slots = 0;
   private settling = 0;
+  private publishingEnd = false;
   private launchTurn = launchTurns();
+  private replyTurn?: ReturnType<typeof replyTurns>;
   private queue = new Map<Job, () => void>();
   private closing = false;
   private discovered = false;
@@ -83,11 +117,12 @@ export class Agents {
       for (const j of children) if (this.jobs.get(j.id) === j) this.jobs.delete(j.id);
       if (children.some(j => j.abandoned)) {
         await new Promise<void>(resolve => setImmediate(resolve));
-        if (children.some(j => j.abandoned)) throw Error('Program agents are still settling after cancellation.');
+        if (children.some(j => j.abandoned)) throw Error('Agents started by this program are still cleaning up after cancellation.');
       }
     };
     let cleanup: Promise<void> | undefined;
     return { tools: allowed ? [launch(this, owner)] : [],
+      inherit: creator => { owner.creator = creator; },
       bind: pi => { if (allowed) pi.on('session_start', (_, ctx) => agentHistory(pi, ctx, this, owner)); },
       close: () => cleanup ??= close() };
   }
@@ -140,7 +175,7 @@ export class Agents {
   private hasWork() { return !!(this.active.size || this.settling); }
   private released(notice = false) {
     // The hub can discard notices before our own SDK disposal callback.
-    if (this.closing || this.hub.root.box?.closed) return;
+    if (this.closing || this.hub.root.box?.closed || this.publishingEnd) return;
     this.watch();
     // Execution can stop long before a parked notice is delivered. Signal
     // both the end of execution and the final notice drain, not every receipt.
@@ -155,14 +190,15 @@ export class Agents {
     // A program carries the creator's selected model, but its scripted prompt,
     // transcript and SDK session must never become the agent's parent context.
     const ctx = owner?.program ? this.ctx : caller;
+    const creator = owner?.program ? owner.creator : undefined;
     if (!ctx) throw Error('Agent owner is no longer active.');
     const old = a.resume !== undefined ? this.find(a.resume, owner) : undefined;
     if (a.resume !== undefined && !old) throw Error(`Agent not found: ${a.resume}`);
     const live = old && isLive(old) ? old : undefined;
-    if (live && (!live.settled || live.abandoned)) throw Error('Agent is still running or settling.');
-    if (old && !resumable(old)) throw Error('No resumable agent session.');
+    if (live && (!live.settled || live.abandoned)) throw Error('This agent is still running or cleaning up. Wait for it to finish before resuming it.');
+    if (old && !resumable(old)) throw Error('This agent has no saved conversation to resume. Start a new agent.');
     const other = old && !live && this.jobs.get(old.id);
-    if (other && (!other.settled || other.abandoned)) throw Error('Agent is active on another branch.');
+    if (other && (!other.settled || other.abandoned)) throw Error('Agent is still active on another branch of this Pi session.');
     const opts = this.settings;
     if (!this.discovered) {
       this.reload();
@@ -182,6 +218,10 @@ export class Agents {
     // A queued child can deadlock every slot behind its waiting parents.
     if (depth > 1 && this.slots >= opts.maxConcurrent) throw Error(`Concurrent subagent limit reached (${opts.maxConcurrent}). Nested launches do not queue.`);
     if (live?.session) {
+      if (live.session.sessionFile && !savesSession(p, owner, opts))
+        throw Error('Transcript saving is now off. Existing files remain, and Pi may still save answers in the main session. '
+          + (owner ? 'Start a new agent. Nested agents cannot resume after a reload.'
+            : 'Start a new agent or run /reload in Pi before resuming. Reloading stops running agents and jobs.'));
       const capabilities = ({ tools, disallowedTools, extensions, skills, allowedSubagents, isolated, inheritContext }: Profile) =>
         JSON.stringify([tools, disallowedTools, extensions, skills, allowedSubagents, isolated, inheritContext]);
       if (capabilities(live.profile) !== capabilities(p)) throw Error('Agent permissions changed. Start a new agent.');
@@ -207,7 +247,7 @@ export class Agents {
         box: isolated ? undefined : new Inbox(), anchor: parent.anchor },
       get anchor() { return this.lineage.anchor; }, isolated, inheritContext,
       parentHistory: live?.parentHistory ?? (!old && inheritContext ? captureHistory(ctx.sessionManager) : undefined),
-      model, thinking: old?.thinking ?? p.thinking ?? (!old ? a.thinking : undefined) ?? ctx.thinkingLevel ?? this.pi.getThinkingLevel(),
+      model, thinking: old?.thinking ?? p.thinking ?? (!old ? a.thinking : undefined) ?? creator?.thinking ?? ctx.thinkingLevel ?? this.pi.getThinkingLevel(),
       maxMinutes: a.max_minutes,
       files: live?.files ?? historyFiles(), delivery: live?.delivery, session: live?.session, sessionFile: old?.sessionFile, sessionLeaf: old?.sessionLeaf,
       turns: 0, runTools: 0, runTokens: 0, toolUses: old?.toolUses ?? 0,
@@ -217,7 +257,7 @@ export class Agents {
     // Capture append policy at launch: a queued child may start after the parent run ends.
     let parentPrompt: string | undefined;
     if (!j.session && p.promptMode === 'append') {
-      parentPrompt = ctx.getSystemPrompt();
+      parentPrompt = creator?.prompt ?? ctx.getSystemPrompt();
       if (fromMenu && ctx.isIdle() && 'getSystemPromptOptions' in ctx && typeof ctx.getSystemPromptOptions === 'function') {
         const base = ctx.getSystemPromptOptions();
         if (base.customPrompt === undefined && base.forceSystemPrompt === undefined) {
@@ -250,10 +290,12 @@ export class Agents {
       if (j.lineage.away) this.stop(j, 'session_end');
       this.slots++;
       void this.execute(j, ctx, a.prompt, old, parentPrompt).catch(error => {
-        j.error = errorText(error); j.status = 'error'; j.settled = true;
+        j.error = j.error ? j.error + '; ' + errorText(error) : errorText(error);
+        j.status = 'error'; j.settled = true;
       }).finally(() => {
         this.slots--;
-        if (owner && !owner.program) owner.delegates.delete(j);
+        // A stopped delegate can still add to the owner's lifetime total.
+        if (owner && !owner.program && !j.abandoned) owner.delegates.delete(j);
         // A waiting caller can consume the notice inside finish(). Keep this
         // invocation active until then so idle cannot overtake its end.
         if (j.notify && !this.closing && !j.stoppedByCaller && !j.lineage.cancelled) {
@@ -268,7 +310,10 @@ export class Agents {
         parent.box?.changed?.();
         this.hub.root.box?.changed?.();
         done.resolve();
-        this.lifecycle('end', j);
+        // An end listener can synchronously collect the last pending notice.
+        this.publishingEnd = true;
+        try { this.lifecycle('end', j); }
+        finally { this.publishingEnd = false; }
         this.released();
         this.admit();
         this.refresh();
@@ -288,9 +333,9 @@ export class Agents {
     try {
       signal.throwIfAborted();
       j.status = 'running'; j.startedAt = Date.now();
-      // Batch TUI starts to share Pi’s full-history footer scan, but let
-      // input through between batches even with hundreds of free slots.
-      await this.launchTurn(ctx.mode === 'tui' ? 128 : 1);
+      // Let input through early during synchronous SDK setup. Double later
+      // batches to share Pi’s full-history footer scan across more starts.
+      await (ctx.mode === 'tui' ? this.launchTurn(8, 128) : this.launchTurn());
       signal.throwIfAborted();
       const { run } = await runner();
       signal.throwIfAborted();
@@ -307,12 +352,14 @@ export class Agents {
           if (j.profile.extensions !== false) this.hub.jobs?.install(pi, line);
           if (delegate || j.parentHistory) pi.on('session_start', (_, ctx) => agentHistory(pi, ctx, this, j));
         },
-        parentTools: !j.session && j.profile.promptMode === 'append' ? parent.getAllTools() : undefined,
+        parentTools: !j.session && j.profile.promptMode === 'append'
+          ? (j.owner?.program ? j.owner.creator?.tools : undefined) ?? parent.getAllTools() : undefined,
         customTools: customTools.filter(t => !j.profile.disallowedTools?.includes(t.name)), resetHistory: j.files.reset,
       }, text, {
+        reply: this.ctx?.mode === 'tui' && this.settings.maxConcurrent > replyWidth
+          ? this.replyTurn ??= replyTurns(replyWidth) : undefined,
         ready: () => { if (j.sessionFile) this.records.save(j); this.refresh(); },
         usage: (usage, provider, model) => {
-          if (j.settled) return;
           j.ownUsage = add(j.ownUsage, usage);
           for (let r: Owner | undefined = j; r && !r.program; r = r.owner) r.usage = add(r.usage, usage);
           if (!this.settings.reportUsage || (!usage.totalTokens && !usage.cost.total)) return;
@@ -323,7 +370,13 @@ export class Agents {
         },
       });
     } catch (error) { if (!signal.aborted) j.error = errorText(error); }
-    if (charges.size) this.records.report(j, charges.values());
+    const report = () => {
+      if (!charges.size) return;
+      const warning = this.records.report(j, charges.values());
+      if (warning) j.error = j.error ? j.error + '; ' + warning : warning;
+      charges.clear();
+    };
+    report();
     const children = [...j.delegates];
     for (const k of children) if (!k.settled) this.stop(k, 'owner_end');
     if (children.some(k => !k.settled || k.abandoned)) {
@@ -341,10 +394,12 @@ export class Agents {
     if (j.abandoned) {
       this.settling++;
       j.abandoned = j.abandoned.then(() => {
+        report();
+        if (j.owner && !j.owner.program) j.owner.delegates.delete(j);
         const leaf = j.sessionLeaf;
         j.sessionLeaf = j.session?.sessionManager.getLeafId() ?? leaf;
         // Descendants can report final usage after their parent was stopped.
-        if (this.jobs.get(j.id) === j && (children.length || (j.sessionFile && leaf !== j.sessionLeaf)))
+        if (this.jobs.get(j.id) === j && (children.length || leaf !== j.sessionLeaf))
           this.records.save(j);
       }).catch(e => this.ctx?.ui.notify(errorText(e), 'warning')).finally(() => { this.settling--; j.abandoned = undefined; this.released(); });
     }
@@ -352,8 +407,12 @@ export class Agents {
   }
   steer(j: Job | undefined, message: string) {
     if (!j || j.settled || j.controller.signal.aborted || !message.trim()) return false;
-    if (j.isolated && j.session) void j.session.steer(message).catch(error => this.ctx?.ui.notify(errorText(error), 'warning'));
-    else if (j.lineage.box && !j.lineage.box.closed) j.lineage.box.post(this.hub.root, { input: message });
+    if (j.isolated) {
+      const session = steeringSession(j);
+      if (!session) return false;
+      // Isolated sessions have no input hooks or skills. Queue literal input before cancellation can intervene.
+      session.agent.steer({ role: 'user', content: [{ type: 'text', text: message }], timestamp: Date.now() });
+    } else if (j.lineage.box && !j.lineage.box.closed) j.lineage.box.post(this.hub.root, { input: message });
     else return false;
     return true;
   }
@@ -394,16 +453,16 @@ export class Agents {
   settled() {
     // A standalone compact settles a run before its continuation.
     if (this.deadline && this.headless()) return;
-    clearTimeout(this.deadline);
+    cancel(this.deadline);
     this.deadline = undefined;
   }
   async drain() {
     const box = this.hub.root.box!;
     const minutes = this.settings.headlessWaitMinutes;
     while (!this.closing && !box.first() && this.headless()) {
-      if (minutes) this.deadline ??= setTimeout(() => {
+      if (minutes) this.deadline ??= later(() => {
         for (const j of this.running('headless')) this.stop(j, 'session_end');
-      }, minutes * 60_000);
+      }, minutes * 60_000, true);
       const next = Promise.withResolvers<void>();
       box.changed = next.resolve;
       await next.promise;
@@ -443,7 +502,7 @@ export class Agents {
   async close() {
     if (this.closing) return;
     this.closing = true;
-    clearTimeout(this.deadline);
+    cancel(this.deadline);
     this.hub?.root.box?.changed?.();
     for (const j of this.running()) this.stop(j, 'session_end');
     await this.waitForAll();

@@ -37,7 +37,8 @@ import SwiftUI
         }
         lock = Darwin.open(runtime.appending(path: "lock").path, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
         guard lock >= 0, flock(lock, LOCK_EX | LOCK_NB) == 0 else {
-            throw Failure("Another copy is already running.")
+            throw Failure("Another copy of Bitter Computer is already running. Click its menu bar icon, "
+                + "choose Quit in its window, then open this copy again.")
         }
 
         let access = Access(
@@ -83,6 +84,9 @@ import SwiftUI
             let window = NSWindow(contentViewController: NSHostingController(rootView: Panel(access: access)))
             window.title = "Bitter Computer"
             window.styleMask = [.titled, .closable]
+            window.appearance = NSAppearance(named: .darkAqua)
+            window.titlebarAppearsTransparent = true
+            window.backgroundColor = NSColor(Palette.header)
             window.isReleasedWhenClosed = false
             window.delegate = self
             window.center()
@@ -97,9 +101,11 @@ import SwiftUI
     func windowDidChangeOcclusionState(_: Notification) {
         timer?.invalidate()
         timer = nil
-        guard window?.occlusionState.contains(.visible) == true else { return }
+        let visible = window?.occlusionState.contains(.visible) == true
+        access?.monitor.visible = visible
+        guard visible else { return }
         timer = .scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.access?.refresh() }
+            MainActor.assumeIsolated { self?.access?.refresh(periodic: true) }
         }
     }
 

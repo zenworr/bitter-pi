@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+import fs, { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
@@ -190,9 +191,6 @@ async function transport(t, method = 'debugger.events') {
     server.close();
     rmSync(cwd, { recursive: true, force: true });
   });
-  server.listen(path);
-  await once(server, 'listening');
-  const connected = once(server, 'connection');
   for (const [key, value] of Object.entries({ BITTER_BROWSER_SOCKET: path, XDG_CACHE_HOME: cwd })) {
     const old = process.env[key];
     process.env[key] = value;
@@ -212,12 +210,80 @@ async function transport(t, method = 'debugger.events') {
     hooks.tool_call({ toolName: 'browser', toolCallId: id, parentToolCallId, input });
     return tool.execute(id, input, signal, undefined, run);
   };
-  const first = call(method);
-  const [socket] = await connected;
-  await once(socket, 'data');
-  socket.write('{"id":1,"result":{"tabId":7}}\n');
-  return { cwd, run, call, socket, log: (await first).structuredContent.path };
+  async function start(method) {
+    await once(server.listen(path), 'listening');
+    const connected = once(server, 'connection');
+    const first = call(method);
+    const [socket] = await connected;
+    const [data] = await once(socket, 'data');
+    socket.write(JSON.stringify({ id: JSON.parse(data).id, result: { tabId: 7 } }) + '\n');
+    return { cwd, run, call, socket, server, hooks, tool, log: (await first).structuredContent.path };
+  }
+  return method ? start(method) : { call, start };
 }
+
+test('a missing result delimiter is not a shorter success; whitespace uses normal JSON parsing', async t => {
+  for (const file of [false, true]) {
+    const { call, socket } = await transport(t, 'ping');
+    const valid = call('tabs.get', { file });
+    socket.write('{"id":2,"result":123}  \r\n');
+    const value = (await valid).structuredContent;
+    assert.equal(file ? JSON.parse(readFileSync(value.path)) : value, 123);
+    const bad = call('tabs.get', { file });
+    socket.write(file ? '{"id":3,"result":{"v":123}\n' : '{"id":3,"result":123\n');
+    await assert.rejects(bad, SyntaxError);
+  }
+});
+
+test('failed connections do not add disconnects before the first subscription', async t => {
+  const { call, start } = await transport(t, null);
+  await assert.rejects(call('debugger.events'), /\/browser/);
+  await assert.rejects(call('ping'), /switched on/);
+  const log = (await start('debugger.events')).log;
+  assert.equal(readFileSync(log, 'utf8'), '');
+});
+
+test('a reset after receipt reports uncertainty for every pending request', async t => {
+  const { call, socket } = await transport(t);
+  socket.on('error', () => {});
+  const first = call('tabs.get');
+  const second = call('tabs.get', { params: ['x'.repeat(900000)] });
+  const [data] = await once(socket, 'data');
+  assert.match(data.toString().split('\n')[0], /"id":2/);
+  socket.destroy();
+  await Promise.all([first, second].map(p => assert.rejects(p, /Commands may have run.*switched access off.*(?:EPIPE|ECONNRESET)/)));
+});
+
+for (const failure of ['idle', 'partial', 'disconnect']) test('a failed event log is not silently reused: ' + failure, async t => {
+  const partial = failure === 'partial';
+  const { call, socket, log, server } = await transport(t);
+  const closed = once(socket, 'close');
+  const original = fs.writeFileSync;
+  const write = t.mock.method(fs, 'writeFileSync', (fd, bytes) => {
+    if (partial) original(fd, bytes.subarray(0, 7));
+    throw Error('ENOSPC');
+  }, { times: partial ? 1 : Infinity });
+  syncBuiltinESMExports();
+  try {
+    const result = partial && call('ping');
+    if (failure === 'disconnect') socket.end();
+    else socket.write('{"tabId":7,"method":"Fixture.event"}\n');
+    if (partial) await assert.rejects(result, /Commands may have run.*ENOSPC/);
+    await closed;
+  } finally {
+    write.mock.restore();
+    syncBuiltinESMExports();
+  }
+  server.on('connection', peer => createInterface({ input: peer }).on('line', line => {
+    const { id } = JSON.parse(line);
+    peer.write(JSON.stringify({ id, result: { tabId: 7 } }) + '\n');
+  }));
+  await call('ping');
+  await assert.rejects(call('debugger.events'), /ENOSPC/);
+  const next = await call('debugger.events');
+  assert.notEqual(next.structuredContent.path, log);
+  assert.equal(readFileSync(log, 'utf8'), partial ? '{"tabId' : '');
+});
 
 test('aborting the run closes the event stream before unrelated tools settle', async (t) => {
   const { run, socket, log } = await transport(t);
@@ -274,14 +340,61 @@ test('late and incomplete file replies never create storage', async (t) => {
   assert(!existsSync(resolve(cwd, 'bitter-pi')));
 });
 
+test('cancellation between reply and publication leaves no result or subscription files', async t => {
+  for (const method of ['debugger.events', 'tabs.get']) {
+    const { call, run, socket, cwd } = await transport(t, 'ping');
+    const { signal } = new AbortController();
+    signal.removeEventListener = () => run.abort();
+    const pending = call(method, { file: true }, 'a', signal);
+    socket.write('{"id":2,"result":{"tabId":7}}\n');
+    await assert.rejects(pending, /run ended/);
+    const cache = resolve(cwd, 'bitter-pi');
+    assert.deepEqual(existsSync(cache) ? readdirSync(cache) : [], []);
+    await assert.rejects(call('schema', { file: true }, 'b', signal), /run ended/);
+  }
+});
+
+test('bare SDK calls cannot publish a file after cleanup', async t => {
+  const { hooks, tool, socket, run, cwd } = await transport(t, 'ping');
+  const { signal } = new AbortController();
+  signal.removeEventListener = () => hooks.agent_settled();
+  const result = tool.execute('bare', { method: 'tabs.get', file: true }, signal, undefined, run);
+  socket.write('{"id":2,"result":true}\n');
+  await assert.rejects(result, /run ended.*Commands may have run/);
+  assert(!existsSync(resolve(cwd, 'bitter-pi')));
+});
+
+test('an earlier run abort cannot clean up the new run', async t => {
+  const { hooks, run, call } = await transport(t, 'ping');
+  hooks.agent_end();
+  const current = new AbortController();
+  hooks.agent_start({}, current);
+  run.abort();
+  const result = await call('schema', { file: true }, 'a', current.signal);
+  assert(existsSync(result.structuredContent.path));
+  current.abort();
+  assert(!existsSync(result.structuredContent.path));
+});
+
+test('ending the run distinguishes a submitted command from one never sent', async t => {
+  const { hooks, call, socket } = await transport(t, 'ping');
+  const pending = call('tabs.get');
+  await once(socket, 'data');
+  hooks.agent_end();
+  await assert.rejects(pending, /run ended.*Commands may have run/);
+  await assert.rejects(call('tabs.get'), { message: 'The agent’s run ended. Command not sent.' });
+});
+
 test('another listener cannot suppress tool cancellation', async (t) => {
   const { socket, call } = await transport(t);
   const ctrl = new AbortController();
   ctrl.signal.addEventListener('abort', e => e.stopImmediatePropagation());
   const pending = call('Runtime.evaluate', {}, 'a', ctrl.signal);
-  ctrl.abort();
+  await once(socket, 'data');
+  const cause = Error('Cancelled by caller');
+  ctrl.abort(cause);
   const next = call('ping');
   socket.write('{"id":2,"result":true}\n{"id":3,"result":"connected"}\n');
-  await assert.rejects(pending, { name: 'AbortError' });
+  await assert.rejects(pending, { name: 'AbortError', cause, message: /Cancelled by caller.*Commands may have run/ });
   assert.equal((await next).structuredContent, 'connected');
 });

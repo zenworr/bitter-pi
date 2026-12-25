@@ -6,11 +6,12 @@ import { join, dirname } from 'node:path';
 import { setImmediate } from 'node:timers/promises';
 import { onSessionClose } from '../shared/session-close.ts';
 import type { ExtensionAPI, ExtensionContext, SessionEntry } from '@earendil-works/pi-coding-agent';
-import { registerHistory } from '../shared/history-tool.ts';
+import { isCodeMode } from '../shared/loadout.ts';
+import { ambiguous, registerHistory } from '../shared/history-tool.ts';
 
 import { walk } from '../shared/branch.ts';
 import { transcript } from '../shared/transcript.ts';
-import { addHistoryNote, scriptExpiry } from '../shared/history-note.ts';
+import { addHistoryNote } from '../shared/history-note.ts';
 
 type Manager = ExtensionContext['sessionManager'];
 
@@ -75,7 +76,7 @@ async function snapshot(
         break;
       }
       if (entry.type === 'context_edit') edited.add(entry.targetId);
-      if (entry.type === 'message' || entry.type === 'custom_message' || entry.type === 'compaction') {
+      if (entry.type === 'message' || entry.type === 'custom_message' || entry.type === 'compaction' || entry.type === 'branch_summary') {
         if (!edited.delete(entry.id)) pending.push(entry);
       }
       if (performance.now() - start > 3) {
@@ -106,6 +107,8 @@ export function historyFiles(idleMs = 120_000) {
   type Scope = {
     controller: AbortController;
     waiters: number;
+    owners: number;
+    ambiguous?: boolean;
     view?: View;
     build?: Promise<View>;
     leaf?: SessionEntry;
@@ -125,7 +128,8 @@ export function historyFiles(idleMs = 120_000) {
     // An empty owner denotes direct calls, which can span several steps in a run.
     if (!owner && !scripts.has(owner)) start(owner);
     const script = scripts.get(owner);
-    if (!script) throw new Error('History request expired.');
+    if (!script) throw new Error('History request expired. The script ended, the branch changed or the session closed. Ask Pi to export the conversation again.');
+    if (script.owners > 1 || script.ambiguous) throw new Error(ambiguous);
     const { controller } = script;
     // Recheck the file stamp once per burst, at the script's original leaf.
     const leaf = owner && (script.build || script.view) ? script.leaf : sm.getLeafEntry();
@@ -142,7 +146,7 @@ export function historyFiles(idleMs = 120_000) {
     const leave = () => {
       if (!--script.waiters && !script.view && signal?.aborted && scripts.get(owner) === script) {
         void close(owner, false)?.catch(console.error);
-        start(owner);
+        scripts.set(owner, { ...script, controller: new AbortController(), build: undefined });
       }
     };
     signal?.addEventListener('abort', leave, { once: true });
@@ -156,7 +160,7 @@ export function historyFiles(idleMs = 120_000) {
           script.build = script.view = undefined;
           await discard(file);
         }
-        throw new Error('History changed. Retry.');
+        throw new Error('The conversation changed while History was exporting it. Retry.');
       }
       script.view = file;
       if (script.build === current) script.build = undefined;
@@ -208,32 +212,53 @@ export function historyFiles(idleMs = 120_000) {
     await Promise.all([file && discard(file), ...closing]);
   }
   function start(id: string) {
-    scripts.set(id, { controller: new AbortController(), waiters: 0 });
+    // Pi exposes only the parent ID, not which simultaneous script owns a call.
+    const script = scripts.get(id);
+    if (script) {
+      script.owners++;
+      // Even after one ends we cannot tell whose existing file this was.
+      if (script.view || script.build) script.ambiguous = true;
+    } else scripts.set(id, { controller: new AbortController(), waiters: 0, owners: 1 });
   }
-  return { start, get, close, reset };
+  function end(id: string, keep: boolean) {
+    const script = scripts.get(id);
+    if (script && !--script.owners) return close(id, keep);
+  }
+  return { start, end, get, close, reset, has: (id: string) => scripts.has(id) };
 }
 
 export default function history(pi: ExtensionAPI) {
   const files = historyFiles();
-  pi.on('before_agent_start', ({ systemPromptOptions: options }) => {
-    const rules = options.toolGuidelines.history;
-    if (rules && !options.selectedTools.includes('codemode')) {
-      options.toolGuidelines.history = rules.filter(rule => rule !== scriptExpiry);
-    }
-  });
+  const ordinary = new Map<string, number>();
+  // Reserve the empty key for run-scoped exports, even when Pi gives a script an empty ID.
+  const key = (id: string) => ':' + id;
   pi.on('context_with_system', ({ messages }) => { addHistoryNote(pi, messages); });
   onSessionClose(pi, files.reset);
   pi.on('session_start', (_, ctx) => {
     registerHistory(pi, ctx, {
+      owner(parent) {
+        // Pi drops an empty parent ID in tool_call. Until that script ends,
+        // even a later direct call is indistinguishable from a nested read.
+        const id = key(parent ?? '');
+        if (!files.has(id) || !isCodeMode(pi.getAllTools().find(t => t.name === 'codemode'))) return '';
+        return parent === undefined || ordinary.has(parent) ? null : id;
+      },
       current: (owner, context, signal) => files.get(owner, context.sessionManager, signal),
     });
   });
   pi.on('session_tree', files.reset);
-  pi.on('agent_end', () => files.close(''));
+  pi.on('agent_settled', () => files.close(''));
   pi.on('tool_execution_start', (e) => {
-    if (e.toolName === 'codemode') files.start(e.toolCallId);
+    const id = e.toolCallId;
+    if (e.toolName === 'codemode') files.start(key(id));
+    else if (e.toolName !== 'history') ordinary.set(id, (ordinary.get(id) ?? 0) + 1);
   });
   pi.on('tool_execution_end', (e) => {
-    if (e.toolName === 'codemode') return files.close(e.toolCallId, !e.isError);
+    const id = e.toolCallId;
+    if (e.toolName === 'codemode') return files.end(key(id), !e.isError);
+    if (e.toolName === 'history') return;
+    const count = ordinary.get(id) ?? 0;
+    if (count > 1) ordinary.set(id, count - 1);
+    else ordinary.delete(id);
   });
 }

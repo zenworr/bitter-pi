@@ -1,6 +1,7 @@
 import { SettingsManager, type ExtensionAPI, type ExtensionContext, type SessionEntry } from '@earendil-works/pi-coding-agent';
 import type { Usage } from '@earendil-works/pi-ai';
 import { Type } from 'typebox';
+import { ours } from '../shared/loadout.ts';
 import { sessionCards } from '../shared/activity.ts';
 const { sessionCard } = sessionCards();
 
@@ -103,7 +104,7 @@ function snapshot(pi: ExtensionAPI, ctx: ExtensionContext) {
   const { enabled, reserveTokens: reserve } = SettingsManager.inMemory({ compaction }).getCompactionSettings(model);
   return {
     model: { provider: model?.provider ?? null, id: model?.id ?? null, thinking: pi.getThinkingLevel() ?? null },
-    time: { utc: now.toISOString(), local: localTime(now), timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    time: { utc: now.toISOString(), local: localTime(now), timezone: Intl.DateTimeFormat().resolvedOptions().timeZone ?? null,
       sessionStartedAt, sessionDurationSeconds: elapsed(sessionStartedAt), lastUserInputAt, sinceUserInputSeconds: elapsed(lastUserInputAt) },
     context: { used, window, remaining: window !== null && used !== null ? Math.max(0, window - used) : null,
       autoCompaction: enabled, threshold: enabled && window !== null ? window - reserve : null, reserve },
@@ -114,7 +115,7 @@ function snapshot(pi: ExtensionAPI, ctx: ExtensionContext) {
 export function registerInfo(pi: ExtensionAPI) {
   pi.registerTool({
     ...sessionCard,
-    name: 'session', label: 'Session info', parameters: Type.Object({}), outputSchema,
+    name: 'session', label: 'Session info', parameters: ours(Type.Object({})), outputSchema,
     description: 'Report model, reasoning effort, time, context usage, automatic compaction threshold, branch compaction count and latest compaction time. Tokens, cache usage and estimated USD costs cover the last response, this branch since last input, and all branches. Subagent usage is separate when recorded. Unknown values are null.',
     annotations: { readOnlyHint: true },
     async execute(_id, _args, _signal, _update, ctx) {

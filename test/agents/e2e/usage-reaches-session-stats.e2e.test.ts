@@ -352,7 +352,7 @@ it('cold resumes past a historical cache warm without billing it or accepting ot
     await expect(launch({ resume: id })).resolves.toMatchObject({ state: 'completed', ownUsage: usage(3) });
     await vi.advanceTimersByTimeAsync(660_000);
     SessionManager.open(file()).appendUsage('other', 'metered', 'reader', usage(16));
-    await expect(launch({ resume: id })).resolves.toMatchObject({ state: 'error', error: 'Saved child branch changed.' });
+    await expect(launch({ resume: id })).resolves.toMatchObject({ state: 'error', error: expect.stringContaining('Saved agent conversation changed') });
     expect(entries()).toMatchObject([charge(1), charge(2)]);
   } finally { vi.useRealTimers(); }
 });

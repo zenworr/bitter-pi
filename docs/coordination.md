@@ -72,7 +72,7 @@ Messages are consumed once. Results remain available after collection. A complet
 | `wait({ completionOf: [a, b], mode: "any" })` | Either task finishes. |
 | `wait({ completionOf: id, timeout_ms: 0 })` | Immediately, with the current state. |
 
-`messageFrom` and `completionOf` are mutually exclusive. Only `completionOf` accepts `mode` (`"all"` by default). Already finished tasks count, so remove their IDs before repeating an `"any"` wait.
+Use either `messageFrom` or `completionOf`, not both. Only `completionOf` accepts `mode` (`"all"` by default). Already finished tasks count, so remove their IDs before repeating an `"any"` wait.
 
 **Messages don’t interrupt `completionOf`.** If the other agent needs a reply to finish, waiting for its result can block both agents indefinitely. Wait for a message or set `timeout_ms`. `wait` doesn’t receive user input.
 
@@ -86,11 +86,13 @@ Messages are consumed once. Results remain available after collection. A complet
 
 A `message` contains `from`, an agent’s `invocation` when applicable, and either `input` or `completion`. Pi automatically delivers uncollected messages and notices to agents as JSON in the conversation. JavaScript jobs receive them only through `wait`.
 
-A `completionOf` wait returns `results` in request order for every selected ID, including unfinished tasks on timeout or in `"any"` mode. For large batches, Pi may shorten the displayed results to states or a count. Code Mode receives the complete structured results.
+A `completionOf` wait returns `results` in request order for every selected ID, including unfinished tasks on timeout or in `"any"` mode. For large batches, Pi may shorten the displayed results to states or a count. Code Mode receives the complete structured results. Filter the original batch in Code Mode before resuming agents: later waits by ID select the current invocation.
 
 For a subagent, `result` is the final answer. If the same run produced other complete answers, `earlierAnswers` lists them oldest first, even if the final turn failed. An empty final turn is an error, not a repeat of an earlier answer.
 
-**`ready` doesn’t mean success.** Failed and cancelled tasks count as finished. For example, `wait` can return `event: "ready"` for a Bash job with `exitCode: 1`.
+**`ready` doesn’t mean success.** Failed and cancelled tasks count as finished once a result is available. For example, `wait` can return `event: "ready"` for a Bash job with `exitCode: 1`.
+
+`settling: true` means an agent hasn’t finished cleaning up, usually after being stopped. Without `completedAt`, it is still stopping. With `completedAt`, its result is ready but cleanup and usage totals may still be pending.
 
 Esc interrupts a wait without stopping the tasks. Sending another instruction while Pi is working (Enter or RPC `steer`) can interrupt `wait()` without arguments. If the wait specifies a target or timeout, the instruction stays queued.
 
@@ -108,6 +110,6 @@ With `cacheWarming` set to `"idle"`, Pi may refresh the prompt cache while the m
 
 ## `stop`
 
-`stop({ id })` cancels an active task and its descendants, including queued launches and Bash process groups. Cancellation with `stop` doesn’t send a completion notice.
+`stop({ id })` cancels an active task and its descendants, including queued launches. For Bash, cancellation targets the original process group. Processes that change groups or start a new session can survive. Cancellation with `stop` doesn’t send a completion notice.
 
 For finished work, `stop` only withdraws the pending notice. Stop any surviving jobs by their own IDs.

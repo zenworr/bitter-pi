@@ -1,18 +1,32 @@
 import assert from 'node:assert/strict';
 import { test as nodeTest } from 'node:test';
 import { fauxToolCall } from '@earendil-works/pi-ai';
+import { Type } from 'typebox';
+import checkpointsExtension from '../../extensions/checkpoints.ts';
 import { batch, compact, compactFixture, task } from './fixtures/compact.mjs';
 
 // A compaction awaited from inside tool execution would wait for its own run to finish.
 const test = (name, fn) => nodeTest(`compact: ${name}`, { timeout: 10000 }, fn);
 const starts = f => f.events.filter(e => e.type === 'compaction_start').map(e => e.reason);
 const text = message => message.content.map(b => b.text).join('');
+const userInputs = f => f.messages.filter(m => m.role === 'user')
+  .map(m => typeof m.content === 'string' ? m.content : text(m));
 const threshold = () => ({ ...batch(compact()), tokens: 9200 });
 
-function assertContinuation(f, { reason = 'manual', short = false } = {}) {
+const observe = outcomes => pi => {
+  pi.events.on('bitter-pi:session:continuation', e => outcomes.push(e.outcome));
+};
+const longError = 'summary failure: ' + 'detail '.repeat(180) + 'END_REASON';
+// Checkpoints records native usage separately. Pi only persists text summary
+// usage on a committed cut, not on a failed text response.
+const charges = f => f.entries.filter(e => (e.type === 'compaction' && e.usage) || e.type === 'usage')
+  .map(e => [e.usage.totalTokens, e.usage.cost.total]);
+
+function assertContinuation(f, { reason = 'manual', short = false, priorTool } = {}) {
   assert.deepEqual(starts(f), [reason]);
-  assert.deepEqual(f.results.map(r => [r.toolName, r.isError]), [['compact', false]]);
-  assert.equal(f.chats.length, 2);
+  const calls = priorTool ? [priorTool, 'compact'] : ['compact'];
+  assert.deepEqual(f.results.map(r => [r.toolName, r.isError]), calls.map(name => [name, false]));
+  assert.equal(f.chats.length, calls.length + 1);
   assert.deepEqual(f.events.filter(e => e.type !== 'agent_settled').map(e => e.type), [
     'agent_start', 'agent_end', 'compaction_start', 'compaction_end', 'agent_start', 'agent_end',
   ]);
@@ -21,12 +35,10 @@ function assertContinuation(f, { reason = 'manual', short = false } = {}) {
   assert.equal(f.entries.some(e => e.type === 'custom'), false, 'no persisted control markers');
   // Pi projects a custom message as user content on the wire, but it must not
   // create a user input/billing boundary in the actual session.
-  const users = f.messages.filter(m => m.role === 'user');
-  assert.deepEqual(users.map(m => typeof m.content === 'string' ? m.content : text(m)),
-    short ? [task] : ['Archived task Z71', task]);
+  assert.deepEqual(userInputs(f), short ? [task] : ['Archived task Z71', task]);
   assert.equal(f.messages.at(-1).role, 'assistant');
   assert.equal(text(f.messages.at(-1)), 'Finished.');
-  return text(f.chats[1].at(-1));
+  return text(f.chats.at(-1).at(-1));
 }
 
 function assertNoRequest(f) {
@@ -124,12 +136,17 @@ for (const checkpoints of [false, true]) {
   });
 
   test(`${mode}: failed summarization continues once without a second attempt`, async t => {
-    const f = await compactFixture(t, { checkpoints, fail: true });
+    const outcomes = [];
+    const f = await compactFixture(t, { checkpoints, fail: longError, after: [observe(outcomes)] });
     await f.run();
-    assert.match(assertContinuation(f), /fail|error/i);
+    assert.deepEqual(outcomes, ['error']);
+    const content = assertContinuation(f);
+    assert(content.includes(longError));
+    assert.equal(f.continuations[0].content, content);
+    assert.deepEqual(charges(f), checkpoints ? [[31, 0.25]] : []);
     const end = f.events.find(e => e.type === 'compaction_end');
     assert.equal(end.aborted, false);
-    assert.match(end.errorMessage, /fixture summary error/);
+    assert.equal(content, end.errorMessage);
     assert.equal(f.summaries.length, 1);
     assert.equal(f.native.length, Number(checkpoints));
     assert.equal(f.cuts.length, 0);
@@ -180,14 +197,374 @@ for (const checkpoints of [false, true]) {
       assert.equal(f.summaries.length + f.native.length, n);
       assert.equal(f.cuts.length, n);
       assert.equal(f.session.sessionManager.getBranch().filter(e => e.type === 'compaction').length, n === 4 ? 1 : n);
-      const charges = f.entries.filter(e => (e.type === 'compaction' && e.usage) || e.type === 'usage');
-      assert.deepEqual(charges.map(e => e.usage.totalTokens), Array(n).fill(100));
+      assert.deepEqual(charges(f), Array(n).fill([100, 0.125]));
       assert.equal(f.entries.some(e => e.type === 'custom'), false);
     }
     await f.run('Ordinary follow-up');
     assert.equal(f.chats.length, 9);
     assert.equal(starts(f).length, 4);
     assert.equal(f.continuations.length, 4);
+  });
+}
+
+for (const [reason, nativeError] of [['manual', '529 Overloaded'], ['threshold', 'Request timed out']]) {
+  test(`Checkpoints: ${reason} paid fallback resumes once without repeating the task or tool`, async t => {
+    let effects = 0;
+    const outcomes = [];
+    const effect = pi => pi.registerTool({
+      name: 'effect', label: 'Effect', description: 'Record an effect.', parameters: Type.Object({}),
+      async execute() {
+        effects++;
+        return { content: [{ type: 'text', text: 'Recorded.' }], details: {} };
+      },
+    });
+    const f = await compactFixture(t, {
+      checkpoints: true, nativeError, after: [effect, observe(outcomes)],
+      replies: [batch(fauxToolCall('effect', {})), reason === 'manual' ? batch(compact()) : threshold()],
+    });
+    await f.run();
+    assert.equal(assertContinuation(f, { reason, priorTool: 'effect' }), 'Context compacted.');
+    assert.equal(f.native.length, 1);
+    assert.equal(f.summaries.length, 1);
+    assert.deepEqual(charges(f), [[31, 0.25], [100, 0.125]]);
+    assert.equal(f.cuts.length, 1);
+    assert.equal(f.cuts[0].fromHook, false);
+    assert.deepEqual(outcomes, ['success']);
+    assert.equal(f.continuations[0].parentId, f.cuts[0].id);
+    assert.match(JSON.stringify(f.chats.at(-1)), /Synthetic summary 1/);
+    assert.equal(effects, 1);
+  });
+}
+
+test('Checkpoints: failed paid fallback reports the text error once without retrying either request', async t => {
+  const f = await compactFixture(t, { checkpoints: true, nativeError: '529 Overloaded', fail: 'Failed text summary' });
+  await f.run();
+  assert.match(assertContinuation(f), /Failed text summary/);
+  assert.equal(f.native.length, 1);
+  assert.equal(f.summaries.length, 1);
+  assert.equal(f.cuts.length, 0);
+  assert.deepEqual(charges(f), [[31, 0.25]]);
+});
+
+// Seed an encrypted checkpoint through the SDK. The next cut fails natively,
+// then the provider is overloaded when asked to turn that checkpoint into text.
+async function unavailableHandoff(t, { sessionFirst = false, onHandoff, last = [] } = {}) {
+  const outcomes = [];
+  const options = {
+    checkpoints: !sessionFirst, replies: [], onHandoff,
+    after: [observe(outcomes), ...last, ...(sessionFirst ? [checkpointsExtension] : [])],
+  };
+  const f = await compactFixture(t, options);
+  await f.run();
+  await f.session.compact();
+  options.nativeError = '503 Service Unavailable';
+  return Object.assign(f, { outcomes, recover() { options.nativeError = undefined; } });
+}
+
+for (const reason of ['manual', 'threshold']) {
+  for (const [steer, sessionFirst] of [[false, false], [true, false], [false, true], [true, true]]) {
+    test(`Checkpoints: ${reason} unavailable handoff (steer: ${steer}, Session first: ${sessionFirst})`, async t => {
+      const f = await unavailableHandoff(t, {
+        sessionFirst,
+        async onHandoff() {
+          if (steer) assert.equal(await f.session.steer('Revision'), 'queued');
+        },
+      });
+      f.replies.push(reason === 'threshold' ? threshold() : batch(compact()), { content: 'Finished.', delayed: true });
+      await f.run('Next: ' + task);
+      assert.equal(starts(f)[1], reason);
+      const superseded = steer && reason === 'threshold';
+      assert.deepEqual(f.outcomes, [superseded ? 'cancelled' : 'error']);
+      assert.equal(f.chats.length, 3);
+      assert.equal(f.results.length, 1);
+      assert.equal(f.native.length, 2);
+      assert.equal(f.handoffs.length, 1);
+      assert.equal(f.summaries.length, 0);
+      assert.deepEqual(charges(f), [[100, 0.125], [31, 0.25], [17, 0.02]]);
+      assert.equal(f.cuts.length, 1);
+      assert.equal(f.continuations.length, Number(!superseded));
+      const failure = f.continuations[0]?.content;
+      if (!superseded) {
+        assert.match(failure, /Compaction failed.*context is unchanged/);
+        assert.doesNotMatch(failure, /529 Overloaded/);
+      }
+      const resumed = f.chats.at(-1);
+      assert.deepEqual(resumed.filter(x => x.type === 'compaction'), [
+        { type: 'compaction', id: 'cmp_1', encrypted_content: 'sealed-fixture' },
+      ]);
+      assert.equal(text(resumed.at(-1)), steer ? 'Revision' : failure);
+      assert.equal(f.session.pendingMessageCount, 0);
+      assert.equal(f.session.getLastAssistantText(), 'Finished.');
+    });
+  }
+}
+
+for (const timing of ['tool_execution_end', 'handoff']) {
+  for (const method of ['steer', 'followUp']) {
+    test('Checkpoints: ' + method + ' at ' + timing + ' survives the unavailable handoff', async t => {
+      let sent;
+      function queue() { sent = f.session[method]('Revision'); }
+      const f = await unavailableHandoff(t, { onHandoff: timing === 'handoff' ? queue : undefined });
+      if (timing === 'tool_execution_end') f.session.subscribe(e => {
+        if (e.type === timing) queue();
+      });
+      f.replies.push(threshold());
+      await f.run('Next: ' + task);
+      await sent;
+      assert.equal(f.chats.length, timing === 'handoff' && method === 'followUp' ? 4 : 3);
+      assert.equal(text(f.chats.at(-1).at(-1)), 'Revision');
+      assert.equal(f.session.pendingMessageCount, 0);
+      assert.equal(f.session.getLastAssistantText(), 'Finished.');
+      assert.equal(f.handoffs.length, 1);
+      assert.equal(f.native.length, 2);
+    });
+  }
+}
+
+test('Checkpoints: a branch change after the failed handoff cannot redirect steering', async t => {
+  const f = await unavailableHandoff(t, { onHandoff: () => f.session.steer('Revision') });
+  f.session.subscribe(e => {
+    if (e.type === 'compaction_end') f.session.sessionManager.branch(f.cuts[0].id);
+  });
+  f.replies.push(threshold());
+  await f.run('Next: ' + task);
+  assert.equal(f.handoffs.length, 1);
+  assert.equal(f.chats.length, 2);
+  assert.deepEqual(f.outcomes, ['cancelled']);
+});
+
+test('Checkpoints: a new standalone request gets a fresh attempt during the outage', async t => {
+  const f = await unavailableHandoff(t);
+  f.replies.push(threshold(), threshold());
+  await f.run('Next: ' + task);
+  assert.deepEqual(f.outcomes, ['error', 'error']);
+  assert.equal(f.chats.length, 4);
+  assert.equal(f.native.length, 3);
+  assert.equal(f.handoffs.length, 2);
+  assert.equal(f.cuts.length, 1);
+  assert.equal(f.summaries.length, 0);
+  assert.equal(f.session.getLastAssistantText(), 'Finished.');
+});
+
+for (const sessionFirst of [false, true]) {
+  test(`Checkpoints: threshold abort at compaction_end releases the next prompt (Session first: ${sessionFirst})`, async t => {
+    const f = await unavailableHandoff(t, { sessionFirst });
+    const off = f.session.subscribe(e => {
+      if (e.type !== 'compaction_end') return;
+      off();
+      f.session.abortCompaction();
+    });
+    f.replies.push(threshold());
+    await f.run('Next: ' + task);
+    assert.deepEqual(f.outcomes, ['cancelled']);
+    assert.equal(f.handoffs.length, 1);
+    assert.equal(f.chats.length, 2);
+    assert.equal(f.continuations.length + f.summaries.length, 0);
+    // The failed request's threshold suppression must not outlive cancellation.
+    f.recover();
+    await f.run('Fresh unrelated prompt.');
+    assert.equal(f.native.length, 3);
+    assert.equal(f.cuts.length, 2);
+    assert.equal(f.chats.length, 3);
+    assert.equal(f.continuations.length, 0);
+  });
+}
+
+// Rejected arguments keep the tool loop running, unlike an accepted request.
+const fullLoop = () => ({ ...batch(compact({ extra: true })), tokens: 9200 });
+
+for (const sessionFirst of [false, true]) {
+  test(`Checkpoints: a cancelled failure does not suppress a later run's threshold (Session first: ${sessionFirst})`, async t => {
+    const f = await unavailableHandoff(t, { sessionFirst });
+    const off = f.session.subscribe(e => {
+      if (e.type !== 'compaction_end') return;
+      off();
+      f.session.sessionManager.branch(f.cuts[0].id);
+    });
+    f.replies.push(batch(compact()));
+    await f.run('Next: ' + task);
+    assert.deepEqual(f.outcomes, ['cancelled']);
+    f.recover();
+    f.replies.push(fullLoop());
+    await f.run('Fresh prompt. ' + task);
+    assert.deepEqual(starts(f).slice(1), ['manual', 'threshold']);
+    assert.equal(f.native.length, 3);
+    assert.equal(f.cuts.length, 2);
+  });
+
+  test(`Checkpoints: a steered run does not pay for the failed cut again (Session first: ${sessionFirst})`, async t => {
+    const f = await unavailableHandoff(t, { sessionFirst, onHandoff: () => f.session.steer('Revision') });
+    f.replies.push(threshold(), fullLoop());
+    await f.run('Next: ' + task);
+    assert.deepEqual(f.outcomes, ['cancelled']);
+    assert(starts(f).filter(reason => reason === 'threshold').length > 1);
+    assert.equal(f.native.length, 2);
+    assert.equal(f.handoffs.length, 1);
+    assert.equal(f.chats.length, 4);
+    assert.equal(f.session.getLastAssistantText(), 'Finished.');
+  });
+}
+
+const lateChanges = {
+  cancel: f => { void f.session.abort(); },
+  abort: f => f.session.abortCompaction(),
+  branch: f => f.session.sessionManager.branch(f.cuts[0].id),
+  model: f => f.session.setModel({ ...f.session.model, id: 'other' }),
+  input: f => f.session.sessionManager.appendMessage({ role: 'user', content: 'Unrelated', timestamp: Date.now() }),
+};
+
+// No standalone compact() request: Pi itself would continue after this veto.
+const ordinaryTurn = () => ({ ...batch(fauxToolCall('session', {})), tokens: 9200 });
+for (const stage of ['tool loop', 'pre-prompt']) {
+  for (const change of ['branch', 'model', 'input']) {
+    test(`Checkpoints: ${change} change after a postponed ${stage} cut stops ordinary work`, async t => {
+      let failures = 0;
+      const f = await unavailableHandoff(t, { last: [pi => pi.on('session_compact_failed', async () => {
+        if (++failures === 1) await lateChanges[change](f);
+      })] });
+      if (stage === 'tool loop') f.replies.push(ordinaryTurn());
+      else {
+        const reply = f.messages.findLast(m => m.role === 'assistant');
+        f.session.sessionManager.appendMessage({ role: 'user', content: task, timestamp: Date.now() });
+        f.session.sessionManager.appendMessage({ ...reply, timestamp: Date.now() + 1,
+          usage: { ...reply.usage, input: 9195, totalTokens: 9200 } });
+        f.session.refreshContext();
+      }
+      await f.run('Next: ' + task);
+      assert.equal(failures, 1);
+      assert.equal(f.handoffs.length, 1);
+      assert.equal(f.chats.length, stage === 'tool loop' ? 2 : 1);
+      assert.equal(f.events.findLast(e => e.type === 'agent_settled').aborted, true);
+      if (change === 'branch') {
+        await f.run('Fresh task');
+        assert.equal(text(f.chats.at(-1).at(-1)), 'Fresh task');
+        assert.equal(f.session.getLastAssistantText(), 'Finished.');
+      }
+    });
+  }
+}
+
+test('Checkpoints: ordinary tool loop delivers steering after a postponed cut', async t => {
+  const f = await unavailableHandoff(t, { onHandoff: () => f.session.steer('Revision') });
+  f.replies.push(ordinaryTurn());
+  await f.run('Next: ' + task);
+  assert.equal(f.handoffs.length, 1);
+  assert.equal(f.chats.length, 3);
+  assert.equal(text(f.chats.at(-1).at(-1)), 'Revision');
+  assert.equal(f.session.pendingMessageCount, 0);
+  assert.equal(f.session.getLastAssistantText(), 'Finished.');
+});
+
+test('Checkpoints: Bash output and an extension note do not replace the pending turn', async t => {
+  let api;
+  const f = await unavailableHandoff(t, {
+    last: [pi => { api = pi; }],
+    onHandoff() {
+      f.session.recordBashResult('pwd', { output: 'Fixture output', exitCode: 0, cancelled: false, truncated: false });
+      api.sendMessage({ customType: 'note', content: 'Fixture note', display: false });
+    },
+  });
+  f.replies.push(batch(compact()));
+  await f.run('Next: ' + task);
+  assert.deepEqual(f.outcomes, ['error']);
+  assert.equal(f.handoffs.length, 1);
+  assert.equal(f.chats.length, 3);
+  assert.match(JSON.stringify(f.chats.at(-1)), /Fixture output/);
+  assert.match(JSON.stringify(f.chats.at(-1)), /Fixture note/);
+});
+
+test('Checkpoints: pruning a tool result preserves the postponed standalone continuation', async t => {
+  const f = await unavailableHandoff(t, { last: [pi => pi.on('agent_before_settle', ({ context, entries }) => {
+    if (context.contextMessages.at(-1)?.role !== 'toolResult') return;
+    const result = context.contextEntries.findLast(e => e.messages.at(-1)?.role === 'toolResult');
+    const replacement = { content: [{ type: 'text', text: 'pruned' }] };
+    return { entries: [...entries, { type: 'context_edit', targetId: result.sourceEntry.id, replacement }] };
+  })] });
+  f.replies.push(threshold());
+  await f.run('Next: ' + task);
+  assert.deepEqual(f.outcomes, ['error']);
+  assert.equal(f.handoffs.length, 1);
+  assert.equal(f.chats.length, 3);
+  assert.equal(text(f.chats.at(-1).findLast(m => m.role === 'toolResult')), 'pruned');
+  assert.equal(f.session.getLastAssistantText(), 'Finished.');
+});
+
+// Pi rechecks the threshold after Session sends the continuation, then starts
+// the turn whatever that recheck reported.
+for (const [stage, change] of [
+  ['session_compact_failed', 'abort'], ['session_compact_failed', 'branch'], ['session_compact_failed', 'model'],
+  ['before_agent_start', 'cancel'], ['before_agent_start', 'branch'], ['before_agent_start', 'model'],
+  ['turn_start', 'model'], ['turn_start', 'branch'], ['message_start', 'branch'],
+]) {
+  test(`Checkpoints: late ${change} change in ${stage} stops the continuation`, async t => {
+    let failures = 0, changed = 0;
+    const between = stage === 'turn_start';
+    const observer = pi => pi.on(stage, async event => {
+      if (stage === 'session_compact_failed' && ++failures !== 2) return;
+      if (stage === 'before_agent_start' && event.messageType !== 'custom') return;
+      if (stage === 'message_start' && event.message.customType !== 'bitter-pi:compact') return;
+      if (!armed || changed) return;
+      changed++;
+      await lateChanges[change](f);
+    });
+    let armed = false;
+    // Exercise a turn_start listener between Session and Checkpoints as well.
+    const f = await unavailableHandoff(t, {
+      onHandoff() { armed = true; },
+      sessionFirst: between, last: [observer],
+    });
+    f.replies.push(threshold());
+    await f.run('Next: ' + task);
+    assert.equal(changed, 1);
+    assert.deepEqual(f.outcomes, ['cancelled']);
+    assert.equal(f.native.length, 2);
+    assert.equal(f.handoffs.length, 1);
+    assert.equal(f.chats.length, 2);
+    assert.equal(f.events.findLast(e => e.type === 'agent_settled').aborted, true);
+    if (change === 'branch') {
+      await f.run('Unrelated.');
+      assert.equal(f.chats.length, 3);
+      assert.deepEqual(f.chats.at(-1).filter(m => m.role === 'user').map(text).slice(-2),
+        ['Compaction cancelled.', 'Unrelated.']);
+    }
+    assert.deepEqual(f.continuations.map(m => m.content), ['Compaction cancelled.']);
+  });
+}
+
+test('Checkpoints: a steer cannot bypass a late switch between Session and Checkpoints', async t => {
+  let armed = false;
+  const f = await unavailableHandoff(t, {
+    sessionFirst: true,
+    onHandoff() { armed = true; return f.session.steer('Revision'); },
+    last: [pi => pi.on('turn_start', () => { if (armed) lateChanges.branch(f); })],
+  });
+  f.replies.push(threshold());
+  await f.run('Next: ' + task);
+  assert.equal(f.handoffs.length, 1);
+  assert.equal(f.chats.length, 2);
+  assert.deepEqual(f.outcomes, ['cancelled']);
+});
+
+for (const action of ['user abort', 'change branch', 'branch at manual compaction_end']) {
+  test(`Checkpoints: ${action} still cancels standalone work`, async t => {
+    let aborted;
+    const f = await unavailableHandoff(t, { onHandoff(signal) {
+      if (action === 'user abort') {
+        aborted = f.session.abort();
+        assert(signal.aborted);
+      }
+      if (action === 'change branch') f.session.sessionManager.branch(f.cuts[0].id);
+    } });
+    if (action === 'branch at manual compaction_end') f.session.subscribe(e => {
+      if (e.type === 'compaction_end') f.session.sessionManager.branch(f.cuts[0].id);
+    });
+    f.replies.push(action === 'change branch' ? threshold() : batch(compact()));
+    await f.run('Next: ' + task);
+    await aborted;
+    assert.deepEqual(f.outcomes, ['cancelled']);
+    assert.equal(f.handoffs.length, 1);
+    assert.equal(f.chats.length, 2);
+    assert.equal(f.continuations.length + f.summaries.length, 0);
   });
 }
 
@@ -255,19 +632,58 @@ test('abort the tool run before settlement', async t => {
   assertNoRequest(f);
 });
 
-test('failed threshold compaction resumes once without adding a manual retry', async t => {
-  const f = await compactFixture(t, { fail: true, replies: [threshold()] });
-  await f.run();
-  // Pi 1.10 checks the still-high usage again *before* starting a new turn.
-  // Permit that SDK-owned attempt, but never a second extension request.
-  assert([1, 2].includes(starts(f).length));
-  assert(starts(f).every(reason => reason === 'threshold'));
-  assert.equal(f.summaries.length, starts(f).length);
-  assert.equal(f.cuts.length, 0);
-  assert.equal(f.continuations.length, 1);
-  assert.equal(f.chats.length, 2);
-  assert.match(text(f.chats[1].at(-1)), /fail|error/i);
-});
+// Pi rechecks the still-high usage before starting the resumed turn. Neither
+// attempt is a manual retry, and only the last outcome describes the context.
+for (const checkpoints of [false, true]) {
+  for (const outcome of ['success', 'error', 'cancelled']) {
+    test(`threshold failure then ${outcome} on recheck (Checkpoints: ${checkpoints})`, async t => {
+      const outcomes = [];
+      const f = await compactFixture(t, {
+        checkpoints, replies: [threshold()],
+        fail: () => starts(f).length === 1 ? 'temporary' : outcome === 'error' && longError,
+        after: [observe(outcomes)],
+      });
+      if (outcome === 'cancelled') f.session.subscribe(e => {
+        if (e.type === 'compaction_start' && starts(f).length === 2) f.session.abortCompaction();
+      });
+      await f.run();
+      assert.deepEqual(starts(f), ['threshold', 'threshold']);
+      const ends = f.events.filter(e => e.type === 'compaction_end');
+      assert.match(ends[0].errorMessage, /temporary/);
+      assert.deepEqual(ends.map(e => e.aborted), [false, outcome === 'cancelled']);
+      assert.deepEqual(outcomes, [outcome]);
+      const success = outcome === 'success';
+      const attempts = outcome === 'cancelled' ? 1 : 2;
+      assert.equal(f.native.length, checkpoints ? attempts : 0);
+      const failures = outcome === 'error' ? 2 : 1;
+      assert.equal(f.summaries.length, checkpoints ? failures : attempts);
+      const expected = checkpoints ? Array(failures).fill([31, 0.25]) : [];
+      if (success) expected.push([100, 0.125]);
+      assert.deepEqual(charges(f), expected);
+      assert.equal(f.cuts.length, Number(success));
+      assert.equal(f.continuations.length, 1);
+      if (outcome === 'cancelled') {
+        assert.equal(f.chats.length, 1);
+        assert.equal(f.continuations[0].content, 'Compaction cancelled.');
+        assert.equal(f.messages.at(-1).stopReason, 'aborted');
+        assert.equal(f.messages.at(-1).usage.totalTokens, 0);
+        return;
+      }
+      assert.equal(f.chats.length, 2);
+      if (success) {
+        assert.match(JSON.stringify(f.chats[1]), checkpoints ? /sealed-fixture/ : /Synthetic summary 2/);
+        assert.doesNotMatch(JSON.stringify(f.chats[1]), /Previous answer/);
+      } else {
+        assert.match(JSON.stringify(f.chats[1]), /Previous answer/);
+        assert(ends[1].errorMessage.includes(longError));
+      }
+      const content = success ? 'Context compacted.' : ends[1].errorMessage;
+      assert.equal(f.continuations[0].content, content);
+      assert.equal(text(f.chats[1].at(-1)), content);
+      assert.equal(f.session.getLastAssistantText(), 'Finished.');
+    });
+  }
+}
 
 test('abort an intervening auto-compaction without a manual fallback', async t => {
   const f = await compactFixture(t, { replies: [threshold()] });
@@ -279,9 +695,11 @@ test('abort an intervening auto-compaction without a manual fallback', async t =
   assert.equal(f.cuts.length + f.continuations.length, 0);
 });
 
-for (const checkpoints of [false, true]) {
-  test(`steering supersedes continuation but keeps the threshold cut (Checkpoints: ${checkpoints})`, async t => {
-    const f = await compactFixture(t, { checkpoints, replies: [threshold()] });
+for (const mode of ['Pi', 'Checkpoints', 'paid fallback']) {
+  test(`steering supersedes continuation but keeps the threshold cut (${mode})`, async t => {
+    const checkpoints = mode !== 'Pi';
+    const nativeError = mode === 'paid fallback' ? '529 Overloaded' : undefined;
+    const f = await compactFixture(t, { checkpoints, nativeError, replies: [threshold()] });
     let sent;
     f.session.subscribe(e => { if (e.type === 'tool_execution_end') sent = f.session.steer('Revised task'); });
     await f.run();
@@ -289,7 +707,10 @@ for (const checkpoints of [false, true]) {
     assert.deepEqual(starts(f), ['threshold']);
     assert.equal(f.cuts.length, 1);
     assert.equal(f.native.length, Number(checkpoints));
+    assert.equal(f.summaries.length, Number(mode !== 'Checkpoints'));
     assert.equal(f.continuations.length, 0);
+    assert.deepEqual(userInputs(f), ['Archived task Z71', task, 'Revised task']);
+    assert.equal(f.session.getLastAssistantText(), 'Finished.');
     assert.equal(f.chats.length, 2);
     assert.equal(text(f.chats[1].at(-1)), 'Revised task');
   });

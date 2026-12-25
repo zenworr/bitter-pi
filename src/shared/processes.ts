@@ -8,6 +8,7 @@ import {
   type ToolDefinition,
 } from '@earendil-works/pi-coding-agent';
 import { Type } from 'typebox';
+import { ours } from './loadout.ts';
 import { address } from './address.ts';
 import { ancestors } from './branch.ts';
 import { snapshots } from './snapshots.cjs';
@@ -40,6 +41,8 @@ const outcome = {
   reason: Type.Optional(Type.String()),
   output: Type.Optional(Type.String()),
   outputFile: Type.Optional(Type.String()),
+  outputFileError: Type.Optional(Type.String()),
+  signal: Type.Optional(Type.Union([Type.String(), Type.Null()])),
   exitCode: Type.Optional(Type.Union([Type.Integer(), Type.Null()])),
   truncated: Type.Optional(Type.Boolean()),
   outputIncomplete: Type.Optional(Type.Boolean()),
@@ -74,8 +77,8 @@ function reply(r: Awaited<ReturnType<typeof wait>>) {
     bytes += Buffer.byteLength(JSON.stringify(row)) + 1;
     if (bytes <= DEFAULT_MAX_BYTES - 64) continue;
     const states = results.map(row => {
-      const { id, state, reason, exitCode, invocation } = row as Record<string, unknown>;
-      return { id, state, reason, exitCode, invocation };
+      const { id, state, reason, exitCode, invocation, settling, completedAt } = row as Record<string, unknown>;
+      return { id, state, reason, exitCode, invocation, settling, completedAt: settling ? completedAt : undefined };
     });
     const { event } = r;
     let text = JSON.stringify({ event, results: states, truncated: true });
@@ -105,8 +108,7 @@ export class Processes {
   private readonly senders = new WeakMap<Lineage, string>();
   private starting?: string | null;
   private checked?: { leaf: string | null; moved: boolean };
-  private outer?: { entry: string; calls: Set<string> };
-  private sessionName?: string;
+  private outer?: { entry: string; calls: Set<string>; nested?: Set<string> };
   private createdAt?: number;
   private closed = false;
   private readonly socket?: string;
@@ -116,7 +118,6 @@ export class Processes {
     const sm = ctx.sessionManager;
     const id = sm.getSessionId();
     this.root = { id, depth: 0, anchor: null, box: new Inbox(), allowedSubagents: 'all' };
-    this.sessionName = sm.getSessionName?.();
     const time = sm.getHeader?.()?.timestamp;
     if (time) this.createdAt = Date.parse(time);
     this.delivery = delivery(pi, () => this.root.box, {
@@ -127,7 +128,7 @@ export class Processes {
     });
     const listener = address((from, input) => {
       this.root.box!.post({ id: from, depth: 0, anchor: sm.getLeafId() }, { input });
-    }, error => ctx.ui.notify(`Session socket: ${error}`, 'warning'));
+    }, error => ctx.ui.notify(`Other programs may not be able to send messages to this session: ${error}`, 'warning'));
     this.socket = listener?.path;
     for (const tool of this.tools(() => this.root, this.files)) pi.registerTool(tool);
     // A completion addressed to the idle main session can start its next turn.
@@ -139,10 +140,13 @@ export class Processes {
     });
     // Providers can reuse call IDs on later turns of one run.
     pi.on('turn_start', () => { this.outer = undefined; });
-    // Record the enclosing request before tools can append acceptance records.
-    pi.on('tool_call', (e, c) => {
-      if (e.parentToolCallId) {
-        if (this.outer?.calls.has(e.parentToolCallId)) this.outer.calls.add(e.toolCallId);
+    // Pin the request before validation: a missing or invalid first tool can
+    // append a result without ever emitting tool_call.
+    pi.on('tool_execution_start', (e, c) => {
+      if (e.parentToolCallId !== undefined) {
+        const outer = this.outer;
+        if (outer && (outer.calls.has(e.parentToolCallId) || outer.nested?.has(e.parentToolCallId)))
+          (outer.nested ??= new Set()).add(e.toolCallId);
         return;
       }
       if (this.outer?.calls.has(e.toolCallId)) return;
@@ -155,7 +159,7 @@ export class Processes {
       }
     });
     pi.on('tool_execution_end', e => {
-      if (e.parentToolCallId) this.outer?.calls.delete(e.toolCallId);
+      if (e.parentToolCallId !== undefined) this.outer?.nested?.delete(e.toolCallId);
     });
     pi.on('session_before_tree', ({ preparation }) => {
       this.starting = preparation.oldLeafId;
@@ -173,17 +177,14 @@ export class Processes {
       const cleanup = this.jobs?.navigate(path);
       // A letter can outlive the sender's live record in any inbox, including
       // a program that was launched before the branches diverged.
-      for (const line of subtree(this.root)) {
-        if (line.box) for (const { source } of line.box.queued) source.away = !!source.anchor && !path.has(source.anchor);
-      }
+      for (const line of subtree(this.root)) line.box?.navigate(path);
       for (const check of this.moves) check();
+      this.root.box?.refresh();
       this.delivery.schedule();
       await Promise.all([cleanup, history, this.files.reset()]);
     });
-    pi.on('agent_end', () => {
-      this.outer = undefined;
-      return this.files.reset();
-    });
+    pi.on('agent_end', () => { this.outer = undefined; });
+    pi.on('agent_settled', () => this.files.reset());
     const release = onDispose(pi, id, () => {
       this.root.done = true; // Direct SDK disposal skips the shutdown drain.
       void close().catch(console.error);
@@ -233,7 +234,7 @@ export class Processes {
   }
   position(call: string) {
     const outer = this.outer;
-    return outer?.calls.has(call) ? outer.entry : (this.ctx.sessionManager.getLeafId?.() ?? null);
+    return outer && (outer.calls.has(call) || outer.nested?.has(call)) ? outer.entry : (this.ctx.sessionManager.getLeafId?.() ?? null);
   }
   check(who: Lineage) {
     if (this.closed || !who || who.done || who.cancelled || who.away || this.moved())
@@ -245,7 +246,7 @@ export class Processes {
     return {
       id: this.root.id,
       parentId: null,
-      name: this.sessionName,
+      name: ctx.sessionManager.getSessionName?.(),
       kind: 'session',
       socket: this.socket,
       createdAt: this.createdAt,
@@ -277,7 +278,7 @@ export class Processes {
           'List live peers and work you control on this branch. Returns your ID (self), a read-only JSONL path and row count. Each row, including yours, has id, parentId, state and accepts ("message", "stdin" or false). ' +
           (this.socket ? 'The session row includes a Unix socket path (socket) accepting one JSON line {from, input} per connection. ' : '') +
           'Controlled work includes results, log paths and usage where available. ownUsage excludes delegates; usage includes them. File expires at run end.',
-        parameters: Type.Object({}, strict),
+        parameters: ours(Type.Object({}, strict)),
         outputSchema: Type.Object({ self: id, path: id, count: Type.Integer() }),
         annotations: { readOnlyHint: true },
         async execute(_, _args, signal) {
@@ -292,12 +293,12 @@ export class Processes {
         label: 'Send',
         description:
           'Deliver input to a live process. Returns { id } on acceptance, not a reply. Messages can wake the idle main session.',
-        parameters: Type.Object({
+        parameters: ours(Type.Object({
           to: Type.String({ minLength: 1, description: 'ID of a process accepting messages or stdin.' }),
           input: Type.Union([Type.String(), Type.Null()], {
             description: 'Message text. For stdin, literal UTF-8 text without an added newline, or null for EOF.',
           }),
-        }, strict),
+        }, strict)),
         outputSchema: ok,
         async execute(_, { to, input }, signal) {
           signal?.throwIfAborted();
@@ -329,7 +330,7 @@ export class Processes {
           'Returns event "ready", "timeout" or "closed" (no further reply), with message or results. Ready does not imply success. ' +
           'Results include state and, where applicable, result (final answer), earlierAnswers (oldest first), error, reason, exitCode, ' +
           'output (tail) and outputFile (log path). Large batches may display only states or a count.',
-        parameters: Type.Object(
+        parameters: ours(Type.Object(
           {
             messageFrom: Type.Optional(
               Type.String({
@@ -356,7 +357,7 @@ export class Processes {
             ),
           },
           strict
-        ),
+        )),
         outputSchema: Type.Object({
           event: Type.String(),
           message: Type.Optional(
@@ -394,8 +395,8 @@ export class Processes {
         name: 'stop',
         label: 'Stop',
         description:
-          'Cancel work you control and its descendants. For finished work, withdraw only its pending completion notice.',
-        parameters: Type.Object({ id: Type.String({ minLength: 1, description: 'Process ID.' }) }, strict),
+          'Cancel work you control and its descendants (Bash: original process group). For finished work, withdraw only its pending notice.',
+        parameters: ours(Type.Object({ id: Type.String({ minLength: 1, description: 'Process ID.' }) }, strict)),
         outputSchema: ok,
         async execute(_, { id }, signal) {
           signal?.throwIfAborted();

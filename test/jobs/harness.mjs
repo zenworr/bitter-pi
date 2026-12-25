@@ -10,17 +10,17 @@ import { REQUEST } from '../../src/jobs/status.cjs';
 // a model; hold automatic delivery while testing explicit readers.
 export async function setup(t, overrides = {}) {
   const cwd = await mkdtemp(join(tmpdir(), 'bitter-jobs-'));
-  const handlers = new Map(),
+  const commands = new Map(), handlers = new Map(),
     tools = new Map(),
     sent = [];
   const manager = SessionManager.inMemory(cwd);
   const notices = [], targets = [];
-  const ctx = { cwd, sessionManager: manager, isIdle: () => false, hasPendingMessages: () => false, ...overrides,
+  const ctx = { cwd, hasUI: true, sessionManager: manager, isIdle: () => false, hasPendingMessages: () => false, ...overrides,
     ui: { notify: message => notices.push(message), ...overrides.ui } };
   const events = createEventBus();
   const pi = {
     events,
-    registerCommand() {},
+    registerCommand(name, command) { commands.set(name, command); },
     registerTool: t => tools.set(t.name, t),
     sendMessage(m) {
       sent.push(m);
@@ -70,7 +70,7 @@ export async function setup(t, overrides = {}) {
     manager,
     hub,
     sent,
-    handlers,
+    handlers, commands,
     end: id => read(id, 5000),
     cancel: id => call('stop', { id }),
     start: async (command, opts = {}) => (await call('job_run', { command, ...opts })).id,

@@ -12,7 +12,7 @@ const EVENTS = 64;
 const focus = ['object:state-changed:focused'];
 
 export function computerLoad({ load, ...options }: Options): Scenario {
-  let peer: Peer, checkedAgents = 0;
+  let peer: Peer, checkedAgents = 0, separate: boolean | undefined;
   const files: string[] = [];
   const value = (messages: any[]) => JSON.parse(messages.at(-1).content.at(-1).text);
   const computer = (request: object) => `tools.computer(${JSON.stringify(request)})`;
@@ -77,8 +77,9 @@ export function computerLoad({ load, ...options }: Options): Scenario {
       t.check(await peer.ask('events', { file: got.log, app: ':1.7' }) === true, 'every event once and in order');
       t.value('busy desktop ms', got.ms);
       await t.arrived('agents', agents);
-      t.check((await peer.ask('stats')).open >= 2 * agents + 2, 'two connections for each agent and the lead');
+      separate = (await peer.ask('stats')).open >= 2 * agents + 2;
       t.signal('agents');
+      if (!separate) return t.reply('Missing input connection.');
       // Start the short timeout last. Dispatching a thousand siblings can itself take longer
       // than 100 ms; calls made after a timeout would use a fresh connection instead.
       return script(`
@@ -134,6 +135,8 @@ export function computerLoad({ load, ...options }: Options): Scenario {
         await t.sleep(200);
         t.check((await peer.ask('stats')).connections === 0, 'nothing connects before the first call');
         await t.typing('typing while Computer works', () => t.prompt('Operate the windows'));
+        // With a shared socket, waiting for both close events below would just time out.
+        if (separate === false) throw Error('expected two connections for each agent and the lead');
         t.check(checkedAgents === load(t.size).agents, 'every agent checked its window');
         t.check(files.length === 2 * checkedAgents + 3 && !files.some(existsSync) && !leftovers(t.home, 'computer').length, 'result and event files removed');
 

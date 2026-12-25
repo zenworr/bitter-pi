@@ -40,9 +40,15 @@ export function delivery(pi: ExtensionAPI, inbox: () => Inbox | undefined, root?
   let waiting = false;
   let offEdit: (() => void) | undefined;
   let draft: (ReturnType<typeof batch> & { key: string; before?: string | null }) | undefined;
+  function releaseInput() {
+    const off = offEdit;
+    offEdit = undefined;
+    try { off?.(); } catch { /* The host may have disposed the terminal. */ }
+  }
   function propose() {
     const box = inbox();
     if (!box || draft || paused || root?.moved() || !box.first()) return;
+    releaseInput();
     draft = { ...batch(box, root?.senders), key: randomUUID() };
     return { customType: mail, content: draft.content, display: true, details: { key: draft.key, names: draft.names } };
   }
@@ -60,7 +66,7 @@ export function delivery(pi: ExtensionAPI, inbox: () => Inbox | undefined, root?
     } catch (error) {
       draft = undefined;
       paused = true;
-      root?.ctx.ui.notify(`Process messages pending: ${error}`, 'warning');
+      root?.ctx.ui.notify(`Messages are still queued. Pi could not add them to the conversation: ${error}`, 'warning');
     }
   }
   // message_end handlers run *before* persistence and may replace the message.
@@ -101,8 +107,6 @@ export function delivery(pi: ExtensionAPI, inbox: () => Inbox | undefined, root?
       });
       return;
     }
-    offEdit?.();
-    offEdit = undefined;
     send();
   }
   function schedule() {
@@ -112,15 +116,15 @@ export function delivery(pi: ExtensionAPI, inbox: () => Inbox | undefined, root?
     clearImmediate(scheduled);
     scheduled = undefined;
     waiting = false;
-    offEdit?.();
-    offEdit = undefined;
+    releaseInput();
     draft = undefined;
   }
   if (root) {
     renderMail(pi, mail, key => draft && draft.key === key ? draft : { content: withdrawn });
     const box = inbox()!;
     box.steering = () => steering > 0 && root.ctx.hasPendingMessages();
-    box.wake = () => {
+    box.wake = pending => {
+      if (!pending) return releaseInput();
       paused = false;
       schedule();
     };
@@ -134,7 +138,7 @@ export function delivery(pi: ExtensionAPI, inbox: () => Inbox | undefined, root?
     // A veto emits no session_tree. Pi exposes waitForIdle only to commands,
     // which run before user input processing and add no conversation entry.
     pi.registerCommand(dispatch, {
-      description: 'Internal: deliver pending process messages when Pi is idle.',
+      description: 'Internal: deliver queued messages when Pi is idle.',
       async handler(_, ctx) {
         if (!waiting) return;
         await ctx.waitForIdle();

@@ -7,7 +7,8 @@ const roots = locations();
 mkdirSync(roots.cache, { recursive: true, mode: 0o700 });
 const work = mkdtempSync(join(roots.cache, 'refresh-'));
 try {
-  console.log(`${refresh(roots, work).count} conversation rows`);
+  const { count } = refresh(roots, work);
+  console.log(`Rows exported: ${count}\nFile: ${join(roots.cache, 'local.jsonl')}`);
 } finally {
   rmSync(work, { recursive: true, force: true });
 }

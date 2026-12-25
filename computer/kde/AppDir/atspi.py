@@ -73,6 +73,13 @@ def states(words):
     return [STATES[bit] if bit < len(STATES) else bit for bit in bits]
 
 
+def unpack(reply):
+    if reply.n_children() != 1:
+        return reply.unpack() or None
+    value = reply.get_child_value(0)
+    return value.get_strv() if value.get_type_string() == 'as' else value.unpack()
+
+
 def camel(name):
     return ''.join(part[:1].upper() + part[1:] for part in name.split('-'))
 
@@ -87,7 +94,7 @@ class Atspi:
     def __init__(self, session, emit, closed):
         self.session, self.emit, self.closed = session, emit, closed
         self.bus = self.connecting = None
-        self.stopped = False
+        self.stopped = self.listening = False
 
     @staticmethod
     async def status(session):
@@ -112,6 +119,7 @@ class Atspi:
 
     def close(self):
         self.stopped = True
+        self.listening = False
         if self.connecting:
             self.connecting.cancel()
         if self.bus and not self.bus.is_closed():
@@ -134,32 +142,53 @@ class Atspi:
 
     async def invoke(self, ref, interface, member, args=None):
         try:
-            result = (await call(self.bus, *ref, interface, member, args)).unpack()
+            return unpack(await call(self.bus, *ref, interface, member, args))
         except GLib.Error as error:
-            raise Failure(error.message, timedOut=error.matches(Gio.io_error_quark(), Gio.IOErrorEnum.TIMED_OUT)) from None
-        return result[0] if len(result) == 1 else result or None
+            if error.matches(Gio.io_error_quark(), Gio.IOErrorEnum.TIMED_OUT):
+                raise Failure(error.message, timedOut=True) from None
+            raise Failure(error.message) from None
 
     async def tree(self, ref=None, depth=None, get=None):
-        reads = {}
+        if depth is not None and (type(depth) is not int or depth < 0):
+            raise Failure('depth: expected a nonnegative integer')
+        reads = []
         for field, (method, *args) in (get or {}).items():
             interface, member, packed = marshal(method, args)
             if not member.startswith('Get'):
                 raise Failure(f'{method}: a tree can only read Get* members')
             if field in ('ref', 'parent', 'name', 'role', 'states', 'interfaces', 'children', 'childCount', 'errors'):
                 raise Failure(f'get: {field} is already a node field')
-            reads[field] = args[0] if interface == PROPS else interface, (interface, member, packed)
+            needs = args[0] if interface == PROPS else interface
+            reads.append((needs, (field, method, (interface, member, packed))))
         accessible = PREFIX + 'Accessible'
+        basic = (
+            ('name', f'{accessible}.Name', (PROPS, 'Get', V('(ss)', (accessible, 'Name')))),
+            ('role', f'{accessible}.GetRoleName', (accessible, 'GetRoleName')),
+            ('states', f'{accessible}.GetState', (accessible, 'GetState')),
+            ('interfaces', f'{accessible}.GetInterfaces', (accessible, 'GetInterfaces')),
+        )
+        children = ('children', f'{accessible}.GetChildren', (accessible, 'GetChildren'))
+        count = ('childCount', f'{accessible}.ChildCount', (PROPS, 'Get', V('(ss)', (accessible, 'ChildCount'))))
+        expand_reads, count_reads = (*basic, children), (*basic, count)
         hung, seen = set(), set()
 
-        async def read(node, field, interface, member, args=None, label=None):
-            try:
-                node[field] = await self.invoke(node['ref'], interface, member, args)
-            except Failure as error:
-                node.setdefault('errors', {})[label or f'{interface}.{member}'] = str(error)
-                return error.data.get('timedOut')
-
-        def prop(node, field, name):
-            return read(node, field, PROPS, 'Get', V('(ss)', (accessible, name)), f'{accessible}.{name}')
+        async def read(node, fields):
+            # call() already returns a Future. Gather those directly, without a Task for each field.
+            calls = [call(self.bus, *node['ref'], *native) for _, _, native in fields]
+            batch = asyncio.gather(*calls, return_exceptions=True)
+            if batch.done():  # Even immediate failures must let other workers run.
+                await asyncio.sleep(0)
+            replies = await batch
+            timeouts = 0
+            for (field, label, _), reply in zip(fields, replies):
+                if isinstance(reply, GLib.Error):
+                    node.setdefault('errors', {})[label] = reply.message
+                    timeouts += reply.matches(Gio.io_error_quark(), Gio.IOErrorEnum.TIMED_OUT)
+                elif isinstance(reply, BaseException):
+                    raise reply
+                else:
+                    node[field] = unpack(reply)
+            return timeouts == len(fields)
 
         async def visit(node, below, left):
             ref = node['ref']
@@ -168,16 +197,14 @@ class Atspi:
                 return
             expand = left != 0 and ref not in seen
             seen.add(ref)
-            timeouts = await asyncio.gather(
-                prop(node, 'name', 'Name'), read(node, 'role', accessible, 'GetRoleName'),
-                read(node, 'states', accessible, 'GetState'), read(node, 'interfaces', accessible, 'GetInterfaces'),
-                read(node, 'children', accessible, 'GetChildren') if expand else prop(node, 'childCount', 'ChildCount'))
             # Stop scheduling an application only if none of its basic reads answered.
-            if all(timeouts):
+            if await read(node, expand_reads if expand else count_reads):
                 hung.add(ref[0])
-            interfaces = node.get('interfaces', ())
-            await asyncio.gather(*(read(node, field, *native) for field, (needs, native) in reads.items()
-                                   if needs in interfaces))
+            if reads:
+                interfaces = node.get('interfaces', ())
+                extra = [field for needs, field in reads if needs in interfaces]
+                if extra:
+                    await read(node, extra)
             if 'states' in node:
                 node['states'] = states(node['states'])
             if 'children' in node:
@@ -228,6 +255,7 @@ class Atspi:
         for event, interface, member, detail in parsed:
             flags = Gio.DBusSignalFlags
             self.bus.signal_subscribe(app, interface, member, None, detail or None, flags.NONE, self.receive)
+            self.listening = True
             if detail:
                 # Also match qualified details: text-changed:insert covers insert/system.
                 self.bus.signal_subscribe(app, interface, member, None, detail + '/', flags.MATCH_ARG0_PATH, self.receive)

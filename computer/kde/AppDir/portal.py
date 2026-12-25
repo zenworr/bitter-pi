@@ -1,6 +1,7 @@
 """One combined RemoteDesktop and ScreenCast portal session, on private bus connections."""
 import asyncio
 import os
+from pathlib import Path
 from uuid import uuid4
 
 from gi.repository import Gio, GLib
@@ -8,11 +9,14 @@ from gi.repository import Gio, GLib
 from access import Refused
 from atspi import Atspi
 from bus import DESKTOP, LOCK, LOCK_PATH, PROPS, REMOTE, ROOT, SCREEN, call, pending
-from capture import capture
+from capture import capture, stop_capture
 from input import Input
 
 APP = 'io.github.zenworr.BitterComputer'
-VERSION = '0.1.0'
+try:
+    VERSION = Path(__file__).with_name('VERSION').read_text().strip()
+except FileNotFoundError:
+    VERSION = 'development'
 DEVICES = {2: 'pointer', 1: 'keyboard'}
 V = GLib.Variant
 
@@ -23,11 +27,11 @@ class Portal:
         self.bus = None
         self.devices, self.streams = 0, {}
         self.geometry = uuid4().hex
-        self.apps_listed = True
         self.absolute_error = ''  # Why positions from a capture can't be used, if they can't.
         self.input = Input(self)
 
     def close(self):
+        stop_capture(self)
         if self.bus is None or self.bus.is_closed():
             return
         self.input.release()
@@ -75,9 +79,10 @@ class Portal:
                 raise RuntimeError(f'{method}: unexpected request path {result}')
             code, values = await response
             if code == 1:
-                raise Refused('Permission declined')
+                raise Refused('The system sharing request was declined. Turn on Desktop access to ask again.')
             if code:
-                raise RuntimeError(f'The desktop could not start sharing ({method}, portal response {code})')
+                raise RuntimeError(f'The desktop couldn’t start sharing. {method} returned code {code}. '
+                                   'Choose Reconnect if shown. Otherwise, turn on Desktop access again.')
             return values
         finally:
             self.bus.signal_unsubscribe(sub)
@@ -87,19 +92,19 @@ class Portal:
         bus = self.bus = await pending(Gio.DBusConnection.new_for_address(
             Gio.dbus_address_get_for_bus_sync(Gio.BusType.SESSION),
             flags.AUTHENTICATION_CLIENT | flags.MESSAGE_BUS_CONNECTION, None))
-        bus.connect('closed', lambda *_: self.stop('Session bus disconnected', keep=True))
+        bus.connect('closed', lambda *_: self.stop('Lost connection to the desktop', keep=True))
         await call(bus, DESKTOP, ROOT, 'org.freedesktop.host.portal.Registry', 'Register',
                    V('(sa{sv})', (APP, {})))
         for service in (LOCK, DESKTOP):
             bus.signal_subscribe('org.freedesktop.DBus', 'org.freedesktop.DBus', 'NameOwnerChanged',
                                  None, service, 0, lambda *args: args[5].unpack()[1] and
-                                 self.stop('Desktop service disconnected', keep=True))
+                                 self.stop('A required desktop service stopped', keep=True))
         await self.check()
         self.sender = bus.get_unique_name()[1:].replace('.', '_')
         handle = 's' + uuid4().hex
         self.session = f'{ROOT}/session/{self.sender}/{handle}'
         bus.signal_subscribe(DESKTOP, 'org.freedesktop.portal.Session', 'Closed', self.session,
-                             None, 0, lambda *_: self.stop('Sharing stopped'))
+                             None, 0, lambda *_: self.stop('Your desktop ended sharing. Turn on Desktop access to share again.'))
         session = await self.request(REMOTE, 'CreateSession', session_handle_token=V('s', handle))
         if session['session_handle'] != self.session:
             raise RuntimeError(f'Unexpected session: {session}')
@@ -114,21 +119,9 @@ class Portal:
         self.devices = result.get('devices', 0)
         self.streams = dict(result.get('streams', ()))
         if not self.devices & 3 and not self.streams:
-            raise Refused('No screen, pointer or keyboard was shared')
-        # Many apps hide from AT-SPI until the user enables this setting. Report it, never change it.
-        bus.signal_subscribe(None, PROPS, 'PropertiesChanged', '/org/a11y/bus', 'org.a11y.Status', 0,
-                             lambda *args: self.accessibility(args[5].unpack()[1]))
-        try:
-            self.accessibility(await Atspi.status(bus))
-        except GLib.Error:
-            self.apps_listed = False
+            raise Refused('No screen, pointer or keyboard was shared. Turn on Desktop access again, then allow '
+                          'at least one in the system sharing dialog.')
         return result.get('restore_token')
-
-    def accessibility(self, status):
-        listed = status.get('IsEnabled', self.apps_listed)
-        if listed != self.apps_listed:
-            self.apps_listed = listed
-            self.access.changed()
 
     async def capabilities(self):
         def part(available, reason, **values):

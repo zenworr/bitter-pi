@@ -3,9 +3,9 @@
 const [command, ...args] = process.argv.slice(2);
 const help = `Usage: bitter-pi <command>
 
-  computer   Open Bitter Computer on this desktop
-  browser    Set up Bitter Browser for Chromium browsers
-  connect    Share local access with a remote Pi over SSH
+  computer   Set up and open Bitter Computer on this desktop
+  browser    Set up Bitter Browser for Chrome, Chromium, Brave or Edge
+  connect    Let Pi use this desktop, browser or both over SSH
 
 Run bitter-pi <command> --help for details.`;
 

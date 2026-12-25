@@ -1,7 +1,8 @@
 'use strict';
-const { Type: T, processCard } = require('./host.cjs');
+const { Type: T, processCard, isCodeMode, ours } = require('./host.cjs');
 const { controller } = require('./controller.cjs');
-const { clean } = require('./notices.cjs');
+const { clean, report } = require('./notices.cjs');
+const { stateLabel } = require('./render.cjs');
 /** @import { ExtensionAPI, ToolDefinition } from '@earendil-works/pi-coding-agent' */
 /** @import { Caller } from './types.ts' */
 /** @import { Static } from 'typebox' */
@@ -15,10 +16,10 @@ const options = {
   notify: opt(T.Boolean({ description: 'Send a completion notice with a short output preview. Default false.' })),
   timeoutSeconds: opt(T.Integer({ minimum: 1, description: 'Time limit including startup. No deadline by default.' })),
 };
-const bash = T.Object({ command, ...options }, strict);
-const both = T.Object({ command: opt(command), code: opt(code), ...options }, strict);
+const bash = ours(T.Object({ command, ...options }, strict));
+const both = ours(T.Object({ command: opt(command), code: opt(code), ...options }, strict));
 const output = T.Object({ id: str });
-const lifetime = 'Reloading, quitting or branching before launch stops the job and removes its log.';
+const lifetime = "Reloading, quitting or branching before launch stops the job and removes its log. Print and JSON runs don't wait for jobs.";
 const scriptDescription = `Start a background job in the current directory. Returns its ID immediately. Supply command or code, not both. ${lifetime}`;
 /** @typedef {Static<typeof both>} Params */
 
@@ -30,7 +31,6 @@ function definition(c, caller, program = false) {
     description: program ? scriptDescription : `Start a background Bash command in the current directory. Returns its ID immediately. ${lifetime}`,
     ...processCard('job_run'),
     async execute(id, p, signal, _update, ctx) {
-      if (p.label && clean(p.label) !== p.label) throw Error('invalid: plain text label required');
       const value = await c.start(id, p, ctx, signal, caller);
       return { content: [{ type: 'text', text: JSON.stringify(value) }], details: {}, structuredContent: value };
     },
@@ -47,7 +47,7 @@ function install(pi, c, caller) {
   let enabled = false, active = false, bound = false;
   const run = definition(c, caller);
   run.prepareLoadout = ({ declared }) => {
-    active = declared.some(t => t.name === 'codemode');
+    active = declared.some(t => t.name === 'codemode') && isCodeMode(pi.getAllTools().find(t => t.name === 'codemode'));
     if (bound && enabled !== active) queueMicrotask(refresh);
     return undefined;
   };
@@ -57,7 +57,7 @@ function install(pi, c, caller) {
     try { names = pi.getActiveTools(); }
     catch { return; }
     if (!names.includes('job_run')) return;
-    enabled = names.includes('codemode');
+    enabled = active;
     pi.registerTool(enabled ? { ...run, description: scriptDescription, parameters: both } : run);
     if (pi.getActiveTools().some(name => !names.includes(name))) pi.setActiveTools(names);
   }
@@ -71,14 +71,13 @@ function background(pi) {
   const c = controller(pi, caller => [definition(c, caller, true)], (api, caller) => install(api, c, caller));
   install(pi, c);
   pi.registerCommand('jobs', {
-    description: 'Inspect job activity, view logs and stop work',
+    description: 'View background jobs, read their output or stop them',
     async handler(_args, ctx) {
       if (ctx.mode === 'tui') return require('./inspect.cjs').inspect(ctx, c, pi.events);
       const { items, warning } = c.activity();
-      const rows = items.map(x => `${x.state} ${x.label ? clean(x.label) + ' ' : ''}${x.id}`);
-      const text = [warning, rows.length ? rows.join('\n') : 'No activity on this branch'].filter(Boolean).join('\n');
-      if (ctx.mode === 'print') process.stdout.write(text + '\n');
-      else ctx.ui.notify(text, 'info');
+      const rows = items.map(x => `${stateLabel(x.state)} ${x.label ? clean(x.label) + ' ' : ''}${x.id}`);
+      const text = [warning, rows.length ? rows.join('\n') : 'No active background jobs in this conversation branch'].filter(Boolean).join('\n');
+      report(ctx, text, 'info');
     },
   });
 }

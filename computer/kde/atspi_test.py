@@ -123,6 +123,7 @@ class Calls(unittest.TestCase):
     def test_states(self):
         self.assertEqual(atspi.states([1 << 12, 1 << 11]), ['focused', 'read-only'])
         self.assertEqual(atspi.states([0, 1 << 31]), [63])
+        self.assertEqual(atspi.states([0, (1 << 11) | (1 << 31)]), ['read-only', 63])
 
     def test_packs_arguments_with_the_declared_signatures(self):
         rule = [[1, 2], 1, {'toolkit': 'Qt'}, 1, [7], 1, [A11Y + 'Text'], 1, False]
@@ -227,11 +228,32 @@ class Bus(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.request(A11Y + 'Text.GetSelection', ref=ref, args=[0]), [2, 5])
         self.assertIsNone(await self.request(PROPS + '.Set', ref=ref, args=[A11Y + 'Value', 'CurrentValue', 7]))
         self.assertEqual(await self.request(PROPS + '.Get', ref=ref, args=[A11Y + 'Value', 'CurrentValue']), 7)
-        with self.assertRaisesRegex(Failure, 'org.example.NoSuchAction.*only action 0'):
+        with self.assertRaisesRegex(Failure, 'org.example.NoSuchAction.*only action 0') as caught:
             await self.request(A11Y + 'Action.DoAction', ref=ref, args=[3])
+        self.assertEqual(caught.exception.data, {})
         app.bus.close_sync()
         with self.assertRaisesRegex(Failure, 'ServiceUnknown|NameHasNoOwner'):
             await self.request(A11Y + 'Action.DoAction', ref=ref, args=[0])
+
+    async def test_native_timeout_is_marked(self):
+        app = await self.app({'0': []})
+        self.expire(lambda name, path, member: member == 'DoAction')
+        with self.assertRaisesRegex(Failure, 'Timeout was reached') as caught:
+            await self.request(A11Y + 'Action.DoAction', ref=app.ref('0'), args=[0])
+        self.assertEqual(caught.exception.data, {'timedOut': True})
+
+    async def test_tree_rejects_invalid_depth_before_reading(self):
+        app = await self.app({'0': []})
+        for depth in (-1, False, True, 1.0, '1'):
+            with self.subTest(depth=depth), self.assertRaisesRegex(Failure, 'depth'):
+                await self.request('atspi.tree', ref=app.ref('0'), depth=depth)
+        self.assertEqual(app.calls, [])
+
+    async def test_tree_depth_zero_reads_only_the_root(self):
+        app = await self.app({'0': ['1'], '1': []})
+        root, = await self.request('atspi.tree', ref=app.ref('0'), depth=0)
+        self.assertEqual((root['ref'], root['childCount']), (list(app.ref('0')), 1))
+        self.assertFalse(any(method == 'GetChildren' for _, method, _ in app.calls))
 
     async def test_tree_order_depth_reads_and_cycles(self):
         app = await self.app({'0': ['1', '4'], '1': ['2', '3'], '2': [], '3': [], '4': ['5', '0'], '5': []})
@@ -319,8 +341,10 @@ class Bus(unittest.IsolatedAsyncioTestCase):
 
     async def test_events_are_filtered_and_end_with_the_client(self):
         app, other = await self.app({'0': []}), await self.app({'0': []})
+        self.assertFalse(self.client.listening)
         events = ['object:state-changed:focused', 'object:text-changed:insert']
         self.assertEqual(await self.request('atspi.subscribe', events=events, app=app.ref('0')[0]), {'events': events})
+        self.assertTrue(self.client.listening)
         self.assertEqual(self.registered, [(event, [], app.ref('0')[0]) for event in events])
 
         def emit(app, member, detail, data=V('i', 0), tail=V('a{sv}', {})):
@@ -342,6 +366,7 @@ class Bus(unittest.IsolatedAsyncioTestCase):
         survivor = self.connect()
         await self.request('atspi.subscribe', survivor, events=['object:state-changed'])
         self.client.close()
+        self.assertFalse(self.client.listening)
         emit(app, 'StateChanged', 'focused')
         await asyncio.wait_for(self.events.get(), 5)
         await survivor.bus.flush()

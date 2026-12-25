@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import { resolve } from 'node:path';
 import { test } from 'node:test';
-import { codeLoadout } from '../../src/shared/loadout.ts';
+import { codeLoadout, ours } from '../../src/shared/loadout.ts';
 
 const root = resolve(import.meta.dirname, '../..');
 const tool = (name, path = `${root}/extensions/${name}.ts`) =>
-  ({ name, description: name, sourceInfo: { path }, reachesTools: name === 'codemode' ? () => [] : undefined });
+  ({ name, description: name, sourceInfo: { path }, parameters: path === `${root}/extensions/${name}.ts` ? ours({}) : {},
+    reachesTools: name === 'codemode' ? () => [] : undefined });
 
 function hints(registered, active = registered.map(t => t.name), mode) {
   const pi = { getAllTools: () => registered, getSettings: () => ({ codemode: { mode } }) };
@@ -13,8 +14,11 @@ function hints(registered, active = registered.map(t => t.name), mode) {
   return ['browser', 'computer'].filter(name => active.includes(name))
     .map(name => codeLoadout(pi, name)({ declared })?.descriptions.codemode.split('\n').slice(1));
 }
-const code = tool('codemode'), browser = tool('browser'), computer = tool('computer');
-const cdp = 'tools.browser (CDP)', desktop = 'tools.computer (desktop)';
+const code = { ...tool('codemode'), exposure: 'model-only',
+  parameters: { type: 'object', properties: { code: { type: 'string' } }, required: ['code'] } };
+const browser = tool('browser'), computer = tool('computer');
+const cdp = 'tools.browser (CDP)';
+const desktop = "tools.computer (desktop; describeTool('computer'); image(shot) for captures)";
 
 test('Code Mode hints name exactly the active Bitter tools, whichever hook runs last', () => {
   assert.deepEqual(hints([code, browser, computer]), [[cdp, desktop], [cdp, desktop]]);

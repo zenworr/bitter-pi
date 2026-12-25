@@ -66,10 +66,10 @@ function format(m: Item) {
     const raw = serializeConversation(convertToLlm([m]));
     const role = m.role === 'assistant' ? raw.startsWith('[Assistant tool calls]') ? 'Tool call' : 'Assistant'
       : m.role === 'toolResult' ? m.isError ? 'Tool error' : 'Tool result'
-      : m.role === 'bashExecution' ? 'Shell' : m.role === 'custom' ? 'Custom'
-      : m.role === 'branchSummary' ? 'Branch summary' : m.role === 'compactionSummary' ? 'Compaction' : 'User';
+      : m.role === 'bashExecution' ? 'Shell' : m.role === 'custom' ? 'Extension message'
+      : m.role === 'branchSummary' ? 'Branch summary' : m.role === 'compactionSummary' ? 'Compaction summary' : 'User';
     return { role, text: clean(raw.replace(/^\[[^\]]+\]: /, '')) };
-  } catch { return { role: 'Error', text: 'Message unavailable' }; }
+  } catch { return { role: 'Error', text: 'This message could not be displayed' }; }
 }
 
 export async function conversation(ctx: Context, job: Run): Promise<void> {
@@ -96,7 +96,7 @@ export async function conversation(ctx: Context, job: Run): Promise<void> {
       parts.push(`[${role}]: ${text}`);
       size += text.length;
     }
-    await ctx.ui.editor(`${name} · Conversation (snapshot, long tool results truncated, edits discarded)`, parts.reverse().join('\n\n'));
+    await ctx.ui.editor(`${name} · Conversation · snapshot · edits not saved · long tool results truncated`, parts.reverse().join('\n\n'));
     return;
   }
 
@@ -138,9 +138,9 @@ export async function conversation(ctx: Context, job: Run): Promise<void> {
       try {
         const { text } = block(index);
         await copyToClipboard(text);
-        notice = /(?:preview|characters) truncated\]/.test(text) ? 'Copied (truncated)' : 'Copied preview';
+        notice = /(?:preview|characters) truncated\]/.test(text) ? 'Copied shortened message' : 'Message copied';
       }
-      catch { notice = 'Copy unavailable'; }
+      catch { notice = 'Could not copy to clipboard'; }
       copying = false;
       if (selected !== items[index]) notice = '';
       if (!disposed) paint();
@@ -194,11 +194,12 @@ export async function conversation(ctx: Context, job: Run): Promise<void> {
           body.unshift(theme.fg(color, (selected ? '› ' : '  ') + theme.bold(role)) + theme.fg('dim', range),
             ...rows.slice(start, start + room).map(row => '  ' + theme.fg(selected ? 'text' : 'muted', row)));
         }
-        if (!body.length) body.push(theme.fg('muted', 'No visible messages'));
-        const position = index ? `${index} back` : !following && (live || changed) ? 'paused' : 'latest';
+        if (!body.length) body.push(theme.fg('muted', live && !leaf ? 'No messages yet' : 'No visible messages'));
+        const paused = !following && (live || changed);
+        const position = index ? `${index} from latest` : paused ? 'paused' : 'latest';
         const title = theme.bold(theme.fg('accent', name)) + theme.fg('muted', live ? ' · Conversation' : ' · Conversation snapshot')
-          + (items.length ? theme.fg('dim', `  ${position}`) : '');
-        const help = w >= 64 ? '↑↓ scroll  ←→ message  PgUp/Dn page  Home/End  c copy  Esc close'
+          + (items.length || paused ? theme.fg('dim', `  ${position}`) : '');
+        const help = !items.length ? paused ? 'End latest  Esc back' : 'Esc back' : w >= 64 ? '↑↓ scroll  ←→ message  PgUp/Dn page  Home/End  c copy  Esc back'
           : w >= 37 ? '↑↓ scroll  ←→ message  c copy  Esc' : '↑↓  ←→  c copy  Esc';
         if (h >= 4) body.unshift(title);
         if (h >= 3) body.push(theme.fg('dim', notice || hint(help)));

@@ -3,51 +3,93 @@
 <meta charset="utf-8">
 <title>Bitter Browser</title>
 <style>
-  :root { color-scheme: light dark; font: 14px/1.45 system-ui; }
+  /* Text uses rem to follow the browser’s font size setting. */
+  :root { color-scheme: dark; }
+  html { scroll-padding-top: calc(86px + 2.75rem); scrollbar-width: thin; }
   body {
-    width: 292px; margin: 0; padding: 16px 18px;
-    color: light-dark(#14392d, #faf9ea); background: light-dark(#fffef8, #12241e);
+    width: max(292px, 18.25rem); margin: 0; padding: 0 18px 12px; font: .8125rem/1.0625rem system-ui;
+    color: #faf9ea; background: #12241e;
   }
   header {
-    display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 4px;
-    margin: -16px -18px 0; padding: 5px 18px 13px; background: #0c332a; color: #faf9ea;
+    display: grid; grid-template-columns: 1fr auto; align-items: center;
+    position: sticky; top: 0; z-index: 1;
+    margin: 0 -18px; padding: 5px 18px 13px; background: #0c332a;
   }
-  header img { width: 182px; margin-left: -15px; }
-  header div { grid-column: 1 / -1; }
-  header label { font-weight: 600; }
-  #state, #remaining { color: #bafb81; font-variant-numeric: tabular-nums; }
-  #access:not(:checked) + div #state { color: #faf9ea; }
-  p { margin: 14px 0 0; font-size: 13px; }
-  #options { margin-top: 16px; }
-  #options label { display: block; font-weight: 600; }
+  header img { width: 182px; height: 55px; margin: 0 0 4px -15px; }
+  header img, header div { grid-column: 1 / -1; }
+  header label { font: 600 .9375rem/1.625rem system-ui; }
+  header div { font: .8125rem/1.125rem system-ui; font-variant-numeric: tabular-nums; }
+  #access:checked ~ div { color: #bafb81; }
+  h2 { font: 600 .875rem/1.25rem system-ui; margin: 0; }
+  p { margin: 5px 0 0; text-wrap: pretty; }
+  #problem, #monitor, #options, #notice { margin-top: 12px; }
+  #notice { padding-top: 10px; border-top: 1px solid #355047; }
+  #notice strong { font-weight: 600; }
+  #monitor { --muted: #afc5bb; --accent: #bafb81; }
+  #clients { list-style: none; padding: 0; margin: 8px 0 0; overflow-y: auto; scrollbar-width: thin; }
+  /* Three rows, including their padding and dividers. */
+  #clients:has(li:nth-child(4)) { max-height: calc(3 * (3.125rem + 17px)); padding-right: 6px; }
+  #clients:empty, #clients:empty + p { display: none; }
+  #clients li {
+    display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 8px;
+    padding: 8px 0 8px 16px; border-top: 1px solid #355047;
+    font: .8125rem/1.0625rem system-ui; position: relative; font-variant-numeric: tabular-nums;
+  }
+  #clients li::before {
+    content: ''; position: absolute; top: calc(4.5px + .53125rem); left: 0; width: 8px; height: 8px;
+    box-sizing: border-box; border-radius: 50%; border: 1px solid #9db5ac;
+  }
+  #clients li.active::before { background: var(--accent); border: none; }
+  #clients b, #clients small { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #clients b { font-weight: 600; }
+  #clients button {
+    background: none; border: 0; color: var(--accent); cursor: pointer; padding: 0;
+    font: 600 .75rem/1.0625rem system-ui; outline-offset: -1px;
+  }
+  #clients button:hover { text-decoration: underline; }
+  #clients span { grid-column: 1; }
+  #clients time { color: var(--muted); text-align: right; }
+  #clients small, #monitor p { grid-column: 1 / -1; color: var(--muted); font: .75rem/1rem system-ui; }
+  #monitor p { margin-top: 8px; }
+  #options label { display: block; font: 600 .875rem/1.25rem system-ui; }
+  #options p { color: #afc5bb; font: .75rem/1rem system-ui; }
   #custom { margin-top: 10px; }
   select, input[type=number] {
     display: block; box-sizing: border-box; width: 100%; margin-top: 5px; padding: 8px;
-    font: 400 14px system-ui; border: 1px solid light-dark(#99afa7, #557268); border-radius: 6px;
-    background: light-dark(white, #19382e); color: inherit;
+    font: 400 .875rem system-ui; border: 1px solid #557268; border-radius: 6px;
+    background: #19382e; color: inherit;
   }
-  :focus-visible { outline: 2px solid light-dark(#00674f, #bafb81); outline-offset: 3px; }
+  :focus-visible { outline: 2px solid #bafb81; outline-offset: 3px; }
   #access { width: 44px; height: 26px; margin: 0; cursor: pointer; outline-color: #bafb81; }
+  @media (forced-colors: active) {
+    #clients li.active::before { background: CanvasText; forced-color-adjust: none; }
+  }
   @media (forced-colors: none) {
     #access { appearance: none; padding: 3px; border-radius: 20px; background: #78918a; }
     #access:checked { background: #bafb81; }
     #access::before { content: ''; display: block; border-radius: 50%; width: 20px; height: 20px; background: white; }
     #access:checked::before { transform: translateX(18px); background: #0c332a; }
   }
-  [hidden] { display: none !important; }
+  #problem:empty, [hidden] { display: none !important; }
 </style>
 <header>
   <img src="bitter-pi.svg" alt="Bitter Pi">
+  <label for="access">Browser access</label>
   <input id="access" type="checkbox" role="switch" aria-label="Bitter Browser access" aria-describedby="notice" hidden disabled>
-  <div>
-    <label for="access">Browser access:</label>
-    <span id="state" role="status">Checking…</span><span id="remaining" role="timer"></span>
-  </div>
+  <div><span id="state" role="status">Checking…</span><span id="remaining" role="timer"></span></div>
 </header>
-<p id="notice">While access is on, any program running under your account can read private pages, run JavaScript and act on sites where you’re signed in.</p>
+<p id="problem" role="alert"></p>
+<section id="monitor" aria-labelledby="count" hidden>
+  <h2 id="count" tabindex="-1"></h2>
+  <ul id="clients"></ul>
+  <p>Names aren’t verified. Agents can reconnect.</p>
+</section>
+<template id="row">
+  <li><b></b><button>Disconnect</button><span></span><time></time><small></small></li>
+</template>
 <section id="options" hidden>
   <label for="duration">Allow access for</label>
-  <select id="duration">
+  <select id="duration" aria-describedby="hint">
     <option value="5">5 minutes</option>
     <option value="15" selected>15 minutes</option>
     <option value="60">1 hour</option>
@@ -59,6 +101,13 @@
   <label id="custom" hidden>Hours
     <input id="hours" type="number" min="0.001" max="87600" step="any" required placeholder="e.g. 1.5">
   </label>
+  <p id="hint">Use the switch above to share this profile.</p>
+</section>
+<section id="notice" aria-labelledby="privacy">
+  <h2 id="privacy">Privacy</h2>
+  <p>Access lets programs on your account read private pages, run JavaScript and act as you on sites you’re signed in to.</p>
+  <p>With <strong>SSH forwarding</strong>, programs in the remote account can too.</p>
+  <p>Pi can send pages and screenshots to your <strong>AI provider</strong> and save them in chat.</p>
 </section>
 <script src="popup.js"></script>
 </html>

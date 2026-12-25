@@ -1,6 +1,8 @@
-import { initTheme, Theme, ToolExecutionComponent } from '@earendil-works/pi-coding-agent';
+import { DEFAULT_MAX_BYTES, initTheme, Theme, ToolExecutionComponent } from '@earendil-works/pi-coding-agent';
 import { stripTerminalSequences, visibleWidth } from '@earendil-works/pi-tui';
 import { expect, it, vi } from 'vitest';
+import * as tui from '@earendil-works/pi-tui';
+import * as display from '../../src/shared/activity.ts';
 import { processCard } from '../../src/shared/cards.ts';
 
 const theme = { fg: (_: string, s: string) => s };
@@ -28,8 +30,8 @@ it('distinguishes launch, resume and stop without echoing the task or message', 
   const task = { description: 'Audit', prompt: 'SECRET' };
   expect(draw('agent_run', task, { id: 'id', invocation: 1 }).collapsed).toBe('↗ Audit');
   expect(draw('agent_run', { ...task, resume: 'id' }, { id: 'id', invocation: 2 }).collapsed).toMatch(/Audit · run 2/);
-  expect(draw('send', { to: 'id', input: 'SECRET' }, { id: 'id' }).collapsed).toBe('✓ Send · id');
-  expect(draw('stop', { id: 'id' }, { id: 'id' }).collapsed).toBe('✓ Stop · id');
+  expect(draw('send', { to: 'id', input: 'SECRET' }, { id: 'id' }).collapsed).toBe('✓ Sent · id');
+  expect(draw('stop', { id: 'id' }, { id: 'id' }).collapsed).toBe('✓ Stop requested · id');
 });
 
 it.each(['SECRET', 'SECRET'.padEnd(238, 'a'), 'SECRET'.padEnd(239, 'a'), 'SECRET\n' + 'more text\n'.repeat(1000)])(
@@ -47,7 +49,7 @@ it('shows launch limits and ordinary failures but never dumps rejected arguments
     '↗ Audit · 1m 30s limit'
   );
   expect(draw('job_run', { label: 'Integration tests', notify: true, timeoutSeconds: 600 }, { id: 'j' }).collapsed).toBe(
-    '↗ Integration tests · notify · 10m 0s limit'
+    '↗ Integration tests · notify when done · 10m 0s limit'
   );
   expect(draw('send', { input: 'SECRET' }, 'Process closed: j', true).collapsed).toBe('✗ Send failed · Process closed: j');
   expect(draw('wait', {}, 'Choose completionOf or messageFrom.', true).collapsed).toContain('Choose completionOf');
@@ -58,7 +60,7 @@ it('shows launch limits and ordinary failures but never dumps rejected arguments
     'Validation failed for tool "send":\nReceived arguments:\n{"input":"SECRET"}',
     'Invalid arguments for tool "send": SECRET',
   ])
-    expect(draw('send', {}, text, true).collapsed).toBe('✗ Send failed · Invalid arguments');
+    expect(draw('send', {}, text, true).collapsed).toBe('✗ Send failed · Invalid tool input');
   expect(draw('send', { input: 'SECRET' }, 'Rejected SECRET', true).collapsed).not.toContain('SECRET');
   expect(draw('job_run', { code: 'SECRET' }, 'Failed: SECRET', true).collapsed).not.toContain('SECRET');
 });
@@ -89,14 +91,14 @@ it.each(['agent_run', 'job_run'] as const)('reserves the launch limit for long %
   const args = name === 'agent_run' ? { description, notify: false, max_minutes: 12 } : { label: description, timeoutSeconds: 720 };
   const result = { content: [{ type: 'text', text: '{"id":"a"}' }] };
   const card = processCard(name).renderResult!(result as never, {} as never, theme as never, { args } as never);
-  for (const width of [80, 100, 130]) {
+  for (const width of [26, 80, 100, 130]) {
     const lines = card.render(width);
     expect(card.render(width)).toBe(lines);
     expect(lines).toHaveLength(1);
     expect(visibleWidth(lines[0])).toBeLessThanOrEqual(width);
     expect(stripTerminalSequences(lines[0])).toMatch(/^↗ Review .* · 12m 0s limit$/);
   }
-  expect(draw(name, args, { id: 'a' }).expanded).toMatch(/12m 0s\s+limit/);
+  expect(draw(name, args, { id: 'a' }).expanded).toMatch(name === 'agent_run' ? /12m 0s\s+limit,\s+then 1m to finish/ : /12m 0s\s+limit/);
 });
 
 it.each([5000, '5000'])('counts from execution on natural Pi redraws with timeout %j', timeout_ms => {
@@ -163,6 +165,66 @@ it.each([3824, 4096])('previews each earlier answer independently of a %i-charac
   expect(text).toContain('Earlieranswer2:' + 'B'.repeat(4096) + '…');
 });
 
+it('keeps the log tail and later failures visible in a bounded expanded wait', () => {
+  const build = { id: 'j', name: 'Build', state: 'finished', reason: 'exit', exitCode: 0,
+    outputFile: '/tmp/build.log', output: 'START' + '\x1b[31mxxx'.repeat(1500) + '\n\x1b[32mBuild completed.\x1b[0m' };
+  const review = { id: 'a', name: 'Review', state: 'completed', result: 'Verdict: ' + 'y'.repeat(8000) };
+  const failure = { id: 'b', name: 'Tests', state: 'finished', reason: 'exit', exitCode: 2, output: 'Missing fixture' };
+  for (const results of [[build], [build, review, failure]]) {
+    const content = [{ type: 'text', text: JSON.stringify({ event: 'ready', results }) }];
+    expect(Buffer.byteLength(content[0].text)).toBeLessThan(DEFAULT_MAX_BYTES - 64);
+    const card = processCard('wait').renderResult!({ content } as never, { expanded: true } as never, theme as never, {} as never);
+    for (const width of [20, 40, 100]) {
+      const lines = card.render(width);
+      expect(lines.every(s => visibleWidth(s) <= width)).toBe(true);
+      const text = lines.join('').replace(/\s/g, '');
+      expect(text.length).toBeLessThan(4200);
+      expect(text).not.toContain('START');
+      expect(text).toMatch(/Log:\/tmp\/build\.log…x+Buildcompleted/);
+      if (results.length > 1) expect(text).toMatch(/Verdict:y+…Tests·exit2ID:bMissingfixture/);
+    }
+  }
+});
+
+it('bounds answer sanitizing and never shows a hyperlink target across a preview cut', () => {
+  const make: typeof import('../../src/shared/cards.cjs') = display.fresh('./cards.cjs');
+  const plain = vi.fn(display.plain), strip = vi.fn(stripTerminalSequences);
+  const tool = make({ ...tui, stripTerminalSequences: strip }, { ...display, plain }).processCard('wait');
+  const result = 'Start \x1b(BFinding: ' + 'x'.repeat(4000) + '\x1b]8;;private-' + 'y'.repeat(20000) + '\x07link';
+  const content = [{ type: 'text', text: JSON.stringify({ event: 'ready', results: [{ id: 'a', result }] }) }];
+  const card = tool.renderResult!({ content } as never, { expanded: true } as never, theme as never, {} as never);
+  expect(card.render(80).join('').replace(/\s/g, '')).toMatch(/Finding:x+…$/);
+  expect(plain).toHaveBeenCalled();
+  expect([...plain.mock.calls, ...strip.mock.calls].every(([s]) => String(s).length <= 4096)).toBe(true);
+});
+
+it('does not let an unfinished log escape hide another job', () => {
+  const results = [
+    { id: 'a', state: 'finished', output: 'before\x1b]0;title\nCause' },
+    { id: 'b', state: 'error', error: 'Important failure' },
+    { id: 'c', state: 'finished', output: '\x07after' },
+  ];
+  expect(draw('wait', {}, { event: 'ready', results }).expanded).toMatch(/Cause[\s\S]*Important failure/);
+});
+
+it('shares the preview between verbose errors and later failed jobs', () => {
+  const results = [
+    { id: 'a', state: 'error', error: 'First: ' + 'x'.repeat(4200), outputFileError: 'Disk full' },
+    { id: 'b', name: 'Tests', state: 'finished', reason: 'exit', exitCode: 2, output: 'Missing fixture' },
+  ];
+  const { expanded } = draw('wait', {}, { event: 'ready', results });
+  expect(expanded.replace(/\s/g, '')).toMatch(/First:x+…DiskfullTests·exit2ID:bMissingfixture/);
+});
+
+it('leaves room for diagnostics when other processes have little or no output', () => {
+  const job = { id: 'build', state: 'finished', output: 'x'.repeat(2000) + 'Cause: missing input\n' + 'y'.repeat(2800) };
+  const others = [{ id: 'done', state: 'completed', result: 'OK' }, { id: 'next', state: 'running' }];
+  for (const results of [[job, ...others], [...others, job]]) {
+    const { expanded } = draw('wait', {}, { event: 'ready', results });
+    expect(expanded.replace(/\s/g, '')).toContain('Cause:missinginput');
+  }
+});
+
 it('identifies earlier answers from later rows after a long job log', () => {
   const results = [
     { id: 'log', state: 'finished', output: 'X'.repeat(5000) },
@@ -212,22 +274,48 @@ it('separates the outcome of a wait from the outcome of the work', () => {
   const timeout = { event: 'timeout', results: [running] };
   expect(draw('wait', { timeout_ms: 10 }, timeout).collapsed).toBe('◷ Wait timed out · Parser · running');
   for (const timeout_ms of [0, '0']) expect(draw('wait', { timeout_ms }, timeout).collapsed).toBe('○ Parser · running');
-  expect(draw('wait', {}, { event: 'closed' }).collapsed).toBe('○ Sender closed');
+  expect(draw('wait', {}, { event: 'closed' }).collapsed).toBe('○ Sender unavailable');
   const any = draw('wait', {}, { event: 'ready', results: [running, failed] });
-  expect(any.collapsed).toBe('✗ 1/2 finished · 1 failed');
+  expect(any.collapsed).toBe('✗ 1/2 finished · 1 with errors');
+  expect(any.expanded).toMatch(/ID: a *\n *\nFormat · exit 7/);
   expect(any.expanded).toMatch(/Format · exit 7[\s\S]*bad field/);
   expect(draw('wait', {}, { event: 'ready', results: [{ ...failed, reason: 'cancelled' }] }).collapsed).toMatch(/^○ Format/);
   const completion = { name: 'Parser', state: 'completed', limit: 'time' };
   const notice = { event: 'ready', message: { from: 'a', completion } };
-  expect(draw('wait', {}, notice).collapsed).toBe('✓ Parser · completed');
-  expect(draw('send', { input: null }, { id: 'a' }).collapsed).toBe('✓ Closed stdin · a');
+  expect(draw('wait', {}, notice).collapsed).toBe('✓ Parser · completed after time warning');
+  expect(draw('send', { input: null }, { id: 'a' }).collapsed).toBe('✓ Input closed · a');
+});
+
+it('distinguishes a stop in progress from a completed stop and a log problem from a failed command', () => {
+  const job = { name: 'Build', state: 'stopping', reason: 'cancelled' };
+  const poll = draw('wait', { timeout_ms: 0 }, { event: 'timeout', results: [job] });
+  expect(poll.collapsed).toBe('○ Build · stopping');
+  const done = { ...job, state: 'finished', reason: 'exit', exitCode: 0, outputFileError: 'Disk full' };
+  const result = draw('wait', {}, { event: 'ready', results: [done] });
+  expect(result.collapsed).toBe('✓ Build · exit 0 · output file error');
+  expect(result.expanded).toContain('Disk full');
+  const replay = { ...done, exitCode: '7\n\x1b[31mred\u202e' };
+  expect(draw('wait', {}, { event: 'ready', results: [replay] }).collapsed).toContain('exit 7 red');
+});
+
+it('counts logical agent completions separately from stops that are still unwinding', () => {
+  const stopped = { id: 'a', state: 'stopped', settling: true };
+  const job = { id: 'j', state: 'finished', reason: 'exit', exitCode: 0 };
+  const poll = draw('wait', { timeout_ms: 0 }, { event: 'timeout', results: [job, stopped] });
+  expect(poll.collapsed).toBe('○ 1/2 finished');
+  expect(poll.expanded).toContain('a · stopped · cleanup pending');
+  for (const settling of [true, undefined]) {
+    const results = [job, { ...stopped, settling, completedAt: 123 }];
+    expect(draw('wait', {}, { event: 'ready', results }).collapsed).toBe('○ 2/2 finished · 1 stopped');
+  }
+  expect(draw('wait', {}, { event: 'ready', count: 1000, truncated: true }).collapsed).toBe('○ 1000 processes · summary only');
 });
 
 it('distinguishes successful wrap-up and failed work in a batch of process notices', async () => {
   const { renderMail } = await import('../../src/shared/cards.ts');
-  let draw!: import('@earendil-works/pi-coding-agent').MessageRenderer;
+  let renderer!: import('@earendil-works/pi-coding-agent').MessageRenderer;
   renderMail(
-    { registerMessageRenderer: (_: string, render: typeof draw) => (draw = render) } as never,
+    { registerMessageRenderer: (_: string, render: typeof renderer) => (renderer = render) } as never,
     'mail',
     () => ({ content: '' })
   );
@@ -248,14 +336,26 @@ it('distinguishes successful wrap-up and failed work in a batch of process notic
   };
   const show = (rows: object[], expanded = false) => {
     const content = rows.map(o => JSON.stringify(o)).join('\n');
-    return draw({ content } as never, { expanded } as never, theme as never)!
+    return renderer({ content } as never, { expanded } as never, theme as never)!
       .render(48)
       .map(s => stripTerminalSequences(s).trim())
       .join('\n');
   };
-  expect(show([parser])).toBe('✓ Parser · completed');
-  expect(show([parser, check])).toBe('✗ 2 process messages · 1 failed');
+  for (const [reason, title] of [['timeout', '◷ timed out'], ['cancelled', '○ stopped'], ['cleanup_error', '✗ cleanup failed']]) {
+    const completion = { state: 'finished', reason, signal: 'SIGKILL', outputFileError: 'Disk full' };
+    const row = { from: 'job', completion };
+    expect(show([row])).toBe(title + ' · SIGKILL · output file error');
+    expect(show([row], true)).toContain('Disk full');
+    const card = draw('wait', {}, { event: 'ready', results: [completion] });
+    expect(card.collapsed).toBe(title + ' · SIGKILL · output file error');
+    expect(card.expanded).toContain('Disk full');
+  }
+  expect(show([parser])).toBe('✓ Parser · completed after time warning');
+  expect(show([parser, check])).toBe('✗ 2 messages · 1 with errors');
+  const usage = { from: 'j', completion: { reason: 'completed', error: 'Could not record usage' } };
+  expect(show([parser, usage])).toBe('✗ 2 messages · 1 with errors');
+  expect(show([parser, usage], true)).toContain('Could not record usage');
   expect(show([parser, check], true)).toContain(
-    'a · run 2\nZero is valid.\nEarlier answer 1: Initial report\n\n✗ Format · exit 7\nb\nA\nB'
+    'ID: a · run 2\nZero is valid.\nEarlier answer 1: Initial report\n\n✗ Format · exit 7\nID: b\nA\nB'
   );
 });

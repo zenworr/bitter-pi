@@ -3,13 +3,13 @@
 The Jobs extension runs Bash commands and JavaScript programs in the background. Each job has an ID, a log and a result. Pi can continue working while the job runs and receive a notification when it finishes.
 
 - **Bash** requires a Unix-like environment with Bash, including Linux, macOS and WSL. Output streams to the log as the command runs.
-- **JavaScript** requires [Code Mode](../README.md#enabling-code-mode). Programs can call Pi tools and connected MCP servers. Output is available when the program finishes.
+- **JavaScript** requires [Code Mode](setup.md#enabling-code-mode). Programs can call Pi tools and connected Model Context Protocol (MCP) servers without a model request for each step. Output is available when the program finishes.
 
 ## Usage
 
 Ask Pi to run a command or program in the background and notify you when it finishes. Closing the main Pi session stops all its jobs, even JavaScript programs running in separate temporary sessions.
 
-Open `/jobs` and press Enter on a job to inspect recent output. Outside the terminal UI, `/jobs` prints an activity summary.
+Open `/jobs` and press Enter on a job to inspect recent output. Outside the terminal UI, the summary and cleanup warnings go to RPC notifications or to stderr in print and JSON modes.
 
 | Key | Action |
 | --- | --- |
@@ -17,7 +17,7 @@ Open `/jobs` and press Enter on a job to inspect recent output. Outside the term
 | ← / → | Pan horizontally. |
 | `f` | Pause or resume following new output. |
 | `i` | Show job details and the log path. |
-| `x` | Stop the job and its descendants after confirmation. |
+| `x` | While viewing output, press `x` and then `y` to stop the Bash process group or the JavaScript job and its descendants. Press `n` to keep it running. |
 | Esc | Go back from details to output, or from output to the job list. |
 
 ## Tool reference
@@ -33,7 +33,7 @@ Starts a job in the caller’s working directory and returns `{ id }` immediatel
 | `label` | Plain-text label visible in the terminal and to peers on this branch. |
 | `notify` | Send a completion notice with a short output preview. Default: `false`. |
 | `timeoutSeconds` | Positive integer. Stop the job after this many seconds, including startup. No deadline by default. |
-| `stdin` | Bash only. Open an input pipe for `send` (default: `false`). JavaScript rejects even `stdin: false`. |
+| `stdin` | Bash only. Open an input pipe for `send` (default: `false`). |
 
 Pi can call `job_run` directly or from Code Mode. This script waits up to five seconds for a Bash job:
 
@@ -53,8 +53,9 @@ return { event, result: results[0] }
 | --- | --- |
 | `output` | End of the combined Bash output and error streams, or the formatted JavaScript output and return value. |
 | `outputFile` | Path to the captured log, if available. Code Mode may shorten large values before logging. |
-| `exitCode`, `signal` | Bash exit status or termination signal. A stop or timeout during draining sets `exitCode` to `null`, even if Bash exited successfully. Both are `null` for JavaScript. |
-| `reason` | How the job ended. A JavaScript program normally reports `completed` or `script_error`. |
+| `exitCode`, `signal` | Bash exit status or termination signal. If a stop or timeout occurs while Pi is collecting the last output, `exitCode` is `null` even if Bash exited successfully. Both are `null` for JavaScript. |
+| `reason` | How the job ended. JavaScript reports `start_error` for setup failures and `script_error` for execution failures, including failed extension hooks after dispatch. |
+| `error` | Failure details. A usage recording error can accompany a completed job without changing its execution result. |
 | `truncated` | The `output` preview omits part of the log. |
 | `outputIncomplete` | The log itself may be missing data. |
 | `outputFileError` | Error accessing the log file. |
@@ -75,7 +76,9 @@ The listing expires at the end of the caller’s run. Job logs stay in `$XDG_CAC
 
 Each Bash job runs without a terminal in its own process group. Stopping a Bash job or reaching its timeout kills the group immediately. Shell traps don’t run.
 
-Starting a child with `&` doesn’t detach it. After Bash exits normally, Pi lets the group finish writing until the output pipes close, 100 ms pass without output or 500 ms pass in total. Pi then kills the remaining group members. If the pipes are still open at either cutoff, the result reports `outputIncomplete: true`.
+A background command normally stays in the group. Processes that change groups (for example, GNU `timeout` or Bash with job control enabled) or start new sessions can survive a stop or timeout. Cancellation reports the job’s status, not that those processes exited.
+
+After Bash exits normally, Pi lets the group finish writing until the output pipes close, 100 ms pass without output or 500 ms pass in total. Pi then kills the remaining group members. If the pipes are still open at either cutoff, the result reports `outputIncomplete: true`.
 
 Bash jobs inherit Pi’s environment except for the [calculated worker limit](#code-mode-workers). As in Pi’s Bash tool, `PATH` includes Pi’s `bin` directory. `PI_SESSION_ID`, `PI_SESSION_FILE`, `PI_PROVIDER`, `PI_MODEL` and `PI_REASONING_LEVEL` describe the caller’s session. Unavailable values are unset. Pi’s interactive Bash settings and command prefix don’t apply.
 
@@ -88,7 +91,7 @@ await tools.send({ to: job.id, input: null })
 return (await tools.wait({ completionOf: job.id })).results[0]
 ```
 
-Await each write. If the pipe fills, Pi can reject another write while the previous one is pending.
+Accepted writes queue in order. While the pipe is full, Pi rejects new writes without sending any of their input. Interrupting a pending send stops waiting for it, but its input may still arrive.
 
 ## JavaScript and MCP
 
@@ -132,7 +135,7 @@ Pi validates arguments and runs the hooks installed in the job session. Parent-o
 
 ### Delegation
 
-With [Agents](agents.md#tools-and-delegation) installed, a program inherits its creator’s delegation permissions and depth. The job itself doesn’t consume an agent slot. When the program ends, Pi stops its running and queued subagents. Jobs it launched separately can keep running.
+With [Agents](agents.md#tools-and-delegation) installed, a program inherits its creator’s delegation permissions and depth. Agents whose profiles use `prompt_mode: append` inherit instructions from the program’s creator at launch, not from a later conversation. The job itself doesn’t consume an agent slot. When the program ends, Pi stops its running and queued subagents. Jobs it launched separately can keep running.
 
 ## Sessions and branches
 

@@ -80,11 +80,11 @@ export default (pi) => {
             until("TUI-READY")
             # /jobs is usable before the first launch.
             m = command("/jobs")
-            until("No activity on this branch", m)
+            until("No background jobs in this conversation branch", m)
             send(ESC, 0.4)
             # /reload picks up changed package code (no stale ESM cache).
             src = home / "pkg/src/jobs/index.cjs"
-            src.write_text(src.read_text().replace('Inspect job activity, view logs and stop work', 'Jobs RELOADED-MARKER'))
+            src.write_text(src.read_text().replace('View background jobs, read their output or stop them', 'Jobs RELOADED-MARKER'))
             m = command("/reload")
             until("TUI-READY:reload", m)
             m = len(seen)
@@ -93,24 +93,24 @@ export default (pi) => {
             send("\x15", 0.2)  # clear the editor line
             # After reload the inspector still works.
             m = command("/jobs")
-            until("No activity on this branch", m)
+            until("No background jobs in this conversation branch", m)
             send(ESC, 0.4)
             # Both renderer slots together show one named row per tool, not raw arguments.
             m = command("Run the gated formatter")
             until("↗ Format check", m)
-            until("↗ Format check · notify", m)
+            until("↗ Format check · notify when done", m)
             until("◷ Wait timed out · Format check · running", m)
             until("Processes · 2 rows", m)
             until("TUI-IDLE", m)
             compact = screen_since(m)
-            assert re.search(r"▶ Format check\s+on exit\s+\d+s left\s+\d+s", compact), compact[-1500:]
+            assert re.search(r"▶ Format check\s+will notify\s+\d+s left\s+\d+s", compact), compact[-1500:]
             assert not any(s in compact for s in ("printf done", "job_", "notify: true", "processes.jsonl"))
             m = len(seen)
             send("\x0f")  # Ctrl+O: command, receipt, timed wait and snapshot details
             until("command: printf done; while ! test -f gate", m)
             until("job_", m)
             until("notify: true", m)
-            until("notice enabled · 4 B", m)
+            until("notice on completion · 4 B", m)
             until(".log", m)
             until("processes.jsonl", m)
             until("done", m)
@@ -134,7 +134,7 @@ export default (pi) => {
             until(".log", m)
             send(ESC, 0.3)
             send("x")
-            until("Stop job and descendants", m)
+            until("Stop this command", m)
             send("n")
             m = len(seen)
             send("f")

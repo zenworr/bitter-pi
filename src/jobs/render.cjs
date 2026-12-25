@@ -14,4 +14,8 @@ function shortId(id) {
   return match ? "Job #" + match[1] : "";
 }
 
-module.exports = { bytes, shortId };
+// Pi keeps reading for a moment after Bash exits. The recorded state stays "draining".
+/** @param {string} state */
+const stateLabel = state => state === "draining" ? "finishing" : state;
+
+module.exports = { bytes, shortId, stateLabel };

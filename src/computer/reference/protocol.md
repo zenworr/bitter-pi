@@ -7,11 +7,13 @@ One JSON object per line over a Unix socket. The socket exists only while access
 
 | Message | Shape |
 | --- | --- |
-| Request | `{ id, method, params? }`. `id` is a unique safe integer and `params` is an object. |
+| Request | `{ id, method, params?, client? }`. `id` is a unique safe integer and `params` is an object. |
 | Reply | `{ id, result }` or `{ id, error: { message, ... } }`, possibly out of order. |
 | Event | `{ method, params }`, without an `id`. |
 
-A malformed request gets an error without an `id`, then the connection closes. Turning access off, expiry, locking, sleep and losing an operating system permission also close every connection. Access can be enabled only at the desktop.
+The first request on a connection can include a top-level `client: { id, session?, name?, project?, host? }` for the live list. Use a random lowercase UUIDv4 per run, shared by its connections, and an optional random eight-character lowercase hex session alias. Labels are display hints, not credentials. Omit private details and paths.
+
+A malformed request gets an error without an `id`, then the connection closes. Every connection closes when access is turned off or expires, or when the helper detects a locked screen, sleep or a lost system permission. Access can be enabled only at the desktop.
 
 In Pi, call `computer({ method, params?, file?, timeoutMs? })`. `schema`, `file`, `timeoutMs` and result files are Pi features, not socket messages. Saved trees use JSONL, captures use image files, and other values use JSON, including arrays.
 
@@ -37,6 +39,12 @@ In Pi, call `computer({ method, params?, file?, timeoutMs? })`. `schema`, `file`
 
 It doesn’t capture the screen or inspect applications. On Linux, when input is available, `input.absoluteMotion` reports whether moves using a capture’s `view` are available. They require a shared pointer and screen and are unavailable on GNOME if any display is scaled.
 
+## cancel (socket only)
+
+When a `capture`, `atspi.tree` (Linux) or `ax.tree` (macOS) call times out or is aborted, Pi sends a best-effort request if the connection is still open, e.g. `{"id":8,"method":"cancel","params":{"id":7}}` to stop request 7. Pi doesn’t wait for the reply. Older helpers reply with an unknown-method error and may finish the read.
+
+The result is `true` if the helper requested cancellation of a pending capture or tree, otherwise `false`. A cancelled read gets no reply of its own. A reply already in flight can still arrive. Other methods and other connections are unaffected.
+
 ## capture
 
 ```ts
@@ -58,7 +66,7 @@ view = {
 }
 ```
 
-Captures include the pointer where the desktop supports it.
+Captures include the pointer where the desktop supports it. Pi may display a smaller preview. A pixel center at `(x, y)` in a preview of size `P × Q` corresponds to `((x + 0.5) * W / P - 0.5, (y + 0.5) * H / Q - 0.5)` in `view.pixels`. A rounded scale factor can put a point outside the image.
 
 On Linux the helper runs up to two captures at once. It stops a capture and returns `timedOut: true` after 20 seconds, including opening the PipeWire remote but excluding time in the queue. This limit is independent of Pi’s `timeoutMs`.
 
@@ -102,7 +110,7 @@ The example uses the Linux code for the left button.
 
 The whole batch is validated before the first event. The result is `{ submitted }`, the number of events handed to the operating system. It doesn’t confirm that an application reacted. If a batch fails partway, the error includes `submitted` and `uncertain`, which is `true` if the next event may also have been handed over.
 
-Buttons and keys left down belong to the connection. They stay down across batches and are released when the connection closes or a batch fails. On Plasma 6.8.4, typing a character outside the current keyboard layout also releases held keys. Closing the connection cancels undelivered events where possible. Nothing is replayed.
+Buttons and keys left down belong to the connection. They stay down across batches. When the connection closes or a batch fails, the helper tries to release them. Both platforms reject a batch before sending it if another connection holds the same button or keycode. On macOS this includes the keycodes used for text (36 for Return, 48 for Tab and 0 for other characters). Each typed character taps its key, releasing it if the typing connection held it. Linux also checks for the same keysym. Keycodes and keysyms are separate: different codes can still operate the same physical key. On Plasma 6.8.4, typing a character outside the current keyboard layout also releases held keys. Closing the connection cancels undelivered events where possible. Nothing is replayed.
 
 Pi uses one connection for input and another for everything else. If an input call times out or is cancelled, Pi closes the input connection. Other input calls waiting on it fail and may have been partly delivered.
 
@@ -116,7 +124,7 @@ Objects are referenced as `[busName, objectPath]`. Omitting `ref` selects the de
 | --- | --- |
 | `org.a11y.atspi.<Interface>.<Member>` | `{ ref?, args? }`. Calls a method defined in `atspi`, for example `org.a11y.atspi.Action.DoAction` with `args: [0]`. Returns its value, an array when there are several or `null` when there are none. |
 | `org.freedesktop.DBus.Properties.Get`, `Set` | `{ ref?, args }`, for example `args: ["org.a11y.atspi.Accessible", "Name"]`. `Set` uses the property type declared in the XML. |
-| `atspi.tree` | `{ ref?, depth?, get? }`. Returns the subtree as an array in preorder. |
+| `atspi.tree` | `{ ref?, depth?, get? }`. Returns the subtree as an array in preorder. If given, `depth` must be a nonnegative integer. |
 | `atspi.subscribe` | `{ events, app? }`, for example `events: ["object:state-changed:focused"]`. `app` is a bus name. Returns `{ events }`. |
 
 Each tree node is `{ ref, parent, name, role, states, interfaces, childCount, errors? }`. `parent` is a reference or `null`. `errors` maps a failed member to its message, and the matching field is missing. A `depth` of 0 returns only the starting node; omitting it returns the whole subtree. `get` adds the results of native `Get*` members to nodes that implement them:
@@ -127,7 +135,7 @@ Each tree node is `{ ref, parent, name, role, states, interfaces, childCount, er
 
 `GetExtents` with coordinate type 1 is relative to the window. On Wayland, type 0 doesn’t give a usable screen position, and capture pixels have their own coordinate space. The end offset 2147483647 reads all text; GTK 4 returns an empty string for -1.
 
-KDE and Qt applications are missing from the tree while `IsEnabled` is false in `capabilities.accessibility`. The helper doesn’t change it.
+If `capabilities.accessibility.IsEnabled` is false, KDE and Qt apps may be missing. The user can choose **Enable accessibility** in Bitter Computer. This desktop-wide setting is independent of the sharing session.
 
 An error with `timedOut: true` means the application didn’t answer within 25 seconds. An action may still have run. If all basic reads of one object time out, the tree marks remaining objects from that application as not read under `errors["atspi.tree"]`. A single slow field doesn’t suppress other reads.
 

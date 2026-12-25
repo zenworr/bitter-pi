@@ -17,7 +17,7 @@ async function fixture({ request, prior, runs = [], last, summary, task, ticket,
   const sm = SessionManager.inMemory('/project'), hooks = {};
   let tool;
   const shutdown = [];
-  history({ events: createEventBus(), registerTool: t => tool = t, getActiveTools: () => ['history'],
+  history({ events: createEventBus(), registerTool: t => tool = t, getActiveTools: () => ['history'], getAllTools: () => [tool],
     on: (name, fn) => name === 'session_shutdown' ? shutdown.push(fn) : hooks[name] = fn });
   hooks.session_start({}, { sessionManager: sm });
   const root = sm.appendMessage(user(request));

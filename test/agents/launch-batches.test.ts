@@ -26,8 +26,24 @@ it('starts TUI agents in groups and lets input through between groups even with 
   await Promise.resolve(); // Queue input behind the first launch turn.
   await setImmediate();
   const beforeInput = starts;
+  await setImmediate();
+  const secondGroup = starts - beforeInput;
   await Promise.all(jobs.map(j => j.done));
   expect(starts).toBe(jobs.length);
   expect(beforeInput).toBeGreaterThan(1);
-  expect(beforeInput).toBeLessThan(jobs.length);
+  expect(beforeInput).toBeLessThan(16);
+  expect(secondGroup).toBeGreaterThan(beforeInput);
+  expect(beforeInput + secondGroup).toBeLessThan(jobs.length);
+
+  // A later burst starts small again; input can cancel a pending start.
+  starts = 0;
+  const next = Array.from({ length: 16 }, start);
+  await Promise.resolve();
+  await setImmediate();
+  expect(starts).toBe(beforeInput);
+  const last = next.at(-1)!;
+  expect(app.stop(last)).toBe(true);
+  await Promise.all(next.map(j => j.done));
+  expect(last.status).toBe('stopped');
+  expect(starts).toBe(next.length - 1);
 });

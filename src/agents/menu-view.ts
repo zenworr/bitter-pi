@@ -46,7 +46,12 @@ function ordered(jobs: RecordData[]) {
   for (const j of sorted) if (!nested.has(j)) add(j);
   return out;
 }
-export const statusLabel = (job: RecordData) => job.status === 'completed' && job.limit ? 'completed after time warning' : job.status;
+export const statusLabel = (job: RecordData) => job.status === 'completed' && job.limit ? 'completed after time warning'
+  : job.status === 'aborted' ? 'timed out' : job.status;
+const reasons: Record<string, string> = {
+  caller: 'stop requested', owner_end: 'the agent or program that started it ended',
+  session_end: 'Pi session ended or moved to another branch', time: 'time limit reached',
+};
 const mark = {
   running: ['success', '●'], queued: ['dim', '○'], completed: ['success', '✓'],
   stopped: ['muted', '○'], aborted: ['warning', '◷'], error: ['error', '✗'],
@@ -68,8 +73,9 @@ export function settingsPaths(ctx: Context) {
 }
 
 function format(value: unknown): string {
-  if (Array.isArray(value)) return value.length ? value.slice(0, 20).map(format).join(', ') + (value.length > 20 ? '…' : '') : 'none';
-  return typeof value === 'boolean' ? value ? 'on' : 'off' : clean(String(value));
+  // Match the true/false and list spellings used in settings and profiles.
+  if (Array.isArray(value)) return `[${value.slice(0, 20).map(format).join(', ')}${value.length > 20 ? ', …' : ''}]`;
+  return clean(String(value));
 }
 
 function details(ctx: Context, item: Item | undefined, settings: Settings, width: number, theme: Theme, now: number) {
@@ -83,50 +89,56 @@ function details(ctx: Context, item: Item | undefined, settings: Settings, width
     else rows.push(theme.fg('muted', cell(key, size)) + '  ' + text);
   }
   if (!item) {
-    rows.push(theme.bold('Effective settings') + theme.fg('dim', ' · read-only'));
+    rows.push(theme.bold('Current settings') + theme.fg('dim', ' · read-only'));
     for (const [k, v] of Object.entries(settings)) field(k, v);
-    rows.push(theme.bold('Settings files'));
-    for (const path of settingsPaths(ctx)) rows.push(theme.fg('muted', clean(path)));
+    const paths = settingsPaths(ctx);
+    rows.push(theme.bold('Settings files'), theme.fg('muted', (paths.length > 1
+      ? 'Set defaults in the first file. Use the second file to override them for this project.'
+      : 'Create or change this file to set defaults.')
+      + ' Run /reload in Pi to apply changes when no agents or jobs are running.'));
+    for (const path of paths) rows.push(theme.fg('muted', clean(path)));
   } else if (!('status' in item)) {
     const { name, description, prompt, path, enabled, ...fields } = item;
     rows.push(theme.fg('text', clean(description)));
     field('Status', enabled === false ? 'disabled' : 'enabled');
     field('Source', path ?? 'built-in');
-    for (const [k, v] of Object.entries(fields)) field(k, v);
+    for (const [k, v] of Object.entries(fields)) field(k.replace(/[A-Z]/g, c => '_' + c.toLowerCase()), v);
   } else {
     const j = item;
     const [color, icon] = mark[j.status] ?? mark.stopped;
     const clock = duration(j, now) ?? (j.startedAt != null ? 'started ' + new Date(j.startedAt).toLocaleTimeString()
-      : j.invokedAt != null ? 'accepted ' + new Date(j.invokedAt).toLocaleTimeString() : '');
+      : j.invokedAt != null ? 'requested ' + new Date(j.invokedAt).toLocaleTimeString() : '');
     rows.push(theme.fg(color, `${icon} ${statusLabel(j)}`) + (clock ? theme.fg('muted', ` · ${clock}`) : ''), clean(j.description));
-    field('ID', j.id);
-    field('Invocation', j.invocation);
-    if (isLive(j)) field('Parent', j.owner && label(j.owner));
     field('Error', j.error);
-    if (j.status !== 'completed') field('Stopped', j.stopReason ?? j.limit);
+    const reason = j.stopReason ?? (j.status === 'aborted' ? j.limit : undefined);
+    if (reason) field('Stop reason', reasons[reason] ?? reason);
+    field('Result', j.result);
+    field('ID', j.id);
+    field('Run number', j.invocation);
+    if (isLive(j)) field('Started by', j.owner && label(j.owner));
+    if (!reason && j.limit && active(j)) field('Time warning', '1 minute to finish after the warning');
     if (isLive(j)) {
-      if (j.maxMinutes) field('Time limit', elapsed(j.maxMinutes * 60000) + ' + ' + elapsed(60000) + ' wrap-up');
+      if (j.maxMinutes) field('Time limit', elapsed(j.maxMinutes * 60000) + ', then ' + elapsed(60000) + ' to finish');
       field('Last tool', j.lastTool);
-      field('This run', [countOf(j.turns, 'turn'), j.runTools != null && countOf(j.runTools, 'tool'),
+      field('This run', [countOf(j.turns, 'turn'), j.runTools != null && countOf(j.runTools, 'tool call'),
         j.runTokens != null && countOf(j.runTokens, 'token', short(j.runTokens))].filter(Boolean).join(' · '));
-      if (j.contextPercent != null) field('Context', Math.round(j.contextPercent) + '%');
+      if (j.contextPercent != null) field('Context used', Math.round(j.contextPercent) + '%');
     }
     field('Model', isLive(j) && j.model ? [j.model.provider, j.model.id].filter(Boolean).join('/') : j.modelId);
     field('Thinking', j.thinking);
-    field('Lifetime tools', j.toolUses);
+    field('All tool calls', j.toolUses);
     const own = j.ownUsage, total = j.usage;
     if (own || total) {
       const metrics = ['totalTokens', 'input', 'output', 'cacheRead', 'cacheWrite'] as const;
       const both = own && total && (own.cost?.total !== total.cost?.total || metrics.some(k => own[k] !== total[k]));
       const values = (u: RecordData['usage']) => [...metrics.map(k => String(u?.[k] ?? '—')), money(u?.cost?.total)];
       const left = values(own ?? total), right = both ? values(total) : undefined;
-      const headers = ['Lifetime', own ? 'Own' : 'Inclusive', ...(right ? ['Inclusive'] : [])];
+      const headers = ['All runs', own ? 'This agent' : 'With subagents', ...(right ? ['With subagents'] : [])];
       const table = ['Tokens', 'Input', 'Output', 'Cache read', 'Cache write', 'Cost'].map((key, i) =>
         [key, left[i], ...(right ? [right[i]] : [])]);
-      const align = (row: string[]) => row[0].padEnd(12) + row.slice(1).map(s => s.padStart(12)).join('  ');
+      const align = (row: string[]) => row[0].padEnd(12) + row.slice(1).map((s, i) => s.padStart(Math.max(10, headers[i + 1].length))).join('  ');
       rows.push(theme.bold(align(headers)), ...table.map(align));
     }
-    field('Result', j.result);
     field('Profile', j.type);
     field('Session', j.sessionFile);
   }
@@ -136,10 +148,11 @@ function details(ctx: Context, item: Item | undefined, settings: Settings, width
 function runRow(j: RecordData, selected: boolean, width: number, theme: Theme, now: number) {
   const [color, icon] = mark[j.status] ?? mark.stopped;
   const name = (isLive(j) && j.owner ? '↳ ' : '') + clean(label(j));
-  const tail = (width >= 58 && isLive(j) && j.runTokens != null ? short(j.runTokens).padStart(5) + ' tok  ' : '')
-    + (width >= 22 ? duration(j, now)?.padStart(6) ?? '' : '');
+  // Reserve both columns so queued and saved runs align with running ones.
+  const tail = (width >= 58 ? (isLive(j) && j.runTokens != null ? short(j.runTokens).padStart(5) + ' tok' : '').padEnd(9) : '')
+    + (width >= 22 ? ' ' + (duration(j, now) ?? '').padStart(7) : '');
   const room = Math.max(0, width - visibleWidth(tail) - 4);
-  const size = room >= 25 ? Math.min(24, Math.floor(room * 0.42)) : room;
+  const size = room >= 22 ? Math.min(24, Math.floor(room * 0.42)) : room;
   const title = cell(name, size);
   return theme.fg(color, icon + ' ') + (selected ? theme.bold(theme.fg('accent', title)) : theme.fg('text', title))
     + (room > size ? theme.fg('muted', cell('  ' + clean(j.description), room - size)) : '') + theme.fg('dim', tail);
@@ -197,7 +210,7 @@ export function pick(ctx: Context, app: API, actions: (item: Item) => string[],
     function list(width: number, now: number) {
       const rows: string[] = [];
       const pos = cursor[tab], count = tab ? profiles!.length : runs.length;
-      if (!count) return [theme.fg('muted', tab ? 'No profiles available.' : 'No runs yet. Start an agent from Profiles.')];
+      if (!count) return wrapTextWithAnsi(theme.fg('muted', tab ? 'No profiles available.' : 'No agent runs yet. Press Tab to view Profiles.'), Math.max(2, width));
       const start = clamp(pos - Math.floor(page / 2), count - page);
       let prev = -1;
       for (let i = start; i < Math.min(count, start + page); i++) {
@@ -225,11 +238,16 @@ export function pick(ctx: Context, app: API, actions: (item: Item) => string[],
         const j = runs[pos], cost = (j.ownUsage ?? j.usage)?.cost?.total;
         const live = isLive(j) ? j : undefined;
         const tools = j.toolUses;
-        rows.push(theme.fg('muted', '  ' + [statusLabel(j), j.error, live?.owner && label(live.owner), live?.lastTool,
+        // Name the run this line describes, unless that would crowd out its status or error.
+        const name = width >= 36 && truncateToWidth(clean(label(j)), Math.min(24, Math.floor(width * 0.3)), '…');
+        const state = j.error ? statusLabel(j) + ' · ' + clean(j.error) : statusLabel(j);
+        const prefix = name && visibleWidth(name) + visibleWidth(state) + 5 <= width && name;
+        rows.push(theme.fg('muted', '  ' + [prefix, state, live?.lastTool,
           app.settings.showModel && live?.model && `${live.model.id}:${live.thinking ?? 'off'}`,
-          live && countOf(live.turns, 'turn'), tools != null && countOf(tools, 'lifetime tool'),
-          live?.contextPercent != null && Math.round(live.contextPercent) + '% ctx',
+          live && countOf(live.turns, 'turn'), tools != null && countOf(tools, 'total tool call'),
+          live?.contextPercent != null && Math.round(live.contextPercent) + '% context',
           app.settings.showCost && cost && money(cost), j.invocation && `run ${j.invocation}`,
+          live?.owner && `started by ${label(live.owner)}`,
           width < 40 && j.description].filter(Boolean).map(s => clean(String(s))).join(' · ')));
       }
       return rows;
@@ -249,12 +267,12 @@ export function pick(ctx: Context, app: API, actions: (item: Item) => string[],
       columns = width; height = h; second = tick;
       const narrow = width < 50;
       const heading = item ? accent(clean('status' in item ? label(item) : item.name))
-        + dim(raw ? ' · Snapshot' : 'status' in item ? ' · Details & usage' : ' · Profile')
+        + dim(raw ? ' · Raw data' : 'status' in item ? ' · Details & usage' : ' · Profile')
         : tabs.map((s, i) => i === tab ? accent(s) : dim(s)).join('  ');
       const rows = [(narrow ? '' : theme.bold('Agents') + '   ') + (!item && width < 25 ? accent(tabs[tab]) + dim('  Tab →') : heading)];
       let help: string;
       if (missing) {
-        rows.push(theme.fg('warning', 'Run changed or no longer available.'));
+        rows.push(...wrapTextWithAnsi(theme.fg('warning', 'This run changed or is no longer available.'), Math.max(2, width)));
         help = 'Esc back';
       } else if (item || tab === 2) {
         page = clamp(h - 10, 18) || 1;

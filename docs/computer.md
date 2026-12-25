@@ -1,48 +1,157 @@
 # Computer
 
-**Computer** lets Pi see and operate your existing desktop. A separate application, **Bitter Computer**, runs in the graphical session. Pi can run there or on another computer. Loading the extension doesn’t install the helper, connect to it or request permissions.
+**Computer** lets Pi see and operate your existing desktop. You control access from **Bitter Computer**, a separate app that runs on that desktop. Pi can run there or on another computer.
+
+Loading the extension doesn’t install the app, connect to it or request permissions.
+
+[Open the app](#open-bitter-computer) · [Privacy](#access-and-privacy) · [Control access](#turn-access-on-and-off) · [Troubleshoot](#if-access-pauses-or-wont-stay-off) · [Use in Pi](#using-computer-in-pi) · [Update or remove](#updating-and-removing)
 
 ## Open Bitter Computer
 
-In interactive Pi on the desktop, type **`/computer`**. The first open sets up the app for your account. Opening it again brings back the access switch. No Pi on the desktop? With Node.js 24 or later and Git, run:
+In interactive Pi on the desktop, type **`/computer`**. The first run installs and opens Bitter Computer for your account. After that, the same command reopens it.
+
+**No Pi on the desktop?** With Node.js 24 or later and Git, run this in a terminal there:
 
 ```sh
 npx --allow-git=root github:zenworr/bitter-pi computer
 ```
 
-- **Linux:** Use a Wayland session on KDE Plasma or GNOME. The package includes the [helper](../computer/kde/README.md#requirements). No build, AppImage or FUSE is needed. If desktop dependencies are missing, the command explains what to install. GNOME has [input limitations](#screens-and-input).
-- **macOS 14 or later (experimental):** The first open builds [Bitter Computer](../computer/macos/README.md) locally in `~/Applications`. This can take a few minutes. Install Apple’s Command Line Tools with `xcode-select --install` if prompted. The app is signed locally, not notarized. Lock detection is **unverified**. Turn access off before leaving a test session unattended.
-- **Pi over SSH:** Open the app on the desktop as above. From the same desktop, [connect to the Pi host](connect.md) with `npx --allow-git=root github:zenworr/bitter-pi connect HOST computer`. Keep it running. Replace `HOST` with the SSH destination for the Pi machine.
+### Linux
+
+You need a Wayland session on KDE Plasma or GNOME, with system Python 3.13 or later. The [helper](../computer/kde/README.md) is included, with no build, AppImage or FUSE needed.
+
+Opening Bitter Computer adds it to your app launcher and installs its taskbar icon. You don’t have to turn on access for this.
+
+Setup checks dependencies before installing or updating and if opening fails. It reports problems in Pi or the terminal where you ran it. For missing components reported later, see the [Linux requirements](../computer/kde/README.md#requirements). GNOME has [input limitations](#screens-and-input).
+
+### macOS
+
+You need macOS 14 or later. The first run builds [Bitter Computer](../computer/macos/README.md) from source and installs it in `~/Applications`. Allow several minutes: the first installation took 4 min 36 s on a 2018 Intel MacBook Pro running macOS Sequoia. Pi shows elapsed time while it builds. You can keep using Pi. If setup says Apple’s Command Line Tools are missing, run `xcode-select --install` in a terminal on the Mac.
+
+The app is signed locally, not notarized, and there’s no ZIP to download. Don’t rely on locking the screen to stop sharing. Turn **Desktop access** off before leaving the Mac unattended.
+
+### Pi over SSH
+
+1. Open the app on the desktop as above.
+2. In a terminal on the same desktop, [connect to the Pi host](connect.md). Replace `HOST` with the SSH destination for the Pi machine:
+
+   ```sh
+   npx --allow-git=root github:zenworr/bitter-pi connect HOST computer
+   ```
+
+3. Keep the command running while Pi uses the desktop.
+
+If you forward the socket yourself, set `BITTER_COMPUTER_SOCKET` to the forwarded path when starting Pi on the Pi host.
 
 ## Access and privacy
 
-**Any program that can reach the socket can see and operate the desktop while access is on.** Forwarding the socket extends that access to clients at the other end. Sharing one screen limits captured pixels, not necessarily the keyboard target, pointer or applications accessible by name. Native actions can affect background applications. On GNOME, turning off **Allow Remote Interaction** in the sharing dialog can still leave AT-SPI actions available. Turning [Browser](browser.md) off doesn’t hide browser windows from Computer.
+**While access is on, any program that can reach the helper’s socket can use the permissions you allow.** This includes programs on a [remote machine](connect.md) if you forward the socket.
 
-Screenshots and application content sent to the model go to your model provider and can remain in conversation history. Code Mode can also leave [separate copies on disk](#results-and-retention).
+| Permission | What Pi can reach |
+| --- | --- |
+| **Linux screenshots** | Only the screens you share |
+| **Linux typing and clicking** | Windows on any screen, shared or not, if you allow input |
+| **Linux accessibility actions** | Background apps and apps on other screens, even if you turn off **Allow Remote Interaction** in GNOME’s dialog |
+| **macOS Screen Recording** | All available displays; there’s no screen picker |
+| **macOS Accessibility** | Text and controls in other apps, plus typing and clicking |
+
+- **Your model provider:** Pi can send it screenshots and app content. They may also stay in chat history. Code Mode can leave [separate copies on disk](#results-and-retention).
+- **Browser windows:** Turning [Browser](browser.md) off doesn’t hide them from Computer.
 
 ## Turn access on and off
 
-1. Access starts **Off**. On macOS, use **Allow…** in the app to request Screen Recording and Accessibility (System & App Protection Override on macOS 27.3 or later). Grant permissions to Bitter Computer, not Pi or the terminal.
-2. Choose 5 or 15 minutes (default 15), 1, 4 or 16 hours, **Custom hours** or **Indefinitely**. Turn on **Desktop access**. On Linux the helper installs a launcher entry and icon so the desktop can identify it.
-3. On Linux, choose what to share when prompted. On macOS, Screen Recording covers all available displays. Wait for **On**. Neither a saved OS permission nor a Pi command can turn on or extend a grant.
+The **Desktop access** switch in Bitter Computer starts **Off**. Under **Allow access for**, choose 5 or 15 minutes (default: 15), 1, 4 or 16 hours, **Custom hours** or **Indefinitely**. Neither a saved OS permission nor a Pi command can grant new access or extend the time.
 
-With a tray, closing the window leaves the helper running. Click the tray icon or open the app again to see the switch. Without a tray, closing the window quits.
+### Turn on access on Linux
 
-- **Off**, expiry and **Stop Sharing** clear the grant and disconnect everyone. Already delivered actions can’t be undone.
-- Detected lock and sleep disconnect clients. On Linux, display changes can also disconnect clients, and the helper tries to resume with a restore token. You may see another Linux chooser or need to click **Reconnect**. GNOME can end sharing on lock, requiring a new grant.
-- **Quit** disconnects clients but keeps the grant. Reopening the app can restore it. The original deadline still applies, including time locked, asleep or away. The helper doesn’t start at login by itself.
+1. In Bitter Computer, choose a duration and turn on **Desktop access**.
+2. If KDE or GNOME opens a sharing dialog, choose the screens and input access there, not in Bitter Computer. Declining turns access off.
+3. Wait for Bitter Computer to show **On**. It also shows how many screens you’re sharing and whether you’ve allowed pointer or keyboard input.
+
+Optional: if you want Pi to find controls by name, choose **Enable accessibility** if offered. This affects the whole desktop and stays on after sharing stops. [Accessibility actions](#accessibility) work separately from screen sharing.
+
+### Turn on access on macOS
+
+1. In Bitter Computer, choose **Allow…** only for the permissions you need: **Screen Recording** for screenshots, or **Accessibility** to let agents read app text, use controls, type and click.
+2. In System Settings, enable Bitter Computer, not Pi or the terminal. If macOS didn’t prompt you for Accessibility, choose **Open Accessibility Settings…** in Bitter Computer. On macOS 27.3 or later, the app calls this permission **System & App Protection Override**. We haven’t verified the names or choices in macOS 27.
+3. Return to Bitter Computer. If **Recheck** is still visible, choose it.
+4. Choose a duration and turn on **Desktop access**.
+5. Wait for Bitter Computer to show **On**. If you approved no permissions, access waits for one.
+6. If you allowed Screen Recording, stay at the Mac for the first screenshot. macOS may [show another dialog](#macos-asks-about-the-private-window-picker).
+
+If you approve another permission while access is on, agents can use it immediately. To avoid that, turn **Desktop access** off first.
+
+#### macOS asks about the private window picker
+
+Even with Screen Recording allowed, the first screenshot can bring up this macOS dialog:
+
+> Bitter Computer is requesting to bypass the system private window picker and directly access your screen and audio.
+
+Bitter Computer captures whole displays without Apple’s window picker, so macOS asks separately. The wording is Apple’s: Bitter Computer takes still screenshots and doesn’t record audio.
+
+- **To let Pi take screenshots:** choose **Allow**, then have Pi try again if the screenshot failed.
+- **If you don’t want that:** choose **Open System Settings** and turn off Screen Recording for Bitter Computer. To stop all access, also turn **Desktop access** off.
+
+The dialog takes keyboard focus, so typing and clicking may not reach other apps until you answer it. `capabilities` can report screenshots as available while it’s waiting. macOS may ask again later, so don’t count on unattended screenshots.
+
+### Change shared screens on Linux
+
+Turn **Desktop access** off in Bitter Computer, then on again. This disconnects everyone and starts a new sharing request. If KDE or GNOME opens its sharing dialog, choose the screens there. When Bitter Computer restores access by itself, KDE or GNOME may reuse your previous choice without asking.
+
+### See who’s connected
+
+Open Bitter Computer while access is on. Each row shows one connected agent and its latest activity. Hover over the name for counts by request type and short, random labels for the session and run. These aren’t Pi session IDs.
+
+- **Requests** count attempts, including failed ones, but not `ping` or `capabilities`. A batch of keystrokes or clicks counts as one request. Counts reset when the last connection in a row closes.
+- **Idle** means no tracked request has been active for two seconds. You’ll see **Listening** instead if an event subscription is open, or **Key or button held** if the helper still has a press to release. This tells you what the helper tracks, not the physical state of your keyboard or mouse. A brief connection may end before the list refreshes.
+- **Disconnect** closes that row’s current connections. It can’t undo actions already sent, and agents can reconnect. To stop everyone, turn **Desktop access** off.
+- **Names aren’t verified.** A Pi run using separate input and screen connections counts as one agent. Older clients can appear as separate **Unknown client** rows.
+- **What the list receives:** Pi sends a display name, project folder name, short hostname and random identifiers to the Computer helper, including over forwarded connections. The list shows categories, not typed text, screenshots or page content. It keeps no history.
+
+### Stop access
+
+Turn **Desktop access** off in Bitter Computer. Everyone also disconnects when time expires or when you choose **Stop Sharing** in the Linux desktop’s sharing controls. None of these can undo actions already sent.
+
+**To find the switch again:**
+
+- **Linux with a system tray:** Closing the window leaves the helper running. Click its tray icon or open the app again.
+- **Linux without a tray:** Closing the window quits.
+- **macOS:** Use the Bitter Computer icon in the menu bar.
+
+**Quit** disconnects everyone but keeps your access setting. Reopening the app can restore access if time remains. To prevent that, turn **Desktop access** off before you quit. The clock keeps running while the app is closed or the computer is locked or asleep. The helper doesn’t start at login by itself.
+
+### If access pauses or won’t stay off
+
+- **The time limit was reached:** Choose a duration and turn **Desktop access** on again.
+- **The computer locked or went to sleep:** Clients are disconnected when the app detects this. If Bitter Computer shows **Reconnect**, click it to resume with the time you have left. On a Mac that still says **Locked** after you unlock it, quit and reopen Bitter Computer. GNOME can end sharing when it locks. If so, turn **Desktop access** on again after unlocking.
+- **Displays changed on Linux:** This can also disconnect clients. The helper tries to resume if the desktop allows it. KDE or GNOME may show its sharing dialog again.
+- **Bitter Computer can’t remove the saved setting:** Access may turn on again. Choose **Quit** in the app and delete the saved file before reopening it:
+  - **Linux:** `~/.local/state/bitter-computer/grant`, or `$XDG_STATE_HOME/bitter-computer/grant` if `XDG_STATE_HOME` is set
+  - **macOS:** `~/Library/Application Support/bitter-computer/grant`
 
 ## Updating and removing
 
-After [updating Bitter Pi](../README.md#updating-and-removing), restart Pi (not just `/reload`) and run `/computer`. On a standalone desktop, repeat the `npx` command above. If an update is waiting, choose **Quit** in the app and run the command again. Linux keeps the original grant and deadline. A changed macOS signature invalidates the grant and can require fresh OS approvals.
+### Updating
 
-To remove the helper and clear its saved grant, choose **Quit**, then run `/computer uninstall` before removing Bitter Pi. From a terminal, append `uninstall` to the same `npx` command. OS packages and permissions are separate.
+1. [Update Bitter Pi](setup.md#updating), restart Pi (not just `/reload`) and run `/computer` in Pi on the desktop. Without Pi there, repeat the [`npx` command](#open-bitter-computer) in a desktop terminal.
+2. If the command asks you to quit Bitter Computer, choose **Quit** in the app and run the command again.
+
+On Linux, access and its original deadline carry over. On macOS, a changed app signature ends access. If the app was rebuilt, remove the old Bitter Computer entries in **System Settings → Privacy & Security**, then [approve the new build](#turn-access-on-and-off).
+
+### Removing
+
+Remove the helper and its saved access before removing Bitter Pi:
+
+1. Choose **Quit** in Bitter Computer.
+2. Run `/computer uninstall` in Pi on the desktop. If the desktop doesn’t have Pi, append `uninstall` to the [first `npx` command](#open-bitter-computer) instead.
+
+OS packages and permissions are separate.
 
 ## Using Computer in Pi
 
 Computer is included in Bitter Pi. If you [load selected extensions](../README.md#loading-selected-extensions), include `extensions/computer.ts`. Browser isn’t required.
 
-With [Code Mode](../README.md#enabling-code-mode) off, the model can call `computer` directly. In Code Mode, `await api('computer')` describes the tool. To check the connection and available operations without taking a screenshot or inspecting applications:
+With [Code Mode](setup.md#enabling-code-mode) off, the model can call `computer` directly. In Code Mode, `await api('computer')` describes the tool. To check the connection and available operations without taking a screenshot or inspecting applications:
 
 ```js
 return await tools.computer({ method: 'capabilities' });
@@ -52,7 +161,7 @@ return await tools.computer({ method: 'capabilities' });
 
 Pi connects on demand and reuses connections across turns in the same run, including queued follow-ups. Sessions, subagents and JavaScript jobs have separate connections but share your pointer and keyboard.
 
-When a run ends or you cancel it, Computer closes its connections so the helper can release held input. This happens before manual or end-of-run compaction and doesn’t change the desktop grant. If Pi starts another run to retry or continue, it connects again on demand.
+When a run ends or you cancel it, Computer closes its connections so the helper can release held input. This happens before manual or end-of-run compaction and doesn’t turn desktop access off. If Pi starts another run to retry or continue, it connects again on demand.
 
 During automatic compaction between turns in the same run, Computer keeps its files and subscriptions but closes the input connection when Pi notifies it. A held key or button can be released mid-drag.
 
@@ -62,21 +171,15 @@ Pi runs extension callbacks in load order. The package loads Computer first. If 
 
 When several screens are shared, specify a `source` from `capabilities` in the capture. To move to a point in a screenshot, pass the capture’s `view` with the input batch. Measure in **`view.pixels`**, the dimensions of the returned image, even for a resized crop. Pi or the model provider may display a smaller copy. A changed layout or sharing session can invalidate the view. See the [capture and input example](../src/computer/reference/protocol.md#input) for the coordinate mapping and platform-specific codes.
 
-On GNOME, if **any** display is scaled, the helper refuses absolute moves because the pointer can land in the wrong place. Relative motion, keyboard input and capture remain available if granted. GNOME 48.7 with GTK 4.18.6 can miss scale changes, leaving clients connected with stale views. Capture can then fail or absolute motion can stay disabled at 100%. **Quit and reopen the helper after changing scale on GNOME.**
+On GNOME, if **any** display is scaled, the helper refuses absolute moves on every screen because the pointer can land in the wrong place. Relative motion, keyboard input and capture remain available if granted. GNOME 48.7 with GTK 4.18.6 can miss scale changes, leaving clients connected with stale views. Capture can then fail or absolute motion can stay disabled at 100%. **After changing display scale in GNOME, choose Quit in Bitter Computer and open it again.** Quitting disconnects everyone.
 
 On Plasma 6.8.4, typing a character outside the current keyboard layout can release held keys.
 
-`submitted` counts events handed to the OS, not application responses. The default reply timeout is 30 seconds; `timeoutMs: 0` waits indefinitely. A timeout doesn’t mean the action stopped. An input timeout closes that input connection, so other batches on it may also fail after partial delivery. Held input is released where possible. Pi doesn’t replay events. Other requests use a separate connection and can still take effect after timing out.
+`submitted` counts events handed to the OS, not application responses. The default reply timeout is 30 seconds; `timeoutMs: 0` disables Pi’s timer, not the desktop’s own limits. If Pi stops waiting for a capture or accessibility tree, it asks the helper to cancel it. A native call already in progress may still finish. A timeout doesn’t mean the action stopped. An input timeout closes that input connection, so other batches on it may also fail after partial delivery. Held input is released where possible. Pi doesn’t replay events. Other requests use a separate connection and can still take effect after timing out.
 
 ### Accessibility
 
-On Linux, [AT-SPI](../src/computer/reference/protocol.md#accessibility-on-linux) exposes application controls, actions and events. Don’t use its bounds as screen positions on Wayland. Qt applications can be missing when desktop accessibility is off. Capture and input don’t depend on this setting. The helper never changes it. To enable it yourself, run this in the desktop session:
-
-```sh
-gdbus call --session -d org.a11y.Bus -o /org/a11y/bus -m org.freedesktop.DBus.Properties.Set org.a11y.Status IsEnabled '<true>'
-```
-
-The setting persists. A running Qt application appeared without restarting in a Plasma 6.3 and Qt 6.8 test session.
+On Linux, [AT-SPI](../src/computer/reference/protocol.md#accessibility-on-linux) exposes application controls, actions and events. Don’t use its bounds as screen positions on Wayland. Qt applications can be missing when desktop accessibility is off. Capture and input don’t depend on this setting. Choose **Enable accessibility** in Bitter Computer, before or during sharing. This turns on the desktop-wide AT-SPI setting, not a screen reader. It stays on after sharing stops and does not itself start sharing. The window checks the result. If an app still doesn’t appear, try reopening that app.
 
 On macOS, [AX](../src/computer/reference/ax.md) uses connection-specific element references and screen points, not image pixels. Notifications are per application or element. Neither platform guarantees that an application exposes a particular control or accepts an action.
 
@@ -84,20 +187,6 @@ On macOS, [AX](../src/computer/reference/ax.md) uses connection-specific element
 
 Computer writes files on the **Pi host**. `file: true` saves a capture as an image with its `view` returned separately, or saves data as JSON (JSONL for accessibility trees). Large direct JSON results also go to files. Code Mode can filter structured results before returning them to the model.
 
-`atspi.subscribe` and `ax.subscribe` return the path to a shared live JSONL file for the run. A lost connection adds `{"method":"disconnect"}`. Reconnecting doesn’t restore subscriptions.
+`atspi.subscribe` and `ax.subscribe` return the path to a shared live JSONL file for the run. A lost connection adds `{"method":"disconnect"}`. Reconnecting doesn’t restore subscriptions. If recording fails, the next subscription reports the gap instead of appending to an incomplete file. A later subscription starts a new file.
 
 Computer deletes its own files when the run ends or is cancelled. **Code Mode’s `image(shot)` also saves a separate temporary image** and reports its path. Computer doesn’t delete that copy or remove images from conversation history.
-
-## Manual SSH forwarding
-
-By default, Pi looks for `$XDG_RUNTIME_DIR/bitter-computer/control.sock` on Linux (falling back to `/run/user/<uid>/bitter-computer/control.sock`) or `~/Library/Caches/bitter-computer/control.sock` on macOS.
-
-For example, on the **Pi host**, replace `desktop` with the SSH destination and `/run/user/1000` with the desktop user’s actual runtime directory:
-
-```sh
-dir=$(mktemp -d) || exit 1
-echo "$dir/control.sock"
-ssh -N -o ExitOnForwardFailure=yes -L "$dir/control.sock:/run/user/1000/bitter-computer/control.sock" desktop
-```
-
-Keep SSH running. In another terminal on the Pi host, start `BITTER_COMPUTER_SOCKET=/path/printed/above pi` using the printed path. Stop SSH to close the forward. This doesn’t turn off access at the desktop.

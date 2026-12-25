@@ -8,7 +8,8 @@ import { onSessionClose } from '../shared/session-close.ts';
 import { DEFAULT_MAX_BYTES, type ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { Type } from 'typebox';
 import { privateDir } from '../shared/disk.cjs';
-import { codeLoadout } from '../shared/loadout.ts';
+import { codeLoadout, ours } from '../shared/loadout.ts';
+import { monitorClient } from '../shared/monitor-client.ts';
 
 const runtime = process.platform === 'darwin'
   ? join(homedir(), 'Library/Caches')
@@ -21,11 +22,17 @@ const schema = {
   socket: process.env.BITTER_BROWSER_SOCKET || `${runtime}/bitter-browser/control.sock`,
 };
 
+const runEnded = 'The agent’s run ended. Commands may have run.';
+function cancelled(cause: unknown) {
+  const message = cause instanceof Error ? cause.message : String(cause);
+  return Object.assign(Error(message + '. Commands may have run.', { cause }), { name: 'AbortError' });
+}
+
 export default function browser(pi: ExtensionAPI) {
   pi.registerCommand('browser', {
     description: 'Install or update Bitter Browser on this computer',
     async handler(args, ctx) {
-      if (!ctx.hasUI || ctx.mode !== 'tui') throw Error('Run /browser in interactive Pi or use bitter-pi browser on the desktop.');
+      if (!ctx.hasUI || ctx.mode !== 'tui') throw Error('On the desktop, run /browser in interactive Pi or npx --allow-git=root github:zenworr/bitter-pi browser in a terminal.');
       try {
         const { run } = await import('./setup.mjs');
         // The optional directory can contain spaces. Pi passes the raw command line.
@@ -39,7 +46,8 @@ export default function browser(pi: ExtensionAPI) {
   });
 
   let socket: Socket | undefined, dir: string | undefined, events: number | undefined;
-  let sequence = 0;
+  let sequence = 0, logName = 'events.jsonl';
+  let recordingError: unknown;
   let connected: string | undefined; // Session ID once the open connection is announced.
   const pending = new Map<number, PromiseWithResolvers<string | Buffer>>();
   const temp = (name: string) => join((dir ??= privateDir('browser')), name);
@@ -58,14 +66,17 @@ export default function browser(pi: ExtensionAPI) {
   }
   // Parallel direct and nested calls can share an ID. Pi passes tool_call's
   // validated input object to execute; blocked calls need no strong reference.
-  const nestedInputs = new WeakSet<object>();
+  let run: { signal?: AbortSignal } = {};
+  const inputs = new WeakMap<object, { run: typeof run; nested: boolean }>();
   pi.on('tool_call', e => {
-    if (e.toolName === 'browser' && e.parentToolCallId !== undefined) nestedInputs.add(e.input);
+    if (e.toolName === 'browser') inputs.set(e.input, { run, nested: e.parentToolCallId !== undefined });
   });
   function cleanup() {
-    if (socket) disconnect(Error('Run ended'), 'ended');
+    const { signal } = run;
+    run = {};
+    if (socket) disconnect(signal?.aborted ? cancelled(signal.reason) : Error(runEnded), 'ended');
     const fd = events, folder = dir;
-    dir = events = undefined;
+    dir = events = recordingError = undefined;
     try {
       if (fd !== undefined) closeSync(fd);
     } finally {
@@ -73,12 +84,27 @@ export default function browser(pi: ExtensionAPI) {
     }
   }
   // A cancelled tool can delay settlement indefinitely. Stop recording on abort.
-  pi.on('agent_start', (_, ctx) => { if (ctx.signal) addAbortListener(ctx.signal, cleanup); });
+  pi.on('agent_start', (_, ctx) => {
+    const signal = ctx.signal;
+    const owner = run = { signal };
+    if (signal) addAbortListener(signal, () => { if (run === owner) cleanup(); });
+  });
   // Pi can compact after agent_end or inside an earlier agent_settled handler.
   pi.on('agent_end', cleanup);
   pi.on('agent_settled', cleanup);
   onSessionClose(pi, cleanup);
 
+  function record(fd: number, data: Buffer | string) {
+    try {
+      writeFileSync(fd, data);
+    } catch (error) {
+      // Even a single failed write may have left a partial JSON line. Retire this log.
+      recordingError = error;
+      events = undefined;
+      try { closeSync(fd); } catch { /* Preserve the write failure. */ }
+      throw Error('Browser disconnected because Pi couldn’t save browser events. Commands may have run. ' + (error instanceof Error ? error.message : error));
+    }
+  }
   // Keep compact results and consecutive Chrome events in their original UTF-8 bytes.
   function receive(data: Buffer) {
     let logged = 0;
@@ -87,19 +113,21 @@ export default function browser(pi: ExtensionAPI) {
       // Only the ASCII envelope matters; the payload may contain multibyte text.
       const head = data.toString('latin1', start, Math.min(start + 40, end));
       if (events !== undefined && /^\{"(?:tabId|targetId|sessionId)":/.test(head)) continue;
-      if (events !== undefined && start > logged) writeFileSync(events, data.subarray(logged, start));
+      if (events !== undefined && start > logged) record(events, data.subarray(logged, start));
       const prefix = /^\{"id":(\d+),"result":/.exec(head);
-      if (prefix) pending.get(+prefix[1])?.resolve(data.subarray(start + prefix[0].length, end - 1));
-      else {
+      // Compact object results end in two braces: the value and the envelope.
+      if (prefix && data[end - 1] === 125 && (head[prefix[0].length] !== '{' || data[end - 2] === 125)) {
+        pending.get(+prefix[1])?.resolve(data.subarray(start + prefix[0].length, end - 1));
+      } else {
         const { id, error, result, method } = JSON.parse(data.toString('utf8', start, end));
-        if (method && events !== undefined) writeFileSync(events, data.subarray(start, end + 1));
+        if (method && events !== undefined) record(events, data.subarray(start, end + 1));
         else if (error && id == null) throw Error(error);
         else if (error) pending.get(id)?.reject(Error(error.message));
         else pending.get(id)?.resolve(JSON.stringify(result));
       }
       logged = end + 1;
     }
-    if (events !== undefined && data.length > logged) writeFileSync(events, data.subarray(logged));
+    if (events !== undefined && data.length > logged) record(events, data.subarray(logged));
   }
   function connect(sessionId: string) {
     const s = socket = createConnection(schema.socket);
@@ -114,6 +142,7 @@ export default function browser(pi: ExtensionAPI) {
   }
   async function listen(s: Socket) {
     const tail: Buffer[] = [];
+    const lost = 'Browser disconnected. Commands may have run. The user may have disconnected this agent or switched access off.';
     try {
       for await (const chunk of s) {
         if (s !== socket) return;
@@ -125,22 +154,25 @@ export default function browser(pi: ExtensionAPI) {
         }
         if (end < chunk.length) tail.push(chunk.subarray(end));
       }
-      throw Error('Browser disconnected. Commands may have run.');
+      throw Error(lost);
     } catch (e) {
       if (s !== socket) return;
       const code = (e as NodeJS.ErrnoException).code;
-      if (code === 'ENOENT' || code === 'ECONNREFUSED') e = Error('Can’t connect. Check that Bitter Browser is installed and switched on.');
-      try {
-        if (events !== undefined) writeFileSync(events, '{"method":"debugger.onDisconnect"}\n');
-      } catch (writeError) {
-        e = writeError;
+      if (!connected && (code === 'ENOENT' || code === 'ECONNREFUSED')) {
+        e = Error('Can’t connect to Bitter Browser. On the desktop, open Bitter Browser from the browser’s extensions menu and check that Browser access is switched on. ' +
+          'If it isn’t installed, run /browser in Pi for setup steps. If Pi runs on another computer, check that bitter-pi connect is still running on the desktop.');
+      } else if (connected && s.errored === e && e instanceof Error) e = Error(lost + ' ' + e.message);
+      if (connected && events !== undefined) {
+        try {
+          record(events, '{"method":"debugger.onDisconnect"}\n');
+        } catch { /* Report the recording failure on the next subscription. */ }
       }
       disconnect(e, 'lost');
     }
   }
 
   const identifier = Type.Optional(Type.String());
-  const parameters = Type.Object({
+  const parameters = ours(Type.Object({
     method: Type.String(),
     tabId: Type.Optional(Type.Integer()),
     targetId: identifier,
@@ -148,7 +180,7 @@ export default function browser(pi: ExtensionAPI) {
     params: Type.Optional(Type.Union([Type.Object({}, { additionalProperties: true }), Type.Array(Type.Unknown())])),
     file: Type.Optional(Type.Boolean()),
     timeoutMs: Type.Optional(Type.Integer({ minimum: 0, maximum: 2147483647 })),
-  });
+  }));
   pi.registerTool({
     name: 'browser',
     prepareLoadout: codeLoadout(pi, 'browser'),
@@ -159,29 +191,45 @@ export default function browser(pi: ExtensionAPI) {
       'debugger.getTargets lists targets (id = targetId). tabs.* and windows.* take a positional params array. ' +
       'CDP takes tabId or targetId, object params and an optional child sessionId. ' +
       'CDP and debugger.events auto-attach. debugger.events returns a shared live JSONL path. debugger.detach detaches all clients from the target. ' +
-      'Page.captureScreenshot returns an image block. file:true or large direct JSON results return {path}. Result and event files expire at run end. ' +
+      'Page.captureScreenshot returns an image block. file:true or large direct JSON results return {path}. Connection and files end with the run. Debugger attachments are shared. ' +
       'timeoutMs defaults to 30000; 0 waits indefinitely. A timeout does not cancel the command.',
     parameters,
     outputSchema: Type.Unknown(),
     async execute(_call, args, signal, _update, ctx) {
-      const nested = nestedInputs.delete(args);
+      // A nested tool can supply its own signal and wait in another hook past run cleanup.
+      const input = inputs.get(args);
+      inputs.delete(args);
+      const started = input?.run ?? run, nested = input?.nested;
+      if (input && (!started.signal || started.signal.aborted || started !== run)) throw Error('The agent’s run ended. Command not sent.');
+      signal?.throwIfAborted();
       const { file, timeoutMs = 30000, ...request } = args;
       const id = ++sequence;
       const { method, params } = request;
       let raw: string | Buffer;
       if (method === 'schema') raw = JSON.stringify(schema);
       else {
-        const payload = JSON.stringify({ ...request, id }) + '\n';
-        if (Buffer.byteLength(payload) > 1024 * 1024) throw Error('Browser request exceeds 1 MiB');
-        signal?.throwIfAborted();
+        const client = socket ? undefined : monitorClient(ctx, run.signal ?? run);
+        let payload = JSON.stringify({ ...request, id, client }) + '\n';
+        // Optional metadata must leave room for the native [channel, request] envelope.
+        if (client && Buffer.byteLength(payload) > 1024 * 1024 - 24)
+          payload = JSON.stringify({ ...request, id, client: undefined }) + '\n';
+        if (Buffer.byteLength(payload) > 1024 * 1024) throw Error('Browser request exceeds 1 MiB. Command not sent.');
         const reply = Promise.withResolvers<string | Buffer>();
         const timer = timeoutMs ? setTimeout(() => {
           reply.reject(new DOMException(`No reply within ${timeoutMs} ms. The command may still be running.`, 'TimeoutError'));
         }, timeoutMs).unref() : undefined;
-        const abort = signal && addAbortListener(signal, () => reply.reject(signal.reason));
+        const abort = signal && addAbortListener(signal, () => reply.reject(cancelled(signal.reason)));
         pending.set(id, reply);
         try {
-          if (method === 'debugger.events') events ??= openSync(temp('events.jsonl'), 'wx', 0o400);
+          if (method === 'debugger.events') {
+            if (recordingError) {
+              const error = recordingError;
+              recordingError = undefined;
+              logName = id + '.jsonl';
+              throw error;
+            }
+            events ??= openSync(temp(logName), 'wx', 0o400);
+          }
           if (!socket) connect(ctx.sessionManager.getSessionId());
           socket!.write(payload);
           raw = await reply.promise;
@@ -191,9 +239,12 @@ export default function browser(pi: ExtensionAPI) {
           pending.delete(id);
         }
       }
+      if (started !== run) throw Error(runEnded);
+      if (signal?.aborted) throw cancelled(signal.reason);
       let output: { path: string } | undefined;
       if (method === 'debugger.events') {
-        output = { ...JSON.parse(raw.toString()), path: temp('events.jsonl') };
+        if (recordingError) throw recordingError;
+        output = { ...JSON.parse(raw.toString()), path: temp(logName) };
       } else if (file || (!nested && method !== 'Page.captureScreenshot' && Buffer.byteLength(raw) > DEFAULT_MAX_BYTES)) {
         const path = temp(`${id}.json`);
         writeFileSync(path, raw, { flag: 'wx', mode: 0o400 });

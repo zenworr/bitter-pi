@@ -1,10 +1,17 @@
 # Changelog
 
-## Unreleased
+## [1.6.0]
 
-- Run `/computer` or `/browser` in interactive Pi to set up desktop access. Both helpers ship with Bitter Pi. You can also [connect a remote Pi over SSH](docs/connect.md) without installing Pi on the desktop.
+**Upgrading?** Finish running jobs and agents, quit Pi, then [update Bitter Pi and the desktop helpers](docs/setup.md#updating). Restart Pi before using the extensions.
 
-- [Computer](docs/computer.md) lets Pi inspect and operate a desktop through a separate helper. Installing Bitter Pi doesn’t start the helper or grant access. You turn access on at the desktop.
+- Run `/computer` or `/browser` in interactive Pi to set up desktop access. Both helpers ship with Bitter Pi. Installing Bitter Pi alone doesn’t start them or grant access. You can also [connect a remote Pi over SSH](docs/connect.md) without installing Pi on the desktop.
+- [Bitter Computer](docs/computer.md) supports KDE Plasma and GNOME on Wayland, and macOS 14 or later. On a Mac, `/computer` builds the menu bar app locally with Apple’s Command Line Tools. You can keep using Pi while it builds.
+- Bitter Browser and Bitter Computer show connected agents, live activity and per-agent counts. **Disconnect** closes one agent’s current connections. The agent can reconnect while access is on. [Update both Bitter Pi and the desktop helper](README.md#updating-and-removing).
+- Browser and Computer reject calls that arrive after a run ends and report when interrupted actions may have taken effect. Clicking **Cancel** on Chrome’s debugging banner turns off access for the entire browser profile.
+- Subagents that inherit instructions through a JavaScript job now get the instructions in effect when the job started. Agents and Jobs keep results and transcripts through retries and report failures to deliver messages, cancel work or clean up.
+- [History](docs/context.md#history) and [Archive](docs/archive.md) distinguish interrupted answers, retain branch summaries in detailed exports and keep files through automatic retries. Archive respects `PI_CODING_AGENT_SESSION_DIR`, checks exclusions and refuses ambiguous session IDs.
+- [Session](docs/context.md#session) waits for the resumed answer after a requested compaction. The Checkpoints extension stops compaction if you switch models or branches and records usage that arrives late. When native compaction fails with a recoverable error, Checkpoints reports the reason and falls back to a text summary, which can incur additional charges.
+- Calling `store_keys` directly now shows the saved keys and their sizes. System recognizes Bitter Pi tools across separate installations and no longer repeats Pi’s documentation index.
 - Other Pi extensions can [subscribe to events](docs/events.md) from every Bitter Pi extension, check activity by session and keep themselves out of delegated sessions.
 - Archive reuses its index when two profiles link to the same sessions directory. Switching between them no longer re-reads every saved conversation.
 - [Performance scenarios](extcheck/README.md) exercise the extensions in a real Pi terminal with scripted model replies.

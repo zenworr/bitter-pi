@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { existsSync, readFileSync } from 'node:fs';
 import { createServer, Server, Socket } from 'node:net';
+import { hostname } from 'node:os';
 import { join, resolve, sep } from 'node:path';
 import { createInterface } from 'node:readline';
 
@@ -114,6 +115,13 @@ async function measure(home, agentDir, path) {
       const { id, ...request } = JSON.parse(line);
       assert(Number.isInteger(id) && !ids.has(id));
       ids.add(id);
+      if (!requests.length) {
+        const { id: run, session } = request.client;
+        assert.match(run, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+        assert.match(session, /^[0-9a-f]{8}$/);
+        assert.deepEqual(request.client, { id: run, session, name: 'Pi', project: 'project', host: hostname().split('.')[0].slice(0, 64) });
+        delete request.client;
+      }
       requests.push(request);
       switch (request.method) {
         case query.method: return send(id, JSON.stringify([tab]));

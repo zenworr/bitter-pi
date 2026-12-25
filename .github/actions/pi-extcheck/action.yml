@@ -7,7 +7,7 @@ runs:
       with:
         persist-credentials: false
         repository: zenworr/pi-extcheck
-        ref: 785453255ee2d5d3fae760153e5875647daa4a62
+        ref: cc0d3baee0b9186e181df6bc58fbd2636623308b
         path: pi-extcheck
     - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
       with:
@@ -15,7 +15,7 @@ runs:
     - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
       with:
         node-version: 24
-    # The checker counts everything inside the package as the extension's own work, even Pi.
+    # Keep benchmark dependencies outside the package under test.
     - shell: bash
       run: |
         cp bitter-pi/package.json bitter-pi/package-lock.json .

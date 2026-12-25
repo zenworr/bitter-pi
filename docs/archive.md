@@ -15,26 +15,38 @@ Archive keeps a [local cache](#data-locations) after temporary exports expire. O
 | `archive()` | User and assistant text across sessions, with `session`, `source`, `timestamp` and `role`. |
 | `archive({ session })` | One session on its original machine, including tool calls, results and Pi compaction markers. |
 
-Both calls return `{ path, count }`. `path` points to a read-only JSONL file until the run ends. `count` is the number of rows, not conversations.
+Both calls return `{ path, count }`. `path` points to a read-only JSONL file until the run ends, including across automatic retries. Changing the session tree or closing the session also expires it. `count` is the number of rows, not conversations.
 
 Search the file from `archive()` locally. The tool takes no search query. To inspect a match, pass the full `session` field (`host:source:id`), not the row’s `id`, to `archive({ session })`. On a receiving machine, [imported text](#importing-conversations-from-another-machine) is available only through `archive()`.
 
-For Pi sessions, both Archive calls retain pre-compaction text but omit entries explicitly discarded or replaced by a context edit on any branch.
+If multiple visible sessions have the same key, for example when two Pi projects use the same custom ID, `archive()` includes both and `archive({ session })` reports an ambiguous ID.
+
+For Pi sessions, both Archive calls retain pre-compaction text but omit entries explicitly discarded or replaced by a context edit on any branch. Partial replies carry `stopReason`. Only the detailed view includes empty failed or interrupted turns, their recorded errors and branch summaries.
 
 ## Data locations
 
 | Application | Default location | Override |
 | --- | --- | --- |
-| Pi | `~/.pi/agent/sessions/` | `$PI_CODING_AGENT_DIR/sessions/` |
+| Pi | `~/.pi/agent/sessions/` | `$PI_CODING_AGENT_SESSION_DIR` or `$PI_CODING_AGENT_DIR/sessions/` |
 | Codex | `~/.codex/sessions/` | `$CODEX_HOME/sessions/` |
 | Claude Code | `~/.claude/projects/` | `$CLAUDE_CONFIG_DIR/projects/` |
 | OpenCode | `~/.local/share/opencode/opencode.db` | `$XDG_DATA_HOME/opencode/opencode.db` |
 
-Archive stores its cache in `~/.cache/pi-global-memory/`, or `$XDG_CACHE_HOME/pi-global-memory/` if set. `local.jsonl` holds local conversations. With an imported `peer.jsonl`, Archive also caches the combined export in `global.jsonl`.
+When `PI_CODING_AGENT_SESSION_DIR` is set, Archive reads that directory instead of Pi’s default store. It includes only the JSONL files directly inside it, not in subdirectories. Archive does not detect `--session-dir` or the `sessionDir` setting; set the environment variable to the same directory to include those sessions instead of the default store.
+
+Archive stores its cache in `~/.cache/pi-global-memory/`, or `$XDG_CACHE_HOME/pi-global-memory/` if set. `local.jsonl` holds local conversations. With an imported `peer.jsonl`, Archive also caches the combined export in `global.jsonl`. If you remove `peer.jsonl`, the next successful `archive()` call deletes `global.jsonl`.
 
 ## Exclusions
 
-Find the current Pi session ID with `/session`. For older sessions or other applications, use the `session` field from an existing export. Create `~/.config/pi-global-memory/exclude.json` (or `$XDG_CONFIG_HOME/pi-global-memory/exclude.json` if you set `XDG_CONFIG_HOME`):
+**Before your first export**, use an existing Pi session name or OpenCode title, or look up the session ID locally. For the current Pi session, run `/session`. For a [saved JSONL file](#data-locations), check its first record:
+
+| Application | Session ID |
+| --- | --- |
+| Pi | `id` in the session header |
+| Claude Code | `sessionId`, otherwise the filename without `.jsonl` |
+| Codex | `payload.id` or `payload.session_id` in `session_meta`, otherwise the filename without `.jsonl` |
+
+For Pi session ID `abc`, enter `pi:abc`, not `abc`. Create `~/.config/pi-global-memory/exclude.json` (or `$XDG_CONFIG_HOME/pi-global-memory/exclude.json` if you set `XDG_CONFIG_HOME`):
 
 ```json
 {
@@ -43,19 +55,29 @@ Find the current Pi session ID with `/session`. For older sessions or other appl
 }
 ```
 
-- For `sessions`, copy the full `session` field from a local export (`host:source:id`) or enter `source:id`. A host name must match this machine. Valid sources are `pi`, `codex`, `claude` and `opencode`.
+- For `sessions`, copy the full `session` field from a local export (`host:source:id`) or enter `source:id`. A host name must match this machine; use `source:id` if you rename the machine or move your sessions. Valid sources are `pi`, `codex`, `claude` and `opencode`.
 - `labels` matches a whole Pi session name or OpenCode title, ignoring case and surrounding whitespace. Use IDs for untitled sessions or sessions you might rename.
+
+Each rule list must be an array of strings. Changes apply when the next export reads the rules, not to existing copies. Run `archive()` to refresh the cache. Forks have their own IDs and may contain copies of excluded text.
+
+Exclusions don’t affect [History](context.md#history).
 
 Archive skips recognized subagents. For example, it skips Pi child sessions named `subagent-…` or `name#` followed by eight hexadecimal digits, and OpenCode child sessions with titles ending in `(@name subagent)`. Renamed or unrecognized sessions may appear in exports. Review them before sharing.
 
 ## Importing conversations from another machine
 
-`peer.jsonl` holds one manually replaced snapshot, not a live sync. Only the source machine’s exclusions apply. The receiving machine does not filter imported conversations.
+`peer.jsonl` holds one snapshot that you replace by hand. It does not sync. Only the source machine’s exclusions apply. The receiving machine does not filter imported conversations.
 
-To omit an application from this export, point its data directory at an empty directory for the export command only, for example `CODEX_HOME=/path/to/empty node src/archive/export.mjs`.
+Use a fresh private cache for the transfer. Ordinary searches can replace the default cache between review and transfer.
 
-1. On the source machine, run `node src/archive/export.mjs` from a Bitter Pi checkout with Node.js installed.
-2. Review `local.jsonl` in the cache directory. It contains message text and metadata such as host, timestamps and working directories, but no detailed tool records. Never transfer `global.jsonl`: it can include previously imported conversations.
-3. Create the receiving cache directory if needed. Transfer `local.jsonl` over a trusted channel to a private temporary file there. Rename it to `peer.jsonl` when complete so Archive never reads a partial copy.
+1. On the source machine, run this from a Bitter Pi checkout with Node.js installed:
+
+   ```sh
+   transfer=$(mktemp -d) && XDG_CACHE_HOME="$transfer" node src/archive/export.mjs
+   ```
+
+   To omit an application, point its data directory at an empty directory for that command, for example by adding `CODEX_HOME=/path/to/empty` before `node`.
+2. Review `"$transfer/pi-global-memory/local.jsonl"`. It contains message text and metadata such as host, timestamps and working directories, but no detailed tool records.
+3. Transfer that exact file over a trusted channel to a private temporary file in the receiving cache directory. Create the directory if needed. Rename the file to `peer.jsonl` when complete, then delete the temporary transfer cache on the source machine.
 
 The next `archive()` call includes the snapshot. After deleting or excluding a session, regenerate the source file and replace or remove any copies.

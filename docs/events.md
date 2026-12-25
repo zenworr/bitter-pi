@@ -9,7 +9,7 @@ There are two kinds of channel:
 
 ## Quick start
 
-Save this as `~/.pi/agent/extensions/agent-failures.ts` and run `/reload`. Pi shows a warning whenever a subagent fails.
+Save this as `~/.pi/agent/extensions/agent-failures.ts`. In Pi, wait for any subagents and jobs to finish before running `/reload`. Reloading stops them and clears job logs. Pi will now show a warning whenever a subagent fails.
 
 ```ts
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
@@ -38,7 +38,7 @@ Every notification includes `sessionId`. An extension that isn’t loaded emits 
 | --- | --- | --- |
 | [`bitter-pi:agents:start`](#agents) | A subagent run is accepted | `id`, `invocation`, `parentId`, `parentInvocation?`, `state` |
 | [`bitter-pi:agents:end`](#agents) | A subagent run finishes | Same as start |
-| [`bitter-pi:agents:idle`](#agents) | No subagents are running, or their last notice drains | None |
+| [`bitter-pi:agents:idle`](#agents) | All subagents have stopped, or the last pending notice has cleared | None |
 | [`bitter-pi:jobs:start`](#jobs) | A job is accepted | `id`, `kind`, `parentId`, `parentInvocation?` |
 | [`bitter-pi:jobs:end`](#jobs) | A job finishes | Same as start, plus `reason`, `exitCode`, `signal` |
 | [`bitter-pi:jobs:changed`](#jobs) | Job activity may have changed | `running`, `busy`, `visibleCount` |
@@ -57,9 +57,9 @@ Every notification includes `sessionId`. An extension that isn’t loaded emits 
 
 Use `id` and `invocation` to match an end to its start while the run is live, not as a permanent key. If you resume the same agent from two conversation branches, both runs can have the same `invocation`. To count runs, count every start.
 
-`agents:end` fires once at logical completion, after any completion notice has been posted or collected, with `state` of `completed`, `error`, `stopped` or `aborted`. `aborted` means it reached its time limit. Cancelling a queued agent also ends it.
+`agents:end` fires once when the run finishes, after Pi posts any completion notice or the caller collects the result. `state` is `completed`, `error`, `stopped` or `aborted`. `aborted` means it reached its time limit. Cancelling a queued agent also ends it.
 
-`agents:idle` fires when no subagents are queued, running or cleaning up after cancellation. If completion notices are still pending, it fires again when the last one drains. **It doesn’t mean the session is idle.** [Check the status](#checking-for-activity) first.
+`agents:idle` fires when no subagents are queued, running or cleaning up after cancellation. If completion notices are still pending, it fires again when none are left. **It doesn’t mean the session is idle.** [Check the status](#checking-for-activity) first.
 
 Nested agents and agents started by JavaScript jobs are included. `parentId` is the immediate parent: the main session, a job or another agent. `parentInvocation` is the parent’s run number when the parent is an agent.
 
@@ -73,10 +73,10 @@ Nested agents and agents started by JavaScript jobs are included. `parentId` is 
 | --- | --- |
 | `exit` | Bash exited. Check `exitCode`; it can be nonzero. |
 | `signal` | A signal ended Bash. |
-| `completed`, `script_error` | The JavaScript program returned or threw. |
+| `completed`, `script_error` | The JavaScript program completed or execution failed, including in an extension hook. |
 | `cancelled`, `timeout` | The job was stopped or reached its deadline. |
 | `start_error` | The job couldn’t start. |
-| `cleanup_error` | Pi couldn’t confirm that everything the job started has stopped. |
+| `cleanup_error` | Pi couldn’t confirm cleanup of the Bash process group or JavaScript session. |
 
 `exitCode` and `signal` are always present and can be `null`. Both are `null` for JavaScript.
 
@@ -98,17 +98,17 @@ These events fire once per successful call, just before the tool returns. Failed
 
 ### Compaction and checkpoints
 
-`session:continuation` reports how a model’s [`compact`](context.md#session) request ended. `outcome` is `success` or `error` when Pi resumes with that result. It’s `cancelled` when Pi won’t resume, because the user cancelled, sent another message or switched sessions or branches. Switching sessions while Pi is compacting can end the request without an event, so also stop tracking it on `session_shutdown`.
+`session:continuation` reports how a model’s [`compact`](context.md#session) request ended. `outcome` is `success` or `error` when Pi resumes with that result. It’s `cancelled` when Pi won’t resume, for example if the user or another extension cancelled compaction, or the user switched sessions or branches. Switching sessions while Pi is compacting can end the request without an event, so also stop tracking it on `session_shutdown`.
 
 Manual `/compact` and automatic compaction send nothing. Use Pi’s `session_compact` for those.
 
-`compact` ends the current run, so Pi fires `agent_settled` before the resumed run starts and again after it finishes. To report completion only once:
+`compact` ends the current run, so Pi fires `agent_settled` before the resumed run starts and again after it finishes. To report completion once for this pair of runs:
 
 1. Remember when `agent_settled` fires, and forget it on `agent_start`.
 2. On both `agent_settled` and `session:continuation`, request [`session:status`](#requests).
 3. The work is finished when the run has settled and `continuing` is false.
 
-A cancelled compaction may not cause a second `agent_settled`. Don’t use `ctx.isIdle()` for this check: it can still be false when `cancelled` arrives.
+A replacement prompt can start a separate run after cancellation. A cancelled compaction may not cause a second `agent_settled`. Don’t use `ctx.isIdle()` for this check: it can still be false when `cancelled` arrives.
 
 `checkpoints:changed` identifies the compaction entry in `id`. `state` is `saved` when a native [checkpoint](context.md#checkpoints) is committed, or `summarized` when a readable summary of an encrypted OpenAI checkpoint is saved. Creating that summary takes a separate model request. Ordinary Pi summaries and failed or cancelled attempts send nothing.
 
@@ -118,7 +118,7 @@ Use this `id` rather than `compactionEntry.id` from Pi’s `session_compact`. In
 
 `browser:connection` reports Pi’s connection to the Bitter Browser helper, not individual commands. `connected: true` doesn’t mean that a command succeeded.
 
-When the connection closes, `reason` is `ended` if the run finished or was cancelled or the session closed, or `lost` if it dropped unexpectedly. After a loss, the next command can reconnect in the same run. A failed connection attempt sends nothing.
+When the connection closes, `reason` tells you why. `ended` means the run finished, the run was cancelled or the session closed. `lost` means the connection dropped unexpectedly. After a loss, the next command can reconnect in the same run. A failed connection attempt sends nothing.
 
 ### Computer
 
@@ -148,7 +148,7 @@ When the connection closes, `reason` is `ended` if the run finished or was cance
 
 `agents:status` also accepts a bare callback and replies with `{ running, busy }`.
 
-**Requests without a `sessionId` reach the whole bus.** When sessions share one, each of them answers a bare `agents:status` or `system:policy` callback, and `children:root-only` exclusions apply to all of them.
+**Requests without a `sessionId` reach every session on the same event bus.** Each session with the relevant extension answers an `agents:status` or `system:policy` request sent as a callback alone. `children:root-only` exclusions apply to all sessions on that bus.
 
 `system:policy` returns System’s general instructions and the paths to Pi’s documentation. It doesn’t include tool descriptions, your instructions or project instructions, and it replies even when a custom prompt is in use.
 
@@ -214,7 +214,7 @@ Pi calls listeners synchronously and doesn’t wait for promises. Keep them shor
 
 In a JavaScript job, an error in a listener for one of these notifications is ignored; it doesn’t fail the job. An error from a listener on any other channel, or from a Pi hook, does.
 
-A notification can’t block or change the action it reports. To intercept a tool call, use Pi’s own `tool_call` event. For the start, end and errors of every tool call, use `tool_execution_start` and `tool_execution_end`.
+A notification can’t prevent or change the action it reports. To intercept a tool call, use Pi’s own `tool_call` event. For the start, end and errors of every tool call, use `tool_execution_start` and `tool_execution_end`.
 
 Ignore fields and values you don’t recognize, because later versions can add more.
 
@@ -226,4 +226,4 @@ Pi delivers these events only to extensions in the same process. Bitter Pi doesn
 
 ## Internal channels
 
-Other `bitter-pi:` names, including `processes`, `history`, `activity:v1` and `agents:program`, connect Bitter Pi’s own extensions. So do the custom message types `bitter-pi:mail` and `bitter-pi:compact`. They can change or disappear in any release.
+Other `bitter-pi:` names, including `processes`, `history`, `activity:v1`, `agents:program` and `checkpoints:retained`, connect Bitter Pi’s own extensions. So do the custom message types `bitter-pi:mail` and `bitter-pi:compact`. They can change or disappear in any release.

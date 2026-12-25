@@ -1,12 +1,12 @@
 "use strict";
 const { loadActivity, sliceByColumn, truncateToWidth, visibleWidth, stripTerminalSequences } = require("./host.cjs");
 const { elapsed } = require("../shared/display.cjs");
-const { bytes, shortId } = require("./render.cjs");
+const { bytes, shortId, stateLabel } = require("./render.cjs");
 const { CHANGED } = require("./status.cjs");
 
 /** @import { EventBus, ExtensionContext, Theme } from "@earendil-works/pi-coding-agent" */
 /** @import { Job } from "./types.ts" */
-/** @typedef {Pick<ReturnType<typeof import('./controller.cjs').controller>, 'inspectAll' | 'inspectItem' | 'read' | 'cancel'>} Inspector */
+/** @typedef {Pick<ReturnType<typeof import('./controller.cjs').controller>, 'warning' | 'inspectAll' | 'inspectItem' | 'read' | 'cancel'>} Inspector */
 
 /** @param {string} s */
 const printable = s => s.replace(/[\x00-\x09\x0b-\x1f\x7f-\x9f\p{Bidi_Control}\p{Cs}\u2028\u2029]/gu, " ");
@@ -36,34 +36,71 @@ function group(items) {
   return { rows: active.concat(pending, history), count: active.length };
 }
 
-/** @param {Job} x @param {Theme} theme */
-function status(x, theme) {
+// Compact rows need the space for the job name.
+/** @param {Job} x @param {Theme} theme @param {boolean} compact */
+function status(x, theme, compact) {
   const { reason } = x;
-  if (reason === "cancelled") return [theme.fg("muted", "○"), "cancelled"];
-  if (reason === "timeout") return [theme.fg("warning", "◷"), "timeout"];
-  if (reason?.endsWith("_error") || reason === "signal") return [theme.fg("error", "✗"), x.signal || reason.replace("_", " ")];
-  if (live(x)) return [theme.fg("accent", "▶"), x.state];
+  // A JavaScript job records why it is stopping before it has stopped.
+  if (live(x)) return [theme.fg("accent", "▶"), stateLabel(x.state)];
+  if (reason === "cancelled") return [theme.fg("muted", "○"), "stopped"];
+  if (reason === "timeout") return [theme.fg("warning", "◷"), "timed out"];
+  if (reason === "signal") return [theme.fg("error", "✗"), compact && x.signal ? x.signal : "ended by " + (x.signal || "signal")];
+  if (reason === "start_error") return [theme.fg("error", "✗"), compact ? "not started" : "failed to start"];
+  if (reason === "script_error") return [theme.fg("error", "✗"), "script failed"];
+  if (reason === "cleanup_error") return [theme.fg("error", "✗"), "cleanup failed"];
   if (reason === "completed" || x.exitCode === 0) return [theme.fg("success", "✓"), "done"];
   return [theme.fg("error", "✗"), x.exitCode == null ? "failed" : `exit ${x.exitCode}`];
 }
 
-// Only the explicitly opened info page wraps. Don't ellipsize a copyable ID
+const reasons = {
+  completed: "The script finished", exit: "The command exited", cancelled: "Stopped before it finished",
+  timeout: "Reached its time limit", signal: "A signal ended the command", start_error: "Could not start",
+  script_error: "The script failed", cleanup_error: "Cleanup failed. The job may still be running",
+};
+const temporary = "Temporary file. Copy it to keep it after closing Pi, reloading or changing branches.";
+const notices = { off: "off", enabled: "on completion", pending: "waiting to be delivered", sent: "sent" };
+
+/** @param {Job} x @param {string} [readError] */
+const outputError = (x, readError) => x.fileError ? "Could not save output: " + x.fileError
+  : readError && "Could not read output: " + readError;
+
+const prompts = {
+  bash: ["Stop this command and its processes? y / n", "Stop command group? y/n", "Stop? y/n"],
+  javascript: ["Stop this job and all agents and jobs it started? y / n", "Stop job and all it started? y/n", "Stop job + children? y/n", "Stop? y/n"],
+};
+
+// The cleanup warning is longer than most terminals are wide. Keep it to one
+// clipped row when wrapping would push the jobs or output off the screen.
+/** @param {string} text @param {number} width @param {number} limit */
+function wrap(text, width, limit) {
+  const rows = [""];
+  for (const word of text.split(" ")) {
+    const last = rows[rows.length - 1];
+    if (last && last.length + 1 + word.length > width) rows.push(word);
+    else rows[rows.length - 1] = last ? last + " " + word : word;
+  }
+  return rows.length > limit ? [text] : rows;
+}
+
+// Beyond that, only the explicitly opened info page wraps, prose at words. Don't ellipsize a copyable ID
 // or path, or segment a whole output tail on every resize.
-/** @param {Job} x @param {number} width */
-function info(x, width) {
-  const fields = [x.id];
-  if (x.kind) fields.push("Type: " + (x.kind === "bash" ? "Bash" : "JavaScript"));
-  const parent = x.line?.parent;
-  if (parent) fields.push("Parent: " + parent.id + (parent.invocation ? ` · run ${parent.invocation}` : ""));
-  if (x.deadlineAt) fields.push(`Time limit: ${elapsed(x.deadlineAt - (x.createdAt ?? x.startedAt ?? 0))}`);
-  fields.push("Notice: " + x.wake);
-  if (x.file) fields.push("Output file", x.file);
-  if (x.reason) fields.push("Reason: " + x.reason);
+/** @param {Job} x @param {number} width @param {string} [readError] */
+function info(x, width, readError) {
+  const reason = x.reason && !live(x) ? "Reason: " + reasons[x.reason] : "";
+  const fields = reason ? [reason] : [];
   if (x.exitCode != null) fields.push("Exit code: " + x.exitCode);
   if (x.signal) fields.push("Signal: " + x.signal);
-  for (const error of [x.error, x.fileError]) if (error) fields.push(line(error));
+  for (const error of [x.error, outputError(x, readError)]) if (error) fields.push(line(error));
+  if (x.file) fields.push("Output file", x.file, ...(readError ? [] : [temporary]));
+  fields.push("Job ID: " + x.id);
+  if (x.kind) fields.push("Type: " + (x.kind === "bash" ? "Bash" : "JavaScript"));
+  const parent = x.line?.parent;
+  if (parent) fields.push("Started by: " + (parent.parent ? "" : "main session ") + parent.id + (parent.invocation ? ` · run ${parent.invocation}` : ""));
+  if (x.deadlineAt) fields.push(`Time limit: ${elapsed(x.deadlineAt - (x.createdAt ?? x.startedAt ?? 0))}`);
+  fields.push("Completion notice: " + notices[x.wake]);
   const rows = [], segments = new Intl.Segmenter(undefined, { granularity: "grapheme" });
   for (const field of fields) {
+    if (width >= 12 && (field === reason || field === temporary)) { rows.push(...wrap(field, width, Infinity)); continue; }
     let row = "", used = 0;
     for (const { segment } of segments.segment(printable(stripTerminalSequences(field)).replaceAll("\n", " "))) {
       const n = visibleWidth(segment);
@@ -83,6 +120,7 @@ async function inspect(ctx, c, events) {
     const hint = hints(keys);
     /** @type {Job[]} */ let items = [];
     /** @type {string | undefined} */ let warning;
+    /** @type {string | undefined} */ let readError;
     /** @type {string[] | undefined} */ let lines;
     /** @type {string[]} */ let body = [];
     /** @type {string[] | undefined} */ let infoRows;
@@ -93,7 +131,7 @@ async function inspect(ctx, c, events) {
     let showInfo = false, confirm = false, follow = true, disposed = false;
     /** @type {number | undefined} */ let stamp;
     let truncated = false, saved = 0, length = 0, column = 0, tick = 0, readAt = 0;
-    const current = () => items[index] && c.inspectItem(items[index].id);
+    const current = () => detail ? c.inspectItem(detail) : items[index] && c.inspectItem(items[index].id);
     function invalidate() { lines = infoRows = undefined; cache.clear(); }
     function paint() { lines = undefined; tui.requestRender(); }
     /** @param {string} [id] */
@@ -101,7 +139,7 @@ async function inspect(ctx, c, events) {
       detail = id;
       showInfo = confirm = truncated = false;
       follow = true;
-      stamp = infoRows = undefined;
+      stamp = infoRows = readError = undefined;
       scroll = column = 0;
       body = [];
     }
@@ -111,15 +149,25 @@ async function inspect(ctx, c, events) {
     function update() {
       if (!dirty) return;
       dirty = false;
-      const id = detail ?? items[index]?.id;
+      // Detail needs only the selected record, even when other jobs change.
+      invalidate();
+      const item = detail && c.inspectItem(detail);
+      if (item) {
+        // Drop stale rows (including logs from abandoned branches).
+        items.length = 0;
+        warning = c.warning().warning;
+        if (confirm && !stoppable(item)) confirm = false;
+        return;
+      }
+      list(detail ?? items[index]?.id);
+    }
+    /** @param {string} [id] */
+    function list(id) {
       const snapshot = c.inspectAll();
       warning = snapshot.warning;
       ({ rows: items, count } = group(snapshot.items));
       index = id ? items.findIndex(x => x.id === id) : 0;
       if (index < 0) { index = 0; open(); }
-      const item = current();
-      if (confirm && (!item || !stoppable(item))) confirm = false;
-      invalidate();
     }
     function dispose() {
       if (disposed) return;
@@ -165,7 +213,7 @@ async function inspect(ctx, c, events) {
         }
         /** @param {Job} x @param {boolean} selected */
         function row(x, selected) {
-          const [mark, state] = status(x, theme);
+          const [mark, state] = status(x, theme, compact);
           const label = line(x.label || "") || shortId(x.id) || "Job";
           const prefix = detail ? "" : selected ? theme.fg("accent", "› ") : "  ";
           const name = theme.fg(selected ? "accent" : "text", label);
@@ -174,13 +222,13 @@ async function inspect(ctx, c, events) {
           if (w >= 64 && x.bytes) stats.push(bytes(x.bytes));
           if (w >= 48 && (x.endedAt != null || now)) stats.push(elapsed((x.endedAt ?? now) - (x.startedAt ?? x.createdAt)));
           if (w >= 36 && x.deadlineAt && stoppable(x)) stats.push(elapsed(x.deadlineAt - now + 999) + " left");
-          if (w >= 50 && x.wake !== "off") stats.push(x.wake === "enabled" ? "on exit" : "notice " + x.wake);
+          if (w >= 50 && x.wake !== "off") stats.push(x.wake === "enabled" ? "will notify" : "notice " + x.wake);
           stats.push(state);
           return pair(prefix + mark + badge + " " + (detail ? theme.bold(name) : name), stats.join("  "));
         }
         /** @param {string} s */
         const clip = s => truncateToWidth(s, w, "…");
-        if (warning) rows.push(clip(theme.fg("warning", line(warning))));
+        if (warning) for (const text of wrap(line(warning), w, budget >> 1)) rows.push(clip(theme.fg("warning", text)));
         let help;
         if (!item) {
           const counts = !items.length || w < 20 ? "" : w < 36 ? `  ${count} live` : `  ${count} live · ${items.length - count} finished`;
@@ -196,8 +244,8 @@ async function inspect(ctx, c, events) {
             }
             rows.push(text);
           }
-          if (!items.length) rows.push(clip(theme.fg("muted", "No activity on this branch")));
-          help = !items.length ? "Esc close" : compact ? "↑↓  Enter inspect  Esc close" : "↑↓ select  Enter inspect  Esc close";
+          if (!items.length) rows.push(clip(theme.fg("muted", w < 46 ? "No jobs on this branch" : "No background jobs in this conversation branch")));
+          help = !items.length ? "Esc close" : compact ? "↑↓ Enter open Esc close" : "↑↓ select  Enter open  Esc close";
           if (!compact && items.length > page) {
             const paged = help + "  PgUp/Dn page";
             if (visibleWidth(hint(paged)) <= w) help = paged;
@@ -208,44 +256,51 @@ async function inspect(ctx, c, events) {
             const result = c.read({ id: item.id });
             stamp = version;
             readAt = now;
-            truncated = !!result.truncated;
+            truncated = !!result.truncated && !!result.output;
+            readError = result.outputFileError;
             // Escape sequences can span lines. Strip those first, but process
             // Unicode controls only for rows that actually reach the viewport.
             body = stripTerminalSequences(result.output || "").split("\n");
             if (body.at(-1) === "") body.pop();
           }
           if (!showInfo) {
-            const errors = [item.error, item.fileError];
+            const errors = [item.error, outputError(item, readError)];
             for (const error of errors) if (error) rows.push(clip(theme.fg("error", line(error))));
           }
           if (!showInfo && (truncated || item.incomplete)) {
             const issues = [];
-            if (item.incomplete) issues.push("Output incomplete");
-            if (truncated) issues.push("Truncated · latest output");
-            rows.push(clip(theme.fg("warning", issues.join(" · "))));
+            if (item.incomplete) issues.push("Output is incomplete");
+            if (truncated) issues.push("Showing only the latest output");
+            const notice = issues.join(" · "), more = notice + " · i shows the log path";
+            rows.push(clip(theme.fg("warning", truncated && item.file && visibleWidth(more) <= w ? more : notice)));
           }
           page = Math.max(1, budget - rows.length - 2);
-          const content = showInfo ? (infoRows ??= info(item, w)) : body.length ? body
-            : [live(item) && item.kind === "javascript" ? "Output appears when the program finishes" : "(no output)"];
+          const content = showInfo ? (infoRows ??= info(item, w, readError)) : body.length ? body
+            : [readError ? "Output unavailable" : !live(item) ? "No output"
+              : item.kind === "javascript" ? w < 38 ? "Output appears at the end" : "Output appears when the script finishes" : "No output yet"];
           length = content.length;
           const end = Math.max(0, length - page);
           scroll = follow && !showInfo ? end : Math.min(scroll, end);
-          const mode = showInfo ? "Info" : !live(item) ? "Output" : follow ? "Following" : "Output paused";
+          const empty = !showInfo && !body.length;
+          const mode = showInfo ? "Info" : !live(item) || (empty && follow) ? "Output" : follow ? "Following" : "Following paused";
           const pan = column && !showInfo ? " · col " + (column + 1) : "";
-          rows.push(pair(theme.fg("muted", mode + pan), `${scroll + 1}–${Math.min(length, scroll + page)}/${length}`));
+          rows.push(pair(theme.fg("muted", mode + pan), empty ? "" : `${scroll + 1}–${Math.min(length, scroll + page)}/${length}`));
           for (let i = scroll; i < Math.min(length, scroll + page); i++) {
             const value = outputLine(content[i]);
             rows.push(theme.fg("text", clip(pan ? sliceByColumn(value, column, w, true) : value)));
           }
           const stop = stoppable(item) ? "  x stop" : "";
-          const toggle = live(item) ? follow ? "  f pause output" : "  f follow" : "";
-          const controls = (w >= 68 ? "  ←→ pan" : "") + toggle + stop + "  i info";
+          const toggle = live(item) && !(empty && follow) ? follow ? "  f pause following" : "  f follow" : "";
+          const controls = (w >= 68 && !empty ? "  ←→ pan" : "") + toggle + stop + "  i info";
           const short = "↑↓" + (toggle ? " f" : "") + (stop ? " x" : "") + " i Esc";
-          help = showInfo ? "↑↓ scroll  Esc back" : w >= controls.length + 20 ? "↑↓ scroll" + controls + "  Esc back"
+          help = showInfo ? "↑↓ scroll  Esc back"
+            : empty ? w >= controls.length + 8 ? controls.trimStart() + "  Esc back" : short.slice(3)
+            : w >= controls.length + 20 ? "↑↓ scroll" + controls + "  Esc back"
             : w >= controls.length + 7 ? "↑↓" + controls + "  Esc" : short;
         }
         if (confirm && item) {
-          const prompt = w < 24 ? "Stop? y/n" : w < 42 ? "Stop job tree? y/n" : "Stop job and descendants? y / n";
+          const options = prompts[item.kind === "bash" ? "bash" : "javascript"];
+          const prompt = options.find(s => s.length <= w) ?? "Stop? y/n";
           // Fullscreen widgets can clip the bottom of the editor.
           rows.unshift(clip(theme.fg("warning", prompt)));
         } else rows.push(clip(theme.fg("dim", hint(help))));
@@ -259,7 +314,10 @@ async function inspect(ctx, c, events) {
           if (data === "y" && item && stoppable(item)) c.cancel({ id: item.id });
         } else if (keys.matches(data, "tui.select.cancel")) {
           if (showInfo) { showInfo = false; scroll = saved; }
-          else if (detail) open();
+          else if (detail) {
+            if (!items.length) list(detail);
+            open();
+          }
           else { dispose(); return done(); }
         } else if (item) {
           const delta = keys.matches(data, "tui.select.up") ? -1 : keys.matches(data, "tui.select.down") ? 1

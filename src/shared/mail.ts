@@ -48,7 +48,10 @@ export class Inbox {
   private order = 0;
   readonly bare = new Set<() => void>();
   steering?: () => boolean;
-  wake?: () => void;
+  wake?: (pending: boolean) => void;
+  occupied?: () => void;
+  private visible = false;
+  private pending = 0;
   changed?: () => void;
   closed = false;
 
@@ -77,6 +80,9 @@ export class Inbox {
     if (receipt) source.notice = letter;
     this.accept(letter);
   }
+  private counts(source: Lineage) {
+    return (this.wake || this.occupied) && !source.away;
+  }
   private accept(item: Letter) {
     const { from } = item.message;
     item.recipient = this;
@@ -84,6 +90,7 @@ export class Inbox {
     let index = this.bySender.get(from);
     if (!index) this.bySender.set(from, (index = new Set()));
     index.add(item);
+    if (this.counts(item.source)) this.pending++;
     // A visible letter settles the oldest matching wait. If steering interrupts
     // it instead, the next reader gets a chance at the same letter.
     while (this.readers.size && !item.source.away && this.queued.has(item)) {
@@ -93,11 +100,32 @@ export class Inbox {
       if (!next) break;
       next[0]();
     }
-    if (this.wake && this.first()) this.wake();
+    this.refresh(true);
     this.changed?.();
+  }
+  // Recount in the existing navigation pass, before waiting readers run.
+  navigate(path: Set<string>) {
+    this.pending = 0;
+    for (const { source } of this.queued) {
+      source.away = !!source.anchor && !path.has(source.anchor);
+      if (this.counts(source)) this.pending++;
+    }
+  }
+  // Only the root observes occupancy. A waiting reader may already have
+  // consumed the letter synchronously, without leaving any pending mail.
+  refresh(posted = false) {
+    if (this.closed || !(this.wake || this.occupied)) return;
+    const visible = this.pending > 0;
+    if (this.visible !== visible) {
+      this.visible = visible;
+      this.occupied?.();
+      if (!visible) this.wake?.(false);
+    }
+    if (posted && visible) this.wake?.(true);
   }
   remove(item: Letter, sent = true) {
     if (!this.queued.delete(item)) return;
+    if (this.counts(item.source)) this.pending--;
     const { from } = item.message;
     const index = this.bySender.get(from)!;
     index.delete(item);
@@ -107,11 +135,14 @@ export class Inbox {
       item.receipt(sent);
       release(item.source);
     }
+    this.refresh();
   }
   close() {
     if (this.closed) return;
     this.closed = true;
-    this.wake = undefined;
+    this.wake = this.occupied = undefined;
+    this.pending = 0;
+    this.visible = false;
     for (const item of this.queued) {
       // Only a job's completion travels up the original chain. Ordinary mail
       // and an agent's own delegates belong to this particular invocation.

@@ -1,36 +1,91 @@
 # Browser
 
-**Browser** lets Pi inspect pages, run JavaScript and capture screenshots in your existing tabs. The **Bitter Browser** extension adds an access switch to Chromium’s toolbar. A small helper connects Pi and other local programs to the extension.
+**Browser** lets Pi inspect pages, run JavaScript and capture screenshots in your existing tabs. You control access with a switch in the **Bitter Browser** extension, which connects to Pi through a small helper on your computer.
 
-**Supported systems:** macOS (Apple Silicon and Intel) and Linux. The helper runs on the same computer as the browser. Windows browsers aren’t supported, even if Pi runs in WSL.
+**Works with:** Chrome, Chromium, Brave and Edge on macOS (Apple Silicon and Intel) and Linux. Windows browsers aren’t supported, even if Pi runs in WSL.
 
-## Access and privacy
-
-**While access is on, any program running under your operating system account can control the browser.** It can see tab titles and URLs, open or close tabs and windows, read private pages and act on sites where you’re signed in. Access covers the whole browser profile, not just the current tab. Tab details, page content and screenshots that Pi sends to the model go to your model provider.
-
-Bitter Browser doesn’t run in incognito windows. Chrome can still open one at a requested URL without returning the window’s details to the extension.
-
-Choose a duration or **Indefinitely**. Access stays on across browser restarts until the deadline or until you switch it off. Turning it off disconnects clients and detaches the debugger. It can’t undo commands or stop JavaScript already running on a page.
-
-Bitter Browser uses four Chromium permissions: `tabs` to read tab details such as titles and URLs, `debugger` to inspect and control pages, `nativeMessaging` to communicate with the helper and `storage` to remember when access expires. Chrome’s [permission warning](https://developer.chrome.com/docs/extensions/reference/permissions-list) for `tabs` reads “Read your browsing history.” Bitter Browser doesn’t request the `history` permission.
+[Install](#installing-bitter-browser) · [Control access](#access-and-privacy) · [Troubleshoot](#registration-and-troubleshooting) · [Use in Pi](#using-browser-in-pi) · [Update or remove](#updating-and-removing)
 
 <a id="installing-bitter-browser-on-linux"></a>
 
 ## Installing Bitter Browser
 
-On the computer where you browse, open Chrome, Chromium, Brave or Edge once. In interactive Pi with Browser loaded, run `/browser`.
+Do this on the computer where you browse. **Installing doesn’t turn on access.** Read [what access allows](#access-and-privacy) before step 5.
 
-Without Pi on that computer, run [`bitter-pi browser`](../README.md#desktop-setup) in a terminal. Both commands install or update the helper and extension in `~/.local/share/bitter-browser` and register the helper with the browsers they find. Neither command loads the extension or turns on access.
+1. Open the browser you want to use at least once.
+2. In interactive Pi on that computer, with Browser loaded, run **`/browser`**. No Pi there? With Node.js 24 or later and Git, run this in a terminal instead:
 
-1. Open `chrome://extensions` (`brave://extensions` or `edge://extensions`) and enable **Developer mode**.
-2. Select **Load unpacked** and choose the **extension** folder printed by setup. On macOS, press Shift+Command+G to enter the path.
-3. Open **Bitter Browser** from the extensions menu, choose a duration and turn access on. You can pin Bitter Browser to the toolbar. A green dot means access is on. A red dot means it’s off.
+   ```sh
+   npx --allow-git=root github:zenworr/bitter-pi browser
+   ```
 
-If Pi runs on another computer, [forward Browser over SSH](connect.md) from the desktop. Over SSH, `/browser` prints the desktop commands instead of configuring the remote machine. An explicit `--dir` always selects a directory on the machine running the command.
+   Either command installs or updates the files in `~/.local/share/bitter-browser`, registers the helper and prints the folder to load.
+3. In the browser’s address bar, open `chrome://extensions` (`brave://extensions` or `edge://extensions`). Turn on **Developer mode**.
+4. Select **Load unpacked** and choose the printed **extension** folder. On macOS, press Shift+Command+G in the folder picker to enter the path.
+5. Open **Bitter Browser** from the browser’s extensions menu. Choose a duration under **Allow access for**, then turn on **Browser access**.
 
-### Registration and troubleshooting
+Pin Bitter Browser to the toolbar to keep the switch handy. A green dot on its icon means access is on. A red dot means it’s off.
 
-The helper requires `/usr/bin/python3` (Python 3.9 or later). On macOS, install Apple’s Command Line Tools if prompted. On Linux, install Python 3 with your distribution’s package manager if it’s missing.
+**Pi on another computer?** Follow the steps above where you browse, then [connect over SSH](connect.md) from a terminal there. In Pi over SSH, `/browser` prints the desktop commands instead of configuring the remote machine.
+
+## Access and privacy
+
+**While access is on, any program running under your operating system account can control the browser.** If you [forward Browser over SSH](connect.md), programs in the remote account can too.
+
+- **What they can do:** See tab titles and URLs, open or close tabs and windows, read private pages and act on sites where you’re signed in.
+- **What’s covered:** The whole browser profile, not just the current tab. Bitter Browser doesn’t run in incognito windows. Chrome can still open one at a requested URL without returning the window’s details to the extension.
+- **What can leave your computer:** Pi can send tab details, page content and screenshots to your model provider. They may also stay in chat history.
+
+### Turning access on and off
+
+Use the **Browser access** switch in the Bitter Browser popup.
+
+- **Turn on:** Choose a duration or **Indefinitely** first. Access stays on, even after a browser restart, until the time runs out or you switch it off.
+- **Change the duration:** Turn access off, choose a new duration and turn it back on.
+- **Turn off:** This disconnects every agent and program using Bitter Browser and asks Chrome to detach the debugger. It can’t undo commands or stop JavaScript already running on a page.
+
+While a program is controlling a page, Chrome can show a debugging bar at the top of the window. Clicking **Cancel** there also turns access off for the entire profile and everyone connected.
+
+If the popup says **Off for now** because the browser couldn’t save the setting, turn off Bitter Browser on the browser’s [extensions page](#installing-bitter-browser). Otherwise access may turn back on.
+
+### Connected agents
+
+Open the Bitter Browser popup while access is on. Each row shows one connected agent and its latest activity. Hover over the name for counts by request type and short, random labels for the session and run. These aren’t Pi session IDs.
+
+- **Requests** count attempts, including failed ones, but not `ping`. A screenshot request counts once, and a stream doesn’t add a request for each frame. Counts reset when the last connection in a row closes.
+- **Idle** means no tracked request has been active for two seconds. Scripts or streams can still be running. An open event subscription shows **Listening** instead. A brief connection may end before the list refreshes.
+- **Disconnect** closes that row’s current connections. It can’t undo actions already sent, and the agent can reconnect. To stop everyone, turn **Browser access** off.
+- **Names aren’t verified.** Pi sends the helper a display name, project folder name, short hostname and random identifiers, including over forwarded connections. Older clients can appear as separate **Unknown client** rows.
+- **The list keeps no history.** It shows categories of action, not typed text, screenshots or page content.
+
+### Extension permissions
+
+| Permission | Used to |
+| --- | --- |
+| `tabs` | Read tab details such as titles and URLs |
+| `debugger` | Inspect and control pages |
+| `nativeMessaging` | Communicate with the helper |
+| `storage` | Remember when access expires |
+
+Chrome’s [permission warning](https://developer.chrome.com/docs/extensions/reference/permissions-list) for `tabs` reads “Read your browsing history.” Bitter Browser doesn’t request the `history` permission.
+
+## Registration and troubleshooting
+
+### Checking the connection
+
+With **Browser access** on, run this in a terminal on the computer where you browse. It doesn’t read any tabs:
+
+```sh
+~/.local/share/bitter-browser/bitter-browser test
+```
+
+`Connected` means the helper can reach the extension. If it can’t connect or **Browser access** won’t stay on:
+
+- **Another profile may be using the connection.** Only one browser profile per operating system account can use the default socket at a time. Open the Bitter Browser popup in any other browser profile using it and turn access off there.
+- **Python may be missing.** The helper requires `/usr/bin/python3` (Python 3.9 or later). On macOS, install Apple’s Command Line Tools if prompted. On Linux, install Python 3 with your distribution’s package manager.
+- **The helper may not be registered.** Check for `NativeMessagingHosts/org.bitter_browser.host.json` in the browser’s [registration directory](#registration-directories). For Brave on macOS, look under `Google/Chrome`, not `BraveSoftware/Brave-Browser`.
+
+### Registration directories
 
 Setup finds the stable browsers you’ve opened and registers the helper in these directories. On Linux, `$XDG_CONFIG_HOME` replaces `~/.config` when set.
 
@@ -41,27 +96,28 @@ Setup finds the stable browsers you’ve opened and registers the helper in thes
 | Brave | `Google/Chrome` | `BraveSoftware/Brave-Browser` |
 | Microsoft Edge | `Microsoft Edge` | `microsoft-edge` |
 
-Without Node.js, extract the [Browser release archive](https://github.com/zenworr/bitter-pi/releases/latest) to a permanent location. From there run `src/browser/bitter-browser register "PATH"` with the registration directory above, then load `src/browser/extension` as described above.
+If a browser is already registered to use another installed copy of the helper, setup leaves it alone. Update that copy at its original location. To switch from a previous Bitter Browser installation, remove its extension and its registration as described [below](#updating-and-removing), then repeat setup and load the printed folder.
 
-For a custom Chrome, Chromium or Edge directory, open `chrome://version` (`edge://version` in Edge). Use the parent of **Profile Path**, leaving off the last component (usually `Default` or `Profile 1`). Run `/browser --dir /full/path to/user data` in Pi or `bitter-pi browser --dir "/full/path to/user data"` in a shell.
+### Custom browser directories
 
-For Brave, open it once with its default profile location, then run setup without `--dir`. Even with a custom profile, Brave uses the registration directory in the table. On macOS, setup detects Brave under `BraveSoftware/Brave-Browser` and registers it under `Google/Chrome`.
+**Chrome, Chromium or Edge:** Open `chrome://version` (`edge://version` in Edge) in that browser’s address bar. Use the parent of **Profile Path**, leaving off the last component (usually `Default` or `Profile 1`). Run `/browser --dir /full/path to/user data` in Pi or [`bitter-pi browser --dir "/full/path to/user data"`](setup.md#running-bitter-pi-commands) in a shell. With `--dir`, setup always uses a directory on the machine running the command.
 
-If a registration points to another installed helper, setup leaves it alone. Update that copy at its original location. To switch from a previous Bitter Browser installation, remove its extension and its registration as described [below](#updating-and-removing), then repeat setup and load the printed folder.
+**Brave:** Open it once with its default profile location, then run setup without `--dir`. Even with a custom profile, Brave uses the registration directory in the table. On macOS, setup detects Brave under `BraveSoftware/Brave-Browser` and registers it under `Google/Chrome`.
 
-To check the local connection without reading any tabs, run:
+### Installing without Node.js
 
-```sh
-~/.local/share/bitter-browser/bitter-browser test
-```
+1. Extract the [Browser release archive](https://github.com/zenworr/bitter-pi/releases/latest) to a permanent location. It creates a `bitter-browser-VERSION` folder.
+2. If you use Brave on macOS without Chrome, create the registration directory if it doesn’t exist: `mkdir -p ~/Library/"Application Support"/Google/Chrome`.
+3. In a terminal, go to the extracted folder and run `src/browser/bitter-browser register "PATH"` with the full path to the [registration directory](#registration-directories).
+4. [Load](#installing-bitter-browser) `src/browser/extension` from that folder in the browser.
 
-`Connected` means the helper can reach the extension. Only one browser profile per operating system account can use the default socket at a time. If the switch won’t stay on, turn off Bitter Browser in any other profile using it. Check for `NativeMessagingHosts/org.bitter_browser.host.json` in the registration directory. For Brave on macOS, look under `Google/Chrome`, not `BraveSoftware/Brave-Browser`.
+To update, follow [these steps](#updating-without-nodejs) instead of moving or renaming the folder.
 
 ## Using Browser in Pi
 
 Browser is included in Bitter Pi. If you [load selected extensions](../README.md#loading-selected-extensions), include `extensions/browser.ts`. Disabling Browser in Pi doesn’t turn off access for other programs.
 
-The model can call `browser` directly when [Code Mode](../README.md#enabling-code-mode) is off. In Code Mode, `await api('browser')` describes the tool and `await tools.browser({ method: 'ping' })` checks the connection.
+The model can call `browser` directly when [Code Mode](setup.md#enabling-code-mode) is off. In Code Mode, `await api('browser')` describes the tool and `await tools.browser({ method: 'ping' })` checks the connection.
 
 Pi connects on the first command that needs the browser and reuses the connection across turns in the same run, including queued follow-ups. Subagents and JavaScript jobs use their own connections.
 
@@ -92,7 +148,7 @@ await tools.browser({ method: 'Runtime.evaluate', tabId: 7, params: { expression
 The first CDP command attaches the debugger. Commands can run concurrently on the same tab. Clients share the attachment, so enabling a domain or detaching affects everyone using that target. Chromium determines which [domains and targets](https://developer.chrome.com/docs/extensions/reference/api/debugger#restricted_domains) are available.
 
 - `debugger.events` attaches if needed and subscribes to events from the target and its child sessions. Subscribing doesn’t enable CDP domains. Network events, for instance, require `Network.enable`.
-- `debugger.detach` detaches all clients from the target and ends their subscriptions. Otherwise, Bitter Browser releases the debugger when the last connection using that target closes.
+- `debugger.detach` detaches all clients from the target and ends their subscriptions. Otherwise, Bitter Browser asks Chrome to detach when the last connection using that target closes.
 - `ping` returns `"connected"` without inspecting tabs.
 
 ### Results and events
@@ -101,9 +157,9 @@ Code Mode receives JavaScript values. `Page.captureScreenshot` returns an image 
 
 Direct calls automatically return a file path for JSON results over Pi’s output limit (50 KiB in Pi 1.10). Code Mode can process the whole value in JavaScript before applying its own output limit.
 
-In Pi, `debugger.events` returns a target identifier and the `path` to a live JSONL file. All subscriptions on the connection share this file. `debugger.onDetach` means the debugger detached from a target. If the connection breaks, Pi records `debugger.onDisconnect`. Reconnecting doesn’t restore subscriptions or replay events.
+In Pi, `debugger.events` returns a target identifier and the `path` to a live JSONL file. All subscriptions on the connection share this file. `debugger.onDetach` means the debugger detached from a target. If the connection breaks, Pi records `debugger.onDisconnect`. If Pi can’t write an event or disconnection to the file, the next subscription reports the error and later ones use a new file. Reconnecting doesn’t restore subscriptions or replay events.
 
-When a run ends or you cancel it, Browser closes the connection and deletes its result and event files. This happens before manual or end-of-run compaction. Automatic compaction between turns in the same run keeps the connection and files. If Pi starts another run to retry or continue, it connects again on demand. Text already in the conversation or saved in a job log remains there.
+When a run ends or you cancel it, Browser closes the connection and deletes its result and event files. This happens before manual or end-of-run compaction. Debugger settings and child sessions may not survive detachment. Automatic compaction between turns in the same run keeps the connection and files. If Pi starts another run to retry or continue, it connects again on demand. This doesn’t delete conversation history, job logs or separate files Pi’s Code Mode saves for displayed images and long text output.
 
 Pi runs extension callbacks in load order. If you load extensions individually, put Browser before Agents and Jobs. Otherwise, in print and JSON modes, Browser can keep recording events while Pi waits for subagents.
 
@@ -120,6 +176,8 @@ Use [Connect](connect.md) for remote Pi. For a manual forward, set `BITTER_BROWS
 
 Send and receive one JSON object per line. Include a unique JavaScript-safe integer `id` with each [command](#commands). For example, `{"id":1,"method":"ping"}` returns `{"id":1,"result":"connected"}`.
 
+The first request on a connection can include a top-level `client: { id, session?, name?, project?, host? }` for the live list. Use a random lowercase UUIDv4 per run, shared by its connections, and an optional random eight-character lowercase hex session alias. These labels are only for display and don’t grant access. Omit private details and paths.
+
 Replies arrive as `{ id, result }` or `{ id, error: { message } }`, possibly out of order. JavaScript exceptions reported in a successful CDP result remain part of that result. Malformed requests can produce an error without an ID and close the connection.
 
 `debugger.events` returns the target identifier and streams events on the same connection. Events carry `method`, optional `params` and a target identifier instead of a request ID. `schema`, `file`, `timeoutMs` and event files are Pi features.
@@ -128,8 +186,32 @@ Keep each request line within 1 MiB. Native messages, including routing metadata
 
 ## Updating and removing
 
-After [updating Bitter Pi](../README.md#updating-and-removing), restart Pi (not just `/reload`) and run `/browser` again. On a standalone desktop, repeat `bitter-pi browser` with the updated package. Use the same `--dir` if you specified one. Click **Reload** for Bitter Browser in `chrome://extensions`. Keep the same extension directory: Chromium uses the path to identify it.
+### Updating
 
-To uninstall Bitter Browser, remove it from `chrome://extensions`. Delete `NativeMessagingHosts/org.bitter_browser.host.json` from the [registration directory](#installing-bitter-browser) when no other profile uses it. On macOS, keep the file under `Google/Chrome` if you still use Bitter Browser in Chrome or Brave.
+1. [Update Bitter Pi](setup.md#updating), then restart Pi (not just `/reload`).
+2. On the computer where you browse, run `/browser` again. Without Pi there, repeat the [`npx` command](#installing-bitter-browser) in a terminal. Use the same `--dir` if you specified one.
+3. Open `chrome://extensions` in the browser and click **Reload** for Bitter Browser.
 
-When no browser uses the helper, delete `~/.local/share/bitter-browser`. To disable the tool in Pi as well, use `pi config`.
+Keep the same extension directory: Chromium uses the path to identify it.
+
+### Updating without Node.js
+
+If you [installed from the release archive](#installing-without-nodejs), update that copy. `/browser` and the `npx` command leave it unchanged while it’s registered.
+
+1. Extract the new archive to a temporary location.
+2. Copy its files over the original installation. Keep the original folder’s path, even if its name contains an older version:
+
+   ```sh
+   cp -R "/path/to/new/bitter-browser-VERSION/src/browser/." "/path/to/original/bitter-browser-VERSION/src/browser/"
+   ```
+
+   This replaces the `bitter-browser` helper and the contents of the `extension` folder beside it, and adds any new files.
+3. Open `chrome://extensions` in the browser and click **Reload** for Bitter Browser. You don’t need to register or load it again.
+
+### Removing
+
+1. Open `chrome://extensions` in the browser and remove Bitter Browser.
+2. On the same computer, delete `NativeMessagingHosts/org.bitter_browser.host.json` from the [registration directory](#registration-directories) when no other profile uses it. On macOS, keep the file under `Google/Chrome` if you still use Bitter Browser in Chrome or Brave.
+3. When no browser uses the helper, delete `~/.local/share/bitter-browser` too.
+
+To disable the tool in Pi as well, run `pi config` in a terminal on the computer running Pi.

@@ -20,6 +20,7 @@ const commands = {
 /** Files in the installed copy and where the package has them. npm leaves out the AppDir's links. */
 function sources() {
   const files = globSync(['AppRun', '*.py', '*.desktop'], { cwd: packaged }).map(name => [name, join(packaged, name)]);
+  files.push(['bitter-pi.svg', join(root, 'src/browser/extension/bitter-pi.svg')]);
   for (const [folder, from] of [['icons', 'src/browser/extension/icons'], ['atspi', 'src/computer/reference/atspi']]) {
     for (const name of readdirSync(join(root, from))) files.push([join(folder, name), join(root, from, name)]);
   }
@@ -38,6 +39,7 @@ async function install(app, installed, files, source, lock) {
     }
     chmodSync(join(next, 'AppRun'), 0o755);
     writeFileSync(join(next, 'bitter-pi-source'), source);
+    writeFileSync(join(next, 'VERSION'), JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).version);
     if (await running(lock)) return false;
     replace(app, stage, installed);
     return true;
@@ -80,13 +82,13 @@ async function problems() {
       const [command, packages] = commands[/** @type {keyof typeof commands} */ (id)];
       // Image-based systems such as Silverblue and Bazzite have dnf but can't install with it.
       const image = existsSync('/run/ostree-booted');
-      lines.push(`Install with: sudo ${image ? 'rpm-ostree install' : command} ${packages}${image ? '\nThen restart the computer.' : ''}`);
+      lines.push(`Install with:\n\nsudo ${image ? 'rpm-ostree install' : command} ${packages}${image ? '\n\nThen restart the computer.' : ''}`);
     } else {
       lines.push('Install PyGObject, GTK 4, the GStreamer base plugins and PipeWire’s GStreamer plugin, with their introspection data.');
     }
   }
-  if (outdated.length) lines.push(`Needs ${outdated.join(' and ')}. This usually takes a newer release of your distribution.`);
-  return lines.join('\n');
+  if (outdated.length) lines.push(`Needs ${outdated.join(' and ')}. You may need to upgrade your Linux distribution.`);
+  return lines.join('\n\n');
 }
 
 /**
@@ -105,8 +107,8 @@ export async function linuxSetup(action) {
   const installed = installedSource(app);
 
   if (action === 'uninstall') {
-    if (!installed) return 'Bitter Computer isn’t installed.';
-    if (busy) throw Error('Quit Bitter Computer, then uninstall again.');
+    if (!installed) return 'Bitter Pi couldn’t find its copy of Bitter Computer. Saved access hasn’t changed.';
+    if (busy) throw Error('Choose Quit in Bitter Computer, then run the uninstall command again.');
     rmSync(join(state, 'grant'), { force: true });
     const id = 'io.github.zenworr.BitterComputer';
     const entry = join(data, `applications/${id}.desktop`);
@@ -119,15 +121,16 @@ export async function linuxSetup(action) {
     }
     // Last, so that a failed uninstall can be repeated.
     rmSync(app, { recursive: true });
-    return 'Bitter Computer is uninstalled. Packages from your distribution stay installed.';
+    return 'Removed Bitter Computer and cleared saved desktop access for this account. System packages are still installed.';
   }
 
   const files = sources();
   const source = digest(files);
   const current = installed === source;
-  if (!current && !busy) {
+  const preflight = !current && !busy;
+  if (preflight) {
     const found = await problems();
-    if (found) throw Error(`Bitter Computer can’t open here.\n${found}`);
+    if (found) throw Error(`Bitter Computer can’t start yet. Fix the issues below, then run this command again.\n\n${found}`);
     busy = !await install(app, installed, files, source, lock);
   }
   const env = { ...process.env };
@@ -146,9 +149,27 @@ export async function linuxSetup(action) {
     child.stdout?.destroy();
     child.unref();
     if (outcome !== 0) throw Error(`Bitter Computer stopped while opening (${outcome}).\n${readFileSync(join(temp, 'errors'), 'utf8').trim().slice(-4000)}`);
+  } catch (error) {
+    // Dependencies may have changed since installation. Diagnose without launching twice.
+    if (!preflight && error instanceof Error) {
+      const found = await problems().catch(() => '');
+      if (found) error.message += '\n\n' + found;
+    }
+    throw error;
   } finally {
     rmSync(temp, { recursive: true });
   }
-  if (!current && busy) return 'Bitter Computer is open, but an update is waiting. Choose Quit in the app, then run this command again to update.';
-  return `Bitter Computer is ${current ? '' : installed ? 'updated and ' : 'installed and '}open. Its window shows whether access is on.`;
+  const request = 'Asked Bitter Computer to show its window.';
+  if (!current && busy) return `${request}\nTo ${installed ? 'update it' : 'install the copy bundled with Bitter Pi'}, choose Quit in the app and run this command again.`;
+  if (current || installed) return `${current ? '' : 'Updated. '}${request}\nCheck Desktop access in the app to see whether sharing is on.`;
+  return `Installed. ${request}
+
+1. To share your desktop, choose a duration in Bitter Computer
+   and turn on Desktop access.
+
+2. KDE or GNOME may then ask which screens to share.
+   They may also ask whether to allow mouse and keyboard control.
+
+Only shared screens appear in screenshots.
+Agents may still control apps on other screens.`;
 }

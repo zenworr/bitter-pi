@@ -32,29 +32,33 @@ function setup(t, ms) {
 test('History keeps script and direct exports separate when the script ID contains slashes', async (t) => {
   const ctx = { sessionManager: SessionManager.inMemory() };
   ctx.sessionManager.appendMessage(user('message'));
-  let current;
+  let current, owner;
   const handlers = {};
   history({
+    getAllTools: () => [{ name: 'codemode', exposure: 'model-only', reachesTools() {},
+      parameters: { type: 'object', required: ['code'], properties: { code: { type: 'string' } } } }],
     on(name, fn) { (handlers[name] ??= []).push(fn); },
     events: { emit(name, request) {
       assert.equal(name, 'bitter-pi:history');
-      current = request.source.current;
+      ({ current, owner } = request.source);
       request.joined = true;
     } },
   });
   const emit = async (name, event = {}) => {
-    for (const fn of handlers[name]) await fn(event, ctx);
+    for (const fn of handlers[name] ?? []) await fn(event, ctx);
   };
   t.after(() => emit('session_shutdown'));
   await emit('session_start');
   const code = { toolName: 'codemode', toolCallId: 'outer/code' };
   await emit('tool_execution_start', code);
   const direct = await current('', ctx);
-  const nested = await current(code.toolCallId, ctx);
+  const nested = await current(owner(code.toolCallId), ctx);
   await emit('tool_execution_end', code);
   await missing(nested.path);
   await access(direct.path);
   await emit('agent_end');
+  await access(direct.path);
+  await emit('agent_settled', { aborted: true });
   await missing(direct.path);
 });
 
@@ -117,7 +121,7 @@ test('a single factual availability note without tool recipes', async (t) => {
   const prompt = f.session.systemPrompt + JSON.stringify(sent);
   assert.equal(prompt.match(/The history tool includes messages and tool results from before compaction/g)?.length, 1);
   assert.match(text, /oldest first/);
-  assert.match(prompt, /path returned by history expires/);
+  assert.match(text, /Path expires at run end.*transcript expires at script end/);
   assert.match(text, /Read-only JSONL/);
   assert.match(text, /compaction.*native.*text.*tokensBefore/);
   assert.doesNotMatch(text, /\b(?:python|jq|node|rg|bash)\b/i);
@@ -528,4 +532,49 @@ test('idle expiry forces a fresh walk without expiring an active file', async (t
   };
   await start();
   assert(visits > 0);
+});
+
+test('direct history stays readable through automatic retry, then expires at settlement', async t => {
+  const requests = [];
+  const f = await fixture(sm => sm.appendMessage(user('before-cut')), [], {
+    respond(ctx) {
+      requests.push(ctx.messages);
+      if (requests.length === 1) return assistant([{ type: 'toolCall', id: 'h', name: 'history', arguments: {} }]);
+      if (requests.length === 2) return { ...assistant([]), stopReason: 'error', errorMessage: '529 overloaded' };
+      if (requests.length === 3) {
+        const receipt = ctx.messages.find(m => m.role === 'toolResult');
+        const { path } = JSON.parse(receipt.content[0].text);
+        return assistant([{ type: 'toolCall', id: 'r', name: 'read', arguments: { path } }]);
+      }
+    },
+  });
+  t.after(f.close);
+  await f.session.prompt('retry');
+  assert.equal(requests.length, 4);
+  const [receipt, result] = f.session.messages.filter(m => m.role === 'toolResult');
+  assert.match(result.content[0].text, /before-cut/);
+  await missing(JSON.parse(receipt.content[0].text).path);
+});
+
+test('a namesake SDK tool gets no transcript reminder or History lifetime restrictions', async t => {
+  let checkParallel = false;
+  const f = await fixture(sm => sm.appendMessage(user('old')), [], {
+    respond() {
+      if (!checkParallel) return;
+      checkParallel = false;
+      return assistant([
+        { type: 'toolCall', id: '', name: 'codemode', arguments: { code: 'return 1' } },
+        { type: 'toolCall', id: 'parcel', name: 'history', arguments: {} },
+      ]);
+    },
+    customTools: [{ name: 'history', label: 'Parcel', description: 'Parcel tracking',
+      parameters: { type: 'object', properties: {} }, execute: async () => ({ content: [] }) }],
+  });
+  t.after(f.close);
+  const { text, sent } = await f.run("return await api('history')");
+  assert.match(text, /Parcel tracking/);
+  assert.doesNotMatch(JSON.stringify(sent), /The history tool includes/);
+  checkParallel = true;
+  await f.session.prompt('track');
+  assert.equal(f.session.messages.find(m => m.toolCallId === 'parcel').isError, false);
 });

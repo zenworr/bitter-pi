@@ -1,159 +1,204 @@
-# ![Bitter Pi](src/browser/extension/bitter-pi.svg)
+# <img src="src/browser/extension/bitter-pi.svg" alt="Bitter Pi" width="360">
 
-Bitter Pi lets you keep talking to the [Pi coding agent](https://pi.dev) while subagents and background jobs run. A completion notice can wake an idle conversation. Pi can also look up earlier tool results, search saved conversations across projects and work in your browser or on your desktop.
+Bitter Pi adds [extensions](#extensions) to the [Pi coding agent](https://pi.dev) for subagents, background jobs, conversation history, context management and browser or desktop control.
 
-Each extension works on its own. [Try them for one session](#installation) or [choose which ones to load](#loading-selected-extensions).
+![The /agents view showing running, queued and finished tasks, including two nested agents](screenshots/agents.png)
 
-## Extensions
+*The `/agents` view in Pi. Screenshots use sample projects and data.*
 
-| Extension | Description |
-| --- | --- |
-| [Agents](docs/agents.md) | Run subagents with their own models, tools and conversations. |
-| [Jobs](docs/jobs.md) | Run Bash commands and JavaScript programs in the background. |
-| [History](docs/context.md#history) | Export messages and tool results from the current branch, including those Pi has summarized to free up context. |
-| [Archive](docs/archive.md) | Export saved Pi, Claude Code, Codex and OpenCode conversations across projects. See [privacy and exclusions](docs/archive.md#privacy). |
-| [Session](docs/context.md#session) | Track context usage, tokens and costs, and let the model ask Pi to condense earlier messages. |
-| [Checkpoints](docs/context.md#checkpoints) | Let OpenAI or Anthropic condense earlier messages in the provider’s own format when available. |
-| [Store](docs/context.md#store) | List the keys and sizes of values saved in Pi’s [Code Mode](#enabling-code-mode). |
-| [System](docs/system.md) | Replace Pi’s default system prompt with instructions based on the active tools. |
-| [Browser](docs/browser.md) | Inspect pages, run JavaScript and capture screenshots in your browser. |
-| [Computer](docs/computer.md) | See and operate your Wayland desktop or Mac (experimental). |
-
-Building a Pi extension? [Subscribe to Bitter Pi events](docs/events.md) to follow subagents and jobs, check whether a session is busy or react to a saved checkpoint.
+<a id="requirements"></a>
 
 ## Installation
 
-Requires Pi 1.10 or later, Node.js 24 or later and Git. The extensions need no additional Node.js packages at runtime.
+You need **Pi 1.10 or later**, **Node.js 24 or later** and **Git**. No additional Node.js packages are required at runtime.
 
-Try Bitter Pi for one session without adding it to your settings:
-
-```sh
-pi -e git:github.com/zenworr/bitter-pi
-```
-
-For example, ask Pi to run your tests as a background job and notify you when they finish. Open `/jobs` to follow the output.
-
-Exit the trial before installing all extensions for future sessions:
+In a terminal, run:
 
 ```sh
 pi install git:github.com/zenworr/bitter-pi
 ```
 
-Use `pi config` to choose which extensions to load, then start `pi` without `-e`. For later changes, run `/reload`. **Reloading stops running subagents and jobs and clears job logs.**
+**Before you start Pi**, [exclude private conversations from Archive](docs/archive.md#exclusions). The model can use Archive to search saved conversations across projects.
 
-### Desktop setup
+Start `pi` to load all extensions, or run `pi config` first to [choose which ones to load](#loading-selected-extensions).
 
-Bitter Pi includes the desktop helpers. Installing or loading Pi doesn't start them or grant access. In interactive Pi on the desktop, type the command for the access you want:
-
-| Command | What happens |
-| --- | --- |
-| [`/computer`](docs/computer.md) | Opens Bitter Computer. Choose a duration and turn on desktop access. Linux requires Wayland; macOS support is experimental. |
-| [`/browser`](docs/browser.md#installing-bitter-browser) | Registers the Browser helper for supported Chromium browsers. Follow the instructions to load the extension and turn on browser access. |
-
-**If Pi runs elsewhere**, run these commands in a terminal **on the desktop**. You need Node.js 24 or later and Git there, but not Pi. Replace `dev` with your SSH destination. For example, to share only Computer:
+<details>
+<summary>Try Bitter Pi for one session instead</summary>
 
 ```sh
-npx --allow-git=root github:zenworr/bitter-pi computer
-npx --allow-git=root github:zenworr/bitter-pi connect dev computer
+pi -e git:github.com/zenworr/bitter-pi
 ```
 
-For Browser, replace `computer` with `browser` in both commands. Leave the second command running. [Remote setup](docs/connect.md) explains how to share both, disconnect and handle a remote machine that already has a helper.
+Subagents and JavaScript jobs load extensions from Pi’s settings, not the parent session’s `-e` flags. Exit the trial before installing, then start `pi` without `-e`.
 
-Anyone who can reach a forwarded socket can use that access while it’s on. Connect only to a machine and account you trust.
+Sessions saved during a trial can still need [Checkpoints](docs/context.md#switching-models) to read earlier history.
 
-The `bitter-pi` commands in the guides are also available as `node bin/bitter-pi.mjs` from a checkout or `npx --allow-git=root github:zenworr/bitter-pi` without one.
+</details>
 
-### Updating and removing
+<a id="usage"></a><a id="agents-and-jobs"></a>
 
-**Removing Bitter Pi or disabling Checkpoints affects sessions with [encrypted OpenAI checkpoints](docs/context.md#switching-models).** If you reopen one without Checkpoints, Pi sees only a placeholder for the earlier history stored in the checkpoint. This also applies to sessions saved during a trial.
+## First steps in Pi
 
-- Update just Bitter Pi: `pi update git:github.com/zenworr/bitter-pi`
-- After an update, restart Pi (not just `/reload`) and run `/computer` or `/browser` again to refresh the desktop copy.
-- To remove desktop helpers, quit [Computer](docs/computer.md#updating-and-removing) and run `/computer uninstall`, or [remove Browser](docs/browser.md#updating-and-removing).
-- Remove Bitter Pi: `pi remove git:github.com/zenworr/bitter-pi`
+- **Subagents:** Ask Pi to delegate work, or open [`/agents`](docs/agents.md#usage), press **Tab** for **Profiles** and open a profile with **Enter**. Choose **Start agent** and enter a task.
+- **Background jobs:** Ask Pi to run a command in the background and notify you when it finishes. In [`/jobs`](docs/jobs.md#usage), press **Enter** to see a job’s output. To stop it, press **x** then **y**.
+- **Browser or desktop control:** [Set up the helper](#desktop-setup) on the computer you want Pi to use. Access is off by default.
 
-### Enabling Code Mode
+You can keep working while subagents and jobs run. A completion notice can wake an idle conversation.
 
-Pi’s Code Mode lets the model call tools from JavaScript and return just the results it needs. JavaScript jobs and Store require it. To enable it for one session, run `pi --tools +codemode`.
+**Closing Pi, switching sessions or using `/reload`** stops that work and clears job logs.
 
-To enable it by default, add `"+codemode"` to the `defaultTools` array in `~/.pi/agent/settings.json`:
+![Pi’s /jobs view lists live and finished background jobs](screenshots/jobs.png)
 
-```json
-{ "defaultTools": ["+codemode"] }
-```
+<details>
+<summary>Agent messages, conversations, profiles and settings</summary>
 
-If `defaultTools` is intentionally empty (`[]`), use `["codemode"]` instead. `["+codemode"]` also enables Pi’s default tools.
+**In the conversation**, Pi shows what agents are working on and the messages they send back.
+
+![Two subagents report on offline maps and walking directions while browser tests run](screenshots/hero-live.png)
+
+**In `/agents`**, open a run and press **c** to read its conversation, including tool calls and results.
+
+![An agent investigating walking routes that include stairs](screenshots/agent-conversation-live.png)
+
+**Profiles** lists the agents you can launch. This example includes custom profiles for a mapping project.
+
+![The Profiles tab with the reviewer selected](screenshots/agents-profiles.png)
+
+**Settings** shows which configuration files apply. This project allows four agents to run at a time.
+
+![The read-only Settings tab with a project limit of four concurrent agents](screenshots/agents-settings.png)
+
+</details>
+
+<details>
+<summary>Live job output</summary>
+
+Select a job in `/jobs` and press **Enter** to follow its output. Press **f** to pause following without stopping the job.
+
+![The log of a running browser test suite with keyboard controls](screenshots/job-output.png)
+
+</details>
+
+<a id="browser"></a>
+
+## Desktop setup
+
+- **[Browser](docs/browser.md#registration-and-troubleshooting):** Chrome, Chromium, Brave or Edge on Linux or macOS with Python 3.9 or later.
+- **[Computer](docs/computer.md#open-bitter-computer):** KDE Plasma or GNOME on Wayland with Python 3.13 or later, or macOS 14 or later with Apple’s Command Line Tools.
+
+**Who gets access?** While the switch is on, other programs under your account can control your [browser profile](docs/browser.md#access-and-privacy) or [desktop](docs/computer.md#access-and-privacy). If you forward access, programs running under your remote account can use it too.
+
+If Pi can run shell commands in your desktop session, **ask it to [set up the helper](docs/setup.md#without-pi-on-the-desktop)**. You still load the browser extension, approve any system permissions and turn on access yourself. If Pi runs elsewhere, [connect over SSH](docs/connect.md).
+
+Or use a shortcut in Pi on the desktop:
+
+- [`/browser`](docs/browser.md#installing-bitter-browser): Follow the printed steps to load the extension. Open **Bitter Browser** from your browser’s extensions menu.
+- [`/computer`](docs/computer.md#open-bitter-computer): Installs and opens **Bitter Computer**. On macOS, [allow just the permissions you need](docs/computer.md#turn-on-access-on-macos).
+
+Choose a duration under **Allow access for**, then switch on **Browser access** or **Desktop access**. On Linux, KDE or GNOME may ask which screens to share. **Screen selection limits screenshots**, not where agents can type, click or use app controls.
+
+When access shows **On**, ask Pi to call `ping` on the tool you enabled. It returns `connected` without reading tabs or taking screenshots.
+
+**Disconnect** closes one agent’s connections. To disconnect everyone and prevent reconnection, turn off that helper’s access switch.
+
+<p align="center">
+  <img src="screenshots/browser.png" width="380" alt="Bitter Browser popup showing three connected agents and the Browser access switch">
+  <img src="screenshots/computer.png" width="380" alt="Bitter Computer on Linux with two connected agents, one shared screen and accessibility off">
+</p>
+
+*Pi runs on `dev` in these examples. With access on, the list of connected agents replaces the duration picker.*
+
+<details>
+<summary>Browser and Computer setup in Pi</summary>
+
+**`/browser`** shows you where to find the extension folder and how to load it.
+
+![Bitter Browser setup instructions in Pi on Linux](screenshots/browser-setup.png)
+
+**`/computer`** explains what happens when you turn on access. On Linux, your desktop may ask which screens to share.
+
+![Linux setup instructions in Pi for Bitter Computer](screenshots/computer-setup.png)
+
+</details>
+
+<details>
+<summary>Bitter Computer on macOS</summary>
+
+Bitter Computer shows the permissions it needs and a link to System Settings.
+
+<img src="screenshots/computer-macos.png" width="328" alt="Bitter Computer on macOS with Screen Recording and Accessibility permissions and a link to Accessibility settings">
+
+</details>
+
+<details>
+<summary>Remote setup over SSH</summary>
+
+Run [the connection command](docs/connect.md) on your desktop and leave it running. **Ctrl+C** stops forwarding without turning off local access.
+
+![Terminal showing both tools forwarded to dev and how to disconnect](screenshots/connect-both.png)
+
+</details>
+
+<a id="before-you-use-it"></a>
+
+## Privacy and saved sessions
+
+- **Model provider:** Pi can send page content, screenshots and conversations from other projects to your model provider.
+- **Saved sessions:** Without [Checkpoints](docs/context.md#checkpoints), Pi sees only a placeholder for history stored in an [encrypted OpenAI checkpoint](docs/context.md#switching-models). This includes sessions saved during a trial.
+
+<details>
+<summary>Session usage, conversation history and archive exports</summary>
+
+Ask Pi for a **Session** report to see context usage and estimated costs for the main conversation and its subagents.
+
+![Expanded session report with context, token usage and estimated costs](screenshots/session-expanded.png)
+
+**History** and **Archive** report the number of exported rows. Press **Ctrl+O** to see the temporary file paths, which expire by the end of the run.
+
+![Session costs and the temporary paths for 286 History rows and 12,840 Archive rows](screenshots/session-history.png)
+
+</details>
+
+<a id="conversation-history"></a>
+
+## Extensions
+
+| Guide | What it adds |
+| --- | --- |
+| [Agents](docs/agents.md) | Subagents with their own models, tools and conversations. |
+| [Jobs](docs/jobs.md) | Background shell commands (Bash on Unix-like systems, including WSL) and [JavaScript jobs](#enabling-code-mode). |
+| [History](docs/context.md#history) | Messages and tool results from the current branch, even after Pi summarizes them. |
+| [Archive](docs/archive.md) | Exports of saved Pi, Claude Code, Codex and OpenCode conversations across projects. |
+| [Session](docs/context.md#session) | Context, token and cost reports. The model can also ask Pi to summarize earlier messages. |
+| [Checkpoints](docs/context.md#checkpoints) | OpenAI or Anthropic can condense earlier messages in the provider’s own format when available. |
+| [Store](docs/context.md#store) | Keys and sizes of values saved in Pi’s [Code Mode](#enabling-code-mode). |
+| [System](docs/system.md) | A system prompt based on the active tools, replacing Pi’s default. |
+| [Browser](docs/browser.md) | Page inspection, JavaScript and screenshots in your browser. |
+| [Computer](docs/computer.md) | Desktop screenshots, app controls, clicks and typing. |
 
 ### Loading selected extensions
 
-To load only Agents and Jobs, put this entry in the `packages` array in `~/.pi/agent/settings.json`, replacing any existing Bitter Pi entry:
+After installation, run `pi config` in a terminal to turn individual extensions on or off. You can also [select extensions by filename in Pi’s settings](docs/setup.md#loading-selected-extensions). Then start `pi`.
 
-```json
-{
-  "source": "git:github.com/zenworr/bitter-pi",
-  "extensions": ["extensions/agents.ts", "extensions/jobs.ts"]
-}
-```
+### Enabling Code Mode
 
-See [all extension filenames](extensions).
+Start Pi with `pi --tools +codemode` or [enable Code Mode by default](docs/setup.md#enabling-code-mode). Pi’s [Code Mode](https://pi.dev/docs/latest/codemode) lets the model call tools from JavaScript, save values and run JavaScript jobs.
 
-## Usage
+## Updating and removing
 
-### Agents and jobs
+Let agents and jobs finish, quit Pi, then [update Bitter Pi](docs/setup.md#updating) and start it again. Update any desktop helpers separately.
 
-Ask Pi to delegate a task or run a command in the background. Completion notices are on by default for subagents and off for jobs.
+[Removing Bitter Pi](docs/setup.md#removing) doesn’t remove desktop helpers or turn off access. Turn off access in each helper.
 
-| Command | Actions |
-| --- | --- |
-| `/agents` | Choose a profile, start a subagent, browse its conversation, send a message, stop it or resume it. |
-| `/jobs` | Follow recent output, find log files and stop jobs. |
+<a id="design"></a><a id="why-not-just-bash"></a><a id="performance"></a>
 
-Bash jobs run on Linux, macOS and other Unix-like systems with Bash, including WSL. JavaScript jobs run in Pi’s Code Mode and can call Pi tools and connected Model Context Protocol (MCP) servers without a model request for each step.
+## Documentation
 
-Agents and Jobs share [four tools](docs/coordination.md) for listing tasks (`processes`), sending input (`send`), receiving messages and results (`wait`) and cancelling work (`stop`). On Unix, local programs can send messages to Pi through the [session socket](docs/coordination.md#session-socket).
-
-### Conversation history
-
-Ask Pi to look up an earlier message or tool result. History exports the current branch, including messages Pi condensed to free up context (a process called *compaction*). Archive exports saved conversations across projects. Pi can search these files locally and send selected excerpts to your current model provider.
-
-You can [exclude private sessions from Archive](docs/archive.md#exclusions). This doesn’t affect History.
-
-### Browser
-
-Open **Bitter Browser** in the browser toolbar, choose a duration and switch on access. You can [turn it off](docs/browser.md#access-and-privacy) at any time.
-
-**While access is on, any program running under your operating system account can read sensitive page content and act on sites where you’re signed in.**
-
-## Design
-
-**Give the model capabilities, not strategies.**
-
-Bitter Pi takes its name from Rich Sutton’s [The Bitter Lesson](http://www.incompleteideas.net/IncIdeas/BitterLesson.html). The model decides when to delegate, what to run in parallel, which messages to retrieve and how to inspect a page.
-
-**Keep setup out of the way.** Automate installation and discovery. Leave access decisions to the person at the desktop. An extension you aren’t using shouldn’t start a service or poll for changes.
-
-Bitter Pi is designed for frontier models. Smaller models may need more direction from you.
-
-### Why not just Bash?
-
-Bash can run a process in the background. It can’t, on its own, wake an idle Pi conversation when the process exits, route a message to a subagent or tell which branch of a conversation you’re on. Bitter Pi provides that integration and leaves file processing, filtering and scripting to existing tools.
-
-## Performance
-
-Each pair shows median times for **stock Pi → Pi with nine extensions**. They predate Computer. Both used the same saved sessions, Code Mode, scripted replies and Node’s default heap on a Core i7-13700K.
-
-| Saved session | Reopen | Type six characters | Read, edit and verify a file |
-| --- | ---: | ---: | ---: |
-| Normal · 357 KB | 285 → 315 ms | 0.74 → 0.73 ms | 17 → 31 ms |
-| Big · 583 MB | 1.27 → 1.32 s | 0.74 → 0.75 ms | 149 → 155 ms |
-| Huge · 4.12 GB | 8.48 → 8.69 s | 0.85 → 0.79 ms | 2.60 → 2.68 s |
-
-For the 4.12 GB session, starting Pi with `NODE_OPTIONS=--max-old-space-size=8192 pi` cut the file-change time to **1.41 → 1.43 s**. We used that setting for the stress test.
-
-**With 1,000 subagents and 240 jobs** in the same session, the terminal paused for up to **1.48 seconds** when the subagents replied together. All three [stress runs](benchmarks/README.md#stress-tests) finished with the expected results. Median typing delay returned to less than a millisecond.
-
-[Benchmarks and methodology](benchmarks/README.md) · [Extension scenarios](extcheck/README.md) · [Model evaluations](evals/README.md) · [Changelog](CHANGELOG.md)
+- [Setup and maintenance](docs/setup.md) · [Remote setup](docs/connect.md)
+- Troubleshooting: [Browser](docs/browser.md#registration-and-troubleshooting) · [Computer access](docs/computer.md#if-access-pauses-or-wont-stay-off) · [Remote connections](docs/connect.md#if-pi-cant-connect)
+- [Messages and results for agents and jobs](docs/coordination.md) · [Events for extension authors](docs/events.md)
+- [Design](docs/design.md) · [Benchmarks and stress tests](benchmarks/README.md) · [Terminal scenarios](extcheck/README.md) · [Model evaluations](evals/README.md) · [Changelog](CHANGELOG.md)
 
 ## License
 
-[MIT](LICENSE) · [Upstream notice for Agents](licenses/pi-subagents.txt) · [Browser reference licenses](src/browser/reference/README.md) · [Computer reference license](src/computer/reference/README.md)
+[MIT](LICENSE). The Agents extension is based on [tintinweb/pi-subagents](https://github.com/tintinweb/pi-subagents) via the [zenworr fork](https://github.com/zenworr/pi-subagents) ([license notice](licenses/pi-subagents.txt)). The bundled [Browser](src/browser/reference/README.md) and [Computer](src/computer/reference/README.md) references have their own licenses.

@@ -13,5 +13,5 @@ test('help and invalid arguments do not need ssh; a missing ssh is named', async
   for (const args of [[], ['-oProxyCommand=true'], ['host', 'both'], ['host', 'browser', 'extra']]) {
     await assert.rejects(call(...args), e => e.code === 1 && e.stderr.startsWith('Usage: '));
   }
-  await assert.rejects(call('host'), e => e.code === 1 && /ssh ENOENT/.test(e.stderr));
+  await assert.rejects(call('host'), e => e.code === 1 && /Can’t find ssh.*OpenSSH client/.test(e.stderr));
 });

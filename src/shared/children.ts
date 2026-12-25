@@ -1,7 +1,7 @@
 import { setImmediate } from 'node:timers/promises';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { Inbox, Letter } from './mail.ts';
-import type { ExtensionAPI, ToolDefinition } from '@earendil-works/pi-coding-agent';
+import type { ExtensionAPI, ExtensionContext, ToolDefinition } from '@earendil-works/pi-coding-agent';
 
 // A child loader can import a separate copy of either extension, even via a symlink.
 const key = Symbol.for('bitter-pi:child-loader');
@@ -13,12 +13,15 @@ export const isChild = () => child.getStore() === true;
 // Stagger synchronous SDK setup and fork() over event-loop turns. A turn
 // ends at admission, not when the launched work finishes.
 export function launchTurns() {
-  let turn = Promise.resolve(), remaining = 0;
-  return (width = 1) => {
+  let turn = Promise.resolve(), remaining = 0, batch = 0;
+  return (width = 1, limit = width) => {
     if (width > 1 && remaining > 0) { remaining--; return turn; }
-    remaining = width - 1;
+    // Grow only within a burst. Once the last scheduled turn starts, reset
+    // even if its agents are still running when the next burst arrives.
+    batch = Math.min(limit, Math.max(width, batch * 2));
+    remaining = batch - 1;
     const next = turn = turn.then(() => setImmediate());
-    if (remaining) next.then(() => { if (turn === next) remaining = 0; });
+    if (remaining) next.then(() => { if (turn === next) remaining = batch = 0; });
     return next;
   };
 }
@@ -44,7 +47,15 @@ export interface Lineage {
   anchor: string | null;
 }
 
+// Only immutable launch data crosses the program boundary, not the creator session.
+export interface ProgramCreator {
+  prompt: string;
+  thinking: ExtensionContext['thinkingLevel'];
+  tools: Pick<ToolDefinition, 'name' | 'promptGuidelines'>[];
+}
+
 export interface ProgramAgents {
+  inherit?(creator: ProgramCreator): void;
   tools: ToolDefinition[];
   bind(pi: ExtensionAPI): void;
   close(): Promise<void>;

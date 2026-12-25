@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import {
-  cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync,
+  chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -21,7 +21,7 @@ function sandbox(t, platform = process.platform) {
   const install = join(home, '.local/share/bitter-browser');
   const program = `
     Object.defineProperty(process, 'platform', { value: ${JSON.stringify(platform)} });
-    const { run } = await import(${JSON.stringify(join(source, 'setup.mjs'))});
+    const { run } = await import(process.env.SETUP_MODULE ?? ${JSON.stringify(join(source, 'setup.mjs'))});
     try { console.log(JSON.stringify({ text: await run(process.argv.slice(1)) })); }
     catch (e) { console.log(JSON.stringify({ error: e.message })); }`;
   return {
@@ -66,8 +66,8 @@ for (const [platform, browsers] of [
     assert.deepEqual(readFileSync(s.helper), readFileSync(join(source, 'bitter-browser')));
     assert.ok(statSync(s.helper).mode & 0o100, 'The browser must be able to execute the helper');
     assert.ok(text.includes(s.extension), 'The Load unpacked path is shown');
-    assert.match(text, /Load unpacked/);
-    assert.match(text, /turn access on/);
+    assert.match(text, /Load unpacked.*Reload/s);
+    assert.match(text, /turn on Browser access/);
   });
 }
 
@@ -92,7 +92,7 @@ test('SSH points to the desktop without changing a local profile unless explicit
   const s = sandbox(t, 'linux'), root = s.profile('chromium');
   const ssh = { SSH_CONNECTION: 'ssh' };
   const before = files(s.home);
-  assert.match((await s.setup([], ssh)).text, /connect HOST browser/);
+  assert.match((await s.setup([], ssh)).text, /Browser access is on.*immediately.*connect HOST browser/s);
   assert.deepEqual(files(s.home), before);
   await s.setup(['--dir', root], ssh);
   registered(root, s);
@@ -128,6 +128,23 @@ test('--dir reports a missing directory and writes nothing', async t => {
   assert.deepEqual(files(s.home), []);
 });
 
+test('--dir points from a profile to its browser data directory and writes nothing', async t => {
+  const s = sandbox(t), root = s.profile('custom browser'), profile = join(root, 'Profile 1');
+  mkdirSync(profile);
+  writeFileSync(join(profile, 'Preferences'), '{}');
+  const before = files(s.home);
+  const { error } = await s.setup(['--dir', profile]);
+  assert.ok(error.includes(profile) && error.endsWith('\n' + root));
+  assert.deepEqual(files(s.home), before);
+  assert.equal((await s.setup(['--dir', root])).error, undefined);
+  registered(root, s);
+
+  // Its own Local State identifies a nested data directory, not a profile.
+  writeFileSync(join(profile, 'Local State'), '{}');
+  assert.equal((await s.setup(['--dir', profile])).error, undefined);
+  registered(profile, s);
+});
+
 test('--help and invalid arguments write nothing', async t => {
   const s = sandbox(t);
   s.profile('google-chrome');
@@ -149,10 +166,57 @@ test('running again updates the files and keeps the extension ID', async t => {
   const manifest = join(s.extension, 'manifest.json');
   writeFileSync(manifest, JSON.stringify({ name: 'Bitter Browser' }));
   writeFileSync(s.helper, 'old');
-  assert.match((await s.setup(['--dir', root])).text, /Reload/);
+  const { text } = await s.setup(['--dir', root]);
+  assert.match(text, /Reload.*access was on.*can resume/s);
+  assert.ok(text.includes(s.extension));
   assert.deepEqual(json(manifest), json(join(source, 'extension/manifest.json')));
   assert.deepEqual(readFileSync(s.helper), readFileSync(join(source, 'bitter-browser')));
   assert.deepEqual(registered(root, s), first);
+});
+
+test('a read-only distribution installs, repeats and updates without changing the source or extension ID', async t => {
+  const s = sandbox(t, 'linux'), root = s.profile('chromium');
+  const copy = join(s.home, 'distribution');
+  for (const file of ['setup.mjs', 'bitter-browser', 'extension']) {
+    cpSync(join(source, file), join(copy, file), { recursive: true });
+  }
+  const dirs = [copy], assets = [];
+  for (const file of files(copy)) {
+    const path = join(copy, file);
+    if (statSync(path).isDirectory()) dirs.push(path);
+    else assets.push(file);
+  }
+  try {
+    for (const path of dirs) chmodSync(path, 0o555);
+    for (const file of assets) chmodSync(join(copy, file), 0o444);
+    const env = { SETUP_MODULE: join(copy, 'setup.mjs') };
+    assert.equal((await s.setup([], env)).error, undefined);
+    const first = registered(root, s);
+    const unrelated = join(s.extension, 'unrelated');
+    mkdirSync(unrelated, { mode: 0o555 });
+    for (const path of [s.extension, join(s.extension, 'icons')]) {
+      assert.ok(statSync(path).mode & 0o200);
+      chmodSync(path, 0o555); // Existing installations made by an older setup.
+    }
+    assert.equal((await s.setup([], env)).error, undefined);
+    for (const path of dirs) assert.equal(statSync(path).mode & 0o777, 0o555);
+    for (const file of assets) {
+      assert.equal(statSync(join(copy, file)).mode & 0o777, 0o444);
+      if (file !== 'setup.mjs') assert.deepEqual(readFileSync(join(s.install, file)), readFileSync(join(source, file)));
+    }
+    assert.ok(statSync(s.helper).mode & 0o100);
+    assert.deepEqual(registered(root, s), first);
+    const asset = join(s.extension, 'switch.js');
+    rmSync(asset);
+    writeFileSync(asset, 'old');
+    assert.equal((await s.setup()).error, undefined);
+    assert.deepEqual(readFileSync(asset), readFileSync(join(source, 'extension/switch.js')));
+    assert.equal(statSync(unrelated).mode & 0o200, 0);
+    assert.deepEqual(registered(root, s), first);
+  } finally {
+    for (const path of dirs) chmodSync(path, 0o755);
+    for (const path of [s.extension, join(s.extension, 'icons')]) if (existsSync(path)) chmodSync(path, 0o755);
+  }
 });
 
 test('keeps another helper’s registration, sets up the other browsers', async t => {

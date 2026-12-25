@@ -1,12 +1,15 @@
 #!/usr/bin/python3
 import asyncio
+import errno
 import fcntl
 import itertools
 import json
 import os
 import socket
+import stat
 import struct
 import sys
+from contextlib import suppress
 from pathlib import Path
 
 if len(sys.argv) == 3 and sys.argv[1] == "register":
@@ -41,7 +44,8 @@ if len(sys.argv) == 3 and sys.argv[1] == "register":
             if old == manifest:
                 print(f"Already registered {target} for {extension_id}")
                 sys.exit()
-            if previous.is_absolute() and previous.name == host.name and old == registration(previous)[0]:
+            if (previous.is_absolute() and previous.name == host.name and old == registration(previous)[0]
+                    and not previous.exists()):
                 target.unlink()
     try:
         with target.open("x") as out:
@@ -63,10 +67,10 @@ if sys.argv[1:] == ["test"]:
             s.sendall(b'{"id":1,"method":"ping"}\n')
             response = json.loads(s.makefile("rb").readline(16384))
             if response.get("result") != "connected":
-                sys.exit("Reload the Bitter Browser extension and reconnect")
+                sys.exit("Bitter Browser didn’t respond as expected. On your browser’s extensions page, click Reload on Bitter Browser and try again.")
             print("Connected")
         except (OSError, ValueError):
-            sys.exit("Bitter Browser is off or disconnected")
+            sys.exit("Bitter Browser is off or disconnected. Open Bitter Browser from the extensions menu and check Browser access.")
     sys.exit()
 if not sys.argv[1:2] or not sys.argv[1].startswith("chrome-extension://"):
     sys.exit("Usage: bitter-browser register USER_DATA_DIR | test")
@@ -91,7 +95,8 @@ async def client(reader, writer):
     clients[channel] = writer
     try:
         async for line in reader:
-            if not line.endswith(b"\n"):
+            # A closed client can still have buffered requests. Don't run them.
+            if not line.endswith(b"\n") or writer.is_closing():
                 break
             msg = json.loads(line)
             rid = msg.get("id") if isinstance(msg, dict) else None
@@ -125,20 +130,22 @@ async def main():
     output = asyncio.StreamWriter(transport, protocol, None, loop)
     stream = asyncio.StreamReader()
     await loop.connect_read_pipe(lambda: asyncio.StreamReaderProtocol(stream), sys.stdin.buffer)
-    server = await asyncio.start_unix_server(client, path, limit=1024 * 1024)
+    # Use the same no-follow cleanup on every Python version.
+    options = {"cleanup_socket": False} if sys.version_info >= (3, 13) else {}
+    server = await asyncio.start_unix_server(client, sock=listener, limit=1024 * 1024, **options)
     try:
-        send({"ready": 4})
+        send({"ready": 4, "disconnect": True})
         while True:
             (size,) = struct.unpack("=I", await stream.readexactly(4))
             if size > FRAME:
                 break
-            # Route [channel,packet] without parsing or copying the payload.
+            # Route [channel,packet] without parsing or copying the payload. [channel] closes the client.
             frame = await stream.readexactly(size)
-            comma = frame.index(b",")
+            comma = frame.find(b",")
             writer = clients.get(int(frame[1:comma]))
             if writer:
                 # A stalled reader must not hold up the browser or other clients.
-                if writer.transport.get_write_buffer_size() > FRAME:
+                if comma < 0 or writer.transport.get_write_buffer_size() > FRAME:
                     writer.transport.abort()
                 else:
                     writer.write(memoryview(frame)[comma + 1:-1])
@@ -151,12 +158,28 @@ async def main():
 
 os.umask(0o077)
 root.mkdir(mode=0o700, parents=True, exist_ok=True)
-lock = (root / "lock").open("w")
+lock = (root / "lock").open("a")
 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-path.unlink(missing_ok=True)
-try:
-    asyncio.run(main())
-except asyncio.IncompleteReadError:
-    pass
-finally:
-    path.unlink(missing_ok=True)
+# Bind ourselves: asyncio's path-based server unlinks even live sockets.
+with suppress(FileNotFoundError):
+    existing = path.lstat()
+    # A local helper takes precedence over a connect forward.
+    replace = stat.S_ISLNK(existing.st_mode) and Path(os.readlink(path)).match("/tmp/bitter-pi.*/browser/control.sock")
+    if stat.S_ISSOCK(existing.st_mode):
+        with socket.socket(socket.AF_UNIX) as probe:
+            probe.setblocking(False)
+            replace = probe.connect_ex(str(path)) == errno.ECONNREFUSED
+    if replace and os.path.samestat(existing, path.lstat()):
+        path.unlink()
+
+with socket.socket(socket.AF_UNIX) as listener:
+    listener.bind(str(path))
+    bound = path.lstat()
+    try:
+        asyncio.run(main())
+    except asyncio.IncompleteReadError:
+        pass
+    finally:
+        with suppress(FileNotFoundError):
+            if os.path.samestat(bound, path.lstat()):
+                path.unlink()

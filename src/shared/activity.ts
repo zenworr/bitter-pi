@@ -11,7 +11,7 @@ export type Section = {
 // Native, type-checked view factories keep synchronous renderers off Pi's
 // transform path. Bind to Pi's own TUI; reload just the requested module.
 const load = createRequire(import.meta.url);
-function fresh(path: string) {
+export function fresh(path: string) {
   const file = load.resolve(path);
   delete load.cache[file];
   return load(file);

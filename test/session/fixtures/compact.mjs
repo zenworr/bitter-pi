@@ -21,11 +21,15 @@ export const batch = (...calls) => ({ content: calls });
 // legitimately issue *two* summary requests when splitting a turn.
 export const task = 'Keep working. ' + 'Recent evidence. '.repeat(100);
 
-function assistant(content, tokens = 100) {
+function assistant(content, tokens = 100, cost = 0) {
   const message = fauxAssistantMessage(content, { stopReason: Array.isArray(content) ? 'toolUse' : 'stop' });
+  const output = Math.min(tokens, 5);
   return {
     ...message, provider: model.provider, model: model.id, api: model.api,
-    usage: { ...message.usage, input: tokens - 5, output: 5, totalTokens: tokens },
+    usage: {
+      ...message.usage, input: tokens - output, output, totalTokens: tokens,
+      cost: { ...message.usage.cost, input: cost, total: cost },
+    },
   };
 }
 
@@ -34,7 +38,7 @@ function assistant(content, tokens = 100) {
 // Responses checkpoint exchange. Never let a model request fall through to a provider.
 export async function compactFixture(t, options = {}) {
   const cwd = await mkdtemp(join(tmpdir(), 'bitter-session-compact-'));
-  const errors = [], events = [], chats = [], summaries = [], native = [], tools = [];
+  const errors = [], events = [], chats = [], summaries = [], native = [], handoffs = [], tools = [];
   const replies = [...(options.replies ?? [batch(compact())])];
   let runtime;
   t.after(async () => {
@@ -61,6 +65,9 @@ export async function compactFixture(t, options = {}) {
   modelRuntime.getAuth = async () => ({ auth: { apiKey: 'fixture' } });
 
   async function respond(target, messages, opts) {
+    // Pi can reach the transport with an already-aborted signal after a
+    // pre-prompt compaction. No payload or billable request goes out then.
+    if (opts.signal?.aborted) return { ...assistant('', 0), stopReason: 'aborted' };
     const input = structuredClone(messages.filter(m => m.role !== 'system'));
     for (const m of input) {
       if (m.role !== 'user') continue;
@@ -71,24 +78,45 @@ export async function compactFixture(t, options = {}) {
     const request = (await opts.onPayload?.(payload, target)) ?? payload;
     const prompt = request.input[0]?.content?.[0]?.text;
     const isNative = request.input.at(-1)?.type === 'compaction_trigger';
+    if (!isNative && messages.length === 1 && request.input.some(item => item.type === 'compaction')) {
+      handoffs.push(request.input);
+      await opts.onResponse?.({ status: 529, headers: {} }, target);
+      await options.onHandoff?.(opts.signal);
+      if (opts.signal.aborted) return { ...assistant('', 0), stopReason: 'aborted' };
+      return { ...assistant('', 17, 0.02), stopReason: 'error', errorMessage: '529 Overloaded' };
+    }
     if (isNative || (request.input.length === 1 && prompt?.startsWith('<conversation>'))) {
       if (isNative) native.push(request.input);
       else summaries.push(prompt);
       await options.onSummary?.(opts.signal);
       if (opts.signal.aborted) return { ...assistant(''), stopReason: 'aborted' };
-      if (options.fail) return { ...assistant(''), stopReason: 'error', errorMessage: options.fail === true ? 'fixture summary error' : options.fail };
+      // A returned native error can buy a text summary. Keep that independent
+      // of whether Pi's subsequent summary succeeds or fails.
+      if (isNative && options.nativeError)
+        return { ...assistant('', 31, 0.25), stopReason: 'error', errorMessage: options.nativeError };
+      const fail = typeof options.fail === 'function' ? options.fail() : options.fail;
+      if (fail) {
+        // Also cover the distinct successful response with no usable checkpoint.
+        if (isNative) return assistant('No checkpoint.', 31, 0.25);
+        return { ...assistant(''), stopReason: 'error', errorMessage: fail === true ? 'fixture summary error' : fail };
+      }
       if (isNative) {
         const item = { type: 'compaction', id: `cmp_${native.length}`, encrypted_content: 'sealed-fixture' };
         await opts.onProviderStreamEvent({ type: 'response.completed', response: { status: 'completed', output: [item] } }, target);
       }
-      return assistant(`Synthetic summary ${summaries.length}`);
+      return assistant(`Synthetic summary ${summaries.length}`, 100, 0.125);
     }
     tools.push(getCurrentTools(messages).map(t => t.name));
     chats.push(request.input);
     const next = replies.shift() ?? { content: 'Finished.' };
     if (next.onRequest) await next.onRequest();
     if (next.delayed) await setImmediate();
-    return assistant(next.content, next.tokens);
+    const reply = assistant(next.content, next.tokens);
+    // Pi ignores usage from messages timestamped at or before the latest cut.
+    // A synthetic reply can arrive in the same millisecond as that cut.
+    const cut = runtime.session.sessionManager.getBranch().findLast(e => e.type === 'compaction');
+    if (cut) reply.timestamp = Math.max(reply.timestamp, Date.parse(cut.timestamp) + 1);
+    return reply;
   }
   modelRuntime.streamSimple = (target, { messages }, opts) => {
     const stream = createAssistantMessageEventStream();
@@ -126,8 +154,11 @@ export async function compactFixture(t, options = {}) {
       services, sessionManager: target.sessionManager, sessionStartEvent: target.sessionStartEvent,
       model, noTools: options.code ? undefined : 'builtin',
     });
-    // No commandContextActions: as in delegated Agents, ctx.waitForIdle() is a no-op.
-    await result.session.bindExtensions({ onError: error => errors.push(error.error) });
+    // Exercise unbound SDK hosts as well as print and delegated Agents, which bind waitForIdle.
+    await result.session.bindExtensions({
+      commandContextActions: options.bound ? { waitForIdle: () => result.session.waitForIdle() } : undefined,
+      onError: error => errors.push(error.error),
+    });
     result.session.subscribe(event => {
       if (['agent_start', 'agent_end', 'agent_settled', 'compaction_start', 'compaction_end'].includes(event.type))
         events.push(event);
@@ -136,7 +167,7 @@ export async function compactFixture(t, options = {}) {
   }, { cwd, agentDir: cwd, sessionManager: manager });
 
   return {
-    runtime, events, chats, summaries, native, replies, tools,
+    runtime, events, chats, summaries, native, handoffs, replies, tools, modelRuntime,
     get session() { return runtime.session; },
     get entries() { return runtime.session.sessionManager.getEntries(); },
     get messages() { return this.entries.filter(e => e.type === 'message').map(e => e.message); },

@@ -10,6 +10,7 @@ import {
 import { Type } from 'typebox';
 import { add } from '../shared/usage.ts';
 import { inChild } from '../shared/children.ts';
+import { setMonitorName } from '../shared/monitor-client.ts';
 import { childSettings } from '../shared/settings.ts';
 
 interface Options {
@@ -22,6 +23,7 @@ interface Options {
   pending?: readonly string[];
   excludeTools?: readonly string[];
   bind(pi: ExtensionAPI): void;
+  start?(): void;
   finish?(): void;
   usage(value: Usage, provider?: string, model?: string): void;
   output(text: string, incomplete?: boolean): void;
@@ -34,8 +36,6 @@ function sleep(stop: AbortSignal): ToolDefinition {
     parameters: Type.Object({ seconds: Type.Number({ exclusiveMinimum: 0, maximum: 2147483.647, description: 'Positive duration in seconds. Fractions allowed.' }) }),
     async execute(_id, { seconds }, signal) {
       const ms = Math.ceil(seconds * 1000);
-      if (!Number.isSafeInteger(ms) || ms < 1 || ms > 2 ** 31 - 1)
-        throw Error('sleep requires a positive duration of at most 2147483.647 seconds.');
       await delay(ms, undefined, { signal: signal ? AbortSignal.any([stop, signal]) : stop });
       return { content: [], details: {} };
     },
@@ -46,7 +46,7 @@ const resources = ['list_mcp_resources', 'list_mcp_resource_templates', 'read_mc
 
 // Snapshot the callable set before the first await. The creator may be gone by
 // the time the child connects; never execute a tool through the old context.
-function launch({ ctx, rootEvents, models, customTools, bind, signal, pending = [], excludeTools = [], finish }: Options,
+function launch({ ctx, rootEvents, models, customTools, bind, signal, pending = [], excludeTools = [], start, finish }: Options,
   registry: () => ModelRegistry) {
   const { cwd, model } = ctx;
   const agentDir = getAgentDir();
@@ -80,6 +80,7 @@ function launch({ ctx, rootEvents, models, customTools, bind, signal, pending = 
     return createCodemodeExtension({ models })({ ...pi, registerTool(tool) {
       pi.registerTool({ ...tool, async execute(id, args, abort, update, context) {
         const script = models ? Object.create(context, { modelRegistry: { value: registry() } }) : context;
+        start?.();
         try { return await tool.execute(id, args, abort, undefined, script); }
         finally { finish?.(); }
       } });
@@ -122,7 +123,7 @@ const observed = new Set([
   'checkpoints:changed', 'browser:connection', 'computer:used',
 ].map(name => `events:bitter-pi:${name}`));
 
-function report(result: ToolResultMessage, { output, signal }: Options) {
+function report(result: ToolResultMessage, { output, signal }: Options, observerFailure?: string) {
   const text = contentText(result.content);
   const details = result.details as CodemodeToolDetails | undefined;
   // Pi writes spills and images to private temp files independent of the
@@ -132,6 +133,7 @@ function report(result: ToolResultMessage, { output, signal }: Options) {
     (result.content[i + 1]?.type === 'image' && /\[Image \([^\n]+\) could not be saved:/.test(block.text))));
   output(text, incomplete);
   signal.throwIfAborted();
+  if (observerFailure) throw Error(observerFailure);
   if (result.isError) throw Error(text.slice(-2048) || 'Code Mode failed without an error message.');
 }
 
@@ -142,8 +144,9 @@ async function drive(session: AgentSession, { signal, code }: Options) {
   let issued = false, called = false;
   let result: ToolResultMessage | undefined;
   let failure: string | undefined;
+  let observerFailure: string | undefined;
   function unexpected(): never {
-    failure = 'Unexpected JavaScript job driver step.';
+    failure ??= 'The JavaScript job stopped after an unexpected internal step.';
     throw Error(failure);
   }
   // Set these before binding. Even a session_start hook could otherwise run
@@ -185,12 +188,20 @@ async function drive(session: AgentSession, { signal, code }: Options) {
     return { action: 'end' };
   };
 
-  const deny = async (): Promise<never> => { throw Error('Interactive approval is unavailable in a background job.'); };
-  const abort = () => { failure ??= 'A child extension stopped the JavaScript job.'; agent.abort(); };
+  const deny = async (): Promise<never> => { throw Error('Background jobs cannot open Pi dialogs for approval or input.'); };
+  const abort = () => { failure ??= 'An extension running in the JavaScript job stopped it.'; agent.abort(); };
   await session.bindExtensions({
     uiContext: { ...extensionRunner.getUIContext(), confirm: deny, select: deny, input: deny, editor: deny, custom: deny },
     abortHandler: abort, shutdownHandler: abort,
-    onError: e => { if (!observed.has(e.event)) failure ??= `${e.event}: ${e.error}`; },
+    onError: e => {
+      if (observed.has(e.event)) return;
+      // End observers cannot veto or filter a result. Still fail the job,
+      // but only after logging the validated result, unlike failed gates.
+      const message = `${e.event}: ${e.error}`;
+      if (e.event === 'tool_execution_end' || e.event === 'turn_end' || e.event === 'agent_end' ||
+          (called && e.event === 'message_start')) observerFailure ??= message;
+      else failure ??= message;
+    },
   });
   signal.throwIfAborted();
   // In particular, Pi's MCP extension waits for direct servers here. Indirect
@@ -212,10 +223,10 @@ async function drive(session: AgentSession, { signal, code }: Options) {
   // as usual and let report log it before propagating cancellation.
   if (failure || !result) {
     signal.throwIfAborted();
-    throw Error(failure || agent.state.errorMessage || 'Missing Code Mode result.');
+    throw Error(failure || observerFailure || agent.state.errorMessage || 'The JavaScript job ended without a result.');
   }
   if (result.toolCallId !== id || result.toolName !== 'codemode') unexpected();
-  return result;
+  return { result, observerFailure };
 }
 
 class CleanupError extends Error {
@@ -226,12 +237,12 @@ async function close(child: AgentSession, drained?: Promise<void>) {
   let timer: NodeJS.Timeout | undefined;
   let error: CleanupError | undefined;
   child.extensionRunner.onError(e => {
-    if (e.event === 'session_shutdown') error ??= new CleanupError(`Job shutdown: ${e.error}`);
+    if (e.event === 'session_shutdown') error ??= new CleanupError(`An extension failed while the job was shutting down: ${e.error}`);
   });
   try {
     const shutdown = child.extensionRunner.emit({ type: 'session_shutdown', reason: 'quit' });
     await Promise.race([Promise.all([shutdown, drained]), new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new CleanupError('JavaScript job cleanup incomplete.')), 2000);
+      timer = setTimeout(() => reject(new CleanupError('The JavaScript job did not finish cleaning up within 2 seconds.')), 2000);
     })]);
     if (error) throw error;
   } finally { clearTimeout(timer); child.dispose(); }
@@ -245,7 +256,7 @@ export async function program(opts: Options): Promise<void> {
   const deadline = Promise.withResolvers<never>();
   function stop() {
     child?.agent.abort();
-    timer = setTimeout(() => deadline.reject(new CleanupError('JavaScript job did not stop after cancellation.')), 1000);
+    timer = setTimeout(() => deadline.reject(new CleanupError('The JavaScript job did not stop within 1 second.')), 1000);
   }
   // Pi aborts outstanding nested calls when the worker exits, but does not
   // await their cleanup. Track them independently of its bounded call record.
@@ -294,7 +305,7 @@ export async function program(opts: Options): Promise<void> {
     await inChild(() => config.resourceLoader.reload());
     signal.throwIfAborted();
     const [error] = config.resourceLoader.getExtensions().errors;
-    if (error) throw Error(`Loading job extension ${error.path}: ${error.error}`);
+    if (error) throw Error(`Could not load extension ${error.path} for this job: ${error.error}`);
     modelRuntime = await ModelRuntime.create({ credentials: new InMemoryCredentialStore(),
       modelsPath: null, refreshOnCreate: false, signal });
     signal.throwIfAborted();
@@ -316,12 +327,13 @@ export async function program(opts: Options): Promise<void> {
         charge(value, provider, model);
       }
     });
+    setMonitorName(session.sessionManager, 'Job');
     return drive(session, opts);
   }
   signal.addEventListener('abort', stop, { once: true });
   try {
-    const result = await Promise.race([run(), deadline.promise]);
-    report(result, opts);
+    const { result, observerFailure } = await Promise.race([run(), deadline.promise]);
+    report(result, opts, observerFailure);
   } finally {
     signal.removeEventListener('abort', stop);
     clearTimeout(timer);

@@ -8,16 +8,20 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from unittest.mock import MagicMock, patch
 
 import gi.events
 gi.require_version('GdkPixbuf', '2.0')
 from gi.repository import GdkPixbuf, Gio, GLib
 
-sys.path.insert(0, sys.argv[1] if len(sys.argv) > 1 else str(Path(__file__).parent / 'AppDir'))
+SOURCE = Path(__file__).resolve().parent / 'AppDir'
+APPDIR = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else SOURCE
+sys.path.insert(0, str(APPDIR))
 import capture
 from access import Access
 from bus import DESKTOP, LOCK, LOCK_PATH, LOGIN, PROPS, REMOTE, ROOT, SCREEN, call
 from portal import APP, Portal
+import desktop  # After portal, which selects the Gdk version.
 V = GLib.Variant
 
 
@@ -102,13 +106,15 @@ async def test(root, address):
         assert 'result' in reply, reply
         return reply['result']
 
-    async def pixels(fd, node, *args):
+    async def pixels(portal, fd, node, logical, region, size, format):
         assert os.read(fd, 1) == b'' and node == 42
         frame = GdkPixbuf.Pixbuf.new(0, False, 8, 1200, 900)
         frame.fill(0x001122ff)
-        return capture.image(frame, *args)
+        return capture.image(frame.new_subpixbuf(*region), (1200, 900), logical, region, size, format)
 
     found = await request('capabilities')
+    version = 'development' if APPDIR == SOURCE else json.loads((SOURCE.parents[2] / 'package.json').read_text())['version']
+    assert found['version'] == version, found['version']
     assert found['capture'] == {'available': True, 'sources': [{'source': 42, 'size': [800, 600], 'position': [10, 20]}]}
     assert found['input'] == {'available': True, 'devices': ['pointer', 'keyboard'],
                               'absoluteMotion': {'available': True}}
@@ -125,12 +131,19 @@ async def test(root, address):
                           ('PointerButton', (272, 1)), ('PointerButton', (272, 0))]
 
     # Another client's disconnect releases only its key. Off releases the rest before the bus closes.
-    _, other = await asyncio.open_unix_connection(access.path)
+    other_reader, other = await asyncio.open_unix_connection(access.path)
     other.write(b'{"id":1,"method":"input","params":{"events":[{"type":"key","keysym":"Shift_L","down":true}]}}\n')
     await request('input', events=[{'type': 'button', 'button': 273, 'down': True}])
-    while ('KeyboardKeysym', (0xffe1, 1)) not in notified():
-        await asyncio.sleep(0)
+    # Wait for the press reply. Disconnect during an in-flight press can send a spare release.
+    assert json.loads(await other_reader.readline())['result'] == {'submitted': 1}
+    assert ('KeyboardKeysym', (0xffe1, 1)) in notified()
     del calls[:]
+    first, second = access.monitor.rows.values()
+    assert first.holding and second.holding
+    access.monitor.disconnect(second)
+    assert first.holding and not second.holding
+    assert await other_reader.read() == b''
+    assert list(access.monitor.rows.values()) == [first] and await request('ping') == 'connected'
     other.close()
     while not notified():
         await asyncio.sleep(0)
@@ -193,12 +206,47 @@ async def test(root, address):
     access.stop('Locked', keep=True)
     code = 1
     await access.resume()
-    assert access.reason == 'Permission declined' and not access.grant and not access.state.exists()
+    assert access.reason.startswith('The system sharing request was declined.') and not access.grant and not access.state.exists()
     assert not access.path.exists()
     await bus.close()
 
 
+async def test_reconnect():
+    """Scripted monitor, lock and sleep changes. Uses no bus or display."""
+    access = MagicMock(resumes=True)  # Records each reconnect.
+    watcher = desktop.Desktop(access)
+    monitors = MagicMock()
+    monitors.__iter__.side_effect = lambda: iter([MagicMock()])
+
+    # An unlock during the sleep query must win over the earlier lock reply.
+    async def query(bus, name, *_):
+        if name == LOGIN:
+            watcher.update(locked=False)
+        return V('(b)', (name == LOCK,))
+
+    with (patch.object(desktop, 'call', query), patch.object(desktop.Gio, 'bus_get_sync'),
+          patch.object(desktop.Gdk.Display, 'get_default') as display):
+        display.return_value.get_monitors.return_value = monitors
+        await watcher.start()
+    access.resume.assert_called_once()
+
+    # Unplugged displays: wait for one to return and settle, even across sleep.
+    access.reset_mock()
+    watcher.watch([])
+    access.stop.assert_called_once_with('Display changed', keep=True, resume=True)
+    watcher.settled()
+    watcher.update(asleep=True)
+    watcher.update(asleep=False)
+    access.resume.assert_not_called()
+    watcher.watch(monitors)
+    watcher.update(locked=False)
+    access.resume.assert_not_called()
+    watcher.settled()
+    access.resume.assert_called_once()
+
+
 os.umask(0o077)
+asyncio.run(test_reconnect())
 with tempfile.TemporaryDirectory() as directory:
     root = Path(directory)
     config = root / 'bus.xml'

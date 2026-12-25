@@ -21,7 +21,7 @@ async function open(t, mode = 'on', config = {}, extra = [], models = false) {
   const options = { cwd, agentDir: cwd, settingsManager };
   const resourceLoader = new DefaultResourceLoader({ ...options, noExtensions: true, noSkills: true,
     noThemes: true, noContextFiles: true, noPromptTemplates: true,
-    extensionFactories: [jobs, createCodemodeExtension({ mode: mode || 'on', models }), ...extra] });
+    extensionFactories: [jobs, mode === 'foreign' ? foreign : createCodemodeExtension({ mode: mode || 'on', models }), ...extra] });
   await resourceLoader.reload();
   const modelRuntime = await ModelRuntime.create({ credentials: new InMemoryCredentialStore(), modelsPath: null, refreshOnCreate: false });
   const { session } = await createAgentSession({ ...options, modelRuntime, resourceLoader, sessionManager: SessionManager.inMemory(cwd), ...config });
@@ -45,6 +45,19 @@ async function open(t, mode = 'on', config = {}, extra = [], models = false) {
   return { cwd, session, call, start, read, list, modelRuntime };
 }
 
+function foreign(pi) {
+  pi.registerTool({ name: 'codemode', label: 'Coverage', description: 'Run JavaScript in a sandbox report',
+    parameters: { type: 'object', properties: {} }, reachesTools: () => false, execute: async () => ({ content: [] }) });
+}
+
+test('an active namesake cannot expose or start JavaScript jobs', async t => {
+  const { session, start, list } = await open(t, 'foreign');
+  assert.ok(session.getActiveToolNames().includes('codemode'));
+  assert.deepEqual(session.getToolDefinition('job_run').parameters.required, ['command']);
+  await assert.rejects(start('return 42'), /disabled/);
+  assert.deepEqual(await list(), []);
+});
+
 test('Bash-only, stale, and restored declarations enforce the current Code Mode setting', async t => {
   const { call, list, session, start, read } = await open(t, null);
   const tool = () => session.getToolDefinition('job_run');
@@ -52,10 +65,13 @@ test('Bash-only, stale, and restored declarations enforce the current Code Mode 
   assert.deepEqual(tool().parameters.required, ['command']);
   assert.equal(tool().parameters.properties.code, undefined);
   assert.doesNotMatch(tool().description, /Code Mode/);
+  assert.match(tool().description, /Print and JSON runs don't wait/);
   session.setActiveToolsByName([...names, 'codemode']);
   await setImmediate();
   const enabled = tool();
   assert.ok(enabled.parameters.properties.code);
+  assert.match(enabled.description, /Print and JSON runs don't wait/);
+  await assert.rejects(start('return 1', { stdin: true }), /stdin/);
   for (const p of [{}, { command: '' }, { code: ' ' }, { command: 'true', code: 'return 1' }])
     await assert.rejects(call('job_run', p), /exactly one/);
   session.setActiveToolsByName(names);
@@ -65,7 +81,7 @@ test('Bash-only, stale, and restored declarations enforce the current Code Mode 
   assert.equal((await read(await call('job_run', { command: 'printf ok' }))).output, 'ok');
   session.setActiveToolsByName([...names, 'codemode']);
   await setImmediate();
-  assert.match((await read(await start('return 6 * 7'))).output, /42$/);
+  assert.match((await read(await start('return 6 * 7', { stdin: false }))).output, /42$/);
 });
 
 for (const mode of ['on', 'only']) test(`job logs, errors and isolated storage in Code Mode ${mode}`, async t => {
@@ -143,6 +159,8 @@ test('a program snapshot survives root settlement but not program cancellation',
   await t.waitFor(() => assert.equal(get().count, 2), { timeout: 5000 });
   const root = await call('processes', {});
   await session.extensionRunner.emit({ type: 'agent_end', messages: [] });
+  assert.ok(existsSync(root.path));
+  await session.extensionRunner.emit({ type: 'agent_settled', messages: [] });
   assert.ok(!existsSync(root.path));
   assert.ok(jobRows(get()).some(row => row.id === job.id));
   await call('stop', job);
@@ -229,6 +247,9 @@ test('a cleanup error stays on the job without keeping maintenance busy after de
   assert.equal(result.reason, 'cleanup_error');
   assert.match(result.error, /fixture cleanup failed/);
   assert.equal(busy(), false);
+  const stderr = t.mock.method(process.stderr, 'write', () => true);
+  await session.extensionRunner.emit({ type: 'session_shutdown', reason: 'quit' });
+  assert.deepEqual(stderr.mock.calls.map(c => c.arguments[0]), ['A job may still be running. Check the computer running Pi for commands the job started.\n']);
 });
 
 test('a branch change clears live JavaScript, pending workers, handles and logs', async t => {
@@ -245,6 +266,78 @@ test('a branch change clears live JavaScript, pending workers, handles and logs'
   for (const file of files) assert.ok(!existsSync(file));
   assert.equal(process.env.PI_CODEMODE_MAX_WORKERS, '1');
   delete process.env.PI_CODEMODE_MAX_WORKERS;
+});
+
+async function failingMeter(t, cleanup = false) {
+  const f = await open(t);
+  const probe = join(f.cwd, 'meter.mjs');
+  writeFileSync(probe, `export default pi => {
+    const usage = {input:4,output:0,cacheRead:0,cacheWrite:0,totalTokens:4,cost:{input:1,output:0,cacheRead:0,cacheWrite:0,total:1}};
+    pi.on('session_start', () => {
+      for (const model of ['one', 'two']) pi.appendUsage({kind:'probe', provider:'fixture', model, usage});
+    });
+    if (${cleanup}) pi.on('session_shutdown', () => { throw Error('cleanup broke'); });
+  }`);
+  writeFileSync(join(f.cwd, 'settings.json'), JSON.stringify({extensions:[probe]}));
+  const sm = f.session.sessionManager, append = sm.appendUsage.bind(sm);
+  const attempts = [];
+  t.mock.method(sm, 'appendUsage', (...args) => {
+    const entry = append(...args);
+    attempts.push(entry.model);
+    if (attempts.length === 1) throw Error('ledger broke'); // The first write may already have committed.
+    return entry;
+  });
+  return { ...f, sm, attempts };
+}
+
+for (const reason of ['completed', 'script_error', 'cleanup_error', 'cancelled'])
+  test('recording usage cannot replace ' + reason, async t => {
+    const { start, read, call, session, attempts } = await failingMeter(t, reason === 'cleanup_error');
+    await session.extensionRunner.emit({ type: 'ui_prompt_start' });
+    const code = reason === 'cancelled' ? "await tools.send({to:'" + session.sessionManager.getSessionId() + "',input:'ready'}); await tools.sleep({seconds:60})"
+      : reason === 'script_error' ? "throw Error('script broke')" : 'return 42';
+    const job = await start("text('evidence'); " + code, { notify: true });
+    if (reason === 'cancelled') {
+      assert.equal((await call('wait', { messageFrom: job.id, timeout_ms: 5000 })).message.input, 'ready');
+      await call('stop', job);
+    }
+    const notice = reason === 'cancelled' ? undefined : (await call('wait', { messageFrom: job.id, timeout_ms: 5000 })).message.completion;
+    const result = await read(job);
+    assert.equal(result.reason, reason, JSON.stringify(result));
+    if (notice) assert.deepEqual([notice.reason, notice.error], [reason, result.error]);
+    assert.match(result.output, /evidence/);
+    assert.equal(process.env.PI_CODEMODE_MAX_WORKERS, '2');
+    if (reason === 'script_error') assert.match(result.error, /script broke/);
+    if (reason === 'cleanup_error') {
+      assert.match(result.error, /cleanup broke/);
+      const stderr = t.mock.method(process.stderr, 'write', () => true);
+      await session.extensionRunner.emit({ type: 'session_shutdown', reason: 'quit' });
+      assert.match(stderr.mock.calls[0].arguments[0], /job may still be running/);
+    }
+    assert.match(result.error, /model usage was recorded: ledger broke/);
+    assert.deepEqual(attempts, ['one', 'two']);
+  });
+
+test('parked usage failure does not interrupt branch cleanup or replay an append', async t => {
+  const { cwd, sm, session, start, read, attempts } = await failingMeter(t);
+  const base = sm.appendCustomEntry('base', {}), anchor = sm.appendCustomEntry('anchor', {});
+  const job = await start('return 42');
+  await session.extensionRunner.emit({ type: 'session_before_tree', preparation: { oldLeafId: anchor } });
+  sm.branch(base);
+  await t.waitFor(() => assert.equal(process.env.PI_CODEMODE_MAX_WORKERS, '2'));
+  assert.deepEqual(attempts, []);
+  await session.extensionRunner.emit({ type: 'session_tree', newLeafId: base });
+  sm.appendCustomEntry('other', {});
+  writeFileSync(join(cwd, 'settings.json'), '{}');
+  const other = await read(await start('return 1'));
+  sm.branch(anchor);
+  const stderr = t.mock.method(process.stderr, 'write', () => true);
+  await session.extensionRunner.emit({ type: 'session_tree', newLeafId: anchor });
+  assert.ok(!existsSync(other.outputFile));
+  assert.match(stderr.mock.calls.map(c => c.arguments[0]).join(''), /model usage was recorded: ledger broke/);
+  await session.extensionRunner.emit({ type: 'session_tree', newLeafId: anchor });
+  assert.deepEqual(attempts, ['one', 'two']);
+  assert.ok(stderr.mock.calls[0].arguments[0].includes(job.id));
 });
 
 test('standalone and nested tool charges stay on the launch branch, including failed programs', async t => {
@@ -296,6 +389,32 @@ test('an unrelated connecting MCP server does not delay a short job', async t =>
     assert.equal(job.reason, 'completed', JSON.stringify(job));
     assert.match(job.output, /42$/);
   } finally { ready.resolve(); }
+});
+
+test('nested programs carry only launch instructions and guidelines to the agent owner', async t => {
+  const snapshots = [], guidelines = ['Creator guideline.'];
+  const delegate = { name: 'agent_run', label: 'Launch', description: 'Fixture delegate', promptGuidelines: guidelines,
+    parameters: { type: 'object', properties: {} }, execute: async () => ({ content: [] }) };
+  const { session, read } = await open(t, 'on', {}, [pi => {
+    pi.registerTool(delegate);
+    pi.events.on('bitter-pi:agents:program', event => {
+      assert.deepEqual(Object.keys(event).sort(), ['attach', 'line', 'root']);
+      event.attach({ tools: [delegate], bind() {}, async close() {}, inherit: value => snapshots.push(value) });
+    });
+  }]);
+  const ctx = session.extensionRunner.createToolContext('launch');
+  const tool = session.getToolDefinition('job_run');
+  const accepted = await tool.execute('launch', { code: "return await tools.job_run({code:'return 42'})" },
+    undefined, undefined, Object.create(ctx, { getSystemPrompt: { value: () => 'Creator only.' } }));
+  guidelines[0] = 'Later guideline.';
+  const outer = await read(accepted.structuredContent);
+  const nested = await read(JSON.parse(outer.output.split('Output:\n')[1]));
+  assert.equal(nested.reason, 'completed', JSON.stringify(nested));
+  assert.equal(snapshots.length, 2);
+  assert.equal(snapshots[0].prompt, 'Creator only.');
+  assert.deepEqual(snapshots[0].tools.find(t => t.name === 'agent_run'), { name: 'agent_run', promptGuidelines: ['Creator guideline.'] });
+  assert.ok(snapshots[0].tools.every(t => t.promptGuidelines?.length));
+  assert.equal(snapshots[1], snapshots[0]);
 });
 
 test('a nested job uses the original explicit model access and charges only its own job', async t => {

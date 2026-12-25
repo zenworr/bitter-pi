@@ -7,6 +7,10 @@ struct System {
     var granted: () -> Set<Permission>
     /// Why the desktop can't be used now, such as a locked screen.
     var blocked: () -> String?
+    /// Runs its argument once, a second from now.
+    var later: (@escaping @MainActor @Sendable () -> Void) -> Void = { body in
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { MainActor.assumeIsolated { body() } }
+    }
 }
 
 struct Grant: Equatable {
@@ -51,6 +55,10 @@ struct Grant: Equatable {
 /// A paused grant keeps its deadline but has no session, socket or clients.
 @MainActor final class Access: ObservableObject {
     static let waiting = "Waiting for macOS permission"
+    static let expired = "Time limit reached. Turn on Desktop access to share again."
+    static let unreadable = "Couldn’t read the saved access setting. Turn on Desktop access to share again."
+    private static let removed = "A macOS permission was removed. Check the permissions below, "
+        + "then turn on Desktop access again."
 
     @Published private(set) var grant: Grant?
     @Published private(set) var reason = ""
@@ -63,9 +71,12 @@ struct Grant: Equatable {
     private var lease: Lease?
     private var session: Session?
     private var server: Server?
+    let monitor = Monitor()
     private var clients: [ObjectIdentifier: Client] = [:]
     private var timer: DispatchSourceTimer?
     private var watch: Timer?
+    /// The pending retry after a resume. Any stop or newer resume invalidates it.
+    private var retry: UUID?
     private var activity: NSObjectProtocol?
 
     init(socket: URL, state: URL, system: System, make: @escaping @MainActor () -> Session) {
@@ -74,13 +85,18 @@ struct Grant: Equatable {
         self.system = system
         self.make = make
         guard FileManager.default.fileExists(atPath: state.path) else { return }
-        guard let data = try? Data(contentsOf: state), let saved = Grant(data), !saved.expired else {
-            stop("Expired")
+        guard let data = try? Data(contentsOf: state), let saved = Grant(data) else {
+            stop(Access.unreadable)
+            return
+        }
+        guard !saved.expired else {
+            stop(Access.expired)
             return
         }
         // macOS ties an ad hoc-signed app's permissions to its exact code. So does this grant.
         guard (try? system.identity()) == saved.code else {
-            stop("Bitter Computer changed. Turn access on again.")
+            stop("Bitter Computer has changed. If a permission is missing, remove the old app entry in "
+                + "System Settings → Privacy & Security and allow it again. Then turn on Desktop access.")
             return
         }
         grant = saved
@@ -104,10 +120,10 @@ struct Grant: Equatable {
     /// Open the socket for an existing grant if the desktop and macOS permissions allow it.
     func open() {
         guard let current = grant, !on else { return }
-        if current.expired { return stop("Expired") }
+        if current.expired { return stop(Access.expired) }
         if let blocked = system.blocked() { return stop(blocked, keep: true) }
         let granted = system.granted()
-        guard granted.isSuperset(of: current.permissions) else { return stop("macOS permission removed") }
+        guard granted.isSuperset(of: current.permissions) else { return stop(Access.removed) }
         guard !granted.isEmpty else {
             reason = Access.waiting
             return
@@ -133,23 +149,43 @@ struct Grant: Equatable {
         reason = ""
         on = true
         // macOS doesn't announce a removed permission, and clients can stay idle or hold a key down.
-        watch = .scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+        let watch = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { try? self?.check() }
         }
-        watch?.tolerance = 0.5
+        watch.tolerance = 0.5
+        // Keep checking even while AppKit tracks a menu or a drag.
+        RunLoop.main.add(watch, forMode: .common)
+        self.watch = watch
     }
 
-    /// Stop access if the deadline, desktop or macOS permissions no longer allow it.
-    func check() throws {
+    /// Open after an unlock, wake or user switch. The session dictionary can still say locked when the
+    /// notification arrives, so try once more, unless something stops access first.
+    func resume() {
+        retry = nil
+        open()
+        guard grant != nil, !on else { return }
+        let id = UUID()
+        retry = id
+        system.later { [weak self] in
+            guard let self, self.retry == id else { return }
+            self.retry = nil
+            self.open()
+        }
+    }
+
+    enum Check { case all, desktop }
+
+    /// Input already checks posting permission. Avoid asking about unrelated permissions after every yield.
+    func check(_ scope: Check = .all) throws {
         guard on, let current = grant else { throw CancellationError() }
         if current.expired {
-            stop("Expired")
+            stop(Access.expired)
         } else if let blocked = system.blocked() {
             stop(blocked, keep: true)
-        } else {
+        } else if scope == .all {
             let granted = system.granted()
             if !granted.isSuperset(of: current.permissions) {
-                stop("macOS permission removed")
+                stop(Access.removed)
             } else if granted != current.permissions {
                 grant?.permissions = granted
                 do { try save() } catch { stop(error.localizedDescription) }
@@ -158,9 +194,15 @@ struct Grant: Equatable {
         if !on { throw CancellationError() }
     }
 
-    /// Update what the window shows. Permission changes don't notify the app.
-    func refresh() {
-        if on {
+    /// While On, the rows and detail describe the same checked grant.
+    var panelPermissions: Set<Permission> {
+        if on, let grant { return grant.permissions }
+        return system.granted()
+    }
+
+    /// Check immediately on show. While On, the watchdog already checks every second.
+    func refresh(periodic: Bool = false) {
+        if on && !periodic {
             try? check()
         } else if reason == Access.waiting {
             open()
@@ -170,6 +212,7 @@ struct Grant: Equatable {
 
     func stop(_ reason: String, keep: Bool = false) {
         on = false
+        retry = nil
         watch?.invalidate()
         watch = nil
         // First, so no thread can start another action.
@@ -192,16 +235,21 @@ struct Grant: Equatable {
             try FileManager.default.removeItem(at: state)
         } catch CocoaError.fileNoSuchFile {
         } catch {
-            self.reason = "Can’t delete \(state.path). Delete it before reopening Bitter Computer."
+            self.reason = "Can’t delete the saved access file at \(state.path). "
+                + "Delete it before reopening Bitter Computer, or access may turn back on."
         }
+    }
+
+    func disconnect(_ id: UUID) {
+        for client in clients.values where client.usage?.id == id { client.close() }
     }
 
     private func accept(_ fd: Int32, _ session: Session, _ parent: Lease) {
         let client = Client(
-            fd: fd, session: session, lease: Lease(parent: parent),
-            check: { [weak self] in
+            fd: fd, session: session, lease: Lease(parent: parent), monitor: monitor,
+            check: { [weak self] scope in
                 guard let self else { throw CancellationError() }
-                try self.check()
+                try self.check(scope)
             },
             left: { [weak self] in self?.clients[ObjectIdentifier($0)] = nil })
         clients[ObjectIdentifier(client)] = client
@@ -225,7 +273,7 @@ struct Grant: Equatable {
         timer.setEventHandler { [weak self] in
             MainActor.assumeIsolated {
                 guard let self, let grant = self.grant else { return }
-                if grant.expired { self.stop("Expired") } else { self.arm() }
+                if grant.expired { self.stop(Access.expired) } else { self.arm() }
             }
         }
         self.timer = timer

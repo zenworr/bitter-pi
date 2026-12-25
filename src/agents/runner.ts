@@ -1,14 +1,17 @@
 import { statSync } from 'node:fs';
 import { mkdir, open as openFile, rm } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import { contentText, type Usage } from '@earendil-works/pi-ai';
+import { clampThinkingLevel, contentText, type Usage } from '@earendil-works/pi-ai';
 import { calculateContextTokens, createAgentSession, SessionManager, type AgentSession, type ModelRegistry, type ModelRuntime } from '@earendil-works/pi-coding-agent';
 import { choose } from './profiles.ts';
+import { savesSession } from './records.ts';
 import { matchesSavedLeaf, readSaved } from './history.ts';
 import { inherited } from './prompt.ts';
 import { scope } from './scope.ts';
 import { ancestors } from '../shared/branch.ts';
 import { inChild } from '../shared/children.ts';
+import { setMonitorName } from '../shared/monitor-client.ts';
+import { cancel, later } from '../jobs/timer.cjs';
 import type { ChildOptions, Job } from './types.ts';
 
 const closed = new WeakSet<AgentSession>();
@@ -27,14 +30,12 @@ export async function shutdown(session?: AgentSession) {
 async function sessions({ ctx, job, settings, resumeFile, cwd }: ChildOptions) {
   const parentSession = ctx.sessionManager.getSessionFile();
   // Without a saved parent, Pi would list a child as a standalone conversation.
-  const location = parentSession && join(dirname(parentSession), ctx.sessionManager.getSessionId());
-  if (!resumeFile) {
-    const save = job.profile.persistSession ?? (!job.owner && settings.rememberAgents);
-    return { manager: location && save ? SessionManager.create(cwd, location, { parentSession }) : SessionManager.inMemory(cwd) };
-  }
+  const location = parentSession && savesSession(job.profile, job.owner, settings) && join(dirname(parentSession), ctx.sessionManager.getSessionId());
+  if (!resumeFile)
+    return { manager: location ? SessionManager.create(cwd, location, { parentSession }) : SessionManager.inMemory(cwd) };
   // Never open the original for writing: other branches may still use it.
   const stat = statSync(resumeFile, { throwIfNoEntry: false });
-  if (!stat?.isFile() || !stat.size) throw Error('Saved child session is missing or empty.');
+  if (!stat?.isFile() || !stat.size) throw Error('Saved agent conversation is missing or empty. Start a new agent.');
   const saved = await readSaved({ file: resumeFile, parent: ctx.sessionManager }, job.controller.signal);
   const { manager: old } = saved;
   const owner = old.getHeader()?.parentSession;
@@ -42,7 +43,7 @@ async function sessions({ ctx, job, settings, resumeFile, cwd }: ChildOptions) {
   // can recover progress written past an interrupted record.
   if (job.sessionLeaf && !matchesSavedLeaf(saved, job.sessionLeaf) &&
       !(job.interrupted && owner === parentSession && old.getBranch().some(e => e.id === job.sessionLeaf)))
-    throw Error('Saved child branch changed.');
+    throw Error('Saved agent conversation changed and cannot be resumed from this point. Start a new agent.');
   // The parent checkpoint can predate a model switch. Pi restores the latest
   // response unless a virtual model routed it or a later change superseded it.
   let selected: { provider: string; id: string } | undefined;
@@ -56,12 +57,12 @@ async function sessions({ ctx, job, settings, resumeFile, cwd }: ChildOptions) {
       selected = { provider: e.message.provider, id: e.message.model };
   }
   if (job.profile.model) {
-    if (!selected) throw Error('Cannot verify saved agent model.');
+    if (!selected) throw Error('Cannot tell which model the saved agent used. Start a new agent.');
     job.model = choose(ctx, job.profile, undefined, selected);
   } else if (selected) {
     const model = ctx.modelRegistry.find(selected.provider, selected.id);
     if (!model || !ctx.modelRegistry.hasConfiguredAuth(model))
-      throw Error(`Could not restore model ${selected.provider}/${selected.id}.`);
+      throw Error(`Could not restore model ${selected.provider}/${selected.id}. Check in Pi that the model is available and its provider is signed in.`);
   }
   // Keep the agent ID, not the Pi session ID: disposal of the old session
   // must not close providers or transcripts belonging to the copy.
@@ -78,7 +79,7 @@ function* rows(manager: SessionManager, source: SessionManager) {
   if (chunk) yield chunk;
 }
 
-// Pi 1.10 compatibility exception: ExtensionContext has no public runtime or
+// SDK compatibility exception: ExtensionContext has no public runtime or
 // stateful virtual router. Never fall back to another catalog or credentials.
 function parentRuntime(registry: ModelRegistry) {
   const { runtime } = registry as unknown as { runtime?: ModelRuntime };
@@ -86,16 +87,22 @@ function parentRuntime(registry: ModelRegistry) {
   if (!runtime || typeof runtime.getModel !== 'function' || typeof runtime.resolveModel !== 'function' ||
       typeof runtime.getPhysicalModel !== 'function' || typeof runtime.streamSimple !== 'function' ||
       typeof runtime.hasConfiguredAuth !== 'function' || typeof runtime.getAuth !== 'function')
-    throw Error('Cannot share the parent model runtime. Use Pi 1.10.0 or update Bitter Pi.');
+    throw Error('Cannot start agents: this version of Pi has a missing or incompatible model runtime.');
   return runtime;
 }
 
 function ready(job: Job, session: AgentSession, hooks: Hooks) {
+  // Binding and restored sessions can both supply an effort other than the current pin.
+  if (job.profile.thinking) session.setThinkingLevel(job.profile.thinking);
   job.session = session;
   job.sessionFile = session.sessionFile;
   job.model = session.model;
   job.thinking = session.thinkingLevel;
   hooks.ready();
+}
+
+async function unavailable(): Promise<never> {
+  throw Error('Session navigation and reload are unavailable in subagents.');
 }
 
 async function open(o: ChildOptions, hooks: Hooks) {
@@ -127,11 +134,18 @@ async function open(o: ChildOptions, hooks: Hooks) {
       throw Error(created.modelFallbackMessage || 'Agent stopped before startup.');
     bind(session);
     if (!resumeFile) session.setSessionName(`subagent-${job.type}#${job.id.slice(0, 8)}`);
-    await session.bindExtensions({ onError: e => ctx.ui.notify(e.error, 'warning') });
+    await session.bindExtensions({
+      onError: e => ctx.ui.notify(e.error, 'warning'),
+      // Commands must be able to wait through later settlement listeners and their deferred turns.
+      commandContextActions: {
+        waitForIdle: session.waitForIdle.bind(session),
+        newSession: unavailable, fork: unavailable, navigateTree: unavailable, switchSession: unavailable, reload: unavailable,
+      },
+    });
     signal.throwIfAborted();
     if (job.profile.model && (!session.model || session.model.provider !== job.model?.provider ||
       session.model.id !== job.model.id || (Array.isArray(job.profile.model) && session.model.api === 'pi-virtual')))
-      throw Error('Agent session did not select the authorized model.');
+      throw Error('Agent session did not use the model selected for this run.');
     narrow(session);
     ready(job, session, hooks);
     return { session, appended };
@@ -167,26 +181,49 @@ function additions(manager: SessionManager) {
 }
 
 interface Hooks {
+  reply?(stop: AbortSignal, run?: AbortSignal): Promise<void> | void;
   ready(): void;
   usage(value: Usage, provider: string, model: string): void;
 }
 
 // Abort during a slow preflight must not start a provider request after the hook returns.
-function guardRequests(session: AgentSession, job: Job) {
+function guardRequests(session: AgentSession, job: Job, reply: Hooks['reply']) {
   const { signal: stop } = job.controller;
   const agent = session.agent, original = agent.transformContext, prepare = agent.prepareRequest;
+  const next = agent.prepareNextTurnWithContext;
+  let resume: typeof next;
+  if (next && reply) agent.prepareNextTurnWithContext = resume = (turn, signal) => {
+    // Let Pi start the turn and commit pending steering before reporting an abort.
+    if (stop.aborted || signal?.aborted) return;
+    const wait = turn.toolResults.length && reply(stop, signal);
+    if (!wait) return next.call(agent, turn, signal);
+    return wait.then(() => {
+      if (stop.aborted || signal?.aborted) return;
+      return next.call(agent, turn, signal);
+    });
+  };
   const expected = job.profile.model ? job.model : undefined;
+  const pin = job.profile.thinking;
   const matches = (m: Job['model']) => !expected || (m?.provider === expected.provider && m.id === expected.id && m.api === expected.api);
   // Check the selection before virtual routing and the effective physical model after it.
   const checked: NonNullable<typeof prepare> = async (request, signal) => {
     stop.throwIfAborted();
-    if (!matches(session.model)) throw Error('Agent model changed outside the selected profile.');
+    if (resume) signal?.throwIfAborted();
+    if (!matches(session.model)) throw Error('Agent model changed from the one selected for this run.');
+    const effort = pin && clampThinkingLevel(session.model ?? request.model, pin);
+    if (effort && session.thinkingLevel !== effort) throw Error('Agent thinking level changed from the one set in its profile.');
+    const virtual = session.model?.api === 'pi-virtual';
     const update = await prepare?.(request, signal);
-    if (expected?.api !== 'pi-virtual' && !matches(update?.model ?? request.model))
+    const model = update?.model ?? request.model;
+    if (expected?.api !== 'pi-virtual' && !matches(model))
       throw Error('Agent request routed to a different model.');
+    const level = update?.thinkingLevel ?? request.thinkingLevel;
+    // A virtual model's own levels can clamp the pin, even to off. Its router may still honor the original.
+    if (effort && level !== clampThinkingLevel(model, effort) && !(virtual && level === clampThinkingLevel(model, pin)))
+      throw Error('Agent request routed to a different thinking level.');
     return update || undefined;
   };
-  if (expected) agent.prepareRequest = checked;
+  if (expected || pin || resume) agent.prepareRequest = checked;
   const guard: NonNullable<typeof original> = async (messages, signal) => {
     stop.throwIfAborted();
     const result = original ? await original(messages, signal) : messages;
@@ -195,13 +232,21 @@ function guardRequests(session: AgentSession, job: Job) {
   };
   agent.transformContext = guard;
   return async () => {
+    if (resume && agent.prepareNextTurnWithContext === resume) agent.prepareNextTurnWithContext = next;
     if (agent.transformContext === guard) agent.transformContext = original;
     if (agent.prepareRequest === checked) agent.prepareRequest = prepare;
     if (expected && !matches(session.model)) {
       await session.setModel(expected);
-      if (job.thinking) session.setThinkingLevel(job.thinking);
+      if (!pin && job.thinking) session.setThinkingLevel(job.thinking);
     }
+    if (pin) session.setThinkingLevel(pin);
   };
+}
+
+// A logically finished delegate can remain attached for late accounting only.
+function waiting(job: Job) {
+  for (const child of job.delegates) if (!child.lineage.done) return true;
+  return false;
 }
 
 async function drive(o: ChildOptions, task: string, hooks: Hooks) {
@@ -210,18 +255,25 @@ async function drive(o: ChildOptions, task: string, hooks: Hooks) {
   const fresh = !job.session;
   const { session, appended } = job.session ? { session: job.session, appended: additions(job.session.sessionManager) }
     : await inChild(() => open(o, hooks));
+  // A resume can rename an agent while its extensions stay loaded.
+  setMonitorName(session.sessionManager, job.handle ?? job.type);
   if (!fresh) ready(job, session, hooks);
   signal.throwIfAborted();
-  let grace: NodeJS.Timeout | undefined, clock: NodeJS.Timeout | undefined;
+  const box = job.lineage.box;
+  let grace: NodeJS.Timeout | undefined, clock: ReturnType<typeof later> | undefined;
+  let warning: Parameters<AgentSession['sendCustomMessage']>[0] | undefined;
   let delta = '', progress = '';
   let answer: string | undefined;
-  if (job.maxMinutes) clock = setTimeout(() => {
+  if (job.maxMinutes) clock = later(() => {
     if (signal.aborted) return;
     job.limit = 'time';
-    session.agent.steer({ role: 'custom', customType: 'subagent-time-limit', display: true, timestamp: Date.now(),
-      content: 'Your time limit has been reached. This run will stop in one minute.' });
+    const message = { customType: 'subagent-time-limit', display: true,
+      content: 'Your time limit has been reached. This run will stop in one minute.' };
+    // Between turns a lead waiting for delegates has no active steering loop.
+    if (box?.changed) { warning = message; box.changed(); }
+    else session.agent.steer({ role: 'custom', timestamp: Date.now(), ...message });
     grace = setTimeout(() => job.controller.abort(), 60_000).unref();
-  }, Math.min(job.maxMinutes * 60_000, 2 ** 31 - 1)).unref();
+  }, Math.round(job.maxMinutes * 60_000));
   let selected = session.model, physical = selected;
   function meter() {
     const entries = appended();
@@ -291,13 +343,13 @@ async function drive(o: ChildOptions, task: string, hooks: Hooks) {
     answer = m.stopReason === 'stop' && !calls ? text : undefined;
     progress = answer ?? (text || delta.trim() || progress);
     job.modelStopReason = m.stopReason;
-    job.error = m.stopReason === 'error' ? m.errorMessage || 'provider error with no output'
-      : m.stopReason === 'length' ? 'run hit the output token limit; answer truncated'
+    job.error = m.stopReason === 'error' ? m.errorMessage || 'The model provider returned an error without details.'
+      : m.stopReason === 'length' ? 'The answer was cut off at the output token limit.'
       : m.stopReason === 'aborted' ? m.errorMessage || 'Request was aborted'
-      : m.stopReason === 'toolUse' && !calls ? 'run ended before the tool returned a result' : undefined;
+      : m.stopReason === 'toolUse' && !calls ? 'The run ended before the tool returned a result.' : undefined;
     delta = '';
   });
-  const restore = guardRequests(session, job);
+  const restore = guardRequests(session, job, hooks.reply);
   function partial() {
     const text = delta.trim() || progress;
     if (text) { job.result = text; job.partial = true; }
@@ -312,14 +364,14 @@ async function drive(o: ChildOptions, task: string, hooks: Hooks) {
     await session.prompt(prefix + limit + task, { expandPromptTemplates: false });
     // An agent remains an address while its delegates settle. Mail, including
     // a question from a child, can resume the conversation before they finish.
-    const box = job.lineage.box;
     while (box && !signal.aborted && !job.error) {
-      const message = job.delivery?.propose();
+      const message = warning ?? job.delivery?.propose();
+      warning = undefined;
       if (message) {
         await session.sendCustomMessage(message, { triggerTurn: true });
         continue;
       }
-      if (!job.delegates.size) break;
+      if (!waiting(job)) break;
       const changed = Promise.withResolvers<void>();
       box.changed = changed.resolve;
       try { await changed.promise; }
@@ -330,11 +382,10 @@ async function drive(o: ChildOptions, task: string, hooks: Hooks) {
       else job.error = 'Agent ended without a final answer.';
     }
   } finally {
-    off(); clearTimeout(clock); clearTimeout(grace);
-    if (!job.abandoned) {
-      meter();
-      if (!job.result) partial();
-    }
+    off(); cancel(clock); clearTimeout(grace);
+    // The logical stop freezes the answer, not the cost of a late tool result.
+    meter();
+    if (!job.abandoned && !job.result) partial();
     if (signal.aborted || job.error || job.limit) session.clearQueue();
     signal.removeEventListener('abort', onAbort);
     job.lineage.box?.close();
