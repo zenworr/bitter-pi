@@ -91,11 +91,17 @@ extension Targets {
 
 /// One AXUIElement function: its input parameters after the element, and the call.
 struct AXCall {
-    typealias Body = (AXUIElement, [Any], Handles) throws -> Any
+    typealias Body = (AXUIElement, [Any], Handles, Lease) throws -> Any
     let parameters: [String]
     let body: Body
 
-    init(_ parameters: String..., body: @escaping Body) {
+    init(_ parameters: String..., body: @escaping (AXUIElement, [Any], Handles) throws -> Any) {
+        self.parameters = parameters
+        self.body = { element, args, handles, _ in try body(element, args, handles) }
+    }
+
+    /// For a call that must check the lease itself.
+    init(leased parameters: String..., body: @escaping Body) {
         self.parameters = parameters
         self.body = body
     }
@@ -132,9 +138,11 @@ struct AXCall {
             try verify(AXUIElementIsAttributeSettable(element, try string(args[0]), &settable))
             return settable.boolValue
         },
-        "AXUIElementSetAttributeValue": AXCall("attribute", "value") { element, args, handles in
-            let value = try handles.decode(args[1])
-            try verify(AXUIElementSetAttributeValue(element, try string(args[0]), value), acts: true)
+        "AXUIElementSetAttributeValue": AXCall(leased: "attribute", "value") { element, args, handles, lease in
+            let attribute = try string(args[0]), value = try handles.decode(args[1])
+            // Access may have ended while a large value was decoded.
+            try lease.check()
+            try verify(AXUIElementSetAttributeValue(element, attribute, value), acts: true)
             return NSNull()
         },
         "AXUIElementCopyParameterizedAttributeNames": AXCall { element, _, handles in
@@ -398,7 +406,8 @@ struct AXTree {
             guard let args = (params["args"] ?? []) as? [Any], args.count == call.parameters.count else {
                 throw Failure("\(method): expected args [\(call.parameters.joined(separator: ", "))]")
             }
-            return try await targets.run(element, client.lease) { try call.body(element, args, handles) }
+            let lease = client.lease
+            return try await targets.run(element, lease) { try call.body(element, args, handles, lease) }
         }
     }
 

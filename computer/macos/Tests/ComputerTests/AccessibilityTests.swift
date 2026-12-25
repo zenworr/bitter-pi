@@ -298,6 +298,26 @@ final class AccessibilityTests: XCTestCase {
         } catch is CancellationError {}
     }
 
+    func testSetterStopsWhenAccessEndsWhileDecoding() throws {
+        /// Ends access when `decode` reads it.
+        final class ClosingArray: NSArray {
+            var lease: Lease?
+            override var count: Int {
+                lease?.close()
+                return 0
+            }
+            override func object(at index: Int) -> Any { NSNull() }
+        }
+        let lease = Lease(), value = ClosingArray()
+        value.lease = lease
+        try lease.check()
+        // No process has this pid, so a missing check fails with an AXError instead of changing anything.
+        let set = try XCTUnwrap(AXCall.all["AXUIElementSetAttributeValue"])
+        XCTAssertThrowsError(try set.body(element(.max), ["AXValue", value], Handles(), lease)) {
+            XCTAssertTrue($0 is CancellationError, "\($0)")
+        }
+    }
+
     func testUnresponsiveApplicationDelaysOnlyItself() async throws {
         let targets = Targets(), gate = DispatchSemaphore(value: 0)
         async let hung = targets.run(element(1), Lease()) { gate.wait(timeout: .now() + 5) }
@@ -316,7 +336,7 @@ final class AccessibilityTests: XCTestCase {
             ("CopyMultipleAttributeValues", ["AXRole"]), ("CopyAttributeValues", ["AXChildren", 0.5, 1]),
             ("CopyElementAtPosition", ["1", 2]),
         ] as [(String, [Any])] {
-            XCTAssertThrowsError(try AXCall.all["AXUIElement" + method]!.body(target, args, handles), method) {
+            XCTAssertThrowsError(try AXCall.all["AXUIElement" + method]!.body(target, args, handles, Lease()), method) {
                 XCTAssertNil(($0 as? Failure)?.data["code"], "\(method) reached macOS")
             }
         }
