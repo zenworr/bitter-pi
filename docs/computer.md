@@ -26,9 +26,9 @@ Setup checks dependencies before installing or updating and if opening fails. It
 
 ### macOS (experimental)
 
-You need macOS 14 or later. The first run builds [Bitter Computer](../computer/macos/README.md) locally in `~/Applications`, which can take a few minutes. If setup says Apple’s Command Line Tools are missing, run `xcode-select --install` in a terminal on the Mac.
+You need macOS 14 or later. The first run builds [Bitter Computer](../computer/macos/README.md) from source and installs it in `~/Applications`. Allow several minutes: the first installation took 4 min 36 s on a 2018 Intel MacBook Pro running macOS Sequoia. A timer shows that setup is still running. If setup says Apple’s Command Line Tools are missing, run `xcode-select --install` in a terminal on the Mac.
 
-The app is signed locally, not notarized. Lock detection is **unverified**, so turn **Desktop access** off before leaving a test session unattended.
+The app is signed locally, not notarized, and there’s no ZIP to download. Lock detection is **unverified**, so turn **Desktop access** off before leaving a test session unattended.
 
 ### Pi over SSH
 
@@ -72,13 +72,27 @@ Optional: if you want Pi to find controls by name, choose **Enable accessibility
 
 ### Turn on access on macOS
 
-1. In Bitter Computer, choose **Allow…** only for the permissions you need: **Screen Recording** for screenshots, or **Accessibility** (**System & App Protection Override** on macOS 27.3 or later) to let agents read app text, use controls, type and click.
-2. In System Settings, enable Bitter Computer, not Pi or the terminal. If macOS didn’t prompt you for Accessibility, choose **Open Accessibility Settings…** in Bitter Computer.
+1. In Bitter Computer, choose **Allow…** only for the permissions you need: **Screen Recording** for screenshots, or **Accessibility** to let agents read app text, use controls, type and click.
+2. In System Settings, enable Bitter Computer, not Pi or the terminal. If macOS didn’t prompt you for Accessibility, choose **Open Accessibility Settings…** in Bitter Computer. On macOS 27.3 or later, the app calls this permission **System & App Protection Override**. We haven’t verified the names or choices in macOS 27.
 3. Return to Bitter Computer. If **Recheck** is still visible, choose it.
 4. Choose a duration and turn on **Desktop access**.
 5. Wait for Bitter Computer to show **On**. If you approved no permissions, access waits for one.
+6. If you allowed Screen Recording, stay at the Mac for the first screenshot. macOS may [show another dialog](#macos-asks-about-the-private-window-picker).
 
 If you approve another permission while access is on, agents can use it immediately. To avoid that, turn **Desktop access** off first.
+
+#### macOS asks about the private window picker
+
+Even with Screen Recording allowed, the first screenshot can bring up this macOS dialog:
+
+> Bitter Computer is requesting to bypass the system private window picker and directly access your screen and audio.
+
+Bitter Computer captures whole displays without Apple’s window picker, so macOS asks separately. The wording is Apple’s: Bitter Computer takes still screenshots and doesn’t record audio.
+
+- **To let Pi take screenshots:** choose **Allow**, then have Pi try again if the screenshot failed.
+- **If you don’t want that:** choose **Open System Settings** and turn off Screen Recording for Bitter Computer. To stop all access, also turn **Desktop access** off.
+
+The dialog takes keyboard focus, so typing and clicking may not reach other apps until you answer it. `capabilities` can report screenshots as available while it’s waiting. macOS may ask again later, so don’t count on unattended screenshots.
 
 ### Change shared screens on Linux
 

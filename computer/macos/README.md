@@ -1,12 +1,12 @@
 # Bitter Computer for macOS
 
-**Experimental, source only.** This menu bar app lets Pi see and control your Mac. It’s designed for macOS 14 and later on Apple Silicon and Intel, but isn’t ready for everyday use. Don’t publish a ZIP until the [checks below](#before-distribution) pass on real Macs.
+**Experimental, source only.** `/computer` builds the app on your Mac. There’s no ZIP to download. This menu bar app lets Pi see and control your Mac. It’s designed for macOS 14 and later on Apple Silicon and Intel, but isn’t ready for everyday use. Don’t publish a ZIP until the [checks below](#before-distribution) pass on real Macs.
 
 **While access is on, any program that can connect to Bitter Computer, even over SSH, can use the permissions you give the app.** These can include screenshots of every display, mouse and keyboard control, and reading text or using controls in other apps. Screenshots and app data sent to a model may leave this Mac and stay in chat history. See [Computer](../../docs/computer.md) for Pi setup and how long files are kept.
 
 ## Install
 
-Run `/computer` in Pi on the Mac. The first run builds the app on your Mac, installs it in `~/Applications` and asks macOS to open it. This can take a few minutes and needs Apple’s Command Line Tools. If they’re missing, run `xcode-select --install`. Bitter Pi doesn’t download anything for this build. Access stays **Off** until you turn it on in the app.
+Run `/computer` in Pi on the Mac. The first run builds the app on your Mac, installs it in `~/Applications` and asks macOS to open it. Allow several minutes. A timer shows that setup is still running. The build needs Apple’s Command Line Tools. If they’re missing, run `xcode-select --install`. Bitter Pi doesn’t download anything for this build. Access stays **Off** until you turn it on in the app.
 
 After a package update, the next `/computer` replaces the app only if its source code changed. If the app is running, choose **Quit** in the Bitter Computer window, then run `/computer` again to update it. macOS permissions apply to one exact build. After an update, remove the old Bitter Computer entries in **System Settings → Privacy & Security** and allow the permissions again.
 
@@ -21,7 +21,7 @@ make -C computer/macos check
 make -C computer/macos zip
 ```
 
-`check` uses a fake desktop and temporary sockets. `zip` creates `.cache/macos/BitterComputer.zip` and a SHA-256 checksum, then extracts the ZIP and checks the app’s signature, bundle identifier and support for both processor types. The app is signed locally. Apple hasn’t notarized it.
+`check` uses a fake desktop and temporary sockets. `zip` is for testing packaging, not for installing with `/computer`. It creates `.cache/macos/BitterComputer.zip` and a SHA-256 checksum, then extracts the ZIP and checks the app’s signature, bundle identifier and support for both processor types. The app is signed locally. Apple hasn’t notarized it.
 
 `make -C computer/macos smoke` opens the packaged app, checks that it starts **Off** without a socket or saved access file, then quits it. Run this only on a separate test account.
 
@@ -29,14 +29,17 @@ make -C computer/macos zip
 
 On hosted macOS 26 machines, one Apple Silicon and one Intel, all 50 offline tests, the packaging checks and the startup check passed. These runs didn’t turn on Desktop access or install a downloaded copy.
 
+On one Intel Mac running macOS Sequoia, the installer took 4 min 36 s on the first run and 2 min 40 s in a separate clean build. The first screenshot succeeded, but an [extra macOS dialog](../../docs/computer.md#macos-asks-about-the-private-window-picker) took focus until the owner chose **Allow**. This doesn’t cover the ZIP, Apple Silicon or macOS 27.
+
 ## Testing access locally
 
 Use a test account with the desktop owner’s consent. [Install the app](#install), or move a packaged build to Applications and open it from Finder. Access won’t turn on if you start the app directly from a terminal or if macOS runs it from a temporary location. If Gatekeeper blocks a trusted build, use Apple’s [per-app approval](https://support.apple.com/en-us/102445#openanyway) where available. Don’t disable Gatekeeper.
 
 1. Leave **Desktop access** off during setup. In Bitter Computer, choose **Allow…** next to **Accessibility** to request permission to use app controls, the mouse and the keyboard. **Screen Recording** has its own **Allow…** button and covers every display. Bitter Computer doesn’t offer a choice of screens on macOS.
-2. If macOS doesn’t ask again for **Screen Recording**, choose **Allow…** next to it to open the corresponding pane in System Settings. For mouse, keyboard or app control, choose **Open Accessibility Settings…**. This link stays visible until the app detects both the accessibility and input permissions. You can also go to **System Settings → Privacy & Security → Accessibility** (**System & App Protection Override** on macOS 27.3 and later).
+2. If macOS doesn’t ask again for **Screen Recording**, choose **Allow…** next to it to open the corresponding pane in System Settings. For mouse, keyboard or app control, choose **Open Accessibility Settings…**. This link stays visible until the app detects both the accessibility and input permissions. You can also go to **System Settings → Privacy & Security → Accessibility** (the app calls it **System & App Protection Override** on macOS 27.3 and later, but we haven’t verified the names or choices in macOS 27).
 3. Turn on **Bitter Computer**, not Pi or the terminal. If it’s missing, expand **Bitter Computer isn’t listed?** in the app. In System Settings, click **+**, press **⌘⇧G** and paste the app path (normally `~/Applications/Bitter Computer.app`). Approve the change yourself in macOS.
 4. Return to the app. The window checks automatically while visible. If **Recheck** is still visible, you can also choose it to check right away. If macOS requires it, quit and reopen the same app. In the Bitter Computer window, choose a duration and turn on **Desktop access** when ready.
+5. If you allowed Screen Recording, stay at the Mac for the first screenshot. macOS may [ask about bypassing its window picker](../../docs/computer.md#macos-asks-about-the-private-window-picker), and typing and clicking may not reach other apps until you answer.
 
 Requesting permissions, opening Settings and rechecking don’t turn on Desktop access or extend its time limit. **If Desktop access is already on, agents can use new permissions immediately.** If it’s waiting for its first permission, allowing one starts access. To prevent this, turn off Desktop access before allowing more permissions.
 
@@ -55,7 +58,7 @@ The saved access file is `~/Library/Application Support/bitter-computer/grant`. 
 Test all of the following on both Apple Silicon and Intel:
 
 - **Installation:** Open a downloaded copy that macOS has quarantined. Then test a changed build.
-- **Permissions:** Check the first launch and that macOS lists Bitter Computer, not the program that opened it. Allow only some permissions, remove permissions and try apps that refuse control.
+- **Permissions:** Check the first launch and that macOS lists Bitter Computer, not the program that opened it. Check the window picker dialog at the first screenshot and whether it returns later. Allow only some permissions, remove permissions and try apps that refuse control.
 - **Screen and input:** Check that positions in cropped Retina screenshots match where the pointer lands. Cancel input partway through.
 - **Accessibility:** Read app controls, perform actions and receive notifications.
 - **Lock, sleep and user switching:** Confirm that every agent loses access, even during a request. After unlocking, waking or reopening the app, confirm that the time limit still applies and earlier input isn’t repeated.
