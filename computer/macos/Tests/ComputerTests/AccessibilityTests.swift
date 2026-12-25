@@ -4,7 +4,8 @@ import XCTest
 
 /// Offline: no permission is needed and no other application is contacted.
 final class AccessibilityTests: XCTestCase {
-    private func element(_ pid: pid_t = getpid()) -> AXUIElement { AXUIElementCreateApplication(pid) }
+    /// Defaults to another process, because calls to this one are refused.
+    private func element(_ pid: pid_t = getppid()) -> AXUIElement { AXUIElementCreateApplication(pid) }
 
     private func parse(_ json: String) throws -> Any {
         try JSONSerialization.jsonObject(with: Data(json.utf8), options: .fragmentsAllowed)
@@ -327,6 +328,113 @@ final class AccessibilityTests: XCTestCase {
         // The second call finished while the first was still waiting.
         let result = try await hung
         XCTAssertEqual(result, .success)
+    }
+
+    func testCallsToThisProcessAreRefused() async throws {
+        let targets = Targets(), own = element(getpid())
+        do {
+            try await targets.run(own, Lease()) { XCTFail("Called this process") }
+            XCTFail("Accepted a call to this process")
+        } catch let error as Failure {
+            XCTAssertEqual(error.localizedDescription, Targets.own.localizedDescription)
+        }
+        do {
+            _ = try await targets.register(["a"], own, Lease()) { _ in
+                XCTFail("Subscribed to this process")
+                return .success
+            }
+            XCTFail("Accepted a subscription to this process")
+        } catch is Failure {}
+        let tree = AXTree(targets: targets, handles: Handles(), lease: Lease()) { _, _, _ in
+            XCTFail("Read this process")
+            return AXNode()
+        }
+        do {
+            _ = try await tree.nodes(own, depth: nil)
+            XCTFail("Accepted a tree of this process")
+        } catch is Failure {}
+    }
+
+    func testTreeSkipsElementsOfThisProcess() async throws {
+        let own = element(getpid()), root = element(), last = element(1)
+        var asked: [pid_t] = []
+        let tree = AXTree(targets: Targets(), handles: Handles(), lease: Lease()) { element, _, _ in
+            asked.append(Targets.pid(element))
+            var node = AXNode()
+            if asked.count == 1 { node.children = [own, last] }
+            return node
+        }
+        let nodes = try await tree.nodes(root, depth: 1)
+        XCTAssertEqual(asked, [getppid(), 1])
+        XCTAssertEqual(nodes.count, 3)
+        XCTAssertEqual(nodes[1]["errors"] as? [String: String], ["AXUIElement": Targets.own.localizedDescription])
+        XCTAssertTrue(JSONSerialization.isValidJSONObject(nodes))
+    }
+
+    @MainActor func testCallsWithoutARefAskOneChosenApplication() async throws {
+        let handles = Handles(), other = getppid()
+        var asked: [String] = []
+        var system = SystemWide(targets: Targets(), handles: handles, lease: Lease())
+        system.frontmost = { other }
+        system.owner = { x, y in x == 1 && y == 2 ? other : nil }
+        system.ask = { method, element, args, _, _ in
+            XCTAssertFalse(Thread.isMainThread, "The application may not answer")
+            XCTAssertEqual(Targets.pid(element), other)
+            asked.append(method)
+            return "found"
+        }
+        let names: [Any] = [["AXFocusedUIElement", "AXTitle", "AXFocusedApplication", "AXRole", "AXFocusedUIElement"]]
+        let values = try await system.call("AXUIElementCopyMultipleAttributeValues", names) as? [Any]
+        XCTAssertEqual(values?.count, 5)
+        XCTAssertEqual(values?[0] as? String, "found")
+        XCTAssertEqual(values?[1] as? [String: Int], ["AXError": Int(AXError.attributeUnsupported.rawValue)])
+        XCTAssertEqual(values?[2] as? [String: String], ["AXUIElement": handles.ref(element(other))])
+        XCTAssertEqual(values?[3] as? String, "AXSystemWide")
+        XCTAssertEqual(values?[4] as? String, "found")
+        let hit = try await system.call("AXUIElementCopyElementAtPosition", [1.0, 2.0])
+        XCTAssertEqual(hit as? String, "found")
+        XCTAssertEqual(asked, ["AXUIElementCopyAttributeValue", "AXUIElementCopyElementAtPosition"])
+        for (method, args) in [
+            ("AXUIElementCopyElementAtPosition", [5.0, 5.0]), ("AXUIElementPerformAction", ["AXPress"]),
+            ("AXUIElementSetAttributeValue", ["AXFocusedUIElement", 1]), ("AXUIElementCopyAttributeValue", ["AXTitle"]),
+        ] as [(String, [Any])] {
+            do {
+                _ = try await system.call(method, args)
+                XCTFail("\(method) was accepted")
+            } catch is Failure {}
+        }
+        XCTAssertEqual(asked.count, 2)
+    }
+
+    @MainActor func testCallsWithoutARefNeverAskThisProcess() async throws {
+        var system = SystemWide(targets: Targets(), handles: Handles(), lease: Lease())
+        system.frontmost = { getpid() }
+        system.owner = { _, _ in getpid() }
+        system.ask = { method, _, _, _, _ in
+            XCTFail("\(method) asked this process")
+            return NSNull()
+        }
+        for (method, args) in [
+            ("AXUIElementCopyAttributeValue", ["AXFocusedUIElement"]),
+            ("AXUIElementCopyMultipleAttributeValues", [["AXRole", "AXFocusedUIElement"]]),
+            ("AXUIElementCopyElementAtPosition", [1.0, 2.0]),
+        ] as [(String, [Any])] {
+            do {
+                _ = try await system.call(method, args)
+                XCTFail("\(method) was accepted")
+            } catch let error as Failure {
+                XCTAssertTrue(error.message.hasPrefix(Targets.own.message), error.message)
+            }
+        }
+    }
+
+    func testSystemWideElementIsNotAnApplication() async throws {
+        do {
+            try await Targets().run(AXUIElementCreateSystemWide(), Lease()) { XCTFail("Let macOS choose a process") }
+            XCTFail("Accepted a system-wide element")
+        } catch let error as Failure {
+            XCTAssertEqual(error.data["name"] as? String, "kAXErrorInvalidUIElement")
+        }
     }
 
     func testArgumentsAreCheckedBeforeTheCall() {
