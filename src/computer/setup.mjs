@@ -10,8 +10,8 @@ control your desktop, subject to your system permissions.
 
 uninstall  Remove the app and clear saved desktop access for this account.`;
 
-/** @param {string[]} args @param {(message: string) => void} [progress] */
-export async function run(args, progress) {
+/** @param {string[]} args @param {(message: string) => void} [progress] @param {AbortSignal} [signal] Stops progress, not setup. */
+export async function run(args, progress, signal) {
   if (args.length === 1 && args[0] === '--help') return usage;
   if (args.length && (args.length !== 1 || args[0] !== 'uninstall')) throw Error(usage);
   const action = args.length ? 'uninstall' : 'open';
@@ -36,6 +36,6 @@ or GNOME on Wayland with system Python 3.13 or later.
    Leave this command running. Press Ctrl+C to disconnect.`;
   }
   if (process.platform === 'linux') return (await import('./setup-linux.mjs')).linuxSetup(action);
-  if (process.platform === 'darwin') return (await import('./setup-macos.mjs')).macSetup(action, undefined, progress);
+  if (process.platform === 'darwin') return (await import('./setup-macos.mjs')).macSetup(action, undefined, progress, signal);
   throw Error('Bitter Computer requires a Wayland desktop or macOS 14 or later.');
 }

@@ -25,9 +25,10 @@ function sourceDigest() {
  * @param {'open' | 'uninstall'} action
  * @param {Run} run Tests replace the system commands.
  * @param {(message: string) => void} [progress]
+ * @param {AbortSignal} [signal] Stops progress. A build in flight still finishes, installs and opens.
  * @returns {Promise<string>}
  */
-export async function macSetup(action, run = system, progress) {
+export async function macSetup(action, run = system, progress, signal) {
   const home = realpathSync(homedir());
   const applications = join(home, 'Applications');
   const app = join(applications, 'Bitter Computer.app');
@@ -85,13 +86,19 @@ export async function macSetup(action, run = system, progress) {
   let frame = 0;
   let phase = 'Building';
   const tick = () => {
-    if (!progress) return;
+    if (!progress || signal?.aborted) return clearInterval(timer);
     const prefix = phase === 'Building' ? `${frames[frame++ % frames.length]} ` : '';
     const time = elapsed();
     const line = `${prefix}${phase} Bitter Computer… ${time}`;
     // Pi truncates its footer; a wrapped CLI line would survive the next erase.
     const width = (terminal ? process.stderr : process.stdout).columns || 80;
-    progress(line.length <= width ? line : `${prefix}${phase}… ${time}`.slice(0, width));
+    try {
+      progress(line.length <= width ? line : `${prefix}${phase}… ${time}`.slice(0, width));
+    } catch {
+      // Losing the display must not crash the process from the timer or replace the build's own result.
+      progress = undefined;
+      clearInterval(timer);
+    }
   };
   const timer = progress && setInterval(tick, 500);
   try {

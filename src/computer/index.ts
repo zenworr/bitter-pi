@@ -131,18 +131,26 @@ class Connection {
 }
 
 export default function computer(pi: ExtensionAPI) {
+  // Setup can outlive the session that started it. Its UI must not be used after that.
+  let session = new AbortController();
+  onSessionClose(pi, () => {
+    session.abort();
+    session = new AbortController();
+  });
   pi.registerCommand('computer', {
     description: 'Install, open or uninstall Bitter Computer on this computer',
     async handler(args, ctx) {
       if (!ctx.hasUI || ctx.mode !== 'tui') throw Error('On the desktop, run /computer in interactive Pi or npx --allow-git=root github:zenworr/bitter-pi computer in a terminal.');
+      const { signal } = session;
       try {
         const { run } = await import('./setup.mjs');
         const text = args.trim();
-        ctx.ui.notify(await run(text ? [text] : [], message => ctx.ui.setStatus('computer', message)), 'info');
+        const result = await run(text ? [text] : [], message => ctx.ui.setStatus('computer', message), signal);
+        if (!signal.aborted) ctx.ui.notify(result, 'info');
       } catch (error) {
-        ctx.ui.notify(error instanceof Error ? error.message : String(error), 'error');
+        if (!signal.aborted) ctx.ui.notify(error instanceof Error ? error.message : String(error), 'error');
       } finally {
-        ctx.ui.setStatus('computer', undefined);
+        if (!signal.aborted) ctx.ui.setStatus('computer', undefined);
       }
     },
   });

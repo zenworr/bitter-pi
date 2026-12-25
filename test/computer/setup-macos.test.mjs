@@ -153,6 +153,23 @@ test('build status advances while waiting and stops on success or error', async 
   assert.match(fake.progress.at(-1), /Opening/);
 });
 
+test('a broken progress display stops, and the build still reports its own result', async t => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const { fake, run, source } = mac(t);
+  fake.wait = name => { if (name === 'make') t.mock.timers.tick(2000); };
+  let shown;
+  const progress = () => { if (++shown > 1) throw Error('display failed'); };
+  shown = 0;
+  fake.fail = 'make';
+  await assert.rejects(macSetup('open', run, progress), /real reason/);
+  assert.equal(shown, 2);
+  shown = 0;
+  fake.fail = undefined;
+  assert.match(await macSetup('open', run, progress), /installed in/);
+  assert.equal(shown, 2);
+  assert(source());
+});
+
 test('narrow CLI keeps elapsed time through slow stages and clears on launch failure', async t => {
   const { fake, run, home } = mac(t);
   const writes = [];
