@@ -72,14 +72,19 @@ Optional: if you want Pi to find controls by name, choose **Enable accessibility
 
 ### Turn on access on macOS
 
-1. In Bitter Computer, choose **Allow…** only for the permissions you need: **Screen Recording** for screenshots, or **Accessibility** to let agents read app text, use controls, type and click.
-2. In System Settings, enable Bitter Computer, not Pi or the terminal. If macOS didn’t prompt you for Accessibility, choose **Open Accessibility Settings…** in Bitter Computer. On macOS 27.3 or later, the app calls this permission **System & App Protection Override**. We haven’t verified the names or choices in macOS 27.
-3. Return to Bitter Computer. If **Recheck** is still visible, choose it.
-4. Choose a duration and turn on **Desktop access**.
-5. Wait for Bitter Computer to show **On**. If you approved no permissions, access waits for one.
-6. If you allowed Screen Recording, stay at the Mac for the first screenshot. macOS may [show another dialog](#macos-asks-about-the-private-window-picker).
+1. In Bitter Computer, choose **Allow…** for the permissions you need. **Screen Recording** lets agents take screenshots of every display. **Accessibility** lets them read app text, use controls, click and type.
+2. In System Settings, enable **Bitter Computer**, not Pi or the terminal. If macOS doesn’t ask, use **Settings…** beside the permission or open **Permission help**.
+3. Return to Bitter Computer. It checks automatically. If **Reopen** appears next to **Mouse and keyboard**, choose it. Don’t turn Accessibility off and on again.
+4. Choose a duration and turn on **Desktop access**. Sharing starts as soon as one permission is available. If you allowed screenshots, stay at the Mac for the [first capture](#macos-asks-about-the-private-window-picker).
 
-If you approve another permission while access is on, agents can use it immediately. To avoid that, turn **Desktop access** off first.
+**Agents can use any permission you add while sharing.** Turn off **Desktop access** first if you don’t want that.
+
+#### macOS says a permission is on but Bitter Computer is still waiting
+
+- **Accessibility says Allowed, but clicks or typing are unavailable.** macOS checks mouse and keyboard access separately. Choose **Reopen** to restart Bitter Computer and check again. This disconnects agents but keeps the original time limit. If **Mouse and keyboard** still appears with **Allow…**, use that button. Leave working permissions alone.
+- **A permission is on in Settings but not in the app.** In **Permission help**, try **Reopen** if offered. After an update, Settings can still list the old build. Turn off **Desktop access**, open the affected permission’s settings and remove only the old **Bitter Computer** entry. Choose **Show in Finder** in **Permission help** and drag the current app into that list. Enable it and check for **Allowed** before sharing again.
+
+On macOS 27.3 or later, the app calls Accessibility **System & App Protection Override**. We haven’t verified the names or choices in macOS 27.
 
 #### macOS asks about the private window picker
 
@@ -136,7 +141,7 @@ Turn **Desktop access** off in Bitter Computer. Everyone also disconnects when t
 1. [Update Bitter Pi](setup.md#updating), restart Pi (not just `/reload`) and run `/computer` in Pi on the desktop. Without Pi there, repeat the [`npx` command](#open-bitter-computer) in a desktop terminal.
 2. If the command asks you to quit Bitter Computer, choose **Quit** in the app and run the command again.
 
-On Linux, access and its original deadline carry over. On macOS, a changed app signature ends access. If the app was rebuilt, remove the old Bitter Computer entries in **System Settings → Privacy & Security**, then [approve the new build](#turn-access-on-and-off).
+On Linux, access and its original deadline carry over. On macOS, a changed app signature ends access. If Settings shows a permission as enabled but the app doesn’t, [approve the current copy](#macos-says-a-permission-is-on-but-bitter-computer-is-still-waiting).
 
 ### Removing
 

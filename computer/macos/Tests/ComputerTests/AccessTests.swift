@@ -745,9 +745,33 @@ private final class Peer: @unchecked Sendable {
         XCTAssertNil(end)
     }
 
-    func testControlRequestsOnlyMissingPermissions() {
-        XCTAssertEqual(Permissions.controlSettings.absoluteString,
+    func testRecoveryLinksOnlyForMissingPermissions() {
+        XCTAssertEqual(PermissionPane.screen.url.absoluteString,
+                       "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")
+        XCTAssertEqual(PermissionPane.control.url.absoluteString,
                        "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
+        let cases: [(Set<Permission>, [PermissionPane])] = [
+            ([], [.screen, .control]),
+            ([.input], [.screen, .control]),
+            ([.accessibility], [.screen, .control]),
+            ([.input, .accessibility], [.screen]),
+            ([.screen], [.control]),
+            ([.screen, .input], [.control]),
+            ([.screen, .accessibility], [.control]),
+            ([.screen, .input, .accessibility], []),
+        ]
+        for (permissions, panes) in cases {
+            granted = permissions
+            let access = makeAccess()
+            XCTAssertEqual(PermissionRows(access.panelPermissions, reopened: false).helpLinks, panes)
+            access.enable(until: nil)
+            XCTAssertEqual(access.on, !permissions.isEmpty)
+            XCTAssertEqual(PermissionRows(access.panelPermissions, reopened: false).helpLinks, panes)
+            access.stop("Off")
+        }
+    }
+
+    func testControlRequestsOnlyMissingPermissions() {
         let cases: [Set<Permission>] = [[], [.screen], [.input], [.accessibility], [.input, .accessibility]]
         for granted in cases {
             var requested: [Permission] = []
@@ -755,8 +779,7 @@ private final class Peer: @unchecked Sendable {
                                        requestInput: { requested.append(.input) })
             let missing = [Permission.accessibility, .input].filter { !granted.contains($0) }
             XCTAssertEqual(requested, missing)
-            // A suppressed or denied prompt leaves the Settings link visible.
-            XCTAssertEqual(Permissions.controlAllowed(granted), missing.isEmpty)
+            XCTAssertEqual(PermissionRows(granted, reopened: false).helpLinks.contains(.control), !missing.isEmpty)
         }
     }
 
@@ -774,6 +797,44 @@ private final class Peer: @unchecked Sendable {
             XCTAssertFalse(exists(state))
         }
         XCTAssertTrue(sessions.isEmpty)
+    }
+
+    func testChangedBuildStillOffersRecoveryWhileWaiting() throws {
+        granted = [] // Settings can still list an earlier approved build.
+        let previous = makeAccess()
+        previous.enable(until: nil)
+        XCTAssertEqual(previous.status, Access.waiting)
+        previous.stop("Quit", keep: true)
+        code = "b"
+        let access = makeAccess()
+        defer { access.stop("Off") }
+        access.open() // Startup must not resume the old indefinite wait.
+        XCTAssertEqual(access.status, "Off")
+        XCTAssertFalse(exists(socket))
+        XCTAssertTrue(access.reason.hasPrefix("Bitter Computer has changed."))
+        XCTAssertNil(access.grant)
+        XCTAssertFalse(exists(state))
+
+        let until = Date(timeIntervalSinceNow: 60)
+        access.enable(until: until)
+        access.refresh()
+        XCTAssertEqual(access.status, Access.waiting)
+        XCTAssertEqual(PermissionRows(access.panelPermissions, reopened: false).helpLinks, [.screen, .control])
+        XCTAssertFalse(access.on)
+        XCTAssertFalse(exists(socket))
+
+        granted = [.input, .accessibility]
+        access.refresh()
+        XCTAssertTrue(access.on)
+        XCTAssertTrue(exists(socket))
+        XCTAssertEqual(PermissionRows(access.panelPermissions, reopened: false).helpLinks, [.screen])
+        granted.insert(.screen)
+        access.refresh()
+        XCTAssertTrue(PermissionRows(access.panelPermissions, reopened: false).helpLinks.isEmpty)
+        XCTAssertEqual(access.grant?.until, until)
+        let saved = try XCTUnwrap(Grant(Data(contentsOf: state)))
+        XCTAssertEqual(saved.code, code)
+        XCTAssertEqual(saved.permissions, granted)
     }
 
     func testWaitsForPermission() {
@@ -802,7 +863,7 @@ private final class Peer: @unchecked Sendable {
         granted.insert(.screen)
         access.refresh(periodic: true)
         XCTAssertEqual(access.panelPermissions, [.input])
-        XCTAssertEqual(access.detail, "Available: mouse and keyboard. Not allowed: screen capture, accessibility.")
+        XCTAssertEqual(PermissionRows(access.panelPermissions, reopened: false).input, .allowed)
         try access.check() // Active watchdog, including while hidden.
         XCTAssertEqual(access.panelPermissions, granted)
         granted.remove(.input)
@@ -811,32 +872,74 @@ private final class Peer: @unchecked Sendable {
         XCTAssertEqual(access.panelPermissions, [.screen])
     }
 
-    func testNamesWhatPartialPermissionsAllow() {
-        for (permissions, detail) in [
-            ([.screen], "Available: screen capture. Not allowed: mouse and keyboard, accessibility."),
-            ([.input], "Available: mouse and keyboard. Not allowed: screen capture, accessibility."),
-            ([.accessibility], "Available: accessibility. Not allowed: screen capture, mouse and keyboard."),
-            ([.screen, .input], "Available: screen capture, mouse and keyboard. Not allowed: accessibility."),
-            ([.screen, .accessibility], "Available: screen capture, accessibility. Not allowed: mouse and keyboard."),
-            ([.input, .accessibility], "Available: mouse and keyboard, accessibility. Not allowed: screen capture."),
-            ([.screen, .input, .accessibility], ""),
-        ] as [(Set<Permission>, String)] {
-            granted = permissions
-            let access = makeAccess()
-            access.enable(until: nil)
-            XCTAssertTrue(access.on)
-            XCTAssertEqual(access.detail, detail)
-            access.stop("Off")
-            XCTAssertEqual(access.detail, "")
+    func testAccessibilityRowAlwaysReflectsAXAndInputOnlySplitsWhenDifferent() {
+        for screen: Set<Permission> in [[], [.screen]] {
+            for reopened in [false, true] {
+                let neither = PermissionRows(screen, reopened: reopened)
+                XCTAssertEqual(neither.accessibility, .request)
+                XCTAssertNil(neither.input)
+                let input = PermissionRows(screen.union([.input]), reopened: reopened)
+                XCTAssertEqual(input.accessibility, .request)
+                XCTAssertEqual(input.input, .allowed)
+                let ax = PermissionRows(screen.union([.accessibility]), reopened: reopened)
+                XCTAssertEqual(ax.accessibility, .allowed)
+                XCTAssertEqual(ax.input, reopened ? .request : .reopen)
+                let both = PermissionRows(screen.union([.accessibility, .input]), reopened: reopened)
+                XCTAssertEqual(both.accessibility, .allowed)
+                XCTAssertNil(both.input)
+            }
         }
-        // Allowing the rest while access is on updates the text.
-        granted = [.input]
-        let access = makeAccess()
-        access.enable(until: nil)
-        granted = [.screen, .input, .accessibility]
-        access.refresh()
-        XCTAssertEqual(access.detail, "")
-        access.stop("Off")
+    }
+
+    func testSuppressedPromptsLeadToSettingsWithoutHidingRealGrants() {
+        let asked: Set<PermissionPane> = [.screen, .control]
+        let denied = PermissionRows([], reopened: false, requested: asked)
+        XCTAssertEqual(denied.screen, .settings)
+        XCTAssertEqual(denied.accessibility, .settings)
+        XCTAssertNil(denied.input)
+        XCTAssertTrue(denied.helpLinks.isEmpty)
+        XCTAssertFalse(denied.complete)
+        let split = PermissionRows([.screen, .accessibility], reopened: false, requested: asked)
+        XCTAssertEqual(split.screen, .allowed)
+        XCTAssertEqual(split.accessibility, .allowed)
+        XCTAssertEqual(split.input, .reopen)
+        XCTAssertEqual(split.helpLinks, [.control])
+        let retry = PermissionRows([.screen, .accessibility], reopened: true, requested: asked)
+        XCTAssertEqual(retry.accessibility, .allowed)
+        XCTAssertEqual(retry.input, .settings)
+        XCTAssertFalse(retry.complete)
+        XCTAssertTrue(retry.helpLinks.isEmpty)
+        XCTAssertTrue(PermissionRows([.screen, .accessibility, .input], reopened: true, requested: asked).complete)
+    }
+
+    func testNewAXGrantWithStaleInputReopensWithoutChangingAccessOrDeadline() throws {
+        for sharing in [false, true] {
+            granted = [.screen]
+            let first = makeAccess()
+            let until = Date(timeIntervalSinceNow: 300)
+            if sharing { first.enable(until: until) }
+            granted.insert(.accessibility)
+            first.refresh() // Return from Settings; posting can still be denied in this process.
+            let split = PermissionRows(first.panelPermissions, reopened: false)
+            XCTAssertEqual(split.accessibility, .allowed)
+            XCTAssertEqual(split.input, .reopen)
+            XCTAssertFalse(first.panelPermissions.contains(.input))
+            first.stop("Quit", keep: true)
+            XCTAssertFalse(exists(socket))
+            granted.insert(.input)
+            let second = makeAccess()
+            second.open()
+            XCTAssertEqual(PermissionRows(second.panelPermissions, reopened: true).accessibility, .allowed)
+            XCTAssertNil(PermissionRows(second.panelPermissions, reopened: true).input)
+            XCTAssertEqual(second.on, sharing)
+            XCTAssertEqual(exists(socket), sharing)
+            XCTAssertEqual(exists(state), sharing)
+            if sharing {
+                let deadline = try XCTUnwrap(second.grant?.until)
+                XCTAssertEqual(deadline.timeIntervalSince1970, until.timeIntervalSince1970, accuracy: 0.001)
+            }
+            second.stop("Off")
+        }
     }
 
     func testRelaunchKeepsDeadline() {

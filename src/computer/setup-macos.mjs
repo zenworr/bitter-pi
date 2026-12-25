@@ -128,18 +128,9 @@ export async function macSetup(action, run = system, progress, signal) {
     rmSync(stage, { recursive: true, force: true });
     if (terminal) process.stderr.write('\r\x1b[2K');
   }
-  const steps = [
-    ...(installed ? [`macOS permissions may not carry over.
-   Open System Settings → Privacy & Security.
-   Check both permissions listed below.
-   Remove old Bitter Computer entries before approving the new app.`] : []),
-    `In Bitter Computer, click Allow… for the permissions you need.
-   Screen Recording lets agents see every display.
-   Accessibility (or System & App Protection Override) lets agents
-   read app text, click and type.
-   With Desktop access switched on, permissions can take effect immediately.`,
-    'To start sharing, choose a duration and turn on Desktop access.',
-  ];
+  const permissions = installed
+    ? 'Check for “Allowed” in Bitter Computer. If Settings and the app disagree, open Permission help.'
+    : 'In Bitter Computer, click Allow… for the permissions you need.';
   return `Bitter Computer is ${installed ? 'updated' : 'installed'} in ${elapsed()}. Asked macOS to open it.\n\n`
-    + steps.map((step, i) => `${i + 1}. ${step}`).join('\n\n');
+    + `${permissions}\nChoose a duration and turn on Desktop access to start sharing.`;
 }

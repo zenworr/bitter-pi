@@ -2,17 +2,8 @@ import AppKit
 import ApplicationServices
 import Security
 
-enum Permission: String, CaseIterable {
+enum Permission: String {
     case screen, input, accessibility
-
-    /// What it lets clients use, as shown in the window.
-    var use: String {
-        switch self {
-        case .screen: "screen capture"
-        case .input: "mouse and keyboard"
-        case .accessibility: "accessibility"
-        }
-    }
 }
 
 /// macOS permission state for this app. Reading it never prompts.
@@ -38,14 +29,7 @@ enum Permissions {
 
     /// Ask macOS, then open System Settings, because macOS shows its own request only once.
     static func requestScreen() {
-        if !CGRequestScreenCaptureAccess() { settings("Privacy_ScreenCapture") }
-    }
-
-    static let controlSettings = URL(string:
-        "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!
-
-    static func controlAllowed(_ granted: Set<Permission>) -> Bool {
-        granted.contains(.accessibility) && granted.contains(.input)
+        if !CGRequestScreenCaptureAccess() { NSWorkspace.shared.open(PermissionPane.screen.url) }
     }
 
     static func requestControl() {
@@ -61,9 +45,17 @@ enum Permissions {
         if !granted.contains(.accessibility) { requestAX() }
         if !granted.contains(.input) { requestInput() }
     }
+}
 
-    private static func settings(_ pane: String) {
-        NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?\(pane)")!)
+/// The two System Settings panes cover three independent permission checks.
+enum PermissionPane: Hashable {
+    case screen, control
+
+    var name: String { self == .screen ? "Screen Recording" : Permissions.control }
+
+    var url: URL {
+        let pane = self == .screen ? "Privacy_ScreenCapture" : "Privacy_Accessibility"
+        return URL(string: "x-apple.systempreferences:com.apple.preference.security?\(pane)")!
     }
 }
 

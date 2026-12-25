@@ -17,17 +17,34 @@ extension Access {
         if on { return grant?.until.map { "On · \(remaining(until: $0)) left" } ?? "On until you turn it off" }
         return grant == nil ? "Off" : reason == Access.waiting ? reason : "Paused · \(reason)"
     }
+}
 
-    var detail: String {
-        guard let grant else { return reason == "Off" ? "" : reason }
-        if on {
-            let missing = Permission.allCases.filter { !grant.permissions.contains($0) }
-            if missing.isEmpty { return "" }
-            let available = Permission.allCases.filter(grant.permissions.contains)
-            return "Available: \(available.map(\.use).joined(separator: ", ")). "
-                + "Not allowed: \(missing.map(\.use).joined(separator: ", "))."
-        }
-        return grant.until.map { "\(remaining(until: $0)) left." } ?? "No time limit."
+/// Accessibility and posting events use the same Settings pane, but either can work alone.
+/// Only show a separate input row when macOS reports different answers.
+struct PermissionRows {
+    enum Status { case allowed, request, settings, reopen }
+    let screen, accessibility: Status
+    let input: Status?
+
+    init(_ granted: Set<Permission>, reopened: Bool, requested: Set<PermissionPane> = []) {
+        // macOS may silently ignore a second request. Offer Settings instead.
+        func ask(_ pane: PermissionPane) -> Status { requested.contains(pane) ? .settings : .request }
+        screen = granted.contains(.screen) ? .allowed : ask(.screen)
+        let ax = granted.contains(.accessibility), posting = granted.contains(.input)
+        accessibility = ax ? .allowed : ask(.control)
+        if posting == ax { input = nil }
+        else if posting { input = .allowed }
+        else { input = reopened ? ask(.control) : .reopen }
+    }
+
+    var complete: Bool { screen == .allowed && accessibility == .allowed && input == nil }
+
+    /// Link to the missing permissions that don't already have a Settings link in the row.
+    var helpLinks: [PermissionPane] {
+        var links: [PermissionPane] = []
+        if screen == .request { links.append(.screen) }
+        if accessibility == .request || input == .request || input == .reopen { links.append(.control) }
+        return links
     }
 }
 
@@ -53,9 +70,12 @@ struct Panel: View {
         .flatMap { NSImage(contentsOf: $0) }
 
     @ObservedObject var access: Access
+    @State var reopened: Bool
+    let reopen: () -> Void
+    @State private var requested: Set<PermissionPane> = []
     @State private var duration = 1
     @State private var hours = 1.5
-    @State private var showPath = false
+    @State private var showHelp = false
     @State private var contentHeight: CGFloat = 580
 
     private var waiting: Bool { access.reason == Access.waiting }
@@ -91,12 +111,7 @@ struct Panel: View {
             } else if access.grant == nil {
                 VStack(alignment: .leading, spacing: 6) {
                     durationFields
-                    if access.detail.isEmpty {
-                        Text("When ready, turn on Desktop access above.")
-                            .font(.system(size: 12)).foregroundStyle(Palette.muted)
-                    } else {
-                        Text(access.detail)
-                    }
+                    if !access.reason.isEmpty && access.reason != "Off" { Text(access.reason) }
                 }
             } else {
                 pending
@@ -107,15 +122,14 @@ struct Panel: View {
             VStack(alignment: .leading, spacing: 6) {
                 heading("Privacy")
                 Group {
-                    Text("Programs under your account can use these permissions. If you forward access over SSH, programs in the remote account can too.")
-                    Text("Pi can send screenshots and app text to your AI provider. "
-                        + "They may stay in chat history.")
+                    Text("Any program on your account can use this access. If you forward it over SSH, remote programs can too.")
+                    Text("Pi can send screenshots and app text to your AI provider and save them in chat.")
                 }
                 .foregroundStyle(Palette.secondary)
             }
             HStack(spacing: 12) {
                 if access.grant != nil {
-                    Text("Quit disconnects everyone. Access can resume when you reopen the app.")
+                    Text("Quit disconnects agents. Reopening can resume access.")
                         .font(.system(size: 12)).foregroundStyle(Palette.muted)
                 }
                 Spacer(minLength: 0)
@@ -170,59 +184,72 @@ struct Panel: View {
     private var pending: some View {
         VStack(alignment: .leading, spacing: 8) {
             if !waiting { Text(access.reason) }
-            Text(access.detail).monospacedDigit()
-            Text((waiting ? "Access turns on as soon as you allow a permission below. "
-                : "Access can resume automatically with every permission allowed below. ")
-                + "To prevent this, turn off Desktop access above.")
+            Text(access.grant?.until.map { "\(remaining(until: $0)) left" } ?? "No time limit").monospacedDigit()
+            Text(waiting ? "Sharing starts when you allow a permission below. Turn off Desktop access to cancel."
+                : "Sharing can resume automatically. Turn off Desktop access to cancel.")
             if !waiting { Button("Reconnect") { access.open() } }
         }
     }
 
     private var permissions: some View {
         let allowed = access.panelPermissions
-        let controlAllowed = Permissions.controlAllowed(allowed)
+        let rows = PermissionRows(allowed, reopened: reopened, requested: requested)
         return VStack(alignment: .leading, spacing: 10) {
             heading("macOS permissions")
-            if access.on && allowed.count < Permission.allCases.count {
-                Text("Agents can use new permissions immediately. "
-                    + "To prevent this, turn off Desktop access above first.")
+            if access.on && !rows.complete {
+                Text("Agents can use new permissions immediately.")
             }
-            permission("Screen Recording", "Lets agents take screenshots of every display.",
-                       allowed.contains(.screen), Permissions.requestScreen)
-            permission(Permissions.control, "Lets agents click, type, read app text and use app controls.",
-                       controlAllowed, Permissions.requestControl)
-            if !controlAllowed {
-                // One row covers two permissions, so say which one is missing.
-                if allowed.contains(.input) || allowed.contains(.accessibility) {
-                    if access.on {
-                        Text(access.detail)
-                    } else if allowed.contains(.input) {
-                        Text("macOS already allows mouse and keyboard input.")
-                    } else {
-                        Text("macOS already allows reading app text and using controls.")
+            permission(.screen, "Screenshots of all displays", rows.screen)
+            permission(.control, rows.input == nil ? "Read app text, use controls, click and type"
+                       : "Read app text and use controls", rows.accessibility)
+            if let input = rows.input {
+                permission(.control, input == .reopen ? "Reopen to recheck clicks and typing" : "Click and type",
+                           input, name: "Mouse and keyboard")
+            }
+            if !rows.complete { help(rows) }
+        }
+        .onChange(of: allowed) { before, after in
+            // A new control grant may need another restart. Screen changes shouldn't cause a loop.
+            if before.contains(.accessibility) != after.contains(.accessibility)
+                || before.contains(.input) != after.contains(.input) { reopened = false }
+            if rows.complete { showHelp = false }
+        }
+    }
+
+    private var reopenButton: some View {
+        Button("Reopen", action: reopen)
+            .fixedSize().accessibilityLabel("Reopen Bitter Computer")
+    }
+
+    private func help(_ rows: PermissionRows) -> some View {
+        let app = Bundle.main.bundleURL
+        return DisclosureGroup(isExpanded: $showHelp) {
+            VStack(alignment: .leading, spacing: 8) {
+                if rows.input != .reopen && !reopened {
+                    HStack {
+                        Text("Already on in Settings?")
+                        Spacer()
+                        reopenButton
                     }
                 }
-                Text("In System Settings, turn on Bitter Computer.")
-                HStack {
-                    Link("Open Accessibility Settings…", destination: Permissions.controlSettings)
+                ForEach(rows.helpLinks, id: \.self) { pane in
+                    Link("Open \(pane.name) Settings…", destination: pane.url)
                         .foregroundStyle(Palette.accent)
-                    Spacer()
-                    Button("Recheck") { access.refresh() }
                 }
-                DisclosureGroup(isExpanded: $showPath) {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("In Privacy & Security → \(Permissions.control), "
-                            + "click + and add this app, then turn it on:")
-                        Text(verbatim: Bundle.main.bundleURL.path(percentEncoded: false)).textSelection(.enabled)
-                    }
-                    .foregroundStyle(Palette.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 6)
-                } label: {
-                    // macOS only makes the arrow clickable.
-                    Text("Bitter Computer isn’t listed?").contentShape(Rectangle())
-                        .onTapGesture { showPath.toggle() }
+                if rows.accessibility == .allowed && rows.input != nil {
+                    Text("macOS checks clicks and typing separately, but uses the same \(Permissions.control) switch.")
+                }
+                if rows.accessibility != .allowed || rows.screen != .allowed {
+                    Text("If Settings lists an older copy, remove only that entry. Drag this app from Finder into the list.")
+                    Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([app]) }
+                    Text(verbatim: app.path(percentEncoded: false)).textSelection(.enabled).font(.system(size: 12))
                 }
             }
+            .foregroundStyle(Palette.secondary)
+            .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 6)
+        } label: {
+            // macOS only makes the arrow clickable.
+            Text("Permission help").contentShape(Rectangle()).onTapGesture { showHelp.toggle() }
         }
     }
 
@@ -239,20 +266,28 @@ struct Panel: View {
         }
     }
 
-    private func permission(_ name: String, _ use: String, _ granted: Bool,
-                            _ request: @escaping () -> Void) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
+    private func permission(_ pane: PermissionPane, _ use: String, _ status: PermissionRows.Status,
+                            name: String? = nil) -> some View {
+        let name = name ?? pane.name
+        return VStack(alignment: .leading, spacing: 2) {
             HStack(alignment: .firstTextBaseline) {
                 Text(name)
                 Spacer()
-                if granted {
+                switch status {
+                case .allowed:
                     Text("Allowed").foregroundStyle(Palette.secondary)
-                } else {
+                case .reopen:
+                    reopenButton
+                case .settings:
+                    Link("Settings…", destination: pane.url).foregroundStyle(Palette.accent)
+                        .accessibilityLabel("Open \(pane.name) Settings")
+                case .request:
                     Button("Allow…") {
                         // A direct shell launch would request permissions for the terminal instead.
                         do {
                             _ = try codeIdentity()
-                            request()
+                            requested.insert(pane)
+                            if pane == .screen { Permissions.requestScreen() } else { Permissions.requestControl() }
                         } catch {
                             NSAlert(error: error).runModal()
                         }
@@ -260,7 +295,7 @@ struct Panel: View {
                     .fixedSize().accessibilityLabel("Allow \(name)")
                 }
             }
-            Text(use).foregroundStyle(Palette.secondary)
+            Text(use).font(.system(size: 12)).foregroundStyle(Palette.secondary)
         }
     }
 

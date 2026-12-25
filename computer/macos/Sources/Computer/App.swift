@@ -12,20 +12,24 @@ import SwiftUI
     private var changes: AnyCancellable?
     private var signals: [DispatchSourceSignal] = []
 
+    private let reopened = CommandLine.arguments.contains("--reopen")
+    private var reopening = false
+
     func applicationDidFinishLaunching(_: Notification) {
-        do {
-            try start()
-        } catch {
-            let alert = NSAlert()
-            alert.messageText = "Bitter Computer can’t start"
-            alert.informativeText = error.localizedDescription
-            NSApp.activate(ignoringOtherApps: true)
-            alert.runModal()
-            NSApp.terminate(nil)
+        Task {
+            do { try await start() }
+            catch {
+                let alert = NSAlert()
+                alert.messageText = "Bitter Computer can’t start"
+                alert.informativeText = error.localizedDescription
+                NSApp.activate(ignoringOtherApps: true)
+                alert.runModal()
+                NSApp.terminate(nil)
+            }
         }
     }
 
-    private func start() throws {
+    private func start() async throws {
         umask(0o077)
         let files = FileManager.default
         let library = files.homeDirectoryForCurrentUser.appending(path: "Library")
@@ -36,9 +40,15 @@ import SwiftUI
             try files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
         }
         lock = Darwin.open(runtime.appending(path: "lock").path, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
-        guard lock >= 0, flock(lock, LOCK_EX | LOCK_NB) == 0 else {
-            throw Failure("Another copy of Bitter Computer is already running. Click its menu bar icon, "
-                + "choose Quit in its window, then open this copy again.")
+        guard lock >= 0 else { throw Failure("Couldn’t open the Bitter Computer lock file.") }
+        // Launch Services starts the replacement before the old copy quits. Never read the
+        // grant or bind the socket until that copy has released its exclusive lock.
+        let deadline = ContinuousClock.now + .seconds(5)
+        while flock(lock, LOCK_EX | LOCK_NB) != 0 {
+            guard reopened, errno == EWOULDBLOCK, ContinuousClock.now < deadline else {
+                throw Failure("Another copy of Bitter Computer is already running. Quit it before opening this copy.")
+            }
+            try await Task.sleep(for: .milliseconds(50))
         }
 
         let access = Access(
@@ -77,11 +87,45 @@ import SwiftUI
         button.setAccessibilityLabel(status)
     }
 
+    /// A new process can see a grant that Core Graphics still reports as missing here.
+    /// Never restart on a timer: this interrupts live connections and must be the owner's choice.
+    private func reopen() {
+        guard !reopening else { return }
+        reopening = true
+        Task {
+            defer { reopening = false }
+            if let window, let access, !access.monitor.rows.isEmpty {
+                let alert = NSAlert()
+                alert.messageText = "Reopen Bitter Computer?"
+                alert.informativeText = "This disconnects the current agents. They can reconnect if access is still on."
+                alert.addButton(withTitle: "Reopen")
+                alert.addButton(withTitle: "Cancel")
+                guard await alert.beginSheetModal(for: window) == .alertFirstButtonReturn else { return }
+            }
+            do {
+                _ = try codeIdentity()
+                let config = NSWorkspace.OpenConfiguration()
+                config.createsNewApplicationInstance = true
+                config.arguments = ["--reopen"]
+                let app = try await NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: config)
+                guard app.processIdentifier != getpid(), !app.isTerminated else {
+                    throw Failure("Couldn’t reopen Bitter Computer. Quit and open it from Finder.")
+                }
+                NSApp.terminate(nil)
+            } catch {
+                NSAlert(error: error).runModal()
+            }
+        }
+    }
+
+    func applicationDidBecomeActive(_: Notification) { access?.refresh() }
+
     /// The window has the switch even when the menu bar hides the icon.
     @objc private func show() {
         guard let access else { return }
         if window == nil {
-            let window = NSWindow(contentViewController: NSHostingController(rootView: Panel(access: access)))
+            let panel = Panel(access: access, reopened: reopened) { [weak self] in self?.reopen() }
+            let window = NSWindow(contentViewController: NSHostingController(rootView: panel))
             window.title = "Bitter Computer"
             window.styleMask = [.titled, .closable]
             window.appearance = NSAppearance(named: .darkAqua)

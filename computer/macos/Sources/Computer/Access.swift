@@ -95,8 +95,7 @@ struct Grant: Equatable {
         }
         // macOS ties an ad hoc-signed app's permissions to its exact code. So does this grant.
         guard (try? system.identity()) == saved.code else {
-            stop("Bitter Computer has changed. If a permission is missing, remove the old app entry in "
-                + "System Settings → Privacy & Security and allow it again. Then turn on Desktop access.")
+            stop("Bitter Computer has changed. Check permissions before sharing again.")
             return
         }
         grant = saved
@@ -194,7 +193,7 @@ struct Grant: Equatable {
         if !on { throw CancellationError() }
     }
 
-    /// While On, the rows and detail describe the same checked grant.
+    /// While on, show the same checked permissions that the grant records.
     var panelPermissions: Set<Permission> {
         if on, let grant { return grant.permissions }
         return system.granted()

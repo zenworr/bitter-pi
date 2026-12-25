@@ -53,7 +53,7 @@ function mac(t) {
 
 test('install, reopen without a rebuild and uninstall', async t => {
   const { home, app, state, fake, setup, grant, source } = mac(t);
-  assert.match(await setup('open'), /installed in \d+s\. Asked macOS to open/);
+  assert.match(await setup('open'), /installed in \d+s\. Asked macOS to open.*Allow….*turn on Desktop access/s);
   assert.match(source(), /^[0-9a-f]{64}$/);
   assert(fake.calls.indexOf('codesign') < fake.calls.indexOf('open'));
   assert.deepEqual(readdirSync(join(home, 'Applications')), ['Bitter Computer.app']);
@@ -89,7 +89,7 @@ test('a saved grant without a running app does not block install or update', asy
 
   fake.running = false;
   fake.during = undefined;
-  assert.match(await setup('open'), /updated in \d+s\. Asked macOS to open.*Remove old Bitter Computer entries before approving the new app.*read app text, click and type.*take effect immediately/s);
+  assert.match(await setup('open'), /updated in \d+s\. Asked macOS to open.*Allowed.*Permission help.*turn on Desktop access/s);
   assert.notEqual(source(), 'old');
   fake.running = false;
   rmSync(app, { recursive: true });

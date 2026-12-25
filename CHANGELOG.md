@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.6.1]
+
+- Bitter Computer on macOS no longer asks you to allow Accessibility again when only mouse and keyboard input is unavailable. Choose **Reopen** to recheck input without changing your sharing deadline. The app asks before disconnecting active agents.
+- The Mac app rechecks permissions when you return from Settings. If macOS won’t repeat a prompt, the app offers a direct **Settings…** link. Troubleshooting now lives under **Permission help**.
+- To update, quit Bitter Computer, update Bitter Pi and run `/computer` on your Mac. macOS may ask you to [approve the new build](docs/computer.md#macos-says-a-permission-is-on-but-bitter-computer-is-still-waiting).
+
 ## [1.6.0]
 
 **Upgrading?** Finish running jobs and agents, quit Pi, then [update Bitter Pi and the desktop helpers](docs/setup.md#updating). Restart Pi before using the extensions.
