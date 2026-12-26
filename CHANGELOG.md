@@ -14,6 +14,7 @@
 ### Following and steering work
 
 - The live panel and `/agents` show each named agent’s profile. In **Conversation**, tool calls and results share one line. Press Enter to inspect a tool and End to follow the agent again.
+- Pi checks for terminal input more often when starting a group of agents. In a long saved conversation, it still groups more starts together to avoid repeatedly scanning the history for the footer. [Measurements](benchmarks/README.md#typing-during-a-run)
 - Click a ▸ result or notification in fullscreen Pi to open just that row. Launches identify queued agents, waits say what they’re waiting for, and grouped notices name a single failed check when it fits. In `/jobs`, press `i` to check a long job label before stopping it.
 - Press Enter to redirect the main agent during a direct `wait`, even when it’s waiting for a particular result or has set a timeout. The work keeps running. Watching `/jobs` or `/agents` no longer holds up the next reply.
 - Stopping a task in `/jobs` or `/agents` tells its caller who stopped it. A requested completion notice still arrives once unless the caller collects the result first. You can stop one nested helper and its descendants without stopping its siblings.
