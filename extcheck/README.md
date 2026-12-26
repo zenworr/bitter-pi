@@ -25,7 +25,7 @@ pi-extcheck . --pi "$PI_CLI" --scenario conversation --prove
 pi-extcheck . --pi "$PI_CLI"          # standard check and all scenarios not marked slow
 ```
 
-The standard check doesn’t run Bitter Pi’s commands. Its “Not tested” list applies only to the standard check. The scenarios below exercise real extensions together; they don’t isolate the cost of loading each one.
+The standard check doesn’t run Bitter Pi’s commands. Its “Not tested” list applies only to that check. The **50 regular scenarios** below exercise real extensions together. The [10 slow scenarios](#slow-scenarios) run only when named. To run both sets and the [regression controls](#known-regressions), use the [full benchmark commands](../benchmarks/README.md#with-pi-extcheck).
 
 | Scenario | What to look for |
 | --- | --- |
@@ -86,7 +86,7 @@ Run timing checks on a quiet host, one at a time. The checker judges limits acro
 
 ## Known regressions
 
-`--prove` removes the whole package and, where applicable, drops measured keys and delays redraws. That doesn’t show that a scenario notices the bug it was written for. [`controls.mjs`](controls.mjs) does. It introduces one regression at a time in a copy of the package and expects the scenario to fail with a particular message:
+`--prove` removes the whole package and, where applicable, drops measured keys and delays redraws. That doesn’t show that a scenario notices the bug it was written for. The [139 controls](controls.mjs) introduce one regression at a time in a copy of the package and expect the scenario to fail with a particular message:
 
 ```sh
 node extcheck/controls.mjs --check    # validate edits only, without starting Pi

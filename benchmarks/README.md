@@ -1,139 +1,179 @@
 # Bitter Pi benchmarks
 
-- [Everyday work](#stock-pi-vs-bitter-pi): how much time and memory did the nine extensions in Bitter Pi 1.5.0 add?
-- [Stress tests](#stress-tests): can you keep typing while 1,000 subagents and 240 jobs run? What happens when Pi processes a million browser events or compacts the same session 128 times?
+**What changes when you load all ten extensions?** In a small session, Pi took 774 ms to open for the first time instead of 356 ms. Reopening cost an extra 35 ms. In the 4.12 GB session, the size of the saved conversation mattered far more than the extensions. Typing normally took under a millisecond to appear in both setups.
 
-We ran Pi 1.11.0 and Bitter Pi 1.5.0, which had nine extensions, on CachyOS with Node.js 24.22.3, a Core i7-13700K (24 threads) and 32 GiB of RAM. Both setups used Code Mode and scripted model replies.
+**Under heavy load, you can still feel pauses.** With 1,000 subagents and 240 jobs running, the longest wait for a screen update in the [terminal stress test](#1000-subagents-and-240-jobs) was 539 ms. It happened during launch. Typing slowed most consistently when the subagents answered together.
+
+These are measurements of **Bitter Pi 2.0.0** on 26 December 2026. We used Pi 1.11.0 from the lockfile, Node.js 24.22.3 and CachyOS on a Core i7-13700K (24 threads, 32 GiB of RAM). Model replies are scripted. The numbers include Pi’s work, not time spent waiting for a provider. [Run the benchmarks](#run-the-benchmarks) · [Earlier results for 1.5.0](https://github.com/zenworr/bitter-pi/blob/v1.6.1/benchmarks/README.md)
 
 ## Stock Pi vs. Bitter Pi
 
-The [terminal test](processes/terminal.py) opens the same [saved conversation](../extcheck/lib/fixture.mjs) with and without Bitter Pi. It types six characters, corrects the last one, pages up through a report and resizes the window. It then asks for a short reply and a file change. Pi reads the file, edits it and checks the result with Bash.
+The [terminal test](processes/terminal.py) opens the same [saved conversation](../extcheck/lib/fixture.mjs) in stock Pi and with Bitter Pi installed from a packed copy. Code Mode is on in both. The test types six characters, corrects the last one, pages up through a report and resizes the window. It then asks for a short reply and a file change. Pi reads the file, edits it and verifies the result with Bash.
 
-Each cell shows **stock Pi → Pi with all nine extensions**, using Node’s default heap.
+Each cell shows **stock Pi → Pi with Bitter Pi** using Node’s default heap.
 
 | Action | Normal · 357 KB | Big · 583 MB | Huge · 4.12 GB |
 | --- | ---: | ---: | ---: |
-| First launch | 355 → 720 ms | 1.35 → 1.70 s | 8.61 → 9.41 s |
-| Reopen | 285 → 315 ms | 1.27 → 1.32 s | 8.48 → 8.69 s |
-| Type six characters | 0.74 → 0.73 ms | 0.74 → 0.75 ms | 0.85 → 0.79 ms |
-| Correct the last character | 0.62 → 0.62 ms | 0.59 → 0.63 ms | 0.68 → 0.66 ms |
-| Page up | 0.71 → 0.71 ms | 0.70 → 0.72 ms | 0.76 → 0.79 ms |
-| Resize | 20.4 → 20.3 ms | 16.7 → 16.6 ms | 17.1 → 16.8 ms |
-| Short reply | 16.5 → 16.3 ms | 41.2 → 38.7 ms | 506 → 497 ms |
-| Read, edit and verify | 17 → 31 ms | 149 → 155 ms | 2.60 → 2.68 s |
-| Peak Pi memory | 166 → 294 MiB | 892 → 957 MiB | 4,306 → 4,316 MiB |
+| First launch | 356 → 774 ms | 1.31 → 1.72 s | 8.58 → 9.47 s |
+| Reopen | 285 → 321 ms | 1.24 → 1.31 s | 8.45 → 8.67 s |
+| Type six characters | 0.63 → 0.65 ms | 0.64 → 0.65 ms | 0.77 → 0.74 ms |
+| Correct the last character | 0.51 → 0.50 ms | 0.52 → 0.52 ms | 0.61 → 0.55 ms |
+| Page up | 0.58 → 0.60 ms | 0.59 → 0.63 ms | 0.61 → 0.64 ms |
+| Resize | 20.5 → 20.5 ms | 16.6 → 16.5 ms | 17.2 → 16.8 ms |
+| Short reply | 16.5 → 16.7 ms | 37.2 → 41.7 ms | 511 → 504 ms |
+| Read, edit and verify | 17 → 32 ms | 154 → 161 ms | 2.65 → 2.69 s |
+| Peak Pi memory | 158 → 316 MiB | 896 → 979 MiB | 4,300 → 4,310 MiB |
 
-The big and huge sessions keep the same number of recent tool calls in context. The 4.12 GB file took much longer to open and work in, even though median typing delay stayed below a millisecond.
-
-**For multi-gigabyte sessions**, starting Pi with `NODE_OPTIONS=--max-old-space-size=8192 pi` made a bigger difference than switching the extensions on or off. With [8 GiB of old space](results/compare-8g.jsonl), the same file change took **1.41 s** in stock Pi and **1.43 s** with Bitter Pi.
+**For multi-gigabyte sessions**, starting Pi with `NODE_OPTIONS=--max-old-space-size=8192 pi` made the biggest difference on this machine. The 4.12 GB file change took **1.41 s** in stock Pi and **1.47 s** with Bitter Pi. Peak memory rose to 4,642 and 4,688 MiB respectively. [Results with 8 GiB of old space](results/compare-8g.jsonl)
 
 <details>
 <summary>How we timed the terminal</summary>
 
-The normal session has 52 entries and no compactions. The big session has 67,297 entries and 256 compactions, and the huge one has 475,465 entries and 1,800 compactions.
+The normal session has 52 entries and no compactions. The big session has 67,297 entries and 256 compactions. The huge session has 475,465 entries and 1,800 compactions. Both larger sessions keep the same number of recent tool calls in context.
 
-We ran [six pairs per size](results/compare.jsonl), alternating which setup went first. Every launch starts a new Pi process. **First launch** starts with an empty TypeScript cache. **Reopen** is the median of the next five launches. We timed both to the first ready screen. Memory is the highest peak RSS across the six processes per setup.
+We ran [six pairs per size](results/compare.jsonl), alternating which setup went first. Every launch starts a new process. **First launch** starts with an empty TypeScript cache. **Reopen** is the median of the next five launches. We timed both to the first ready screen. Memory is the highest peak RSS across the six processes per setup.
 
-We timed each keyboard action until its result appeared in the terminal. Before the first prompt we measured 30 typing samples, 30 corrections, 10 page-ups and four resizes per launch. The table shows the median of the six run medians. Reply and file-change times run from Enter to the final answer on screen, also across six launches.
+We timed each keyboard action until its result appeared in the terminal. Before the first prompt we measured 30 typing samples, 30 corrections, 10 page-ups and four resizes per launch. The table shows the median of the six run medians. Reply and file-change times run from Enter to the final answer on screen, also across six launches. Differences of a few milliseconds in a long operation can be measurement noise.
 
 </details>
 
 ### Editing project files
 
-In a [second test](work.mjs), Pi reads a configuration and a validator, changes a concurrency limit, checks 192 queues with Bash and confirms the value in Code Mode. Each pass includes a compaction halfway through.
+In the [SDK test](work.mjs), Pi reads a configuration and a validator, changes a concurrency limit, checks 192 queues with Bash and confirms the value in Code Mode. Each pass includes a compaction halfway through. The table shows the [median of 22 edits](results/work.jsonl) per setup with the session already open.
 
 | Saved exchanges | Stock Pi | With Bitter Pi |
 | ---: | ---: | ---: |
-| 1,000 | 36 ms | 39 ms |
-| 10,000 | 80 ms | 84 ms |
-| 100,000 | 836 ms | 844 ms |
+| 1,000 | 36 ms | 40 ms |
+| 10,000 | 83 ms | 87 ms |
+| 100,000 | 835 ms | 835 ms |
 
-[Median of 22 edits](results/work.jsonl) per setup in the Pi SDK, with the session already open.
+The [short-turn test](turns.mjs) also checks for unnecessary copies and scans of the conversation. In a fresh SDK session, a warm text turn took 0.72 ms in stock Pi and 1.60 ms with Bitter Pi. A Code Mode calculation took 25.5 and 28.2 ms respectively. [Turn measurements](results/turns.jsonl)
 
 ### Request size
 
-With all nine extensions, Pi declared 15 tools instead of five. Tool definitions and instructions together added an estimated **1,965 tokens** to the [first Codex request](results/prompt.jsonl). The [test](prefix.mjs) counts the JSON input with `o200k_base`.
+The system prompt alone is slightly shorter with Bitter Pi. The **whole request is larger** because the model also receives tool descriptions and parameter schemas.
+
+| Code Mode | Tools declared | System prompt alone | Total first input | Extra input |
+| --- | ---: | ---: | ---: | ---: |
+| [On](results/prompt.jsonl) | 5 → 15 | 606 → 590 tokens | 1,867 → 4,067 tokens | +2,200 tokens |
+| [Off](results/prompt-off.jsonl) | 4 → 16 | 567 → 543 tokens | 1,315 → 3,886 tokens | +2,571 tokens |
+
+The [request test](prefix.mjs) uses Pi’s Codex serializer and the same user message, “Check both samples, pass 1.” The total counts the JSON `input` array, including tool definitions, instructions and that message. No project instructions, custom profiles or skills are loaded. The test disables automatic compaction and uses a 40-token retention target so it can also check what survives a manual compaction. The estimates use `o200k_base`, not provider billing or cache data. Paths and compaction settings can change the count slightly.
+
+With Code Mode on, Browser and Computer are available through JavaScript instead of separate tool declarations. With it off, they appear as direct tools. The [turn reading](../docs/context.md#what-the-model-sees-after-each-turn) appears only after the first response.
 
 ## Stress tests
 
 ### 1,000 subagents and 240 jobs
 
-We ran the [full workload](processes/terminal.mjs) three times in the 4.12 GB session with the 8 GiB setting. All [three runs](results/stress.jsonl) finished with the expected results. The longest wait for a screen update was **1.48 seconds** when the subagents replied together.
+We ran the [full workload](processes/terminal.mjs) three times in the 4.12 GB session with the 8 GiB setting. [All three runs](results/stress.jsonl) finished with the expected results. From pressing Enter to the first edit after completion, the median was **15.97 s**. Pi peaked at **5.38 GiB**.
 
 | What Pi was doing | Typing delay (range of run medians) | Longest wait for a screen update |
 | --- | ---: | ---: |
-| Before launch | 0.84–0.92 ms | 21 ms |
-| Starting tasks, exporting transcripts and editing a file | 1.10–1.12 ms | 697 ms |
-| Handling simultaneous replies and transcript reads | 1.00–1.05 ms | 1,478 ms |
-| Answering agents and collecting results | 269–686 ms | 1,062 ms |
-| After completion | 0.70–0.76 ms | 18 ms |
+| Before launch | 0.68–0.73 ms | 21 ms |
+| Starting tasks, exporting transcripts and editing a file | 1.06–1.11 ms | 539 ms |
+| Handling simultaneous replies and transcript reads | 1.09–1.22 ms | 271 ms |
+| Answering agents and collecting results | 222–297 ms | 523 ms |
+| After completion | 0.65–0.81 ms | 18 ms |
 
-The longest waits include corrections, scrolling and resizing. The driver schedules an edit every 100 ms. It counts every missed opportunity during a pause, so a one-second freeze counts as ten delayed edits. The 95th percentile delay ranged from **1.07 to 1.20 seconds**.
+The longest waits include corrections, scrolling and resizing. A different measure asks whether you could have kept editing every 100 ms. A one-second pause means ten missed edits, not one. Counting those missed opportunities, the 95th percentile delay ranged from **689 to 725 ms**.
 
-From pressing Enter to the first edit after completion, the median was **14.84 s**. Pi peaked at **5.21 GiB**.
+<details>
+<summary>What the workload checks</summary>
 
 - **Agents:** 980 subagents shared a read-only 1.51 GB transcript, with two scanning the entire file. The other 20 inspected their peers. Each of the 1,000 asked the main agent a question and checked the reply.
 - **Jobs:** 239 Bash jobs opened input pipes. Pi cancelled one. A JavaScript job verified all 243,712 progress lines in the remaining 238 logs.
 - **Messages, Store and Session:** Pi received 239 messages through the session socket, checked 1,000 saved values and their sizes, and counted the 1,800 compactions on the branch.
-- **History, Archive and Browser:** Pi found the same marker in the current branch, the archive and a scripted web page. History exported 478,965 rows in 1.38 s and Archive finished in 2.79 s (medians). Pi checked that the transcript excluded a discarded branch, then edited and verified a local file.
+- **History, Archive and Browser:** Pi found the same marker in the current branch, the archive and a scripted web page. History exported 478,965 rows in 1.39 s and Archive finished in 2.81 s (medians). Pi checked that the transcript excluded a discarded branch, then edited and verified a local file.
+
+</details>
+
+### Delegation and accounting
+
+The [delegation test](delegate.mjs) loads Agents alone. After warm-up, a new agent took 1.38 ms and resuming one took 1.07 ms. A [batch of 256 agents](results/delegate-scale.jsonl) took 266 ms (median of five warm batches). These times include the scripted reply and collection, not real inference.
+
+The [accounting check](results/delegate.jsonl) compares every reported token total with the corresponding transcript. A 100-turn worker wrote one usage record to the parent session, just like a one-turn worker.
 
 ### Checkpoints
 
-The [scripted model](prefix.mjs) requested **128 compactions** in one session. Each time, Pi read 12 files, saved a native Codex checkpoint, resumed and verified a thirteenth file. The test checked all **2,048 requests** for the expected tools, instructions, messages and checkpoint data.
+The [scripted model](prefix.mjs) requested **128 compactions** in one session. Each time, Pi read 12 files, saved a native Codex checkpoint, resumed and verified a thirteenth file. The test checked all **2,048 requests** for the expected tools, instructions, messages, turn readings and checkpoint data.
 
-A [full cycle](results/checkpoints.jsonl) took **47 ms** at the median and **59 ms** at the 95th percentile. The longest event-loop stall was **14 ms**.
+A [full cycle](results/checkpoints.jsonl) took **52 ms** at the median and **64 ms** at the 95th percentile. The longest event-loop stall was **17 ms**.
 
 ### Browser
 
-The [Browser test](browser.mjs) streamed **1,048,576 debugger events** through the extension’s Unix socket while Code Mode fetched a **48 MiB response** and queried a tab. A scripted server supplied the browser traffic. The test checked both files byte for byte and verified that Pi removed them at the end of the turn.
+The [Browser test](browser.mjs) streamed **1,048,576 debugger events** through the extension’s Unix socket while Code Mode fetched a **48 MiB response** and queried a tab. A scripted server supplied the browser traffic. The test checked both files byte for byte and verified that Pi removed them at the end of the run.
 
-Across [ten runs](results/browser.jsonl) after warm-up, the median time from prompt to tool result was **194 ms**. The longest event-loop stall was **11 ms**.
+Across [ten runs](results/browser.jsonl) after warm-up, the median time from prompt to tool result was **195 ms**. The longest event-loop stall was **11 ms**. This measures the extension, not how long a page takes to load.
 
 ## Run the benchmarks
 
-The results above predate Computer. The commands below test the version in your checkout. Run them from the repository root on Linux with Node.js 24, Python 3, Bash, ripgrep and at least 16 GiB of RAM. Use a disk-backed temporary directory with 10 GiB free and support for hard links. Run one benchmark at a time.
+Run from the repository root on Linux with Node.js 24, Python 3, Bash, ripgrep and at least 16 GiB of RAM. Use a disk-backed temporary directory with 10 GiB free and support for hard links. Run one benchmark at a time.
 
 ```sh
 npm ci --ignore-scripts
 ulimit -Sn 16384
 export TMPDIR=/var/tmp
 
+python3 -B benchmarks/processes/test_terminal.py
+npm run --silent bench:terminal -- smoke
 npm run --silent bench:terminal -- compare > compare.jsonl
 npm run --silent bench:terminal -- compare --heap-mib 8192 --check > compare-8g.jsonl
 npm run --silent bench:terminal -- stress --check > stress.jsonl
+npm run --silent bench > turns.jsonl
 node benchmarks/work.mjs > work.jsonl
+node benchmarks/delegate.mjs > delegate.jsonl
+node benchmarks/delegate.mjs --scale > delegate-scale.jsonl
 node benchmarks/prefix.mjs --stress > checkpoints.jsonl
 node benchmarks/browser.mjs > browser.jsonl
 ```
 
-For a quick check, run `npm run bench:terminal -- smoke` (six agents and eight jobs). For request sizes, run `node benchmarks/prefix.mjs`. Add `--tiktoken /path/to/python` for token estimates with `tiktoken` installed and `o200k_base` cached in `/tmp/data-gym-cache`.
+The terminal smoke test uses six agents and eight jobs. `work.mjs` and `browser.mjs` also accept `--smoke`. The delegation results above use a relative entry path instead of the temporary checkout path.
+
+For request sizes, run the following with a Python environment containing `tiktoken` and `o200k_base` cached in `/tmp/data-gym-cache`. Omit `--tiktoken` and its argument to check the requests without estimating tokens.
+
+```sh
+node benchmarks/prefix.mjs --tiktoken /path/to/python > prompt.jsonl
+node benchmarks/prefix.mjs --no-codemode --tiktoken /path/to/python > prompt-off.jsonl
+```
+
+To inspect recorded tool timings in an existing session, use `node benchmarks/session.mjs SESSION.jsonl`. It reads the whole file, including other branches. Its output describes that session, not a controlled comparison.
 
 ### With pi-extcheck
 
-Follow the [separate setup instructions](../extcheck/README.md) to run `pi-extcheck` with Pi installed outside the checkout. The checker also looks for repeated scans of session history, errors and continuous screen redraws. `agents` compares 6 with 35 subagents. `stress` is the full load and needs at least 9 GiB of free memory and 9 GiB of free disk space.
+Follow the [separate setup instructions](../extcheck/README.md) to install Pi outside the checkout. The checker also looks for repeated scans of session history, errors and continuous screen redraws. For `stress` and `soak`, allow at least 9 GiB each of free memory and disk space.
 
 ```sh
-pi-extcheck . --pi "$PI_CLI" --scenario agents
-TMPDIR=/var/tmp pi-extcheck . --pi "$PI_CLI" --scenario stress
+pi-extcheck . --pi "$PI_CLI" --prove
+node extcheck/controls.mjs
+for scenario in $(node extcheck/slow.mjs | node -p 'JSON.parse(require("fs").readFileSync(0)).join(" ")'); do
+  pi-extcheck . --pi "$PI_CLI" --scenario "$scenario" || exit 1
+done
 ```
 
 #### Typing during a run
 
-These `pi-extcheck` runs used Pi 1.11.0 and Node 24.24.0 on GitHub-hosted Ubuntu 22.04 runners with four CPUs. Each cell shows the typical delay and the longest block in milliseconds.
+How long might you wait to see a keypress while Pi works? Eight of the [ten slow scenarios](../extcheck/README.md#slow-scenarios) measure responsiveness in the main chat. Here’s the largest workload in each, on the same CachyOS machine. Each ran for one timed round. [All ten reports](results/slow.jsonl)
 
-| Scenario | Before | During | After |
+| Workload | Typical delay | Longest block | Typical delay after work |
 | --- | ---: | ---: | ---: |
-| `agents` · 35 subagents, 37 jobs | 1.8 (48) | 9.0 (732) | 1.9 (42) |
-| `stress` · 1,000 subagents, 240 jobs | 1.5 (37) | 2.5 (3,700) | 1.5 (37) |
+| 1,000 agents and 240 jobs | 1.26 ms | 1,822 ms | 0.88 ms |
+| 100 generations of agents, then more work | 6.81 ms | 651 ms | 0.56 ms |
+| Repeated compaction after 1,800 earlier compactions | 43.41 ms | 1,149 ms | 0.45 ms |
+| Browser with 100 agents | 0.73 ms | 307 ms | 0.53 ms |
+| Computer with 100 agents | 7.49 ms | 456 ms | 0.47 ms |
+| Bursts of 200 jobs and 20 agents | 1.96 ms | 99 ms | 0.48 ms |
+| Repeated writes and listings with 640 keys | 0.76 ms | 143 ms | 0.67 ms |
+| Changing which of 400 tools are active | 0.88 ms | 41 ms | 0.42 ms |
 
-`agents` ran three rounds. In the single `stress` round, Pi took 18.04 s to start and 39.77 s to finish the work, peaking at 5,280 MiB. The **3.7-second pause** passed because the [limit during the burst](../extcheck/stress.ts) is 4.5 seconds. Afterward the limit drops to 500 ms.
+**Why 1,822 ms here and 539 ms in the [terminal test](#1000-subagents-and-240-jobs)?** These are separate runs with different measurements. `pi-extcheck` schedules an edit every 100 ms. Its typical delay is the slower of the median edit and median scroll times when both are measured. Its longest block also counts resizes, missed edit deadlines and event-loop stalls. The terminal test reports the longest wait for an actual screen update, with missed deadlines reported separately.
+
+The other two scenarios measure exports. Refreshing [Archive](../docs/archive.md) after changes to a collection of 12,000 sessions took 98 ms, compared with 467 ms for the first export. Extending a [History](../docs/context.md#history) export after another prompt took 93 ms, compared with 333 ms to rebuild it after a branch switch.
 
 ### What CI checks
 
-For each of the normal and big sessions, CI starts three pairs with empty TypeScript caches, alternating which setup goes first. It reports each difference and flags overhead above the one-second target. The check fails if the median paired overhead exceeds 1.1 seconds. The extra 100 ms allows for variation on hosted runners; any single cold start above 35 seconds still fails. The five warm launches, the 4.12 GB session and the stress test keep their own budgets.
-
-Pull requests test macOS on Intel. Pushes to `main` and manual runs also require Apple silicon. Before release, run the full CI workflow manually on the candidate commit and require a successful `integration` result, including both Macs and the slow scenarios.
+For each of the normal and big sessions, CI starts three pairs with empty TypeScript caches, alternating which setup goes first. It reports each difference and flags overhead above the one-second target. The check fails if the median paired overhead exceeds 1.1 seconds. The extra 100 ms allows for variation on hosted runners. Any single cold start above 35 seconds still fails.
 
 [CI](../.github/workflows/ci.yml) runs both terminal tests with the 8 GiB setting. It checks startup, foreground turns, CPU time, memory and screen updates against stock Pi on the same runner. The stress test has separate [limits](processes/terminal.py) for completion time, responsiveness and memory. It verifies results and checks for leftover files, workers and open descriptors. CI also runs the checkpoint and Browser tests.
 
-CI also runs the [`pi-extcheck` scenarios](../extcheck/README.md#in-ci) and checks that they notice known regressions. Pull requests run `agents`. Daily and manual runs add `stress` and the other slow scenarios, each on a separate runner.
+Pull requests test Intel macOS. Pushes to `main` and manual runs also require Apple silicon. Daily and manual runs add all ten slow scenarios on separate runners. Before release, run the full workflow manually on the candidate commit and require a successful `integration` result, including both Macs and the slow scenarios.
