@@ -66,6 +66,7 @@ export class Agents {
   private settling = 0;
   private publishingEnd = false;
   private launchTurn = launchTurns();
+  private longBranch = false;
   private replyTurn?: ReturnType<typeof replyTurns>;
   private queue = new Map<Job, () => void>();
   private closing = false;
@@ -85,6 +86,9 @@ export class Agents {
   }
   restore(ctx: Context, entries = ctx.sessionManager.getBranch(), path?: Set<string>) {
     this.ctx = ctx;
+    // Yield to input every few starts unless Pi’s footer has to scan a long
+    // branch on each paint. Reuse the branch already read for restoration.
+    this.longBranch = entries.length >= 32_000;
     this.records.restore(ctx, this.jobs, entries, path);
     this.refresh();
     if (path) {
@@ -350,9 +354,8 @@ export class Agents {
     try {
       signal.throwIfAborted();
       j.status = 'running'; j.startedAt = Date.now();
-      // Let input through early during synchronous SDK setup. Double later
-      // batches to share Pi’s full-history footer scan across more starts.
-      await (ctx.mode === 'tui' ? this.launchTurn(8, 128) : this.launchTurn());
+      await (ctx.mode !== 'tui' ? this.launchTurn()
+        : this.longBranch ? this.launchTurn(8, 128) : this.launchTurn(2, 4));
       signal.throwIfAborted();
       const { run } = await runner();
       signal.throwIfAborted();

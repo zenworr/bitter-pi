@@ -8,7 +8,7 @@ import { project } from './helpers/print-mode-runner.ts';
 let starts = 0;
 vi.mock('../../src/agents/runner.ts', () => ({ run() { starts++; } }));
 
-it('starts TUI agents in groups and lets input through between groups even with free slots', async () => {
+it.each([0, 50_000])('yields between TUI launch groups on a branch with %i saved entries', async size => {
   const { cwd, profile } = project();
   profile('reader');
   const app = new Agents({ events: createEventBus(), appendEntry() {} } as unknown as ExtensionAPI);
@@ -16,7 +16,7 @@ it('starts TUI agents in groups and lets input through between groups even with 
   app.settings.maxConcurrent = 300;
   const ctx = { cwd, mode: 'tui', thinkingLevel: 'off', sessionManager: SessionManager.inMemory(cwd),
     isProjectTrusted: () => true } as unknown as Context;
-  app.ctx = ctx;
+  app.restore(ctx, Array(size).fill({ type: 'label' }));
   const root = { id: 'main', depth: 0, anchor: null };
   app.hub = { root, check: () => root, tools: () => [] } as unknown as Agents['hub'];
   const start = () => app.spawn(ctx, { subagent_type: 'reader', description: 'read', prompt: 'read', notify: false });
@@ -33,6 +33,10 @@ it('starts TUI agents in groups and lets input through between groups even with 
   expect(beforeInput).toBeGreaterThan(1);
   expect(beforeInput).toBeLessThan(16);
   expect(secondGroup).toBeGreaterThan(beforeInput);
+  // In a short session keep early input responsive. On a large branch each
+  // extra paint can cost more than starting a dozen agents.
+  if (size) expect(secondGroup).toBeGreaterThanOrEqual(12);
+  else expect(secondGroup).toBeLessThanOrEqual(4);
   expect(beforeInput + secondGroup).toBeLessThan(jobs.length);
 
   // A later burst starts small again; input can cancel a pending start.
