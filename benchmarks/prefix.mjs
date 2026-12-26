@@ -1,4 +1,5 @@
-// node benchmarks/prefix.mjs [--tiktoken /path/to/offline/venv/bin/python | --stress [cycles]]
+// node benchmarks/prefix.mjs [--no-codemode] [--tiktoken /path/to/offline/venv/bin/python]
+// node benchmarks/prefix.mjs --stress [cycles]
 // Local Codex SSE request prefixes, not cache hits. No provider usage numbers.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -9,6 +10,7 @@ import { zstdDecompressSync } from 'node:zlib';
 import { runCell, suite } from './offline.mjs';
 
 const stress = process.argv[2] === '--stress';
+const codeMode = process.argv[2] !== '--no-codemode';
 const cycles = stress ? Number(process.argv[3] ?? 128) : 0;
 const modelId = 'gpt-6-luna';
 const files = ['alpha', 'beta'];
@@ -60,16 +62,16 @@ async function measure(paths) {
   initTheme('dark');
   const cwd = process.cwd(), agentDir = process.env.PI_CODING_AGENT_DIR;
   const all = paths.length > 0;
-  const settingsManager = SettingsManager.inMemory({ defaultTools: ['+codemode'], transport: 'sse',
+  const settingsManager = SettingsManager.inMemory({ defaultTools: codeMode ? ['+codemode'] : undefined, transport: 'sse',
     cacheWarming: 'off', retry: { enabled: false, provider: { maxRetries: 0 } },
     compaction: { enabled: false, keepRecentTokens: stress ? 4096 : 40 } });
   const resourceLoader = new DefaultResourceLoader({ cwd, agentDir, settingsManager, noExtensions: true,
     noSkills: true, noThemes: true, noContextFiles: true, noPromptTemplates: true,
-    additionalExtensionPaths: paths, extensionFactories: [createCodemodeExtension()] });
+    additionalExtensionPaths: paths, extensionFactories: codeMode ? [createCodemodeExtension()] : [] });
   await resourceLoader.reload();
   const { extensions, errors } = resourceLoader.getExtensions();
   assert.deepEqual(errors, []);
-  assert.equal(extensions.length, paths.length + 1);
+  assert.equal(extensions.length, paths.length + Number(codeMode));
   const model = { ...getBuiltinModel('openai-codex', modelId), baseUrl: 'https://offline.invalid' };
   const modelRuntime = await ModelRuntime.create({ credentials: new InMemoryCredentialStore(),
     modelsPath: null, refreshOnCreate: false });
@@ -126,7 +128,9 @@ function message(round, text = answer) {
 
 function checkTools(initial, all) {
   const names = initial[0].tools.map(t => t.name);
-  for (const name of ['read', 'bash', 'edit', 'write', 'codemode']) assert(names.includes(name), name);
+  for (const name of ['read', 'bash', 'edit', 'write']) assert(names.includes(name), name);
+  assert.equal(names.includes('codemode'), codeMode);
+  for (const name of ['browser', 'computer']) assert.equal(names.includes(name), all && !codeMode, name);
   for (const name of ['agent_run', 'job_run', 'processes', 'send', 'wait', 'stop', 'compact', 'history', 'archive', 'session'])
     assert.equal(names.includes(name), all, name);
   return names;
@@ -309,9 +313,10 @@ if (stress) {
   const original = suite.filter(path => basename(path) !== 'system.ts');
   console.log(JSON.stringify([await measure([]), await measure(original), await measure(suite)]));
 } else {
-  const [, , option, python] = process.argv;
-  assert(process.argv.length === 2 || (process.argv.length === 4 && option === '--tiktoken' && python));
-  const [stock, original, all] = runCell(import.meta.filename, []);
+  const args = process.argv.slice(codeMode ? 2 : 3);
+  const [option, python] = args;
+  assert(!args.length || (args.length === 2 && option === '--tiktoken' && python));
+  const [stock, original, all] = runCell(import.meta.filename, codeMode ? [] : ['--no-codemode']);
   const baseline = check(stock, false), without = check(original, true), candidate = check(all, true);
   // Apart from the validated clocks, only the developer message may change.
   for (const [i, row] of original.entries()) {
@@ -319,8 +324,8 @@ if (stress) {
     const [current, replacement, ...tail] = JSON.parse(all[i].json).input;
     assert.deepEqual(current, tools);
     assert.deepEqual(traffic(tail), traffic(rest));
-    assert.match(prompt.content, /Use codemode to batch/);
-    assert.match(replacement.content, /Code Mode runs JavaScript/);
+    assert.equal(prompt.content.includes('Use codemode to batch'), codeMode);
+    assert.equal(replacement.content.includes('Code Mode runs JavaScript'), codeMode);
     assert.match(replacement.content, /inspect and control the user’s browser/);
     assert.match(replacement.content, /context usage, the automatic compaction threshold/);
   }
@@ -338,7 +343,7 @@ if (stress) {
   });
   for (const [i, row] of candidate.entries()) {
     const base = baseline[i];
-    console.log(JSON.stringify({ model: `openai-codex/${modelId}`, round: i < 4 ? 1 : 2, step: all[i].step,
+    console.log(JSON.stringify({ model: `openai-codex/${modelId}`, codeMode, round: i < 4 ? 1 : 2, step: all[i].step,
       stock: base, withoutSystem: without[i], all: row, extraJsonBytes: base && row.jsonBytes - base.jsonBytes,
       extraInputBytes: base && row.inputBytes - base.inputBytes,
       extraInputJsonO200k: base && python && row.inputJsonO200k - base.inputJsonO200k }));

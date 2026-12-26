@@ -15,7 +15,7 @@ npm run eval
 
 After two compactions, the [evidence test](evidence.mjs) uses [History](../docs/context.md#history) to identify a failing suite, its exit code and the first successful retry, if any. The script must handle out-of-order results and ignore abandoned branches. The test asserts that serialized messages sent to the simulated provider stay within 24 KiB. That’s not a History output limit.
 
-The [continuation case](continue/) tests a real code change after compaction. Its offline check needs Git history and runs separately:
+The [continuation case](continue/) checks a proposed fix against a real Jobs regression. It verifies the reference fix and rejects a partial fix. It needs Git history and runs separately:
 
 ```sh
 bash evals/continue/check.sh

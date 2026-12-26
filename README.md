@@ -188,6 +188,8 @@ Start Pi with `pi --tools +codemode` or [enable Code Mode by default](docs/setup
 
 ## Updating and removing
 
+**Upgrading from 1.x?** [Check your scripts and settings](docs/setup.md#upgrading-from-1x) for two removed agent timers and changes to checkpoint recovery.
+
 Let agents and jobs finish, quit Pi, then [update Bitter Pi](docs/setup.md#updating) and start it again. Update any desktop helpers separately.
 
 [Removing Bitter Pi](docs/setup.md#removing) doesn’t remove desktop helpers or turn off access. Turn off access in each helper.

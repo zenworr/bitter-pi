@@ -94,6 +94,8 @@ For a subagent, `result` is the final answer. If the same run produced other com
 
 **`ready` doesn’t mean success.** Failed and cancelled tasks count as finished once a result is available. For example, `wait` can return `event: "ready"` for a Bash job with `exitCode: 1`.
 
+After a restart, `state: "unknown"` means the saved session has no final record for that agent. It may have finished, so check the work before repeating it. [Earlier sessions](setup.md#upgrading-from-1x) can still contain `state: "aborted"` or `limit: "time"` from an old timer.
+
 `settling: true` means an agent hasn’t finished cleaning up, usually after being stopped. Without `completedAt`, it is still stopping. With `completedAt`, its result is ready but cleanup and usage totals may still be pending.
 
 In print and JSON modes, a `wait` timeout doesn’t limit [how long Pi stays open for subagents](agents.md#settings).

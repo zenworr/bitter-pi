@@ -59,6 +59,23 @@ Some guides shorten these commands to `bitter-pi computer`, `bitter-pi browser` 
 
 Add `--help` after a command to see its options.
 
+## Upgrading from 1.x
+
+Bitter Pi 2 removes two optional timers. If you use scripts or custom settings, check these calls before following the [usual update steps](#updating).
+
+| If you used… | What to change |
+| --- | --- |
+| `max_minutes` in an `agent_run` call | Remove it. To check back after 30 seconds, use `wait({ completionOf: id, timeout_ms: 30000 })`. This ends the wait, **not** the work. To cancel the agent and its descendants, use `stop({ id })`. |
+| `headlessWaitMinutes` in `subagents.json` | Remove it from your user or project settings. Print and JSON modes wait for outstanding subagents without a deadline. Set a deadline in the program that runs Pi if you need one. |
+
+Job deadlines (`timeoutSeconds` on `job_run`) still work.
+
+**Resuming an agent:** `agent_run` now applies `model` and `thinking` on resume, subject to the profile’s restrictions. If your script forwards the same options on every launch, omit those two fields on resume to keep the agent’s previous choices.
+
+**Reading tool results:** Check for an [unknown outcome](coordination.md#return-value) after a restart. Direct [`store_keys`](context.md#store) calls can return a file for large listings.
+
+**Provider charges:** A Claude Code billing message alone no longer stops queued instructions or a fallback text summary. Either can incur charges. Use your provider’s spending controls to set a limit. See [checkpoint recovery](context.md#checkpoints).
+
 ## Updating
 
 Let subagents and jobs finish, save any job logs you need, then **quit Pi before updating**. A running session can mix old and new code and fail to start agents or jobs. Quitting clears job logs. Turn off access before updating a helper if you don’t want it to resume automatically.

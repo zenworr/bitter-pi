@@ -124,7 +124,7 @@ An unknown field disables the profile. Set `enabled: false` to disable one expli
 ### Model selection
 
 - For new agents, omit `model` to inherit the caller’s model unless the launch specifies another one.
-- Set `model` to one exact `provider/model-id` to pin it. A list lets the caller choose among those IDs and defaults to the first.
+- Set `model` to one exact `provider/model-id` to pin it. A list lets the caller choose among those IDs and defaults to the first. Lists require concrete models, not `pi-virtual` routes. To use a route, pin it directly or inherit it.
 - Set `thinking` to pin the reasoning effort: `off`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max`. Pi adjusts unsupported levels to the model’s capabilities.
 
 ### Instructions and conversation access
@@ -176,7 +176,7 @@ In print and JSON modes, Pi waits for outstanding subagents without a deadline a
 
 In `processes()` results, `ownUsage` covers the agent alone and `usage` includes its delegates. Both totals include resumed runs. `toolUses` counts the agent’s own calls. These counters remain available with `reportUsage: false`.
 
-If Pi can’t confirm that it saved a charge to the parent session, it shows a warning. The agent’s result and state don’t change, but the session totals may be incomplete.
+If Pi can’t confirm that it saved a charge to the parent session, the result and state don’t change, but the session totals may be incomplete. Interactive Pi shows a warning. Print and JSON modes don’t include that warning in the result.
 
 ## Integration
 
