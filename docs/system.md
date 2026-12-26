@@ -2,6 +2,14 @@
 
 The System extension replaces Pi’s default system prompt. It describes the available tools and leaves decisions about delegation, tool use and context management to the model.
 
+System explains [the reading after each turn](context.md#what-the-model-sees-after-each-turn) when Session provides it. It also tells the model when automatic compaction starts and how many recent tokens Pi aims to keep. For example:
+
+> Pi automatically compacts above 255,616 tokens. Compaction summarizes older messages while keeping approximately 20,000 tokens of recent messages verbatim.
+
+The numbers follow Pi’s settings, including per-model overrides. A model or compaction setting change updates the next request. If a virtual model chooses a destination for each request, the prompt gives the reserve to subtract from the destination’s window instead of assuming a fixed window.
+
+A subagent with its own profile and Session enabled gets the explanation and its own compaction settings, not the parent’s instructions. A personal `SYSTEM.md` or an explicit prompt override in the main session still takes precedence over System.
+
 System keeps project instructions, skills and guidance from other extensions. If the tool set changes during a run, Pi updates the tool declarations on the next model request. System updates the prompt’s tool summary and instructions only when the next run starts. Until then, the prompt may still mention removed tools or omit instructions for tools loaded by `tool_search`.
 
 Tool definitions carry their own instructions. For example, the `edit` tool specifies how text must match and which edits can be combined in one call.

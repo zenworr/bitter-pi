@@ -8,7 +8,7 @@ const { stateLabel } = require('./render.cjs');
 /** @import { Static } from 'typebox' */
 
 const str = T.String({ minLength: 1 }), opt = T.Optional, strict = { additionalProperties: false };
-const command = T.String({ minLength: 1, description: 'Bash command without a terminal. stdout and stderr stream to one log. The result includes exitCode.' });
+const command = T.String({ minLength: 1, description: 'Bash from PATH, without a terminal. Ignores shellPath and shellCommandPrefix. stdout and stderr stream to one log. The result includes exitCode.' });
 const code = T.String({ minLength: 1, description: 'Self-contained async JavaScript function body with access to Pi tools, its own Code Mode store and tools.sleep({ seconds }). Runs in its own Pi session, separate from your conversation and its transcript. The program reads incoming messages explicitly. Output at completion. No exit code.' });
 const options = {
   label: opt(T.String({ description: 'Plain-text label visible in the terminal and to peers.' })),

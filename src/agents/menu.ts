@@ -1,17 +1,18 @@
 import { stripTerminalSequences } from '@earendil-works/pi-tui';
 import { short } from '../shared/activity.ts';
 import { steeringSession } from './agents.ts';
-import { active, isLive, resumable } from './records.ts';
+import { active, away, isLive, resumable } from './records.ts';
 import { conversation } from './conversation.ts';
 import { duration, pick, settingsPaths, snapshot, statusLabel, type Choice, type Watch } from './menu-view.ts';
-import { label, line, type API } from './ui.ts';
+import { label, line, role, type API } from './ui.ts';
 import type { Context, Profile, RecordData, Settings } from './types.ts';
 
 function summary(job: RecordData, settings: Settings) {
   const usage = job.ownUsage ?? job.usage;
   const live = isLive(job) ? job : undefined;
   return line([
-    live?.owner && `${label(live.owner)} →`, label(job), statusLabel(job), job.error?.slice(0, 512), duration(job, Date.now()), live?.lastTool,
+    away(job) && (active(job) ? 'Other branch ·' : 'Other branch · result not saved ·'),
+    live?.owner && `${label(live.owner)} →`, label(job), role(job), statusLabel(job), job.error?.slice(0, 512), duration(job, Date.now()), live?.lastTool,
     settings.showModel && live?.model && `${live.model.id}:${live.thinking ?? 'off'}`,
     usage && `${short(usage.totalTokens)} tokens`,
     settings.showCost && usage?.cost?.total && `~$${usage.cost.total.toFixed(4)}`, job.description.slice(0, 512),
@@ -22,7 +23,10 @@ function actions(item: RecordData | Profile) {
   if (!('status' in item)) return item.enabled === false ? [] : ['Start agent'];
   const live = isLive(item) ? item : undefined;
   const choices = ['Conversation'];
-  if (live?.owner) return choices;
+  if (live && (live.owner || away(live))) {
+    if (active(live)) choices.push('Stop');
+    return choices;
+  }
   if (live && active(live)) {
     if (!live.isolated || steeringSession(live)) choices.push('Message');
     choices.push('Stop');
@@ -34,7 +38,7 @@ function actions(item: RecordData | Profile) {
 
 async function inspect(ctx: Context, app: API, job: RecordData, action: string) {
   // A resumed job may reuse the ID while a dialog is open. Never control its replacement.
-  const current = () => isLive(job) ? !job.owner && app.list().includes(job) : app.withSaved(app.list()).includes(job);
+  const current = () => isLive(job) ? app.list().includes(job) : app.withSaved(app.list()).includes(job);
   const name = line(label(job));
   const changed = 'This agent changed or is no longer available. Nothing was sent. Check its status in /agents.';
   if (action === 'Conversation') {
@@ -42,7 +46,9 @@ async function inspect(ctx: Context, app: API, job: RecordData, action: string) 
   } else if (action === 'Details & usage') {
     await ctx.ui.editor(`${name} · ${action} · snapshot · edits not saved`, stripTerminalSequences(snapshot(job)));
   } else if (action === 'Stop') {
-    if (await ctx.ui.confirm('Stop this run and all agents and jobs it started?', line(`${name} · ${job.description.slice(0, 512)}`)) && (!current() || !app.stop(job.id)))
+    const target = `${away(job) ? 'Other branch · ' : ''}${name} · ${job.id} · run ${job.invocation ?? 1}`;
+    if (await ctx.ui.confirm('Stop this run and all agents and jobs it started?', line(`${target} · ${job.description.slice(0, 512)}`))
+        && (!isLive(job) || !active(job) || !current() || !app.stop(job)))
       ctx.ui.notify('Nothing was stopped. This run already ended or changed.');
   } else {
     const available = () => current() && actions(job).includes(action);
@@ -51,7 +57,7 @@ async function inspect(ctx: Context, app: API, job: RecordData, action: string) 
     if (!message) return;
     if (!available()) return ctx.ui.notify(changed);
     if (action === 'Resume') launch(ctx, app, job, message);
-    else ctx.ui.notify(app.steer(job.id, message) ? 'Message sent' : 'Message not sent. This agent cannot receive messages right now. Check its status in /agents.');
+    else ctx.ui.notify(app.steer(job.id, message) ? `Message sent to ${name}` : 'Message not sent. This agent cannot receive messages right now. Check its status in /agents.');
   }
 }
 
@@ -83,7 +89,7 @@ async function dialogs(ctx: Context, app: API): Promise<Choice | undefined> {
 }
 
 export async function menu(ctx: Context, app: API, watch?: Watch) {
-  let selected: Pick<RecordData, 'id' | 'invocation'> | undefined;
+  let selected: RecordData | undefined;
   for (;;) {
     const choice = ctx.mode === 'tui' ? await pick(ctx, app, actions, conversation, watch, selected) : await dialogs(ctx, app);
     if (!choice) return;
@@ -95,6 +101,6 @@ export async function menu(ctx: Context, app: API, watch?: Watch) {
     }
     await inspect(ctx, app, item, action);
     if (ctx.mode !== 'tui' || (action !== 'Message' && action !== 'Stop')) return;
-    selected = { id: item.id, invocation: item.invocation };
+    selected = item;
   }
 }

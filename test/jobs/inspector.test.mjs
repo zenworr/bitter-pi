@@ -17,11 +17,13 @@ async function fixture(...items) {
     sessionManager: { getSessionId: () => "test" },
     ui: { custom(fn) {
       view = fn({ terminal, requestRender: () => calls.paints++ }, theme, { matches: (s, k) => s === k }, () => calls.done++);
+      view.focused = true;
     } },
   };
   const find = id => items.find(x => x.id === id);
   const warning = {};
   await inspect(ctx, {
+    monitor: open => { calls.monitor = open; },
     inspectItem: find,
     inspectAll() { calls.snapshots++; return { ...warning, items: items.slice() }; },
     warning: () => warning,
@@ -69,15 +71,29 @@ test("one row per job, active first; launch options are fixed and process stop r
   f.press("enter");
   assert.match(f.draw(), /building…/);
   assert.match(f.draw(20), /↑↓ f x i Esc/);
+  assert.equal(f.calls.monitor, true);
   f.press('x');
+  assert.equal(f.calls.monitor, false);
   assert.match(f.draw(), /Stop this job and all agents and jobs it started.*y \/ n/);
   f.press('esc', 'w');
+  assert.equal(f.calls.monitor, true);
   assert.match(f.draw(), /▶ ◉ Compile .*running/);
   assert.doesNotMatch(f.draw(), /w wake/);
   assert.deepEqual(f.calls.reads, [{ id: j.id }]);
   assert.deepEqual(f.calls.stops, []);
   f.press("x", "n", "x", "y");
   assert.deepEqual(f.calls.stops, [j.id]);
+});
+
+test("a stop confirmation does not apply to a replacement with the same ID", async () => {
+  const f = await fixture(job("one"));
+  f.press("enter", "x");
+  f.items[0] = job("one");
+  f.press("y");
+  assert.deepEqual(f.calls.stops, []);
+  assert.equal(f.calls.monitor, true);
+  f.view.dispose();
+  assert.equal(f.calls.monitor, false);
 });
 
 test("follow decodes only on byte changes; pause, info, resize and final output are independent", async () => {
@@ -175,7 +191,12 @@ test("safe Unicode cells, scrollable complete paths, current output and no stale
   assert.match(f.draw(), /hello/);
   assert.doesNotMatch(f.draw(), /danger|\x07|\x9b|\u202e/);
   f.press("i");
+  assert.match(f.draw(36), /Label: a 猫/);
+  f.terminal.rows = 42;
+  f.press("end");
   assert.match(f.draw(36), /Copy it to keep it\nafter closing Pi, reloading or\nchanging branches\./);
+  f.draw(16);
+  f.press("end");
   assert(f.draw(16).replaceAll("\n", "").includes(file));
   f.press("esc", "x");
   f.items.pop();
@@ -482,4 +503,31 @@ test('a failed log read is shown while the job stays intact, and reopening reads
   assert.doesNotMatch(f.draw(), /EMFILE/);
   f.press('i');
   assert.doesNotMatch(f.draw(), /EMFILE/);
+});
+
+test("Info wraps a safe job label; confirmation preserves its ends without wrapping the list", async () => {
+  const label = "Run integration " + "👩‍💻猫".repeat(15) + " on macOS";
+  const j = job("scan", { kind: "bash", label: "\x1b[31m" + label + "\x1b[0m\x1b]52;c;danger\x07\u202e" });
+  const f = await fixture(job("other"), j);
+  assert.equal(f.draw(52).split("\n").length, 4);
+  f.press("enter", "i");
+  for (const w of [24, 52, 120]) {
+    const info = f.draw(w);
+    assert(info.replaceAll("\n", "").includes("Label: " + label));
+    assert.doesNotMatch(info, /danger|\u202e/);
+  }
+  f.press("esc", "x");
+  for (const w of [1, 8, 24, 52, 120]) {
+    const heading = f.draw(w).split("\n")[1];
+    assert.doesNotMatch(heading, /danger|\u202e|\ufffd/);
+    if (w >= 24) assert.match(heading, /Run.*macOS/);
+    if (w === 120) assert(heading.includes(label));
+  }
+  f.press("y", "i");
+  Object.assign(j, { state: "finished", reason: "cancelled", signal: "SIGKILL" });
+  f.change();
+  assert.match(f.draw(52), /Stopped before it finished\nSignal: SIGKILL/);
+  j.stopReason = "user";
+  f.change();
+  assert.match(f.draw(52), /Stopped by user\nSignal: SIGKILL/);
 });

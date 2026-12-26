@@ -1,3 +1,4 @@
+import { isInput } from './turn.ts';
 // Agents that come and go for a long time. Every generation overlaps the one before it. Leads
 // delegate to workers that edit files, one lead is cancelled with its worker and a running job,
 // and one agent is resumed again and again. Later, editors and a job keep working while the main
@@ -226,6 +227,7 @@ export function swarm({ leads, workers, heapMiB, ...options }: Options): Scenari
     }),
     model: (request, t) => {
       if (request.kind === 'other') { summaries++; return 'The earlier generations are done.'; }
+      request = { ...request, messages: request.messages.filter(isInput) };
       if (!request.agent) return main(request, t);
       const [task] = contentText(request.messages.findLast(m => m.role === 'user').content).split(' ');
       return task === 'Keep' ? editor(request, t) : task === 'Edit' || task === 'Block' ? worker(request, t) : task === 'Review' || task === 'Stray' ? lead(request, t) : reader(request, t);

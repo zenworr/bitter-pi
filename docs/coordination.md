@@ -15,6 +15,8 @@ The model can call these tools directly or from JavaScript as `tools.processes()
 
 `processes()` returns `{ self, path, count }`. `self` is the caller’s ID. `path` points to a read-only file containing one JSON object per line. `count` is the number of rows. The file lasts until the caller’s run ends.
 
+With Agents installed, the reply also includes `freeSlots`, `slotLimit`, `depth` and `maxDepth`. These are the same [subagent limits](agents.md#agent_run) as in a launch receipt, but sampled now and with the **caller’s** depth. JavaScript jobs keep their creator’s depth. The slot count covers the session, not just the agents in the file.
+
 The listing shows live **peers** on this branch (the main session, agents and jobs) and work you control. Check `accepts` before sending input. You may see a peer’s description, but visibility alone doesn’t grant access to its assignment prompt, transcript or result.
 
 **Control** lets you collect results and stop work. The main session, subagents and JavaScript jobs each control their own **delegates** (agents they launch directly) and all jobs below them, including jobs started by their delegates.
@@ -55,7 +57,7 @@ The message goes to the main session’s inbox on the current branch. `wait()` c
 | JavaScript job | The program reads messages explicitly with `wait`. |
 | Bash job with `stdin: true` | Writes [literal text](jobs.md#bash-input) without adding a newline. Send `null` to close the pipe. |
 
-A message can wake an idle session. A draft or open dialog can delay delivery. If you interrupt Pi’s response with Esc, pending messages wait for another turn or a new message.
+A message can wake an idle session, even while you watch progress in `/agents` or `/jobs`. A draft or a question awaiting your answer can delay delivery. If you interrupt Pi’s response with Esc, pending messages wait for another turn or a new message.
 
 `No live process with this ID on this branch` can mean a peer has finished, even if the ID was valid earlier. A finished subagent can receive messages again after it [resumes](agents.md#agent_run).
 
@@ -74,7 +76,7 @@ Messages are consumed once. Results remain available after collection. A complet
 
 Use either `messageFrom` or `completionOf`, not both. Only `completionOf` accepts `mode` (`"all"` by default). Already finished tasks count, so remove their IDs before repeating an `"any"` wait.
 
-**Messages don’t interrupt `completionOf`.** If the other agent needs a reply to finish, waiting for its result can block both agents indefinitely. Wait for a message or set `timeout_ms`. `wait` doesn’t receive user input.
+**Messages from other processes don’t interrupt `completionOf`.** If the other agent needs a reply to finish, waiting for its result can block both agents indefinitely. Wait for a message or set `timeout_ms`. `wait` doesn’t receive user input.
 
 ### Return value
 
@@ -94,13 +96,21 @@ For a subagent, `result` is the final answer. If the same run produced other com
 
 `settling: true` means an agent hasn’t finished cleaning up, usually after being stopped. Without `completedAt`, it is still stopping. With `completedAt`, its result is ready but cleanup and usage totals may still be pending.
 
-Esc interrupts a wait without stopping the tasks. Sending another instruction while Pi is working (Enter or RPC `steer`) can interrupt `wait()` without arguments. If the wait specifies a target or timeout, the instruction stays queued.
+In print and JSON modes, a `wait` timeout doesn’t limit [how long Pi stays open for subagents](agents.md#settings).
+
+Press Enter or use RPC `steer` to redirect the main agent during a direct `wait`, even one with a target or timeout. The work continues and the agent can still collect the result. Esc interrupts the wait without sending an instruction. A follow-up stays queued.
+
+Inside a Code Mode script, steering can interrupt `tools.wait()` with no arguments. A script waiting for a particular task, sender or timeout keeps running.
+
+Pi tells extensions when you submit input, but not when it accepts a correction into the queue. If another extension delays processing, a correction can still wait behind a tool. If it intercepts Enter while a follow-up is already queued, the wait can end even though the correction didn’t go through.
 
 ### Completion notices
 
 `notify` defaults to `true` for agents and `false` for jobs. Collecting a finished result withdraws its pending notice for that caller, even when polling with `timeout_ms: 0`. Listing results with `processes()` doesn’t affect delivery.
 
-Notices and results both report `state`. A subagent that finishes successfully after its time warning reports `state: "completed"` and `limit: "time"`. A notice that omits any answer text has `truncated: true`.
+Notices and results both report `state`. A notice that omits any answer text has `truncated: true`.
+
+If you stop a task in `/agents` or `/jobs`, its result and any requested notice include `stopReason: "user"`. The notice can satisfy a pending `wait()` or wake an idle caller. Only the selected task sends a notice, not the descendants stopped with it. Collecting its result first still withdraws the notice.
 
 A job’s notice goes to its caller, which can be a running JavaScript job. If the caller has finished, the nearest running parent agent or the main session receives it instead. Direct messages aren’t forwarded and don’t carry over when an agent resumes.
 

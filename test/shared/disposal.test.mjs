@@ -216,12 +216,17 @@ for (const jobsFirst of [false, true]) for (const notify of [false, true])
     eventBus.on('bitter-pi:jobs:changed', s => changes.push(s.busy));
     eventBus.on('bitter-pi:jobs:end', () => snapshots.push(status('jobs')[0].busy));
     // Hold agent cleanup while Bash finishes, unless Jobs already drained first.
-    hub.agents.waitForAll = async () => {
+    const close = hub.agents.close.bind(hub.agents);
+    let reached = false;
+    hub.agents.close = async () => {
+      reached = true;
       mkdirSync(join(cwd, 'release'));
       await t.waitFor(() => assert.equal(events.length, 1));
       await new Promise(resolve => setImmediate(resolve));
+      await close();
     };
     await session.extensionRunner.emit({ type: 'session_shutdown', reason: 'quit' });
+    assert.ok(reached);
     assert.deepEqual(errors, []);
     await pending;
     assert.deepEqual(events.map(e => e.data.id), [id]);

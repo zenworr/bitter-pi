@@ -1,3 +1,4 @@
+import { latest } from './lib/turn.ts';
 // Exercise the real Code Mode loadout and Browser transport. Only the Unix peer is scripted.
 import { once } from 'node:events';
 import { existsSync, readFileSync, statSync } from 'node:fs';
@@ -32,7 +33,7 @@ export default {
         const offline = await tools.browser({method:'ping'}).catch(e => e.message);
         return {schema, offline};`);
     }
-    const result = JSON.parse(messages.at(-1).content.at(-1).text);
+    const result = JSON.parse(latest(messages).content.at(-1).text);
     if (turn === 2) {
       const { schema, offline } = result;
       t.check(schema.socket === path && offline.includes('switched on'), 'offline schema and disabled access diagnostic');

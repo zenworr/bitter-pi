@@ -39,6 +39,8 @@ class FakePortal:
     async def dispatch(self, client, method, params):
         if method == 'capture':
             await self.wait.wait()
+        if method == 'input':
+            await client.check()  # As Input.dispatch does.
         self.events.append(method)
         return params
 

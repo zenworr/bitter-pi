@@ -66,6 +66,7 @@ export interface OutputStream {
 
 export interface Job extends JobProcess {
   line: Lineage;
+  stopReason?: 'user';
   deadlineAt?: number;
   label?: string;
   kind: 'bash' | 'javascript';

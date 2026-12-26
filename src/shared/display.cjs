@@ -2,6 +2,13 @@
 /** @import { Theme, ToolRenderers } from '@earendil-works/pi-coding-agent' */
 /** @import { Component } from '@earendil-works/pi-tui' */
 
+// Distinguish unlabeled runs without treating arbitrary arguments as display text.
+/** @param {unknown} id */
+function shortId(id) {
+  const match = typeof id === "string" && /^job_([0-9a-f]{6})[0-9a-f]{2}-/i.exec(id);
+  return match ? "Job #" + match[1] : "";
+}
+
 /** @param {number} ms */
 function elapsed(ms) {
   if (!Number.isFinite(ms)) return '—';
@@ -59,6 +66,33 @@ module.exports = function display(tui) {
   /** @param {unknown} n */
   const digits = (n) => typeof n === 'number' && Number.isFinite(n) ? String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ',') : '—';
 
+  /** @param {Theme} theme @param {boolean} expanded */
+  const disclosure = (theme, expanded) => theme.fg('dim', expanded ? '▾ ' : '▸ ');
+
+  // Pi handles individual clicks on tool results, but only global expansion on custom messages.
+  // Pending mail can be replaced in place when Pi finalizes the message.
+  /** @param {{ content: unknown }} message @param {boolean} expanded @param {(open: boolean) => Component} draw @returns {Component} */
+  function notice(message, expanded, draw) {
+    /** @type {unknown} */ let content;
+    /** @type {Component | undefined} */ let card;
+    return {
+      handleMouse(event) {
+        if (event.type !== 'click' || event.button !== 'left') return;
+        expanded = !expanded;
+        card = undefined;
+        return { handled: true };
+      },
+      invalidate() { card?.invalidate(); },
+      render(width) {
+        if (!card || content !== message.content) {
+          content = message.content;
+          card = draw(expanded);
+        }
+        return card.render(width);
+      },
+    };
+  }
+
   // Pi validation errors append all received arguments, including prompts.
   /** @param {string} text */
   const validation = text => /^(?:Validation failed for tool |Invalid arguments for tool )/.test(text);
@@ -91,13 +125,17 @@ module.exports = function display(tui) {
   /** @param {string} title */
   function transcriptCard(title) {
     return card(title, (text, theme, expanded, args) => {
-      const { path, count } = JSON.parse(text);
+      const { path, count, freeSlots, slotLimit } = JSON.parse(text);
       if (!Number.isSafeInteger(count) || count < 0 || typeof path !== 'string') throw Error();
       const who = clean(args.id);
-      const head = theme.fg('success', '✓ ') + theme.fg('accent', title) + theme.fg('muted', ` · ${digits(count)} ${count === 1 ? 'row' : 'rows'}`);
+      const head = disclosure(theme, expanded) + theme.fg('success', '✓ ') + theme.fg('accent', title) + theme.fg('muted', ` · ${digits(count)} ${count === 1 ? 'row' : 'rows'}`);
       if (!expanded) return single(head);
       const target = who || plain(args.session);
-      return new Text([head, target && theme.fg('muted', target), theme.fg('dim', plain(path))].filter(Boolean).join('\n'), 0, 0);
+      const slots = title === 'Processes' && Number.isSafeInteger(freeSlots) && Number.isSafeInteger(slotLimit) && freeSlots >= 0 && freeSlots <= slotLimit;
+      return new Text([head, target && theme.fg('muted', target),
+        slots && theme.fg('muted', `At export: ${digits(freeSlots)} of ${digits(slotLimit)} worker slots free`),
+        theme.fg('muted', 'Temporary export · expires when this run ends'), theme.fg('dim', plain(path)),
+      ].filter(Boolean).join('\n'), 0, 0);
     });
   }
 
@@ -120,6 +158,7 @@ module.exports = function display(tui) {
       ['PgUp/Dn', prev === 'PgUp' && next === 'PgDn' ? 'PgUp/Dn' : prev + '/' + next]]);
     return (/** @type {string} */ text) => text.replace(/Enter|↵|Esc|↑↓|←→|PgUp\/Dn/g, s => map.get(s) ?? s);
   }
-  return { maxRows, elapsed, short, cell, money, clipped, single, plain, clean, digits, card, transcriptCard, hints, validation };
+  return { maxRows, notice, disclosure, shortId, elapsed, short, cell, money, clipped, single, plain, clean, digits, card, transcriptCard, hints, validation };
 };
 module.exports.elapsed = elapsed;
+module.exports.shortId = shortId;

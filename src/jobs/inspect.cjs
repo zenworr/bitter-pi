@@ -1,12 +1,12 @@
 "use strict";
 const { loadActivity, sliceByColumn, truncateToWidth, visibleWidth, stripTerminalSequences } = require("./host.cjs");
-const { elapsed } = require("../shared/display.cjs");
-const { bytes, shortId, stateLabel } = require("./render.cjs");
+const { elapsed, shortId } = require("../shared/display.cjs");
+const { bytes, stateLabel } = require("./render.cjs");
 const { CHANGED } = require("./status.cjs");
 
 /** @import { EventBus, ExtensionContext, Theme } from "@earendil-works/pi-coding-agent" */
 /** @import { Job } from "./types.ts" */
-/** @typedef {Pick<ReturnType<typeof import('./controller.cjs').controller>, 'warning' | 'inspectAll' | 'inspectItem' | 'read' | 'cancel'>} Inspector */
+/** @typedef {Pick<ReturnType<typeof import('./controller.cjs').controller>, 'warning' | 'inspectAll' | 'inspectItem' | 'read' | 'cancel' | 'monitor'>} Inspector */
 
 /** @param {string} s */
 const printable = s => s.replace(/[\x00-\x09\x0b-\x1f\x7f-\x9f\p{Bidi_Control}\p{Cs}\u2028\u2029]/gu, " ");
@@ -17,8 +17,19 @@ function outputLine(s) {
   while (s[end - 1] === "\r") end--;
   return printable(s.slice(s.lastIndexOf("\r", end - 1) + 1, end).replaceAll("\t", "   "));
 }
-/** @param {string} s */
-const line = s => printable(stripTerminalSequences(s.slice(0, 512))).replace(/\s+/gu, " ").trim();
+// Labels have no size limit. Only inspect both ends on explicit request.
+/** @param {string} s @param {boolean} [detail] */
+function line(s, detail = false) {
+  const text = !detail ? s.slice(0, 512) : s.length <= 4096 ? s : s.slice(0, 2048) + "…" + s.slice(-2048);
+  return printable(stripTerminalSequences(text)).replace(/\s+/gu, " ").trim();
+}
+/** @param {string} text @param {number} width */
+function middle(text, width) {
+  const size = visibleWidth(text);
+  if (size <= width || width < 3) return text;
+  const tail = Math.floor((width - 1) / 2);
+  return sliceByColumn(text, 0, width - tail - 1, true) + "…" + sliceByColumn(text, size - tail, tail, true);
+}
 /** @param {Job} x */
 const live = x => x.state !== "finished";
 /** @param {Job} x */
@@ -86,8 +97,11 @@ function wrap(text, width, limit) {
 // or path, or segment a whole output tail on every resize.
 /** @param {Job} x @param {number} width @param {string} [readError] */
 function info(x, width, readError) {
-  const reason = x.reason && !live(x) ? "Reason: " + reasons[x.reason] : "";
-  const fields = reason ? [reason] : [];
+  const label = line(x.label || "", true);
+  const fields = label ? ["Label: " + label] : [];
+  const stopped = x.reason === "cancelled" && x.stopReason === "user";
+  const reason = x.reason && !live(x) ? "Reason: " + (stopped ? "Stopped by user" : reasons[x.reason]) : "";
+  if (reason) fields.push(reason);
   if (x.exitCode != null) fields.push("Exit code: " + x.exitCode);
   if (x.signal) fields.push("Signal: " + x.signal);
   for (const error of [x.error, outputError(x, readError)]) if (error) fields.push(line(error));
@@ -128,16 +142,23 @@ async function inspect(ctx, c, events) {
     /** @type {Map<number, string>} */ const cache = new Map();
     let index = 0, count = 0, width = 0, height = 0, page = 1, scroll = 0;
     /** @type {string | undefined} */ let detail;
-    let showInfo = false, confirm = false, follow = true, disposed = false;
+    /** @type {Job | undefined} */ let confirm;
+    let showInfo = false, follow = true, disposed = false, focused = false;
     /** @type {number | undefined} */ let stamp;
     let truncated = false, saved = 0, length = 0, column = 0, tick = 0, readAt = 0;
     const current = () => detail ? c.inspectItem(detail) : items[index] && c.inspectItem(items[index].id);
     function invalidate() { lines = infoRows = undefined; cache.clear(); }
     function paint() { lines = undefined; tui.requestRender(); }
+    /** @param {Job} [job] */
+    function ask(job) {
+      confirm = job;
+      if (focused) c.monitor(!job);
+    }
     /** @param {string} [id] */
     function open(id) {
       detail = id;
-      showInfo = confirm = truncated = false;
+      if (confirm) ask();
+      showInfo = truncated = false;
       follow = true;
       stamp = infoRows = readError = undefined;
       scroll = column = 0;
@@ -156,7 +177,7 @@ async function inspect(ctx, c, events) {
         // Drop stale rows (including logs from abandoned branches).
         items.length = 0;
         warning = c.warning().warning;
-        if (confirm && !stoppable(item)) confirm = false;
+        if (confirm && (confirm !== item || !stoppable(item))) ask();
         return;
       }
       list(detail ?? items[index]?.id);
@@ -172,6 +193,7 @@ async function inspect(ctx, c, events) {
     function dispose() {
       if (disposed) return;
       disposed = true;
+      if (focused) c.monitor(false);
       off();
     }
     const off = events.on(CHANGED, s => {
@@ -186,6 +208,10 @@ async function inspect(ctx, c, events) {
     tui.requestRender();
     return {
       capturesViewportInput: true, dispose, invalidate,
+      set focused(/** @type {boolean} */ on) {
+        focused = on;
+        c.monitor(on && !confirm);
+      },
       render(w) {
         update();
         const h = tui.terminal?.rows ?? 24, item = detail ? current() : undefined;
@@ -206,17 +232,21 @@ async function inspect(ctx, c, events) {
         width = w; height = h;
         const rows = [], compact = w < 48;
         const budget = Math.min(20, Math.max(5, h - 9));
+        /** @param {string} right */
+        function room(right) {
+          const space = w - visibleWidth(right) - 1;
+          return space < 7 ? w : space;
+        }
         /** @param {string} left @param {string} right */
         function pair(left, right) {
-          const space = w - visibleWidth(right) - 1;
-          return space < 7 ? truncateToWidth(left, w, "…") : cell(left, space) + " " + theme.fg("dim", right);
+          const space = room(right);
+          return space === w ? truncateToWidth(left, w, "…") : cell(left, space) + " " + theme.fg("dim", right);
         }
         /** @param {Job} x @param {boolean} selected */
         function row(x, selected) {
           const [mark, state] = status(x, theme, compact);
-          const label = line(x.label || "") || shortId(x.id) || "Job";
+          let label = line(x.label || "", !!confirm) || shortId(x.id) || "Job";
           const prefix = detail ? "" : selected ? theme.fg("accent", "› ") : "  ";
-          const name = theme.fg(selected ? "accent" : "text", label);
           const badge = x.wake === "enabled" || x.wake === "pending" ? theme.fg("thinkingHigh", " ◉") : "";
           const stats = [];
           if (w >= 64 && x.bytes) stats.push(bytes(x.bytes));
@@ -224,7 +254,10 @@ async function inspect(ctx, c, events) {
           if (w >= 36 && x.deadlineAt && stoppable(x)) stats.push(elapsed(x.deadlineAt - now + 999) + " left");
           if (w >= 50 && x.wake !== "off") stats.push(x.wake === "enabled" ? "will notify" : "notice " + x.wake);
           stats.push(state);
-          return pair(prefix + mark + badge + " " + (detail ? theme.bold(name) : name), stats.join("  "));
+          const right = stats.join("  "), left = prefix + mark + badge + " ";
+          if (confirm) label = middle(label, room(right) - visibleWidth(left));
+          const name = theme.fg(selected ? "accent" : "text", label);
+          return pair(left + (detail ? theme.bold(name) : name), right);
         }
         /** @param {string} s */
         const clip = s => truncateToWidth(s, w, "…");
@@ -310,8 +343,8 @@ async function inspect(ctx, c, events) {
         update();
         const item = current();
         if (confirm) {
-          confirm = false;
-          if (data === "y" && item && stoppable(item)) c.cancel({ id: item.id });
+          if (data === "y" && item === confirm && stoppable(item)) c.cancel(item);
+          ask();
         } else if (keys.matches(data, "tui.select.cancel")) {
           if (showInfo) { showInfo = false; scroll = saved; }
           else if (detail) {
@@ -339,7 +372,7 @@ async function inspect(ctx, c, events) {
           } else if (detail && !showInfo && data === "f" && live(item)) {
             follow = !follow;
             if (follow) readAt = -Infinity;
-          } else if (detail && !showInfo && data === "x" && stoppable(item)) confirm = true;
+          } else if (detail && !showInfo && data === "x" && stoppable(item)) ask(item);
           else return;
         } else return;
         paint();

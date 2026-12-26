@@ -29,9 +29,8 @@ it('returns a quiet result through wait and the parent answer', async () => {
   expect(run.modelCalls).toBeGreaterThanOrEqual(3);
 });
 
-it.each([0, 1])('keeps the parent open for a late background report (headlessWaitMinutes: %i)', async headlessWaitMinutes => {
+it('keeps the parent open for a late background report', async () => {
   const run = await runPrintMode({
-    workspace: project({ headlessWaitMinutes }),
     async respond(ctx) {
       if (isSubagentContext(ctx)) {
         await sleep(80);
@@ -41,7 +40,9 @@ it.each([0, 1])('keeps the parent open for a late background report (headlessWai
       return toolResults(ctx).length ? 'Started; waiting for it.' : greet(true);
     },
   });
-  expect(JSON.parse(run.results[0])).toEqual({id:expect.any(String), invocation:1});
+  expect(JSON.parse(run.results[0])).toEqual({
+    id: expect.any(String), invocation: 1, state: 'running', freeSlots: 9, slotLimit: 10, depth: 1, maxDepth: 2,
+  });
   const notices = run.parentSession.messages.flatMap(m => m.role === 'custom' && m.customType === 'bitter-pi:mail'
     ? [JSON.parse(String(m.content))] : []);
   expect(notices).toMatchObject([{ from: receiptId(run.results[0]), invocation:1, completion: {state:'completed',result:'CHILD_BG_RAN'} }]);

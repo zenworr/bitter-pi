@@ -11,7 +11,7 @@ export default {
   files: () => observe('bitter-pi:checkpoints:changed'),
   pi: {
     env: { OPENAI_API_KEY: 'offline-fixture' },
-    settings: { compaction: { enabled: false, keepRecentTokens: 40 } },
+    settings: { compaction: { enabled: true, reserveTokens: 16_384, keepRecentTokens: 40 } },
   },
   model({ turn, kind, messages }, t) {
     t.check(kind === 'main', 'unexpected text compaction');
@@ -52,22 +52,35 @@ export default {
       const last = textOf(input.at(-1)!);
       if (requests === 3) {
         t.check(last === 'compact-again', 'expected another turn on the native model');
+        return call('bash', { command: 'printf "first result %0300d" 1' }, 257_000);
+      }
+      if (requests === 4 || requests === 8) {
+        t.check(cut && text.includes('continue-here'), 'expected another native cut');
+        return refuse(503, 'server_error', '503 Service Unavailable');
+      }
+      const pause = 'Automatic attempts resume next run or when the window fills.';
+      if (requests === 6) {
+        t.check(input.some(i => i.type === 'function_call_output' && textOf(i).startsWith('first result')) &&
+          /Compaction failed.*503 Service Unavailable.*context is unchanged/s.test(last) && last.includes(pause), 'missing automatic failure notice or pause');
+        return call('bash', { command: 'printf "second result %0300d" 1' }, 257_000);
+      }
+      if (requests === 7) {
+        t.check(!cut && input.some(i => i.type === 'function_call_output' && textOf(i).startsWith('second result')) &&
+          !text.includes(pause), 'repeated automatic attempt or pause');
         return call('compact', {});
       }
-      const outage = refuse(503, 'server_error', '503 Service Unavailable');
-      if (requests === 4) {
-        t.check(cut && text.includes('continue-here'), 'expected another native cut');
-        return outage;
-      }
-      if (requests === 6) {
+      if (requests === 10) {
         const tail = JSON.stringify(input.slice(index + 1));
-        t.check(/Compaction failed.*context is unchanged/.test(last) && /retained-answer.*continue-here.*native-reply.*compact-again/.test(tail),
+        t.check(/Compaction failed.*Rate limit exceeded.*context is unchanged/s.test(last) &&
+          last.includes(pause) && text.split(pause).length === 2 && text.split('Compaction failed:').length === 2 &&
+          /retained-answer.*continue-here.*native-reply.*compact-again/.test(tail),
           'expected a failure notice with the previous checkpoint and recent messages');
         return say('Resumed after outage.');
       }
       t.check(index === 2 && input.length === 4 && last.startsWith('Write a concise handoff') &&
         !/retained-answer|continue-here|native-reply|compact-again|Resumed after outage|switch-away/.test(body), 'handoff exposed new context');
-      return requests === 5 ? outage : say('portable-A820');
+      if (requests === 5) return refuse(503, 'server_error', '503 Service Unavailable');
+      return requests === 9 ? refuse(429, 'rate_limit_exceeded', 'Rate limit exceeded. Retry in 1s') : say('portable-A820');
     });
     try {
       await t.prompt('/model openai/gpt-5.4');
@@ -78,9 +91,9 @@ export default {
       const saved = { sessionId: header.id, id: cuts[0].id, state: 'saved' };
       deepStrictEqual(notifications(t.project), [saved], 'checkpoint saved');
       await t.prompt('continue-here');
-      // Both the cut and its text fallback fail. Resume exactly once from the previous checkpoint.
+      // Automatic and requested cuts both fail. Only the explicit cut needs a continuation.
       await t.prompt('compact-again');
-      t.check(requests === 6, `expected one continuation after the outage, got ${requests} total requests`);
+      t.check(requests === 10, `expected one continuation after the outage, got ${requests} total requests`);
       await t.prompt('/model faux/bench');
       deepStrictEqual(notifications(t.project), [saved], 'native replay must not save a summary');
       await t.prompt('switch-away');
@@ -89,7 +102,7 @@ export default {
       deepStrictEqual(notifications(t.project), changes, 'checkpoint summarized');
       await t.prompt('reuse-handoff');
       deepStrictEqual(notifications(t.project), changes, 'handoff reuse must not report another summary');
-      t.check(requests === 7, `expected one successful handoff after recovery, got ${requests} requests`);
+      t.check(requests === 11, `expected one successful handoff after recovery, got ${requests} requests`);
     } finally {
       stop();
     }

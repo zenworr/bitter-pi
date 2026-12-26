@@ -17,7 +17,7 @@ function spawn(type: string, prompt: string, notify = false) {
 // Pi projects custom messages as user text for providers. The first is the original task.
 function completions(ctx: Context) {
   return ctx.messages.flatMap(m => m.role === 'user' ? [contentText(m.content)] : []).slice(1)
-    .flatMap(body => body.split('\n').map(line => JSON.parse(line)));
+    .filter(body => body.startsWith('{')).flatMap(body => body.split('\n').map(line => JSON.parse(line)));
 }
 
 it('does not inject nested orchestration tools into a custom agent by default', async () => {

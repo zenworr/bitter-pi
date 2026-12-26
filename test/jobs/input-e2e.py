@@ -16,7 +16,9 @@ export default pi => {
   const f = fauxProvider({ tokenSize: { min: 10000, max: 10000 } });
   let key, kind, when, script, job;
   pi.on('session_start', () => log('start'));
-  pi.on('agent_settled', e => log('idle', key, e.aborted));
+  let notified = false;
+  pi.on('agent_start', () => { notified = false; });
+  pi.on('agent_settled', e => log(notified ? 'notified' : 'idle', key, e.aborted));
   pi.on('input', e => {
     log('input', e.text, e.streamingBehavior);
     if (e.text === 'handled') return { action: 'handled' };
@@ -25,7 +27,10 @@ export default pi => {
   pi.on('message_start', e => {
     const m = e.message;
     if (m.role === 'user') log('user', contentText(m.content));
-    if (m.role === 'custom') log('custom', key, m.content);
+    if (m.role === 'custom') {
+      log('custom', key, m.content);
+      if (m.customType === 'bitter-pi:mail') notified = true;
+    }
   });
   pi.on('tool_call', async e => {
     if (e.toolName !== 'wait') return;
@@ -40,12 +45,17 @@ export default pi => {
     if (e.toolName === 'job_run') job = JSON.parse(text).id;
     if (['wait', 'codemode'].includes(e.toolName)) log(e.toolName, key, !!e.isError, text);
   });
-  const tool = (name, args) => reply(call(name, args), { stopReason: 'toolUse' });
+  const tool = (name, args) => {
+    const request = call(name, args);
+    // Pi omits a blank parent ID on tool_call, but this is still a script.
+    if (name === 'codemode' && kind === 'timed') request.id = '';
+    return reply(request, { stopReason: 'toolUse' });
+  };
   f.setResponses(Array(100).fill(({ messages }) => {
     const last = messages.at(-1), text = contentText(last.content);
     if (last.role === 'user' && text.startsWith('begin:')) {
       [, key, kind, when, script] = text.split(':');
-      if (['completion', 'message', 'follow', 'escape'].includes(kind)) {
+      if (['completion', 'message', 'follow', 'withdraw', 'escape'].includes(kind)) {
         return tool('job_run', {command: `while ! test -f go-${key} && ((SECONDS < 15)); do sleep .03; done; touch done-${key}`,
           notify: kind === 'message' || kind === 'follow'});
       }
@@ -54,7 +64,8 @@ export default pi => {
       log('resume', key, users.length);
       return reply('answered');
     }
-    const args = kind === 'message' ? {messageFrom:job} : kind === 'completion' ? {completionOf:job} :
+    const args = kind === 'message' || (kind === 'follow' && script === 'direct') ? {messageFrom:job} :
+      kind === 'completion' || kind === 'withdraw' ? {completionOf:job} :
       kind === 'timed' ? {timeout_ms:650} : {};
     return script === 'js' ? tool('codemode', {code:`try { return await tools.wait(${JSON.stringify(args)}) }
       catch (e) { return 'caught: ' + e.message }`}) : tool('wait', args);
@@ -126,8 +137,11 @@ def run(mode, d):
         if tui:
             time.sleep(.25)
         for driver in ['direct', 'js']:
-            for kind in ['bare', 'timed', 'message', 'completion', 'follow', 'escape']:
-                for when in (['during'] if kind in ['follow', 'escape'] else ['before', 'during']):
+            for kind in ['bare', 'timed', 'message', 'completion', 'follow', 'escape', 'withdraw']:
+                if kind == 'withdraw' and driver == 'js':
+                    continue
+                timings = {'follow': ['during'], 'escape': ['during'], 'withdraw': ['before']}
+                for when in timings.get(kind, ['before', 'during']):
                     key = f'{driver}-{kind}-{when}'
                     correction = 'correct-' + key
                     send(f'begin:{key}:{kind}:{when}:{driver}')
@@ -153,27 +167,47 @@ def run(mode, d):
                             pump(.02)
                         assert (d / ('done-' + key)).exists(), 'Esc stopped the independent job'
                         continue
-                    send(correction, 'follow_up' if kind == 'follow' else 'steer')
+                    if kind == 'withdraw':
+                        send('withdraw-me', 'steer')
+                        expect('input', 'withdraw-me')
+                        pump(.08)
+                        if tui:
+                            os.write(stdin, b'\x1b[1;3A')  # Alt+Up: put the queue back into the editor.
+                            time.sleep(.06)
+                            os.write(stdin, b'\x15')
+                        else:
+                            send('', 'clear_queue')
+                    follow = kind in ('follow', 'withdraw')
+                    send(correction, 'follow_up' if follow else 'steer')
                     expect('input', correction)
                     if when == 'before':
                         (d / ('begin-' + key)).touch()
                         expect('begin', key)
-                    if kind not in ('bare', 'timed'):
+                    interrupts = kind == 'bare' or (driver == 'direct' and not follow)
+                    gated = kind in ('message', 'completion') or follow
+                    if gated and not interrupts:
                         time.sleep(.08)
                         assert not any(e[:2] == ['wait', key] for e in events()), events()[-10:]
                         (d / ('go-' + key)).touch()
                     wait = expect('wait', key)
                     expect('idle', key)
-                    assert wait[2] == (kind == 'bare'), wait
+                    assert wait[2] == interrupts, wait
                     assert correction not in wait[3]
-                    if kind == 'bare':
+                    if interrupts:
                         assert 'interrupted by user steering' in wait[3], wait
+                        if gated:
+                            assert not (d / ('done-' + key)).exists()
+                            (d / ('go-' + key)).touch()
+                            if kind == 'message':
+                                expect('notified', key, False)
+                                assert json.loads(expect('custom', key)[2])['completion']['exitCode'] == 0
                         if driver == 'js':
                             assert 'caught:' in expect('codemode', key, False)[3]
                     else:
                         assert json.loads(wait[3])['event'] == ('timeout' if kind == 'timed' else 'ready'), wait
                     expect('resume', key, 1)
                     assert events().count(['user', correction]) == 1
+                    assert ['user', 'withdraw-me'] not in events()
                     assert not any(e[0] == 'custom' and correction in str(e) for e in events())
         print(mode, 'steering, follow-up, commands, intercepted input and abort passed')
     finally:

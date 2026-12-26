@@ -73,7 +73,7 @@ async function worker(t) {
 const off = { status: 'off', until: 0 };
 const create = { method: 'tabs.create', params: [{ url: 'https://example.org/' }] };
 
-test('the toolbar shows green only after the handshake, with a text alternative', async (t) => {
+test('the toolbar shows the current deadline after the handshake and on renewal', async (t) => {
   const { ports, send } = await worker(t);
   async function check(label, color) {
     await setImmediate();
@@ -83,10 +83,21 @@ test('the toolbar shows green only after the handshake, with a text alternative'
     for (const n of [16, 24, 32, 48]) assert.equal(path[n], `icons/${color}-${n}.png`);
   }
   await check('Off', 'off');
+  await send('on', -1);
+  await check('Connecting…', 'off');
   await send('on', 5000);
   await check('Connecting…', 'off');
   await ports[0].onMessage.fire({ ready: 4 });
-  await check('On', 'on');
+  await check(`On until ${new Date(15000).toLocaleTimeString()}`, 'on');
+  const { until } = await send('on', 172800000);
+  await check(`On until ${new Date(until).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'medium' })}`, 'on');
+  const changes = chrome.action.setTitle.mock.callCount();
+  t.mock.timers.tick(60000);
+  assert.equal(chrome.action.setTitle.mock.callCount(), changes);
+  await send('on', -1);
+  await check('On until you turn it off', 'on');
+  await send('on', 5000);
+  assert.equal(ports.length, 1);
   t.mock.timers.tick(5000);
   await check('Off', 'off');
 });
@@ -160,6 +171,22 @@ const subscribe = { ...target, method: 'debugger.events' };
 const paused = { ...target, method: 'Debugger.paused', params: { reason: 'other' } };
 const emit = () => chrome.debugger.onEvent.fire(target, paused.method, paused.params);
 
+test('recording reports the time left after attachment, without extending access', async (t) => {
+  const { send, ports } = await worker(t);
+  await send('on', 15 * 60000);
+  const [port] = ports;
+  await port.onMessage.fire({ ready: 4 });
+  t.mock.timers.tick(14 * 60000);
+  chrome.debugger.attach = async () => t.mock.timers.tick(250);
+  await port.request(subscribe);
+  assert.deepEqual(port.replies.splice(0), [[1, { id: 1, result: { ...target, accessRemainingMs: 59750 } }]]);
+  t.mock.timers.tick(90000);
+  emit();
+  assert.equal(port.closed, true);
+  assert.deepEqual(port.replies, []);
+  await setImmediate();
+});
+
 test('channels subscribe independently and share the attachment across grant renewal', async (t) => {
   const { send, ports, stored, attached, detached } = await worker(t);
   await send('on', 1000);
@@ -169,7 +196,7 @@ test('channels subscribe independently and share the attachment across grant ren
   await port.request({ method: 'ping' }, 1, 2);
   emit();
   assert.deepEqual(port.replies.splice(0), [
-    [1, { id: 1, result: target }],
+    [1, { id: 1, result: { ...target, accessRemainingMs: 1000 } }],
     [2, { id: 1, result: 'connected' }],
     [1, paused],
   ]);
@@ -180,7 +207,7 @@ test('channels subscribe independently and share the attachment across grant ren
   assert.equal(ports.length, 1);
   emit();
   assert.deepEqual(port.replies.splice(0), [
-    [2, { id: 2, result: target }],
+    [2, { id: 2, result: { ...target, accessRemainingMs: 1000 } }],
     [1, paused],
     [2, paused],
   ]);
@@ -191,7 +218,7 @@ test('channels subscribe independently and share the attachment across grant ren
   assert.deepEqual(detached, []);
   await port.onMessage.fire([2]);
   await port.request(subscribe, 1, 3);
-  assert.deepEqual(port.replies.splice(0), [[3, { id: 1, result: target }]]);
+  assert.deepEqual(port.replies.splice(0), [[3, { id: 1, result: { ...target, accessRemainingMs: 4000 } }]]);
   assert.deepEqual(attached, [target, target]);
   assert.deepEqual(detached, [target]);
   t.mock.timers.setTime(15000);
@@ -231,7 +258,7 @@ for (const reason of ['Off', 'native disconnect']) {
     await port.request(subscribe, 3);
     emit();
     assert.deepEqual(port.replies.splice(0), [
-      [1, { id: 3, result: target }],
+      [1, { id: 3, result: { ...target, accessRemainingMs: null } }],
       [1, paused],
     ]);
     const started = Promise.withResolvers();

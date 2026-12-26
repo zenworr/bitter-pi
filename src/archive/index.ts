@@ -1,6 +1,6 @@
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { isAbsolute, join } from 'node:path';
 import { Worker } from 'node:worker_threads';
 import { addAbortListener } from 'node:events';
 import { onSessionClose } from '../shared/session-close.ts';
@@ -37,7 +37,7 @@ export default function archive(pi: ExtensionAPI) {
     name: 'archive',
     label: 'Archive',
     description:
-      'Export saved conversations across projects to a read-only JSONL file. Omits excluded and recognized subagent sessions. Returns path and count. File expires at run end. Without session: user and assistant text, session (host:source:id), source, timestamp and role.',
+      'Export saved conversations across projects to a read-only JSONL file. Local Codex: sessions/ only, not archived_sessions/. Omits excluded and recognized subagent sessions. Returns path and count. File expires at run end. Without session: user and assistant text, session (host:source:id), source, timestamp, role and cwd when available.',
     parameters: ours(Type.Object({
       session: Type.Optional(
         Type.String({
@@ -52,6 +52,12 @@ export default function archive(pi: ExtensionAPI) {
       const started = generation;
       // Capture the profile before awaiting. Worker homedir() still reads the parent environment.
       const env = { ...process.env };
+      if (ctx.hasUI) {
+        if (env.XDG_CONFIG_HOME && !isAbsolute(env.XDG_CONFIG_HOME))
+          ctx.ui.notify('Archive: XDG_CONFIG_HOME is relative. Changing directories may skip your exclusions.', 'warning');
+        if (env.XDG_CACHE_HOME && !isAbsolute(env.XDG_CACHE_HOME))
+          ctx.ui.notify('Archive: XDG_CACHE_HOME is relative. Conversations may be cached in the current directory.', 'warning');
+      }
       const home = homedir();
       const cache = join(env.XDG_CACHE_HOME || join(home, '.cache'), 'pi-global-memory');
       await mkdir(cache, { recursive: true, mode: 0o700 });

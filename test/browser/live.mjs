@@ -93,9 +93,9 @@ test('Bitter Browser: toolbar → native helper → Pi → page', { timeout: 180
   console.log('Opening popup');
   await worker('chrome.action.openPopup()');
   const { evaluate: ui, send } = await attach('popup.html');
-  const state = label => until(label, async () =>
+  const state = (label, title = label) => until(label, async () =>
     await ui(`globalThis.document?.getElementById('state')?.textContent`) === label &&
-    await worker('chrome.action.getTitle({})') === `Bitter Browser: ${label}`);
+    await worker('chrome.action.getTitle({})') === `Bitter Browser: ${title}`);
   const monitor = () => ui(`document.querySelector('#monitor').checkVisibility()
     ? document.querySelector('#monitor').innerText : ''`);
   await state('Off');
@@ -113,7 +113,13 @@ test('Bitter Browser: toolbar → native helper → Pi → page', { timeout: 180
   })()`), 'Switch beside its label, state below it, privacy visible after duration');
   console.log('Enabling access');
   await ui(`document.getElementById('access').click()`);
-  await state('On');
+  await until('timed grant', async () => await ui(`document.getElementById('state').textContent`) === 'On');
+  const deadline = await ui(`chrome.storage.local.get('debugUntil').then(({ debugUntil }) => {
+    const end = new Date(debugUntil);
+    return end.toDateString() === new Date().toDateString() ? end.toLocaleTimeString() :
+      end.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'medium' });
+  })`);
+  await state('On', `On until ${deadline}`);
   assert.equal(await worker('chrome.action.getBadgeText({})'), '');
   await until('empty monitor', async () => (await monitor()).includes('No agents connected'));
   assert.equal(await call('ping'), 'connected');
@@ -197,7 +203,7 @@ test('Bitter Browser: toolbar → native helper → Pi → page', { timeout: 180
   await until('one remaining agent', async () => (await monitor()).includes('1 agent connected'));
   assert.doesNotMatch(await monitor(), /Reviewer/);
   assert.equal(await ui('document.activeElement.id'), 'count');
-  await state('On');
+  await state('On', `On until ${deadline}`);
   await until('only shared attachment remains', async () => (await attached()) === 1);
   assert.equal(await call('ping'), 'connected');
   assert.deepEqual(connections, [true]);
@@ -210,6 +216,11 @@ test('Bitter Browser: toolbar → native helper → Pi → page', { timeout: 180
   await until('monitor hidden', async () => !(await monitor()));
   await until('debugger detach', async () => (await attached()) === 0);
   await assert.rejects(call('ping'), /disconnected|connect|ECONNRESET|EPIPE/i);
+  console.log('Enabling without a deadline');
+  await ui(`document.getElementById('duration').value = '-1'; document.getElementById('access').click()`);
+  await state('On until you turn it off');
+  await ui(`document.getElementById('access').click()`);
+  await state('Off');
   console.log('Closing Chrome');
   const stopped = once(child, 'exit');
   await cdp('Browser.close');

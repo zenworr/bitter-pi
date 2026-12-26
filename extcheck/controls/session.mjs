@@ -1,5 +1,26 @@
 export default [
   {
+    breaks: 'context counts each returned result twice',
+    file: 'src/session/meter.ts',
+    from: 'tokens(used + added)',
+    to: 'tokens(used + 2 * added)',
+    expect: /context must include exactly the returned results/,
+  },
+  {
+    breaks: 'the batch duration omits the slow tool',
+    file: 'src/session/meter.ts',
+    from: 'elapsed(performance.now() - start)',
+    to: 'elapsed(0)',
+    expect: /missing aggregate batch duration/,
+  },
+  {
+    breaks: 'the model no longer sees a reading after a tool round',
+    file: 'extensions/session.ts',
+    from: '  registerMeter(pi);',
+    to: '',
+    expect: /one reading per completed turn/,
+  },
+  {
     breaks: 'an inactive branch contributes to the active compaction count',
     file: 'src/session/info.ts',
     from: 'if (entry.id !== next) continue;',

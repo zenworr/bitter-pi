@@ -62,11 +62,11 @@ import SwiftUI
         item.button?.target = self
         item.button?.action = #selector(show)
         self.item = item
-        // The published value arrives before it is stored, so read it on the next turn.
-        changes = access.objectWillChange.receive(on: DispatchQueue.main).sink { [weak self] in
-            MainActor.assumeIsolated { self?.render() }
-        }
-        render()
+        // Follow grant and state changes, not the open panel’s countdown ticks.
+        changes = access.$on.combineLatest(access.$grant, access.$reason)
+            .receive(on: DispatchQueue.main).sink { [weak self] _ in
+                MainActor.assumeIsolated { self?.render() }
+            }
 
         for number in [SIGTERM, SIGINT, SIGHUP] {
             signal(number, SIG_IGN)
@@ -81,7 +81,7 @@ import SwiftUI
 
     private func render() {
         guard let access, let button = item?.button else { return }
-        let status = "Bitter Computer: \(access.on ? "On" : access.status)"
+        let status = "Bitter Computer: \(access.menuStatus)"
         button.image = NSImage(named: access.on ? "on" : "off")
         button.toolTip = status
         button.setAccessibilityLabel(status)

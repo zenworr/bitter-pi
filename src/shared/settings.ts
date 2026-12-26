@@ -23,7 +23,6 @@ export function settings(cwd: string, trusted: boolean): Settings {
   return {
     maxConcurrent: integer('maxConcurrent', 1, defaultMaxConcurrent),
     maxSubagentDepth: integer('maxSubagentDepth', 0, 2),
-    headlessWaitMinutes: integer('headlessWaitMinutes', 0, 0),
     widgetMode: get('widgetMode', v => v === 'all' || v === 'off' ? v : undefined) ?? 'all',
     rememberAgents: get('rememberAgents', flag) ?? true,
     showModel: get('showModel', flag) ?? false,

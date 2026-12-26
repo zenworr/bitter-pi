@@ -57,7 +57,7 @@ async function run(t, contributors, extension, calls, next = () => {}, codeMode 
 
 for (const [order, contributors] of Object.entries({ 'History first': [history, agents], 'Agents first': [agents, history] })) {
   for (const id of ['test/1', 'other']) {
-    test(`${order}: a direct call ${id} keeps its result and lifetime apart from a script's nested test/1`, async t => {
+    test(`${order}: a direct call ${id} shares a path but not reply formatting with nested test/1`, async t => {
       const started = Promise.withResolvers(), finished = Promise.withResolvers();
       let direct, nested, readable;
       const { events, results } = await run(t, contributors, pi => {
@@ -72,13 +72,13 @@ for (const [order, contributors] of Object.entries({ 'History first': [history, 
         pi.on('tool_execution_end', e => { if (e.toolName === 'history' && !e.parentToolCallId) finished.resolve(); });
       }, [call('codemode', { code: 'return (await tools.history()).count' }, { id: 'test' }), call('history', {}, { id })], () => {
         assert.equal(lines(direct.structuredContent.path), direct.structuredContent.count);
-        assert(!existsSync(nested.structuredContent.path), 'the script path outlived its script');
+        assert.equal(lines(nested.structuredContent.path), nested.structuredContent.count);
       });
       assert(results.every(r => !r.isError), JSON.stringify(results));
       assert.deepEqual(JSON.parse(direct.content[0].text), direct.structuredContent);
       assert(readable);
       assert.deepEqual(nested.content, []);
-      assert.notEqual(nested.structuredContent.path, direct.structuredContent.path);
+      assert.equal(nested.structuredContent.path, direct.structuredContent.path);
       assert(!existsSync(direct.structuredContent.path), 'the direct path outlived the run');
       assert.deepEqual(events, ['current', 'current']);
     });
@@ -121,32 +121,26 @@ test('a foreign tool named codemode gets a run-lived nested History path', async
   assert(!existsSync(nested.result.structuredContent.path));
 });
 
-test('an empty script ID cannot reuse or retire the direct path', async t => {
+for (const scriptFirst of [true, false]) test(`an empty script ID shares the run path (script first: ${scriptFirst})`, async t => {
   let direct, nested;
+  const calls = [call('codemode', { code: 'return await tools.history()' }, { id: '' }), call('history', {}, { id: '/1' })];
   const { events, results } = await run(t, [history], pi => {
     pi.on('tool_execution_end', e => {
       if (e.toolName !== 'history') return;
       if (e.parentToolCallId === '') nested = e.result;
       else direct = e.result;
     });
-  }, [call('history', {}, { id: '/1' }), call('codemode', { code: 'return await tools.history()' }, { id: '' })], () => {
+  }, scriptFirst ? calls : calls.reverse(), () => {
     assert(existsSync(direct.structuredContent.path));
+    assert.deepEqual(nested.structuredContent, direct.structuredContent);
   });
-  assert.equal(results[0].isError, false);
-  assert.match(JSON.stringify(nested.content), /cannot tell which Code Mode script/);
-  assert.equal(direct.content.length, 1);
-  assert.deepEqual(events, ['current']);
+  assert(results.every(r => !r.isError), JSON.stringify(results));
+  assert.deepEqual(JSON.parse(direct.content[0].text), direct.structuredContent);
+  assert.deepEqual(events, ['current', 'current']);
+  assert(!existsSync(direct.structuredContent.path));
 });
 
-test('a direct read prepared after an empty script ID also has an ambiguous marker', async t => {
-  const { events, results } = await run(t, [history], () => {}, [
-    call('codemode', { code: 'return await tools.history()' }, { id: '' }), call('history', {}),
-  ]);
-  assert.deepEqual(events, []);
-  for (const result of results) assert.match(JSON.stringify(result), /cannot tell which Code Mode script/);
-});
-
-test('overlapping script and ordinary parents reject ambiguous nested reads but not direct History', async t => {
+test('overlapping script and ordinary parents with the same ID can both read beside direct History', async t => {
   const ready = Promise.withResolvers();
   let calls = 0, nested;
   const { events, results } = await run(t, [history], pi => {
@@ -165,14 +159,16 @@ test('overlapping script and ordinary parents reject ambiguous nested reads but 
   }, [call('parent', {}, { id: 'same' }), call('codemode', { code: 'return await tools.history()' }, { id: 'same' }),
     call('history', {}, { id: 'same/1' })]);
   assert.equal(calls, 2);
-  assert.match(JSON.stringify(nested.result.content), /cannot tell which Code Mode script/);
-  assert.match(JSON.stringify(results[1]), /cannot tell which Code Mode script/);
-  assert.equal(results[2].isError, false);
-  assert.equal(results[2].content.length, 1);
-  assert.deepEqual(events, ['current']);
+  assert.deepEqual(nested.result.content, []);
+  assert(results.every(r => !r.isError), JSON.stringify(results));
+  const view = JSON.parse(results[2].content[0].text);
+  assert.deepEqual(JSON.parse(results[1].content.at(-1).text), view);
+  assert.deepEqual(nested.result.structuredContent, view);
+  assert(!existsSync(view.path));
+  assert.deepEqual(events, ['current', 'current', 'current']);
 });
 
-test('simultaneous scripts with the same ID cannot silently share a snapshot', async t => {
+test('simultaneous scripts with the same ID can return the shared file', async t => {
   const ready = Promise.withResolvers();
   let calls = 0;
   const { events, results } = await run(t, [history], pi => {
@@ -183,57 +179,51 @@ test('simultaneous scripts with the same ID cannot silently share a snapshot', a
     });
   }, [1, 2].map(() => call('codemode', { code: 'return await tools.history()' }, { id: 'same' })));
   assert.equal(calls, 2);
-  assert.deepEqual(events, []);
-  for (const result of results) assert.match(JSON.stringify(result), /cannot tell which Code Mode script/);
+  assert.deepEqual(events, ['current', 'current']);
+  assert(results.every(r => !r.isError), JSON.stringify(results));
+  const [a, b] = results.map(r => JSON.parse(r.content.at(-1).text));
+  assert.deepEqual(a, b);
+  assert(!existsSync(a.path));
 });
 
-test('a duplicate start cannot revoke an already published path before the last end', async t => {
-  const files = historyFiles(), sm = SessionManager.inMemory();
-  t.after(() => files.reset());
-  files.start('a');
-  const { path } = await files.get('a', sm);
-  files.start('a');
-  await assert.rejects(files.get('a', sm), /cannot tell which Code Mode script/);
-  await files.end('a', false);
+test('an abandoned cold export cannot revoke a replacement run file', async t => {
+  const files = historyFiles(), sm = SessionManager.inMemory(), controller = new AbortController();
+  t.after(files.reset);
+  const pending = files.get(sm, controller.signal);
+  controller.abort();
+  const replacement = files.get(sm);
+  await assert.rejects(pending, /abort/i);
+  const { path } = await replacement;
   assert(existsSync(path));
-  await assert.rejects(files.get('a', sm), /cannot tell which Code Mode script/);
-  await files.end('a', true);
+  await files.close();
   assert(!existsSync(path));
 });
 
-test('cancelling a cold build does not lose a duplicate script owner', async t => {
-  const files = historyFiles(), sm = SessionManager.inMemory(), controller = new AbortController();
-  t.after(() => files.reset());
-  files.start('a');
-  const pending = files.get('a', sm, controller.signal);
-  files.start('a');
-  controller.abort();
-  await assert.rejects(pending, /abort/i);
-  await files.end('a', false);
-  await assert.rejects(files.get('a', sm), /cannot tell which Code Mode script/);
-  await files.end('a', true);
-  await assert.rejects(files.get('a', sm), /expired/);
-});
-
-test('a delayed nested call stays expired and a blocked call cannot hide a reused direct ID', async t => {
+test('duplicate starts, a failed script and a blocked call cannot revoke or hide a later result', async t => {
   const handlers = {}, ctx = { sessionManager: SessionManager.inMemory() };
   let tool;
   history({
     on(name, fn) { (handlers[name] ??= []).push(fn); },
-    getAllTools: () => [{ name: 'codemode', exposure: 'model-only', reachesTools() {},
-      parameters: Type.Object({ code: Type.String() }) }],
     events: { emit() {}, on() {} }, registerTool(t) { tool = t; },
   });
   const emit = async (name, event = {}) => { for (const fn of handlers[name] ?? []) await fn(event, ctx); };
   t.after(() => emit('session_shutdown'));
   await emit('session_start');
   const script = { toolName: 'codemode', toolCallId: 'a' };
+  const execute = input => tool.execute('a/1', input, undefined, undefined, ctx);
+  await emit('tool_execution_start', script);
+  const first = await execute({});
   await emit('tool_execution_start', script);
   const nested = { toolName: 'history', toolCallId: 'a/1', parentToolCallId: 'a', input: {} };
   await emit('tool_call', nested);
   await emit('tool_call', { ...nested, input: {} }); // blocked before execute
+  await emit('tool_execution_end', { ...script, isError: true });
+  assert(existsSync(first.structuredContent.path));
   await emit('tool_execution_end', script);
-  const execute = input => tool.execute('a/1', input, undefined, undefined, ctx);
-  await assert.rejects(execute(nested.input), /History request expired/);
-  assert.equal((await execute({})).content[0].type, 'text');
+  const delayed = await execute(nested.input);
+  assert.deepEqual(delayed.content, []);
+  assert.deepEqual(delayed.structuredContent, first.structuredContent);
+  assert.deepEqual(JSON.parse((await execute({})).content[0].text), first.structuredContent);
+  await emit('agent_settled');
+  assert(!existsSync(first.structuredContent.path));
 });

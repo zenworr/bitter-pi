@@ -29,32 +29,52 @@ The standard check doesn’t run Bitter Pi’s commands. Its “Not tested” li
 
 | Scenario | What to look for |
 | --- | --- |
-| `conversation` | Compare opening and browsing a conversation in `/agents` with 16 and 128 read results. The view follows new messages only at the end. After resizing the terminal and resuming the agent, the first run still ends at its own answer. |
+| `conversation` | Compare browsing 16 and 128 folded reads in `/agents`. Open a result, keep it still across new activity and a resize, then catch up with End. Verify failures and that the first run still ends at its own answer after a resume. |
 | `selection` | Check which tools the model can see and call, directly and through Code Mode, when extensions load alone or in combination. |
-| `coordination` | A completion notice wakes the idle parent with both a report and a later acknowledgment. After restarting Pi, resume the same subagent and collect its new result without waking the parent again. |
-| `lifecycle` | Track nested agents with notices off. Match start and end events to run IDs and check idle status. After `/reload`, resume the same agent with notices on, simulate a provider failure and check that the pending notice wakes the parent exactly once. |
-| `activity` | Compare job change events with live status queries while a real Bash job runs, finishes with a pending notice and wakes its idle parent. |
+| `cli-settings` | Re-enable editing with `--tools` and have a worker edit a file. Check that explicit exclusions still apply. Contrast foreground Bash with the shell and environment `job_run` describes and uses. |
+| `capacity` | Fill the shared pool alongside a Bash job. Check live and queued counts from the main agent and a worker, a nested refusal, fresh slot counts from direct calls and Code Mode, and the next request after a warm model switch. |
+| `saved-agent` | Simulate a usage write that reports failure after recording the charge. Keep the answer, count the charge once and read the worker’s transcript through two forks. |
+| `worker-handoff` | Switch live and reopened workers with encrypted checkpoints. Verify that a conversion denial reaches the parent even when a smaller model needs compaction before its first turn. |
+| `coordination` | A completion notice wakes the idle parent with both a report and a later acknowledgment. After restarting Pi, resume the same subagent on a different model and collect its new result without waking the parent again. |
+| `steering` | Check the wait wording for a sender, a timeout and one, any or all results. Press Enter to interrupt the wait. The next request must receive the correction before the jobs can finish, and the same jobs must return their results. |
+| `menu-stop` | Stop a job and a worker from the terminal while the caller waits, then again with an idle caller. Check who stopped the task, one requested notice and a result that’s still available by ID. |
+| `roles` | Follow named agents from launch through queue, narrow panel, `/agents`, message receipt, branch change and resume. Check which features an isolated profile actually loads. |
+| `receipts` | Click identical-looking results received by `wait` and by notification. Open and close them separately, resize, then use Ctrl+O for both. Match a job without a label to its short ID. |
+| `messages` | Compare automatic messages and replies to a wait. Check the sender, previews, grouped failures, narrow summaries and where to inspect a shortened result. |
+| `details` | Expand session, export and capacity details. Distinguish long job labels before stopping one and verify the reason afterward. |
+| `progress` | Leave a job’s output or a worker’s conversation open. The idle parent must answer the completion notice before the person closes the view. |
+| `nested-stop` | Confirm that the main agent can’t stop the lead’s helper. Stop it yourself in `/agents`, check that its child stops too, and that the lead gets the notice and collects the sibling’s answer. |
+| `agent-branches` | Change branches while a worker is running. Check human access, model isolation (including turn readings), Stop and the unsaved-result warning. Restart Pi and distinguish a recorded stop from an unknown outcome without exposing a later transcript. |
+| `lifecycle` | Track nested agents with notices off. Check the lead’s slot count and each worker’s launch depth. Match start and end events to run IDs and check idle status. After `/reload`, resume the same agent with notices on, simulate a provider failure and check that the pending notice wakes the parent exactly once. |
+| `activity` | Compare job change events with live status queries while a real Bash job runs, finishes with a pending notice and wakes its idle parent. Verify the last text-only turn keeps its original job count and the next drops it. Check the warning after Bash accepts part of a write and closes the pipe. |
 | `events` | Follow public events through ordinary turns, compaction, reload with work in progress and restart. |
 | `events-load` | Match start and end events to task IDs, count Store listings and check idle status through bursts of up to 60 jobs and six agents. |
 | `discovery` | Check that a display extension loads only in the main session, while a second extension also loads in a JavaScript job and its nested agents. Repeat after `/reload`. |
 | `jobs` | Scroll and resume a paused `/jobs` log with 128 vs 16,384 rows. Check live progress, resize, stop confirmation, writer exit, exact preview and full log, then cleanup. |
-| `history` | Check that compaction removes an earlier tool result from the model request but keeps it in the export. Verify links between calls and results, edits, branch selection, file reuse and when each export expires. |
+| `history` | Check that compaction removes an earlier tool result from the model request but keeps it in the export. Verify links between calls and results, edits, branch selection, file reuse between direct and Code Mode calls, and expiry at run end. |
+| `history-nested` | Check a nested read on the main branch and in the snapshot shared with a worker. In the worker’s memory-only transcript, identify the edit that succeeded and verify Pi’s markers for missing arguments. |
 | `history-branches` | Switch branches, check the exact exported rows and compare the cost of extending the export with rebuilding it. |
-| `archive` | Search synthetic Pi, Claude Code, Codex and OpenCode sessions plus a peer snapshot. Check exclusions, local detail, edit invalidation, snapshot stability and cleanup. |
+| `archive` | Search synthetic Pi, Claude Code, Codex and OpenCode sessions plus a peer snapshot. Check exclusions, per-message Claude project directories, path warnings, visible Pi corrections, interrupted OpenCode replies, edit invalidation, snapshot stability and cleanup. |
 | `archive-churn` | Alternate between profiles that share saved sessions. Check edits, deletions and cache reuse as a few sessions change. |
-| `session` | Account for a sibling branch, direct and delegated usage, one `compact` continuation and a cold restart. |
-| `checkpoints` | Use Pi’s Responses serializer and a scripted HTTP stream to check native compaction, replay, recovery when both a new cut and its handoff fail, a model switch and reuse of the text summary. No request goes to a model provider. |
+| `session` | Account for a sibling branch, direct and delegated usage, one `compact` continuation and a cold restart. Match compaction facts with `session()` and check the arithmetic, timing and stability of a single reading after parallel tools. |
+| `queued-input` | Deliver a queued correction after a billing diagnostic in chat. Answer a queued follow-up once and compact without an extra answer. If the native summary fails with the same diagnostic, check that Pi summarizes in text and resumes once. |
+| `checkpoint-switch` | Switch models during native compaction, then reject a checkpoint with no readable copy. Verify the recovery instructions and resume from an earlier reply. |
+| `checkpoints` | Use Pi’s Responses serializer and a scripted HTTP stream to check native compaction, replay and recovery. Verify that the model learns why automatic attempts paused, without a reminder on every turn. Switch models and reuse the text summary. |
+| `retained-input` | Insert two exact corrections between large stylesheet reads. Check the prefix sent for compaction, then switch models and verify both corrections and the recent read with its tool result. |
 | `compactions` | Compact repeatedly, check the prompts retained on every replay and reopen the saved session. |
 | `branches` | Switch between two branches with different checkpoints. Check that neither checkpoint nor its text summary crosses branches. |
 | `fallbacks` | Switch providers, reject checkpoints and check the content and number of requests needed to recover. |
 | `signed` | Replay a signed Anthropic block exactly and fall back to its text after rejection. |
 | `pressure` | Read 48 files in a single turn on each of two providers. Check automatic compactions, overflow recovery and the switch to text summaries. |
 | `store` | Check Code Mode visibility, branch isolation, exact key sizes, updates, deletion and restart. |
+| `store-spill` | List 2,500 keys directly. Check that the bounded reply points to a complete, ordered file that expires at settlement. |
 | `store-churn` | Change keys on two branches, including a failed script and a restart. Verify sizes and deletions. |
 | `store-history` | Time repeated listings on a 72,000-entry branch and measure retained memory. |
-| `system` | Inspect actual provider requests as tools change. Check prompt overrides, project instructions, Browser exposure and reloads. |
+| `system` | Inspect actual provider requests as tools change. Check prompt overrides, the turn-reading explanation, project instructions, Browser exposure, reloads and cache reuse across a mid-task model switch. |
 | `system-growth` | Change the active half of a tool catalog up to 400 tools wide. Check instructions, overrides and reloads. |
 | `browser` | Use a simulated browser helper over a Unix socket to check offline references, concurrent out-of-order replies, UTF-8 files, event order, disconnect, reconnect and cleanup. No Chromium session. |
+| `access-time` | Exercise the Browser service worker with a controlled browser API and clock. Check the toolbar deadline and renewal, then verify timed, unlimited and older helper replies for browser recording and desktop capabilities. |
+| `desktop-recovery` | Retry after six parallel calls. Check result files, event logs, connection cleanup, the unchanged turn reading and evidence of completed actions when saving fails. Simulated Browser and Computer peers. |
 | `browser-load` | Compare 1 and 10 agents with separate tabs, plus a job and up to 80 pending clicks. Check event and result files, cancellation and recovery without replaying clicks. |
 | `computer` | Simulate the desktop helper with 1 and 10 agents and up to 40 concurrent lead input batches. Check concurrent reads and input, disconnections and recovery without replaying input. |
 | `agents` | Compare 6 vs 35 concurrent agents plus jobs. Verify replies, files, cancellation, input and an unrelated edit while measuring the main chat before, during and after the work. |

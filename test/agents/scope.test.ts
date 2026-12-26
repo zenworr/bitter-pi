@@ -52,6 +52,11 @@ const registration = `function add(name, extra = {}) {
 }`;
 const plugin = (name: string, code: string) => file(join(cwd, '.pi/extensions', `${name}.js`),
   `export default function(pi) { ${registration}\n${code}\n }`);
+function mcpServer(exposure: string) {
+  file(join(cwd, '.pi/mcp.json'), { mcpServers: { server: {
+    command: process.execPath, args: [fixture('e2e-mcp-stdio-server.mjs')], exposure,
+  } } });
+}
 const custom: ToolDefinition = {
   name: 'agent_run', label: 'child', description: 'own children', parameters: Type.Object({}),
   async execute() { return { content: [], details: {} }; },
@@ -218,6 +223,20 @@ it('honors exact defaultTools opt-outs and re-enabling, with profile and CLI vet
   for (const name of ['read', 'archive', 'history', 'extra']) expect((await child.call(name)).error).toBe(true);
 });
 
+it('replaces only matching default opt-outs before profile and CLI exclusions', async () => {
+  file(join(agent, 'settings.json'), { defaultTools: ['-edit', '-read', '-write', '-extra', '-mcp__server__secret'] });
+  plugin('tools', `add('extra');`);
+  mcpServer('codemode');
+  process.argv.push('--tools', 'edit,re*,write,ex*,codemode', '--exclude-tools', 'wri*');
+  const child = await open({ disallowedTools: ['read'] });
+  expect(child.active()).toEqual(['codemode', 'edit', 'extra']);
+  // Pi keeps unlisted MCP tools callable indirectly unless specifically excluded.
+  const code = `return await tools.mcp__server__echo({text: 'works'})`;
+  expect((await child.call('codemode', { code })).text).toContain('echo: works');
+  expect(child.callable()).toEqual(['edit', 'extra', 'mcp__server__echo']);
+  expect(child.session.getToolDefinition('mcp__server__secret')).toBeUndefined();
+}, 15_000);
+
 it('does not auto-activate opt-in or deferred overrides of built-in names', async () => {
   plugin('override', `add('grep', { defaultActive: false }); add('ls', { exposure: 'deferred' });`);
   const child = await open({ tools: ['grep', 'ls', 'find'] });
@@ -258,6 +277,7 @@ it('applies CLI tool restrictions to the real SDK registry and nested calls', as
 });
 
 it.each([{}, { extensions: false }, { isolated: true }])('honors explicit CLI selections and ordered modifiers (%j)', async profile => {
+  file(join(agent, 'settings.json'), { defaultTools: ['-read', '-write', '-agent_run'] });
   process.argv.push('--no-tools', '--tools', 'agent_run,read');
   const explicit = await open(profile, { inject: !('isolated' in profile) });
   expect(explicit.active()).toEqual('isolated' in profile ? ['read'] : ['agent_run', 'read']);
@@ -338,9 +358,7 @@ it('respects exact tool vetoes when an extension tries to reactivate tools', asy
 });
 
 it.each(['direct', 'codemode', 'deferred'])('gates real late MCP registrations (%s) and Code Mode calls', async exposure => {
-  file(join(cwd, '.pi/mcp.json'), { mcpServers: { server: {
-    command: process.execPath, args: [fixture('e2e-mcp-stdio-server.mjs')], exposure,
-  } } });
+  mcpServer(exposure);
   plugin('helper', `add('helper'); add('read_mcp_resource'); add('mcp__other__echo');`);
   const child = await open({ tools: [], disallowedTools: ['mcp__server__secret', 'read_mcp_resource', 'mcp__other__echo'] });
   expect(child.session.getToolDefinition('mcp__server__secret')).toBeUndefined();

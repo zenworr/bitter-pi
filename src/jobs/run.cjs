@@ -75,7 +75,7 @@ function run(j, command, cwd, timeout, onChange, onDone, out, input = false, env
     pipe.once('close', closed);
     j.write = async (text, signal) => {
       signal?.throwIfAborted();
-      if (!pipe.writable) throw Error('Bash input is closed.');
+      if (!pipe.writable) throw Error('Bash input is closed. Input was not submitted.');
       if (text === null) { closed(); pipe.end(); return; }
       if (pipe.writableNeedDrain) throw Error('Bash input is full. Input was not submitted.');
       await new Promise((resolve, reject) => {
@@ -83,7 +83,8 @@ function run(j, command, cwd, timeout, onChange, onDone, out, input = false, env
         signal?.addEventListener('abort', abort, { once: true });
         pipe.write(text, 'utf8', error => {
           signal?.removeEventListener('abort', abort);
-          if (error) reject(error); else resolve(undefined);
+          if (error) reject(Error(`${error.message}. Some input may already have reached the job.`, { cause: error }));
+          else resolve(undefined);
         });
       });
     };

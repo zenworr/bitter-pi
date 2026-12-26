@@ -1,5 +1,5 @@
 import { createReadStream } from "node:fs";
-import { link, writeFile } from "node:fs/promises";
+import { link, open, writeFile } from "node:fs/promises";
 import { snapshots } from "../shared/snapshots.cjs";
 import { transcript } from "../shared/transcript.ts";
 import { CURRENT_SESSION_VERSION, type ExtensionContext, type FileEntry, type SessionEntry, SessionManager } from "@earendil-works/pi-coding-agent";
@@ -22,6 +22,26 @@ export function matchesSavedLeaf({ manager, leaf }: HistoryAnchor, leafId: strin
     leaf = manager.getEntry(leaf.parentId);
   }
   return leaf?.id === leafId;
+}
+
+// A fork copies the worker record, not its transcript. Follow only the session
+// headers, and only when opening a worker created before the fork.
+async function forkedFrom(path: string | undefined, owner: string, signal: AbortSignal) {
+  const seen = new Set<string>();
+  while (path && !seen.has(path)) {
+    if (path === owner) return true;
+    seen.add(path);
+    const file = await open(path, 'r');
+    try {
+      for await (const line of file.readLines({ signal, highWaterMark: 4096 })) {
+        const header = JSON.parse(line);
+        if (header?.type !== 'session' || typeof header.parentSession !== 'string') return false;
+        path = header.parentSession;
+        break;
+      }
+    } finally { await file.close(); }
+  }
+  return false;
 }
 
 // SessionManager.open can rewrite empty or legacy files. Load read-only, without
@@ -55,7 +75,7 @@ export async function readSaved({ file, leafId, parent }: Omit<Saved, 'leafId'> 
     if (header?.type === "session" && typeof header.id === "string" && header.id.trim() &&
       (header.version === 2 || header.version === CURRENT_SESSION_VERSION) &&
       (!header.parentSession || header.parentSession === parent.getSessionFile()
-      || header.parentSession === parent.getHeader()?.parentSession)) {
+      || await forkedFrom(parent.getHeader()?.parentSession, header.parentSession, signal))) {
       const ids = new Set<string>();
       for (let i = 1; i < entries.length; i++) {
         const entry = entries[i];
@@ -68,7 +88,8 @@ export async function readSaved({ file, leafId, parent }: Omit<Saved, 'leafId'> 
     }
   } catch (error) {
     signal.throwIfAborted();
-    const { code } = error as NodeJS.ErrnoException;
+    const { code, path } = error as NodeJS.ErrnoException;
+    if (code && path && path !== file) throw Error(`Agent conversation unavailable: could not read fork history at ${path} (${code}).`);
     throw Error('Agent conversation unavailable: ' + (code ? `could not read the saved file (${code}).`
       : `the saved file is damaged (${error instanceof SyntaxError ? 'invalid JSON' : 'broken message order'}).`));
   }

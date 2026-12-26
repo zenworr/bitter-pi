@@ -1,5 +1,33 @@
 # Changelog
 
+## Unreleased
+
+- The live panel and `/agents` show each named agent’s profile. In **Conversation**, tool calls and results share one line. Press Enter to inspect a tool and End to follow the agent again.
+- Click a ▸ result or notification in fullscreen Pi to open just that row. Launches identify queued agents, waits say what they’re waiting for, and grouped notices name a single failed check when it fits. In `/jobs`, press `i` to check a long job label before stopping it.
+- Hover over Bitter Browser’s toolbar icon or Bitter Computer’s Mac menu bar icon to see when access ends, as on KDE.
+- Press Enter to redirect the main agent during a direct `wait`, even when it’s waiting for a particular result or has set a timeout. The work keeps running. Watching `/jobs` or `/agents` no longer holds up the next reply.
+- Stopping a task in `/jobs` or `/agents` tells its caller who stopped it. A requested completion notice still arrives once unless the caller collects the result first. You can stop one nested helper and its descendants without stopping its siblings.
+- `/agents` shows work running on other branches and flags results that still need to be saved. Return to that branch before quitting or reloading. If the last saved record doesn’t establish what happened, Pi reports **Outcome unknown** rather than a stop.
+- An explicit `--tools` list can restore a tool disabled by default for a worker. Profile restrictions and `--exclude-tools` still apply. `job_run` now states that it uses Bash from `PATH`, without Pi’s shell settings.
+- Native compaction keeps recent corrections and attached images verbatim when they fit at a valid cut. The model learns when automatic compaction pauses. If a worker can’t carry its checkpoint over to a smaller model, the parent gets the cause instead of a generic abort.
+- `history()` includes the nested calls Pi recorded, so the agent can tell which edits in a script succeeded. Archive keeps Claude Code’s project directory for each message and clarifies that it excludes conversations archived in Codex.
+- [Update the helpers](docs/setup.md#updating) to see how much access time is left when starting a browser recording or checking desktop capabilities. This doesn’t change or extend access.
+- The model sees one short [reading](docs/context.md#what-the-model-sees-after-each-turn) after each turn (except on Copilot or virtual models that could route to it): estimated context used, the size of returned tool results, elapsed tool time, any running jobs and agents, queued agents and a UTC timestamp. [System](docs/system.md) explains the reading, when Pi compacts automatically and how much recent conversation it aims to keep. `session()` now includes `context.keepRecentTokens`.
+- `agent_run` describes the shared pool before launch and returns `state`, `freeSlots`, `slotLimit`, `depth` and `maxDepth` alongside `id` and `invocation`. Agents that can delegate see a fresh count when they start or resume. `processes()` reports current capacity. The limits and queue rules haven’t changed.
+- **`agent_run` no longer takes `max_minutes`.** To wait up to 30 seconds, use `wait({ completionOf: id, timeout_ms: 30000 })`. A timeout ends the wait, not the worker. Use `send` or `stop` when needed. Job timeouts are unchanged.
+- **Removed `headlessWaitMinutes`.** Print and JSON modes still wait for outstanding agents. Scripts that need a hard deadline must set it outside Pi.
+- When resuming an agent you can now change its model or reasoning effort unless the profile pins it. Omit both to keep the previous settings.
+- Switching models during compaction lets the original model finish the summary and the new one answer. A temporary rate limit during text conversion no longer stops work when Pi can still use the earlier checkpoint. The model sees the reason, not instructions about retrying.
+- `compact()` accepts queued input. Pi can deliver the input first, then compact at the end of the run without asking for another answer.
+- Checkpoints no longer stops a task on a Claude Code billing message alone. Both queued instructions and a text summary after failed native compaction can trigger new requests and charges. Your provider’s spending controls still apply.
+- Direct and Code Mode calls to `history()` now share a branch transcript. Both paths remain usable until the run ends, including through automatic retries.
+- You can inspect and resume a saved agent after multiple conversation forks. If Pi can’t save a usage record, it warns you without marking a successful run as failed.
+- Browser and Computer keep result and event files through automatic retries. Connections and subscriptions still close. If saving fails, Pi reports that the command returned and includes short results. Jobs now distinguish rejected input from a failed write that may have delivered some of it.
+- On Linux, Bitter Computer tries to release held input even if it can’t check whether the screen is locked. [Update the desktop helper](docs/computer.md#updating) to get this fix.
+- History and detailed Archive exports now also include visible extension messages stored as ordinary Pi message entries. Archive marks interrupted OpenCode replies and warns about relative configuration and cache paths without blocking access.
+- When a provider rejects a checkpoint with no saved text summary, Pi explains how to recover the most recent usable conversation in `/tree`.
+- Direct `store_keys` listings over 50 KiB return a JSONL file and row count instead of filling the model’s context. Code Mode still receives the full array.
+
 ## [1.6.1]
 
 - Bitter Computer on macOS no longer asks you to allow Accessibility again when only mouse and keyboard input is unavailable. Choose **Reopen** to recheck input without changing your sharing deadline. The app asks before disconnecting active agents.

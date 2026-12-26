@@ -1,3 +1,4 @@
+import { latest } from './lib/turn.ts';
 import { deepStrictEqual } from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { contentText } from '@earendil-works/pi-ai';
@@ -45,7 +46,7 @@ export default {
     'job snapshots per job': { max: 6, why: 'launch, exit, cleanup and collection each change the status, with room for how they coincide' },
   },
   model({ agent, messages, sessionId }, t) {
-    const last = messages.at(-1), text = contentText(last.content);
+    const last = latest(messages), text = contentText(last.content);
     if (agent) return text.replace('Check ', 'Checked ');
     root = sessionId;
     if (last.role === 'user') return t.call('codemode', { code: burst(t.size, t.size / 10) });

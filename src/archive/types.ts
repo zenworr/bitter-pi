@@ -17,7 +17,8 @@ export type Entry = {
   tokensBefore?: number; details?: unknown; summary?: string;
   isMeta?: boolean; isCompactSummary?: boolean; isApiErrorMessage?: boolean;
   message?: {
-    role: string; content?: string | Block[]; model?: string; toolName?: string; toolCallId?: string;
+    role: string; display?: boolean; content?: string | Block[]; model?: string; toolName?: string; toolCallId?: string;
+    nestedCalls?: import('@earendil-works/pi-ai').NestedToolCalls;
     isError?: boolean; excludeFromContext?: boolean; command?: string; output?: string;
     exitCode?: number; cancelled?: boolean; truncated?: boolean;
     stopReason?: string; errorMessage?: string; fullOutputPath?: string; fullOutputError?: string;

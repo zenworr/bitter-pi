@@ -57,7 +57,7 @@ Every notification includes `sessionId`. An extension that isn’t loaded emits 
 
 Use `id` and `invocation` to match an end to its start while the run is live, not as a permanent key. If you resume the same agent from two conversation branches, both runs can have the same `invocation`. To count runs, count every start.
 
-`agents:end` fires once when the run finishes, after Pi posts any completion notice or the caller collects the result. `state` is `completed`, `error`, `stopped` or `aborted`. `aborted` means it reached its time limit. Cancelling a queued agent also ends it.
+`agents:end` fires once when the run finishes, after Pi posts any completion notice or the caller collects the result. `state` is `completed`, `error` or `stopped`. Cancelling a queued agent also ends it.
 
 `agents:idle` fires when no subagents are queued, running or cleaning up after cancellation. If completion notices are still pending, it fires again when none are left. **It doesn’t mean the session is idle.** [Check the status](#checking-for-activity) first.
 
@@ -102,7 +102,9 @@ These events fire once per successful call, just before the tool returns. Failed
 
 Manual `/compact` and automatic compaction send nothing. Use Pi’s `session_compact` for those.
 
-`compact` ends the current run, so Pi fires `agent_settled` before the resumed run starts and again after it finishes. To report completion once for this pair of runs:
+Input already queued when the model calls `compact` can take the place of the separate continuation. In that case `cancelled` refers to the continuation, not the summary. Pi can still compact when the run finishes.
+
+When `compact` starts a separate continuation, Pi fires `agent_settled` before the resumed run starts and again after it finishes. To report completion once for this pair of runs:
 
 1. Remember when `agent_settled` fires, and forget it on `agent_start`.
 2. On both `agent_settled` and `session:continuation`, request [`session:status`](#requests).
@@ -118,7 +120,7 @@ Use this `id` rather than `compactionEntry.id` from Pi’s `session_compact`. In
 
 `browser:connection` reports Pi’s connection to the Bitter Browser helper, not individual commands. `connected: true` doesn’t mean that a command succeeded.
 
-When the connection closes, `reason` tells you why. `ended` means the run finished, the run was cancelled or the session closed. `lost` means the connection dropped unexpectedly. After a loss, the next command can reconnect in the same run. A failed connection attempt sends nothing.
+When the connection closes, `reason` tells you why. `ended` means Pi closed the connection at the end of a run, before an automatic retry, on cancellation or when the session closed. It doesn’t mean the task is finished. `lost` means the connection dropped unexpectedly. After a loss, the next command can reconnect in the same run. A failed connection attempt sends nothing.
 
 ### Computer
 

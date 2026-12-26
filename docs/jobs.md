@@ -16,7 +16,7 @@ Open `/jobs` and press Enter on a job to inspect recent output. Outside the term
 | ↑ / ↓ | Scroll vertically. This pauses automatic scrolling, not the job. |
 | ← / → | Pan horizontally. |
 | `f` | Pause or resume following new output. |
-| `i` | Show job details and the log path. |
+| `i` | Check the job label, who started it, the log path and why it stopped. |
 | `x` | While viewing output, press `x` and then `y` to stop the Bash process group or the JavaScript job and its descendants. Press `n` to keep it running. |
 | Esc | Go back from details to output, or from output to the job list. |
 
@@ -47,7 +47,7 @@ return { event, result: results[0] }
 
 ### Output and exit status
 
-`wait({ completionOf: id })` returns the job’s result in `results[0]`. Add `timeout_ms: 0` for an immediate status check. Completion notices and finished results both report `state: "finished"`, even on failure. Cancelling a job suppresses its notice. For Bash, check `exitCode: 0` for success. `reason: "exit"` also covers nonzero exits.
+`wait({ completionOf: id })` returns the job’s result in `results[0]`. Add `timeout_ms: 0` for an immediate status check. Completion notices and finished results both report `state: "finished"`, even on failure. If you stop the job in `/jobs`, it still sends its [requested notice](coordination.md#completion-notices). The `stop` tool suppresses it. For Bash, check `exitCode: 0` for success. `reason: "exit"` also covers nonzero exits.
 
 | Result field | Description |
 | --- | --- |
@@ -55,6 +55,7 @@ return { event, result: results[0] }
 | `outputFile` | Path to the captured log, if available. Code Mode may shorten large values before logging. |
 | `exitCode`, `signal` | Bash exit status or termination signal. If a stop or timeout occurs while Pi is collecting the last output, `exitCode` is `null` even if Bash exited successfully. Both are `null` for JavaScript. |
 | `reason` | How the job ended. JavaScript reports `start_error` for setup failures and `script_error` for execution failures, including failed extension hooks after dispatch. |
+| `stopReason` | `"user"` if you stopped this job in `/jobs`. Check `reason` for the outcome, including any `cleanup_error`. |
 | `error` | Failure details. A usage recording error can accompany a completed job without changing its execution result. |
 | `truncated` | The `output` preview omits part of the log. |
 | `outputIncomplete` | The log itself may be missing data. |
@@ -80,7 +81,7 @@ A background command normally stays in the group. Processes that change groups (
 
 After Bash exits normally, Pi lets the group finish writing until the output pipes close, 100 ms pass without output or 500 ms pass in total. Pi then kills the remaining group members. If the pipes are still open at either cutoff, the result reports `outputIncomplete: true`.
 
-Bash jobs inherit Pi’s environment except for the [calculated worker limit](#code-mode-workers). As in Pi’s Bash tool, `PATH` includes Pi’s `bin` directory. `PI_SESSION_ID`, `PI_SESSION_FILE`, `PI_PROVIDER`, `PI_MODEL` and `PI_REASONING_LEVEL` describe the caller’s session. Unavailable values are unset. Pi’s interactive Bash settings and command prefix don’t apply.
+Bash jobs inherit Pi’s environment except for the [calculated worker limit](#code-mode-workers). As in Pi’s Bash tool, `PATH` includes Pi’s `bin` directory. `PI_SESSION_ID`, `PI_SESSION_FILE`, `PI_PROVIDER`, `PI_MODEL` and `PI_REASONING_LEVEL` describe the caller’s session. Unavailable values are unset. Jobs run `bash` from `PATH`, ignoring Pi’s `shellPath` and `shellCommandPrefix`.
 
 Set `stdin: true` to accept input from any peer that can see the job on the current branch. `send` writes UTF-8 text without adding a newline. Send `null` to close the pipe after pending writes finish. An empty string leaves it open.
 
@@ -91,7 +92,7 @@ await tools.send({ to: job.id, input: null })
 return (await tools.wait({ completionOf: job.id })).results[0]
 ```
 
-Accepted writes queue in order. While the pipe is full, Pi rejects new writes without sending any of their input. Interrupting a pending send stops waiting for it, but its input may still arrive.
+Accepted writes queue in order. While the pipe is full, Pi rejects new writes without sending any of their input. Interrupting a pending send stops waiting for it, but its input may still arrive. If the pipe breaks during a write, the job may already have processed part of the input.
 
 ## JavaScript and MCP
 

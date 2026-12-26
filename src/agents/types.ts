@@ -8,7 +8,7 @@ type ThinkingLevel = AgentSession['thinkingLevel'];
 export type AgentModel = Model<any>;
 export type Args = {
   prompt: string; description: string; subagent_type?: string; name?: string; model?: string; resume?: string;
-  thinking?: ThinkingLevel; max_minutes?: number; notify?: boolean; isolated?: boolean;
+  thinking?: ThinkingLevel; notify?: boolean; isolated?: boolean;
   inherit_context?: boolean;
 };
 export interface Profile {
@@ -19,11 +19,12 @@ export interface Profile {
   isolated?: boolean; persistSession?: boolean;
 }
 export interface Settings {
-  maxConcurrent: number; maxSubagentDepth: number; headlessWaitMinutes: number;
+  maxConcurrent: number; maxSubagentDepth: number;
   rememberAgents: boolean; reportUsage: boolean;
   widgetMode: 'all' | 'off'; showModel: boolean; showCost: boolean;
 }
-export type State = 'queued' | 'running' | 'completed' | 'stopped' | 'aborted' | 'error';
+// 'aborted' and limit: 'time' appear only in records saved before time limits were removed.
+export type State = 'queued' | 'running' | 'completed' | 'unknown' | 'stopped' | 'aborted' | 'error';
 export interface RecordData {
   id: string; handle?: string; type: string; description: string; status: State;
   createdAt?: number; invokedAt?: number; invocation?: number; parentId?: string; parentInvocation?: number;
@@ -43,7 +44,7 @@ export interface Job extends RecordData {
   notice?: 'off' | 'sent';
   delivery?: ReturnType<typeof import('../shared/delivery.ts').delivery>;
   session?: AgentSession; model?: AgentModel; parentHistory?: HistoryAnchor;
-  isolated: boolean; inheritContext: boolean; maxMinutes?: number;
+  isolated: boolean; inheritContext: boolean;
   toolUses: number; turns: number; lastTool?: string;
   runTools?: number; runTokens?: number; contextPercent?: number;
   controller: AbortController; done: Promise<void>; settled: boolean; delegates: Set<Job>;

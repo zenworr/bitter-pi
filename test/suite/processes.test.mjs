@@ -473,7 +473,7 @@ test('unrelated mail waits for the script; early replies stay in FIFO order and 
   assert.equal(letters.length, 1);
   const child = (await f.rows()).find(r => r.kind === 'javascript');
   assert.deepEqual(JSON.parse(letters[0].content), { from: child.id, input: 'two' });
-  assert.equal(pending, '↳ Format check: two');
+  assert.equal(pending, '▸ ↳ From Format check: two');
   assert.equal(render(letters[0]), pending);
 });
 
@@ -508,7 +508,7 @@ test('resuming a delegate keeps its creator, not the invocation which asked it t
   assert.equal(first.parentInvocation, 1);
   assert.equal(first.result, 'Which format?');
   const follow = await f.run('agent_run', { resume: id, prompt: 'Both', description: 'Continue', notify: false });
-  assert.deepEqual(follow, { id, invocation: 2 });
+  assert.deepEqual(follow, { id, invocation: 2, state: 'running', freeSlots: 9, slotLimit: 10, depth: 1, maxDepth: 2 });
   const second = JSON.parse((await f.get(id)).result);
   assert.equal(second.result, 'Checked.');
   assert.equal(second.invocation, 2);
@@ -595,7 +595,10 @@ test('a fork ending at a running checkpoint cannot recover a later private conve
   await f.run('agent_run', { ...ask, resume: id, prompt: 'Private follow-up' });
   assert.equal((await f.get(id)).result, 'Private answer');
   await f.runtime.fork(target.id);
-  assert.equal((await f.get(id)).state, 'stopped');
+  const incomplete = await f.get(id);
+  assert.equal(incomplete.state, 'unknown');
+  assert.equal(incomplete.stopReason, undefined);
+  assert.equal(incomplete.result, undefined);
   await assert.rejects(f.run('history', { id }), /unavailable/);
   await f.run('agent_run', { ...ask, resume: id });
   assert.match((await f.get(id)).error, /Saved agent conversation changed and cannot be resumed from this point/);
@@ -791,7 +794,8 @@ for (const notify of [false, true])
     try {
       await f.run('agent_run', { ...ask, prompt: 'Hold the slot' });
       const right = await f.run('agent_run', { ...ask, resume: id, prompt: 'Right' });
-      assert.deepEqual(left, right);
+      assert.equal(left.state, 'running');
+      assert.deepEqual(right, { ...left, state: 'queued' });
       assert.equal((await row()).state, 'queued');
       await f.run('send', { to: program.id, input: id });
       assert.equal((await f.run('wait', { messageFrom: program.id, timeout_ms: 3000 })).message?.input, 'Bound');
@@ -808,45 +812,47 @@ for (const notify of [false, true])
     }
   });
 
-test('a headless question and a subsequent compact share one deadline', async t => {
-  const minutes = 17;
-  const f = await fixture(t, { mode: 'print', agents: { headlessWaitMinutes: minutes } });
-  const root = f.sm.getSessionId();
-  const timers = t.mock.method(globalThis, 'setTimeout');
-  const cleared = t.mock.method(globalThis, 'clearTimeout');
-  const deadlines = () => timers.mock.calls.filter(c => c.arguments[1] === minutes * 60_000).map(c => c.result);
-  let turns = 0,
-    childTurns = 0,
-    id;
-  f.respond(async (messages, child) => {
-    if (child) {
-      if (++childTurns === 1) {
-        await t.waitFor(() => assert.equal(deadlines().length, 1));
-        return call('send', { to: root, input: 'Which format?' });
+for (const mode of ['print', 'json'])
+  test(`${mode}: a late question wakes the parent and a completion arrives after compaction`, async t => {
+    const started = Promise.withResolvers(), waiting = Promise.withResolvers();
+    let turns = 0, childTurns = 0, id;
+    const f = await fixture(t, { mode, setup: pi => pi.on('message_end', ({ message }) => {
+      if (message.role !== 'assistant') return;
+      if (turns === 2) started.resolve();
+      if (turns === 5) waiting.resolve();
+    }) });
+    const root = f.sm.getSessionId();
+    f.respond(async (messages, child) => {
+      if (child) {
+        if (++childTurns === 1) {
+          await started.promise;
+          await tick();
+          return call('send', { to: root, input: 'Which format?' });
+        }
+        if (childTurns === 2) return call('wait', { messageFrom: root, timeout_ms: 4000 });
+        assert.equal(parse(lastResult(messages)).message.input, 'Both');
+        await waiting.promise;
+        await tick();
+        return reply('Checked both');
       }
-      if (childTurns === 2) return call('wait', { messageFrom: root, timeout_ms: 4000 });
-      assert.equal(parse(lastResult(messages)).message.input, 'Both');
-      await delay(80);
-      return reply('Checked both');
-    }
-    if (++turns === 1) return call('agent_run', ask);
-    if (turns === 2) {
-      id = parse(lastResult(messages)).id;
-      return reply('Started.');
-    }
-    if (turns === 3) return call('compact', {});
-    if (turns === 4) {
-      assert(!cleared.mock.calls.some(c => c.arguments[0] === deadlines()[0]));
-      return call('send', { to: id, input: 'Both' });
-    }
-    return reply('Done.');
+      if (++turns === 1) return call('agent_run', { ...ask, notify: true });
+      if (turns === 2) {
+        id = parse(lastResult(messages)).id;
+        return reply('Started.');
+      }
+      if (turns === 3) {
+        assert.match(contentText(messages.at(-1).content), /Which format\?/);
+        return call('compact', {});
+      }
+      if (turns === 4) return call('send', { to: id, input: 'Both' });
+      return reply(turns === 5 ? 'Waiting.' : 'Done.');
+    });
+    await f.session.prompt(task);
+    assert.deepEqual(f.cuts, ['manual']);
+    assert.equal(turns, 6);
+    assert.match(JSON.stringify(f.requests.at(-1).messages), /Checked both/);
+    assert.equal((await f.get(id)).result, 'Checked both');
   });
-  await f.session.prompt(task);
-  assert.deepEqual(f.cuts, ['manual']);
-  assert.equal((await f.get(id)).result, 'Checked both');
-  assert.equal(deadlines().length, 1);
-  assert(cleared.mock.calls.some(c => c.arguments[0] === deadlines()[0]));
-});
 
 test('process cards resolve agent and job names without putting them in tool content or structured output', async t => {
   const f = await fixture(t);
@@ -857,12 +863,12 @@ test('process cards resolve agent and job names without putting them in tool con
   const tool = name => f.session.getToolDefinition(name);
   const pending = args =>
     tool('wait').renderCall(args, theme, { state: {}, isPartial: true, executionStarted: true }).render(100)[0];
-  assert.equal(pending({ completionOf: [id, agent.id] }), '… Wait · Integration tests, auth-review');
-  assert.equal(pending({ messageFrom: id }), '… Wait · Integration tests');
+  assert.equal(pending({ completionOf: [id, agent.id] }), '… Waiting for all 2 · Integration tests, auth-review');
+  assert.equal(pending({ messageFrom: id }), '… Waiting to hear from Integration tests');
   for (const [name, args, expected] of [
-    ['send', { to: id, input: 'secret' }, '✓ Sent · Integration tests'],
-    ['stop', { id }, '✓ Stop requested · Integration tests'],
-    ['stop', { id: agent.id }, '✓ Stop requested · auth-review'],
+    ['send', { to: id, input: 'secret' }, '▸ ✓ Sent · Integration tests'],
+    ['stop', { id }, '▸ ✓ Stop requested · Integration tests'],
+    ['stop', { id: agent.id }, '▸ ✓ Stop requested · auth-review'],
   ]) {
     const context = f.session.extensionRunner.createToolContext('sdk');
     const result = await tool(name).execute('sdk', args, undefined, undefined, context);
@@ -903,18 +909,18 @@ test('mail keeps the sending invocation’s name through resume, claim and batch
   f.respond(() => reply('Read.'));
   await f.session.prompt('Check.');
   assert.equal(draft.content, [first, second].map(row => JSON.stringify(row)).join('\n'));
-  assert.equal(draft.frame, '↳ 2 messages · auth-review, docs');
+  assert.equal(draft.frame, '▸ ↳ 2 messages · auth-review, docs');
   const result = await claim;
   assert.deepEqual(result.structuredContent, { event: 'ready', message: first });
   assert.equal(contentText(result.content), JSON.stringify(result.structuredContent));
-  assert.equal(render(wait.renderResult(result, {}, theme, { args, state: {} })), '↳ Message from auth-review');
+  assert.equal(render(wait.renderResult(result, {}, theme, { args, state: {} })), '▸ ↳ From auth-review');
   const [rebuilt] = f.sm.getBranch().filter(mail);
   assert.equal(rebuilt.content, JSON.stringify(second));
-  assert.equal(render(card(rebuilt)), '↳ docs: Question 3');
-  assert.match(render(card(rebuilt, true)), new RegExp(`Message from docs\\nID: ${id} · run 2\\nQuestion 3`));
+  assert.equal(render(card(rebuilt)), '▸ ↳ From docs: Question 3');
+  assert.match(render(card(rebuilt, true)), new RegExp(`▾ ↳ From docs\\nID: ${id} · run 2\\nQuestion 3`));
   assert(!JSON.stringify(rebuilt.details).includes('auth-review'));
   const delivered = f.requests.at(-1).messages.findLast(m => m.role === 'user');
   assert.equal(contentText(delivered.content), rebuilt.content);
   assert(!JSON.stringify(delivered).includes('docs'));
-  assert.equal(render(live), '↳ docs: Question 3');
+  assert.equal(render(live), '▸ ↳ From docs: Question 3');
 });

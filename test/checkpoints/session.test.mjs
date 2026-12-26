@@ -56,6 +56,8 @@ function assistant(model, content, totalTokens = 100) {
 }
 const item = { type: 'compaction', id: 'cmp_a', encrypted_content: 'encrypted-test' };
 const block = { type: 'compaction', content: 'portable handoff', signature: 'signed-test' };
+const billing = 'Claude Code billing: this request was charged to Claude usage credits instead of your plan limits ' +
+  '(rate limit status unknown). Pi stopped so further requests are not charged.';
 const lookup = {
   name: 'project_lookup',
   description: 'Find a project by slug',
@@ -141,6 +143,11 @@ async function fixture(t, model, options = {}) {
       if (m.provider === 'claude-code') declared.set(request, tools);
       let reply;
       if (request.compaction || request.input?.at(-1).type === 'compaction_trigger') {
+        if (request.compaction) {
+          // Claude Code's prepareFrames skips system updates and blank user blocks.
+          const last = chat.findLast(x => x.role !== 'user' || x.content.some(c => c.type !== 'text' || c.text.trim()));
+          assert(last?.role === 'user' || last?.role === 'toolResult', 'Claude needs a final user or tool result');
+        }
         native.push({ request, signal: opts.signal, disableContinuation: opts.disableContinuation });
         options.started?.resolve();
         await options.gate;
@@ -175,12 +182,6 @@ async function fixture(t, model, options = {}) {
               details: { block: { ...block, signature: options.invalid ? '' : block.signature } },
             },
           ];
-          if (options.billing)
-            Object.assign(reply, {
-              stopReason: 'error',
-              errorMessage:
-                'Claude Code billing: this request was charged to Claude usage credits instead of your plan limits.',
-            });
         } else
           await opts.onProviderStreamEvent({
             type: 'response.completed',
@@ -212,11 +213,12 @@ async function fixture(t, model, options = {}) {
       noThemes: true,
       noPromptTemplates: true,
       noContextFiles: true,
-      systemPromptOverride: () => 'Synthetic test.',
+      systemPromptOverride: options.system ? undefined : () => 'Synthetic test.',
       additionalExtensionPaths: ['checkpoints', options.agentHistory ? 'agents' : 'history', ...(options.compactTurn ? ['session'] : [])]
         .slice(options.beforeCheckpoints ? 1 : 0).map(name => join(import.meta.dirname, '../../extensions/', name + '.ts')),
       extensionFactories: [
         ...(options.beforeCheckpoints ? [options.beforeCheckpoints, checkpoints] : []),
+        ...(options.system ? [options.system] : []),
         ...(options.codeOnly ? [createCodemodeExtension({ models: false })] : []),
         (pi) => {
           pi.events.on('bitter-pi:checkpoints:changed', data => events.push(data));
@@ -963,14 +965,15 @@ test('instruction and failed native fallback give Pi the previous text, not a pl
 
 const summarizing = 'Asking the original model for a summary…';
 
-for (const outcome of ['incomplete', 'cancelled', 'model switch']) {
+for (const outcome of ['incomplete', 'cancelled']) {
   test(`pre-prompt handoff: ${outcome} does not cause a second attempt`, async (t) => {
     const working = [], notices = [];
+    let cancelNext = false;
     const f = await fixture(t, codex, {
+      beforeStart(_, ctx) { if (cancelNext) ctx.abort(); },
       ui: { setWorkingMessage: message => working.push(message), notify: message => notices.push(message) },
       async handoff(m) {
-        if (outcome === 'model switch' && f.handoffs.length === 1) await next.setModel(anthropic);
-        else if (outcome === 'cancelled') next.abortCompaction();
+        if (outcome === 'cancelled') next.abortCompaction();
         else return { ...assistant(m, 'partial'), stopReason: 'length' };
       },
     });
@@ -987,9 +990,40 @@ for (const outcome of ['incomplete', 'cancelled', 'model switch']) {
     assert.equal(f.handoffs.length, 1);
     assert.equal(f.sent.length, 0);
     assert.deepEqual(working, [summarizing, undefined]);
-    if (outcome === 'model switch') assert.deepEqual(notices, []);
+    assert.equal(notices.length, outcome === 'cancelled' ? 0 : 1);
+    const reply = next.messages.at(-1);
+    assert.equal(reply.stopReason, 'aborted');
+    if (outcome === 'cancelled') assert.doesNotMatch(reply.errorMessage ?? '', /text summary/);
+    else {
+      assert.match(reply.errorMessage, /didn’t return a complete text summary/);
+      assert.equal(reply.errorMessage, notices[0]);
+      next.setAutoCompactionEnabled(false);
+      cancelNext = true;
+      await next.prompt('Unrelated cancellation.');
+      const cancelled = next.messages.at(-1);
+      assert.equal(cancelled.stopReason, 'aborted');
+      assert.doesNotMatch(cancelled.errorMessage ?? '', /text summary/);
+      assert.equal(f.handoffs.length, 1);
+    }
   });
 }
+
+test('a selection during a pre-prompt handoff keeps the original summary request and updates the next chat', async t => {
+  const f = await fixture(t, codex, { handoff: () => next.setModel(anthropic) });
+  await f.session.compact();
+  f.sm.appendMessage(user('Earlier note'));
+  f.sm.appendMessage({ ...assistant(codex, 'More work. '.repeat(24), 8400), timestamp: Date.now() + 1 });
+  const next = await f.reopen({ ...claude, contextWindow: 8500 });
+  await next.prompt('Switch.');
+  assert.equal(f.handoffs.length, 1);
+  assert.equal(f.handoffs[0].model.id, codex.id);
+  assert.equal(f.native.length, 2);
+  assert(f.native[1].request.frames, 'Claude Code finished the cut');
+  assert.match(JSON.stringify(f.native[1].request), /portable handoff/);
+  assert.equal(f.sent.length, 1);
+  assert(f.sent[0].messages, 'Anthropic received the turn');
+  assert.doesNotMatch(JSON.stringify(f.sent), /encrypted-test|native checkpoint/);
+});
 
 test('failed handoff aborts the destination request and is not cached', async (t) => {
   const options = { handoff: (m) => ({ ...assistant(m, 'partial'), stopReason: 'length' }) };
@@ -1069,7 +1103,7 @@ test('concurrent readers share one handoff, but an edit during the request preve
   assert(!next.sessionManager.getBranch().some((e) => e.customType === 'native-compaction:handoff'));
 });
 
-test('a model change during an in-flight handoff discards its result before publication', async t => {
+test('switching again during a handoff finishes it once, then sends the chat to the latest selection', async t => {
   const notices = [];
   const started = Promise.withResolvers();
   const gate = Promise.withResolvers();
@@ -1085,13 +1119,34 @@ test('a model change during an in-flight handoff discards its result before publ
   const prompt = next.prompt('Do not send this to the source.');
   await started.promise;
   await next.setModel(anthropic);
-  assert(f.handoffs[0].signal.aborted);
   gate.resolve();
   await prompt;
+  assert(!f.handoffs[0].signal.aborted);
   assert.deepEqual(notices, []);
   assert.doesNotMatch(JSON.stringify(f.handoffs[0].request), /Do not send|Retained answer/);
-  assert(!next.sessionManager.getBranch().some(e => e.customType === 'native-compaction:handoff'));
-  assert.equal(f.sent.length, 0);
+  assert.equal(f.handoffs.length, 1);
+  assert(next.sessionManager.getBranch().some(e => e.customType === 'native-compaction:handoff'));
+  assert.equal(f.sent.length, 1);
+  assert.match(JSON.stringify(f.sent[0].messages), /portable handoff.*Do not send/);
+  assert.doesNotMatch(JSON.stringify(f.sent), /encrypted-test|native checkpoint/);
+});
+
+test('switching back to the source during a rate-limited chat handoff reuses the checkpoint', async t => {
+  const f = await fixture(t, codex, {
+    async handoff(m, opts) {
+      await next.setModel(codex);
+      await opts.onResponse?.({ status: 429, headers: {} }, m);
+      return failure(m, 'Rate limit exceeded. Retry in 1s');
+    },
+  });
+  await f.session.compact();
+  const next = await f.reopen(claude);
+  await next.prompt('Continue.');
+  assert.equal(f.handoffs.length, 1);
+  assert.equal(f.sent.length, 1);
+  assert.deepEqual(f.sent[0].input.filter(x => x.type === 'compaction'), [item]);
+  assert.match(JSON.stringify(f.sent[0]), /Continue\./);
+  assert.equal(next.getLastAssistantText(), 'new response');
 });
 
 test('a different source endpoint cannot receive the checkpoint, even for text compaction', async (t) => {
@@ -1130,6 +1185,7 @@ async function cacheHandoff(f) {
 for (const [model, reason, options] of [
   [anthropic, 'alternative', { responseModel: 'alternative' }],
   [codex, '529 Overloaded', { cutError: '529 Overloaded', status: 529 }],
+  [claude, 'billing diagnostic', { cutError: billing }],
 ]) {
   test(`${model.provider}: ${reason} at the threshold uses text and finishes the tool loop once`, async t => {
     const notices = [];
@@ -1151,6 +1207,7 @@ for (const [model, reason, options] of [
     const branch = f.sm.getBranch();
     assert.equal(branch.filter(e => e.message?.role === 'toolResult').length, 1);
     assert.equal(branch.filter(e => e.type === 'compaction').length, 1);
+    assert.deepEqual(branch.filter(e => e.kind === 'native-compaction').map(e => e.usage.totalTokens), [100]);
     const cut = getLatestCompactionEntry(branch);
     assert.equal(cut.details?.native, undefined);
     assert.match(cut.summary, /result 2/);
@@ -1158,7 +1215,7 @@ for (const [model, reason, options] of [
     assert.deepEqual(f.session.messages.at(-1).content, text('result 3'));
     assert.equal(notices.length, 1);
     assert.equal(notices[0].level, 'warning');
-    assert(notices[0].message.includes(reason));
+    assert(notices[0].message.includes(options.cutError ?? reason));
     assert.match(notices[0].message, /Pi text summary.*charges/i);
   });
 }
@@ -1329,14 +1386,21 @@ for (const mode of ['missing', 'unconfigured', 'rejected', 'authentication faile
     assert.equal(f.handoffs.length, ['missing', 'unconfigured'].includes(mode) ? 0 : 1);
     assert.equal(f.sent.length, 0);
     assert.equal(notices.at(-1).level, 'error');
-    assert.match(notices.at(-1).message, /couldn’t get a text summary.*original model/i);
-    if (mode === 'authentication failed') assert.match(notices.at(-1).message, /401 Unauthorized/);
-    if (mode === 'rejected') assert.match(notices.at(-1).message, /invalid_encrypted_content/);
+    const { message } = notices.at(-1);
+    if (mode === 'rejected') {
+      assert.match(message, /invalid_encrypted_content/);
+      assert.match(message, /\/tree.*last.*reply before the rejection/i);
+      assert.doesNotMatch(message, /restore access/i);
+    } else assert.match(message, /couldn’t get a text summary.*original model/i);
+    if (mode === 'authentication failed') assert.match(message, /401 Unauthorized.*restore access and retry/is);
     assert(!next.sessionManager.getBranch().some(e => e.customType === 'native-compaction:handoff'));
     const original = await f.reopen(codex);
     await original.prompt('Return.');
-    if (mode === 'rejected') assert.equal(f.sent.length, 0);
-    else assert.match(JSON.stringify(f.sent[0]), /encrypted-test/);
+    if (mode === 'rejected') {
+      assert.equal(f.sent.length, 0);
+      assert.equal(f.handoffs.length, 1);
+      assert.match(notices.at(-1).message, /\/tree.*last.*reply before the rejection/i);
+    } else assert.match(JSON.stringify(f.sent[0]), /encrypted-test/);
   });
 }
 
@@ -1652,6 +1716,7 @@ for (const [model, error, cached = false, status] of [
   [codex, '401 Unauthorized', true], // Error prose alone is not an HTTP status.
   [codex, rejected, true], // Another encrypted item makes attribution ambiguous.
   [anthropic, '503 compaction service unavailable'],
+  [claude, billing],
   [claude, "400 Invalid schema for function 'compaction': missing required property"],
   [anthropic, 'Feature unavailable on this account', false, 403],
 ]) {
@@ -1728,7 +1793,7 @@ for (const [payload, cause] of [
 }
 
 async function overloadedCheckpoint(t, {
-  status = 529, usage = 9100, change, error = '529 Overloaded', override, second, compactTurn, native = '503 Service Unavailable',
+  status = 529, usage = 9100, change, error = '529 Overloaded', override, second, retry, compactTurn, native = '503 Service Unavailable',
 } = {}) {
   const notices = [];
   const f = await fixture(t, codex, {
@@ -1740,6 +1805,8 @@ async function overloadedCheckpoint(t, {
       return { ...failure(m, error), ...override };
     },
     answer(m, _, n) {
+      if (retry && n === 2) return failure(m, '503 Service Unavailable');
+      if (retry && n > 2) n--; // The retry repeats the failed step.
       if (n === 2 && second) return second(m);
       if (n <= 2) return {
         ...assistant(m, '', usage), stopReason: 'toolUse',
@@ -1769,6 +1836,8 @@ test('overloaded handoff keeps the encrypted tool loop running until settlement,
   for (const request of f.sent) assert.deepEqual(request.input.filter(x => x.type === 'compaction'), [item]);
   assert.doesNotMatch(JSON.stringify(f.sent), /native checkpoint/);
   assert.deepEqual(f.sent.map(request => JSON.stringify(request).match(/Queued note/g)?.length ?? 0), [0, 1, 1]);
+  assert.deepEqual(f.sent.map(req => JSON.stringify(req).match(/529 Overloaded/g)?.length ?? 0), [0, 1, 0]);
+  assert.match(JSON.stringify(f.sent[1]), /Compaction failed: 529 Overloaded.*context is unchanged.*Automatic attempts resume next run or when the window fills/);
   assert.deepEqual(f.session.messages.at(-1).content, text('result 3'));
   assert.equal(f.sm.getBranch().filter(e => e.type === 'compaction').length, 1);
   assert(!f.sm.getBranch().some(e => ['native-compaction:rejected', 'native-compaction:handoff'].includes(e.customType)));
@@ -1777,7 +1846,23 @@ test('overloaded handoff keeps the encrypted tool loop running until settlement,
   assert.equal(f.native.length, 3);
   assert.equal(f.handoffs.length, 1);
   assert.equal(f.sent.length, 4);
+  assert.doesNotMatch(JSON.stringify(f.sent[3]), /529 Overloaded/);
   assert.deepEqual(f.session.messages.at(-1).content, text('result 4'));
+});
+
+test('a postponed cut remains visible through a failed chat request until the first successful tool turn', async t => {
+  const f = await overloadedCheckpoint(t, { retry: true });
+  const retries = [];
+  f.session.subscribe(e => { if (e.type === 'auto_retry_end') retries.push(e.success); });
+  await f.session.prompt('Start.');
+  assert.deepEqual(retries, [true]);
+  assert.equal(f.handoffs.length, 1);
+  assert.equal(f.native.length, 2);
+  const notices = f.sent.map(req => req.input.filter(item => JSON.stringify(item).includes('Automatic attempts resume')));
+  assert.deepEqual(notices.map(items => items.length), [0, 1, 1, 0]);
+  assert.deepEqual(notices[2], notices[1]);
+  assert.match(JSON.stringify(notices[2]), /529 Overloaded/);
+  assert.equal(f.session.getLastAssistantText(), 'result 3');
 });
 
 for (const [status, error] of [[null, 'fetch failed'], [200, 'server_is_overloaded']]) {
@@ -1789,19 +1874,62 @@ for (const [status, error] of [[null, 'fetch failed'], [200, 'server_is_overload
   });
 }
 
-test('a standalone compact() still stops on handoff HTTP 429', async t => {
-  const f = await overloadedCheckpoint(t, { compactTurn: 1, status: 429 });
-  const starts = [], settled = [];
-  f.session.subscribe(e => {
-    if (e.type === 'compaction_start') starts.push(e.reason);
-    if (e.type === 'agent_settled') settled.push(e.aborted);
+for (const change of [undefined, f => f.session.setModel(codex)]) {
+  test(`a temporarily rate-limited handoff resumes once with the usable checkpoint and original reason: ${change ? 'reselect' : 'unchanged'}`, async t => {
+    const error = 'Rate limit exceeded. Retry in 1s';
+    const f = await overloadedCheckpoint(t, { compactTurn: 1, status: 429, error, change, second: m => assistant(m, 'Finished.') });
+    await f.session.prompt('Start.');
+    assert.equal(f.native.length, 2);
+    assert.equal(f.handoffs.length, 1);
+    assert.equal(f.sent.length, 2);
+    assert.deepEqual(f.sent[1].input.filter(x => x.type === 'compaction'), [item]);
+    assert(JSON.stringify(f.sent[1]).includes(error));
+    assert.equal(JSON.stringify(f.sent[1]).match(/Automatic attempts resume/g)?.length, 1);
+    assert.equal(f.session.getLastAssistantText(), 'Finished.');
+  });
+}
+
+for (const enabled of [false, true]) {
+  test(`below-threshold compact() reports a pause only when automatic compaction is enabled: ${enabled}`, async t => {
+    const f = await overloadedCheckpoint(t, { compactTurn: 1, usage: 100, second: m => assistant(m, 'Finished.') });
+    f.session.setAutoCompactionEnabled(enabled);
+    await f.session.prompt('Start.');
+    const notice = f.sent[1].input.at(-1).content[0].text;
+    assert.match(notice, /529 Overloaded.*\nThe earlier context is unchanged/);
+    assert.equal(notice.includes('Automatic attempts resume'), enabled);
+    assert.equal(f.sent.length, 2);
+  });
+}
+
+test('a raw provider error body cannot fill the retained context in the failure notification', async t => {
+  const error = '503 Service Unavailable ' + 'x'.repeat(80000);
+  const f = await overloadedCheckpoint(t, { compactTurn: 1, status: 503, error, second: m => assistant(m, 'Finished.') });
+  await f.session.prompt('Start.');
+  assert.equal(f.sent.length, 2);
+  const notice = f.sent[1].input.at(-1).content[0].text;
+  assert.match(notice, /503 Service Unavailable.*…\nThe earlier context is unchanged/);
+  assert(notice.length < 650);
+  assert(f.notices.some(n => n.message.includes(error)));
+});
+
+test('native cut replays a late settings update immediately before the first retained response', async t => {
+  const requests = [];
+  const f = await fixture(t, codex, {
+    system: (await import('../../extensions/system.ts')).default,
+    compactTurn: 3,
+    inspect: messages => requests.push(structuredClone(messages)),
+    answer(m, _, n) {
+      if (n === 2) f.session.setAutoCompactionEnabled(false);
+      if (n > 3) return assistant(m, 'Finished.');
+      return { ...assistant(m, ''), stopReason: 'toolUse',
+        content: [{ type: 'toolCall', id: `step-${n}`, name: n === 3 ? 'compact' : 'session', arguments: {} }] };
+    },
   });
   await f.session.prompt('Start.');
-  assert.deepEqual(starts, ['threshold']);
-  assert.deepEqual(settled, [true]);
-  assert.equal(f.handoffs.length, 1);
-  assert.equal(f.sent.length, 1);
-  assert.equal(f.notices.at(-1).level, 'error');
+  assert.equal(f.session.getLastAssistantText(), 'Finished.');
+  assert.equal(f.native.length, 1);
+  assert.match(requests[2].at(-1).sections.bitter_compaction, /Automatic compaction is disabled/);
+  assert.deepEqual(requests[3], requests[2]);
 });
 
 test('a later standalone compact() still gets a fresh attempt and resumes after postponement', async t => {
@@ -1824,6 +1952,8 @@ test('pre-prompt overload does not drop the prompt or repeat the handoff', async
   assert.equal(f.handoffs.length, 1);
   assert.equal(f.sent.length, 3);
   assert.equal(JSON.stringify(f.sent[0]).match(/Begin A721/g)?.length, 1);
+  assert.match(JSON.stringify(f.sent[0]), /529 Overloaded.*Automatic attempts resume/);
+  assert.doesNotMatch(JSON.stringify(f.sent.slice(1)), /529 Overloaded/);
   assert.deepEqual(f.sent[0].input.find(x => x.type === 'compaction'), item);
 });
 
@@ -1834,6 +1964,23 @@ test('manual compaction reports an overloaded handoff instead of postponing', as
   assert.equal(f.handoffs.length, 1);
   assert.equal(f.sent.length, 0);
   assert.equal(f.notices.at(-1).level, 'error');
+});
+
+test('a threshold handoff denial explains only the aborted tool loop', async t => {
+  const f = await overloadedCheckpoint(t, { status: 403, error: 'Access denied J891' });
+  await f.session.prompt('Start.');
+  const reply = f.session.messages.at(-1);
+  assert.equal(reply.stopReason, 'aborted');
+  assert.match(reply.errorMessage, /Access denied J891/);
+  assert.equal(reply.errorMessage, f.notices.at(-1).message);
+  f.session.setAutoCompactionEnabled(false);
+  f.session.subscribe(e => { if (e.type === 'agent_start') void f.session.abort(); });
+  await f.session.prompt('Unrelated cancellation.');
+  const cancelled = f.session.messages.at(-1);
+  assert.equal(cancelled.stopReason, 'aborted');
+  assert.doesNotMatch(cancelled.errorMessage ?? '', /Access denied J891/);
+  assert.equal(f.handoffs.length, 1);
+  assert.equal(f.sent.length, 1);
 });
 
 test('a postponed cut runs again if the next reply fills the window', async t => {
@@ -1862,7 +2009,9 @@ test('a postponed threshold cut does not suppress overflow recovery', async t =>
 
 for (const [mode, options] of [
   ['unclassified error', { status: null, error: 'Request failed' }],
-  ...[401, 402, 403, 429].map(status => [`HTTP ${status}`, { status }]),
+  ...[401, 402, 403].map(status => [`HTTP ${status}`, { status }]),
+  ['exhausted quota', { status: 429, error: '429 Too many requests: insufficient_quota' }],
+  ['unclassified 429', { status: 429, error: 'Request denied' }],
   ['usage denial', { error: '529 Overloaded: subscription_sharing_usage_limit_exceeded' }],
   ['native usage denial', { native: '503 Service Unavailable: insufficient_quota' }],
   ['rejected checkpoint', { error: rejected }],
@@ -1946,7 +2095,7 @@ for (const [model, errorMessage, extraInput] of [
   [codex, '402 Payment Required: insufficient credits'],
   [codex, '503 Service Unavailable'],
   [codex, '400 Invalid tool arguments: missing required property "slug"'],
-  [claude, 'Claude Code billing: this request was charged to Claude usage credits instead of your plan limits.'],
+  [claude, billing],
 ]) {
   test(`restored checkpoint: no fallback on ${extraInput ? 'ambiguous ' : ''}${errorMessage}`, async (t) => {
     const attempts = errorMessage.startsWith('503') ? 2 : 1; // Allow Pi's configured transient retry.
@@ -2220,7 +2369,11 @@ test('switching back during request preparation cannot insert the previous route
   await f.session.compact();
   await f.session.setModel({ ...codex, provider: 'openai', api: 'openai-responses' });
   await f.session.prompt('switch during preparation');
-  assert.equal(f.sent.length + f.handoffs.length, 0);
+  assert.equal(f.sent.length, 0);
+  // Pi runs context hooks after choosing the destination. Only the source
+  // has been asked for a handoff, before that choice.
+  assert.deepEqual(f.handoffs.map(h => route(h.model)), [route(codex)]);
+  assert.doesNotMatch(JSON.stringify(f.handoffs[0].request), /switch during preparation/);
 });
 
 for (const mode of ['missing metadata', 'empty item', 'missing summary', 'different summary']) {
@@ -2238,7 +2391,10 @@ for (const mode of ['missing metadata', 'empty item', 'missing summary', 'differ
     const next = await f.reopen(claude);
     await next.prompt('Do not lose history.');
     if (mode !== 'missing summary') await assert.rejects(next.compact('only files'), /cancelled/i);
-    assert.equal(f.sent.length + f.handoffs.length, 0);
+    assert.equal(f.sent.length, 0);
+    // Only the context filter removes a valid summary after the source handoff.
+    assert.equal(f.handoffs.length, Number(mode === 'missing summary'));
+    assert.doesNotMatch(JSON.stringify(f.handoffs.map(h => h.request)), /Do not lose history/);
     assert.equal(f.native.length, 1);
   });
 }
@@ -2292,41 +2448,21 @@ test('already cancelled compaction makes no model requests', async (t) => {
   assert.equal(f.native.length + f.sent.length, 0);
 });
 
-test('ordinary billing error does not start a recovery compaction', async (t) => {
+test('an ordinary Claude billing diagnostic stays visible and does not swallow a queued correction', async t => {
   const f = await fixture(t, claude, {
-    answer(m) {
-      const error = assistant(m, '');
-      return {
-        ...error,
-        content: [],
-        usage: { ...error.usage, input: 0, output: 0, totalTokens: 0 },
-        stopReason: 'error',
-        errorMessage:
-          'Claude Code billing: this request was charged to Claude usage credits instead of your plan limits.',
-      };
+    answer(m, _, n) {
+      if (n > 1) return assistant(m, 'Corrected.');
+      void f.session.steer('Correct the date.');
+      return failure(m, billing);
     },
   });
-  f.sm.appendMessage(assistant(claude, 'last turn', 8850));
-  f.session.refreshContext();
-  await f.session.prompt('Start.'.repeat(120));
-  assert.equal(f.sent.length, 1);
-  assert.equal(f.native.length, 0);
-});
-
-test('billing failure at the Pi threshold stops without a second paid request', async t => {
-  const f = await fixture(t, claude, { billing: true, answer: m => assistant(m, 'Reply.', 9100) });
   await f.session.prompt('Start.');
-  assert.equal(f.sent.length, 1);
-  assert.equal(f.native.length, 1);
-  assert.equal(getLatestCompactionEntry(f.sm.getBranch()), null);
-});
-
-test('a provider billing stop cancels instead of issuing paid fallback requests', async (t) => {
-  const f = await fixture(t, claude, { billing: true });
-  await assert.rejects(f.session.compact(), /cancelled/i);
-  assert.equal(f.native.length, 1);
-  assert.equal(f.sent.length, 0);
-  assert.equal(getLatestCompactionEntry(f.sm.getBranch()), null);
+  assert(f.session.messages.some(m => m.errorMessage === billing));
+  assert.equal(f.sent.length, 2);
+  assert.match(JSON.stringify(f.sent[1]), /Correct the date/);
+  assert.equal(f.session.pendingMessageCount, 0);
+  assert.equal(f.session.getLastAssistantText(), 'Corrected.');
+  assert.equal(f.native.length, 0);
 });
 
 for (const change of ['branch', 'edit', 'append']) {
@@ -2350,7 +2486,40 @@ for (const change of ['branch', 'edit', 'append']) {
   });
 }
 
-for (const change of ['dispose', 'shutdown', 'model', 'abort']) {
+for (const mode of ['standalone', 'threshold', 'reselect']) {
+  test(`in-flight native summary survives model selection: ${mode}`, async t => {
+    const gate = Promise.withResolvers(), started = Promise.withResolvers();
+    const f = await fixture(t, codex, {
+      gate: gate.promise, started, compactTurn: 1,
+      answer(m, _, n) {
+        if (n > 1) return assistant(m, 'Finished.');
+        return {
+          ...assistant(m, '', mode === 'threshold' ? 9100 : 100), stopReason: 'toolUse',
+          content: [{ type: 'toolCall', id: 'tool-1', name: mode === 'threshold' ? 'history' : 'compact', arguments: {} }],
+        };
+      },
+    });
+    const prompt = f.session.prompt('Continue through the switch.');
+    await started.promise;
+    await f.session.setModel(mode === 'reselect' ? codex : anthropic);
+    gate.resolve();
+    await prompt;
+    assert.equal(f.native.length, 1);
+    assert.equal(f.sm.getBranch().filter(e => e.type === 'compaction').length, 1);
+    assert.equal(getLatestCompactionEntry(f.sm.getBranch()).details.native, route(codex));
+    assert.equal(f.sent.length, 2);
+    assert.equal(f.handoffs.length, mode === 'reselect' ? 0 : 1);
+    if (mode === 'reselect') assert.deepEqual(f.sent[1].input.filter(x => x.type === 'compaction'), [item]);
+    else {
+      assert.equal(f.sent[1].model, anthropic.id);
+      assert.match(JSON.stringify(f.sent[1].messages), /portable handoff/);
+      assert.doesNotMatch(JSON.stringify(f.sent[1]), /encrypted-test|native checkpoint/);
+    }
+    assert.equal(f.session.getLastAssistantText(), 'Finished.');
+  });
+}
+
+for (const change of ['dispose', 'shutdown', 'abort']) {
   test(`an in-flight native cut is discarded on ${change}`, async t => {
     const gate = Promise.withResolvers();
     const started = Promise.withResolvers();
@@ -2361,13 +2530,12 @@ for (const change of ['dispose', 'shutdown', 'model', 'abort']) {
     if (change === 'abort') f.session.abortCompaction();
     if (change === 'dispose') f.session.dispose();
     if (change === 'shutdown') await f.session.extensionRunner.emit({ type: 'session_shutdown', reason: 'reload' });
-    if (change === 'model') await f.session.setModel(claude);
     assert(f.native[0].signal.aborted);
     gate.resolve();
     await assert.rejects(pending, /cancelled/i);
     assert.deepEqual(notices, []);
     const charges = f.sm.getBranch().filter(e => e.kind === 'native-compaction');
-    assert.deepEqual(charges.map(e => e.usage.totalTokens), ['model', 'abort'].includes(change) ? [100] : []);
+    assert.deepEqual(charges.map(e => e.usage.totalTokens), change === 'abort' ? [100] : []);
     assert.equal(getLatestCompactionEntry(f.sm.getBranch()), null);
     assert.equal(f.sent.length, 0);
   });
@@ -2469,4 +2637,117 @@ test('text summaries and cancelled cuts announce no checkpoint', async t => {
   gate.resolve();
   await cut;
   assert.deepEqual(g.events, []);
+});
+
+for (const model of [getBuiltinModel('openai', 'gpt-6.3-astra'), getBuiltinModel('openai-codex', 'gpt-6.3-astra'),
+  getBuiltinModel('anthropic', 'claude-opus-5-5'), claude]) {
+  test(`${model.provider}: native tail keeps consecutive corrections and an image between tool batches`, async t => {
+    const wireKey = model.provider === 'anthropic' ? 'offline' : undefined;
+    const f = await fixture(t, model, { enabled: false, keepRecentTokens: 2000, wireKey });
+    const batch = id => {
+      f.sm.appendMessage({ ...assistant(model, ''), stopReason: 'toolUse',
+        content: [{ type: 'toolCall', id, name: 'read', arguments: { path: `${id}.css` } }] });
+      f.sm.appendMessage({ role: 'toolResult', toolName: 'read', toolCallId: id, isError: false,
+        content: text(`${id}-result ` + 'x'.repeat(2000)), timestamp: Date.now() });
+    };
+    await f.session.prompt('Compare stylesheets.');
+    batch('base');
+    const image = { type: 'image', mimeType: 'image/png', data: 'c2NyZWVuc2hvdA==' };
+    const start = f.sm.appendMessage(user([...text('Match the screenshot.'), image]));
+    f.sm.appendMessage(user('Do not edit.'));
+    batch('theme');
+    f.sm.appendMessage(assistant(model, 'Compared.'));
+    const session = await f.reopen(model);
+    await session.prompt('Status?');
+    const cut = await session.compact();
+    assert.equal(cut.firstKeptEntryId, start);
+    const prefix = JSON.stringify(f.native[0].request);
+    assert.match(prefix, /base.css.*base-result/);
+    assert.doesNotMatch(prefix, /Match the screenshot|Do not edit|theme.css/);
+    if (wireKey) {
+      const warm = f.sent.at(-1), saved = f.native[0].request;
+      for (const key of ['tools', 'system']) assert.deepEqual(saved[key], warm[key]);
+      // Pi moves the cache marker to the new last result and appends the active effort.
+      assert.deepEqual(saved.messages.at(-1), warm.messages.at(-1));
+      const messages = structuredClone(saved.messages.slice(0, -1));
+      assert.equal(messages.at(-1).content[0].cache_control.type, 'ephemeral');
+      delete messages.at(-1).content[0].cache_control;
+      assert.deepEqual(messages, warm.messages.slice(0, messages.length));
+    }
+    await session.prompt('Continue.');
+    const replay = JSON.stringify(f.sent.at(-1));
+    assert.match(replay, /Match the screenshot.*c2NyZWVuc2hvdA==.*Do not edit.*theme.css.*theme-result/);
+    assert.doesNotMatch(replay, /base-result/);
+    if (model.api.endsWith('responses')) {
+      await session.setModel(claude);
+      await session.prompt('Switch.');
+      assert.match(JSON.stringify(f.sent.at(-1)), /portable handoff.*Match the screenshot.*c2NyZWVuc2hvdA==.*Do not edit/);
+    }
+  });
+}
+
+test('native tail accepts an exact fit but leaves an oversized user message in the prefix', async t => {
+  for (const extra of ['', 'x']) {
+    const f = await fixture(t, claude, { enabled: false, keepRecentTokens: 40 });
+    f.sm.appendMessage(user('Older prompt.'));
+    const prompt = f.sm.appendMessage(user('x'.repeat(120) + extra));
+    const reply = f.sm.appendMessage(assistant(claude, 'y'.repeat(40)));
+    const cut = await f.session.compact();
+    assert.equal(f.native.length, 1);
+    assert.equal(cut.firstKeptEntryId, extra ? reply : prompt);
+  }
+});
+
+test('native tail cannot start at a user entry between parallel tool results', async t => {
+  const f = await fixture(t, claude, { enabled: false });
+  f.sm.appendMessage({ ...assistant(claude, ''), stopReason: 'toolUse',
+    content: ['a', 'b'].map(id => ({ type: 'toolCall', id, name: 'read', arguments: { path: id } })) });
+  const result = (toolCallId, data) => f.sm.appendMessage({ role: 'toolResult', toolName: 'read', toolCallId,
+    content: text(data), isError: false, timestamp: Date.now() });
+  result('a', 'a'.repeat(200));
+  f.sm.appendMessage(user('Interleaved.'));
+  result('b', 'Second result.');
+  const start = f.sm.appendMessage(user('Last instruction.'));
+  f.sm.appendMessage(assistant(claude, 'Done.'));
+  const cut = await f.session.compact();
+  assert.equal(cut.firstKeptEntryId, start);
+  assert.match(JSON.stringify(f.native[0].request), /Interleaved.*Second result/);
+});
+
+for (const model of [codex, getBuiltinModel('anthropic', 'claude-opus-5-5'), claude]) {
+  test(`${model.provider}: native cut at an exact fit or a system update respects the provider's final role`, async t => {
+    const wireKey = model.provider === 'anthropic' ? 'offline' : undefined;
+    for (const shape of ['exact', 'patch', 'large reply']) {
+      const f = await fixture(t, model, { enabled: false, keepRecentTokens: 40, wireKey });
+      const sm = f.sm;
+      sm.resetLeaf();
+      sm.appendMessage(user('Earlier task.'));
+      const earlier = sm.appendMessage(assistant(model, shape === 'large reply' ? 'x'.repeat(160) : 'Done.'));
+      if (shape !== 'exact') {
+        sm.appendMessage({ role: 'system', content: '', sections: { project: 'New policy. '.repeat(20) }, timestamp: Date.now() });
+        sm.appendCustomEntry('metadata', {});
+      }
+      const first = sm.appendMessage(user(shape === 'exact' ? 'a'.repeat(100) : 'Change font.'));
+      const second = sm.appendMessage(user('Report only.'));
+      sm.appendMessage(assistant(model, 'y'.repeat(48)));
+      const cut = await f.session.compact();
+      // A Claude prefix must end on input. Keep the prior short reply if it
+      // fits, but don't add another 40 tokens to an already full tail.
+      assert.equal(cut.firstKeptEntryId, model === codex ? first : shape === 'patch' ? earlier : second, shape);
+      assert.equal(f.native.length, 1);
+      const { request } = f.native[0];
+      if (wireKey) assert.equal(request.messages.findLast(m => m.role !== 'system').role, 'user');
+      assert.doesNotMatch(JSON.stringify(request), /Report only/);
+    }
+  });
+}
+
+test('a Session reading already closes the Claude prefix before an exact-fit user message', async t => {
+  const f = await fixture(t, claude, { enabled: false, compactTurn: 1 });
+  await f.session.prompt('Start.');
+  const first = f.sm.appendMessage(user('a'.repeat(120)));
+  f.sm.appendMessage(assistant(claude, 'y'.repeat(40)));
+  const cut = await f.session.compact();
+  assert.equal(cut.firstKeptEntryId, first);
+  assert.match(f.native[0].request.frames.at(-1).message.content[0].text, /^\[Pi\] ctx /);
 });

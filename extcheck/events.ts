@@ -1,3 +1,4 @@
+import { latest } from './lib/turn.ts';
 import { deepStrictEqual } from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { contentText } from '@earendil-works/pi-ai';
@@ -58,7 +59,7 @@ export default {
       }`,
   }),
   async model({ kind, messages, sessionId }, t) {
-    const last = messages.at(-1), text = contentText(last.content), user = last.role === 'user';
+    const last = latest(messages), text = contentText(last.content), user = last.role === 'user';
     if (kind === 'other') return summary;
     if (kind === 'agent') {
       if (text === 'Block') await t.until('reloaded');

@@ -19,7 +19,7 @@ it('sends short answers intact and preserves errors without promoting long parti
   const result = 'π\n<test>🌱';
   expect(preview(job({ result }))).toEqual({ name: 'worker', state: 'completed', result });
   const earlierAnswers = ['x'.repeat(3000)];
-  expect(preview(job({ result, earlierAnswers, limit: 'time' }))).toMatchObject({ result, earlierAnswers, limit: 'time' });
+  expect(preview(job({ result, earlierAnswers }))).toMatchObject({ result, earlierAnswers });
   expect(preview(job({ result, earlierAnswers: ['界'.repeat(1500)] }))).toMatchObject({ truncated: true });
   expect(preview(job({ status: 'error', partial: true, result: '🌱'.repeat(1200), error: 'interrupted' }))).toEqual({
     name: 'worker',
@@ -49,4 +49,15 @@ it('marks omitted answers in an interrupted-work notice', () => {
   const data = job({ notify: true, startedAt: 1, status: 'stopped', stopReason: 'session_end', earlierAnswers: ['earlier'] });
   records.restore({} as never, new Map(), [{ type: 'custom', customType: 'subagents:record', data } as never]);
   expect(JSON.parse(records.lostMessage()!.message.content)).toMatchObject({ state: 'stopped', truncated: true });
+});
+
+it('does not claim a stop or a resumable conversation when only a checkpoint survives', () => {
+  const records = new Records({} as never);
+  const data = job({ notify: true, startedAt: 1, status: 'running' });
+  const entries = [{ type: 'custom', customType: 'subagents:record', data } as never];
+  records.restore({ sessionManager: { getEntries: () => entries } } as never, new Map(), entries);
+  const { content, details } = records.lostMessage()!.message;
+  expect(JSON.parse(content)).toEqual({ agent: 'worker', id: data.id, state: 'unknown' });
+  expect(details.unknown).toBe(true);
+  expect(records.lostMessage()).toBeUndefined();
 });

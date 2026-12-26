@@ -22,19 +22,32 @@ it('lists interrupted tasks in one row and expands to the recovery details', () 
     details: { id: 'first', lostWork: true, description: 'Review\nchanges', others: [{ id: 'second', description: 'Test' }] },
   };
   const row = render(msg, { expanded: false } as MessageRenderOptions, theme)!;
-  expect(stripTerminalSequences(row.render(80)[0]).trim()).toBe('○ Agents interrupted: Review changes · Test');
+  expect(stripTerminalSequences(row.render(80)[0]).trim()).toBe('▸ ○ Agents interrupted: Review changes · Test');
   for (const width of [0, 1, 4, 8, 24]) {
     const lines = row.render(width);
     expect(lines).toHaveLength(1);
     expect(visibleWidth(lines[0])).toBeLessThanOrEqual(width);
   }
   const expanded = render(msg, { expanded: true } as MessageRenderOptions, theme)!.render(80);
-  expect(expanded.map(s => stripTerminalSequences(s).trim()).join('\n')).toBe('○ ' + msg.content);
+  expect(expanded.map(s => stripTerminalSequences(s).trim()).join('\n')).toBe('▾ ○ ' + msg.content);
+  const click = { type: 'click', button: 'left' } as const;
+  expect(row.handleMouse?.({ ...click, button: 'right' } as never)).toBeUndefined();
+  expect(row.handleMouse?.(click as never)).toEqual({ handled: true });
+  expect(row.render(80)).toEqual(expanded);
+  row.handleMouse?.(click as never);
+  expect(row.render(80)).toHaveLength(1);
 });
 
 it('shows the interruption itself when there is no task description', () => {
   const msg = { role: 'custom' as const, customType: noticeType, timestamp: 2, display: true,
     content: 'Interrupted: job-2. Resume with its ID.', details: { lostWork: true } };
   const [line] = render(msg, { expanded: false } as MessageRenderOptions, theme)!.render(80);
-  expect(stripTerminalSequences(line).trim()).toBe('○ ' + msg.content);
+  expect(stripTerminalSequences(line).trim()).toBe('▸ ○ ' + msg.content);
+});
+
+it('separates known stops from missing outcomes before expansion', () => {
+  const msg = { role: 'custom' as const, customType: noticeType, timestamp: 2, display: true, content: '',
+    details: { id: 'a', lostWork: true, description: 'Test', others: [{ id: 'b', unknown: true, description: 'Review' }] } };
+  const [line] = render(msg, { expanded: false } as MessageRenderOptions, theme)!.render(80);
+  expect(stripTerminalSequences(line).trim()).toBe('▸ ○ Interrupted: Test · Outcome unknown: Review');
 });

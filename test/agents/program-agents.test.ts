@@ -151,7 +151,9 @@ it('keeps the settled creator’s delegation and depth through nested programs',
     try { denied = await tools.agent_run({ ...task, subagent_type: 'other' }); }
     catch (e) { denied = String(e); }
     const worker=await tools.agent_run({...task,notify:false});
-    return {denied,answer:(await tools.wait({completionOf:worker.id})).results[0]};
+    const [answer] = (await tools.wait({completionOf:worker.id})).results;
+    const {depth, maxDepth, slotLimit, freeSlots} = await tools.processes();
+    return {denied,worker,depth,maxDepth,slotLimit,freeSlots,answer};
   `;
   const { parentSession: parent } = await runPrintMode({
     workspace, eventBus, extensionPaths: [jobs], codemode: true,
@@ -178,6 +180,8 @@ it('keeps the settled creator’s delegation and depth through nested programs',
   writeFileSync(join(workspace.cwd, 'release'), 'go');
   const child = await read(parent, JSON.parse(lead.result).id);
   const answer = await read(parent, child.id);
+  expect(answer).toMatchObject({ depth: 1, maxDepth: 2, slotLimit: 10, freeSlots: 10,
+    worker: { depth: 2, maxDepth: 2, freeSlots: 9, slotLimit: 10, state: 'running' } });
   expect(JSON.stringify(answer.denied)).toContain('Nested agent not allowed: other');
   expect(answer.answer).toMatchObject({ state: 'completed', result: 'allowed worker', model: 'faux/creator' });
   expect(workerRanAfterExit).toBe(true);
@@ -426,7 +430,7 @@ it('rejects nested program delegation immediately when its creator occupies the 
     },
   });
   const lead = await runAgent(parent, { ...task, subagent_type: 'lead', notify: false });
-  expect(lead.result).toContain('Concurrent subagent limit reached (1)');
+  expect(lead.result).toContain('0 of 1 shared slots free. Nested launches do not queue. No agent started.');
 });
 
 it('cancels running and queued agents before an uncooperative program tool unwinds', async () => {
@@ -503,7 +507,7 @@ it('only binds the matching root and rechecks cancelled ancestry before a queued
   const first = runAgent(parent, { ...task, prompt: 'first', notify: false });
   try {
     const queued = await call('agent_run', { ...task, notify: true });
-    expect(queued).toMatchObject({invocation:1});
+    expect(queued).toMatchObject({invocation:1,state:'queued',depth:1,slotLimit:1,freeSlots:0,maxDepth:2});
     // The ancestor is cancelled before the program's own shutdown reaches Agents.
     cancelTree(ancestor);
     held.resolve('released');

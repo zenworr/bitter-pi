@@ -18,7 +18,7 @@ export default [
     file: 'src/agents/agents.ts',
     from: '        this.slots--;\n',
     to: '        if (!j.controller.signal.aborted) this.slots--;\n',
-    expect: /queued despite spare slots|Concurrent subagent limit reached/,
+    expect: /queued despite spare slots|shared slots free/,
   },
   {
     // Charge each UI update before coalescing, not each paint. A generation starts

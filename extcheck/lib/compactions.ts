@@ -1,3 +1,4 @@
+import { latest } from './turn.ts';
 import { createHash } from 'node:crypto';
 import { readFileSync, statSync, writeFileSync } from 'node:fs';
 import type { Limit, Scenario, Tools } from 'pi-extcheck';
@@ -45,7 +46,7 @@ function answer(t: Tools, { input, body, cut, checkpoints }: Sent): Answer {
   // Within a segment, requests only grow. That keeps the provider's prompt cache usable.
   t.check(extendsPrevious && items.length > previous.length, `cycle ${cycle}, step ${at}: rewrote the cached prefix`);
   previous = items;
-  const last = textOf(input.at(-1)!);
+  const last = textOf(latest(input));
   if (at <= READS) {
     t.check(last === (at ? evidence(cycle, at - 1) : prompt(cycle)), `cycle ${cycle}: missing input for step ${at}: ${JSON.stringify(input.slice(-3)).slice(0, 700)}`);
     if (at === READS) bytes.push(body.length);
@@ -117,7 +118,7 @@ export function compactions({ measured: MEASURED, typed: TYPED, heapMiB: limitMi
         let rows: any[] = [], asked = 0;
         const stop = serve(({ input, checkpoints }) => {
           t.check(checkpoints.length === 1 && checkpoints[0].id === `cmp-live-${cycle}` && checkpoints[0].encrypted_content === opaque(cycle), 'reopened with another checkpoint');
-          const last = textOf(input.at(-1)!);
+          const last = textOf(latest(input));
           if (++asked === 1) {
             t.check(last === 'Continue' && input.some(i => textOf(i) === `Cycle ${cycle} verified.`), 'lost the last answer after reopening');
             return say('Reopened.');

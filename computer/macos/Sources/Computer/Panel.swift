@@ -13,6 +13,12 @@ func remaining(until: Date, now: Date = Date()) -> String {
 }
 
 extension Access {
+    var menuStatus: String {
+        guard on, let until = grant?.until else { return status }
+        let today = Calendar.current.isDateInToday(until)
+        return "On until \(until.formatted(date: today ? .omitted : .abbreviated, time: .standard))"
+    }
+
     var status: String {
         if on { return grant?.until.map { "On · \(remaining(until: $0)) left" } ?? "On until you turn it off" }
         return grant == nil ? "Off" : reason == Access.waiting ? reason : "Paused · \(reason)"

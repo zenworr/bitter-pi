@@ -9,6 +9,7 @@ import { InMemoryCredentialStore } from '@earendil-works/pi-ai';
 import { createAgentSession, createCodemodeExtension, DefaultResourceLoader, ModelRuntime,
   SessionManager, SettingsManager } from '@earendil-works/pi-coding-agent';
 import jobs from '../../extensions/jobs.ts';
+import { cancelTree } from '../../src/shared/mail.ts';
 
 // No provider or credentials. Exercise Pi's actual callable set in each child.
 async function open(t, mode = 'on', config = {}, extra = [], models = false) {
@@ -64,12 +65,15 @@ test('Bash-only, stale, and restored declarations enforce the current Code Mode 
   const names = session.getActiveToolNames();
   assert.deepEqual(tool().parameters.required, ['command']);
   assert.equal(tool().parameters.properties.code, undefined);
+  const command = tool().parameters.properties.command.description;
+  assert.match(command, /Bash from PATH.*Ignores shellPath and shellCommandPrefix/);
   assert.doesNotMatch(tool().description, /Code Mode/);
   assert.match(tool().description, /Print and JSON runs don't wait/);
   session.setActiveToolsByName([...names, 'codemode']);
   await setImmediate();
   const enabled = tool();
   assert.ok(enabled.parameters.properties.code);
+  assert.equal(enabled.parameters.properties.command.description, command);
   assert.match(enabled.description, /Print and JSON runs don't wait/);
   await assert.rejects(start('return 1', { stdin: true }), /stdin/);
   for (const p of [{}, { command: '' }, { code: ' ' }, { command: 'true', code: 'return 1' }])
@@ -229,7 +233,7 @@ test('job deadlines interrupt sleeping programs and preserve the requested exit 
 
 test('a cleanup error stays on the job without keeping maintenance busy after delivery', async t => {
   let events;
-  const { cwd, session, start, read, list } = await open(t, 'on', {}, [pi => { events = pi.events; }]);
+  const { cwd, session, start, read, list, call } = await open(t, 'on', {}, [pi => { events = pi.events; }]);
   const busy = () => {
     let status;
     events.emit('bitter-pi:jobs:status', { sessionId: session.sessionManager.getSessionId(), respond: s => { status = s; } });
@@ -246,6 +250,22 @@ test('a cleanup error stays on the job without keeping maintenance busy after de
   const result = await read(job);
   assert.equal(result.reason, 'cleanup_error');
   assert.match(result.error, /fixture cleanup failed/);
+  assert.equal(busy(), false);
+
+  // Stop a live program whose shutdown hook fails. Keep both facts, and
+  // deliver them to the selective reader rather than closing it early.
+  let hub;
+  events.emit('bitter-pi:processes', { manager: session.sessionManager, accept: value => { hub = value; } });
+  const stopped = await start(`await tools.send({to:'${hub.root.id}',input:'ready'}); await tools.sleep({seconds:60})`, { notify: true });
+  const receive = () => call('wait', { messageFrom: stopped.id, timeout_ms: 5000 });
+  assert.equal((await receive()).message.input, 'ready');
+  const notice = receive();
+  cancelTree(hub.lookup(stopped.id, hub.root).line, 'user');
+  for (const row of [(await notice).message.completion, await read(stopped)]) {
+    assert.equal(row.stopReason, 'user');
+    assert.equal(row.reason, 'cleanup_error');
+    assert.match(row.error, /fixture cleanup failed/);
+  }
   assert.equal(busy(), false);
   const stderr = t.mock.method(process.stderr, 'write', () => true);
   await session.extensionRunner.emit({ type: 'session_shutdown', reason: 'quit' });

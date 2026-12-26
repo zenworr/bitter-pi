@@ -64,10 +64,10 @@ test('session is a read-only, no-argument direct tool with structured output and
   assert.deepEqual(s.usage, { lastInference: null, sinceInput: null, session: { direct: unknown } });
   assert.equal(s.time.lastUserInputAt, null);
   assert.equal(s.time.sinceUserInputSeconds, null);
-  const { reserveTokens } = SettingsManager.inMemory().getCompactionSettings();
+  const { reserveTokens, keepRecentTokens } = SettingsManager.inMemory().getCompactionSettings();
   assert.deepEqual(s.context, {
     used: 0, window: 100000, remaining: 100000, autoCompaction: true,
-    threshold: 100000 - reserveTokens, reserve: reserveTokens,
+    threshold: 100000 - reserveTokens, reserve: reserveTokens, keepRecentTokens,
   });
 });
 
@@ -96,14 +96,14 @@ test('current model, effort, context and effective settings are read anew, not i
   const { sm, info, ctx, settings } = await fixture();
   sm.appendMessage(answer(usage(42)));
   sm.appendThinkingLevelChange('low');
-  settings.compaction = { enabled: true, reserveTokens: 1234, modelOverrides: {
-    'openai/current': { reserveTokens: 5000 }, 'other/current': { reserveTokens: 0 },
+  settings.compaction = { enabled: true, reserveTokens: 1234, keepRecentTokens: 7654, modelOverrides: {
+    'openai/current': { reserveTokens: 5000, keepRecentTokens: 0 }, 'other/current': { reserveTokens: 0 },
   } };
   ctx.getContextUsage = () => ({ tokens: 95000, contextWindow: 100000, percent: 95 });
   const first = await info();
   assert.deepEqual(first.model, { provider: 'openai', id: 'current', thinking: 'high' });
   assert.deepEqual(first.context, {
-    used: 95000, window: 100000, remaining: 5000, autoCompaction: true, threshold: 95000, reserve: 5000,
+    used: 95000, window: 100000, remaining: 5000, autoCompaction: true, threshold: 95000, reserve: 5000, keepRecentTokens: 0,
   });
   assert.equal(first.usage.sinceInput, null);
   ctx.model = { provider: 'other', id: 'current', contextWindow: 200000 };
@@ -113,7 +113,7 @@ test('current model, effort, context and effective settings are read anew, not i
   const second = await info();
   assert.deepEqual(second.model, { provider: 'other', id: 'current', thinking: 'off' });
   assert.deepEqual(second.context, {
-    used: null, window: 200000, remaining: null, autoCompaction: true, threshold: 200000, reserve: 0,
+    used: null, window: 200000, remaining: null, autoCompaction: true, threshold: 200000, reserve: 0, keepRecentTokens: 7654,
   });
   assert.deepEqual(second.usage.lastInference, totals(42));
   ctx.getContextUsage = () => ({ tokens: NaN, contextWindow: Infinity, percent: NaN });
@@ -126,7 +126,7 @@ test('current model, effort, context and effective settings are read anew, not i
   const missing = await info();
   assert.deepEqual(missing.model, { provider: null, id: null, thinking: 'off' });
   assert.deepEqual(missing.context, {
-    used: null, window: null, remaining: null, autoCompaction: false, threshold: null, reserve: 1234,
+    used: null, window: null, remaining: null, autoCompaction: false, threshold: null, reserve: 1234, keepRecentTokens: 7654,
   });
 });
 

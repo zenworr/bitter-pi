@@ -95,6 +95,34 @@ test('cancellation closes the sender immediately, without claiming that slow cle
   assert.equal((await done).event,'ready');
 });
 
+test('a selective receive waits for the user-stopped run, not its descendants', async () => {
+  const { root, create, read } = fixture();
+  const selected = create('selected', root, 1), child = create('child', selected), peer = create('peer', root);
+  const received = read({ messageFrom: selected.id });
+  const unrelated = read({ messageFrom: selected.id }, undefined, peer);
+  cancelTree(selected, 'user');
+  assert.equal((await unrelated).event, 'closed');
+  finish(selected, { stopReason: 'user' }, () => {});
+  finish(child, { reason: 'cancelled' }, () => {});
+  assert.equal((await received).message.completion.stopReason, 'user');
+  assert.equal(root.box.first(), undefined);
+});
+
+test('collecting a menu-stopped job withdraws its only notice; opt-out stays quiet', async t => {
+  const p = await setup(t);
+  for (const notify of [true, false]) {
+    const id = await p.start('cat', { stdin: true, notify });
+    const collected = notify ? p.end(id) : p.call('wait', { messageFrom: id, timeout_ms: 5000 });
+    cancelTree(p.hub.lookup(id, p.hub.root).line, 'user');
+    if (!notify) assert.equal((await collected).event, 'closed');
+    const result = notify ? await collected : await p.end(id);
+    assert.equal(result.stopReason, 'user');
+    assert.equal(result.reason, 'cancelled');
+    assert.equal(result.notice, 'off');
+    assert.equal((await p.call('wait', { timeout_ms: 0 })).event, 'timeout');
+  }
+});
+
 test('a grandchild notice skips intermediate programs on its way to a surviving agent', async () => {
   const {root, create, read}=fixture();
   const agent=create('a',root,1), outer=create('outer',agent), inner=create('inner',outer);

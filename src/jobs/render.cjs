@@ -7,15 +7,8 @@ function bytes(n) {
   return Number(n.toFixed(1)) + " " + units[i];
 }
 
-// Distinguish unlabeled runs without treating arbitrary arguments as display text.
-/** @param {unknown} id */
-function shortId(id) {
-  const match = typeof id === "string" && /^job_([0-9a-f]{6})[0-9a-f]{2}-/i.exec(id);
-  return match ? "Job #" + match[1] : "";
-}
-
 // Pi keeps reading for a moment after Bash exits. The recorded state stays "draining".
 /** @param {string} state */
 const stateLabel = state => state === "draining" ? "finishing" : state;
 
-module.exports = { bytes, shortId, stateLabel };
+module.exports = { bytes, stateLabel };

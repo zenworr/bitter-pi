@@ -121,7 +121,7 @@ Turn **Desktop access** off in Bitter Computer. Everyone also disconnects when t
 
 - **Linux with a system tray:** Closing the window leaves the helper running. Click its tray icon or open the app again.
 - **Linux without a tray:** Closing the window quits.
-- **macOS:** Use the Bitter Computer icon in the menu bar.
+- **macOS:** Click the Bitter Computer icon in the menu bar. Hover over it to see when access ends.
 
 **Quit** disconnects everyone but keeps your access setting. Reopening the app can restore access if time remains. To prevent that, turn **Desktop access** off before you quit. The clock keeps running while the app is closed or the computer is locked or asleep. The helper doesn’t start at login by itself.
 
@@ -162,11 +162,13 @@ With [Code Mode](setup.md#enabling-code-mode) off, the model can call `computer`
 return await tools.computer({ method: 'capabilities' });
 ```
 
+`capabilities.accessRemainingMs` is the number of milliseconds left when the desktop app prepared the reply. `null` means no time limit. If the field is missing (older app), the limit is unknown. Access can end earlier.
+
 `method: 'schema'` works offline. It returns the configured socket path and local paths to the [protocol reference](../src/computer/reference/protocol.md), AT-SPI definitions and macOS AX reference.
 
 Pi connects on demand and reuses connections across turns in the same run, including queued follow-ups. Sessions, subagents and JavaScript jobs have separate connections but share your pointer and keyboard.
 
-When a run ends or you cancel it, Computer closes its connections so the helper can release held input. This happens before manual or end-of-run compaction and doesn’t turn desktop access off. If Pi starts another run to retry or continue, it connects again on demand.
+Computer closes its connections when a run ends or you cancel it, and before an automatic retry or end-of-run compaction. This lets the helper release held input and doesn’t turn desktop access off. After a retry, Pi connects again on demand but doesn’t press held keys or buttons again.
 
 During automatic compaction between turns in the same run, Computer keeps its files and subscriptions but closes the input connection when Pi notifies it. A held key or button can be released mid-drag.
 
@@ -192,6 +194,8 @@ On macOS, [AX](../src/computer/reference/ax.md) uses connection-specific element
 
 Computer writes files on the **Pi host**. `file: true` saves a capture as an image with its `view` returned separately, or saves data as JSON (JSONL for accessibility trees). Large direct JSON results also go to files. Code Mode can filter structured results before returning them to the model.
 
-`atspi.subscribe` and `ax.subscribe` return the path to a shared live JSONL file for the run. A lost connection adds `{"method":"disconnect"}`. Reconnecting doesn’t restore subscriptions. If recording fails, the next subscription reports the gap instead of appending to an incomplete file. A later subscription starts a new file.
+If Pi can’t save a result, the error says the request returned and includes the result if it’s short, such as the `submitted` count or a capture’s `view`.
 
-Computer deletes its own files when the run ends or is cancelled. **Code Mode’s `image(shot)` also saves a separate temporary image** and reports its path. Computer doesn’t delete that copy or remove images from conversation history.
+`atspi.subscribe` and `ax.subscribe` return the path to a shared live JSONL file for the run. A lost connection or an automatic retry adds `{"method":"disconnect"}`. Reconnecting doesn’t restore subscriptions. If recording fails, the next subscription reports the gap instead of appending to an incomplete file. A later subscription starts a new file.
+
+Computer’s own files last through automatic retries. Pi deletes them when the run finishes or is cancelled. **Code Mode’s `image(shot)` also saves a separate temporary image** and reports its path. Computer doesn’t delete that copy or remove images from conversation history.

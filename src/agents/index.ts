@@ -16,10 +16,11 @@ export default function agents(pi: ExtensionAPI) {
   let offDispose: (() => void) | undefined, offProgram: (() => void) | undefined, offStatus: (() => void) | undefined;
   let cleanup: NodeJS.Timeout | undefined;
   const panel = ui(pi, {
-    settings: app.settings, list: () => [...app.jobs.values()].filter(j => app.records.here(j)),
+    settings: app.settings, list: () => [...app.jobs.values()],
     active: () => app.running().filter(j => app.records.here(j)), withSaved: live => app.records.withSaved(live),
     profiles: () => app.reload(),
-    stop: id => app.stop(app.jobs.get(id)), steer: (id, message) => app.steer(app.jobs.get(id), message),
+    monitor: open => app.hub.delivery.monitor(open),
+    stop: run => app.jobs.get(run.id) === run && app.stop(run, 'user'), steer: (id, message) => app.steer(app.jobs.get(id), message),
     launch(ctx, item, prompt) {
       const target = 'status' in item ? { resume: item.id, description: item.handle ?? item.type }
         : { subagent_type: item.name, description: item.name };
@@ -80,10 +81,7 @@ export default function agents(pi: ExtensionAPI) {
   });
   registerWorkers(pi, app.settings);
   pi.on('before_agent_start', () => app.records.lostMessage());
-  pi.on('agent_settled', () => {
-    app.settled();
-    return app.files.reset();
-  });
+  pi.on('agent_settled', () => app.files.reset());
   async function shutdown() {
     clearTimeout(cleanup);
     offProgram?.(); panel.dispose();

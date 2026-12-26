@@ -14,6 +14,13 @@ export default [
     expect: /wrong export path lifetime/,
   },
   {
+    breaks: 'ending a Code Mode script revokes the shared path',
+    file: 'src/history/index.ts',
+    from: "pi.on('agent_settled', () => files.close());",
+    to: "pi.on('agent_settled', () => files.close()); pi.on('tool_execution_end', e => { if (e.toolName === 'codemode') return files.close(); });",
+    expect: /script path must stay readable and shared until run end/,
+  },
+  {
     breaks: 'the export is not kept for the next run',
     file: 'src/history/index.ts',
     from: 'if (!keep || idle || epoch !== generation) return discard(file);',

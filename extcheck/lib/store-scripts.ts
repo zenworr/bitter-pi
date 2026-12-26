@@ -1,3 +1,4 @@
+import { latest } from './turn.ts';
 import { deepStrictEqual } from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { contentText } from '@earendil-works/pi-ai';
@@ -43,7 +44,7 @@ export function scripts() {
   }
   return {
     model({ messages }: Request, t: Tools) {
-      const last = messages.at(-1), text = contentText(last.content);
+      const last = latest(messages), text = contentText(last.content);
       if (last.role !== 'toolResult') return t.call('codemode', { code }, { mayFail: failing });
       if (failing) result = text;
       else {

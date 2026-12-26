@@ -357,17 +357,15 @@ it('cold resumes past a historical cache warm without billing it or accepting ot
   } finally { vi.useRealTimers(); }
 });
 
-it.each(['caller', 'stop', 'timeout', 'shutdown'])('includes usage reported while cooperatively aborting on %s', async mode => {
+it.each(['caller', 'stop', 'shutdown'])('includes usage reported while cooperatively aborting on %s', async mode => {
   const stream = pause();
   const {parent,dispatch,call,entries} = await metered([
     { units: 1, tool: read() }, { units: 2, reason: 'aborted', wait: stream.wait },
   ]);
   const before = parent.getSessionStats();
   const caller = new AbortController();
-  // Advance only the time limit and its one-minute grace period, not the SDK's I/O.
-  if (mode === 'timeout') vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   try {
-    const {id}=await dispatch(mode==='timeout'?{max_minutes:1}:{});
+    const {id}=await dispatch({});
     const result=collect(parent,id);
     const interrupted=mode==='caller'?execute(parent,'wait',{completionOf:id},caller.signal):undefined;
     const signal = await stream.entered();
@@ -379,23 +377,14 @@ it.each(['caller', 'stop', 'timeout', 'shutdown'])('includes usage reported whil
     }
     if(mode==='caller'||mode==='stop') await call('stop',{id});
     if (mode === 'shutdown') await parent.extensionRunner.emit({ type: 'session_shutdown', reason: 'quit' });
-    if (mode === 'timeout') {
-      await vi.advanceTimersByTimeAsync(60_000);
-      expect(signal.aborted).toBe(false);
-      expect(entries()).toEqual([]);
-      await vi.advanceTimersByTimeAsync(60_000);
-    }
     expect(signal.aborted).toBe(true);
     await expect(result).resolves.toMatchObject({
-      state: mode === 'timeout' ? 'aborted' : 'stopped',
-      stopReason: mode === 'timeout' ? 'time' : mode === 'shutdown' ? 'session_end' : 'caller',
+      state: 'stopped',
+      stopReason: mode === 'shutdown' ? 'session_end' : 'caller',
     });
     expect(entries()).toMatchObject([charge(3)]);
     expectDelta(before, parent.getSessionStats(), 3);
-  } finally {
-    stream.release();
-    if (mode === 'timeout') vi.useRealTimers();
-  }
+  } finally { stream.release(); }
 });
 
 it('isolates overlapping invocations of the same profile that finish in reverse order', async () => {

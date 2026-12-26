@@ -14,7 +14,7 @@ test('job_run hides the command on collapse, shows actual arguments on expansion
   const ctx = { args, state: {} };
   const card = tool.renderResult({ content }, {}, plain, ctx);
   const wide = card.render(80);
-  assert.deepEqual(wide, ['↗ Check the release · notify when done']);
+  assert.deepEqual(wide, ['▸ ↗ Check the release · notify when done']);
   assert.equal(card.render(80), wide);
   assert.ok(visibleWidth(card.render(10)[0]) <= 10);
   assert.match(tool.renderCall(args, plain, {expanded:true}).render(100).join('\n'), /command: printf private/);

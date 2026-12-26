@@ -1,3 +1,4 @@
+import { latest } from './lib/turn.ts';
 import { deepStrictEqual } from 'node:assert/strict';
 import { contentText } from '@earendil-works/pi-ai';
 import type { Scenario } from 'pi-extcheck';
@@ -9,10 +10,11 @@ let cold = false, id = '', calls = 0;
 
 export default {
   session: 0,
-  pi: { extensions: ['builtin:codemode'], settings: { defaultTools: ['+codemode'] } },
-  async model({ agent, turn, messages }, t) {
-    const last = messages.at(-1), text = contentText(last.content);
+  pi: { extensions: ['builtin:codemode'], settings: { defaultTools: ['+codemode'] }, models: [{ id: 'bench' }, { id: 'second' }] },
+  async model({ agent, turn, messages, model }, t) {
+    const last = latest(messages), text = contentText(last.content);
     if (agent) {
+      t.check(model.id === (cold ? 'second' : 'bench'), 'worker request used the wrong model');
       if (cold) {
         t.check(turn === 1 && text === 'Recheck', 'fresh child session after restart');
         t.check(messages.some(m => m.role === 'assistant' && contentText(m.content) === report), 'lost the prior conversation');
@@ -33,13 +35,13 @@ export default {
         t.check(typeof id === 'string', 'saved receipt');
         // Collect before Code Mode yields to delivery. There must be no second wake.
         return t.call('codemode', { code: `
-          const { id, invocation } = await tools.agent_run({ resume: ${JSON.stringify(id)}, prompt: 'Recheck', description: 'Second pass' });
+          const { id, invocation, freeSlots, depth } = await tools.agent_run({ resume: ${JSON.stringify(id)}, model: 'faux/second', prompt: 'Recheck', description: 'Second pass' });
           const { results: [row] } = await tools.wait({ completionOf: id });
           const inbox = await tools.wait({ timeout_ms: 0 });
-          return [id, invocation, row.state, row.result, row.earlierAnswers, inbox.event];` });
+          return [id, invocation, freeSlots, depth, row.state, row.result, row.earlierAnswers, inbox.event];` });
       }
       t.check(turn === 2 && last.toolName === 'codemode', 'unexpected delivery after collection');
-      deepStrictEqual(JSON.parse(last.content.at(-1).text), [id, 2, 'completed', 'Still milliseconds.', null, 'timeout']);
+      deepStrictEqual(JSON.parse(last.content.at(-1).text), [id, 2, 9, 1, 'completed', 'Still milliseconds.', null, 'timeout']);
       return 'Resumed and collected.';
     }
     if (turn === 1) return t.call('agent_run', { subagent_type: 'general-purpose', prompt: 'Review units', description: 'First pass' });

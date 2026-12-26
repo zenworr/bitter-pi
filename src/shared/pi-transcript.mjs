@@ -12,7 +12,7 @@ function contentText(content) {
     .join('\n');
 }
 
-// Whitelist model-visible fields; never spread a raw Pi entry or provider block.
+// Whitelist transcript fields; never spread a raw Pi entry or provider block.
 // Branch history retains empty messages. Archive omits blank prose and
 // exports tools and compaction boundaries only for a single session.
 /** @param {Entry} e @param {'branch' | 'session' | 'prose'} mode @param {string} id @returns {Generator<Row>} */
@@ -28,8 +28,10 @@ export function* messageRows(e, mode, id) {
     yield { id, timestamp, role: 'compaction', method: native ? 'native' : 'text', tokensBefore };
     return;
   }
-  if (full && e.type === 'custom_message' && e.display) {
-    const text = contentText(e.content);
+  if (full && (e.type === 'custom_message' || (e.type === 'message' && e.message?.role === 'custom'))) {
+    const custom = e.type === 'custom_message' ? e : e.message;
+    if (!custom?.display) return;
+    const text = contentText(custom.content);
     if (branch || text) yield { id, timestamp, role: 'custom', text };
   }
   if (full && e.type === 'branch_summary' && typeof e.summary === 'string' && e.summary) {
@@ -79,8 +81,9 @@ export function* messageRows(e, mode, id) {
       yield last;
     }
   } else if (full && role === 'toolResult') {
-    const { toolName, toolCallId, isError } = e.message;
-    yield {
+    const { toolName, toolCallId, isError, nestedCalls } = e.message;
+    /** @type {Row} */
+    const row = {
       id,
       timestamp,
       role,
@@ -89,6 +92,17 @@ export function* messageRows(e, mode, id) {
       error: isError,
       text: contentText(content),
     };
+    // Computed arguments can contain values the outer tool never printed. Keep them out of Archive.
+    if (branch && Array.isArray(nestedCalls?.calls)) {
+      row.nestedCalls = {
+        complete: nestedCalls.complete,
+        calls: nestedCalls.calls.map(c => ({
+          id: c.id, name: c.name, status: c.status, durationMs: c.durationMs,
+          arguments: c.arguments, argumentsBytes: c.argumentsBytes, error: c.error,
+        })),
+      };
+    }
+    yield row;
   } else if (full && role === 'bashExecution' && !e.message.excludeFromContext) {
     const { command, output, exitCode, cancelled, truncated, fullOutputPath, fullOutputError } = e.message;
     /** @type {Row} */

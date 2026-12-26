@@ -6,8 +6,7 @@ import { join, dirname } from 'node:path';
 import { setImmediate } from 'node:timers/promises';
 import { onSessionClose } from '../shared/session-close.ts';
 import type { ExtensionAPI, ExtensionContext, SessionEntry } from '@earendil-works/pi-coding-agent';
-import { isCodeMode } from '../shared/loadout.ts';
-import { ambiguous, registerHistory } from '../shared/history-tool.ts';
+import { registerHistory } from '../shared/history-tool.ts';
 
 import { walk } from '../shared/branch.ts';
 import { transcript } from '../shared/transcript.ts';
@@ -101,19 +100,17 @@ async function snapshot(
   }
 }
 
-// One idle snapshot, never shared by active scripts. Rename its private directory on return:
+// One export per run. Rename its private directory at settlement:
 // the old path disappears, no bytes are copied, and the file's own change time stays intact.
 export function historyFiles(idleMs = 120_000) {
   type Scope = {
     controller: AbortController;
     waiters: number;
-    owners: number;
-    ambiguous?: boolean;
     view?: View;
     build?: Promise<View>;
     leaf?: SessionEntry;
   };
-  const scripts = new Map<string, Scope>();
+  let active: Scope | undefined;
   let idle: View | undefined, timer: NodeJS.Timeout | undefined;
   const closing = new Set<Promise<void>>();
   let generation = 0;
@@ -123,30 +120,25 @@ export function historyFiles(idleMs = 120_000) {
     idle = undefined;
     return file;
   }
-  async function get(owner: string, sm: Manager, signal?: AbortSignal) {
+  async function get(sm: Manager, signal?: AbortSignal) {
     signal?.throwIfAborted();
-    // An empty owner denotes direct calls, which can span several steps in a run.
-    if (!owner && !scripts.has(owner)) start(owner);
-    const script = scripts.get(owner);
-    if (!script) throw new Error('History request expired. The script ended, the branch changed or the session closed. Ask Pi to export the conversation again.');
-    if (script.owners > 1 || script.ambiguous) throw new Error(ambiguous);
-    const { controller } = script;
-    // Recheck the file stamp once per burst, at the script's original leaf.
-    const leaf = owner && (script.build || script.view) ? script.leaf : sm.getLeafEntry();
-    if (!script.build) {
-      script.build = snapshot(sm, leaf, script.view ?? take(), controller.signal);
-    } else if (script.leaf !== leaf) {
-      script.build = script.build.then((old) => snapshot(sm, leaf, old, controller.signal));
+    const run: Scope = active ??= { controller: new AbortController(), waiters: 0 };
+    const { controller } = run;
+    // Share simultaneous reads at one leaf and serialize refreshes at later leaves.
+    const leaf = sm.getLeafEntry();
+    if (!run.build) {
+      run.build = snapshot(sm, leaf, run.view ?? take(), controller.signal);
+    } else if (run.leaf !== leaf) {
+      run.build = run.build.then((old) => snapshot(sm, leaf, old, controller.signal));
     }
-    script.leaf = leaf;
-    const current = script.build;
+    run.leaf = leaf;
+    const current = run.build;
     // Stop orphaned cold exports. Once a path is published, let appends finish
     // rather than deleting the previous path or leaving a partial row.
-    script.waiters++;
+    run.waiters++;
     const leave = () => {
-      if (!--script.waiters && !script.view && signal?.aborted && scripts.get(owner) === script) {
-        void close(owner, false)?.catch(console.error);
-        scripts.set(owner, { ...script, controller: new AbortController(), build: undefined });
+      if (!--run.waiters && !run.view && signal?.aborted && active === run) {
+        void close(false)?.catch(console.error);
       }
     };
     signal?.addEventListener('abort', leave, { once: true });
@@ -155,17 +147,17 @@ export function historyFiles(idleMs = 120_000) {
       file = await current;
       controller.signal.throwIfAborted();
       if (!stillValid(sm, file)) {
-        // A queued direct refresh already owns this descriptor.
-        if (script.build === current) {
-          script.build = script.view = undefined;
+        // A queued refresh already owns this descriptor.
+        if (run.build === current) {
+          run.build = run.view = undefined;
           await discard(file);
         }
         throw new Error('The conversation changed while History was exporting it. Retry.');
       }
-      script.view = file;
-      if (script.build === current) script.build = undefined;
+      run.view = file;
+      if (run.build === current) run.build = undefined;
     } catch (error) {
-      if (script.build === current) script.build = script.view = undefined;
+      if (run.build === current) run.build = run.view = undefined;
       throw error;
     } finally {
       signal?.removeEventListener('abort', leave);
@@ -175,13 +167,13 @@ export function historyFiles(idleMs = 120_000) {
     signal?.throwIfAborted();
     return { path: filename(file.dir), count: file.count };
   }
-  function close(id: string, keep = true) {
-    const script = scripts.get(id);
-    scripts.delete(id);
-    if (!script) return;
-    const file = script.build ?? script.view;
+  function close(keep = true) {
+    const run = active;
+    active = undefined;
+    if (!run) return;
+    const file = run.build ?? run.view;
     if (!file) return;
-    script.controller.abort();
+    run.controller.abort();
     const done = retire(Promise.resolve(file), keep).finally(() => closing.delete(done));
     closing.add(done);
     return done;
@@ -208,57 +200,21 @@ export function historyFiles(idleMs = 120_000) {
   async function reset() {
     generation++;
     const file = take();
-    for (const id of scripts.keys()) close(id, false);
+    close(false);
     await Promise.all([file && discard(file), ...closing]);
   }
-  function start(id: string) {
-    // Pi exposes only the parent ID, not which simultaneous script owns a call.
-    const script = scripts.get(id);
-    if (script) {
-      script.owners++;
-      // Even after one ends we cannot tell whose existing file this was.
-      if (script.view || script.build) script.ambiguous = true;
-    } else scripts.set(id, { controller: new AbortController(), waiters: 0, owners: 1 });
-  }
-  function end(id: string, keep: boolean) {
-    const script = scripts.get(id);
-    if (script && !--script.owners) return close(id, keep);
-  }
-  return { start, end, get, close, reset, has: (id: string) => scripts.has(id) };
+  return { get, close, reset };
 }
 
 export default function history(pi: ExtensionAPI) {
   const files = historyFiles();
-  const ordinary = new Map<string, number>();
-  // Reserve the empty key for run-scoped exports, even when Pi gives a script an empty ID.
-  const key = (id: string) => ':' + id;
   pi.on('context_with_system', ({ messages }) => { addHistoryNote(pi, messages); });
   onSessionClose(pi, files.reset);
   pi.on('session_start', (_, ctx) => {
     registerHistory(pi, ctx, {
-      owner(parent) {
-        // Pi drops an empty parent ID in tool_call. Until that script ends,
-        // even a later direct call is indistinguishable from a nested read.
-        const id = key(parent ?? '');
-        if (!files.has(id) || !isCodeMode(pi.getAllTools().find(t => t.name === 'codemode'))) return '';
-        return parent === undefined || ordinary.has(parent) ? null : id;
-      },
-      current: (owner, context, signal) => files.get(owner, context.sessionManager, signal),
+      current: (context, signal) => files.get(context.sessionManager, signal),
     });
   });
   pi.on('session_tree', files.reset);
-  pi.on('agent_settled', () => files.close(''));
-  pi.on('tool_execution_start', (e) => {
-    const id = e.toolCallId;
-    if (e.toolName === 'codemode') files.start(key(id));
-    else if (e.toolName !== 'history') ordinary.set(id, (ordinary.get(id) ?? 0) + 1);
-  });
-  pi.on('tool_execution_end', (e) => {
-    const id = e.toolCallId;
-    if (e.toolName === 'codemode') return files.end(key(id), !e.isError);
-    if (e.toolName === 'history') return;
-    const count = ordinary.get(id) ?? 0;
-    if (count > 1) ordinary.set(id, count - 1);
-    else ordinary.delete(id);
-  });
+  pi.on('agent_settled', () => files.close());
 }

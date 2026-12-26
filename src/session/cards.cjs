@@ -28,7 +28,7 @@ module.exports = function sessionCards({ Text, truncateToWidth, visibleWidth, wr
     const pct = valid(used) && valid(window) && window > 0 ? 100 * used / window : undefined;
     const percent = pct == null ? '—' : `${Math.round(pct)}%`;
     const paint = theme.fg.bind(theme);
-    const head = paint('accent', '◆ Session  ');
+    const head = display.disclosure(theme, expanded) + paint('accent', '◆ Session  ');
     const id = paint('text', clean(model.id) || '—');
     const modelName = id + paint('dim', ` · ${clean(model.thinking) || '—'}`);
     const age = duration(time.sessionDurationSeconds);
@@ -74,6 +74,7 @@ module.exports = function sessionCards({ Text, truncateToWidth, visibleWidth, wr
       field('Last input', (clean(time.lastUserInputAt) || '—') + (valid(time.sinceUserInputSeconds) ? ` · ${duration(time.sinceUserInputSeconds)} ago` : '')),
       field('Context', `${digits(used)} / ${digits(window)} · ${percent} · ${digits(context.remaining)} remaining`),
       field('Auto-compact', context.autoCompaction ? `above ${digits(context.threshold)} tokens · ${digits(context.reserve)} reserved` : 'off'),
+      ...(valid(context.keepRecentTokens) ? [field('Recent msgs', `target: ${digits(context.keepRecentTokens)} tokens in addition to the summary`)] : []),
       field('Compactions', digits(compactions.count) + (last ? ` · last ${clean(last.timestamp) || '—'} · ${digits(last.tokensBefore)} tokens before` : ''))];
     /** @param {string} name @param {string[]} values @param {string} price */
     const columns = (name, values, price) => '  ' + name + values.map(n => n.padStart(11)).join(' ') + ' ' + price.padStart(10);

@@ -2,6 +2,8 @@
 
 Bitter Pi adds [extensions](#extensions) to the [Pi coding agent](https://pi.dev) for subagents, background jobs, conversation history, context management and browser or desktop control.
 
+[Our philosophy](PHILOSOPHY.md): Give agents the tools and context they need. Leave the strategy to them.
+
 ![The /agents view showing running, queued and finished tasks, including two nested agents](screenshots/agents.png)
 
 *The `/agents` view in Pi. Screenshots use sample projects and data.*
@@ -52,11 +54,11 @@ You can keep working while subagents and jobs run. A completion notice can wake 
 <details>
 <summary>Agent messages, conversations, profiles and settings</summary>
 
-**In the conversation**, Pi shows what agents are working on and the messages they send back.
+**In the main chat**, the panel above the prompt shows each agent’s name, role and task when space allows. In fullscreen Pi, click a result marked ▸ for details. **Ctrl+O** expands or collapses all results.
 
 ![Two subagents report on offline maps and walking directions while browser tests run](screenshots/hero-live.png)
 
-**In `/agents`**, open a run and press **c** to read its conversation, including tool calls and results.
+**In `/agents`**, open a run and press **c** to follow its conversation. Tools take one line each. Press **Enter** on a tool to inspect its output and **End** to catch up.
 
 ![An agent investigating walking routes that include stairs](screenshots/agent-conversation-live.png)
 
@@ -126,7 +128,7 @@ When access shows **On**, ask Pi to call `ping` on the tool you enabled. It retu
 
 Bitter Computer shows the permissions it needs and a link to System Settings.
 
-<img src="screenshots/computer-macos.png" width="328" alt="Bitter Computer on macOS with Screen Recording and Accessibility permissions and a link to Accessibility settings">
+<img src="screenshots/computer-macos.png" width="328" alt="Bitter Computer on macOS with Desktop access off, Screen Recording allowed, a Settings link for Accessibility and Permission help">
 
 </details>
 
@@ -197,7 +199,7 @@ Let agents and jobs finish, quit Pi, then [update Bitter Pi](docs/setup.md#updat
 - [Setup and maintenance](docs/setup.md) · [Remote setup](docs/connect.md)
 - Troubleshooting: [Browser](docs/browser.md#registration-and-troubleshooting) · [Computer access](docs/computer.md#if-access-pauses-or-wont-stay-off) · [Remote connections](docs/connect.md#if-pi-cant-connect)
 - [Messages and results for agents and jobs](docs/coordination.md) · [Events for extension authors](docs/events.md)
-- [Design](docs/design.md) · [Benchmarks and stress tests](benchmarks/README.md) · [Terminal scenarios](extcheck/README.md) · [Model evaluations](evals/README.md) · [Changelog](CHANGELOG.md)
+- [Philosophy](PHILOSOPHY.md) · [Design](docs/design.md) · [Benchmarks and stress tests](benchmarks/README.md) · [Terminal scenarios](extcheck/README.md) · [Model evaluations](evals/README.md) · [Changelog](CHANGELOG.md)
 
 ## License
 

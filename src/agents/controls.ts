@@ -16,8 +16,14 @@ function description(app: Agents, owner?: Owner) {
   const profiles = [...app.registry.values()].filter(
     p => !allowed || allowed === 'all' || allowed.some(n => n.toLowerCase() === p.name.toLowerCase())
   );
-  const slots = owner?.lineage.depth ? 'or fails when all slots are full' : 'even when queued';
-  return `Start or resume a subagent. Returns { id, invocation } immediately, ${slots}. Resumes keep the ID and increment invocation. Pinned profile settings take precedence. Only profiles marked "inherits instructions" receive your project instructions.${owner?.program ? ' Queued and running subagents stop when this program ends.' : ''}\n${roster(profiles)}`;
+  const { maxConcurrent, maxSubagentDepth } = app.settings;
+  const depth = maxSubagentDepth <= 1 ? 'Only the main agent can delegate.'
+    : `Maximum depth ${maxSubagentDepth} (main: 0); profiles can restrict delegation further.`;
+  const queue = owner?.lineage.depth ? 'Nested launches do not queue.' : 'Your excess launches queue. Nested launches do not.';
+  return `Start or resume a subagent. ${maxConcurrent} shared subagent slot${maxConcurrent === 1 ? '' : 's'}; waiting agents keep theirs. ${depth} ${queue} ` +
+    'Returns immediately with id, invocation, state (running or queued), freeSlots after acceptance, slotLimit, worker depth and maxDepth. ' +
+    'Resumes keep the ID and increment invocation. Pinned profile settings take precedence. Only profiles marked "inherits instructions" receive your project instructions.' +
+    `${owner?.program ? ' Queued and running subagents stop when this program ends.' : ''}\n${roster(profiles)}`;
 }
 
 // A child keeps its tool definitions across live resumes, not its old inbox.
@@ -55,7 +61,10 @@ export function launch(app: Agents, initial?: Owner): ToolDefinition {
     name: 'agent_run',
     label: 'Run agent',
     description: description(app, initial),
-    outputSchema: Type.Object({ id: Type.String(), invocation: Type.Integer() }),
+    outputSchema: Type.Object({
+      id: Type.String(), invocation: Type.Integer(), state: Type.Union([Type.Literal('running'), Type.Literal('queued')]),
+      freeSlots: Type.Integer(), slotLimit: Type.Integer(), depth: Type.Integer(), maxDepth: Type.Integer(),
+    }),
     parameters: ours(Type.Object(
       {
         prompt: field('Assignment or follow-up on resume.'),
@@ -64,20 +73,14 @@ export function launch(app: Agents, initial?: Owner): ToolDefinition {
         subagent_type: Type.Optional(field('Profile name. Required unless resuming.')),
         model: Type.Optional(
           field(
-            'Exact provider/model ID. Defaults to your model unless the profile pins one or lists choices (first by default).'
+            'Exact provider/model ID. New agents default to your model unless the profile pins one or lists choices (first by default).'
           )
         ),
         thinking: Type.Optional(field('Reasoning effort: off, minimal, low, medium, high, xhigh, max.')),
-        max_minutes: Type.Optional(
-          Type.Number({
-            exclusiveMinimum: 0,
-            description: 'Minutes before a warning is queued, then one minute to finish. No deadline by default.',
-          })
-        ),
         notify: bool('Notify the caller on completion (default true).'),
         resume: Type.Optional(
           field(
-            'ID of a finished agent. Keeps its conversation, profile, model and unpinned effort. Reopening from disk does not restore parent history access.'
+            'ID of a finished agent. Keeps its conversation and profile. Omit model or thinking to keep that setting. Reopening from disk does not restore parent history access.'
           )
         ),
         isolated: bool('New agents only. Built-in tools, shared filesystem. No extensions, skills, delegation or peer messaging. Default false.'),
@@ -91,11 +94,15 @@ export function launch(app: Agents, initial?: Owner): ToolDefinition {
     )),
     async execute(_, args, signal, _update, ctx) {
       signal?.throwIfAborted();
-      if (args.thinking && !['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'].includes(args.thinking))
+      if (args.thinking !== undefined && !['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'].includes(args.thinking))
         throw Error('Invalid thinking level.');
       const j = app.spawn(ctx, args as Args, current(app, initial));
-      const structuredContent = { id: j.id, invocation: j.invocation };
-      return { content: [{ type: 'text', text: JSON.stringify(structuredContent) }], details: {}, structuredContent };
+      // A synchronous start listener can already have changed status to stopped.
+      const state = j.startedAt === undefined ? 'queued' : 'running';
+      const structuredContent = { id: j.id, invocation: j.invocation, state, ...app.capacity(j.lineage) };
+      // Resumes need not supply either label. Keep the resolved identity for display and replay only.
+      const details = { name: j.handle?.slice(0, 256), profile: j.type.slice(0, 256) };
+      return { content: [{ type: 'text', text: JSON.stringify(structuredContent) }], details, structuredContent };
     },
   });
 }

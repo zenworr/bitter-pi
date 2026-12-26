@@ -28,6 +28,7 @@ In Pi, call `computer({ method, params?, file?, timeoutMs? })`. `schema`, `file`
   platform: "linux" | "macos",
   desktop: string,
   version: string,             // of the helper
+  accessRemainingMs?: number | null, // when preparing the reply; null: no time limit; absent: unknown
   capture: { available: boolean, reason?: string,
     sources?: { source: number, size: [w, h], position?: [x, y] }[] },  // logical units
   input: { available: boolean, reason?: string, devices?: ("pointer" | "keyboard")[],
@@ -147,4 +148,4 @@ Subscribed events arrive as `{ method: "atspi.event", params: { event, ref, deta
 
 ## Events in Pi
 
-`atspi.subscribe` and `ax.subscribe` also return the `path` to a live JSONL file shared by all subscriptions. If the connection breaks, Pi records `{"method":"disconnect"}`. Reconnecting doesn’t restore subscriptions.
+`atspi.subscribe` and `ax.subscribe` also return the `path` to a live JSONL file shared by all subscriptions. If the connection breaks or closes for an automatic retry, Pi records `{"method":"disconnect"}`. Reconnecting doesn’t restore subscriptions.

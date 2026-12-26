@@ -92,6 +92,20 @@ test('OpenCode streams ordered prose; full view interleaves tool states without 
   assert.doesNotMatch(JSON.stringify(s), /hidden/);
 });
 
+test('OpenCode marks only explicitly interrupted reply text in search and detail', (t) => {
+  const { path, message, part } = fixture(t);
+  const text = 'The deployment is safe';
+  message('a', 's', { role: 'assistant', error: { name: 'MessageAbortedError', data: { message: 'private' } } });
+  message('b', 's', { role: 'assistant', finish: 'stop' });
+  message('c', 's', { role: 'assistant', error: { name: 'OtherError' } });
+  for (const id of ['a', 'b', 'c']) part(id, id, { type: 'text', text });
+  for (const target of [undefined, 's']) {
+    const { rows } = collect(path, target)[0];
+    assert.deepEqual(rows.map(r => [r.text, r.stopReason]), [[text, 'aborted'], [text, undefined], [text, undefined]]);
+    assert.doesNotMatch(JSON.stringify(rows), /private/);
+  }
+});
+
 test('OpenCode fails closed without the columns used for exclusions and child filtering', (t) => {
   const { path, db } = fixture(t);
   db.exec('ALTER TABLE session DROP COLUMN title');

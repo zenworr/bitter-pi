@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { initTheme, ToolExecutionComponent } from '@earendil-works/pi-coding-agent';
 import { stripTerminalSequences, visibleWidth } from '@earendil-works/pi-tui';
+import { transcriptCard } from '../../src/shared/activity.ts';
 import { registerHistory } from '../../src/shared/history-tool.ts';
 import archive from '../../extensions/archive.ts';
 import session from '../../extensions/session.ts';
@@ -11,6 +12,7 @@ const tools = new Map();
 const pi = { events: { on() {}, emit() {} }, on() {}, registerCommand() {}, registerTool: t => tools.set(t.name, t) };
 for (const activate of [archive, session]) activate(pi);
 registerHistory(pi, {}, { current() {}, agent() {} });
+tools.set('processes', { name: 'processes', ...transcriptCard('Processes') });
 initTheme('dark');
 function view(name, args = {}) {
   const tool = tools.get(name);
@@ -35,7 +37,7 @@ const data = {
   model: { id: 'test-模型', provider: 'offline', thinking: 'high' },
   time: { sessionDurationSeconds: 127, sinceUserInputSeconds: 12, timezone: 'UTC', utc: '2026-04-04T00:00:00Z' },
   usage: { lastInference: totals(0.003), sinceInput: { direct: totals(0.01) }, session: { direct: totals(3), subagents: totals(2) } },
-  context: { used: 152000, window: 200000, remaining: 48000, threshold: 180000, reserve: 20000, autoCompaction: true },
+  context: { used: 152000, window: 200000, remaining: 48000, threshold: 180000, reserve: 20000, keepRecentTokens: 12345, autoCompaction: true },
   compactions: { count: 1, last: { timestamp: '2026-01-01', tokensBefore: 185000 } },
 };
 
@@ -44,6 +46,7 @@ test('session shows only recorded costs and a bounded snapshot; expanded rows se
   assert.match(render()[0], /… Session/);
   const lines = finish(JSON.stringify(data));
   assert.equal(lines.length, 3);
+  assert.doesNotMatch(lines.join(' '), /target|12,345/);
   assert.match(lines[0], /test-模型 · high · 2m 7s/);
   assert.match(lines[1], /76% · 152k . 200k · 1 compaction$/);
   assert.match(lines[2], /Est\. USD +\$0.01 since input · \$5.00 session incl\. agents$/);
@@ -52,6 +55,7 @@ test('session shows only recorded costs and a bounded snapshot; expanded rows se
   for (const w of [0, 1, 2]) render(w);
   for (const w of [120, 40, 80]) {
     const body = render(w).join('\n');
+    assert.match(body.replace(/\s+/g, ' '), /Recent msgs target: 12,345 tokens in addition to the summary/);
     for (const word of ['Last reply', 'Since input', '↳ Direct', '↳ Agents', '12s ago', '180,000', '185,000',
       '283,600', '567,200', '<$0.01', '$2.00', '$3.00', '$5.00', 'Last input', 'Auto-compact', 'Compactions'])
       assert(body.includes(word), word);
@@ -114,6 +118,7 @@ test('transcript cards show a count and scope, never an opaque path or ID until 
     assert.doesNotMatch(rows[0], /worker-4/);
     card.setExpanded(true);
     assert.match(render().join(' '), /private\/a  b/);
+    assert.match(render(24).join(' '), /Temporary export · expires when this run ends/);
     if (name === 'archive') assert.match(render().join(' '), /host:pi:secret/);
   }
 });
@@ -151,6 +156,23 @@ test('rendered snapshots fit narrow terminals across theme changes, cached frame
         initTheme(scheme); v.card.invalidate();
         for (const w of [8, 24, 40, 80, 120]) assert.deepEqual(v.render(w), v.render(w));
       }
+    }
+  }
+});
+
+test('expanded Processes preserves exported capacity, including zero, without inventing legacy values', () => {
+  for (const slots of [{ freeSlots: 0, slotLimit: 2 }, {}, { freeSlots: 1 }, { freeSlots: -1, slotLimit: 2 }]) {
+    const { card, finish, render } = view('processes');
+    const closed = finish(JSON.stringify({ path: '/private/rows.jsonl', count: 3, ...slots }));
+    assert.equal(closed.length, 1);
+    assert.match(closed[0], /Processes · 3 rows/);
+    assert.doesNotMatch(closed[0], /private|slots|export/);
+    card.setExpanded(true);
+    for (const width of [24, 120]) {
+      const body = render(width).join(' ');
+      assert.match(body, /Temporary export · expires when this run ends \/private\/rows.jsonl/);
+      if (slots.freeSlots === 0) assert.match(body, /At export: 0 of 2 worker slots free/);
+      else assert.doesNotMatch(body, /slots/);
     }
   }
 });

@@ -36,6 +36,8 @@ export function* rows(entries, full = false) {
       parentUuid: parentId,
       timestamp = first?.timestamp ?? null,
     } = e;
+    // Leave cwd absent when unknown so the session fallback still applies.
+    const origin = typeof e.cwd === 'string' && e.cwd ? { parentId, timestamp, cwd: e.cwd } : { parentId, timestamp };
     const content = e.message?.content;
     const blocks = typeof content === 'string' ? [{ type: 'text', text: content }] : content;
     if (!Array.isArray(blocks)) continue;
@@ -43,15 +45,14 @@ export function* rows(entries, full = false) {
       const id = blocks.length === 1 ? uuid : uuid + ':' + (i + 1);
       if (b?.type === 'text' && typeof b.text === 'string') {
         const { text } = b;
-        if (text.trim()) yield { id, parentId, timestamp, role, text };
+        if (text.trim()) yield { id, ...origin, role, text };
       } else if (tools && role === 'assistant' && b?.type === 'tool_use') {
         if (b.id) tools.set(b.id, b.name);
-        yield { id, parentId, timestamp, role: 'toolCall', tool: b.name, callId: b.id, arguments: b.input };
+        yield { id, ...origin, role: 'toolCall', tool: b.name, callId: b.id, arguments: b.input };
       } else if (tools && role === 'user' && b?.type === 'tool_result') {
         yield {
           id,
-          parentId,
-          timestamp,
+          ...origin,
           role: 'toolResult',
           tool: tools.get(b.tool_use_id),
           callId: b.tool_use_id,

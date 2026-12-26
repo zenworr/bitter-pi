@@ -1,3 +1,4 @@
+import { latest } from './turn.ts';
 // The whole suite at once: subagents, Bash jobs with open pipes, a JavaScript job, history,
 // Archive, Browser, the store and messages. No tool is replaced. The model is scripted, and
 // every reply is checked, so a run that did less work can't count as a fast one.
@@ -50,7 +51,7 @@ export function workload({ heapMiB, ...options }: Options): Scenario {
 
   async function reader({ messages }: Request, t: Tools) {
     const count = t.size, { jobs } = loadFor(count), readers = Math.max(0, count - Math.min(20, count >> 1));
-    const last = messages.at(-1), text = contentText(last.content);
+    const last = latest(messages), text = contentText(last.content);
     const i = Number(contentText(messages.find(m => m.role === 'user').content).split('task-').at(-1));
     must(i >= 0 && i < count, 'unexpected task ID');
     if (last.role === 'user') {
@@ -101,7 +102,7 @@ export function workload({ heapMiB, ...options }: Options): Scenario {
 
   async function lead({ messages, sessionId }: Request, t: Tools) {
     const count = t.size, { jobs, cuts, retained } = loadFor(count), readers = Math.max(0, count - Math.min(20, count >> 1));
-    const last = messages.at(-1), text = contentText(last.content);
+    const last = latest(messages), text = contentText(last.content);
     // Distinguish the current inference from both live calls and the saved history.
     const script = (code: string) => t.call('codemode', { code }, {
       usage: { input: turns, output: 2 * turns, cacheRead: 3 * turns, cacheWrite: 4 * turns },

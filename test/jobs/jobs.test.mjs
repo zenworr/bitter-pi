@@ -363,6 +363,14 @@ test('Bash backpressure refuses new input without retracting interrupted writes'
   assert.equal(await readFile((await p.end(id)).outputFile, 'utf8'), data + 'end');
 });
 
+test('a broken input pipe can mean that the first command already ran', async t => {
+  const p = await setup(t);
+  const id = await p.start('bash -s', { stdin: true });
+  const batch = 'echo first\nexit\n#' + 'x'.repeat(2 << 20);
+  await assert.rejects(p.send(id, batch), /(?:EPIPE|ECONNRESET).*input may already have reached the job/i);
+  assert.equal((await p.end(id)).output, 'first\n');
+});
+
 test('closing stdin early and killing a blocked writer do not hang or abort the host', async t => {
   const p = await setup(t);
   const early = await p.start('exec 0<&-; printf closed; exec sleep 20', { stdin: true });

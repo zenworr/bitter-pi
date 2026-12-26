@@ -1,6 +1,6 @@
 import { setImmediate } from 'node:timers/promises';
 import type { Lineage } from './children.ts';
-import { withdraw, type Message } from './mail.ts';
+import { recipient, withdraw, type Message } from './mail.ts';
 import { later, cancel } from '../jobs/timer.cjs';
 
 export interface Target {
@@ -24,7 +24,8 @@ export async function wait(
   args: Selection,
   lookup: (id: string) => Target | undefined,
   moves: Set<() => void>,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  direct = false
 ): Promise<Result> {
   const { completionOf, messageFrom, mode, timeout_ms } = args;
   const box = caller.box;
@@ -69,7 +70,9 @@ export async function wait(
     }
     if (bare && box!.steering?.()) return interrupt();
     const item = bound?.away ? undefined : box!.first(messageFrom);
-    const closed = messageFrom !== undefined && (!bound || bound.away || bound.done || bound.cancelled);
+    // A user-stopped sender may still owe this inbox a final notice.
+    const closed = messageFrom !== undefined && (!bound || bound.away || bound.done ||
+      (bound.cancelled && (bound.cancelled !== 'user' || recipient(bound) !== box)));
     if (!item && !closed && !expired) return;
     settled = true;
     unlisten?.();
@@ -98,13 +101,16 @@ export async function wait(
   }
   signal?.throwIfAborted();
   check(timeout_ms === 0);
+  // Steering may already be queued when the tool starts. Don't interrupt a
+  // poll or a selection that can return a result without waiting.
+  if (!settled && direct && box.steering?.()) interrupt();
   if (settled) {
     // Let process exits and cancellation run even in tight Code Mode polling loops.
     if (timeout_ms === 0) await setImmediate();
     return result.promise;
   }
   if (!targets) unlisten = box.listen(messageFrom, check);
-  if (bare) box.bare.add(interrupt);
+  if (direct || bare) box.interruptible.add(interrupt);
   // A pending promise alone cannot keep a headless Pi process alive.
   const timer = later(() => check(true), timeout_ms ?? Infinity, true);
   for (const line of sources) (line.listeners ??= new Set()).add(update);
@@ -116,7 +122,7 @@ export async function wait(
     cancel(timer);
     signal?.removeEventListener('abort', stop);
     moves.delete(moved);
-    box.bare.delete(interrupt);
+    box.interruptible.delete(interrupt);
     for (const line of sources) line.listeners?.delete(update);
   }
 }

@@ -1,3 +1,4 @@
+import { contentText, fauxToolCall, getCurrentTools } from '@earendil-works/pi-ai';
 import { expect, it, vi } from 'vitest';
 import {
   agentCall,
@@ -19,6 +20,7 @@ const launch = (prompt: string, notify = false) => agentCall({ prompt, descripti
 it.each([1, 2])('shares maxConcurrent: %i across parallel launches', async limit => {
   const release = Promise.withResolvers<void>();
   const order: string[] = [];
+  let description = '';
   let inFlight = 0,
     peak = 0;
   const run = await runPrintMode({
@@ -26,6 +28,7 @@ it.each([1, 2])('shares maxConcurrent: %i across parallel launches', async limit
     async respond(ctx) {
       if (!isSubagentContext(ctx)) {
         if (toolResults(ctx).length) return 'Both jobs are done.';
+        description = getCurrentTools(ctx.messages).find(t => t.name === 'agent_run')!.description;
         return [launch('alpha'), launch('beta')];
       }
       const label = firstUserText(ctx);
@@ -54,6 +57,9 @@ it.each([1, 2])('shares maxConcurrent: %i across parallel launches', async limit
       }
     },
   });
+  expect(description).toContain(`${limit} shared subagent slot`);
+  expect(description).toContain('Maximum depth 2 (main: 0); profiles can restrict delegation further.');
+  expect(description).toContain('Your excess launches queue. Nested launches do not.');
   expect(order).toHaveLength(4);
   expect(peak).toBe(limit);
   if (limit === 1) expect(order[1]).toBe(order[0].replace('start:', 'end:'));
@@ -128,7 +134,7 @@ it.each([false, true])(
         },
         timeoutMs: 5000,
       });
-      expect(rejection).toMatch(/concurrent.*limit.*2/i);
+      expect(rejection).toContain('0 of 2 shared slots free. Nested launches do not queue. No agent started.');
       expect(leaves).toEqual(['holding', 'retry']);
       expect(run.responseText).toContain('retry finished');
     } finally {
@@ -136,3 +142,50 @@ it.each([false, true])(
     }
   }
 );
+
+it('samples at child startup and warm resume without changing earlier messages or repeating after tools', async () => {
+  const release = Promise.withResolvers<string>();
+  const requests: string[][] = [], definitions: unknown[] = [];
+  const { parentSession: parent } = await runPrintMode({
+    workspace: project({ maxConcurrent: 2 }),
+    respond(ctx) {
+      if (!isSubagentContext(ctx)) return 'ready';
+      if (firstUserText(ctx) === 'hold') return release.promise;
+      requests.push(ctx.messages.flatMap(m => m.role === 'user' ? [contentText(m.content)] : []));
+      definitions.push(getCurrentTools(ctx.messages));
+      return toolResults(ctx, 'processes').at(-1) ?? fauxToolCall('processes', {});
+    },
+  });
+  const lead = await start(parent, launch('lead').arguments);
+  const holder = await start(parent, launch('hold').arguments);
+  try {
+    expect(lead).toMatchObject({ freeSlots: 1 });
+    expect(await execute(parent, 'processes')).toMatchObject({ freeSlots: 0, depth: 0, slotLimit: 2, maxDepth: 2 });
+    expect(JSON.parse((await collect(parent, lead.id)).result)).toMatchObject({ self: lead.id, depth: 1, freeSlots: 0 });
+  } finally { release.resolve('done'); }
+  await collect(parent, holder.id);
+  expect(await execute(parent, 'processes')).toMatchObject({ freeSlots: 2 });
+  await start(parent, { resume: lead.id, prompt: 'follow', description: 'follow' });
+  await collect(parent, lead.id);
+  const first = ['lead', expect.stringContaining('Depth 1 of 2. At invocation 1 start, 0 of 2 shared slots')];
+  expect(requests).toEqual([first, first, [...first, 'follow', expect.stringContaining('At invocation 2 start, 1 of 2 shared slots')]]);
+  for (const definitionsAtStart of definitions) expect(definitionsAtStart).toEqual(definitions[0]);
+});
+
+it.each([0, 1, 2])('reports effective depth without giving a denied child a start note (setting %i)', async maxSubagentDepth => {
+  const workspace = project({ maxSubagentDepth });
+  workspace.profile('worker', 'allowed_subagents: all' + (maxSubagentDepth === 2 ? '\ndisallowed_tools: agent_run' : ''));
+  const children: string[] = [];
+  const { parentSession: parent } = await runPrintMode({ workspace, respond(ctx) {
+    if (isSubagentContext(ctx)) children.push(JSON.stringify(ctx.messages));
+    return 'ready';
+  } });
+  if (maxSubagentDepth <= 1) expect(parent.getToolDefinition('agent_run')?.description).toContain('Only the main agent can delegate.');
+  for (const isolated of [false, true]) {
+    const receipt = await start(parent, { ...launch('worker').arguments, subagent_type: 'worker', isolated });
+    expect(receipt).toMatchObject({ depth: 1, maxDepth: Math.max(1, maxSubagentDepth) });
+    await collect(parent, receipt.id);
+  }
+  expect(children).toHaveLength(2);
+  for (const request of children) expect(request).not.toContain('[Pi] Depth');
+});

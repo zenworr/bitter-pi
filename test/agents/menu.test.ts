@@ -67,7 +67,7 @@ function setup(jobs: Job[], profiles: Profile[] = [], ticking = true, saved: Rec
 describe('/agents', () => {
   it('orders by state then newest, keeps selection by object, and uses the existing repaint clock only', async () => {
     vi.useFakeTimers({ now: 59000 });
-    const first = job('old', { maxMinutes: 2 }), second = job('new', { startedAt: 5000 });
+    const first = job('old'), second = job('new', { startedAt: 5000 });
     const jobs = [job('done', { status: 'completed', completedAt: 4000 }), first,
       job('waiting', { status: 'queued' }), second, job('bad', { status: 'error', completedAt: 5000 })];
     const { app, tui, key, text, render, refresh, done, view } = setup(jobs);
@@ -83,10 +83,6 @@ describe('/agents', () => {
     expect(text()).toContain('1m 0s');
     expect(tui.requestRender).not.toHaveBeenCalled();
     key(down, enter);
-    expect(text()).toContain('2m 0s, then 1m 0s to finish');
-    first.limit = 'time';
-    vi.advanceTimersByTime(1000);
-    expect(text()).toContain('Time warning');
     expect(text()).not.toContain('Stop reason');
     Object.assign(first, { status: 'aborted', completedAt: 60000, limit: 'time', sessionFile: 'unread', settled: false });
     refresh();
@@ -276,14 +272,15 @@ describe('/agents', () => {
     await done;
   });
 
-  it('returns from a conversation overlay to the same child, without control actions', async () => {
+  it('returns from a conversation overlay to the same child, offering only Stop', async () => {
     const root = job('primary');
     const child = job('inner', { handle: 'private', owner: root, result: 'child result' });
     const { key, text, view, done, ui } = setup([root, child]);
     key(down, enter);
     const detail = view();
     expect(text()).toContain('Started by');
-    expect(text()).not.toMatch(/Message|Stop|Detach|Resume/);
+    expect(text()).not.toMatch(/Message|Detach|Resume/);
+    expect(text()).toContain('Stop');
     key(enter);
     await vi.waitFor(() => expect(ui.custom).toHaveBeenCalledTimes(2));
     expect(text()).toContain('child result');
@@ -296,6 +293,51 @@ describe('/agents', () => {
     expect(text()).toContain('› ● ↳ private');
     key(esc);
     await done;
+  });
+
+  it('separates a queued continuation from its earlier saved result and refuses a stale confirmation', async () => {
+    const earlier: RecordData = { id: 'same', invocation: 1, type: 'worker', description: 'First pass', status: 'completed' };
+    const queued = job('same', { invocation: 2, status: 'queued', lineage: { away: true } as Job['lineage'] });
+    const { key, text, ui, app, done, refresh } = setup([queued], [], true, [earlier]);
+    expect(text()).toMatch(/Queued on other branches  1\n› ○ same.*\nFinished  1\n.*First pass/);
+    key(enter);
+    expect(text()).toMatch(/Conversation +Stop/);
+    expect(text()).toContain('before a slot opens, or this run will stop');
+    expect(text()).not.toContain('Message');
+    ui.confirm.mockImplementation(async () => { refresh([job('same', { invocation: 3 })]); return true; });
+    key(right, enter);
+    await tick();
+    expect(app.stop).not.toHaveBeenCalled();
+    expect(ui.notify).toHaveBeenCalledWith('Nothing was stopped. This run already ended or changed.');
+    key(esc);
+    await done;
+  });
+
+  it('keeps selection when two branches resume the same ID at the same run number', async () => {
+    const here: RecordData = { id: 'same', invocation: 2, type: 'worker', description: 'Our answer', status: 'completed' };
+    const other = job('same', { invocation: 2, lineage: { away: true } as Job['lineage'] });
+    const { key, text, done, refresh } = setup([other], [], true, [here]);
+    key(down);
+    other.turns++;
+    refresh();
+    expect(text()).toMatch(/› ✓ worker.*Our answer/);
+    key(esc);
+    await done;
+  });
+
+  it('keeps pending results visible after eviction, until their own branch accepts them', () => {
+    const appendEntry = vi.fn();
+    const records = new Records({ appendEntry } as unknown as ExtensionAPI);
+    const pending = job('pending', { anchor: 'original', status: 'completed', settled: true, result: 'report',
+      lineage: { away: true } as Job['lineage'] });
+    records.save(pending);
+    expect(records.withSaved([])).toEqual([pending]);
+    expect(records.saved.size).toBe(0);
+    expect(appendEntry).not.toHaveBeenCalled();
+    records.restore({} as Context, new Map(), [], new Set(['original']));
+    expect(records.withSaved([])).toEqual([expect.objectContaining({ id: 'pending', result: 'report' })]);
+    expect(records.saved.get('pending')).not.toBe(pending);
+    expect(appendEntry).toHaveBeenCalledTimes(1);
   });
 
   it('never applies an action to a resumed ID, before or during a confirmation', async () => {
@@ -339,7 +381,7 @@ describe('/agents', () => {
     app.stop.mockImplementationOnce(() => { live.status = 'stopped'; return true; });
     key(enter, right, right, enter);
     await tick();
-    expect(app.stop).toHaveBeenCalledWith('live');
+    expect(app.stop).toHaveBeenCalledWith(live);
     expect(text()).toMatch(/● last.*\nFinished  1\n› ○ live/);
     key(esc);
     await done;
@@ -416,6 +458,32 @@ describe('/agents', () => {
       expect(rows[0].indexOf('Review')).toBe(rows[1].indexOf('Review'));
     }
     key(esc);
+    await done;
+  });
+
+  it('keeps names distinct next to the role on a phone and in split panes, including saved runs', async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: 90_000 });
+    const here = job('Backend-A', { type: 'orchestrator' });
+    const saved: RecordData = { id: 'b', handle: 'Backend-B', type: 'orchestrator', description: 'Build', status: 'completed' };
+    const { text, key, done } = setup([here], [], true, [saved]);
+    for (const width of [40, 52, 66]) {
+      expect(text(width)).toMatch(/● Backend-A +orchestrator/);
+      expect(text(width)).toMatch(/✓ Backend-B +orchestrator/);
+    }
+    key(esc);
+    await done;
+  });
+
+  it('shows isolation overrides without changing what the profile contains', async () => {
+    const profile = { name: 'reviewer', description: 'Check work', extensions: true, skills: true,
+      isolated: true, allowedSubagents: ['worker'], prompt: 'private' };
+    const { text, key, done } = setup([], [profile]);
+    key(tab, enter);
+    expect(text()).toContain('Files are still shared.');
+    expect(text()).toMatch(/extensions +off \(isolated\)\nskills +off \(isolated\)/);
+    expect(text()).not.toMatch(/private|\[worker\]/);
+    expect(profile.extensions && profile.skills).toBe(true);
+    key(esc, esc);
     await done;
   });
 

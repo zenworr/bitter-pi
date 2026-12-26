@@ -1,0 +1,58 @@
+export default [
+  {
+    breaks: 'a worker gets the meter but not its meaning',
+    file: 'src/agents/scope.ts',
+    from: "describe(pi, opts, ctx, 'profile');",
+    to: 'return;',
+    expect: /missing context facts in the worker profile/,
+  },
+  {
+    breaks: 'queued work claims to be running',
+    file: 'src/agents/controls.ts',
+    from: "j.startedAt === undefined ? 'queued' : 'running'",
+    to: "'running'",
+    expect: /wrong launch capacity or queue state/,
+  },
+  {
+    breaks: 'a resumed lead sees only its first slot count',
+    file: 'src/agents/agents.ts',
+    from: 'announced === job.invocation',
+    to: 'announced !== 0',
+    expect: /stale warm capacity/,
+  },
+  {
+    breaks: 'the warm session skips its model switch',
+    file: 'src/agents/runner.ts',
+    from: 'await session.setModel(job.model);',
+    to: 'void 0;',
+    expect: /wrong free count, receipt or result after warm switch/,
+  },
+  {
+    breaks: 'the model is not told how to read the work counts',
+    file: 'src/system/index.ts',
+    from: 'jobs and other agents on this branch',
+    to: 'unexplained counts',
+    expect: /missing work legend/,
+  },
+  {
+    breaks: 'a worker counts itself',
+    file: 'src/agents/agents.ts',
+    from: 'j.lineage === self || !this.records.here(j)',
+    to: '!this.records.here(j)',
+    expect: /worker counted itself or lost a peer/,
+  },
+  {
+    breaks: 'queued agents inflate the number already running',
+    file: 'src/agents/agents.ts',
+    from: "if (j.status === 'queued') queued++;",
+    to: "if (j.status === 'queued') agents++;",
+    expect: /queued work not distinguished in the reading/,
+  },
+  {
+    breaks: 'jobs have disappeared from the mixed reading',
+    file: 'src/jobs/controller.cjs',
+    from: 'get live() { return active.size; }',
+    to: 'get live() { return 0; }',
+    expect: /missing mixed jobs and agents at turn end/,
+  },
+];

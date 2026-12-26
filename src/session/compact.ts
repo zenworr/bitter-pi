@@ -24,13 +24,12 @@ type Result = { outcome: 'success' | 'error'; content: string; valid?: () => boo
 const success: Result = { outcome: 'success', content: 'Context compacted.' };
 const failure = (content: string, valid?: Result['valid']): Result => ({ outcome: 'error', content, valid });
 const cancelled = 'Compaction cancelled.';
-const retained = 'Compaction failed because of a temporary provider or network error. The earlier context is unchanged. Continue the task without retrying compact right away.';
 const usable = (result?: Result | null): result is Result => !!result && (!result.valid || result.valid());
 
 export function registerCompact(pi: ExtensionAPI) {
   const dispatch = 'bitter-session-continue';
   const available = () => pi.getCommands().some(c => c.source === 'extension' && c.name === dispatch);
-  let pending: { result?: Result | null; sent?: boolean; retained?: () => boolean } | undefined;
+  let pending: { result?: Result | null; sent?: boolean; retained?: Result; input?: 'queued' | 'delivered' } | undefined;
   // The queued command may still arrive after a newer prompt ended the request.
   let queued = false;
   let sessionId: string | undefined;
@@ -46,9 +45,10 @@ export function registerCompact(pi: ExtensionAPI) {
   });
   // Checkpoints vetoed this cut but can still replay the previous one.
   const offRetained = pi.events.on('bitter-pi:checkpoints:retained', data => {
-    const event = data as { sessionId?: unknown; valid?: unknown } | undefined;
-    if (pending && sessionId && event?.sessionId === sessionId && typeof event.valid === 'function')
-      pending.retained = event.valid as () => boolean;
+    const event = data as { sessionId?: unknown; valid?: unknown; notice?: unknown } | undefined;
+    if (pending && sessionId && event?.sessionId === sessionId && typeof event.valid === 'function' && typeof event.notice === 'string') {
+      pending.retained = failure(event.notice, event.valid as () => boolean);
+    }
   });
   pi.on('session_start', (_, ctx) => { sessionId = ctx.sessionManager.getSessionId(); });
   // Keep the command open through the *last* run, even if a prompt replaces
@@ -61,20 +61,26 @@ export function registerCompact(pi: ExtensionAPI) {
   pi.registerTool({
     ...compactCard,
     name: 'compact', label: 'Compact session', exposure: 'model-only',
-    description: 'Compact the current context at the end of this turn. Must be called alone and directly. Pi resumes once with the outcome, even on failure, unless cancelled or superseded by input or navigation.',
+    description: 'Request compaction at the end of this run. Call alone and directly. Pi resumes once with the outcome, even on failure, unless cancelled or superseded by input or navigation. Already queued input may arrive before compaction instead.',
     parameters: ours(Type.Object({}, { additionalProperties: false })),
     async execute(id, _args, signal, _update, ctx) {
       signal?.throwIfAborted();
-      if (pending || !standalone(ctx, id)) throw new Error('Call compact alone, not in a batch or script.');
-      if (ctx.hasPendingMessages()) throw new Error('Handle pending messages before compacting.');
+      if (!standalone(ctx, id) || (pending && pending.input !== 'delivered')) throw new Error('Call compact alone, not in a batch or script.');
       if (!available()) throw new Error(`Compaction did not start: /${dispatch} is missing or used by another extension. If two extensions provide this command, use pi config in a terminal to disable one before starting Pi again.`);
+      end(); // A new compact from the queued turn replaces the earlier request.
       queued = false;
-      pending = {};
+      pending = ctx.hasPendingMessages() ? { input: 'queued' } : {};
       return { content: [{ type: 'text', text: 'Compaction requested at the end of this run.' }], details: {}, terminate: true };
     },
   });
 
   pi.on('turn_start', () => {
+    // Pi drains its queues even after terminate. That turn replaces the resume,
+    // not the cut at settlement (unless Pi already tried a threshold cut).
+    if (pending?.input && pending.result === undefined) {
+      pending.input = 'delivered';
+      return;
+    }
     // Steering can supersede the continuation. Check a sent failure at message_end.
     if (pending?.sent && pending.result?.valid) return;
     end(pending?.sent ? pending.result?.outcome : 'cancelled');
@@ -94,14 +100,14 @@ export function registerCompact(pi: ExtensionAPI) {
   pi.on('session_compact', () => { if (pending) pending.result = success; });
   pi.on('session_compact_failed', (event, ctx) => {
     if (!pending) return;
-    const { retained: valid } = pending;
+    const { retained } = pending;
     pending.retained = undefined; // Another extension may veto the next attempt.
-    if (event.aborted && valid?.()) pending.result = failure(retained, valid);
+    if (event.aborted && usable(retained)) pending.result = retained;
     else if (!event.aborted) pending.result = failure(event.errorMessage || 'Compaction failed.');
     else {
       pending.result = null;
       // A steer can start before the continuation. Never send it on a changed branch.
-      if (pending.sent || (valid && event.reason === 'threshold')) ctx.abort();
+      if (pending.sent || (retained && event.reason === 'threshold')) ctx.abort();
     }
   });
   pi.on('before_agent_start', event => {
@@ -147,6 +153,7 @@ export function registerCompact(pi: ExtensionAPI) {
       });
       // Queue behind prompts submitted at compaction_end. Steering and follow-ups
       // queued during manual compaction need this turn for Pi to deliver them.
+      if (request.input === 'delivered' && !ctx.hasPendingMessages()) return;
       if (pending === request && usable(request.result) && available()) {
         queued = true;
         pi.sendUserMessage(`/${dispatch}`, { expandPromptTemplates: true });

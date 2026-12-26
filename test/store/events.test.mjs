@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import test from 'node:test';
@@ -69,6 +69,31 @@ test('extensions observe completed store listings without keys or values, once e
   assert.deepEqual(log.filter(e => e !== 'end'), []); // Reload does not replay listings.
   await run('await tools.store_keys()');
   assert.deepEqual(log, [{ sessionId, count: 2 }, 'end']);
+});
+
+test('large direct listings fit in one reply and keep every row available through the run', async t => {
+  const { session, faux } = await open(t, { tools: ['codemode', 'store_keys'] });
+  const entries = Array.from({ length: 2500 }, (_, i) => [`key-${i}`, i]);
+  session.sessionManager.appendCustomEntry('codemode-store', { set: Object.fromEntries(entries), delete: [] });
+  let listing, rows, script;
+  faux.setResponses([
+    fauxAssistantMessage([fauxToolCall('store_keys', {})], { stopReason: 'toolUse' }),
+    context => {
+      listing = JSON.parse(context.messages.at(-1).content[0].text);
+      if (listing.path) rows = readFileSync(listing.path, 'utf8').trimEnd().split('\n').map(JSON.parse);
+      const code = 'const rows = await tools.store_keys(); return [rows.length, rows.at(-1).key]';
+      return fauxAssistantMessage([fauxToolCall('codemode', { code })], { stopReason: 'toolUse' });
+    },
+    context => { script = context.messages.at(-1); return fauxAssistantMessage('ok'); },
+  ]);
+  await session.prompt('list');
+  assert.equal(listing.count, entries.length);
+  assert.deepEqual(rows, entries.map(([key, n]) => ({ key, chars: key.length + String(n).length })));
+  assert.deepEqual(listing.preview, rows.slice(0, listing.preview.length));
+  assert(listing.preview.length && Buffer.byteLength(JSON.stringify(listing)) < 1024);
+  assert.equal(script.isError, false);
+  assert.match(JSON.stringify(script.content), /2500.*key-2499/);
+  assert(!existsSync(listing.path));
 });
 
 for (const [how, options] of [

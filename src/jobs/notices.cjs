@@ -11,10 +11,10 @@ const clean = s =>
 // line, including JSON escaping, without retaining a second artifact.
 /** @param {Job} j */
 function render(j) {
-  const { id, state, label, bytes, reason, exitCode, signal, error } = j;
+  const { id, state, label, bytes, reason, stopReason, exitCode, signal, error } = j;
   const from = Math.max(0, bytes - 4096);
   const tail = readOutput(j, from);
-  const meta = { id, state, label: label && clean(label.slice(0, 100)), reason, exitCode, signal, error };
+  const meta = { id, state, label: label && clean(label.slice(0, 100)), reason, stopReason, exitCode, signal, error };
   const data = { ...meta, ...tail, output: clean(tail.output), truncated: tail.truncated || !!from || undefined };
   let line = JSON.stringify(data);
   while (Buffer.byteLength(line) > 4096) {

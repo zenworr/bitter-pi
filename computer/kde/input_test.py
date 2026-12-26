@@ -129,6 +129,29 @@ class Batches(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.calls[2:], [('PointerButton', LEFT, 0, 'released')])
         self.assertEqual(self.input.holding, {})
 
+    async def test_failed_first_check_releases_only_its_owner_after_the_batch_ahead(self):
+        shift = {'type': 'key', 'keysym': 'Shift_L'}
+        await self.run_batch({'type': 'button', 'button': LEFT, 'down': True}, owner='b')
+        self.replies = []
+        ahead = asyncio.create_task(self.run_batch(dict(shift, down=True)))
+        async with asyncio.timeout(1):
+            while not self.replies:
+                await asyncio.sleep(0)
+
+        async def refuse():
+            raise RuntimeError('Timeout was reached')
+
+        late = asyncio.create_task(self.input.dispatch('a', refuse, {'events': [dict(shift, down=False)]}))
+        await asyncio.sleep(.01)
+        self.assertEqual(self.calls[1:], [('KeyboardKeysym', SHIFT, 1)])
+        self.replies.pop().set_result(None)
+        self.assertEqual(await ahead, {'submitted': 1})
+        with self.assertRaisesRegex(Failure, 'Timeout was reached') as raised:
+            await late
+        self.assertEqual(raised.exception.data, {'submitted': 0, 'uncertain': False})
+        self.assertEqual(self.calls[2:], [('KeyboardKeysym', SHIFT, 0, 'released')])
+        self.assertEqual(self.input.holding, {'b': 1})
+
     async def test_held_input_lasts_until_its_connection_releases(self):
         await self.run_batch({'type': 'button', 'button': LEFT, 'down': True},
                              {'type': 'key', 'keysym': 'Shift_L', 'down': True})

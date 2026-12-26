@@ -1,14 +1,30 @@
+import { deepStrictEqual } from 'node:assert/strict';
 import { unlinkSync, writeFileSync } from 'node:fs';
 import type { Request, Scenario } from 'pi-extcheck';
 
 // Inspect the provider request, not the idle base prompt or the tool registry.
+let switchStep = 0, prefix: Request['messages'] = [];
 const requests: Pick<Request, 'systemPrompt' | 'tools'>[] = [];
 
 export default {
   session: 0,
-  pi: { extensions: ['builtin:codemode', 'lib/system-tools.ts'], contextFiles: true, trust: 'allow' },
+  pi: {
+    extensions: ['builtin:codemode', 'lib/system-tools.ts'], contextFiles: true, trust: 'allow',
+    models: [{ id: 'bench', contextWindow: 272000 }, { id: 'other', contextWindow: 128000 }],
+    settings: { compaction: { reserveTokens: 16384, modelOverrides: { 'faux/other': { reserveTokens: 8000, keepRecentTokens: 4000 } } } },
+  },
   files: () => ({ 'project/AGENTS.md': 'Project convention.', 'agent/APPEND_SYSTEM.md': 'Appended policy.' }),
-  model({ systemPrompt, tools }) {
+  model({ systemPrompt, tools, model, messages }, t) {
+    if (switchStep) {
+      // Switch after Pi has already copied the run's initial prompt options.
+      const changed = switchStep >= 3;
+      t.check(model.id === (changed ? 'other' : 'bench') && systemPrompt.includes(
+        'automatically compacts above ' + (changed ? '120,000' : '255,616') + ' tokens') &&
+        (!changed || systemPrompt.includes('approximately 4,000 tokens')), 'wrong compaction facts on model switch');
+      deepStrictEqual(messages.slice(0, prefix.length), prefix, 'model switch changed the cached prefix');
+      prefix = messages;
+      return switchStep++ <= 3 ? t.call('read', { path: 'AGENTS.md' }) : 'Updated.';
+    }
     requests.push({ systemPrompt, tools });
     return 'OK';
   },
@@ -28,6 +44,8 @@ export default {
       once('Appended policy.');
       once('coding agent running inside Pi', !override);
       once('<bitter_pi>', !override);
+      once('[Pi] ctx', !override);
+      once('tools +18k/2m18s', !override);
       once('Temporary policy.', override === 'Temporary policy.');
       once('Personal policy.', override === 'Personal policy.');
       if (override) {
@@ -63,5 +81,9 @@ export default {
     await t.prompt('/reload');
     await inspect(nested);
     await inspect('read session');
+    switchStep = 1;
+    await t.prompt('Check the model change');
+    await t.prompt('Continue on the selected model');
+    t.check(switchStep === 6, 'extra inference after model switch');
   },
 } satisfies Scenario;

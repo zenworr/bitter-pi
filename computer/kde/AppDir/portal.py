@@ -1,6 +1,7 @@
 """One combined RemoteDesktop and ScreenCast portal session, on private bus connections."""
 import asyncio
 import os
+import time
 from pathlib import Path
 from uuid import uuid4
 
@@ -140,11 +141,13 @@ class Portal:
             accessibility = part(True, None, api='at-spi2', **await Atspi.status(self.bus))
         except Exception as error:
             accessibility = part(False, str(error))
+        until = self.access.until
         return {'platform': 'linux', 'desktop': os.environ.get('XDG_CURRENT_DESKTOP', ''), 'version': VERSION,
                 'capture': part(sources, 'No screen was shared', sources=sources),
                 'input': part(devices, 'No pointer or keyboard was shared', devices=devices,
                               absoluteMotion=part(not absolute_error, absolute_error)),
-                'accessibility': accessibility}
+                'accessibility': accessibility,
+                'accessRemainingMs': None if until is None else max(0, int((until - time.time()) * 1000))}
 
     async def dispatch(self, client, method, params):
         if method == 'ping':

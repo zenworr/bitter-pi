@@ -1,5 +1,12 @@
 export default [
   {
+    breaks: 'native compaction drops the readings the model already saw',
+    file: 'src/checkpoints/index.ts',
+    from: 'if (meter) prefix = addMeters(prefix)?.messages ?? prefix;',
+    to: '',
+    expect: /the cut must send the last request/,
+  },
+  {
     breaks: 'a second cut loses the prompts kept by the one before',
     file: 'src/checkpoints/native.ts',
     from: "const earlier = previous && 'item' in previous.window ? previous.window.users : [];",

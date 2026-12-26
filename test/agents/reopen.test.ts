@@ -1,6 +1,6 @@
 import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { type Context, contentText, createAssistantMessageEventStream, fauxAssistantMessage, fauxProvider, fauxToolCall } from '@earendil-works/pi-ai';
+import { contentText, createAssistantMessageEventStream, fauxAssistantMessage, fauxProvider, fauxToolCall } from '@earendil-works/pi-ai';
 import {
   type AgentSession, type ExtensionAPI, createAgentSession, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager,
 } from '@earendil-works/pi-coding-agent';
@@ -34,7 +34,7 @@ async function setup(settings = {}, before?: (pi: ExtensionAPI) => void, after?:
     profile('audit', `model: [faux/${model}]\ntools: read\nextensions: ${!!extension}\nskills: false`);
   };
   configure();
-  const faux = fauxProvider({ models: [{ id: 'parent' }, { id: 'reviewer', reasoning: true }] });
+  const faux = fauxProvider({ models: [{ id: 'parent' }, { id: 'reviewer', reasoning: true }, { id: 'second', reasoning: true }] });
   const modelRuntime = await ModelRuntime.create({ refreshOnCreate: false, modelsPath: null });
   modelRuntime.registerNativeProvider(faux.provider);
   await modelRuntime.setRuntimeApiKey('faux', 'test');
@@ -62,7 +62,7 @@ async function setup(settings = {}, before?: (pi: ExtensionAPI) => void, after?:
     'test', args, undefined, undefined, parent.extensionRunner.createToolContext('test', undefined));
   const agent = async (prompt = 'first task', resume?: string, options: { inherit_context?: boolean; isolated?: boolean } = {}) => {
     const data=await runAgent(parent, { prompt,description:prompt,...options,
-      ...(resume ? {resume,subagent_type:'Plan',model:'faux/parent',thinking:'off'}
+      ...(resume ? {resume,subagent_type:'Plan'}
         : {name:'review',subagent_type:'audit',thinking:'high'}) });
     if (!resume) expect(data.state,data.error).toBe('completed');
     return data;
@@ -140,40 +140,6 @@ it('does not promote a complete answer when cancelled during compaction before t
   expect(r.result).toBeUndefined();
 });
 
-it('wakes a waiting lead for its time warning without queuing it again on resume', async () => {
-  const t = await setup();
-  t.profile('audit', 'extensions: false\nallowed_subagents: leaf');
-  t.profile('leaf', 'extensions: false');
-  const gate = Promise.withResolvers<void>();
-  const current = trackJobs();
-  t.faux.setResponses([
-    () => {
-      current().session!.subscribe(e => { if (e.type === 'agent_settled') gate.resolve(); });
-      return fauxAssistantMessage(fauxToolCall('agent_run', { subagent_type: 'leaf', description: 'nested', prompt: 'nested', notify: false }), { stopReason: 'toolUse' });
-    },
-    fauxAssistantMessage('parent'),
-    async () => {
-      await gate.promise;
-      await vi.advanceTimersByTimeAsync(60_000);
-      return fauxAssistantMessage('child');
-    },
-    ctx => fauxAssistantMessage(!current().settled && JSON.stringify(ctx.messages.at(-1)).includes('time limit has been reached')
-      ? 'wrap up' : 'missed'),
-    ctx => {
-      const history = JSON.stringify(ctx.messages);
-      return fauxAssistantMessage(history.match(/time limit has been reached/g)?.length === 1 &&
-        JSON.stringify(ctx.messages.at(-1)).includes('no deadline') ? 'fresh' : 'leaked');
-    },
-  ]);
-  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-  try {
-    const r = await runAgent(t.parent, { subagent_type: 'audit', description: 'review', prompt: 'first', max_minutes: 1 });
-    expect(r).toMatchObject({ state: 'completed', limit: 'time', earlierAnswers: ['parent'], result: 'wrap up' });
-    expect(t.saved().earlierAnswers).toEqual(['parent']);
-    expect(await t.agent('no deadline', r.id)).toMatchObject({ result: 'fresh' });
-  } finally { gate.resolve(); vi.useRealTimers(); }
-});
-
 it.each(['profile', 'settings'])('honors a new %s persistence opt-out without changing the saved child', async source => {
   const t = await setup();
   const { id } = await t.agent();
@@ -219,83 +185,6 @@ it('keeps the only copy of a memory-only child past ten minutes without saving i
     await vi.advanceTimersByTimeAsync(660_000);
     expect(await t.agent('resume', id)).toMatchObject({ state: 'completed', result: 'answer two' });
     expect(current().session).toBe(child);
-  } finally { vi.useRealTimers(); }
-});
-
-it('warns at the requested millisecond on both sides of the Node timer boundary', async () => {
-  const t = await setup(), current = trackJobs();
-  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-  try {
-    for (const ms of [2 ** 31 - 2, 2 ** 31 - 1, 2 ** 31]) {
-      let early: string | undefined;
-      t.faux.setResponses([async () => {
-        await vi.advanceTimersByTimeAsync(ms - 1);
-        early = current().limit;
-        await vi.advanceTimersByTimeAsync(1);
-        return fauxAssistantMessage('draft');
-      }, fauxAssistantMessage('done')]);
-      const r = await runAgent(t.parent, { subagent_type: 'audit', description: 'review', prompt: 'first', max_minutes: ms / 60_000 });
-      expect(early).toBeUndefined();
-      expect(r).toMatchObject({ state: 'completed', result: 'done', limit: 'time' });
-    }
-  } finally { vi.useRealTimers(); }
-});
-
-it('keeps long headless and agent deadlines independent across Node timer segments', async () => {
-  const minutes = 36_000, segment = 2 ** 31 - 1;
-  const t = await setup({ headlessWaitMinutes: minutes });
-  const spawn = vi.spyOn(Agents.prototype, 'spawn');
-  onTestFinished(() => spawn.mockRestore());
-  const ready = Promise.withResolvers<void>(), finish = Promise.withResolvers<void>();
-  t.faux.setResponses([async () => { ready.resolve(); await finish.promise; return fauxAssistantMessage('done'); }]);
-  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
-  try {
-    await start(t.parent, { subagent_type: 'audit', prompt: 'first', description: 'test', max_minutes: minutes * 2 });
-    await ready.promise;
-    const app = spawn.mock.contexts[0] as Agents;
-    const [job] = app.running();
-    const drain = app.drain();
-    await vi.advanceTimersByTimeAsync(segment);
-    expect(job.limit).toBeUndefined();
-    await vi.advanceTimersByTimeAsync(minutes * 60_000 - segment - 1);
-    expect(job.controller.signal.aborted).toBe(false);
-    await vi.advanceTimersByTimeAsync(1);
-    expect(job.stopReason).toBe('session_end');
-    finish.resolve();
-    await drain;
-    app.settled();
-    await vi.advanceTimersByTimeAsync(660_000); // Let the ten-minute eviction timer expire.
-    expect(vi.getTimerCount()).toBe(0);
-  } finally { finish.resolve(); vi.useRealTimers(); }
-});
-
-it('states the limit on the initial and resumed task and reports completion during grace', async () => {
-  const t = await setup();
-  const file = join(t.cwd, 'input.ts');
-  writeFileSync(file, `export default pi => pi.on('input', async () => {
-    await new Promise(resolve => setImmediate(resolve));
-    return { action: 'continue' };
-  });`);
-  t.configure('reviewer', file);
-  const current = trackJobs();
-  const seen: string[] = [];
-  const readTask = (ctx: Context) => {
-    seen.push(JSON.stringify(ctx.messages.at(-1)));
-    return fauxAssistantMessage('ok');
-  };
-  t.faux.setResponses([readTask, async ctx => {
-    const answer = readTask(ctx);
-    await vi.advanceTimersByTimeAsync(120_000);
-    return answer;
-  }, fauxAssistantMessage('done')]);
-  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-  try {
-    const { id } = await runAgent(t.parent, { subagent_type: 'audit', description: 'start', prompt: 'first', max_minutes: 3 });
-    const next = await runAgent(t.parent, { resume: id, description: 'resume', prompt: 'second', max_minutes: 2 });
-    expect(next).toMatchObject({ state: 'completed', limit: 'time' });
-    expect(seen).toEqual([expect.stringContaining('3 min'), expect.stringContaining('2 min')]);
-    const warning = current().session!.messages.find(m => (m.role === 'user' || m.role === 'custom') && contentText(m.content).includes('time limit has been reached'));
-    expect(warning?.role).toBe('custom');
   } finally { vi.useRealTimers(); }
 });
 
@@ -444,6 +333,84 @@ it('reports the model and effort a child selects before its first request, inclu
   expect(await t.result(id)).toMatchObject({ ...expected, saved: true });
 });
 
+it.each(['warm', 'cold'])('changes model and effort independently on a %s resume and keeps both across restart', async mode => {
+  const t = await setup(), current = trackJobs();
+  t.profile('audit', 'extensions: false');
+  const requests: unknown[] = [];
+  t.faux.setResponses(Array.from({ length: 7 }, () => (ctx, options, _, model) => {
+    requests.push([model.id, options?.reasoning, ctx.messages.filter(m => m.role === 'assistant').length]);
+    return fauxAssistantMessage('answer');
+  }));
+  const { id } = await runAgent(t.parent, { subagent_type: 'audit', prompt: 'first', description: 'test',
+    model: 'faux/reviewer', thinking: 'high' });
+  const first = current().session, original = read(t.saved().sessionFile!);
+  async function resume(options = {}) {
+    const result = await runAgent(t.parent, { resume: id, prompt: 'continue', description: 'test', ...options });
+    expect(result, result.error).toMatchObject({ state: 'completed', id });
+    expect(t.parent.model?.id).toBe('parent');
+    expect(t.parent.thinkingLevel).toBe('off');
+    if (mode === 'cold') await t.restart();
+  }
+  if (mode === 'cold') await t.restart();
+  const before = t.records();
+  await expect(start(t.parent, { resume: id, prompt: 'bad', description: 'test', model: 'faux/missing' })).rejects.toThrow('Model not found');
+  expect(t.records()).toEqual(before);
+  await resume({ model: 'faux/second', thinking: 'low' });
+  expect(current().session === first).toBe(mode === 'warm');
+  if (mode === 'cold') expect(read(first!.sessionFile!)).toBe(original);
+  await resume({ model: 'faux/reviewer' });
+  await resume({ thinking: 'medium' });
+  if (mode === 'warm') await t.restart();
+  await resume();
+  await resume({ model: 'faux/parent' }); // Non-reasoning; Pi clamps the effort to off.
+  await resume({ model: 'faux/second' });
+  expect(requests).toEqual([
+    ['reviewer', 'high', 0], ['second', 'low', 1], ['reviewer', 'low', 2], ['reviewer', 'medium', 3], ['reviewer', 'medium', 4],
+    ['parent', undefined, 5], ['second', undefined, 6],
+  ]);
+});
+
+it('accepts an explicit resume on the model now pinned by the profile', async () => {
+  const t = await setup();
+  const { id } = await t.agent();
+  t.profile('audit', 'model: faux/second\nextensions: false');
+  await t.restart();
+  expect(await runAgent(t.parent, { resume: id, model: 'faux/second', prompt: 'continue', description: 'test' }))
+    .toMatchObject({ state: 'completed', model: 'faux/second', result: 'answer two' });
+});
+
+it.each([true, false])('stopping a resume before setup reports only applied settings (queued: %s)', async queued => {
+  const t = await setup({ maxConcurrent: 1 });
+  t.configure('reviewer, faux/second');
+  const { id } = await t.agent();
+  const release = Promise.withResolvers<void>();
+  t.faux.setResponses([async () => { await release.promise; return fauxAssistantMessage('ready'); }, fauxAssistantMessage('resumed')]);
+  const other = queued && await start(t.parent, { subagent_type: 'audit', prompt: 'block', description: 'block' });
+  try {
+    const receipt = await start(t.parent, { resume: id, model: 'faux/second', thinking: 'low', prompt: 'resume', description: 'test' });
+    expect(receipt).toMatchObject({ state: queued ? 'queued' : 'running' });
+    await t.call('stop', { id });
+    expect(await t.result(id)).toMatchObject({ state: 'stopped', model: 'faux/reviewer', thinking: 'high' });
+    expect(t.saved()).toMatchObject({ id, modelId: 'faux/reviewer', thinking: 'high' });
+  } finally { release.resolve(); }
+  if (other) await t.result(other.id);
+  expect(await t.agent('follow up', id)).toMatchObject({ model: 'faux/reviewer', thinking: 'high', result: queued ? 'resumed' : 'ready' });
+});
+
+it('reopens on an allowed alternative when the original model disappears', async () => {
+  const t = await setup();
+  t.configure('reviewer, faux/second');
+  const { id } = await t.agent();
+  await t.restart();
+  const reduced = fauxProvider({ models: [{ id: 'parent' }, { id: 'second', reasoning: true }] });
+  t.parent.modelRuntime.registerNativeProvider(reduced.provider);
+  await t.parent.modelRuntime.refresh({ allowNetwork: false });
+  const args = { resume: id, description: 'retry', prompt: 'continue' };
+  await expect(start(t.parent, { ...args, model: 'faux/parent' })).rejects.toThrow('not allowed');
+  reduced.setResponses([(_, options, _state, model) => fauxAssistantMessage(`${model.id}:${options?.reasoning}`)]);
+  expect(await runAgent(t.parent, { ...args, model: 'faux/second' })).toMatchObject({ invocation: 2, result: 'second:high' });
+});
+
 it('applies the current thinking pin after binding and on warm and cold resumes, with Pi clamping', async () => {
   const t = await setup();
   const file = join(t.cwd, 'bind.ts');
@@ -451,18 +418,19 @@ it('applies the current thinking pin after binding and on warm and cold resumes,
   t.configure('reviewer', file);
   const pin = (level: string) => t.profile('audit', `model: faux/reviewer\nextensions: true\nthinking: ${level}`);
   const requests: unknown[] = [];
-  t.faux.setResponses(['a', 'b', 'c'].map(text => (_, options) => {
-    requests.push(options?.reasoning);
+  t.faux.setResponses(['a', 'b', 'c'].map(text => (_, options, _state, model) => {
+    requests.push([model.id, options?.reasoning]);
     return fauxAssistantMessage(text);
   }));
   pin('low');
   const { id } = await t.agent();
+  const resume = () => runAgent(t.parent, { resume: id, description: 'retry', prompt: 'continue', model: 'faux/second', thinking: 'off' });
   pin('medium');
-  expect(await t.agent('warm', id)).toMatchObject({ thinking: 'medium', result: 'b' });
+  expect(await resume()).toMatchObject({ thinking: 'medium', result: 'b' });
   pin('max');
   await t.restart();
-  expect(await t.agent('cold', id)).toMatchObject({ thinking: 'high', result: 'c' });
-  expect(requests).toEqual(['low', 'medium', 'high']);
+  expect(await resume()).toMatchObject({ thinking: 'high', result: 'c' });
+  expect(requests).toEqual([['reviewer', 'low'], ['reviewer', 'medium'], ['reviewer', 'high']]);
 });
 
 it.each(['before_agent_start', 'tool_result'])('blocks a thinking override in %s without a model pin', async event => {
@@ -785,35 +753,56 @@ it('finalizes a failed owner and stops its delegate even when reporting usage th
   ]);
   const sm = t.parent.sessionManager, append = sm.appendUsage.bind(sm);
   vi.spyOn(sm, 'appendUsage').mockImplementationOnce((...args) => { append(...args); throw Error('usage write failed'); });
+  const notify = vi.spyOn(t.parent.extensionRunner.createContext().ui, 'notify');
+  onTestFinished(() => notify.mockRestore());
   const { id } = await start(t.parent, { subagent_type: 'audit', prompt: 'delegate', description: 'test' });
   try {
     const r = await t.result(id);
-    expect(r).toMatchObject({ state: 'error', completedAt: expect.any(Number), error: expect.stringMatching(/invalid request.*usage write failed/s) });
+    expect(r).toMatchObject({ state: 'error', completedAt: expect.any(Number), error: 'invalid request' });
+    expect(notify).toHaveBeenCalledWith(expect.stringContaining('usage write failed'), 'warning');
     expect((await entered.promise).aborted).toBe(true);
     expect(t.saved()).toMatchObject({ id, status: 'error', error: r.error });
   } finally { release.resolve(); }
   await vi.waitFor(() => expect(t.charges()).toHaveLength(2));
   await t.restart();
-  expect(await t.result(id)).toMatchObject({ state: 'error', error: expect.stringContaining('usage write failed') });
+  expect(await t.result(id)).toMatchObject({ state: 'error', error: 'invalid request' });
   expect(t.charges().map(c => c.note)).toEqual(['audit', 'leaf']);
 });
 
-it.each(['usage', 'terminal'])('keeps the answer and releases the slot on %s write failure', async failure => {
+it('completes and releases the slot when usage cannot be saved, with only a warning', async () => {
+  const ended: unknown[] = [];
+  const t = await setup({ maxConcurrent: 1 }, pi => { pi.events.on('bitter-pi:agents:end', data => { ended.push(data); }); });
+  vi.spyOn(t.parent.sessionManager, 'appendUsage').mockImplementationOnce(() => { throw Error('disk full'); });
+  const notify = vi.spyOn(t.parent.extensionRunner.createContext().ui, 'notify');
+  onTestFinished(() => notify.mockRestore());
+  const r = await runAgent(t.parent, { subagent_type: 'audit', prompt: 'first', description: 'test' });
+  expect(r).toMatchObject({ state: 'completed', result: 'answer one' });
+  expect(r).not.toHaveProperty('error');
+  expect(r).not.toHaveProperty('partial');
+  expect(notify).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('disk full'), 'warning');
+  expect(ended).toMatchObject([{ id: r.id, state: 'completed' }]);
+  expect(await t.agent('next')).toMatchObject({ result: 'answer two' });
+  await t.restart();
+  expect(await t.result(r.id)).toMatchObject({ state: 'completed', result: 'answer one' });
+});
+
+it('keeps the answer and releases the slot on terminal write failure', async () => {
   const ended: unknown[] = [];
   const t = await setup({ maxConcurrent: 1 }, pi => { pi.events.on('bitter-pi:agents:end', data => { ended.push(data); }); });
   const sm = t.parent.sessionManager, save = sm.appendCustomEntry.bind(sm);
-  if (failure === 'usage') vi.spyOn(sm, 'appendUsage').mockImplementationOnce(() => { throw Error('disk full'); });
-  else vi.spyOn(sm, 'appendCustomEntry').mockImplementation((type, data) => {
+  vi.spyOn(sm, 'appendCustomEntry').mockImplementation((type, data) => {
     if (type === 'subagents:record' && (data as RecordData).result === 'answer one') throw Error('disk full');
     return save(type, data);
   });
   const r = await runAgent(t.parent, { subagent_type: 'audit', prompt: 'first', description: 'test' });
   expect(r).toMatchObject({ state: 'error', result: 'answer one', completedAt: expect.any(Number), error: expect.stringContaining('disk full') });
   expect(ended).toMatchObject([{ id: r.id, state: 'error' }]);
-  expect(t.saved().status).toBe(failure === 'usage' ? 'error' : 'running');
+  expect(t.saved().status).toBe('running');
   expect(await t.agent('next')).toMatchObject({ result: 'answer two' });
   await t.restart();
-  expect(await t.result(r.id)).toMatchObject(failure === 'usage' ? { state: 'error', result: 'answer one' } : { state: 'stopped', stopReason: 'session_end' });
+  const restored = await t.result(r.id);
+  expect(restored).toMatchObject({ state: 'unknown' });
+  expect(restored.stopReason).toBeUndefined();
 });
 
 it('copies a child for a cloned parent, retaining its leaf, model, thinking and conversation', async () => {
@@ -850,6 +839,31 @@ it('copies a child for a cloned parent, retaining its leaf, model, thinking and 
   expect(read(source)).toBe(original);
 });
 
+it('keeps a saved worker available through successive forks without copying it until resume', async () => {
+  const t = await setup();
+  const { id } = await t.agent();
+  const source = t.saved().sessionFile!, original = read(source);
+  let file = t.parent.sessionFile!;
+  for (let i = 0; i < 4; i++) file = SessionManager.forkFrom(file, t.cwd, t.sessionDir).getSessionFile()!;
+  await t.restart(SessionManager.open(file));
+  expect(t.saved().sessionFile).toBe(source);
+  expect(texts(await t.history(id))).toEqual(['first task', 'answer one']);
+  expect(await t.agent('follow up', id)).toMatchObject({ result: 'answer two' });
+  expect(texts(await t.history(id))).toEqual(['first task', 'answer one', 'follow up', 'answer two']);
+  expect(read(source)).toBe(original);
+});
+
+it('names the missing fork link instead of blaming a readable worker transcript', async () => {
+  const t = await setup();
+  const { id } = await t.agent();
+  const first = SessionManager.forkFrom(t.parent.sessionFile!, t.cwd, t.sessionDir).getSessionFile()!;
+  const second = SessionManager.forkFrom(first, t.cwd, t.sessionDir);
+  await t.restart(second);
+  rmSync(first);
+  await expect(t.history(id)).rejects.toThrow(/fork.*ENOENT/);
+  expect(existsSync(t.saved().sessionFile!)).toBe(true);
+});
+
 it('rejects a matching record and leaf copied to an unrelated parent rather than a verified fork', async () => {
   const t = await setup();
   const { id } = await t.agent();
@@ -879,7 +893,7 @@ it('recovers an isolated running child past its checkpoint without granting stal
   expect(end).toBeGreaterThan(0);
   writeFileSync(file, lines.slice(0, end + 1).join('\n') + '\n');
   await t.restart();
-  expect(await t.result(id)).toMatchObject({ saved:true,state:'stopped', stopReason: 'session_end' });
+  expect(await t.result(id)).toMatchObject({ saved: true, state: 'unknown' });
   await expect(t.history(id)).rejects.toThrow('unavailable');
   let available: string[] = [];
   t.faux.setResponses([ctx => { available = tools(ctx); return fauxAssistantMessage('recovered'); }]);

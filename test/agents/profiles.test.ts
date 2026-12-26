@@ -47,24 +47,24 @@ describe('effective settings', () => {
   it('returns a fresh serializable view, validating project values before overriding user settings', () => {
     const defaults = trustedSettings();
     expect(defaults).toStrictEqual({ maxConcurrent: 10, maxSubagentDepth: 2,
-      rememberAgents: true, reportUsage: true, headlessWaitMinutes: 0, widgetMode: 'all',
+      rememberAgents: true, reportUsage: true, widgetMode: 'all',
       showModel: false, showCost: false });
     write('home/subagents.json', { maxConcurrent: 1, widgetMode: 'off', showModel: true });
-    write('.pi/subagents.json', { maxConcurrent: 0, maxSubagentDepth: -1, headlessWaitMinutes: 1.5,
+    write('.pi/subagents.json', { maxConcurrent: 0, maxSubagentDepth: -1,
       widgetMode: 'background', rememberAgents: false, showCost: true, extra: true });
     const view = trustedSettings();
     expect(view).toStrictEqual({ ...defaults, maxConcurrent: 1, widgetMode: 'off',
       rememberAgents: false, showModel: true, showCost: true });
     expect(JSON.parse(JSON.stringify(view))).toEqual(view);
-    write('.pi/subagents.json', { maxConcurrent: 3, maxSubagentDepth: 0, headlessWaitMinutes: 5, widgetMode: 'off' });
+    write('.pi/subagents.json', { maxConcurrent: 3, maxSubagentDepth: 0, widgetMode: 'off' });
     expect(trustedSettings()).toStrictEqual({ ...defaults, maxConcurrent: 3, maxSubagentDepth: 0,
-      headlessWaitMinutes: 5, showModel: true, widgetMode: 'off' });
+      showModel: true, widgetMode: 'off' });
   });
 
   it('accepts large limits but ignores project integers outside the safe range', () => {
-    const large = { maxConcurrent: 1025, maxSubagentDepth: 17, headlessWaitMinutes: 1441 };
+    const large = { maxConcurrent: 1025, maxSubagentDepth: 17 };
     write('home/subagents.json', large);
-    write('.pi/subagents.json', { maxConcurrent: 2 ** 53, maxSubagentDepth: 2 ** 53, headlessWaitMinutes: 2 ** 53 });
+    write('.pi/subagents.json', { maxConcurrent: 2 ** 53, maxSubagentDepth: 2 ** 53 });
     expect(trustedSettings()).toMatchObject(large);
   });
 

@@ -1,3 +1,4 @@
+import { latest } from './lib/turn.ts';
 import { deepStrictEqual } from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { contentText } from '@earendil-works/pi-ai';
@@ -10,7 +11,7 @@ export default {
   session: 0,
   pi: { extensions: ['lib/lifecycle.ts'] },
   async model({ agent, messages, sessionId }, t) {
-    const last = messages.at(-1), text = contentText(last.content);
+    const last = latest(messages), text = contentText(last.content);
     if (!agent) root = sessionId;
     if (!agent && resumed && text.startsWith('{') && last.role === 'user') {
       const { from, invocation, completion } = JSON.parse(text);
@@ -20,7 +21,10 @@ export default {
     }
     if (last.role === 'user') {
       if (agent) {
-        if (text === 'Review') return t.call('agent_run', task('Inspect'));
+        if (text === 'Review') {
+          t.check(/Depth 1 of 2.*9 of 10 shared slots/.test(contentText(messages.at(-1).content)), 'missing capacity when the lead starts');
+          return t.call('agent_run', task('Inspect'));
+        }
         if (text === 'Inspect') return 'Checked';
         await t.until('fail');
         return t.fail('Private failure');
@@ -31,12 +35,12 @@ export default {
     }
     const result = JSON.parse(text);
     if (last.toolName === 'agent_run') {
+      const depth = agent ? 2 : 1;
+      deepStrictEqual(result, { id: resumed ? lead : result.id, invocation: resumed ? 2 : 1, state: 'running',
+        freeSlots: 10 - depth, slotLimit: 10, depth, maxDepth: 2 });
       if (agent) leaf = result.id;
       else if (!resumed) lead = result.id;
-      else {
-        deepStrictEqual(result, { id: lead, invocation: 2 });
-        return 'Waiting for the review';
-      }
+      else return 'Waiting for the review';
       return t.call('wait', { completionOf: result.id });
     }
     const [row] = result.results;

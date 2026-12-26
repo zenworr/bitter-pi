@@ -10,15 +10,16 @@ export type API = {
   profiles(): Profile[];
   list(): Job[];
   active?(): Job[];
+  monitor(open: boolean): void;
   withSaved(live: Job[]): RecordData[];
-  stop(id: string): boolean;
+  stop(run: Job): boolean;
   steer(id: string, message: string): boolean;
   launch(ctx: Context, profile: Profile | RecordData, message: string): void;
 };
 
-const { entry, roster, registerNotices, label: viewLabel, line } = agentView();
+const { entry, roster, registerNotices, label: viewLabel, line, role } = agentView();
 type Entry = ReturnType<typeof entry>;
-export { line, registerNotices };
+export { line, role, registerNotices };
 export const label = (owner: Owner | RecordData) => 'program' in owner && owner.program ? 'JavaScript job'
   : isLive(owner) ? viewLabel(owner) : owner.handle ?? owner.type;
 
@@ -43,7 +44,7 @@ export function ui(pi: ExtensionAPI, app: API) {
     }
     const next = visible.slice(0, maxRows).map(entry);
     if (!terminal) {
-      const text = next.map(r => r.name + (r.queued ? ' queued' : ''));
+      const text = next.map(r => [r.name, r.profile, r.queued && 'queued'].filter(Boolean).join(' · '));
       if (visible.length > next.length) text.push('+' + (visible.length - next.length) + ' more · /agents');
       const key = text.join('\n');
       if (key !== lastText) screen.setWidget('subagents', text.length ? text : undefined);
@@ -53,7 +54,7 @@ export function ui(pi: ExtensionAPI, app: API) {
     const key = [widgetMode, showCost, showModel].join(':');
     const waiting = visible.reduce((n, j) => n + Number(j.status === 'queued'), 0);
     const unchanged = queued === waiting && options === key && total === visible.length && rows.every((r, i) => r.job === next[i].job
-      && r.name === next[i].name && r.title === next[i].title && r.start === next[i].start && r.queued === next[i].queued);
+      && r.name === next[i].name && r.profile === next[i].profile && r.title === next[i].title && r.start === next[i].start && r.queued === next[i].queued);
     if (unchanged) return;
     options = key;
     total = visible.length;

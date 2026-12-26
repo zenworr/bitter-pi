@@ -1,3 +1,4 @@
+import { isInput } from './turn.ts';
 // Saved sessions change between exports, and every second export uses another profile that links
 // to them. The live session isn't among them: it changes on every turn, so nothing could be reused.
 // Only the calls are timed, not the comparison of their rows.
@@ -61,6 +62,7 @@ export function archiveChurn(options: Options): Scenario {
     ...options,
     files: () => ({ 'project/pi-global-memory/exclude.json': JSON.stringify({ labels: ['private'] }) }),
     model({ messages }, t) {
+      messages = messages.filter(isInput);
       const last = messages.at(-1);
       if (last.role === 'user') {
         home = process.env.PI_CODING_AGENT_DIR;

@@ -53,6 +53,10 @@ export async function scope(o: ChildOptions, systemPrompt = prompt(o)) {
     if (entry.startsWith('-')) deny.add(entry.slice(1));
     if (entry.startsWith('+')) deny.delete(entry.slice(1));
   }
+  // A replacement --tools selection overrides matching default negatives, not explicit vetoes.
+  if (allowlist) for (const name of deny) {
+    if (allowlist.some(pattern => matches(name, pattern))) deny.delete(name);
+  }
   for (const name of profile.disallowedTools ?? []) deny.add(name);
   for (const name of cli.excludeTools ?? []) deny.add(name);
   // --no-tools and --no-builtin-tools change the starting selection, not the final one.
@@ -77,10 +81,12 @@ export async function scope(o: ChildOptions, systemPrompt = prompt(o)) {
   let session: AgentSession;
   function gate(pi: ExtensionAPI) {
     o.install?.(pi);
-    if (o.parentTools) pi.on('before_agent_start', ({ systemPromptOptions: opts }) => {
+    if (o.parentTools || !disabled) pi.on('before_agent_start', ({ systemPromptOptions: opts }, ctx) => {
       // System keeps capabilities after the cwd boundary. Rebuild them for the child’s own tools.
-      if (opts.customPrompt?.startsWith(introduction + '\n\n')) describe(pi, opts, true);
-      else if (opts.customPrompt) opts.customPrompt = scopedRules(opts.customPrompt, o.parentTools, opts.selectedTools);
+      if (o.parentTools && opts.customPrompt?.startsWith(introduction + '\n\n')) return describe(pi, opts, ctx, 'append');
+      if (o.parentTools && opts.customPrompt) opts.customPrompt = scopedRules(opts.customPrompt, o.parentTools, opts.selectedTools);
+      // A replacement profile still needs the legend for its own Session readings.
+      if (!disabled && opts.customPrompt === systemPrompt) describe(pi, opts, ctx, 'profile');
     });
     pi.on('agent_settled', resetHistory);
     pi.on('session_tree', resetHistory);

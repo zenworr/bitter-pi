@@ -255,7 +255,9 @@ it('waits in requested order, preserves duplicate labels and rejects invalid sel
     answer
   );
   expect(jobs[0].id).not.toBe(jobs[1].id);
-  for (const job of jobs) expect(job).toEqual({ id: expect.any(String), invocation: 1 });
+  for (const [i, job] of jobs.entries()) expect(job).toEqual({
+    id: expect.any(String), invocation: 1, state: 'running', freeSlots: 1 - i, slotLimit: 2, depth: 1, maxDepth: 2,
+  });
   expect(rows).toMatchObject([
     { id: jobs[1].id, state: 'completed', name: 'Lead', result: 'checked right' },
     { id: jobs[0].id, state: 'completed', name: 'Lead', result: 'checked left' },
@@ -311,6 +313,12 @@ it('sends during a request, cancels queued work before inference and lists witho
     ctx => reply(JSON.stringify(ctx.messages.at(-1)).includes('revise') ? 'revised' : 'missed'),
   ]);
   const jobs = await Promise.all([1, 2].map(() => direct('agent_run', { ...task, notify: false })));
+  for (const [i, job] of jobs.entries()) {
+    expect(job.structuredContent).toEqual({
+      id: expect.any(String), invocation: 1, state: i ? 'queued' : 'running', freeSlots: 0, slotLimit: 1, depth: 1, maxDepth: 2,
+    });
+    expect(job.content).toEqual([{ type: 'text', text: JSON.stringify(job.structuredContent) }]);
+  }
   const [a, b] = jobs.map(j => (j.structuredContent as { id: string }).id);
   await started.promise;
   try {
@@ -524,7 +532,7 @@ it('gates parent history, resumes by ID and exports only visible child history i
     `
     const first = await run({ ...task, notify: false, thinking: 'high' });
     const resumed = await run({ ...task, resume: first.id, prompt: 'again', notify: false,
-      inherit_context: true, subagent_type: 'Plan', model: 'faux/parent', thinking: 'off' });
+      inherit_context: true, subagent_type: 'Plan', thinking: 'low' });
     const file = await tools.history({id:first.id});
     const rows = (await tools.read({ path: file.path })).trim().split('\\n').map(JSON.parse);
     await run({ ...task, inherit_context: true, notify: false });
@@ -548,7 +556,7 @@ it('gates parent history, resumes by ID and exports only visible child history i
     id: first.id,
     type: 'audit',
     model: 'faux/reviewer',
-    thinking: 'high',
+    thinking: 'low',
     result: 'continued',
     inheritContext: false,
   });

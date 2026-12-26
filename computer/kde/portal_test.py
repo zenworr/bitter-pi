@@ -8,6 +8,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 from unittest.mock import MagicMock, patch
 
 import gi.events
@@ -33,13 +34,15 @@ async def test(root, address):
         await call(bus, 'org.freedesktop.DBus', '/org/freedesktop/DBus',
                           'org.freedesktop.DBus', 'RequestName', V('(su)', (name, 0)))
     calls = []
-    motion, locked = None, False
+    motion, locked, broken = None, False, False
     devices, code, token = 3, 0, 'one'
     streams = [(42, {'size': V('(ii)', (800, 600)), 'position': V('(ii)', (10, 20))})]
 
     def reply(conn, sender, path, interface, method, args, invocation):
         calls.append((method, args.unpack()))
-        if method == 'GetActive':
+        if method == 'GetActive' and broken:
+            invocation.return_dbus_error('org.freedesktop.DBus.Error.NoReply', 'Lock check failed')
+        elif method == 'GetActive':
             invocation.return_value(V('(b)', (locked,)))
         elif method == 'OpenPipeWireRemote':
             fds = Gio.UnixFDList.new_from_array([os.open(os.devnull, os.O_RDONLY)])
@@ -113,6 +116,7 @@ async def test(root, address):
         return capture.image(frame.new_subpixbuf(*region), (1200, 900), logical, region, size, format)
 
     found = await request('capabilities')
+    assert found['accessRemainingMs'] is None
     version = 'development' if APPDIR == SOURCE else json.loads((SOURCE.parents[2] / 'package.json').read_text())['version']
     assert found['version'] == version, found['version']
     assert found['capture'] == {'available': True, 'sources': [{'source': 42, 'size': [800, 600], 'position': [10, 20]}]}
@@ -129,6 +133,17 @@ async def test(root, address):
     assert await request('input', view=view, events=click) == {'submitted': 2}
     assert notified() == [('PointerMotionAbsolute', (42, 22.0, 42.0)),
                           ('PointerButton', (272, 1)), ('PointerButton', (272, 0))]
+
+    # A failed lock check on key up still releases the key. The connection stays usable.
+    await request('input', events=[{'type': 'key', 'keysym': 'Shift_L', 'down': True}])
+    del calls[:]
+    broken = True
+    writer.write(b'{"id":3,"method":"input","params":{"events":[{"type":"key","keysym":"Shift_L","down":false}]}}\n')
+    error = json.loads(await reader.readline())['error']
+    broken = False
+    assert 'Lock check failed' in error['message'] and (error['submitted'], error['uncertain']) == (0, False), error
+    assert notified() == [('KeyboardKeysym', (0xffe1, 0))]
+    assert await request('ping') == 'connected'
 
     # Another client's disconnect releases only its key. Off releases the rest before the bus closes.
     other_reader, other = await asyncio.open_unix_connection(access.path)
@@ -197,9 +212,13 @@ async def test(root, address):
     writer.close()
     access.stop('Off')
     devices, streams = 2, []
-    await access.enable(None)
+    until = time.time() + 60
+    await access.enable(until)
     reader, writer = await asyncio.open_unix_connection(access.path)
-    pointer = (await request('capabilities'))['input']
+    before = time.time()
+    found = await request('capabilities')
+    assert int((until - time.time()) * 1000) <= found['accessRemainingMs'] <= int((until - before) * 1000)
+    pointer = found['input']
     assert pointer == {'available': True, 'devices': ['pointer'],
                        'absoluteMotion': {'available': False, 'reason': 'No screen was shared'}}
     writer.close()

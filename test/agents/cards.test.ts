@@ -23,7 +23,10 @@ function draw(name: Parameters<typeof processCard>[0], args: object, value: unkn
     expect(visibleWidth(lines[0])).toBeLessThanOrEqual(width);
     expect(stripTerminalSequences(lines[0])).not.toMatch(/[\p{Cc}\p{Bidi_Control}]/u);
   }
-  return { collapsed: card.render(100).join(''), expanded: render(true).render(100).join('\n') };
+  const collapsed = card.render(100).join(''), expanded = render(true).render(100).join('\n');
+  expect(collapsed).toMatch(/^▸ /);
+  expect(expanded).toMatch(/^▾ /);
+  return { collapsed: collapsed.slice(2), expanded: expanded.slice(2) };
 }
 
 it('distinguishes launch, resume and stop without echoing the task or message', () => {
@@ -32,6 +35,20 @@ it('distinguishes launch, resume and stop without echoing the task or message', 
   expect(draw('agent_run', { ...task, resume: 'id' }, { id: 'id', invocation: 2 }).collapsed).toMatch(/Audit · run 2/);
   expect(draw('send', { to: 'id', input: 'SECRET' }, { id: 'id' }).collapsed).toBe('✓ Sent · id');
   expect(draw('stop', { id: 'id' }, { id: 'id' }).collapsed).toBe('✓ Stop requested · id');
+});
+
+it('links the launch to the agent, not the prompt, and uses the same short ID throughout an unlabeled job', () => {
+  const task = { name: 'Docs', subagent_type: 'worker', prompt: 'SECRET', description: 'Check units' };
+  const queued = draw('agent_run', task, { id: 'id', invocation: 1, state: 'queued', freeSlots: 0, slotLimit: 1 });
+  expect(queued.collapsed).toBe('↗ Docs · worker · queued at launch · Check units');
+  expect(queued.expanded).toContain('Worker slots free at launch: 0 of 1');
+  expect(draw('agent_run', { ...task, name: 'Worker' }, { id: 'id' }).collapsed).toBe('↗ Worker · Check units');
+  const id = 'job_12345678-2222-1234-5678-000000000000';
+  expect(draw('job_run', { command: 'secret' }, { id }).collapsed).toBe('↗ Job #123456');
+  expect(draw('send', { to: id, input: 'secret' }, { id }).collapsed).toBe('✓ Sent · Job #123456');
+  const result = draw('wait', {}, { event: 'ready', results: [{ id, kind: 'bash', reason: 'exit', exitCode: 0 }] });
+  expect(result.collapsed).toBe('✓ Job #123456 · exit 0');
+  expect(result.expanded).toContain(id);
 });
 
 it.each(['SECRET', 'SECRET'.padEnd(238, 'a'), 'SECRET'.padEnd(239, 'a'), 'SECRET\n' + 'more text\n'.repeat(1000)])(
@@ -45,9 +62,6 @@ it.each(['SECRET', 'SECRET'.padEnd(238, 'a'), 'SECRET'.padEnd(239, 'a'), 'SECRET
 );
 
 it('shows launch limits and ordinary failures but never dumps rejected arguments', () => {
-  expect(draw('agent_run', { description: 'Audit', max_minutes: 1.5 }, { id: 'a' }).collapsed).toBe(
-    '↗ Audit · 1m 30s limit'
-  );
   expect(draw('job_run', { label: 'Integration tests', notify: true, timeoutSeconds: 600 }, { id: 'j' }).collapsed).toBe(
     '↗ Integration tests · notify when done · 10m 0s limit'
   );
@@ -86,19 +100,19 @@ it('shows validation reasons for whitespace commands but hides quoted input', ()
   expect(draw('send', { input: 'private [a+b]' }, 'Rejected: private [a+b]', true).collapsed).toBe('✗ Send failed');
 });
 
-it.each(['agent_run', 'job_run'] as const)('reserves the launch limit for long %s labels', name => {
+it('reserves the launch limit for long job labels', () => {
   const description = 'Review the authentication service changes for regressions in token and session handling';
-  const args = name === 'agent_run' ? { description, notify: false, max_minutes: 12 } : { label: description, timeoutSeconds: 720 };
+  const args = { label: description, timeoutSeconds: 720 };
   const result = { content: [{ type: 'text', text: '{"id":"a"}' }] };
-  const card = processCard(name).renderResult!(result as never, {} as never, theme as never, { args } as never);
+  const card = processCard('job_run').renderResult!(result as never, {} as never, theme as never, { args } as never);
   for (const width of [26, 80, 100, 130]) {
     const lines = card.render(width);
     expect(card.render(width)).toBe(lines);
     expect(lines).toHaveLength(1);
     expect(visibleWidth(lines[0])).toBeLessThanOrEqual(width);
-    expect(stripTerminalSequences(lines[0])).toMatch(/^↗ Review .* · 12m 0s limit$/);
+    expect(stripTerminalSequences(lines[0])).toMatch(/^▸ ↗ Review.* · 12m 0s limit$/);
   }
-  expect(draw(name, args, { id: 'a' }).expanded).toMatch(name === 'agent_run' ? /12m 0s\s+limit,\s+then 1m to finish/ : /12m 0s\s+limit/);
+  expect(draw('job_run', args, { id: 'a' }).expanded).toMatch(/12m 0s\s+limit/);
 });
 
 it.each([5000, '5000'])('counts from execution on natural Pi redraws with timeout %j', timeout_ms => {
@@ -113,7 +127,7 @@ it.each([5000, '5000'])('counts from execution on natural Pi redraws with timeou
     expect(frame()).not.toContain('left');
     clock.mockReturnValue(9000);
     card.markExecutionStarted();
-    expect(frame()).toContain('… Wait · Integration tests, Parser · 5s left');
+    expect(frame()).toContain('… Waiting for all 2 · Integration tests, Parser · 5s left');
     clock.mockReturnValue(10100);
     expect(frame()).toContain('4s left');
     expect(frame(26)).toContain('4s left');
@@ -131,6 +145,18 @@ it.each([5000, '5000'])('counts from execution on natural Pi redraws with timeou
   } finally {
     clock.mockRestore();
   }
+});
+
+it('distinguishes inbox waits from waiting for one, any or all completions', () => {
+  const wait = processCard('wait');
+  const pending = (args: object) => wait.renderCall!(args as never, theme as never,
+    { state: {}, isPartial: true, executionStarted: true } as never).render(100)[0];
+  expect(pending({})).toBe('… Waiting for a message or completion');
+  expect(pending({ messageFrom: 'Backend' })).toBe('… Waiting to hear from Backend');
+  expect(pending({ completionOf: ['Backend'] })).toBe('… Waiting for Backend to finish');
+  const completionOf = ['A', 'B', 'C'];
+  expect(pending({ completionOf, mode: 'any' })).toBe('… Waiting for the first of 3 · A, B, C');
+  expect(pending({ completionOf, mode: 'all' })).toBe('… Waiting for all 3 · A, B, C');
 });
 
 it('recolours cached cards when Pi changes the palette but keeps the same accent', () => {
@@ -152,7 +178,7 @@ it('recolours cached cards when Pi changes the palette but keeps the same accent
   expect(card.render(80)[0]).toContain(current.fg('error', '✗ '));
   current = palette(204, 109);
   card.invalidate();
-  expect(render().render(80)[0]).toBe(current.fg('error', '✗ ') + current.fg('muted', 'Send failed · Process closed'));
+  expect(render().render(80)[0]).toBe(current.fg('dim', '▸ ') + current.fg('error', '✗ ') + current.fg('muted', 'Send failed · Process closed'));
 });
 
 it.each([3824, 4096])('previews each earlier answer independently of a %i-character final answer', length => {
@@ -265,7 +291,7 @@ it('keeps large selections, hostile labels and answers bounded across widths', (
   expect(draw('wait', {}, { event: 'timeout', results: Array(1000).fill({ state: 'running' }) }).collapsed).toContain(
     'Wait timed out · 0/1000 finished'
   );
-  expect(draw('wait', {}, { event: 'ready', message: { from: 'A', input: 'SECRET' } }).collapsed).toBe('↳ Message from A');
+  expect(draw('wait', {}, { event: 'ready', message: { from: 'A', input: 'SECRET' } }).collapsed).toBe('↳ From A');
 });
 
 it('separates the outcome of a wait from the outcome of the work', () => {
@@ -276,7 +302,10 @@ it('separates the outcome of a wait from the outcome of the work', () => {
   for (const timeout_ms of [0, '0']) expect(draw('wait', { timeout_ms }, timeout).collapsed).toBe('○ Parser · running');
   expect(draw('wait', {}, { event: 'closed' }).collapsed).toBe('○ Sender unavailable');
   const any = draw('wait', {}, { event: 'ready', results: [running, failed] });
-  expect(any.collapsed).toBe('✗ 1/2 finished · 1 with errors');
+  expect(any.collapsed).toBe('✗ 1/2 finished · Format failed (exit 7)');
+  const stopped = { state: 'stopped' }, unknown = { state: 'unknown' };
+  expect(draw('wait', {}, { event: 'timeout', results: [failed, stopped, unknown, running] }).collapsed)
+    .toContain('Wait timed out · 2/4 finished · Format failed (exit 7) · 1 unknown · 1 stopped');
   expect(any.expanded).toMatch(/ID: a *\n *\nFormat · exit 7/);
   expect(any.expanded).toMatch(/Format · exit 7[\s\S]*bad field/);
   expect(draw('wait', {}, { event: 'ready', results: [{ ...failed, reason: 'cancelled' }] }).collapsed).toMatch(/^○ Format/);
@@ -284,6 +313,15 @@ it('separates the outcome of a wait from the outcome of the work', () => {
   const notice = { event: 'ready', message: { from: 'a', completion } };
   expect(draw('wait', {}, notice).collapsed).toBe('✓ Parser · completed after time warning');
   expect(draw('send', { input: null }, { id: 'a' }).collapsed).toBe('✓ Input closed · a');
+});
+
+it('distinguishes a missing outcome from a confirmed user stop', () => {
+  const worker = { name: 'Writer', state: 'unknown' };
+  const stopped = { name: 'Lead', state: 'stopped', stopReason: 'user' };
+  const card = (...results: object[]) => draw('wait', {}, { event: 'ready', results }).collapsed;
+  expect(card(worker)).toBe('? Writer · outcome unknown');
+  expect(card(stopped)).toBe('○ Lead · stopped by user');
+  expect(card(worker, stopped)).toBe('? 1/2 finished · 1 unknown · 1 stopped');
 });
 
 it('distinguishes a stop in progress from a completed stop and a log problem from a failed command', () => {
@@ -336,10 +374,12 @@ it('distinguishes successful wrap-up and failed work in a batch of process notic
   };
   const show = (rows: object[], expanded = false) => {
     const content = rows.map(o => JSON.stringify(o)).join('\n');
-    return renderer({ content } as never, { expanded } as never, theme as never)!
+    const text = renderer({ content } as never, { expanded } as never, theme as never)!
       .render(48)
       .map(s => stripTerminalSequences(s).trim())
       .join('\n');
+    expect(text.startsWith(expanded ? '▾ ' : '▸ ')).toBe(true);
+    return text.slice(2);
   };
   for (const [reason, title] of [['timeout', '◷ timed out'], ['cancelled', '○ stopped'], ['cleanup_error', '✗ cleanup failed']]) {
     const completion = { state: 'finished', reason, signal: 'SIGKILL', outputFileError: 'Disk full' };
@@ -351,8 +391,17 @@ it('distinguishes successful wrap-up and failed work in a batch of process notic
     expect(card.expanded).toContain('Disk full');
   }
   expect(show([parser])).toBe('✓ Parser · completed after time warning');
-  expect(show([parser, check])).toBe('✗ 2 messages · 1 with errors');
-  const usage = { from: 'j', completion: { reason: 'completed', error: 'Could not record usage' } };
+  expect(show([parser, check])).toBe('✗ 2 messages · Format failed (exit 7)');
+  const agent = { name: 'Docs', state: 'error', error: 'SECRET' };
+  expect(show([parser, { completion: agent }])).toContain('2 messages · Docs failed');
+  expect(show([parser, check, { completion: agent }])).toContain('3 messages · 2 with errors');
+  expect(show([parser, { completion: { ...agent, name: '界'.repeat(15) } }])).toContain('2 messages · 1 with errors');
+  expect(show([parser, { completion: { ...agent, name: undefined } }])).toContain('2 messages · 1 with errors');
+  expect(show([{ completion: { name: 'Docs', state: 'completed', truncated: true } }], true).replace(/\s+/g, ' '))
+    .toContain('Answer omitted · see /agents');
+  expect(show([{ completion: { ...check.completion, truncated: true } }], true).replace(/\s+/g, ' '))
+    .toContain('Output shortened · see /jobs');
+  const usage = { from: 'j', completion: { label: 'Deploy', reason: 'completed', error: 'Could not record usage' } };
   expect(show([parser, usage])).toBe('✗ 2 messages · 1 with errors');
   expect(show([parser, usage], true)).toContain('Could not record usage');
   expect(show([parser, check], true)).toContain(

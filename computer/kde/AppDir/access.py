@@ -88,7 +88,8 @@ class Client(asyncio.Protocol):
 
     async def reply(self, rid, method, params):
         try:
-            await self.check()
+            if method != 'input':  # Input checks in its own turn, so a failure can release held keys.
+                await self.check()
             result = await self.portal.dispatch(self, method, params)
             self.access.check()
             reply = {'id': rid, 'result': result}

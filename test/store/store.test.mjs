@@ -4,7 +4,7 @@ import { test } from "node:test";
 
 test("store_keys reads each entry on the branch once", async () => {
   let tool;
-  activate({ registerTool: registered => { tool = registered; }, events: { emit() {} } });
+  activate({ on() {}, registerTool: registered => { tool = registered; }, events: { emit() {} } });
   const length = 5000, entries = new Map(), expected = new Map();
   for (let i = 0; i < length; i++) {
     const key = `key-${i % 70}`, write = i % 10 === 0;
@@ -26,7 +26,7 @@ test("store_keys reads each entry on the branch once", async () => {
 
 test("store_keys lists only current-branch keys and their JSON storage cost", async () => {
   const tools = [], events = [];
-  await activate({ registerTool: tool => tools.push(tool), events: { emit: (...event) => events.push(event) } });
+  await activate({ on() {}, registerTool: tool => tools.push(tool), events: { emit: (...event) => events.push(event) } });
   assert.deepEqual(events, []);
   assert.deepEqual(tools.map(tool => tool.name), ["store_keys"]);
   const [tool] = tools;

@@ -1,3 +1,4 @@
+import { latest } from './lib/turn.ts';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { contentText } from '@earendil-works/pi-ai';
 import type { Scenario } from 'pi-extcheck';
@@ -18,10 +19,12 @@ export default {
     }
     if (turn === 2 || turn === 6) return t.call('history', {});
 
-    const last = messages.at(-1);
+    const last = latest(messages);
     if (turn === 9) {
       const nested = JSON.parse(last.content.at(-1).text);
-      t.check(nested.count > prefix.trimEnd().split('\n').length && !existsSync(nested.path) && existsSync(path), 'script and direct paths have distinct lifetimes');
+      t.check(nested.path === path && existsSync(nested.path), 'script path must stay readable and shared until run end');
+      const raw = readFileSync(nested.path, 'utf8');
+      t.check(raw.startsWith(prefix) && raw.length > prefix.length && raw.trimEnd().split('\n').length === nested.count, 'script refresh lost rows or returned a stale count');
       return 'Refresh checked.';
     }
     t.check(last.toolName === 'history' && !last.isError, 'missing history result');

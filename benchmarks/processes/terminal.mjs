@@ -118,8 +118,11 @@ export default function probe(pi) {
     Array(count * 8 + 12).fill(async ({ messages }, opts, _, model) => {
       try {
         await opts.onPayload?.({ messages }, model);
-        const last = messages.at(-1),
-          text = contentText(last.content);
+        // Only the provider sees the turn meter. Never skip over an unexpected result.
+        const tail = messages.at(-1);
+        const metered = tail.role === 'user' && contentText(tail.content).startsWith('[Pi] ctx ');
+        const last = metered ? messages.at(-2) : tail, text = contentText(last.content);
+        if (metered) check(last.role === 'toolResult', 'misplaced tool meter');
         if (!count) {
           switch (++phase) {
             case 1:
@@ -183,7 +186,8 @@ export default function probe(pi) {
             const snap = JSON.parse(text),
               rows = readFileSync(snap.path, 'utf8').trim().split('\n').map(JSON.parse);
             check(
-              rows.length === snap.count &&
+              snap.depth === 1 && snap.maxDepth === 2 && snap.slotLimit === Math.max(10, count) &&
+                snap.freeSlots === snap.slotLimit - count && rows.length === snap.count &&
                 rows.length >= count + jobs + 2 &&
                 rows.some(r => r.id === snap.self && r.parentId === root),
               'discovery'
@@ -249,6 +253,8 @@ export default function probe(pi) {
           emit('search', usage());
           return script(`
           const [a,b] = await Promise.all([tools.processes(),tools.processes()]);
+          if (![a,b].every(s=>s.depth===0 && s.maxDepth===2 && s.slotLimit===${Math.max(10, count)} &&
+            s.freeSlots===s.slotLimit-${count})) throw Error('root capacity');
           if (a.count!==b.count || a.count!==${count + jobs + retained + 2}) throw Error('inventory '+a.count);
           const rows=(await tools.bash({command:'grep -c '+JSON.stringify('"accepts":"stdin"')+' '+JSON.stringify(a.path)})).output;
           if (Number(rows)!==${jobs}) throw Error('open pipes: '+rows);

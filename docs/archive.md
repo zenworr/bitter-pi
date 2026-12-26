@@ -12,7 +12,7 @@ Archive keeps a [local cache](#data-locations) after temporary exports expire. O
 
 | Call | Contents |
 | --- | --- |
-| `archive()` | User and assistant text across sessions, with `session`, `source`, `timestamp` and `role`. |
+| `archive()` | User and assistant text across sessions, with `session`, `source`, `timestamp`, `role` and `cwd` when available. |
 | `archive({ session })` | One session on its original machine, including tool calls, results and Pi compaction markers. |
 
 Both calls return `{ path, count }`. `path` points to a read-only JSONL file until the run ends, including across automatic retries. Changing the session tree or closing the session also expires it. `count` is the number of rows, not conversations.
@@ -21,7 +21,11 @@ Search the file from `archive()` locally. The tool takes no search query. To ins
 
 If multiple visible sessions have the same key, for example when two Pi projects use the same custom ID, `archive()` includes both and `archive({ session })` reports an ambiguous ID.
 
-For Pi sessions, both Archive calls retain pre-compaction text but omit entries explicitly discarded or replaced by a context edit on any branch. Partial replies carry `stopReason`. Only the detailed view includes empty failed or interrupted turns, their recorded errors and branch summaries.
+For Pi sessions, both Archive calls retain pre-compaction text but omit entries explicitly discarded or replaced by a context edit on any branch. Partial replies carry `stopReason`. Only the detailed view includes empty failed or interrupted turns, their recorded errors, branch summaries and the text of visible extension messages.
+
+For Claude Code, both views use each message’s own `cwd`, falling back to the first record’s directory when available. This also applies to tool calls and results in the detailed view.
+
+Both views mark OpenCode reply text with `stopReason: "aborted"` when OpenCode recorded an interruption.
 
 ## Data locations
 
@@ -32,9 +36,13 @@ For Pi sessions, both Archive calls retain pre-compaction text but omit entries 
 | Claude Code | `~/.claude/projects/` | `$CLAUDE_CONFIG_DIR/projects/` |
 | OpenCode | `~/.local/share/opencode/opencode.db` | `$XDG_DATA_HOME/opencode/opencode.db` |
 
+For local Codex conversations, Archive reads only `sessions/`. Codex’s own Archive command moves conversations to `archived_sessions/`, outside this search. Imported snapshots are unchanged.
+
 When `PI_CODING_AGENT_SESSION_DIR` is set, Archive reads that directory instead of Pi’s default store. It includes only the JSONL files directly inside it, not in subdirectories. Archive does not detect `--session-dir` or the `sessionDir` setting; set the environment variable to the same directory to include those sessions instead of the default store.
 
 Archive stores its cache in `~/.cache/pi-global-memory/`, or `$XDG_CACHE_HOME/pi-global-memory/` if set. `local.jsonl` holds local conversations. With an imported `peer.jsonl`, Archive also caches the combined export in `global.jsonl`. If you remove `peer.jsonl`, the next successful `archive()` call deletes `global.jsonl`.
+
+Use absolute paths for `XDG_CONFIG_HOME` and `XDG_CACHE_HOME`. With relative paths, changing directories can bypass your exclusions or leave cached conversations in a project. Interactive Pi warns but still runs Archive.
 
 ## Exclusions
 

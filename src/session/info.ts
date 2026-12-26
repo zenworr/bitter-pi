@@ -13,7 +13,8 @@ const outputSchema = Type.Object({
   model: Type.Object({ provider: string, id: string, thinking: string }),
   time: Type.Object({ utc: string, local: string, timezone: string, sessionStartedAt: string, sessionDurationSeconds: number,
     lastUserInputAt: string, sinceUserInputSeconds: number }),
-  context: Type.Object({ used: number, window: number, remaining: number, autoCompaction: Type.Boolean(), threshold: number, reserve: number }),
+  context: Type.Object({ used: number, window: number, remaining: number, autoCompaction: Type.Boolean(),
+    threshold: number, reserve: number, keepRecentTokens: Type.Number() }),
   compactions: Type.Object({ count: Type.Integer(), last: Type.Union([Type.Object({ timestamp: string, tokensBefore: number }), Type.Null()]) }),
   usage: Type.Object({ lastInference: Type.Union([usage, Type.Null()]), sinceInput: Type.Union([totals, Type.Null()]), session: totals }),
 });
@@ -99,15 +100,18 @@ function snapshot(pi: ExtensionAPI, ctx: ExtensionContext) {
   // Pi cannot estimate some legacy histories (e.g. missing post-cut usage).
   let current;
   try { current = ctx.getContextUsage(); } catch { /* retain model limits and recorded totals */ }
-  const used = finite(current?.tokens), window = finite(current?.contextWindow ?? model?.contextWindow);
+  // Under a router Pi reports the last physical window; the virtual model's
+  // own catalog window is not a fallback for an unknown route.
+  const used = finite(current?.tokens);
+  const window = finite(current?.contextWindow ?? (model?.api === 'pi-virtual' ? null : model?.contextWindow)) || null;
   const { compaction } = pi.getSettings();
-  const { enabled, reserveTokens: reserve } = SettingsManager.inMemory({ compaction }).getCompactionSettings(model);
+  const { enabled, reserveTokens: reserve, keepRecentTokens } = SettingsManager.inMemory({ compaction }).getCompactionSettings(model);
   return {
     model: { provider: model?.provider ?? null, id: model?.id ?? null, thinking: pi.getThinkingLevel() ?? null },
     time: { utc: now.toISOString(), local: localTime(now), timezone: Intl.DateTimeFormat().resolvedOptions().timeZone ?? null,
       sessionStartedAt, sessionDurationSeconds: elapsed(sessionStartedAt), lastUserInputAt, sinceUserInputSeconds: elapsed(lastUserInputAt) },
     context: { used, window, remaining: window !== null && used !== null ? Math.max(0, window - used) : null,
-      autoCompaction: enabled, threshold: enabled && window !== null ? window - reserve : null, reserve },
+      autoCompaction: enabled, threshold: enabled && window !== null ? window - reserve : null, reserve, keepRecentTokens },
     compactions: { count, last }, usage: { lastInference: lastInference ?? null, sinceInput: input === undefined ? null : recorded(sinceInput), session: recorded(session) },
   };
 }
@@ -116,7 +120,7 @@ export function registerInfo(pi: ExtensionAPI) {
   pi.registerTool({
     ...sessionCard,
     name: 'session', label: 'Session info', parameters: ours(Type.Object({})), outputSchema,
-    description: 'Report model, reasoning effort, time, context usage, automatic compaction threshold, branch compaction count and latest compaction time. Tokens, cache usage and estimated USD costs cover the last response, this branch since last input, and all branches. Subagent usage is separate when recorded. Unknown values are null.',
+    description: 'Report model, reasoning effort, time, context usage, automatic compaction threshold, recent-message retention target, branch compaction count and latest compaction time. Tokens, cache usage and estimated USD costs cover the last response, this branch since last input, and all branches. Subagent usage is separate when recorded. Unknown values are null.',
     annotations: { readOnlyHint: true },
     async execute(_id, _args, _signal, _update, ctx) {
       const structuredContent = snapshot(pi, ctx);

@@ -9,6 +9,7 @@ const recordType = 'subagents:record';
 export const noticeType = 'subagent-notification';
 export const active = (r: RecordData) => r.status === 'queued' || r.status === 'running';
 export const isLive = (r: RecordData): r is Job => 'done' in r;
+export const away = (r: RecordData) => isLive(r) && !!r.lineage?.away;
 export const errorText = (e: unknown) => e instanceof Error ? e.message : String(e);
 
 // Model-visible data never includes the session file, extension details or provider internals.
@@ -22,7 +23,7 @@ export function summary(r: RecordData, result = true) {
     stopReason: r.stopReason ?? (r.stoppedByCaller ? 'caller' : modelStopReason),
     partial: r.partial || ['error', 'stopped', 'aborted'].includes(status) || undefined,
     usage: r.usage && add(undefined, r.usage), ownUsage: r.ownUsage && add(undefined, r.ownUsage), toolUses: r.toolUses,
-    ...(isLive(r) ? { inheritContext: r.inheritContext, maxMinutes: r.maxMinutes,
+    ...(isLive(r) ? { inheritContext: r.inheritContext,
       settling: !!r.abandoned || (!r.settled && !active(r)) || undefined } : { saved: true }),
     ...(result && (!isLive(r) || r.settled) ? { result: r.result, earlierAnswers: r.earlierAnswers, error: r.error } : {}),
   };
@@ -34,9 +35,9 @@ export const savesSession = (profile: Job['profile'], owner: Job['owner'], setti
 export const resumable = (r: RecordData) => !!(r.sessionFile || (isLive(r) && r.session));
 
 export function snapshot(j: Job): RecordData {
-  const { id, type, status, description, handle, startedAt, completedAt, limit, error, result, earlierAnswers, partial,
+  const { id, type, status, description, handle, startedAt, completedAt, error, result, earlierAnswers, partial,
     stoppedByCaller, stopReason, modelStopReason, sessionFile } = j;
-  return { id, type, status, description, handle, startedAt, completedAt, limit, error, result, earlierAnswers, partial,
+  return { id, type, status, description, handle, startedAt, completedAt, error, result, earlierAnswers, partial,
     invocation: j.invocation, invokedAt: j.invokedAt, createdAt: j.createdAt, notify: j.notify,
     parentId: j.parentId, parentInvocation: j.parentInvocation, workDir: j.workDir,
     modelId: j.model ? `${j.model.provider}/${j.model.id}` : j.modelId, thinking: j.thinking,
@@ -46,8 +47,8 @@ export function snapshot(j: Job): RecordData {
 }
 
 export function preview(j: Job) {
-  const { status: state, handle, type, limit, partial, result, earlierAnswers, error } = j;
-  const base = { state, name: (handle ?? type).slice(0, 100), limit, partial };
+  const { status: state, handle, type, partial, result, earlierAnswers, error } = j;
+  const base = { state, stopReason: j.stopReason, name: (handle ?? type).slice(0, 100), partial };
   const row = { ...base, result, earlierAnswers, error };
   const length = (result?.length ?? 0) + (error?.length ?? 0) + (earlierAnswers?.reduce((n, s) => n + s.length, 0) ?? 0);
   if (length <= 4096 && Buffer.byteLength(JSON.stringify(row)) <= 4096) return row;
@@ -69,10 +70,14 @@ export class Records {
   }
   withSaved(live: Job[]): RecordData[] {
     if (this.moving()) return [];
-    if (!this.saved.size) return live;
-    const ids = new Set(live.map(j => j.id));
-    const runs: RecordData[] = live.slice();
-    for (const r of this.saved.values()) if (!ids.has(r.id)) runs.push(r);
+    // Human menu only. An earlier result on this branch may share the ID of
+    // a later off-branch invocation. Deferred results can outlive eviction.
+    const runs: RecordData[] = live.filter(j => !away(j) || active(j));
+    if (this.saved.size) {
+      const ids = new Set(runs.filter(j => !away(j)).map(j => j.id));
+      for (const r of this.saved.values()) if (!ids.has(r.id)) runs.push(r);
+    }
+    for (const j of this.deferred.keys()) if (away(j) && !active(j)) runs.push(j);
     return runs;
   }
   restore(ctx: Context, live: Map<string, Job>, entries: SessionEntry[], path?: Set<string>) {
@@ -105,7 +110,7 @@ export class Records {
       const r = this.saved.get(id)!;
       const interrupted = latest.get(id) === r;
       if (!interrupted) this.lost.delete(id);
-      this.saved.set(id, { ...r, status: 'stopped', stopReason: 'session_end', interrupted });
+      this.saved.set(id, { ...r, status: 'unknown', interrupted });
     }
     if (!path) return;
     for (const [j, data] of this.deferred) if (!j.anchor || path.has(j.anchor)) {
@@ -155,11 +160,11 @@ export class Records {
     if (!this.lost.size) return;
     const records = [...this.lost].map(id => this.saved.get(id)!);
     const content = records.map(r => JSON.stringify({
-      agent: r.handle ?? r.type, id: r.id, state: r.status, stopReason: 'session_end',
+      agent: r.handle ?? r.type, id: r.id, state: r.status, stopReason: r.stopReason,
       truncated: r.result || r.earlierAnswers?.length ? true : undefined,
-      resumable: !!r.sessionFile && existsSync(r.sessionFile),
+      resumable: r.status === 'unknown' ? undefined : !!r.sessionFile && existsSync(r.sessionFile),
     })).join('\n');
-    const [first, ...others] = records.map(({ id, description }) => ({ id, description }));
+    const [first, ...others] = records.map(({ id, description, status }) => ({ id, description, unknown: status === 'unknown' || undefined }));
     this.lost.clear();
     return { message: { customType: noticeType, content, display: true, details: { lostWork: true, ...first, others } } };
   }

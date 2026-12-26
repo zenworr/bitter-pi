@@ -67,7 +67,11 @@ it('pins the saved leaf, resolves the last branch-local edit and keeps pre-compa
   const view = await open({ sessionFile, sessionLeaf, result: 'SECRET stale result' });
   const body = view.text();
   expect(body).toMatch(/early question[\s\S]*updated question[\s\S]*public summary[\s\S]*visible note[\s\S]*visible shell/);
-  expect(body).toMatch(/Assistant[\s\S]*answer[\s\S]*read\(path="example"\)[\s\S]*Tool result[\s\S]*public output/);
+  expect(body).toMatch(/Assistant\s+answer\s+› ✓ read +example ▸/);
+  expect(body).not.toContain('public output');
+  view.key('\r');
+  expect(view.text()).toMatch(/read\(path="example"\)\s+public output/);
+  expect(view.text()).not.toContain('SECRET');
   expect(body).not.toContain('SECRET');
   expect(view.editor).not.toHaveBeenCalled();
   for (const leaf of [undefined, 'missing']) {
@@ -77,11 +81,204 @@ it('pins the saved leaf, resolves the last branch-local edit and keeps pre-compa
   }
 });
 
+function output(sm: SessionManager, toolCallId: string, text: string, isError = false, toolName = 'bash') {
+  return sm.appendMessage({ role: 'toolResult', timestamp: 1, toolName, toolCallId, isError,
+    content: [{ type: 'text', text }], details: 'SECRET' });
+}
+
+it('keeps prose in place and folds parallel calls by ID, including missing and orphaned results', async () => {
+  const sm = SessionManager.inMemory();
+  sm.appendMessage(fauxAssistantMessage([
+    { type: 'text', text: 'First check' }, fauxToolCall('bash', { command: 'npm test' }, { id: 'one' }),
+    { type: 'text', text: 'Second check' }, fauxToolCall('bash', { command: 'npm run lint' }, { id: 'two' }),
+    fauxToolCall('read', { path: 'src/app.ts' }, { id: 'pending' }), { type: 'text', text: 'More soon' },
+  ]));
+  output(sm, 'two', 'bad import\nline 42', true);
+  output(sm, 'one', 'error count: zero');
+  output(sm, 'unmatched', 'standalone output', false, 'grep');
+  const view = await open({ session: live(sm), handle: 'Backend' });
+  const text = view.text();
+  expect(text).toContain('Backend · worker · Conversation  Following');
+  expect(text).toMatch(/First check\s+✓ bash +npm test ▸\s+Assistant\s+Second check\s+✗ bash +npm run lint · bad import ▸\s+\? read +src\/app.ts ▸\s+Assistant\s+More soon\s+› ✓ grep ▸/);
+  expect(text).not.toMatch(/line 42|error count|standalone output/);
+  view.key('\r');
+  expect(view.text()).toContain('standalone output');
+  view.key('\x1b[D');
+  view.key('\x1b[D');
+  view.key('\r');
+  expect(view.text()).toContain('read(path="src/app.ts")');
+  expect(view.text()).not.toMatch(/line 42|error count|standalone output/);
+  view.key('\x1b[D');
+  view.key('\r');
+  expect(view.text()).toMatch(/bash\(command="npm run lint"\)\s+bad import\s+line 42/);
+  view.key('\x1b[D');
+  view.key('\x1b[D');
+  expect(view.text()).toContain('› ✓ bash  npm test ▸');
+  view.key('c');
+  expect(copyToClipboard).toHaveBeenLastCalledWith('bash(command="npm test")\nerror count: zero');
+  const fallback = await open({ session: live(sm) }, 'rpc');
+  expect(fallback.editor.mock.calls[0][1]).toMatch(/First check[\s\S]*Second check[\s\S]*npm run lint[\s\S]*line 42[\s\S]*standalone output/);
+});
+
+it('matches repeated empty IDs in Pi commit order without guessing after a result is removed', async () => {
+  const sm = SessionManager.inMemory();
+  sm.appendMessage(fauxAssistantMessage(['a', 'b'].map(path => fauxToolCall('read', { path }, { id: '' }))));
+  const view = await open({ session: live(sm) });
+  expect(view.text()).toMatch(/… read +a ▸\s+› … read +b ▸/);
+  const first = output(sm, '', 'not found', true, 'read');
+  expect(view.text()).toMatch(/✗ read +a · not found ▸\s+› … read +b ▸/);
+  view.key('\r');
+  expect(view.text()).toContain('No result yet');
+  view.key('c');
+  expect(copyToClipboard).toHaveBeenLastCalledWith('read(path="b")');
+  output(sm, '', 'second file', false, 'read');
+  expect(view.text(80)).toContain('No result yet');
+  view.key('\x1b[F');
+  expect(view.text()).toMatch(/✗ read +a · not found ▸\s+› ✓ read +b ▸/);
+  view.key('\r');
+  expect(view.text()).toMatch(/read\(path="b"\)\s+second file/);
+  sm.appendContextEdit(first, null);
+  view.key('\x1b[F');
+  expect(view.text()).toMatch(/\? read +a ▸\s+\? read +b ▸\s+› ✓ read ▸/);
+  expect(view.text()).not.toContain('not found');
+});
+
+it('separates name mismatches and surplus results instead of attaching failures to unrelated calls', async () => {
+  const sm = SessionManager.inMemory();
+  sm.appendMessage(fauxAssistantMessage([
+    fauxToolCall('read', { path: 'input' }, { id: 'one' }), fauxToolCall('bash', { command: 'test' }, { id: 'two' }),
+  ]));
+  output(sm, 'one', 'mismatched', true);
+  output(sm, 'two', 'one output');
+  output(sm, 'two', 'different output', true);
+  const view = await open({ session: live(sm) });
+  expect(view.text()).toMatch(/\? read +input ▸\s+\? bash +test ▸\s+✗ bash · mismatched ▸\s+✓ bash ▸\s+› ✗ bash · different output ▸/);
+});
+
+it('expires an unfinished batch even without a new leaf and does not revive it during warm reuse', async () => {
+  const sm = SessionManager.inMemory();
+  const sessionLeaf = sm.appendMessage(fauxAssistantMessage(fauxToolCall('bash', { command: 'npm test' })));
+  const view = await open({ session: live(sm) });
+  expect(view.text()).toContain('› … bash  npm test');
+  view.job.status = 'stopped';
+  expect(view.text()).toContain('› ? bash  npm test');
+  const warm = await open({ session: live(sm), sessionLeaf });
+  expect(warm.text()).toContain('› ? bash  npm test');
+  sm.appendMessage(fauxAssistantMessage(fauxToolCall('read', { path: 'aborted' }), { stopReason: 'aborted' }));
+  expect(warm.text()).toContain('› ? read  aborted');
+});
+
+it('shows search patterns, not private inputs, validation echoes or cut escape tails on folded rows', async () => {
+  const sm = SessionManager.inMemory();
+  const target = '\x1b]8;;https://PRIVATE/' + 'a'.repeat(500) + '\x1b\\';
+  sm.appendMessage(fauxAssistantMessage([
+    fauxToolCall('job_run', { label: 'Build', command: 'echo PRIVATE' }, { id: 'a' }),
+    fauxToolCall('job_run', { command: 'echo PRIVATE' }, { id: 'b' }),
+    fauxToolCall('job_run', { code: 'return "PRIVATE"' }, { id: 'c' }),
+    fauxToolCall('send', { id: 'peer', input: 'PRIVATE' }, { id: 'd' }),
+    fauxToolCall('grep', { path: 'src', pattern: 'TODO' }, { id: 'e' }),
+    fauxToolCall('find', { path: 'src', pattern: '*.ts' }, { id: 'f' }),
+    fauxToolCall('read', { path: 'index.ts' + target }, { id: 'g' }),
+  ]));
+  output(sm, 'a', 'command: PRIVATE', true, 'job_run');
+  output(sm, 'b', 'PRIVATE', false, 'job_run');
+  output(sm, 'c', 'PRIVATE', true, 'job_run');
+  output(sm, 'd', 'PRIVATE', true, 'send');
+  output(sm, 'e', 'Validation failed for tool grep: PRIVATE', true, 'grep');
+  output(sm, 'f', 'Rejected: PRIVATE', true, 'find');
+  output(sm, 'g', 'failed ' + target + 'docs\x1b]8;;\x1b\\', true, 'read');
+  const view = await open({ session: live(sm) });
+  expect(view.text()).not.toMatch(/PRIVATE|https|Validation failed|Rejected/);
+  expect(view.text()).toMatch(/✗ job_run +Build ▸\s+✓ job_run ▸\s+✗ job_run ▸/);
+  expect(view.text()).toMatch(/✗ grep +TODO ▸\s+✗ find +\*\.ts ▸\s+› ✗ read +index.ts · failed ▸/);
+  view.key('\r');
+  expect(view.text()).toContain('failed docs');
+});
+
+it('pins expanded calls, then reprojects edits on End without borrowing a reused ID across a deleted turn', async () => {
+  const sm = SessionManager.inMemory();
+  const call = (command: string) => sm.appendMessage(fauxAssistantMessage(fauxToolCall('bash', { command }, { id: 'shared' })));
+  call('first');
+  const second = call('second');
+  const view = await open({ session: live(sm) });
+  expect(view.text()).toMatch(/\? bash +first ▸\s+› … bash +second ▸/);
+  const result = output(sm, 'shared', 'second output');
+  expect(view.text()).toContain('› ✓ bash  second ▸');
+  view.key('\r');
+  const pinned = view.frame();
+  expect(view.text()).toContain('second output');
+  sm.appendContextEdit(result, { content: 'revised' });
+  sm.appendContextEdit(second, null);
+  expect(view.frame()).toBe(pinned);
+  expect(view.text(32)).toContain('second output');
+  view.key('\x1b[F');
+  expect(view.text()).toMatch(/\? bash +first ▸\s+› ✓ bash ▸/);
+  view.key('\r');
+  expect(view.text()).toContain('revised');
+  expect(view.text()).not.toContain('second');
+  view.key('\r');
+  expect(view.text()).toContain('View paused · End for latest');
+  expect(view.text()).not.toContain('revised');
+  sm.appendContextEdit(result, null);
+  view.key('\x1b[F');
+  expect(view.text()).toContain('› ? bash  first ▸');
+  expect(view.text()).not.toContain('✓ bash');
+});
+
+it('opens and follows thousands of completed calls without reading earlier batches or serializing outputs', async () => {
+  const sm = SessionManager.inMemory();
+  const serialize = vi.fn(() => 'costly');
+  function append(i: number) {
+    const id = String(i);
+    sm.appendMessage(fauxAssistantMessage(fauxToolCall('read', { path: id, get extra() { return serialize(); } }, { id })));
+    sm.appendMessage({ role: 'toolResult', toolName: 'read', toolCallId: id, timestamp: 1, isError: false,
+      content: [{ type: 'text', get text() { return serialize(); } }] });
+  }
+  for (let i = 0; i < 2500; i++) append(i);
+  const lookup = vi.spyOn(sm, 'getEntry');
+  const view = await open({ session: live(sm) });
+  expect(view.text()).toContain('› ✓ read  2499 ▸');
+  expect(lookup.mock.calls.length).toBeLessThan(80);
+  lookup.mockClear();
+  append(2500);
+  expect(view.text()).toContain('› ✓ read  2500 ▸');
+  expect(lookup.mock.calls.length).toBeLessThan(80);
+  const shown = view.text().match(/✓ read/g)!.length;
+  view.key('\x1b[5~');
+  expect(view.text()).toContain(`› ✓ read  ${2500 - shown} ▸`);
+  expect(view.text()).not.toContain('2500');
+  expect(serialize).not.toHaveBeenCalled();
+  view.key('\r');
+  expect(view.text()).toMatch(/extra="costly"\)\s+costly/);
+});
+
+it('folds a large reversed batch without serializing payloads and bounds both halves of a copied preview', async () => {
+  const sm = SessionManager.inMemory();
+  const payload = vi.fn(() => 'x'.repeat(50000) + 'SECRET tail');
+  const batch = Array.from({ length: 2000 }, (_, i) => fauxToolCall('write', {
+    path: `out-${i}`, get content() { return payload(); },
+  }, { id: String(i) }));
+  sm.appendMessage(fauxAssistantMessage(batch));
+  for (let i = batch.length - 1; i >= 0; i--) output(sm, String(i), `saved ${i}\n` + 'y'.repeat(3000) + 'SECRET tail', false, 'write');
+  const view = await open({ session: live(sm) });
+  expect(view.text()).toContain('› ✓ write  out-1999 ▸');
+  expect(view.text(24)).toContain('Enter open');
+  expect(payload).not.toHaveBeenCalled();
+  view.key('\r');
+  expect(view.text()).toContain('write(path="out-1999"');
+  view.key('c');
+  const copied = vi.mocked(copyToClipboard).mock.calls[0][0];
+  expect(copied).toMatch(/preview truncated\]\nsaved 1999\ny+[\s\S]*characters truncated\]/);
+  expect(copied).not.toContain('SECRET');
+  expect(copied.length).toBeLessThan(18500);
+  expect(payload).toHaveBeenCalledOnce();
+});
+
 it('opens at the live tip lazily, reuses unchanged frames and jumps without serializing skipped calls', async () => {
   const sm = SessionManager.inMemory();
   user(sm, 'first');
   const serialize = vi.fn(() => 'expensive');
-  sm.appendMessage(fauxAssistantMessage(fauxToolCall('read', { get path() { return serialize(); } })));
+  sm.appendMessage(fauxAssistantMessage(fauxToolCall('read', { path: 'input', get extra() { return serialize(); } })));
   for (let i = 0; i < 5000; i++) user(sm, `turn ${i}`);
   const whole = vi.spyOn(sm, 'getBranch'), lookup = vi.spyOn(sm, 'getEntry');
   const view = await open({ session: live(sm) });
@@ -104,9 +301,12 @@ it('opens at the live tip lazily, reuses unchanged frames and jumps without seri
   expect(view.text()).toContain('first');
   expect(serialize).not.toHaveBeenCalled();
   view.key('\x1b[C');
-  expect(view.text()).toContain('read(path="expensive")');
+  expect(view.text()).toContain('? read  input ▸');
+  expect(serialize).not.toHaveBeenCalled();
+  view.key('\r');
+  expect(view.text()).toContain('read(path="input", extra="expensive")');
   view.component.invalidate();
-  expect(view.text()).toContain('Tool call');
+  expect(view.text()).toContain('? read  input ▾');
   expect(serialize).toHaveBeenCalledOnce();
   view.key('\x1b[F');
   expect(view.text()).toContain('turn 4999');
@@ -120,11 +320,14 @@ it('follows new leaves and edits, pins the selected preview while reading and ca
   user(sm, 'first');
   const id = user(sm, 'second');
   const view = await open({ session: live(sm) });
-  expect(view.text()).toContain('Conversation  latest');
+  expect(view.text()).toContain('Conversation  Following');
   sm.appendContextEdit(id, { content: 'revised' });
   expect(view.text()).toContain('revised');
   expect(view.text()).not.toContain('second');
   view.key('\x1b[D');
+  expect(view.text()).toContain('View paused · End for latest');
+  expect(view.text(20)).toContain('View paused · End');
+  expect(view.text(3)).toContain('End');
   const pinned = view.frame();
   user(sm, 'third');
   expect(view.frame()).toBe(pinned);
@@ -139,7 +342,7 @@ it('follows new leaves and edits, pins the selected preview while reading and ca
   const scrolled = view.frame();
   user(sm, 'fourth');
   expect(view.frame()).toBe(scrolled);
-  expect(view.text()).not.toMatch(/fourth|latest/);
+  expect(view.text()).not.toMatch(/fourth|Following/);
   view.key('\x1b[A'); // Scrolling to the top of a long preview is not a request to follow.
   expect(view.text()).toContain('long message');
   expect(view.text()).not.toContain('fourth');
@@ -162,10 +365,10 @@ it('shows when an empty conversation is paused and how to resume it', async () =
   const view = await open({ status: 'running', session: live(sm) });
   expect(view.text()).toMatch(/No messages yet\s+Esc back/);
   view.key('\x1b[H');
-  expect(view.text()).toMatch(/Conversation  paused\s+No messages yet\s+End latest  Esc back/);
+  expect(view.text()).toMatch(/Conversation  View paused · End for latest\s+No messages yet\s+Esc back/);
   user(sm, 'new task');
   expect(view.text()).not.toContain('new task');
-  expect(view.text()).toContain('End latest');
+  expect(view.text()).toContain('End for latest');
   view.key('\x1b[F');
   expect(view.text()).toContain('new task');
   expect(view.text()).not.toContain('paused');
@@ -282,12 +485,14 @@ it('keeps watching a stopped run through late tool results, then pins it before 
   sm.appendMessage({ role: 'toolResult', timestamp: 2, toolName: 'read', toolCallId: 'tool', isError: false,
     content: [{ type: 'text', text: 'late tool result' }] });
   expect(view.tui.requestRender).toHaveBeenCalledOnce();
-  expect(view.text()).toContain('late tool result');
+  expect(view.text()).toContain('✓ read ▸');
   release.resolve();
   await job.abandoned;
   await resume();
   for (const v of [view, during]) {
     v.key('\x1b[F');
+    expect(v.text()).toContain('✓ read ▸');
+    v.key('\r');
     expect(v.text()).toContain('late tool result');
     expect(v.text()).not.toContain('next invocation');
     v.component.dispose!();
@@ -314,18 +519,20 @@ it('scrolls a bounded cell-safe viewport and copies only sanitized, unwrapped, t
     content: [{ type: 'text', text }], details: 'SECRET' });
   const view = await open({ session: live(sm), handle: '名前\n\x1b]0;SECRET\x07' });
   view.tui.terminal.rows = 10;
+  expect(view.text(32)).toContain('✗ read');
+  view.key('\r');
   const initial = view.text(32);
   expect(initial).toContain('開始👨‍👩‍👧‍👦 e\u0301red');
-  expect(initial).toContain('Tool error');
+  expect(initial).toContain('View paused · End for latest');
   expect(initial).not.toMatch(/SECRET|[\x00\x1b\x9b\u202e]/);
   view.key('\x1b[6~');
   expect(view.text(32)).not.toContain('開始');
   view.key('\x1b[5~');
-  expect(view.text(32)).toBe(initial.replace('latest', 'paused'));
+  expect(view.text(32)).toBe(initial);
   view.key('\x1b[B');
   expect(view.text(32)).not.toContain('開始');
   view.key('\x1b[A');
-  expect(view.text(32)).toBe(initial.replace('latest', 'paused'));
+  expect(view.text(32)).toBe(initial);
   view.key('c');
   await Promise.resolve();
   expect(view.text(32)).toContain('Copied shortened message');

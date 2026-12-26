@@ -23,13 +23,14 @@ export function subtree(line: Lineage) {
   for (const item of tree) if (item.children) for (const child of item.children) tree.push(child);
   return tree;
 }
-export function cancelTree(line: Lineage) {
+export function cancelTree(line: Lineage, by: 'caller' | 'user' = 'caller') {
   if (line.done) return withdraw(line);
   // Closing a program forwards pending notices synchronously. Withdraw the
   // entire subtree's notices before any of its inboxes can close.
+  // Only the run selected in a menu keeps its requested notice.
   const tree = subtree(line);
   for (const item of tree) {
-    item.cancelled = true;
+    item.cancelled = item === line ? by : 'caller';
     withdraw(item);
   }
   for (const item of tree) {
@@ -46,7 +47,7 @@ export class Inbox {
   // A wildcard wait competes only with the oldest wait for this sender.
   private readers = new Map<string | undefined, Map<() => void, number>>();
   private order = 0;
-  readonly bare = new Set<() => void>();
+  readonly interruptible = new Set<() => void>();
   steering?: () => boolean;
   wake?: (pending: boolean) => void;
   occupied?: () => void;
@@ -168,7 +169,7 @@ export function finish(line: Lineage, completion?: object, receipt?: Letter['rec
   if (!line.invocation) line.agentIds = undefined;
   line.box?.close();
   line.box = undefined;
-  const to = completion && !line.cancelled && recipient(line);
+  const to = completion && line.cancelled !== 'caller' && recipient(line);
   if (to) to.post(line, { completion }, receipt);
   else receipt?.(false);
   line.done = true;

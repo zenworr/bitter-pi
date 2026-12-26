@@ -55,10 +55,6 @@ export function route({ provider, api, baseUrl, id }: Model<Api>) {
   return JSON.stringify([provider, api, baseUrl, id]);
 }
 
-export function billingStop(message: AssistantMessage) {
-  return message.provider === 'claude-code' && message.errorMessage?.includes('Claude Code billing:');
-}
-
 export function nativeModel({ model, modelRegistry }: ExtensionContext) {
   if (!model) return;
   if (model.provider === 'claude-code' && model.api === 'claude-code-stream-json') {
@@ -302,7 +298,7 @@ async function request(
 // Pi's retry rules exclude usage and billing limits, but not context overflow.
 function transient(message: AssistantMessage, status?: number) {
   // Network errors may have no status, and a stream can fail after HTTP 200.
-  if (status !== undefined && status >= 400 && status < 500) return false;
+  if (status !== undefined && status >= 400 && status < 500 && status !== 429) return false;
   return !isContextOverflow(message) && isRetryableAssistantError(message);
 }
 
@@ -418,7 +414,7 @@ export async function compact(
     },
   });
   // Use the reported HTTP status, not guesses about account access from error prose.
-  if (billingStop(result) || status === 401 || status === 402)
+  if (status === 401 || status === 402)
     throw new Error(result.errorMessage || `Provider returned HTTP ${status}`);
   const routed = result.responseModel !== undefined && result.responseModel !== model.id;
   if (result.stopReason === 'aborted') throw new Error(result.errorMessage || 'The provider stopped the request');

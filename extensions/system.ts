@@ -10,7 +10,7 @@ export default function system(pi: ExtensionAPI) {
   let last: string | undefined;
   pi.on('before_agent_start', ({ systemPromptOptions: options }, ctx) => {
     const policy = options.customPrompt === undefined && options.forceSystemPrompt === undefined ? 'apply' : 'skip';
-    if (policy === 'apply') describe(pi, options);
+    if (policy === 'apply') describe(pi, options, ctx);
     if (policy === last) return;
     last = policy;
     // Later handlers can still replace the prompt. This reports System's choice, not the final text.

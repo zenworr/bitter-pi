@@ -439,7 +439,7 @@ function render(input, host, out, buffer, batch, excluded, target, saved, prior)
   return { size, count };
 }
 
-const cacheVersion = 11;
+const cacheVersion = 13;
 
 // The index holds source metadata, edit IDs and byte ranges. Never reuse offsets from
 // an interrupted/concurrent refresh against a different output inode.

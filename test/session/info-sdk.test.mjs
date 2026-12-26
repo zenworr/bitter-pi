@@ -17,7 +17,7 @@ async function fixture(t) {
   const settingsManager = SettingsManager.inMemory({
     defaultTools: ['+codemode'], cacheWarming: 'off', retry: { enabled: false },
     compaction: { enabled: false, reserveTokens: 200, modelOverrides: {
-      [`${model.provider}/${model.id}`]: { reserveTokens: 4000 },
+      [`${model.provider}/${model.id}`]: { reserveTokens: 4000, keepRecentTokens: 12345 },
     } },
   });
   const resourceLoader = new DefaultResourceLoader({
@@ -47,7 +47,7 @@ async function fixture(t) {
     { name: 'session', arguments: {} },
     { name: 'codemode', arguments: { code: `const s = await tools.session({});
       return [s.usage.lastInference.input, s.usage.sinceInput.direct.input, s.usage.session.direct.input,
-        s.usage.session.subagents.input, s.context.autoCompaction, s.context.threshold];` } },
+        s.usage.session.subagents.input, s.context.autoCompaction, s.context.threshold, s.context.keepRecentTokens];` } },
   ];
   let turns = 0;
   modelRuntime.streamSimple = () => {
@@ -103,7 +103,7 @@ test('standalone Session works directly and in Code Mode, without adding usage',
   assert.equal(before.usage.lastInference.input, 10);
   assert.deepEqual(before.context, {
     used: null, window: session.getContextUsage().contextWindow, remaining: null,
-    autoCompaction: false, threshold: null, reserve: 4000,
+    autoCompaction: false, threshold: null, reserve: 4000, keepRecentTokens: 12345,
   });
   const results = [];
   session.subscribe(e => {
@@ -116,7 +116,7 @@ test('standalone Session works directly and in Code Mode, without adding usage',
   const [direct, code] = results;
   assert.deepEqual(JSON.parse(direct.content[0].text), direct.structuredContent);
   assert.equal(direct.structuredContent.usage.sinceInput.direct.input, 1);
-  assert.match(code.content.map(block => block.text).join(''), /\[2,3,13,7,false,null\]/);
+  assert.match(code.content.map(block => block.text).join(''), /\[2,3,13,7,false,null,12345\]/);
   assert.doesNotMatch(JSON.stringify(results), /PRIVATE/);
   const stats = session.getSessionStats();
   const after = await snapshot();

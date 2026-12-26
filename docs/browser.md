@@ -24,7 +24,7 @@ Do this on the computer where you browse. **Installing doesn’t turn on access.
 4. Select **Load unpacked** and choose the printed **extension** folder. On macOS, press Shift+Command+G in the folder picker to enter the path.
 5. Open **Bitter Browser** from the browser’s extensions menu. Choose a duration under **Allow access for**, then turn on **Browser access**.
 
-Pin Bitter Browser to the toolbar to keep the switch handy. A green dot on its icon means access is on. A red dot means it’s off.
+Pin Bitter Browser to the toolbar to keep the switch handy. A green dot means access is on and a red dot means it’s off. Hover over the icon to see when access ends.
 
 **Pi on another computer?** Follow the steps above where you browse, then [connect over SSH](connect.md) from a terminal there. In Pi over SSH, `/browser` prints the desktop commands instead of configuring the remote machine.
 
@@ -155,11 +155,15 @@ The first CDP command attaches the debugger. Commands can run concurrently on th
 
 Code Mode receives JavaScript values. `Page.captureScreenshot` returns an image block for `image()`. With `file: true`, Browser returns `{ path }` to the original JSON result, even for screenshots. The file contains JSON, not a decoded image.
 
+If Pi can’t save a result, the error says the command returned and includes the result if it’s short.
+
 Direct calls automatically return a file path for JSON results over Pi’s output limit (50 KiB in Pi 1.10). Code Mode can process the whole value in JavaScript before applying its own output limit.
 
-In Pi, `debugger.events` returns a target identifier and the `path` to a live JSONL file. All subscriptions on the connection share this file. `debugger.onDetach` means the debugger detached from a target. If the connection breaks, Pi records `debugger.onDisconnect`. If Pi can’t write an event or disconnection to the file, the next subscription reports the error and later ones use a new file. Reconnecting doesn’t restore subscriptions or replay events.
+In Pi, `debugger.events` returns a target identifier and the `path` to a live JSONL file. `accessRemainingMs` is the number of milliseconds left when the extension prepared the reply. `null` means no time limit. If the field is missing (older extension), the limit is unknown. Access can end earlier.
 
-When a run ends or you cancel it, Browser closes the connection and deletes its result and event files. This happens before manual or end-of-run compaction. Debugger settings and child sessions may not survive detachment. Automatic compaction between turns in the same run keeps the connection and files. If Pi starts another run to retry or continue, it connects again on demand. This doesn’t delete conversation history, job logs or separate files Pi’s Code Mode saves for displayed images and long text output.
+All subscriptions on the connection share this file. `debugger.onDetach` means the debugger detached from a target. If the connection breaks or closes for a retry, Pi records `debugger.onDisconnect`. If Pi can’t write an event or disconnection to the file, the next subscription reports the error and later ones use a new file. Reconnecting doesn’t restore subscriptions or replay events.
+
+Browser closes the connection when a run ends or you cancel it, and before an automatic retry or end-of-run compaction. Debugger settings and child sessions may not survive detachment. Result and event files last through automatic retries. Pi deletes them when the run finishes or you cancel it. After a retry, Pi connects again on demand, but recording stays stopped until the next `debugger.events` call. Automatic compaction between turns keeps the connection and files. Deleting these files doesn’t delete conversation history, job logs or separate files Pi’s Code Mode saves for displayed images and long text output.
 
 Pi runs extension callbacks in load order. If you load extensions individually, put Browser before Agents and Jobs. Otherwise, in print and JSON modes, Browser can keep recording events while Pi waits for subagents.
 

@@ -1,3 +1,4 @@
+import { latest } from './lib/turn.ts';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { truncateTail } from '@earendil-works/pi-coding-agent';
 import type { Scenario } from 'pi-extcheck';
@@ -31,12 +32,12 @@ read -r <&3`,
   model({ turn, messages }, t) {
     if (turn === 1) return t.call('job_run', { command: 'exec bash writer', label: 'Batch scan' });
     if (turn === 2) {
-      id = JSON.parse(messages.at(-1).content[0].text).id;
+      id = JSON.parse(latest(messages).content[0].text).id;
       t.check(id?.startsWith('job_'), 'job receipt');
       return t.reply('Started.');
     }
     if (turn === 3) return t.call('wait', { completionOf: id, timeout_ms: 0 });
-    const { event, results: [job] } = JSON.parse(messages.at(-1).content[0].text);
+    const { event, results: [job] } = JSON.parse(latest(messages).content[0].text);
     t.check(turn === 4 && event === 'ready', 'wait returned a terminal result');
     t.check(job.id === id && job.state === 'finished' && job.reason === 'cancelled' &&
       job.signal === 'SIGKILL' && job.exitCode === null, 'confirmed stop killed the writer');

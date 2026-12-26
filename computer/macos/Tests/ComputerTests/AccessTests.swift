@@ -161,6 +161,21 @@ private final class Peer: @unchecked Sendable {
 
     private func exists(_ url: URL) -> Bool { FileManager.default.fileExists(atPath: url.path) }
 
+    func testMenuShowsFixedLocalDeadlineOnlyWhileOn() {
+        let access = makeAccess()
+        defer { access.stop("Off") }
+        let tomorrow = Calendar.current.date(byAdding: .day, value: 1, to: Date())!
+        access.enable(until: tomorrow)
+        XCTAssertEqual(access.menuStatus, "On until \(tomorrow.formatted(date: .abbreviated, time: .standard))")
+        XCTAssertTrue(access.status.hasSuffix(" left"))
+        access.stop("Screen locked", keep: true)
+        XCTAssertEqual(access.menuStatus, "Paused · Screen locked")
+        access.stop("Off")
+        XCTAssertEqual(access.menuStatus, "Off")
+        access.enable(until: nil)
+        XCTAssertEqual(access.menuStatus, "On until you turn it off")
+    }
+
     func testOffHasNoSocketOrState() {
         let access = makeAccess()
         access.open()
@@ -576,6 +591,16 @@ private final class Peer: @unchecked Sendable {
         XCTAssertEqual(sessions[0].released, 1)
         let end = try await peer.next()
         XCTAssertNil(end)
+    }
+
+    func testClientReportsSessionDeadline() throws {
+        let until = Date(timeIntervalSinceNow: 60)
+        let client = Lease(parent: Lease(until: until))
+        let before = Int(until.timeIntervalSinceNow * 1000)
+        let remaining = try XCTUnwrap(client.accessRemainingMs as? Int)
+        XCTAssertLessThanOrEqual(remaining, before)
+        XCTAssertGreaterThanOrEqual(remaining, Int(until.timeIntervalSinceNow * 1000))
+        XCTAssertTrue(Lease(parent: Lease()).accessRemainingMs is NSNull)
     }
 
     func testExpiryWithoutTraffic() async throws {

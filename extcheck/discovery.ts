@@ -1,3 +1,4 @@
+import { latest } from './lib/turn.ts';
 import { deepStrictEqual } from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { contentText } from '@earendil-works/pi-ai';
@@ -24,15 +25,18 @@ export default {
       });`),
   }),
   model({ agent, messages }, t) {
-    const last = messages.at(-1), text = contentText(last.content);
+    const last = latest(messages), text = contentText(last.content);
     if (last.role === 'user') {
       if (!agent) return t.call('job_run', { code: `
+        const pool = await tools.processes();
         const agent = await tools.agent_run({ subagent_type: 'general-purpose', prompt: 'Delegate', description: 'Delegate', notify: false });
+        if (pool.depth !== 0 || pool.freeSlots !== 10 || agent.depth !== 1 || agent.freeSlots !== 9) throw Error('job capacity');
         return (await tools.wait({ completionOf: agent.id })).results[0].result;` });
       if (text === 'Inspect') return 'Checked';
       return t.call('agent_run', { subagent_type: 'general-purpose', prompt: 'Inspect', description: 'Inspect', notify: false });
     }
     const data = JSON.parse(text);
+    if (last.toolName === 'agent_run') t.check(data.depth === 2 && data.freeSlots === 8, 'wrong worker depth or count');
     if (last.toolName !== 'wait') return t.call('wait', { completionOf: data.id });
     const [row] = data.results;
     if (agent) return row.result;

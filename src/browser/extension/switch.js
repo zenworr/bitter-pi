@@ -121,11 +121,20 @@ function schedule() {
   if (!valid(until)) return stop();
   if (until !== -1) timer = setTimeout(schedule, Math.min(60000, until - Date.now()));
 }
+function indicateOn() {
+  if (until === -1) return indicate('On until you turn it off');
+  const end = new Date(until);
+  const dateStyle = end.toDateString() === new Date().toDateString() ? undefined : 'medium';
+  indicate(`On until ${end.toLocaleString(undefined, { dateStyle, timeStyle: 'medium' })}`);
+}
 function connect(deadline) {
   if (!valid(deadline)) return stop();
   until = deadline;
   schedule();
-  if (port) return;
+  if (port) {
+    if (status === 'on') indicateOn();
+    return;
+  }
   status = 'connecting';
   indicate('Connecting…');
   const p = (port = chrome.runtime.connectNative('org.bitter_browser.host'));
@@ -141,7 +150,7 @@ function connect(deadline) {
       status = 'on';
       canDisconnect = m.disconnect === true;
       changed();
-      return indicate('On');
+      return indicateOn();
     }
     if (status !== 'on' || !Array.isArray(m)) return stop('error');
     const [channel, request] = m;
@@ -174,7 +183,10 @@ function connect(deadline) {
     const { id } = request;
     const finish = begin(client, request.method);
     try {
-      const result = await run(request, client);
+      let result = await run(request, client);
+      if (request.method === 'debugger.events') {
+        result = { ...result, accessRemainingMs: until === -1 ? null : until - Date.now() };
+      }
       client.post({ id, result: result ?? null });
     } catch (e) {
       client.post({ id, error: { message: String(e.message || e) } });

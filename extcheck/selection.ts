@@ -1,3 +1,4 @@
+import { latest } from './lib/turn.ts';
 import { deepStrictEqual } from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { contentText } from '@earendil-works/pi-ai';
@@ -76,7 +77,7 @@ export default {
     extensions: ['builtin:codemode', 'lib/system-tools.ts'],
   },
   model(request, t) {
-    const last = request.messages.at(-1), text = contentText(last.content);
+    const last = latest(request.messages), text = contentText(last.content);
     if (request.agent) {
       children++;
       inspect(request, t);

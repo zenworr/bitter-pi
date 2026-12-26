@@ -14,7 +14,7 @@ function delegate(prompt: string, notify: boolean) {
 
 // Sessions share this provider. Route by transcript, never by the order requests arrive.
 function reply({ messages }: TranscriptContext) {
-  const last = messages.findLast(m => m.role !== 'system');
+  const last = messages.findLast(m => m.role !== 'system' && !(m.role === 'user' && contentText(m.content).startsWith('[Pi] Depth ')));
   if (!last || last.role === 'assistant') throw Error('Expected a task or tool result');
   const text = contentText(last.content).trim();
   if (last.role === 'toolResult') {

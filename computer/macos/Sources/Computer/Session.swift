@@ -38,6 +38,7 @@ struct Failure: LocalizedError {
                 "capture": capture.capabilities(),
                 "input": input.capabilities(),
                 "accessibility": accessibility.capabilities(),
+                "accessRemainingMs": client.lease.accessRemainingMs,
             ] as [String: Any]
         case "capture":
             return try await capture.capture(params, lease: client.lease)

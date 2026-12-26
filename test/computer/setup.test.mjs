@@ -116,7 +116,7 @@ for (const close of ['early session_shutdown', 'session_shutdown', 'disposal', '
     const count = calls.length;
     await Promise.all([next.handler('', nextCtx), next.handler('uninstall', nextCtx)]);
     assert.equal(messages.length, 2);
-    for (const text of messages) assert.match(text, /still running/);
+    for (const text of messages) assert.equal(text, 'Bitter Computer setup is still running. Try the same command when it finishes.');
     assert.equal(calls.length, count);
 
     finish();

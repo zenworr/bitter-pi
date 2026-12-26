@@ -1,3 +1,4 @@
+import { latest } from './lib/turn.ts';
 import { deepStrictEqual } from 'node:assert';
 import { contentText } from '@earendil-works/pi-ai';
 import type { Scenario } from 'pi-extcheck';
@@ -20,7 +21,7 @@ export default {
   session: 'lib/branch.mjs', // The sibling branch has a committed key; this one starts empty.
   pi: { settings: { defaultTools: ['+codemode'] }, extensions: ['builtin:codemode'] },
   model({ messages, tools }, t) {
-    const last = messages.at(-1);
+    const last = latest(messages);
     // The request counter resets on restart, but committed tool results survive.
     const index = messages.filter(m => m.role === 'toolResult').length;
     if (last.role === 'toolResult') {

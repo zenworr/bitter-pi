@@ -326,6 +326,25 @@ test('fragmented UTF-8 replies preserve file bytes, byte thresholds and live eve
   for (const file of [log, image, path]) assert(!existsSync(file));
 });
 
+test('a failed save keeps a small result, omits a large one and never replays', async t => {
+  const { call, socket, cwd } = await transport(t, 'ping');
+  writeFileSync(`${cwd}/bitter-pi`, ''); // Nothing can be saved below a file.
+  const requests = [];
+  createInterface({ input: socket }).on('line', line => { requests.push(JSON.parse(line).method); });
+  const created = call('tabs.create', { file: true });
+  socket.write('{"id":2,"result":{"id":78434}}\n');
+  await assert.rejects(created, /^Error: The command returned a result, but Pi couldn’t save it\. Result: \{"id":78434\} .*(ENOTDIR|EEXIST)/);
+  const large = call('Runtime.evaluate');
+  socket.write(`{"id":3,"result":{"value":"${'x'.repeat(60000)}"}}\n`);
+  await assert.rejects(large, e => /returned a result.*too large to include\. .*(ENOTDIR|EEXIST)/.test(e.message) && e.message.length < 1000);
+  const received = once(socket, 'data');
+  const ping = call('ping');
+  await received;
+  socket.write('{"id":4,"result":"connected"}\n');
+  await ping;
+  assert.deepEqual(requests, ['tabs.create', 'Runtime.evaluate', 'ping']);
+});
+
 test('late and incomplete file replies never create storage', async (t) => {
   const { cwd, socket, call } = await transport(t, 'Runtime.enable');
   const waiting = call('Debugger.resume', { timeoutMs: 0 });

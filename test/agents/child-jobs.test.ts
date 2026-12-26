@@ -168,7 +168,7 @@ posix('stops only jobs of the explicitly cancelled invocation, not its previous 
   const first=await runAgent(parent, launch().arguments);
   expect(first).toMatchObject({result:'launched',invocation:1});
   const second=await start(parent,{resume:first.id,description:'continue',prompt:'more'});
-  expect(second).toEqual({id:first.id,invocation:2});
+  expect(second).toMatchObject({id:first.id,invocation:2});
   await started.promise;
   const rows=listing(await execute(parent,'processes')).filter(r=>r.kind==='bash');
   for (const [i,id] of ids.entries()) expect(rows.find(r=>r.id===id)).toMatchObject({parentId:first.id,parentInvocation:i+1});

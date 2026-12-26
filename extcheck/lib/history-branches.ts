@@ -1,3 +1,4 @@
+import { isInput } from './turn.ts';
 // Switch between two branches of a long conversation. Each visit exports it twice within a run,
 // then twice more after another prompt. Only the calls are timed, not the check of their rows.
 import { deepStrictEqual } from 'node:assert/strict';
@@ -48,6 +49,7 @@ export function historyBranches(options: Options): Scenario {
     ...options,
     pi: { extensions: ['lib/branch-command.ts'], settings: { cacheWarming: 'off', compaction: { enabled: false } } },
     model({ messages }, t) {
+      messages = messages.filter(isInput);
       const m = messages.at(-1);
       const calls = messages.length - 1 - messages.findLastIndex(m => m.role === 'user');
       if (m.role === 'toolResult') {

@@ -56,6 +56,65 @@ test('targeted and wildcard readers compete in arrival order; closing rejects ev
   assert.equal(moves.size, 0);
 });
 
+test('steering interrupts only the blocking direct selection, even with a shared call ID', async t => {
+  const { hub, tools, ctx, sm, emit } = fixture(t);
+  const box = hub.root.box, line = { id: 'target' };
+  hub.jobs = { target: () => ({ controlled: true, line, view: () => ({ id: line.id }) }) };
+  ctx.hasPendingMessages = () => true;
+  await emit('agent_start');
+  const direct = { completionOf: line.id }, nested = { completionOf: line.id };
+  const run = input => tools.wait.execute('/1', input);
+  sm.getLeafEntry = () => ({ type: 'message', id: 'batch', message: { role: 'assistant', content: [
+    { type: 'toolCall', id: '/1', name: 'wait' }, { type: 'toolCall', id: '', name: 'codemode' }, { type: 'toolCall', id: 'next', name: 'wait' },
+  ] } });
+  await emit('tool_execution_start', { toolCallId: '/1' });
+  const interrupted = assert.rejects(run(direct), /steering/);
+  await emit('tool_execution_start', { toolCallId: '' });
+  await emit('tool_execution_start', { toolCallId: '/1', parentToolCallId: '' });
+  const script = run(nested);
+  await emit('input', { streamingBehavior: 'steer', source: 'interactive' });
+  await interrupted;
+  assert.equal(box.interruptible.size, 0);
+  assert.equal(line.listeners.size, 1);
+  // Already queued: no interruption if the call would return immediately.
+  const poll = { ...direct, timeout_ms: 0 };
+  const again = args => tools.wait.execute('next', args);
+  await emit('tool_execution_start', { toolCallId: 'next' });
+  assert.equal((await again(poll)).structuredContent.event, 'timeout');
+  await assert.rejects(again(direct), /steering/);
+  line.done = true;
+  for (const update of line.listeners) update(line);
+  for (const ready of [await script, await again(direct)]) assert.equal(ready.structuredContent.event, 'ready');
+  assert.equal(line.listeners.size, 0);
+  assert.equal(hub.moves.size, 0);
+});
+
+test('idle notices wait for questions and unrelated custom dialogs, not passive progress views', async t => {
+  const { hub, ctx, pi, emit } = fixture(t);
+  ctx.isIdle = () => true;
+  ctx.hasPendingMessages = () => false;
+  const sent = [];
+  pi.sendMessage = message => sent.push(message);
+  await emit('ui_prompt_start', { kind: 'confirm' });
+  hub.root.box.post({ id: 'peer' }, { input: 'ready' });
+  await tick();
+  assert.equal(sent.length, 0);
+  await emit('ui_prompt_end', { kind: 'confirm' });
+  await emit('ui_prompt_start', { kind: 'custom' });
+  await tick();
+  assert.equal(sent.length, 0);
+  await emit('ui_prompt_end', { kind: 'custom' });
+  hub.delivery.monitor(true);
+  await emit('ui_prompt_start', { kind: 'custom' });
+  hub.delivery.monitor(false); // The Jobs stop prompt is inline.
+  await tick();
+  assert.equal(sent.length, 0);
+  hub.delivery.monitor(true);
+  await tick();
+  assert.equal(sent.length, 1);
+  assert.equal(JSON.parse(sent[0].content).input, 'ready');
+});
+
 test('visible root inbox transitions follow consumption and navigation, not letter counts', async t => {
   const { hub, sm, emit, tools } = fixture(t);
   const box = hub.root.box, events = [];
@@ -173,6 +232,7 @@ test('both wait outcome schemas expose termination and log failures', t => {
   const { results, message } = fixture(t).tools.wait.outputSchema.properties;
   for (const row of [results.items, message.properties.completion]) {
     assert.equal(row.properties.outputFileError.type, 'string');
+    assert.equal(row.properties.stopReason.type, 'string');
     assert.deepEqual(row.properties.signal.anyOf.map(s => s.type), ['string', 'null']);
     assert(!row.required.includes('outputFileError') && !row.required.includes('signal'));
   }
@@ -196,8 +256,9 @@ test('large wait batches preserve JSON normalization, duplicates, isolation and 
   const over = await call(['a','b']);
   assert.equal(over.text.truncated, true);
   assert.equal(over.text.results[0].output, undefined);
-  Object.assign(b, { state: 'stopped', settling: true, completedAt: 123 });
+  Object.assign(b, { state: 'stopped', stopReason: 'user', settling: true, completedAt: 123 });
   const repeated = await call(['b','a','b']);
+  assert.equal(repeated.text.results[0].stopReason, 'user');
   assert.equal(repeated.text.results[0].settling, true);
   assert.equal(repeated.text.results[0].completedAt, 123);
   repeated.full.results[0].usage.cost.total = 1;
@@ -257,7 +318,7 @@ test('concurrent completions check a divergent leaf once, without masking a veto
 
 test('opaque IDs with slashes are not parents: use Pi nested-call events for history and process anchors', async t => {
   const { hub, sm, pi, ctx, tools, emit } = fixture(t);
-  registerHistory(pi, ctx, { current: async owner => ({ path: owner || 'direct', count: owner.length }) });
+  registerHistory(pi, ctx, { current: async () => ({ path: 'shared', count: 3 }) });
   sm.getLeafEntry = () => ({ type: 'message', id: 'request', message: { role: 'assistant', content: [{ type: 'toolCall', id: 'a/b' }] } });
   sm.getLeafId = () => 'later';
   await emit('tool_execution_start', { toolCallId: 'a/b' });
@@ -268,7 +329,7 @@ test('opaque IDs with slashes are not parents: use Pi nested-call events for his
   assert.equal(hub.position('a/1'), 'later');
   const result = await tools.history.execute('a/b/1', nested.input);
   assert.deepEqual(result.content, []);
-  assert.deepEqual(result.structuredContent, { path: 'a/b', count: 'a/b'.length });
+  assert.deepEqual(result.structuredContent, { path: 'shared', count: 3 });
   await emit('tool_execution_end', nested);
   assert.equal(hub.position('a/b/1'), 'later');
   await emit('turn_start');
@@ -284,7 +345,7 @@ test('opaque IDs with slashes are not parents: use Pi nested-call events for his
   await emit('tool_execution_end', nested);
   for (const id of ['a/1', 'a/b/1']) {
     const direct = await tools.history.execute(id, {});
-    assert.equal(JSON.parse(direct.content[0].text).path, 'direct');
+    assert.deepEqual(JSON.parse(direct.content[0].text), result.structuredContent);
   }
 });
 

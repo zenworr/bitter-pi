@@ -142,6 +142,20 @@ test('peer count includes an unterminated last row but not an empty file', (t) =
   assert.equal(JSON.parse(readFileSync(path, 'utf8')).local, meta.local);
 });
 
+test('Claude message cwd overrides the session directory without changing the fallback', t => {
+  const { roots, view } = fixture(t);
+  writeFileSync(join(roots.claude, 'chat.jsonl'), lines(
+    { type: 'queue-operation', cwd: '/initial' },
+    { type: 'user', cwd: '/other', message: { role: 'user', content: 'changed' } },
+    { type: 'assistant', message: { role: 'assistant', content: 'missing' } },
+    { type: 'user', cwd: '', message: { role: 'user', content: 'empty' } },
+  ));
+  for (const session of [undefined, 'local:claude:chat']) {
+    const rows = view(session).rows.filter(r => r.source === 'claude');
+    assert.deepEqual(rows.map(r => r.cwd), ['/other', '/initial', '/initial']);
+  }
+});
+
 test('Claude agent records after a preamble stay out of prose and tool details', (t) => {
   const { roots, view } = fixture(t);
   const sessionId = 'mixed';
@@ -175,11 +189,11 @@ test('stale indexes invalidate unchanged sources; peer replacement never enters 
   writeFileSync(file, lines(header, user, system));
   const before = view();
   const inode = statSync(local).ino;
-  // Version 9 ignored host-qualified exclusions. Its stamps and byte ranges can still match.
+  // Version 12 lost per-message Claude directories. Its stamps and byte ranges can still match.
   for (const name of ['local', 'global']) {
     const path = join(roots.cache, name + '.jsonl.meta');
     const meta = JSON.parse(readFileSync(path, 'utf8'));
-    writeFileSync(path, JSON.stringify({ ...meta, version: 9 }));
+    writeFileSync(path, JSON.stringify({ ...meta, version: 12 }));
   }
   const after = view();
   assert.notEqual(statSync(local).ino, inode);

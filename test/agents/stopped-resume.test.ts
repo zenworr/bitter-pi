@@ -98,6 +98,8 @@ it('reopens a stopped child at the final tool leaf and attempts every late charg
     reply(fauxToolCall('blocking_tool', {}), { stopReason: 'toolUse' }),
     ctx => reply(toolResults(ctx, 'blocking_tool').join('')),
   ]);
+  const notify = vi.spyOn(parent.extensionRunner.createContext().ui, 'notify');
+  onTestFinished(() => notify.mockRestore());
   const id = await start();
   const signal = await entered.promise;
   const ref={id};
@@ -134,7 +136,8 @@ it('reopens a stopped child at the final tool leaf and attempts every late charg
   const saved = await restart();
   // Reopen must work via a current checkpoint, not a relaxed branch check.
   expect.soft(saved.sessionLeaf).toBe(SessionManager.open(saved.sessionFile!).getLeafId());
-  expect(saved.error).toContain('usage write uncertain');
+  expect(saved.error).toBeUndefined();
+  expect(notify).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('usage write uncertain'), 'warning');
   const total = { totalTokens: usage!.totalTokens + 130, cost: { total: usage!.cost.total + 130 } };
   expect(await read(id, 0)).toMatchObject({ id, state: 'stopped', saved: true, stopReason: 'caller',
     usage: total, ownUsage: total });

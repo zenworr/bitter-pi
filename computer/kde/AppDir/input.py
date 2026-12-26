@@ -58,6 +58,7 @@ class Input:
             self.owner = owner
             submitted, sending = 0, False
             try:
+                await check()
                 # Reject a malformed or outdated batch before sending any of it.
                 for step in self.prepare(**params):
                     for item in step:

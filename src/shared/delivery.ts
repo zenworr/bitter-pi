@@ -32,9 +32,7 @@ export function delivery(pi: ExtensionAPI, inbox: () => Inbox | undefined, root?
     paused = false,
     cut = false,
     failed = false;
-  let steering = 0,
-    dialogs = 0,
-    tools = 0;
+  let steering = 0, tools = 0, dialogs = 0, watching = false;
   let scheduled: NodeJS.Immediate | undefined;
   const dispatch = 'bitter-process-idle';
   let waiting = false;
@@ -89,9 +87,16 @@ export function delivery(pi: ExtensionAPI, inbox: () => Inbox | undefined, root?
     draft = undefined;
     paused = true;
   }
+  // Pi reports only the outermost prompt. Exempt our viewers only while
+  // focused: a question can open on top, or inline in the Jobs view.
+  function monitor(open: boolean) {
+    watching = open;
+    if (open) schedule();
+  }
   function idle() {
     scheduled = undefined;
-    if (!root || busy || paused || dialogs || draft || !inbox()?.first()) return;
+    if (!root || busy || paused || draft || !inbox()?.first()) return;
+    if (dialogs > (watching ? 1 : 0)) return;
     const { ctx } = root;
     if (!ctx.isIdle()) {
       if (!waiting && pi.getCommands?.().some(c => c.source === 'extension' && c.name === dispatch)) {
@@ -149,12 +154,14 @@ export function delivery(pi: ExtensionAPI, inbox: () => Inbox | undefined, root?
     pi.on('session_compact', schedule);
     pi.on('session_compact_failed', schedule);
     pi.on('input', (e, ctx) => {
+      // Alt+Up can withdraw a correction before a later follow-up is queued.
+      if (steering && !ctx.hasPendingMessages()) steering = 0;
       if (e.source === 'extension' || e.streamingBehavior !== 'steer') return;
       // input runs before Pi accepts steering. Follow-ups share the pending flag.
       setImmediate(() => {
         if (!busy || !ctx.hasPendingMessages()) return;
         steering++;
-        for (const interrupt of box.bare) interrupt();
+        for (const interrupt of box.interruptible) interrupt();
       });
     });
   }
@@ -208,5 +215,5 @@ export function delivery(pi: ExtensionAPI, inbox: () => Inbox | undefined, root?
     schedule();
   });
   pi.on('session_shutdown', reset);
-  return { propose, schedule, reset };
+  return { propose, schedule, reset, monitor };
 }

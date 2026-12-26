@@ -2,7 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 
 /** @import { Doc, Row, Part } from './types.ts' */
 /** @typedef {{id: string; directory: string | null; title: string | null; parent_id: string | null}} Session */
-/** @typedef {{id: string; role: string; parentId: string | null; created: number}} Message */
+/** @typedef {{id: string; role: string; parentId: string | null; created: number; errorName: string | null}} Message */
 
 // Consume each rows iterator before advancing sessions: all reads share one snapshot.
 /** @param {string} path @param {string} [target] @returns {Generator<Doc>} */
@@ -14,6 +14,7 @@ export function* sessions(path, target) {
     const list = db.prepare(`SELECT id, directory, title, parent_id
       FROM session ${full ? 'WHERE id = ?' : ''} ORDER BY time_created, id`);
     const messages = db.prepare(`SELECT id, data ->> '$.role' AS role,
+      data ->> '$.error.name' AS errorName,
       coalesce(data ->> '$.parentID', data ->> '$.parent_id') AS parentId,
       coalesce(data ->> '$.time.created', time_created) AS created
       FROM message WHERE session_id = ? AND json_type(data, '$.summary') IS NOT 'true'
@@ -36,9 +37,10 @@ export function* sessions(path, target) {
 
 /** @param {Iterable<Message>} messages @param {import('node:sqlite').StatementSync} parts @returns {Generator<Row>} */
 function* rows(messages, parts) {
-  for (const { id, role, parentId, created } of messages) {
+  for (const { id, role, parentId, created, errorName } of messages) {
     if (role !== 'user' && role !== 'assistant') continue;
     const meta = { timestamp: new Date(created).toISOString(), ...(parentId && { parentId }) };
+    const aborted = role === 'assistant' && errorName === 'MessageAbortedError';
     let first = true;
     for (const part of /** @type {Iterable<{id: string; data: string}>} */ (parts.iterate(id))) {
       /** @type {Part} */
@@ -46,7 +48,7 @@ function* rows(messages, parts) {
       if (p.synthetic || p.ignored) continue;
       if (p.type === 'text') {
         if (typeof p.text !== 'string' || !p.text.trim()) continue;
-        yield { id: first ? id : part.id, ...meta, role, text: p.text };
+        yield { id: first ? id : part.id, ...meta, role, text: p.text, ...(aborted && { stopReason: 'aborted' }) };
         first = false;
         continue;
       }

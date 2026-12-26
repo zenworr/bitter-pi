@@ -17,11 +17,13 @@ import { delivery } from './delivery.ts';
 import { onDispose } from './session-close.ts';
 import { wait, type Target } from './wait.ts';
 import type { Lineage } from './children.ts';
+import type { Work } from './meter.ts';
 import type { Agents } from '../agents/agents.ts';
 import { processCard } from './cards.ts';
 import { transcriptCard } from './activity.ts';
 
 type Jobs = {
+  readonly live: number;
   expectsNotice(): boolean;
   target(id: string, who: Lineage): Target | undefined;
   rows(who: Lineage): Iterable<object>;
@@ -39,6 +41,7 @@ const outcome = {
   limit: Type.Optional(Type.Literal('time')),
   error: Type.Optional(Type.String()),
   reason: Type.Optional(Type.String()),
+  stopReason: Type.Optional(Type.String()),
   output: Type.Optional(Type.String()),
   outputFile: Type.Optional(Type.String()),
   outputFileError: Type.Optional(Type.String()),
@@ -77,8 +80,8 @@ function reply(r: Awaited<ReturnType<typeof wait>>) {
     bytes += Buffer.byteLength(JSON.stringify(row)) + 1;
     if (bytes <= DEFAULT_MAX_BYTES - 64) continue;
     const states = results.map(row => {
-      const { id, state, reason, exitCode, invocation, settling, completedAt } = row as Record<string, unknown>;
-      return { id, state, reason, exitCode, invocation, settling, completedAt: settling ? completedAt : undefined };
+      const { id, state, reason, stopReason, exitCode, invocation, settling, completedAt } = row as Record<string, unknown>;
+      return { id, state, reason, stopReason, exitCode, invocation, settling, completedAt: settling ? completedAt : undefined };
     });
     const { event } = r;
     let text = JSON.stringify({ event, results: states, truncated: true });
@@ -185,6 +188,7 @@ export class Processes {
     });
     pi.on('agent_end', () => { this.outer = undefined; });
     pi.on('agent_settled', () => this.files.reset());
+    const offWork = this.provideWork(pi, ctx, () => this.root);
     const release = onDispose(pi, id, () => {
       this.root.done = true; // Direct SDK disposal skips the shutdown drain.
       void close().catch(console.error);
@@ -192,6 +196,7 @@ export class Processes {
     const close = async () => {
       if (this.closed) return;
       this.closed = true;
+      offWork?.();
       release();
       listener?.close();
       this.delivery.reset();
@@ -200,6 +205,18 @@ export class Processes {
       await this.files.reset();
     };
     pi.on('session_shutdown', close);
+  }
+  provideWork(pi: ExtensionAPI, ctx: ExtensionContext, current: () => Lineage) {
+    const read: Work = () => {
+      const self = current();
+      if (this.closed || self.away || self.done || self.cancelled || this.moved()) return;
+      const { agents = 0, queued = 0 } = this.agents?.counts(self) ?? {};
+      return { jobs: this.jobs?.live ?? 0, agents, queued };
+    };
+    return pi.events.on('bitter-pi:processes:work', data => {
+      const request = data as { manager?: unknown; accept?: unknown } | undefined;
+      if (request?.manager === ctx.sessionManager && typeof request.accept === 'function') request.accept(read);
+    });
   }
   private branchAnchors(ctx: ExtensionContext, entries?: SessionEntry[]) {
     const needed = new Set(this.agents?.anchors());
@@ -275,16 +292,20 @@ export class Processes {
         name: 'processes',
         label: 'Processes',
         description:
-          'List live peers and work you control on this branch. Returns your ID (self), a read-only JSONL path and row count. Each row, including yours, has id, parentId, state and accepts ("message", "stdin" or false). ' +
+          'List live peers and work you control on this branch. Returns your ID (self), a read-only JSONL path and row count. With Agents: freeSlots, slotLimit, your depth and maxDepth. Each row, including yours, has id, parentId, state and accepts ("message", "stdin" or false). ' +
           (this.socket ? 'The session row includes a Unix socket path (socket) accepting one JSON line {from, input} per connection. ' : '') +
           'Controlled work includes results, log paths and usage where available. ownUsage excludes delegates; usage includes them. File expires at run end.',
         parameters: ours(Type.Object({}, strict)),
-        outputSchema: Type.Object({ self: id, path: id, count: Type.Integer() }),
+        outputSchema: Type.Object({
+          self: id, path: id, count: Type.Integer(),
+          freeSlots: Type.Optional(Type.Integer()), slotLimit: Type.Optional(Type.Integer()),
+          depth: Type.Optional(Type.Integer()), maxDepth: Type.Optional(Type.Integer()),
+        }),
         annotations: { readOnlyHint: true },
         async execute(_, _args, signal) {
           const who = caller();
           const file = await files.write(hub.rows(who), signal);
-          return result({ self: who.id, ...file });
+          return result({ self: who.id, ...file, ...hub.agents?.capacity(who) });
         },
       }),
       defineTool({
@@ -379,10 +400,13 @@ export class Processes {
             )
           ),
         }),
-        async execute(_, args, signal) {
+        async execute(call, args, signal) {
           const who = caller();
           const pending = who === hub.root && !args.completionOf && who.box?.first(args.messageFrom);
-          const received = await wait(who, args, id => hub.lookup(id, who), hub.moves, signal);
+          // Only a model-issued wait can yield without discarding a script.
+          // Execution events preserve even empty parent IDs, unlike tool_call.
+          const direct = who === hub.root && hub.outer?.calls.has(call) && !hub.outer.nested?.has(call);
+          const received = await wait(who, args, id => hub.lookup(id, who), hub.moves, signal, direct);
           if (received.message?.input !== undefined && who === hub.root) {
             const sender = pending ? hub.senders.get(pending.source) : nameOf(hub.lookup(received.message.from, who));
             return result(received, sender);

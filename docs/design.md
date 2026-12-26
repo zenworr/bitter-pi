@@ -9,3 +9,5 @@ Bitter Pi takes its name from Rich Sutton’s [The Bitter Lesson](http://www.inc
 ## Why not just Bash?
 
 Bash can run a process in the background. It can’t, on its own, wake an idle Pi conversation when the process exits, route a message to a subagent or tell which branch of a conversation you’re on. Bitter Pi provides that integration and leaves file processing, filtering and scripting to existing tools.
+
+[The Bitter Pi philosophy](../PHILOSOPHY.md) explains which capabilities belong in an extension, what the model should know without asking and how we review those decisions.

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { errorMonitor, once } from 'node:events';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname, join, relative } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as sleep } from 'node:timers/promises';
 import test, { after } from 'node:test';
@@ -39,7 +39,7 @@ function load(name) {
   archive({ events, on(name, fn) { (handlers[name] ??= []).push(fn); }, registerTool(t) { tool = t; } });
   const ctx = { sessionManager: SessionManager.inMemory(home) };
   return {
-    exported,
+    ctx, exported,
     cache: join(home, name, 'pi-global-memory'),
     emit: event => Promise.all(handlers[event].map(fn => fn({}, {}))),
     execute: signal => tool.execute('call', {}, signal, undefined, ctx),
@@ -57,6 +57,26 @@ function locked(path) {
     throw error;
   }
 }
+
+test('relative XDG paths warn the user without changing Archive results or locations', async (t) => {
+  const { ctx, execute, cache } = load('relative');
+  t.after(() => Object.assign(process.env, roots));
+  const notices = [];
+  ctx.hasUI = true;
+  ctx.ui = { notify: (message, level) => notices.push({ message, level }) };
+  await execute();
+  assert.deepEqual(notices, []);
+  for (const key of ['XDG_CONFIG_HOME', 'XDG_CACHE_HOME'])
+    process.env[key] = relative(process.cwd(), process.env[key]);
+  const { content, structuredContent } = await execute();
+  assert.deepEqual(JSON.parse(content[0].text), structuredContent);
+  assert.equal(structuredContent.count, 0);
+  assert.equal(dirname(dirname(structuredContent.path)), join(process.env.XDG_CACHE_HOME, 'pi-global-memory'));
+  assert(existsSync(join(cache, 'local.jsonl')));
+  assert.deepEqual(notices.map(n => n.level), ['warning', 'warning']);
+  assert.match(notices[0].message, /XDG_CONFIG_HOME.*exclusions/);
+  assert.match(notices[1].message, /XDG_CACHE_HOME.*cached/);
+});
 
 for (const event of ['session_tree', 'agent_settled', 'session_shutdown']) {
   test(`${event} before the export directory exists expires the call without starting a worker`, async () => {

@@ -69,7 +69,7 @@ function setup(jobs: Job[] = [], mode: Context['mode'] = 'tui') {
   const app = {
     settings: config, profiles: vi.fn<() => Profile[]>(() => [...profiles(cwd, true).values()]),
     list: vi.fn(() => jobs), withSaved: (live: Job[]) => live, launch: vi.fn(), stop: vi.fn(() => true),
-    steer: vi.fn(() => true),
+    steer: vi.fn(() => true), monitor: vi.fn(),
   };
   const view = ui(pi, app);
   views.push(view);
@@ -272,10 +272,10 @@ describe('fleet', () => {
     expect(screen.setStatus).not.toHaveBeenCalled();
     expect(key('\x1b[B')).toEqual({ consume: true });
     expect(draw(20)[0]).toMatch(/● scout +4m 1s$/);
-    expect(draw(40)[0]).toMatch(/^● scout +2↻ +24⚙ +68k +32% +4m 1s$/);
-    expect(draw(60)[0]).toMatch(/scout +Very long.*2↻ +24⚙ +68k +32% +4m 1s$/);
-    expect(draw(80)[0]).toMatch(/scout +Very long task Very long.*2↻ +24⚙ +68k +32% +4m 1s$/);
-    expect(draw(130)[0]).toMatch(/scout +Very long.*2 turns +24 tools +68k tok +▰+·+ +32% ctx +4m 1s$/);
+    expect(draw(40)[0]).toMatch(/^● scout +Explore +68k +32% +4m 1s$/);
+    expect(draw(60)[0]).toMatch(/scout +Explore +Very long.*2↻ +24⚙ +68k +32% +4m 1s$/);
+    expect(draw(80)[0]).toMatch(/scout +Explore +Very long task Very long.*2↻ +24⚙ +68k +32% ctx +4m 1s$/);
+    expect(draw(130)[0]).toMatch(/scout +Explore +Very long.*2 turns +24 tools +68k tok +▰+·+ +32% ctx +4m 1s$/);
     expect(draw(80).slice(0, 3).map(l => l.indexOf('↻'))).toEqual(Array(3).fill(draw(80)[0].indexOf('↻')));
     expect(draw(160).at(-1)).toBe('  +4 running');
     for (let width = 0; width <= 180; width++) {
@@ -291,21 +291,46 @@ describe('fleet', () => {
     expect(draw(80)).toHaveLength(7);
   });
 
-  it('shows the time limit and counts only hidden running and queued agents as slots change', () => {
+  it('reserves the name and role before counters and keeps similar assignments distinguishable', () => {
+    const names = ['integration-linux', 'integration-macos'];
+    const tasks = names.map((handle, i) => job({ handle, type: 'general-purpose', description: i ? 'API changes' : 'UI changes' }));
+    const { refresh, roster } = setup(tasks);
+    refresh();
+    const draw = (width: number) => roster().render(width).map(stripTerminalSequences);
+    for (const width of [52, 60, 66, 92]) {
+      draw(width).forEach((row, i) => {
+        expect(row).toContain(names[i]);
+        expect(row).toContain('general-purpose');
+      });
+    }
+    for (const task of tasks) task.handle = 'Review';
+    refresh();
+    for (const width of [52, 60, 66]) {
+      expect(draw(width)[0]).toMatch(/Review +general-purpose +UI/);
+      expect(draw(width)[1]).toMatch(/Review +general-purpose +API/);
+    }
+    tasks[0].handle = 'General-purpose';
+    tasks[1].type = 'advisor';
+    refresh();
+    expect(draw(40)[0].match(/general-purpose/gi)).toHaveLength(1);
+    expect(draw(40)[1]).toMatch(/Review +advisor/);
+  });
+
+  it('shows elapsed time and counts only hidden running and queued agents as slots change', () => {
     vi.spyOn(Date, 'now').mockReturnValue(734_000);
     const jobs = Array.from({ length: 300 }, (_, i) => job({ startedAt: 0, handle: 'auth-review',
       description: 'Review authentication changes and session cookies', turns: 14, runTools: 37,
-      runTokens: 612000, contextPercent: 78, maxMinutes: 15, status: i < 10 ? 'running' : 'queued' }));
+      runTokens: 612000, contextPercent: 78, status: i < 10 ? 'running' : 'queued' }));
     const { refresh, roster, tui } = setup(jobs);
     tui.terminal.rows = 42;
     refresh();
     const draw = (width: number) => roster().render(width).map(stripTerminalSequences);
     for (const width of [80, 100]) {
-      expect(draw(width)[0]).toMatch(/Review authentica.*14↻ +37⚙ +612k +78% +12m 14s \/ 15m$/);
+      expect(draw(width)[0]).toMatch(/Review authentica.*14↻ +37⚙ +612k +78% ctx +12m 14s$/);
       expect(draw(width).at(-1)).toBe('  +3 running · 290 queued');
     }
     expect(draw(16)[0]).toMatch(/12m 14s$/);
-    expect(draw(130)[0]).toMatch(/14 turns +37 tools .*12m 14s \/ 15m$/);
+    expect(draw(130)[0]).toMatch(/14 turns +37 tools .*12m 14s$/);
     jobs[10].status = 'running'; // hidden, with no change to the overall count
     refresh();
     expect(draw(80).at(-1)).toBe('  +4 running · 289 queued');
@@ -333,7 +358,7 @@ describe('fleet', () => {
     expect(line).toContain(theme.fg('warning', ' 81%'));
     expect(critical).toContain(theme.fg('error', ' 94%'));
     expect(line).not.toContain('\x1b[31m');
-    expect(stripTerminalSequences(line)).toMatch(/探索🧭 +red line/);
+    expect(stripTerminalSequences(line)).toMatch(/探索🧭 +Explore +red line/);
     expect(stripTerminalSequences(queued)).toMatch(/^○ ↳ 子 任务 .*queued$/);
     expect(queued).not.toMatch(/private|turns|tools|0s/);
     expect(stripTerminalSequences(compact)).toMatch(/^● ↳ nested .*0s$/);
@@ -364,7 +389,7 @@ describe('fleet', () => {
     Object.assign(work, { turns: 8, runTools: 17, runTokens: 12000, contextPercent: 48.3 });
     clock.mockReturnValue(60_000);
     const minute = component.render(80);
-    expect(stripTerminalSequences(minute[0])).toMatch(/8↻ +17⚙ +12k +48% +1m 0s$/);
+    expect(stripTerminalSequences(minute[0])).toMatch(/8↻ +17⚙ +12k +48% ctx +1m 0s$/);
     for (const tool of ['grep', 'read', undefined, 'wait', undefined]) {
       work.lastTool = tool;
       refresh();
@@ -437,10 +462,10 @@ describe('fleet', () => {
   it('keeps rows compact in RPC and removes them entirely in off mode', () => {
     const { app, refresh, widgets } = setup([job(), job({ handle: 'helper', status: 'queued' })], 'rpc');
     refresh();
-    expect(widgets.get('subagents')).toEqual(['explore', 'helper queued']);
+    expect(widgets.get('subagents')).toEqual(['explore', 'helper · Explore · queued']);
     app.settings.widgetMode = 'all';
     refresh();
-    expect(widgets.get('subagents')).toEqual(['explore', 'helper queued']);
+    expect(widgets.get('subagents')).toEqual(['explore', 'helper · Explore · queued']);
     app.settings.widgetMode = 'off';
     refresh();
     expect(widgets.get('subagents')).toBeUndefined();
@@ -462,7 +487,7 @@ describe('fleet', () => {
     expect(screen.setWidget).toHaveBeenCalledOnce();
     work.handle = 'renamed';
     refresh();
-    expect(screen.setWidget).toHaveBeenLastCalledWith('subagents', ['renamed']);
+    expect(screen.setWidget).toHaveBeenLastCalledWith('subagents', ['renamed · Explore']);
     dispose();
     dispose();
     expect(screen.setWidget).toHaveBeenCalledTimes(3);
@@ -495,14 +520,15 @@ describe('fleet', () => {
     expect(key('\x1b[B')).toBeUndefined();
   });
 
-  it('never offers control of children or routes their private handles and IDs', async () => {
+  it('offers only Stop on nested runs and targets the selected invocation', async () => {
     const child = job({ id: 'child-id', handle: 'inner', owner: job() });
     const { app, dialogs: menu, hooks, screen } = setup([child]);
     app.profiles.mockReturnValue([{ name: 'child-id', description: 'collides', prompt: '' }]);
     await menu('1.', 'Stop');
-    expect(screen.select.mock.calls.at(-1)?.[1]).toEqual(['Conversation', 'Details & usage']);
+    expect(screen.select.mock.calls.at(-1)?.[1]).toEqual(['Conversation', 'Details & usage', 'Stop']);
     expect(hooks.input).toBeUndefined();
-    for (const fn of [app.launch, app.stop, app.steer]) expect(fn).not.toHaveBeenCalled();
+    expect(app.stop).toHaveBeenCalledWith(child);
+    for (const fn of [app.launch, app.steer]) expect(fn).not.toHaveBeenCalled();
   });
 
   it('offers isolated Message only during streaming and rechecks after both dialogs', async () => {
@@ -553,7 +579,7 @@ describe('fleet', () => {
     await menu('1.', 'Stop');
     expect(app.stop).not.toHaveBeenCalled();
     await menu('1.', 'Stop');
-    expect(app.stop).toHaveBeenCalledWith(live.id);
+    expect(app.stop).toHaveBeenCalledWith(live);
     live.status = 'completed';
     live.sessionFile = join(ctx.cwd, 'not-read.jsonl');
     screen.editor.mockResolvedValueOnce('next');

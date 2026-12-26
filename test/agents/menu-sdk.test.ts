@@ -102,6 +102,7 @@ it('never parks isolated steering on a cancelled queued resume; running steering
   const accepted = t.app().steer(queued, 'stale direct');
   await t.menu('1.', 'Stop');
   await queued.done;
+  expect(queued).toMatchObject({ status: 'stopped', stopReason: 'user', notify: false, notice: 'off' });
   busy.release();
   await blocker.done;
   const current = await t.launch('restart', { resume: first.id });
@@ -114,7 +115,7 @@ it('never parks isolated steering on a cancelled queued resume; running steering
   expect(offered.actions).toContain('Stop');
   expect(offered.editor).not.toHaveBeenCalled();
   expect(accepted).toBe(false);
-  expect(t.notify).toHaveBeenCalledExactlyOnceWith('Message sent');
+  expect(t.notify).toHaveBeenCalledExactlyOnceWith('Message sent to worker');
 });
 
 it('queues isolated input synchronously so immediate cancellation clears it before resume', async () => {

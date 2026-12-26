@@ -86,16 +86,29 @@ if (!process.permission) {
   // No response can complete until every occupied slot reaches the model.
   async function batch(kind, width, previous) {
     const prompts = Array.from({ length: width }, () => 'task-' + String(++calls).padStart(3, '0'));
+    const agent = session.getToolDefinition('agent_run');
+    // An explicitly supplied historical entry may predate the capacity contract.
+    const capacity = !process.argv[2] || scale || !!agent.outputSchema?.properties.freeSlots;
+    const invocation = previous ? 2 : 1;
     const arrivals = new Map(), gate = Promise.withResolvers();
     const timeout = setTimeout(() => { throw Error(`Only ${arrivals.size}/${width} reached faux`); }, scale ? 60000 : 10000);
     faux.setResponses(prompts.map(() => async (ctx, _opts, _, model) => {
       const at = now();
       assert.equal(model.provider, 'faux');
-      const history = ctx.messages.filter(m => m.role !== 'system').map(m => contentText(m.content));
-      const prompt = history.at(-1);
+      const history = ctx.messages.filter(m => m.role !== 'system').map(m => [m.role, contentText(m.content)]);
+      const prompt = history.at(capacity ? -2 : -1)[1];
       assert(prompts.includes(prompt) && !arrivals.has(prompt));
-      assert.deepEqual(history, previous ? [previous.prompt, previous.result, prompt] : [prompt]);
-      arrivals.set(prompt, at);
+      const expected = previous ? [...previous.history, ['assistant', previous.result]] : [];
+      expected.push(['user', prompt]);
+      if (capacity) {
+        // The gate holds all initial slots. More than one may have freed by queued startup.
+        const free = prompt === prompts[maxConcurrent] ? Number(/start, (\d+) of/.exec(history.at(-1)[1])?.[1])
+          : Math.max(0, maxConcurrent - width);
+        assert(free >= 0 && free < maxConcurrent);
+        expected.push(['user', `[Pi] Depth 1 of 2. At invocation ${invocation} start, ${free} of ${maxConcurrent} shared slots were free. Nested launches do not queue.`]);
+      }
+      assert.deepEqual(history, expected);
+      arrivals.set(prompt, { at, history });
       if (arrivals.size === Math.min(width, maxConcurrent)) gate.resolve();
       if (arrivals.size > maxConcurrent) {
         assert(sessionManager.getEntries().slice(before).some(isCharge),
@@ -104,20 +117,24 @@ if (!process.permission) {
       await gate.promise;
       return fauxAssistantMessage('ok:' + prompt);
     }));
-    const agent = session.getToolDefinition('agent_run');
     const before = sessionManager.getEntryCount(), start = now();
     const pending = prompts.map(prompt => agent.execute(prompt, { prompt, description: prompt,
       subagent_type: 'general-purpose', notify: false, resume: previous?.id },
       undefined, undefined, runner.createToolContext(prompt, undefined)));
     const sync = now();
-    const launched = (await Promise.all(pending)).map(r => r.structuredContent.id);
+    const receipts = (await Promise.all(pending)).map(r => r.structuredContent);
+    const launched = receipts.map(r => r.id);
     const { structuredContent: { results } } = await session.getToolDefinition('wait').execute('join', { completionOf: launched },
       undefined, undefined, runner.createToolContext('join'));
-    const end = now(), ready = Math.max(...arrivals.values());
+    const end = now(), times = Array.from(arrivals.values(), r => r.at), ready = Math.max(...times);
+    if (capacity) receipts.forEach((r, i) => assert.deepEqual(r, {
+      id: r.id, invocation, state: i < maxConcurrent ? 'running' : 'queued',
+      freeSlots: Math.max(0, maxConcurrent - i - 1), slotLimit: maxConcurrent, depth: 1, maxDepth: 2,
+    }));
     clearTimeout(timeout);
     const entries = sessionManager.getEntries().slice(before);
     const records = entries.filter(e => e.customType === 'subagents:record').length;
-    const row = { ms: end - start, sync: sync - start, firstFaux: Math.min(...arrivals.values()) - start,
+    const row = { ms: end - start, sync: sync - start, firstFaux: Math.min(...times) - start,
       toFaux: ready - start, tail: end - ready, records, tokens: 0, resultTokens: 0 };
     if (kind) samples[kind].push(row);
     const verified = results.map((d, i) => {
@@ -136,7 +153,7 @@ if (!process.permission) {
       row.resultTokens += d.usage.totalTokens;
       // Keep measuring even on an accounting regression; fail after printing the comparison.
       if (d.usage.totalTokens !== expected) mismatches.push({ prompt, expected, actual: d.usage.totalTokens });
-      return { prompt, file, id: d.id, result: d.result, usage };
+      return { history: arrivals.get(prompt).history, file, id: d.id, result: d.result, usage };
     });
     const totals = rows => rows.map(e => e.usage.totalTokens).sort((a, b) => a - b);
     assert.deepEqual(totals(entries.filter(isCharge)), totals(verified));

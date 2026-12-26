@@ -67,7 +67,7 @@ it('pairs queued cancellation and completion with synchronous busy snapshots', a
       .toMatchObject({event:'ready',results:[{state:'completed',result:'released'},{state:'completed',result:'received'}]});
     const sessionId = parent.sessionManager.getSessionId();
     const run = (phase: string, receipt: typeof a, state: string, busy = true) => ({
-      phase, data: { sessionId, ...receipt, parentId: sessionId, parentInvocation: undefined, state }, status: { busy, running: busy },
+      phase, data: { sessionId, id: receipt.id, invocation: receipt.invocation, parentId: sessionId, parentInvocation: undefined, state }, status: { busy, running: busy },
     });
     expect(events).toEqual([
       run('start', a, 'running'), run('start', b, 'queued'), run('start', c, 'queued'),
@@ -170,9 +170,9 @@ it('pairs isolated runs, failures and reload cancellation without replay or dupl
   await collect(parent, fresh.id);
   const next = await start(parent, { resume: fresh.id, prompt: 'again', description: 'again', notify: true });
   await collect(parent, fresh.id);
-  expect(next).toEqual({ id: fresh.id, invocation: 2 });
-  const phases = (receipt: typeof next, state: string) => [
-    { phase: 'start', data: { ...receipt, state: 'running' } }, { phase: 'end', data: { ...receipt, state } },
+  expect(next).toEqual({ ...fresh, invocation: 2 });
+  const phases = ({ id, invocation }: typeof next, state: string) => [
+    { phase: 'start', data: { id, invocation, state: 'running' } }, { phase: 'end', data: { id, invocation, state } },
   ];
   const idle = { phase: 'idle', status: { busy: false, running: false } };
   expect(events).toMatchObject([

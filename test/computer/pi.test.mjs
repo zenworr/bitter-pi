@@ -546,6 +546,19 @@ test('failed connections do not add disconnects before the first subscription', 
   assert.deepEqual(JSON.parse(readFileSync(log.path)), focused);
 });
 
+test('a failed save keeps the submitted count or view, omits large results and never replays', async t => {
+  const { call, requests, cwd } = await client(t, desktop);
+  fs.writeFileSync(`${cwd}/bitter-pi`, ''); // Nothing can be saved below a file.
+  for (const [method, text] of [
+    ['input', 'Result: {"submitted":1} '],
+    ['capture', `Result: ${JSON.stringify({ mimeType: 'image/png', view })} `],
+    ['atspi.tree', 'The result was too large to include. '],
+  ]) await assert.rejects(call(method, { file: true }), e =>
+    e.message.startsWith('The request returned a result, but Pi couldn’t save it. ' + text) &&
+    /ENOTDIR|EEXIST/.test(e.message) && e.message.length < 1000);
+  assert.deepEqual(requests.map(r => r.method), ['input', 'capture', 'atspi.tree']);
+});
+
 function failEventWrites(t) {
   const { writeFileSync } = fs;
   const fail = t.mock.method(fs, 'writeFileSync', (fd, data, options) => {

@@ -12,6 +12,12 @@ final class Lease: @unchecked Sendable {
         self.parent = parent
     }
 
+    /// Client leases inherit the sharing session’s deadline. JSON null means no deadline.
+    var accessRemainingMs: Any {
+        if let until { return max(0, Int(until.timeIntervalSinceNow * 1000)) }
+        return parent?.accessRemainingMs ?? NSNull()
+    }
+
     func close() {
         lock.withLock { open = false }
     }

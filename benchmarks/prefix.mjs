@@ -136,6 +136,7 @@ function check(rows, all) {
   assert.equal(rows.length, all ? 8 : 3);
   const { input: initial, ...envelope } = JSON.parse(rows[0].json);
   assert.deepEqual(initial.map(x => x.type ?? x.role), ['additional_tools', 'developer', 'user']);
+  assert.equal(initial[2].content[0].text, 'Check both samples, pass 1.');
   assert.equal(envelope.model, modelId);
   assert(envelope.prompt_cache_key);
   assert.equal(envelope.tools, undefined); // Declarations are in the measured input.
@@ -169,8 +170,8 @@ function check(rows, all) {
       assert.equal(input.length, shared + 1);
     } else {
       assert.equal(shared, previous.length, step);
-      assert.deepEqual(input.slice(shared).map(x => x.type), ['function_call', 'function_call_output']);
-      assert.equal(input.at(-1).output, `Sample ${step === 'read-beta' ? 'alpha' : 'beta'}: λ = 42\n`);
+      const path = step === 'read-beta' ? 'alpha' : 'beta';
+      checkCall(previous, input, read(i < 4 ? 1 : 2, path)[1], `Sample ${path}: λ = 42\n`, all);
     }
     const row = { jsonBytes: body.length, zstdBytes, inputBytes: Buffer.byteLength(JSON.stringify(input)),
       tools: names.length, inputItems: input.length, previousInputItems: previous.length,
@@ -181,16 +182,32 @@ function check(rows, all) {
   });
 }
 
-function checkCall(before, after, name, id, text) {
-  assert.deepEqual(after.slice(0, -2), before);
-  const [call, result] = after.slice(-2);
-  assert.equal(call.type, 'function_call');
-  assert.equal(call.name, name);
-  assert.equal(call.call_id, id);
-  assert.equal(result.type, 'function_call_output');
-  assert.equal(result.call_id, id);
-  assert.equal(result.output, text);
+// No usage in the SSE fixture. Only the duration and UTC clock vary between runs.
+function checkMeter(item, output) {
+  const text = item.content[0].text;
+  assert.deepEqual(item, { role: 'user', content: [{ type: 'input_text', text }] });
+  const tokens = output && Math.ceil(output.length / 4);
+  const cost = tokens >= 1000 ? `${Math.round(tokens / 100) / 10}k` : tokens;
+  const prefix = '[Pi] ctx ?/272k • ' + (output ? `tools +${cost}/` : '');
+  assert(text.startsWith(prefix), text);
+  const fields = text.slice(prefix.length).split(' • ');
+  assert.equal(fields.length, output ? 2 : 1);
+  if (output) assert.match(fields[0], /^\d+(?:ms|s|m\d+s)$/);
+  assert.match(fields.at(-1), /^(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d UTC$/);
 }
+
+function checkCall(before, after, call, output, metered) {
+  assert.equal(after.length, before.length + (metered ? 3 : 2));
+  assert(JSON.stringify(after.slice(0, before.length)) === JSON.stringify(before), 'changed request prefix');
+  assert.deepEqual(after[before.length], { ...call, status: 'completed' });
+  assert.deepEqual(after[before.length + 1], { type: 'function_call_output', call_id: call.call_id, output });
+  if (metered) checkMeter(after.at(-1), output);
+}
+
+// Exclude validated readings only to pair independent runs and isolate their byte cost.
+const isMeter = x => x.role === 'user' && x.content[0].text.startsWith('[Pi] ctx ');
+const traffic = input => input.filter(x => !isMeter(x));
+const meterBytes = input => input.filter(isMeter).reduce((n, item) => n + 1 + Buffer.byteLength(JSON.stringify(item)), 0);
 
 function tails(samples) {
   samples.sort((a, b) => a - b);
@@ -203,7 +220,7 @@ async function checkpoints(session, script, rows) {
   const paths = Array.from({ length: 12 }, (_, i) => `report${i}`);
   const durations = [], compactions = [], delays = [];
   let startCut, latest, previous, retained = [];
-  let requests = 0, jsonBytes = 0, zstdBytes = 0, maxRequestBytes = 0, checkpointBytes = 0;
+  let requests = 0, jsonBytes = 0, meterInputBytes = 0, zstdBytes = 0, maxRequestBytes = 0, checkpointBytes = 0;
   session.subscribe(event => {
     if (event.type === 'compaction_start') startCut = performance.now();
     if (event.type === 'compaction_end') {
@@ -224,8 +241,8 @@ async function checkpoints(session, script, rows) {
       .update(prompt).digest('base64') };
     const verification = `Batch ${round} verified.`;
     writeFileSync('verify', verification);
-    script.push(...paths.map(path => read(round, path)), ['request', { type: 'function_call', name: 'compact',
-      arguments: '{}', id: `fc_cut_${round}`, call_id: `call_cut_${round}` }], ['compact', item],
+    const cut = { type: 'function_call', name: 'compact', arguments: '{}', id: `fc_cut_${round}`, call_id: `call_cut_${round}` };
+    script.push(...paths.map(path => read(round, path)), ['request', cut], ['compact', item],
       read(round, 'verify'), message(round, verification));
 
     const start = performance.now();
@@ -250,6 +267,7 @@ async function checkpoints(session, script, rows) {
       zstdBytes += body.byteLength;
       maxRequestBytes = Math.max(maxRequestBytes, json.length);
       const { input } = JSON.parse(json);
+      meterInputBytes += meterBytes(input); // Every replay includes the item and its comma.
       checkTools(input, true);
       assert.match(input[1].content, /You can compact your working context/);
       return input;
@@ -258,23 +276,26 @@ async function checkpoints(session, script, rows) {
     assert.equal(inputs.length, paths.length + 1);
     const first = inputs[0];
     if (previous) {
-      assert.deepEqual(first.slice(0, -2), previous);
-      assert.equal(first.at(-2).role, 'assistant');
+      assert(JSON.stringify(first.slice(0, -3)) === JSON.stringify(previous), 'changed cycle prefix');
+      assert.equal(first.at(-3).role, 'assistant');
+      assert.equal(first.at(-3).content[0].text, `Batch ${round - 1} verified.`);
+      checkMeter(first.at(-2));
     } else assert.equal(first.length, 3);
     assert.equal(first.at(-1).content[0].text, prompt);
-    paths.forEach((path, i) => checkCall(inputs[i], inputs[i + 1], 'read', `call_${round}_${path}`, reports[i]));
-    assert.deepEqual(trigger, [...inputs.at(-1), { type: 'compaction_trigger' }]);
+    paths.forEach((path, i) => checkCall(inputs[i], inputs[i + 1], read(round, path)[1], reports[i], true));
+    assert(JSON.stringify(trigger) === JSON.stringify([...inputs.at(-1), { type: 'compaction_trigger' }]),
+      'compaction changed the chat prefix or trigger');
     retained = [...retained, first.at(-1)].slice(-2);
     const note = resume.at(-4);
     assert.equal(note.content[0].text, historyNote);
-    checkCall([...first.slice(0, 2), ...retained, item, note], resume.slice(0, -1), 'compact',
-      `call_cut_${round}`, 'Compaction requested at the end of this run.');
+    checkCall([...first.slice(0, 2), ...retained, item, note], resume.slice(0, -1), cut,
+      'Compaction requested at the end of this run.', false);
     assert.equal(resume.at(-1).content[0].text, 'Context compacted.');
-    checkCall(resume, done, 'read', `call_${round}_verify`, verification);
+    checkCall(resume, done, read(round, 'verify')[1], verification, true);
     previous = done;
   }
   return { benchmark: 'checkpoints', model: `openai-codex/${modelId}`, cycles, compactions: compactions.length,
-    reads: cycles * (paths.length + 1), requests, jsonBytes, zstdBytes, maxRequestBytes, checkpointBytes,
+    reads: cycles * (paths.length + 1), requests, jsonBytes, meterInputBytes, zstdBytes, maxRequestBytes, checkpointBytes,
     sessionBytes: statSync(session.sessionManager.getSessionFile()).size, peakMiB: process.resourceUsage().maxRSS / 1024,
     cycleMs: tails(durations), compactionMs: tails(compactions), worstTimerDelayMs: tails(delays) };
 }
@@ -292,12 +313,12 @@ if (stress) {
   assert(process.argv.length === 2 || (process.argv.length === 4 && option === '--tiktoken' && python));
   const [stock, original, all] = runCell(import.meta.filename, []);
   const baseline = check(stock, false), without = check(original, true), candidate = check(all, true);
-  // In the two Bitter Pi runs, only the developer message may change.
+  // Apart from the validated clocks, only the developer message may change.
   for (const [i, row] of original.entries()) {
     const [tools, prompt, ...rest] = JSON.parse(row.json).input;
     const [current, replacement, ...tail] = JSON.parse(all[i].json).input;
     assert.deepEqual(current, tools);
-    assert.deepEqual(tail, rest);
+    assert.deepEqual(traffic(tail), traffic(rest));
     assert.match(prompt.content, /Use codemode to batch/);
     assert.match(replacement.content, /Code Mode runs JavaScript/);
     assert.match(replacement.content, /inspect and control the user’s browser/);
@@ -306,11 +327,12 @@ if (stress) {
   // Pair only identical user/tool traffic; stock Pi has no Bitter Pi native checkpoint.
   for (const [i, row] of stock.entries()) {
     assert.equal(row.step, all[i].step);
-    assert.deepEqual(JSON.parse(row.json).input.slice(2), JSON.parse(all[i].json).input.slice(2));
+    assert.deepEqual(JSON.parse(row.json).input.slice(2), traffic(JSON.parse(all[i].json).input.slice(2)));
   }
   const inputs = [...stock, ...original, ...all].map(r => JSON.parse(r.json).input);
   const counts = python && tokenize(inputs.flatMap(input => [JSON.stringify(input), input[1].content]), python);
   [...baseline, ...without, ...candidate].forEach((r, i) => {
+    r.meterInputBytes = meterBytes(inputs[i]);
     r.promptBytes = Buffer.byteLength(inputs[i][1].content);
     if (counts) [r.inputJsonO200k, r.promptO200k] = counts.slice(i * 2, i * 2 + 2);
   });

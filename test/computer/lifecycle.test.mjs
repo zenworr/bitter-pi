@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { channel } from 'node:diagnostics_channel';
 import { once } from 'node:events';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -51,6 +51,7 @@ test('desktop clients in real Pi runs', async t => {
     ['mid-loop', [browser, computer]],
     ['abort', [browser, computer]],
     ['settle', [computer, browser]],
+    ['retry', [browser, computer]],
   ]) await t.test(`${mode}: ${extensions.map(e => e.name).join(', ')}`, { timeout: 10000 }, async t => {
     const tools = extensions.filter(e => e !== session).map(e => e.name);
     const sockets = [], files = [], observations = [], errors = [];
@@ -76,7 +77,7 @@ test('desktop clients in real Pi runs', async t => {
     // In mid-loop mode, summarizing the previous task drops below threshold.
     // Keep the cut before the recent prompt even with long tool result paths.
     const keepRecentTokens = mode === 'threshold' ? 8500 : mode === 'mid-loop' ? 1000 : 256;
-    const settingsManager = SettingsManager.inMemory({ cacheWarming: 'off', retry: { enabled: false },
+    const settingsManager = SettingsManager.inMemory({ cacheWarming: 'off', retry: { enabled: mode === 'retry', baseDelayMs: 1 },
       compaction: { enabled: true, reserveTokens: contextWindow - 9000, keepRecentTokens } });
     const resourceLoader = new DefaultResourceLoader({
       cwd, agentDir: cwd, settingsManager, noExtensions: true, noSkills: true, noThemes: true,
@@ -122,6 +123,29 @@ test('desktop clients in real Pi runs', async t => {
       assert.deepEqual(files.slice(3), [files[0], files[2]], 'Both subscriptions must reuse their event files');
       return;
     }
+    if (mode === 'retry') {
+      const subscribe = () => call('computer', { method: 'atspi.subscribe', params: { events: ['object:state-changed:focused'] } });
+      const logs = () => [files[0], files[2]].map(path => readFileSync(path, 'utf8'));
+      const ended = ['{"method":"debugger.onDisconnect"}\n', '{"method":"disconnect"}\n'];
+      faux.setResponses([
+        reply([...start, subscribe()], { stopReason: 'toolUse' }),
+        () => reply('', { stopReason: 'error', errorMessage: '529 overloaded_error: Overloaded' }),
+        () => {
+          observe('retry');
+          assert.deepEqual(JSON.parse(readFileSync(files[1])), { submitted: 1 });
+          assert.deepEqual(logs(), ended);
+          return reply([call('browser', requests.browser), subscribe()], { stopReason: 'toolUse' });
+        },
+        () => { observe('subscribed again'); assert.deepEqual(logs(), ended); return reply('Done'); },
+      ]);
+      await agent.prompt('Fixture');
+      observe('settled');
+      assert.equal(agent.agent.state.messages.at(-1).content[0].text, 'Done', agent.agent.state.errorMessage);
+      assert.deepEqual(errors, []);
+      assert.deepEqual(observations, [['retry', 0, 3], ['subscribed again', 2, 5], ['settled', 0, 0]]);
+      assert.deepEqual(files.slice(3), [files[0], files[2]], 'New subscriptions continue the same event files');
+      return;
+    }
     const compact = mode === 'manual' || mode === 'threshold';
     faux.setResponses([
       reply(start, { stopReason: 'toolUse' }),
@@ -147,11 +171,13 @@ test('desktop clients in real Pi runs', async t => {
     assert.deepEqual(errors, []);
     assert.equal(sockets.length, tools.length);
     assert(agent.isIdle);
+    // Files last until Browser and Computer see the run settle. Session compacts in the same event.
+    const kept = mode === 'threshold' || extensions[0] === session ? tools.length : 0;
     assert.deepEqual(observations, [
       ['next turn', tools.length, tools.length],
       ...(mode === 'settle' ? [['follow-up', tools.length, tools.length]] : []),
       ...(mode === 'abort' ? [['abort', 0, 0]] : []),
-      ...(compact ? [[mode, 0, 0], ['before compact', 0, 0], ['summary', 0, 0]] : []),
+      ...(compact ? [[mode, 0, kept], ['before compact', 0, kept], ['summary', 0, kept]] : []),
       ...(mode === 'manual' ? [['continuation', 0, 0]] : []),
       ['settled', 0, 0],
     ]);

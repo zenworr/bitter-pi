@@ -1,3 +1,4 @@
+import { latest } from './lib/turn.ts';
 import type { Scenario, Tools } from 'pi-extcheck';
 import { call, native, refuse, say, serve, textOf, type Answer, type Input, type Sent } from './lib/responses.ts';
 
@@ -29,7 +30,7 @@ function cutDone(t: Tools, how: string) {
 }
 
 function openai(t: Tools, { input, body, cut, checkpoints }: Sent): Answer {
-  const last = textOf(input.at(-1)!), size = tokens(body) - Math.ceil(opaque(checkpoints) / 4);
+  const last = textOf(latest(input)), size = tokens(body) - Math.ceil(opaque(checkpoints) / 4);
   t.check(!body.includes('Earlier history is in a native checkpoint'), 'placeholder sent to the provider');
   t.check(checkpoints.map(c => c.id).join() === (text ? '' : checkpoint) && (!text || body.includes(text)), `file ${read}: lost the earlier history`);
   if (cut) {
@@ -88,7 +89,7 @@ export default {
       compaction: { enabled: true, reserveTokens: WINDOW - THRESHOLD, keepRecentTokens: 4000 } },
   },
   model({ kind, messages }, t) {
-    const body = JSON.stringify(messages), size = tokens(messages.map(textOf).join('')), last = textOf(messages.at(-1));
+    const body = JSON.stringify(messages), size = tokens(messages.map(textOf).join('')), last = textOf(latest(messages));
     const usage = { input: size, cacheRead: 0, cacheWrite: 0 }; // Otherwise the scripted cache counts it again.
     if (kind === 'other') {
       const n = ++summaries;

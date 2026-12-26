@@ -1,5 +1,6 @@
 'use strict';
-const { shortId, stateLabel } = require('./render.cjs');
+const { shortId } = require('../shared/display.cjs');
+const { stateLabel } = require('./render.cjs');
 const { stripTerminalSequences, truncateToWidth, visibleWidth } = require('./host.cjs');
 /** @typedef {typeof import('../shared/activity.ts')} Layout */
 /** @import { ExtensionAPI, ExtensionContext, Theme } from '@earendil-works/pi-coding-agent' */

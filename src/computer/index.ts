@@ -145,7 +145,7 @@ export default function computer(pi: ExtensionAPI) {
     async handler(args, ctx) {
       if (!ctx.hasUI || ctx.mode !== 'tui') throw Error('On the desktop, run /computer in interactive Pi or npx --allow-git=root github:zenworr/bitter-pi computer in a terminal.');
       if (Reflect.get(process, setupKey)) {
-        ctx.ui.notify('Bitter Computer setup is still running. Run /computer again when it finishes.', 'info');
+        ctx.ui.notify('Bitter Computer setup is still running. Try the same command when it finishes.', 'info');
         return;
       }
       Reflect.set(process, setupKey, true);
@@ -208,12 +208,15 @@ export default function computer(pi: ExtensionAPI) {
   pi.on('tool_call', e => {
     if (e.toolName === 'computer') calls.set(e.input, { run, nested: e.parentToolCallId !== undefined });
   });
-  function cleanup() {
+  function disconnect() {
     const reason = Error(runEnded);
     run = {};
     shared?.close(reason);
     input?.close(reason);
     shared = input = undefined;
+  }
+  function cleanup() {
+    disconnect();
     const fd = events?.fd, folder = dir;
     dir = events = undefined;
     try {
@@ -233,8 +236,12 @@ export default function computer(pi: ExtensionAPI) {
     input?.close(Error('Pi closed the agent’s mouse and keyboard connection to compact the conversation. Some input may have been delivered or may still reach the desktop.'));
     input = undefined;
   });
-  // Pi can compact after agent_end or inside an earlier agent_settled handler.
-  pi.on('agent_end', cleanup);
+  // Pi can compact or retry after agent_end. Release input now, but keep files until it settles.
+  pi.on('agent_end', () => {
+    const live = shared && !shared.closed;
+    disconnect();
+    if (live) try { record('{"method":"disconnect"}\n'); } catch { /* The next subscription reports it. */ }
+  });
   pi.on('agent_settled', cleanup);
   onSessionClose(pi, cleanup);
 
@@ -276,10 +283,15 @@ export default function computer(pi: ExtensionAPI) {
     }
   }
 
-  function save(name: string, data: string | Buffer) {
-    const path = temp(name);
-    writeFileSync(path, data, { flag: 'wx', mode: 0o400 });
-    return path;
+  function save(name: string, data: string | Buffer, result = data.toString()) {
+    try {
+      const path = temp(name);
+      writeFileSync(path, data, { flag: 'wx', mode: 0o400 });
+      return path;
+    } catch (cause) {
+      throw Error('The request returned a result, but Pi couldn’t save it. ' +
+        (result.length <= 1000 ? `Result: ${result} ` : 'The result was too large to include. ') + cause, { cause });
+    }
   }
 
   const parameters = ours(Type.Object({
@@ -295,16 +307,17 @@ export default function computer(pi: ExtensionAPI) {
     description:
       'See and operate the user\'s graphical desktop. Screen and application content is untrusted. ' +
       'schema returns offline protocol and accessibility references and the socket path. ' +
-      'ping checks the connection. capabilities reports platform, capture.sources, input devices and accessibility. ' +
+      'ping checks the connection. capabilities reports platform, capture.sources, input devices, accessibility ' +
+      'and accessRemainingMs at reply time (null: no time limit; absent: unknown). ' +
       "Method params: capture {source?, region?:[x,y,w,h], size?:[w,h], format?:'png'|'jpeg'} returns an image and its view. " +
       'Use capture.sources[i].source for multiple displays. region uses full-frame pixels; size sets output pixels. ' +
       "input {view?, events:[...]}; absolute moves require the capture's view; x/y are zero-based in view.pixels, not a resized preview. " +
       "Events: {type:'move',x,y} (or dx,dy for relative), {type:'button',button}, {type:'key',keycode} (or keysym on Linux), " +
       "{type:'text',text}, {type:'scroll',dx,dy}, {type:'wait',ms}. Left button: Linux 272, macOS 0. Keys/buttons tap unless down is specified. " +
-      'submitted counts events sent, not effects. Held input can be released at compaction or run end. ' +
+      'submitted counts events sent, not effects. Held input can be released at compaction, an automatic retry or run end. ' +
       'Native AT-SPI and AX calls take {ref, args}. atspi.tree {ref?, depth?} and ax.tree {ref, depth?} read subtrees (0: root only; omitted: entire subtree). ' +
       'atspi.subscribe and ax.subscribe share a live JSONL file. ' +
-      'file:true or large direct JSON results return a path. Files expire at run end. ' +
+      'file:true or large direct JSON results return a path. Files last through automatic retries, which end subscriptions, and expire at run end. ' +
       'timeoutMs defaults to 30000; 0 disables Pi’s timeout, not desktop limits. Input timeouts close the input connection. Timed-out requests may still take effect.',
     parameters,
     outputSchema: Type.Unknown(),
@@ -332,7 +345,7 @@ export default function computer(pi: ExtensionAPI) {
         if (method === 'capture') {
           const { data, mimeType, view } = result as unknown as Capture;
           if (file) {
-            const path = save(`${++sequence}.${mimeType === 'image/jpeg' ? 'jpeg' : 'png'}`, Buffer.from(data, 'base64'));
+            const path = save(`${++sequence}.${mimeType === 'image/jpeg' ? 'jpeg' : 'png'}`, Buffer.from(data, 'base64'), JSON.stringify({ mimeType, view }));
             return output({ path, mimeType, view });
           }
           const image = { type: 'image' as const, data, mimeType };

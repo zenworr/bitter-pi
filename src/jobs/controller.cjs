@@ -134,7 +134,10 @@ function controller(pi, programTools, install) {
     records.set(id, j);
     index(j, true);
     active.add(j);
-    mail.attach(line, () => { j.wake = 'off'; j.stop?.('cancelled'); });
+    mail.attach(line, () => {
+      if (line.cancelled !== 'user') j.wake = 'off';
+      if (j.stop?.('cancelled') && line.cancelled === 'user') j.stopReason = 'user';
+    });
     // Listeners share each payload and can change it. Never reuse one.
     /** @returns {JobStart} */
     const identity = () => ({ sessionId, id, kind: j.kind, parentId: parent.id, parentInvocation: parent.invocation });
@@ -193,8 +196,8 @@ function controller(pi, programTools, install) {
           parentId: line.parent?.id, parentInvocation: line.parent?.invocation,
           accepts: j.write ? 'stdin' : line.box && !line.box.closed && !line.cancelled ? 'message' : false };
         if (!controlled) return row;
-        const { wake: notice, bytes, cwd, error, exitCode, signal, reason } = j;
-        const owned = { ...row, notice, bytes, cwd, error, exitCode: exitCode ?? null, signal: signal ?? null, reason,
+        const { wake: notice, bytes, cwd, error, exitCode, signal, reason, stopReason } = j;
+        const owned = { ...row, notice, bytes, cwd, error, exitCode: exitCode ?? null, signal: signal ?? null, reason, stopReason,
           durationMs: completedAt !== undefined && startedAt !== undefined ? completedAt - startedAt : undefined };
         if (output) return capResult({ ...owned, ...readOutput(j) });
         return { ...owned, outputFile: j.file, outputFileError: j.fileError, outputIncomplete: j.incomplete };
@@ -202,8 +205,10 @@ function controller(pi, programTools, install) {
   }
   /** @param {{id:string}} p */
   function read({ id }) { return readOutput(get(id)); }
-  /** @param {{id:string}} p */
-  function cancel({ id }) { mail.cancelTree(get(id).line); }
+  /** @param {Job} j */
+  function cancel(j) {
+    if (records.get(j.id) === j && !j.reason && !j.line.done && !j.line.cancelled) mail.cancelTree(j.line, 'user');
+  }
   const warning = () => uncertain ? { warning: 'A job may still be running. Before /reload, check the computer running Pi for commands the job started.' } : {};
 
   /** @param {Set<string>} path */
@@ -263,6 +268,7 @@ function controller(pi, programTools, install) {
     // An end listener can dispose the SDK session while other jobs drain.
     pi.on('session_shutdown', () => shutdown().finally(() => offDispose?.()));
     hub.jobs = {
+      get live() { return active.size; },
       *anchors() {
         for (const j of records.values()) if (j.line.anchor) yield j.line.anchor;
         for (const j of detached) if (j.line.anchor) yield j.line.anchor;
@@ -298,7 +304,8 @@ function controller(pi, programTools, install) {
     }
     changed();
   });
-  return { start, read, cancel, snapshot, activity: () => ({ ...warning(), items: [...active, ...pending] }),
+  return { start, read, cancel, snapshot, monitor: (/** @type {boolean} */ open) => hub.delivery.monitor(open),
+    activity: () => ({ ...warning(), items: [...active, ...pending] }),
     warning, inspectItem: records.get.bind(records), inspectAll: () => ({ ...warning(), items: [...records.values()] }) };
 }
 module.exports = { controller };

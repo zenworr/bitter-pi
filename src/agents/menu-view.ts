@@ -2,8 +2,8 @@ import { join } from 'node:path';
 import { CONFIG_DIR_NAME, getAgentDir } from '@earendil-works/pi-coding-agent';
 import { getSelectPageIndex, isKeyRelease, matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi } from '@earendil-works/pi-tui';
 import { cell, elapsed, hints, money, short } from '../shared/activity.ts';
-import { active, isLive, summary } from './records.ts';
-import { label, line, type API } from './ui.ts';
+import { active, away, isLive, summary } from './records.ts';
+import { label, line, role, type API } from './ui.ts';
 import type { Context, Job, Profile, RecordData, Settings } from './types.ts';
 
 type Item = RecordData | Profile;
@@ -11,8 +11,11 @@ type Theme = Context['ui']['theme'];
 export type Choice = { item: Item; action: string };
 export type Watch = (listener?: (jobs: RecordData[]) => void) => void;
 const tabs = ['Runs', 'Profiles', 'Settings'];
-const groups = ['Running', 'Queued', 'Finished'];
-const group = (j: RecordData) => j.status === 'running' ? 0 : j.status === 'queued' ? 1 : 2;
+const groups = ['Running', 'Queued', 'Running on other branches', 'Queued on other branches', 'Other branches · results not saved', 'Finished'];
+function group(j: RecordData) {
+  if (!active(j)) return away(j) ? 4 : 5;
+  return (away(j) ? 2 : 0) + Number(j.status === 'queued');
+}
 const time = (j: RecordData) => j.completedAt ?? j.startedAt ?? j.invokedAt ?? 0;
 export function duration(j: RecordData, now: number) {
   const end = j.completedAt ?? (active(j) && now >= 0 ? now : undefined);
@@ -21,9 +24,10 @@ export function duration(j: RecordData, now: number) {
 // A refresh can be a no-op; don't re-sort saved history or
 // invalidate the frame then. Only in-flight jobs have changing counters.
 function observe(j: Job) {
+  const other = away(j);
   const { status, startedAt, completedAt, turns, runTokens, runTools, lastTool, contextPercent, model, session } = j;
   const cost = j.ownUsage?.cost?.total, total = j.usage?.totalTokens, settled = j.settled;
-  return () => j.status !== status || j.startedAt !== startedAt || j.completedAt !== completedAt
+  return () => away(j) !== other || j.status !== status || j.startedAt !== startedAt || j.completedAt !== completedAt
     || j.turns !== turns
     || j.runTokens !== runTokens || j.runTools !== runTools || j.lastTool !== lastTool || j.contextPercent !== contextPercent
     || j.session !== session || j.settled !== settled || j.model !== model || j.ownUsage?.cost?.total !== cost || j.usage?.totalTokens !== total;
@@ -47,14 +51,14 @@ function ordered(jobs: RecordData[]) {
   return out;
 }
 export const statusLabel = (job: RecordData) => job.status === 'completed' && job.limit ? 'completed after time warning'
-  : job.status === 'aborted' ? 'timed out' : job.status;
+  : job.status === 'aborted' ? 'timed out' : job.status === 'unknown' ? 'Outcome unknown' : job.status;
 const reasons: Record<string, string> = {
-  caller: 'stop requested', owner_end: 'the agent or program that started it ended',
+  caller: 'stop requested', user: 'stopped by user', owner_end: 'the agent or program that started it ended',
   session_end: 'Pi session ended or moved to another branch', time: 'time limit reached',
 };
 const mark = {
   running: ['success', '●'], queued: ['dim', '○'], completed: ['success', '✓'],
-  stopped: ['muted', '○'], aborted: ['warning', '◷'], error: ['error', '✗'],
+  unknown: ['warning', '?'], stopped: ['muted', '○'], aborted: ['warning', '◷'], error: ['error', '✗'],
 } as const;
 
 // Deliberately exclude the live session, provider data and transcript. Only
@@ -102,13 +106,20 @@ function details(ctx: Context, item: Item | undefined, settings: Settings, width
     rows.push(theme.fg('text', clean(description)));
     field('Status', enabled === false ? 'disabled' : 'enabled');
     field('Source', path ?? 'built-in');
-    for (const [k, v] of Object.entries(fields)) field(k.replace(/[A-Z]/g, c => '_' + c.toLowerCase()), v);
+    if (item.isolated) rows.push(theme.fg('muted', 'No delegation or peer messages. Files are still shared.'));
+    for (const [k, v] of Object.entries(fields)) {
+      const off = item.isolated && (k === 'extensions' || k === 'skills' || (k === 'allowedSubagents' && v != null));
+      field(k.replace(/[A-Z]/g, c => '_' + c.toLowerCase()), off ? 'off (isolated)' : v);
+    }
   } else {
     const j = item;
     const [color, icon] = mark[j.status] ?? mark.stopped;
     const clock = duration(j, now) ?? (j.startedAt != null ? 'started ' + new Date(j.startedAt).toLocaleTimeString()
       : j.invokedAt != null ? 'requested ' + new Date(j.invokedAt).toLocaleTimeString() : '');
     rows.push(theme.fg(color, `${icon} ${statusLabel(j)}`) + (clock ? theme.fg('muted', ` · ${clock}`) : ''), clean(j.description));
+    if (away(j)) rows.push(theme.fg('warning', j.status === 'queued'
+      ? 'Other branch · return to that branch before a slot opens, or this run will stop.'
+      : active(j) ? 'Other branch' : 'Other branch · result not saved. Return to that branch before quitting or reloading to save it.'));
     field('Error', j.error);
     const reason = j.stopReason ?? (j.status === 'aborted' ? j.limit : undefined);
     if (reason) field('Stop reason', reasons[reason] ?? reason);
@@ -116,9 +127,7 @@ function details(ctx: Context, item: Item | undefined, settings: Settings, width
     field('ID', j.id);
     field('Run number', j.invocation);
     if (isLive(j)) field('Started by', j.owner && label(j.owner));
-    if (!reason && j.limit && active(j)) field('Time warning', '1 minute to finish after the warning');
     if (isLive(j)) {
-      if (j.maxMinutes) field('Time limit', elapsed(j.maxMinutes * 60000) + ', then ' + elapsed(60000) + ' to finish');
       field('Last tool', j.lastTool);
       field('This run', [countOf(j.turns, 'turn'), j.runTools != null && countOf(j.runTools, 'tool call'),
         j.runTokens != null && countOf(j.runTokens, 'token', short(j.runTokens))].filter(Boolean).join(' · '));
@@ -152,14 +161,17 @@ function runRow(j: RecordData, selected: boolean, width: number, theme: Theme, n
   const tail = (width >= 58 ? (isLive(j) && j.runTokens != null ? short(j.runTokens).padStart(5) + ' tok' : '').padEnd(9) : '')
     + (width >= 22 ? ' ' + (duration(j, now) ?? '').padStart(7) : '');
   const room = Math.max(0, width - visibleWidth(tail) - 4);
-  const size = room >= 22 ? Math.min(24, Math.floor(room * 0.42)) : room;
+  const profile = role(j);
+  const remaining = room - (profile ? visibleWidth(profile) + 2 : 0);
+  const budget = profile && room >= 12 ? room - Math.min(7, visibleWidth(profile) + 2) : room;
+  const size = room >= 12 ? Math.min(budget, 24, Math.max(6, visibleWidth(name), Math.floor(remaining * 0.42))) : room;
   const title = cell(name, size);
   return theme.fg(color, icon + ' ') + (selected ? theme.bold(theme.fg('accent', title)) : theme.fg('text', title))
-    + (room > size ? theme.fg('muted', cell('  ' + clean(j.description), room - size)) : '') + theme.fg('dim', tail);
+    + (room > size ? theme.fg('muted', cell('  ' + (profile ? profile + '  ' : '') + clean(j.description), room - size)) : '') + theme.fg('dim', tail);
 }
 
 export function pick(ctx: Context, app: API, actions: (item: Item) => string[],
-  conversation: (ctx: Context, job: RecordData) => Promise<void>, watch?: Watch, previous?: Pick<RecordData, 'id' | 'invocation'>) {
+  conversation: (ctx: Context, job: RecordData, monitor: API['monitor']) => Promise<void>, watch?: Watch, previous?: RecordData) {
   return ctx.ui.custom<Choice | undefined>((tui, theme, keys, done) => {
     const hint = hints(keys);
     const accent = (s: string) => theme.bold(theme.fg('accent', s));
@@ -169,14 +181,14 @@ export function pick(ctx: Context, app: API, actions: (item: Item) => string[],
     let profiles: Profile[] | undefined, item: Item | undefined, action = '';
     // Cache at most two viewports. Live rows expire on the shared second tick.
     const cache = new Map<RecordData, string>();
-    let runs: RecordData[] = [], counts = [0, 0, 0], missing = false;
+    let runs: RecordData[] = [], counts = groups.map(() => 0), missing = false;
     let source: RecordData[] = [], changes: (() => boolean)[] = [];
     let raw: string | undefined, body: string[] | undefined, frame: string[] | undefined;
     let columns = -1, height = -1, second = -1, viewing = false;
     // The viewer is an overlay: leave selection, scroll and refresh subscription intact.
     async function view(job: RecordData) {
       viewing = true;
-      try { await conversation(ctx, job); }
+      try { await conversation(ctx, job, app.monitor); }
       catch (error) { ctx.ui.notify(clean(String(error)), 'error'); }
       finally { viewing = false; }
     }
@@ -187,15 +199,18 @@ export function pick(ctx: Context, app: API, actions: (item: Item) => string[],
       const selected = runs[cursor[0]] ?? previous;
       cache.clear();
       source = jobs;
-      counts = [0, 0, 0];
+      counts = groups.map(() => 0);
       changes = [];
       for (const j of jobs) {
         counts[group(j)]++;
-        if (isLive(j) && (active(j) || j.settled === false)) changes.push(observe(j));
+        if (isLive(j) && (active(j) || j.settled === false || away(j))) changes.push(observe(j));
       }
       runs = ordered(jobs);
-      // A parked run can become a saved record while the dialog is open.
-      const index = selected ? runs.findIndex(j => j.id === selected.id && j.invocation === selected.invocation) : -1;
+      // Branches can resume the same ID at the same run number. Prefer identity;
+      // fall back to a saved record when a parked session was evicted.
+      let index = selected ? runs.indexOf(selected) : -1;
+      if (index < 0 && selected && !away(selected))
+        index = runs.findIndex(j => !away(j) && j.id === selected.id && j.invocation === selected.invocation);
       cursor[0] = index < 0 ? clamp(cursor[0], runs.length - 1) : index;
       if (item && 'status' in item) {
         missing = !runs.includes(item);
@@ -223,7 +238,7 @@ export function pick(ctx: Context, app: API, actions: (item: Item) => string[],
             + (disabled ? dim('  disabled') : '') + theme.fg('muted', '  ' + clean(p.description)));
         } else {
           const j = runs[i], g = group(j);
-          if (prev !== g && height >= 12) rows.push(theme.fg('muted', `${groups[g]}  ${counts[g]}`));
+          if (prev !== g && (height >= 12 || away(j))) rows.push(theme.fg('muted', `${groups[g]}  ${counts[g]}`));
           prev = g;
           let row = i === pos ? undefined : cache.get(j);
           if (!row) {
@@ -256,7 +271,7 @@ export function pick(ctx: Context, app: API, actions: (item: Item) => string[],
     function render(width: number) {
       const h = tui.terminal.rows;
       // Pi and the shared activity clock already repaint. Never schedule a tick.
-      const live = !tab && !raw && !missing && (item && 'status' in item ? active(item) : counts[0] + counts[1]);
+      const live = !tab && !raw && !missing && (item && 'status' in item ? active(item) : runs.length && active(runs[0]));
       // With the widget hidden there may be no clock. Don't leave a stale
       // stopwatch on screen or create a second timer just for the menu.
       const now = live && app.ticking?.() !== false ? Date.now() : -1, tick = Math.floor(now / 1000);
@@ -298,7 +313,7 @@ export function pick(ctx: Context, app: API, actions: (item: Item) => string[],
         }
         if (maxScroll) rows[0] += dim(`  ${scroll + 1}–${scroll + page}/${body.length}`);
       } else {
-        page = clamp(h - (tab ? 7 : 10), 14) || 1;
+        page = clamp(h - 7 - (tab ? 0 : Math.max(3, counts.filter(Boolean).length)), 14) || 1;
         rows.push(...list(width, now));
         const total = tab ? profiles!.length : runs.length;
         if (total > page) rows[0] += dim(`   ${cursor[tab] + 1}/${total}`);
@@ -362,6 +377,9 @@ export function pick(ctx: Context, app: API, actions: (item: Item) => string[],
       }
       paint();
     }
-    return { capturesViewportInput: true, render, invalidate, handleInput, dispose: () => watch?.() };
+    return {
+      capturesViewportInput: true, render, invalidate, handleInput, dispose: () => watch?.(),
+      set focused(on: boolean) { app.monitor(on); },
+    };
   });
 }

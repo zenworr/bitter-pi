@@ -1,3 +1,4 @@
+import { latest } from './turn.ts';
 // Computer under load: captures, a large accessibility tree, events and input at once. Then a stalled
 // input batch, a lost connection and a cancelled run. No desktop: the scripted peer records what arrives.
 import { existsSync } from 'node:fs';
@@ -14,7 +15,7 @@ const focus = ['object:state-changed:focused'];
 export function computerLoad({ load, ...options }: Options): Scenario {
   let peer: Peer, checkedAgents = 0, separate: boolean | undefined;
   const files: string[] = [];
-  const value = (messages: any[]) => JSON.parse(messages.at(-1).content.at(-1).text);
+  const value = (messages: any[]) => JSON.parse(latest(messages).content.at(-1).text);
   const computer = (request: object) => `tools.computer(${JSON.stringify(request)})`;
   const batch = (text: string) => [{ type: 'move', x: 412.5, y: 230 }, { type: 'button', button: 272 }, { type: 'text', text }];
 
@@ -23,7 +24,7 @@ export function computerLoad({ load, ...options }: Options): Scenario {
     const n = Number(contentText(messages.find(m => m.role === 'user').content).split('window-').at(-1)), app = ':1.' + (100 + n);
     if (turn === 1) return t.call('computer', { method: 'capture', params: { source: 100 + n } });
     if (turn === 2) {
-      const [image, text] = messages.at(-1).content, { view } = JSON.parse(text.text);
+      const [image, text] = latest(messages).content, { view } = JSON.parse(text.text);
       t.check(image.type === 'image' && image.mimeType === 'image/png' &&
         image.data === Buffer.alloc(64 * 1024, 100 + n).toString('base64') && view.source === 100 + n, 'agent capture as an image with its view');
       return t.call('computer', { method: 'input', params: { view, events: batch('agent-' + n) } });

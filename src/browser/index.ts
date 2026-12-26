@@ -60,6 +60,11 @@ export default function browser(pi: ExtensionAPI) {
     const sessionId = connected;
     socket?.destroy();
     socket = connected = undefined;
+    if (sessionId && events !== undefined) {
+      try {
+        record(events, '{"method":"debugger.onDisconnect"}\n');
+      } catch { /* Report the recording failure on the next subscription. */ }
+    }
     for (const call of pending.values()) call.reject(error);
     pending.clear();
     if (sessionId) emit({ sessionId, connected: false, reason });
@@ -71,12 +76,15 @@ export default function browser(pi: ExtensionAPI) {
   pi.on('tool_call', e => {
     if (e.toolName === 'browser') inputs.set(e.input, { run, nested: e.parentToolCallId !== undefined });
   });
-  function cleanup() {
+  function endRun() {
     const { signal } = run;
     run = {};
     if (socket) disconnect(signal?.aborted ? cancelled(signal.reason) : Error(runEnded), 'ended');
+  }
+  function cleanup() {
     const fd = events, folder = dir;
     dir = events = recordingError = undefined;
+    endRun();
     try {
       if (fd !== undefined) closeSync(fd);
     } finally {
@@ -89,8 +97,8 @@ export default function browser(pi: ExtensionAPI) {
     const owner = run = { signal };
     if (signal) addAbortListener(signal, () => { if (run === owner) cleanup(); });
   });
-  // Pi can compact after agent_end or inside an earlier agent_settled handler.
-  pi.on('agent_end', cleanup);
+  // Pi can compact or retry after agent_end. Disconnect now, but keep files until it settles.
+  pi.on('agent_end', endRun);
   pi.on('agent_settled', cleanup);
   onSessionClose(pi, cleanup);
 
@@ -162,11 +170,6 @@ export default function browser(pi: ExtensionAPI) {
         e = Error('Can’t connect to Bitter Browser. On the desktop, open Bitter Browser from the browser’s extensions menu and check that Browser access is switched on. ' +
           'If it isn’t installed, run /browser in Pi for setup steps. If Pi runs on another computer, check that bitter-pi connect is still running on the desktop.');
       } else if (connected && s.errored === e && e instanceof Error) e = Error(lost + ' ' + e.message);
-      if (connected && events !== undefined) {
-        try {
-          record(events, '{"method":"debugger.onDisconnect"}\n');
-        } catch { /* Report the recording failure on the next subscription. */ }
-      }
       disconnect(e, 'lost');
     }
   }
@@ -190,8 +193,9 @@ export default function browser(pi: ExtensionAPI) {
       'schema returns offline CDP and Chrome API reference paths and the socket path. ping checks the connection. ' +
       'debugger.getTargets lists targets (id = targetId). tabs.* and windows.* take a positional params array. ' +
       'CDP takes tabId or targetId, object params and an optional child sessionId. ' +
-      'CDP and debugger.events auto-attach. debugger.events returns a shared live JSONL path. debugger.detach detaches all clients from the target. ' +
-      'Page.captureScreenshot returns an image block. file:true or large direct JSON results return {path}. Connection and files end with the run. Debugger attachments are shared. ' +
+      'CDP and debugger.events auto-attach. debugger.events returns a shared live JSONL path and accessRemainingMs at reply time (null: no time limit; absent: unknown). ' +
+      'debugger.detach detaches all clients from the target. ' +
+      'Page.captureScreenshot returns an image block. file:true or large direct JSON results return {path}. Files last through automatic retries and expire at run end. The connection and subscriptions end at a retry or run end. Debugger attachments are shared. ' +
       'timeoutMs defaults to 30000; 0 waits indefinitely. A timeout does not cancel the command.',
     parameters,
     outputSchema: Type.Unknown(),
@@ -246,9 +250,14 @@ export default function browser(pi: ExtensionAPI) {
         if (recordingError) throw recordingError;
         output = { ...JSON.parse(raw.toString()), path: temp(logName) };
       } else if (file || (!nested && method !== 'Page.captureScreenshot' && Buffer.byteLength(raw) > DEFAULT_MAX_BYTES)) {
-        const path = temp(`${id}.json`);
-        writeFileSync(path, raw, { flag: 'wx', mode: 0o400 });
-        output = { path };
+        try {
+          const path = temp(`${id}.json`);
+          writeFileSync(path, raw, { flag: 'wx', mode: 0o400 });
+          output = { path };
+        } catch (cause) {
+          throw Error('The command returned a result, but Pi couldn’t save it. ' +
+            (raw.length <= 1000 ? `Result: ${raw} ` : 'The result was too large to include. ') + cause, { cause });
+        }
       } else if (method === 'Page.captureScreenshot') {
         const format = (params as { format?: string })?.format ?? 'png';
         const block = { type: 'image' as const, mimeType: 'image/' + format, data: JSON.parse(raw.toString()).data };

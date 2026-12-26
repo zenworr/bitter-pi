@@ -1,3 +1,4 @@
+import { latest } from './turn.ts';
 // Browser under load: one busy tab, direct calls from subagents, a job, a lost connection and a cancelled run.
 import { existsSync } from 'node:fs';
 import { contentText } from '@earendil-works/pi-ai';
@@ -11,7 +12,7 @@ type Options = Pick<Scenario, 'grows' | 'sizes' | 'slow' | 'timeout'> & { limits
 export function browserLoad({ load, ...options }: Options): Scenario {
   let peer: Peer, checkedAgents = 0;
   const files: string[] = [];
-  const value = (messages: any[]) => JSON.parse(messages.at(-1).content.at(-1).text);
+  const value = (messages: any[]) => JSON.parse(latest(messages).content.at(-1).text);
   const browser = (request: object) => `tools.browser(${JSON.stringify(request)})`;
 
   // Subagents call Browser directly. All of them stay connected until the last one has its page.

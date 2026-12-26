@@ -53,7 +53,8 @@ test('ordinary prompt declares standalone compaction and continuation without tr
   assert.equal(f.chats.length, 1);
   const declaration = f.messages.flatMap(m => m.toolsAdded ?? []).find(tool => tool.name === 'compact');
   assert.match(declaration.description, /alone|standalone|by itself/i);
-  assert.match(declaration.description, /at the end of this turn/i);
+  assert.match(declaration.description, /at the end of this run/i);
+  assert.match(declaration.description, /queued input.*before compaction/i);
   assert.match(declaration.description, /directly/i);
   assert.match(declaration.description, /follow-up|continue|resume/i);
   assert.deepEqual(declaration.parameters.properties, {});
@@ -285,13 +286,15 @@ for (const reason of ['manual', 'threshold']) {
       assert.equal(f.continuations.length, Number(!superseded));
       const failure = f.continuations[0]?.content;
       if (!superseded) {
-        assert.match(failure, /Compaction failed.*context is unchanged/);
-        assert.doesNotMatch(failure, /529 Overloaded/);
+        assert.match(failure, /Compaction failed.*context is unchanged/s);
+        assert.match(failure, /529 Overloaded/);
+        assert.doesNotMatch(failure, /Continue the task|without retrying/);
       }
       const resumed = f.chats.at(-1);
       assert.deepEqual(resumed.filter(x => x.type === 'compaction'), [
         { type: 'compaction', id: 'cmp_1', encrypted_content: 'sealed-fixture' },
       ]);
+      assert.equal(JSON.stringify(resumed).match(/Automatic attempts resume/g)?.length, 1);
       assert.equal(text(resumed.at(-1)), steer ? 'Revision' : failure);
       assert.equal(f.session.pendingMessageCount, 0);
       assert.equal(f.session.getLastAssistantText(), 'Finished.');
@@ -450,6 +453,7 @@ test('Checkpoints: ordinary tool loop delivers steering after a postponed cut', 
   await f.run('Next: ' + task);
   assert.equal(f.handoffs.length, 1);
   assert.equal(f.chats.length, 3);
+  assert.match(JSON.stringify(f.chats.at(-1)), /529 Overloaded.*Automatic attempts resume/);
   assert.equal(text(f.chats.at(-1).at(-1)), 'Revision');
   assert.equal(f.session.pendingMessageCount, 0);
   assert.equal(f.session.getLastAssistantText(), 'Finished.');
@@ -716,8 +720,43 @@ for (const mode of ['Pi', 'Checkpoints', 'paid fallback']) {
   });
 }
 
+// Queue during an earlier tool, when the model cannot see the follow-up yet.
+for (const mode of ['manual', 'threshold', 'abort', 'second compact']) {
+  test(`queued follow-up takes the next turn once (${mode})`, async t => {
+    const outcomes = [];
+    const f = await compactFixture(t, {
+      replies: [batch(fauxToolCall('session', {})), mode === 'threshold' ? threshold() : batch(compact())],
+      after: [observe(outcomes), pi => pi.on('tool_call', async e => {
+        if (e.toolName === 'session') await f.session.followUp('Next task');
+      })],
+    });
+    const second = mode === 'second compact';
+    if (second) f.replies.push(batch(compact()));
+    let aborted;
+    if (mode === 'abort') f.session.subscribe(e => { if (e.type === 'agent_end') aborted = f.session.abort(); });
+    await f.run();
+    await aborted;
+    assert.deepEqual(f.results.map(r => r.toolName), second ? ['session', 'compact', 'compact'] : ['session', 'compact']);
+    assert(f.results.every(r => !r.isError));
+    assert.equal(f.chats.length, second ? 4 : 3);
+    assert.doesNotMatch(JSON.stringify(f.chats[1]), /Next task/);
+    assert.equal(text(f.chats[2].at(-1)), 'Next task');
+    assert.deepEqual(userInputs(f), ['Archived task Z71', task, 'Next task']);
+    assert.equal(f.session.pendingMessageCount, 0);
+    assert.equal(f.session.getLastAssistantText(), 'Finished.');
+    assert.equal(f.continuations.length, Number(second));
+    assert.deepEqual(outcomes, second ? ['cancelled', 'success'] : ['cancelled']);
+    if (mode === 'abort') return assertNoRequest(f);
+    assert.deepEqual(starts(f), [mode === 'threshold' ? 'threshold' : 'manual']);
+    assert.equal(f.cuts.length, 1);
+    if (mode === 'manual') assert.equal(f.entries.at(-1), f.cuts[0]);
+    if (mode === 'threshold') assert.match(JSON.stringify(f.chats[2]), /Synthetic summary 1/);
+    if (second) assert.equal(text(f.chats[3].at(-1)), 'Context compacted.');
+  });
+}
+
 for (const at of ['tool_execution_start', 'tool_execution_end']) {
-  test(`user steering at ${at} supersedes compaction`, async t => {
+  test(`user steering at ${at} replaces the continuation`, async t => {
     const f = await compactFixture(t);
     let sent;
     f.session.subscribe(e => { if (e.type === at) sent = f.session.steer('Revised task'); });
@@ -725,8 +764,13 @@ for (const at of ['tool_execution_start', 'tool_execution_end']) {
     await sent;
     assert.equal(f.chats.length, 2);
     assert.equal(text(f.chats[1].at(-1)), 'Revised task');
-    assert.equal(f.results[0].isError, at === 'tool_execution_start');
-    assertNoRequest(f);
+    assert.equal(f.results[0].isError, false);
+    assert.deepEqual(userInputs(f), ['Archived task Z71', task, 'Revised task']);
+    assert.equal(f.session.pendingMessageCount, 0);
+    if (at === 'tool_execution_end') return assertNoRequest(f);
+    assert.deepEqual(starts(f), ['manual']);
+    assert.equal(f.cuts.length, 1);
+    assert.equal(f.continuations.length, 0);
   });
 }
 
