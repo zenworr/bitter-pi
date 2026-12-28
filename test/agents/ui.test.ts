@@ -581,6 +581,7 @@ describe('fleet', () => {
     await menu('1.', 'Stop');
     expect(app.stop).toHaveBeenCalledWith(live);
     live.status = 'completed';
+    live.settled = true;
     live.sessionFile = join(ctx.cwd, 'not-read.jsonl');
     screen.editor.mockResolvedValueOnce('next');
     await menu('1.', 'Resume');

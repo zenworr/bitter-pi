@@ -13,6 +13,13 @@ import { listing } from './listing.mjs';
 
 const test = (name, fn) => nodeTest(name, { skip: process.platform === 'win32', timeout: 15000 }, fn);
 const message = { from: 'build', input: 'done 🌱\nsecond line' };
+function letter({timestamp, ...fields}) {
+  assert(Number.isSafeInteger(timestamp) && timestamp > 0);
+  return fields;
+}
+function received(result) {
+  return { ...result, message: letter(result.message) };
+}
 const line = JSON.stringify(message) + '\n';
 const sockets = dir => readdirSync(dir, { recursive: true, withFileTypes: true })
   .filter(e => e.isSocket()).map(e => join(e.parentPath, e.name));
@@ -97,7 +104,7 @@ test('one private socket for both extensions wakes an idle Pi from the shell, in
     await t.waitFor(() => assert.equal(f.session.getLastAssistantText(), answer));
     await f.session.waitForIdle();
     const mail = f.sm.getBranch().filter(e => e.customType === 'bitter-pi:mail');
-    assert.deepEqual(mail.map(e => JSON.parse(e.content)), previous ? [message, message] : [message]);
+    assert.deepEqual(mail.map(e => letter(JSON.parse(e.content))), previous ? [message, message] : [message]);
     previous = path;
   }
   await f.session.extensionRunner.emit({ type: 'session_shutdown', reason: 'quit' });
@@ -126,10 +133,10 @@ test('one UTF-8 line per connection; invalid and unfinished messages do not reac
   const first = createConnection(path), bytes = Buffer.from(line), split = bytes.indexOf('🌱') + 1;
   first.write(bytes.subarray(0, split));
   await post(path, JSON.stringify({ from: 'other', input: '' }) + '\n');
-  assert.deepEqual(await pending, { event: 'ready', message: { from: 'other', input: '' } });
+  assert.deepEqual(received(await pending), { event: 'ready', message: { from: 'other', input: '' } });
   first.write(Buffer.concat([bytes.subarray(split), bytes]));
   await once(first, 'close');
-  assert.deepEqual(await f.run('wait', { timeout_ms: 0 }), { event: 'ready', message });
+  assert.deepEqual(received(await f.run('wait', { timeout_ms: 0 })), { event: 'ready', message });
   assert.deepEqual(await f.run('wait', { timeout_ms: 0 }), { event: 'timeout' });
   await assert.rejects(f.run('send', { to: message.from, input: 'reply' }), /No live process/);
   assert.equal(f.faux.state.callCount, 0);
@@ -142,7 +149,7 @@ test('invalid UTF-8 in a JSON string cannot wake an idle session', async t => {
   await t.waitFor(() => assert.equal(f.session.getLastAssistantText(), 'awake'));
   await f.session.waitForIdle();
   assert.equal(f.faux.state.callCount, 1);
-  assert.deepEqual(f.sm.getBranch().filter(e => e.customType === 'bitter-pi:mail').map(e => e.content), [line.trimEnd()]);
+  assert.deepEqual(f.sm.getBranch().filter(e => e.customType === 'bitter-pi:mail').map(e => letter(JSON.parse(e.content))), [message]);
 });
 
 test('pending mail stays on the branch that received it', async t => {
@@ -154,7 +161,7 @@ test('pending mail stays on the branch that received it', async t => {
   await f.session.navigateTree(f.base);
   assert.deepEqual(await f.run('wait', { timeout_ms: 0 }), { event: 'timeout' });
   await f.session.navigateTree(here);
-  assert.deepEqual(await f.run('wait', { timeout_ms: 0 }), { event: 'ready', message });
+  assert.deepEqual(received(await f.run('wait', { timeout_ms: 0 })), { event: 'ready', message });
 });
 
 test('duplicate SDK sessions have independent addresses; direct disposal disconnects unfinished clients', async t => {
@@ -167,14 +174,14 @@ test('duplicate SDK sessions have independent addresses; direct disposal disconn
   client.write('{');
   const reading = a.run('wait');
   await post(first);
-  assert.deepEqual(await reading, { event: 'ready', message });
+  assert.deepEqual(received(await reading), { event: 'ready', message });
   const closed = once(client, 'close');
   a.dispose();
   await closed;
   assert(!existsSync(dirname(first)));
   const pending = b.run('wait');
   await post(second);
-  assert.deepEqual(await pending, { event: 'ready', message });
+  assert.deepEqual(received(await pending), { event: 'ready', message });
   b.dispose();
   assert(!existsSync(dirname(second)));
 });
@@ -203,7 +210,7 @@ test('a reopened SDK manager gets a usable address even with a long UTF-8 temp p
   const fresh = await next.address();
   assert(Buffer.byteLength(fresh) < 104);
   await post(fresh);
-  assert.deepEqual(await pending, { event: 'ready', message });
+  assert.deepEqual(received(await pending), { event: 'ready', message });
 });
 
 test('a removed socket directory does not interrupt shutdown or strand readers', async t => {

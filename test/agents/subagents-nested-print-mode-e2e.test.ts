@@ -76,8 +76,8 @@ it('replaces general-purpose with an authored inspector without granting nested 
   expect(offered.filter(name => nested.includes(name))).toEqual([]);
 });
 
-it('strips all nested tools at the default depth cap, even with an allowlist', async () => {
-  const workspace = project();
+it.each([undefined, 2])('allows a third level unless explicitly limited (maxSubagentDepth: %s)', async maxSubagentDepth => {
+  const workspace = project({ maxSubagentDepth });
   workspace.profile('level_one', 'allowed_subagents: level_two');
   workspace.profile('level_two', 'allowed_subagents: level_three');
   workspace.profile('level_three');
@@ -87,20 +87,15 @@ it('strips all nested tools at the default depth cap, even with an allowlist', a
     respond(ctx) {
       const task = firstUserText(ctx);
       observed.set(task, tools(ctx));
-      if (task === 'three') return 'UNEXPECTED_LEVEL_THREE';
-      if (task === 'two') {
-        const offered = tools(ctx).filter(name => nested.includes(name));
-        return `AT_CAP tools=${offered.join(',') || 'none'}`;
-      }
-      const [result] = toolResults(ctx);
-      if (result) return toolResults(ctx, 'wait')[0] ?? poll(result);
-      return task === 'one' ? spawn('level_two', 'two') : spawn('level_one', 'one');
+      if (task === 'three') return 'THIRD_LEVEL';
+      if (task === 'two') return tools(ctx).includes('agent_run') ? relay(ctx, spawn('level_three', 'three')) : 'AT_CAP';
+      return relay(ctx, task === 'one' ? spawn('level_two', 'two') : spawn('level_one', 'one'));
     },
   });
-  expect(run.responseText).toContain('AT_CAP tools=none');
+  expect(run.responseText).toContain(maxSubagentDepth ? 'AT_CAP' : 'THIRD_LEVEL');
   expect(observed.get('one')).toEqual(expect.arrayContaining(nested));
-  expect(observed.get('two')?.filter(name => nested.includes(name))).toEqual([]);
-  expect(observed.has('three')).toBe(false);
+  expect(observed.get('two')?.filter(name => nested.includes(name)).sort()).toEqual(maxSubagentDepth ? [] : nested);
+  expect(observed.has('three')).toBe(maxSubagentDepth === undefined);
 });
 
 it('holds a background child through its own quiet delegation and retrieves it by ID', async () => {
@@ -222,7 +217,7 @@ it('delivers an oversized nested completion once and leaves its full result unre
   expect(branch.filter(e => e.type === 'message' && e.message.role === 'user')).toHaveLength(1);
   const notices = branch.flatMap(e => e.type === 'custom_message' && e.customType === 'bitter-pi:mail'
     ? [JSON.parse(String(e.content))] : []);
-  expect(notices).toEqual([{from:id,invocation:1,completion:{name:'worker',state:'completed',truncated:true}}]);
+  expect(notices).toEqual([{from:id,invocation:1,timestamp:expect.any(Number),completion:{name:'worker',state:'completed',truncated:true}}]);
 });
 
 it('allows mail but denies collection by a sibling while the nested agent and its owner are still running', async () => {
@@ -275,7 +270,7 @@ it('allows mail but denies collection by a sibling while the nested agent and it
     ]);
     expect(run.responseText).toContain('OWNERSHIP_PROBE_DONE');
     expect(get).toMatch(/uncontrolled/i);
-    expect(JSON.parse(steer!)).toEqual({id:nestedId});
+    expect(JSON.parse(steer!)).toEqual({id:nestedId, timestamp:expect.any(Number)});
     expect(get).not.toContain('OWNED_NESTED_RESULT');
 
   } finally {

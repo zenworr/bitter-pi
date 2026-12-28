@@ -69,7 +69,7 @@ export function delivery(pi: ExtensionAPI, inbox: () => Inbox | undefined, root?
   }
   // message_end handlers run *before* persistence and may replace the message.
   // Inspect only the just-committed suffix, never a full branch projection.
-  function confirm(ctx: ExtensionContext) {
+  function confirm(ctx: Pick<ExtensionContext, 'sessionManager'>) {
     if (draft?.before === undefined) return;
     const sm = ctx.sessionManager;
     for (let e = sm.getLeafEntry(); e && e.id !== draft.before; e = e.parentId ? sm.getEntry(e.parentId) : undefined) {
@@ -215,5 +215,5 @@ export function delivery(pi: ExtensionAPI, inbox: () => Inbox | undefined, root?
     schedule();
   });
   pi.on('session_shutdown', reset);
-  return { propose, schedule, reset, monitor };
+  return { propose, schedule, reset, monitor, confirm };
 }

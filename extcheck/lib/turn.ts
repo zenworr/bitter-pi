@@ -3,7 +3,7 @@
 export function isInput(m: any) {
   if (m.role !== 'user') return true;
   const text = typeof m.content === 'string' ? m.content : m.content?.[0]?.text;
-  return !/^\[Pi\] (?:ctx |Depth \d+ of )/.test(text);
+  return !/^\[Pi\] (?:ctx |Depth \d+(?: of \d+)?\. )/.test(text);
 }
 
 export const latest = (messages: any[]) => messages.findLast(isInput);

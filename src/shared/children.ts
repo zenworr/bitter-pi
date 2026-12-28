@@ -40,7 +40,7 @@ export interface Lineage {
   done?: boolean;
   away?: boolean;
   listeners?: Set<(source: Lineage) => void>;
-  cancelled?: 'caller' | 'user';
+  cancelled?: 'caller' | 'user' | 'supervisor';
   depth: number;
   allowedSubagents?: 'all' | string[];
   excludeTools?: readonly string[];

@@ -60,7 +60,7 @@ it('pairs queued cancellation and completion with synchronous busy snapshots', a
     expect(await collect(parent,c.id,0)).toMatchObject({state:'queued'});
     await execute(parent,'stop',{id:b.id});
     expect(await collect(parent,b.id)).toMatchObject({state:'stopped'});
-    expect(await execute(parent,'send',{to:c.id,input:'NEW_HINT'})).toEqual({id:c.id});
+    expect(await execute(parent,'send',{to:c.id,input:'NEW_HINT'})).toEqual({id:c.id,timestamp:expect.any(Number)});
     expect(status()).toStrictEqual({ busy: true, running: true });
     first.resolve('released');
     expect(await execute(parent,'wait',{completionOf:[a.id,c.id],timeout_ms:5000}))

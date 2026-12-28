@@ -9,6 +9,7 @@ const recordType = 'subagents:record';
 export const noticeType = 'subagent-notification';
 export const active = (r: RecordData) => r.status === 'queued' || r.status === 'running';
 export const isLive = (r: RecordData): r is Job => 'done' in r;
+export const settling = (j: Job) => !!j.abandoned || (!j.settled && !active(j)) || !!(j.lineage?.cancelled && j.delegates.size);
 export const away = (r: RecordData) => isLive(r) && !!r.lineage?.away;
 export const errorText = (e: unknown) => e instanceof Error ? e.message : String(e);
 
@@ -24,7 +25,7 @@ export function summary(r: RecordData, result = true) {
     partial: r.partial || ['error', 'stopped', 'aborted'].includes(status) || undefined,
     usage: r.usage && add(undefined, r.usage), ownUsage: r.ownUsage && add(undefined, r.ownUsage), toolUses: r.toolUses,
     ...(isLive(r) ? { inheritContext: r.inheritContext,
-      settling: !!r.abandoned || (!r.settled && !active(r)) || undefined } : { saved: true }),
+      settling: settling(r) || undefined } : { saved: true }),
     ...(result && (!isLive(r) || r.settled) ? { result: r.result, earlierAnswers: r.earlierAnswers, error: r.error } : {}),
   };
 }
@@ -48,7 +49,8 @@ export function snapshot(j: Job): RecordData {
 
 export function preview(j: Job) {
   const { status: state, handle, type, partial, result, earlierAnswers, error } = j;
-  const base = { state, stopReason: j.stopReason, name: (handle ?? type).slice(0, 100), partial };
+  const base = { state, stopReason: j.stopReason, name: (handle ?? type).slice(0, 100), partial,
+    runningChildren: j.survivors && j.delegates.size, pendingMessages: j.lineage?.box?.size || undefined };
   const row = { ...base, result, earlierAnswers, error };
   const length = (result?.length ?? 0) + (error?.length ?? 0) + (earlierAnswers?.reduce((n, s) => n + s.length, 0) ?? 0);
   if (length <= 4096 && Buffer.byteLength(JSON.stringify(row)) <= 4096) return row;

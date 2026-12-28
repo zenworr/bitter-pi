@@ -197,7 +197,7 @@ function controller(pi, programTools, install) {
           accepts: j.write ? 'stdin' : line.box && !line.box.closed && !line.cancelled ? 'message' : false };
         if (!controlled) return row;
         const { wake: notice, bytes, cwd, error, exitCode, signal, reason, stopReason } = j;
-        const owned = { ...row, notice, bytes, cwd, error, exitCode: exitCode ?? null, signal: signal ?? null, reason, stopReason,
+        const owned = { ...row, pendingMessages: line.box?.size, notice, bytes, cwd, error, exitCode: exitCode ?? null, signal: signal ?? null, reason, stopReason,
           durationMs: completedAt !== undefined && startedAt !== undefined ? completedAt - startedAt : undefined };
         if (output) return capResult({ ...owned, ...readOutput(j) });
         return { ...owned, outputFile: j.file, outputFileError: j.fileError, outputIncomplete: j.incomplete };

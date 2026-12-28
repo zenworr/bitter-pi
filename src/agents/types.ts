@@ -19,7 +19,7 @@ export interface Profile {
   isolated?: boolean; persistSession?: boolean;
 }
 export interface Settings {
-  maxConcurrent: number; maxSubagentDepth: number;
+  maxConcurrent: number; maxSubagentDepth: number | null;
   rememberAgents: boolean; reportUsage: boolean;
   widgetMode: 'all' | 'off'; showModel: boolean; showCost: boolean;
 }
@@ -39,15 +39,21 @@ export interface ProgramOwner {
   program: true; creator?: ProgramCreator; delegates: Set<Job>; lineage: Lineage; files: Job['files']; settled: boolean; completedAt?: number;
 }
 export type Owner = Job | ProgramOwner;
+export interface Progress {
+  activity: 'inference' | 'tool' | 'waiting' | 'compacting' | 'retrying' | 'settling';
+  activityStartedAt: number; lastProgressAt: number; toolName?: string;
+}
 export interface Job extends RecordData {
   program?: false; owner?: Owner; lineage: Lineage; readonly anchor: string | null; profile: Profile;
   notice?: 'off' | 'sent';
   delivery?: ReturnType<typeof import('../shared/delivery.ts').delivery>;
   session?: AgentSession; model?: AgentModel; parentHistory?: HistoryAnchor;
   isolated: boolean; inheritContext: boolean;
-  toolUses: number; turns: number; lastTool?: string;
+  toolUses: number; turns: number; lastTool?: string; progress?: Progress;
   runTools?: number; runTokens?: number; contextPercent?: number;
   controller: AbortController; done: Promise<void>; settled: boolean; delegates: Set<Job>;
+  // Only delegates still in flight at failure, never earlier private results.
+  survivors?: Set<Job>;
   abandoned?: Promise<unknown>; files: ReturnType<typeof import('./history.ts').historyFiles>;
   invokedAt: number; invocation: number;
 }

@@ -26,7 +26,7 @@ afterEach(() => {
 });
 function job(id: string, fields: Partial<Job> = {}) {
   return { id, type: 'worker', handle: id, startedAt: 0, turns: 2, description: 'Find things', status: 'running',
-    done: Promise.resolve(), toolUses: 3, runTools: 2, runTokens: 1200, ...fields } as Job;
+    done: Promise.resolve(), lineage: {}, delegates: new Set(), toolUses: 3, runTools: 2, runTokens: 1200, ...fields } as Job;
 }
 function setup(jobs: Job[], profiles: Profile[] = [], ticking = true, saved: RecordData[] = []) {
   const cwd = mkdtempSync(join(tmpdir(), '.menu-test-'));
@@ -243,6 +243,40 @@ describe('/agents', () => {
     await done;
   });
 
+  it('samples activity on the existing clock and keeps mail visible after an error', async () => {
+    vi.useFakeTimers({ now: 59000 });
+    const box = { size: 0 };
+    const run = job('review', { progress: { activity: 'tool', toolName: 'bash', activityStartedAt: 51000, lastProgressAt: 57000 },
+      lastTool: 'wait', lineage: { box } as Job['lineage'], delegates: new Set([job('helper')]) });
+    const { key, text, render, tui, refresh, done } = setup([run]);
+    key(enter);
+    expect(text()).toMatch(/Activity +Running bash · 8s\nLast progress +2s ago/);
+    expect(text()).not.toMatch(/Last tool|Pending mail/);
+    const frame = render();
+    tui.requestRender.mockClear();
+    for (let i = 0; i < 100; i++) run.progress!.lastProgressAt = Date.now();
+    refresh();
+    expect(render()).toBe(frame);
+    vi.advanceTimersByTime(1000);
+    expect(text()).toMatch(/Running bash · 9s\nLast progress +1s ago/);
+    expect(tui.requestRender).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+    run.progress = { activity: 'waiting', activityStartedAt: Date.now(), lastProgressAt: Date.now() };
+    vi.advanceTimersByTime(1000);
+    expect(text()).toMatch(/Activity +Waiting for delegates · 1s/);
+    Object.assign(run, { status: 'error', settled: true, error: 'Overloaded' });
+    refresh();
+    expect(text()).not.toMatch(/Activity|Last progress/);
+    expect(text()).toMatch(/Live subagents +1/);
+    box.size = 2;
+    run.delegates.clear();
+    vi.advanceTimersByTime(1000);
+    expect(text()).toMatch(/Pending mail +2/);
+    expect(text()).not.toContain('Live subagents');
+    key(esc, esc);
+    await done;
+  });
+
   it('uses a start time instead of a frozen stopwatch without an activity clock', async () => {
     vi.useFakeTimers({ now: 59000 });
     const { render, text, key, done } = setup([job('only')], [], false);
@@ -269,6 +303,21 @@ describe('/agents', () => {
     expect(text()).toMatch(/All runs +This agent +With subagents\nTokens +173 +418/);
     expect(text()).toMatch(/Cost +\$0.17 +\$0.42/);
     key(esc, esc);
+    await done;
+  });
+
+  it('can stop work and revoke unread messages after a lead has failed', async () => {
+    const failed = job('lead', { status: 'error', settled: true, sessionFile: 'saved',
+      lineage: { box: { parked: true, size: 2 } } as Job['lineage'] });
+    const { app, ui, key, text, done } = setup([failed]);
+    key(enter);
+    expect(text()).toContain('Stop');
+    expect(text()).toContain('Resume');
+    key(right, enter);
+    await tick();
+    expect(ui.confirm).toHaveBeenCalledWith(expect.stringContaining('discard'), expect.stringContaining('lead'));
+    expect(app.stop).toHaveBeenCalledWith(failed);
+    key(esc);
     await done;
   });
 
@@ -497,7 +546,7 @@ describe('/agents', () => {
   });
 
   it('closes after resuming an existing run', async () => {
-    const saved = job('saved', { sessionFile: 'unread', status: 'completed' });
+    const saved = job('saved', { sessionFile: 'unread', status: 'completed', settled: true });
     const resume = setup([saved]);
     resume.ui.editor.mockResolvedValue('continue');
     resume.key(enter, right, enter);
@@ -512,6 +561,7 @@ describe('/agents', () => {
     key(left, enter);
     expect(text()).toContain('Current settings');
     expect(text()).toMatch(/maxConcurrent +10/);
+    expect(text()).toMatch(/maxSubagentDepth +No limit/);
     expect(text()).not.toMatch(/\{|edit/i);
     key('\x1b[F');
     expect(text()).toMatch(/showCost +false/);

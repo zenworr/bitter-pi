@@ -397,6 +397,7 @@ return {child,question,output:done.output,after:await tools.wait({messageFrom:ch
     try:
         pi.prompt()
         res=pi.last_value()
+        assert isinstance(res['question']['message'].pop('timestamp'), int), res
         assert res['question']['message']=={'from':res['child']['id'],'input':'question'},res
         assert res['output'].endswith('the reply') and res['after']=={'event':'closed'},res
         assert len(pi.main_requests())==2

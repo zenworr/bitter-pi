@@ -3,8 +3,8 @@ export default [
   {
     breaks: 'wait shows the incoming reply before expansion',
     file,
-    from: '`From ${label(sender)',
-    to: '`From ${label(m.input)} ${label(sender)',
+    from: '`From ${who}',
+    to: '`From ${label(m.input)} ${who}',
     expect: /wrong direct message heading or preview/,
   },
   {

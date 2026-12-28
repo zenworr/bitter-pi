@@ -22,7 +22,7 @@ export default {
     if (last.role === 'user') {
       if (agent) {
         if (text === 'Review') {
-          t.check(/Depth 1 of 2.*9 of 10 shared slots/.test(contentText(messages.at(-1).content)), 'missing capacity when the lead starts');
+          t.check(/Depth 1\..*9 of 10 shared slots/.test(contentText(messages.at(-1).content)), 'missing capacity when the lead starts');
           return t.call('agent_run', task('Inspect'));
         }
         if (text === 'Inspect') return 'Checked';
@@ -37,7 +37,7 @@ export default {
     if (last.toolName === 'agent_run') {
       const depth = agent ? 2 : 1;
       deepStrictEqual(result, { id: resumed ? lead : result.id, invocation: resumed ? 2 : 1, state: 'running',
-        freeSlots: 10 - depth, slotLimit: 10, depth, maxDepth: 2 });
+        freeSlots: 10 - depth, slotLimit: 10, depth, maxDepth: null });
       if (agent) leaf = result.id;
       else if (!resumed) lead = result.id;
       else return 'Waiting for the review';

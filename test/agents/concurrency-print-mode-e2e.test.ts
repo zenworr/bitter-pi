@@ -58,7 +58,7 @@ it.each([1, 2])('shares maxConcurrent: %i across parallel launches', async limit
     },
   });
   expect(description).toContain(`${limit} shared subagent slot`);
-  expect(description).toContain('Maximum depth 2 (main: 0); profiles can restrict delegation further.');
+  expect(description).toContain('No depth limit (maxDepth: null). Profiles can restrict delegation.');
   expect(description).toContain('Your excess launches queue. Nested launches do not.');
   expect(order).toHaveLength(4);
   expect(peak).toBe(limit);
@@ -160,14 +160,14 @@ it('samples at child startup and warm resume without changing earlier messages o
   const holder = await start(parent, launch('hold').arguments);
   try {
     expect(lead).toMatchObject({ freeSlots: 1 });
-    expect(await execute(parent, 'processes')).toMatchObject({ freeSlots: 0, depth: 0, slotLimit: 2, maxDepth: 2 });
+    expect(await execute(parent, 'processes')).toMatchObject({ freeSlots: 0, depth: 0, slotLimit: 2, maxDepth: null });
     expect(JSON.parse((await collect(parent, lead.id)).result)).toMatchObject({ self: lead.id, depth: 1, freeSlots: 0 });
   } finally { release.resolve('done'); }
   await collect(parent, holder.id);
   expect(await execute(parent, 'processes')).toMatchObject({ freeSlots: 2 });
   await start(parent, { resume: lead.id, prompt: 'follow', description: 'follow' });
   await collect(parent, lead.id);
-  const first = ['lead', expect.stringContaining('Depth 1 of 2. At invocation 1 start, 0 of 2 shared slots')];
+  const first = ['lead', expect.stringContaining('Depth 1. At invocation 1 start, 0 of 2 shared slots')];
   expect(requests).toEqual([first, first, [...first, 'follow', expect.stringContaining('At invocation 2 start, 1 of 2 shared slots')]]);
   for (const definitionsAtStart of definitions) expect(definitionsAtStart).toEqual(definitions[0]);
 });

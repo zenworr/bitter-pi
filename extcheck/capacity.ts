@@ -11,7 +11,7 @@ let blocker = '', lead = '', session = '', queued = '', checked = false;
 export default {
   session: 0,
   files: () => ({
-    'agent/subagents.json': JSON.stringify({ maxConcurrent: 2 }),
+    'agent/subagents.json': JSON.stringify({ maxConcurrent: 2, maxSubagentDepth: 2 }),
     'agent/agents/lead.md': '---\nallowed_subagents: [lead]\n---\nReview the assignment.',
   }),
   pi: { extensions: ['builtin:codemode'], settings: { defaultTools: ['+codemode'] }, models: [{ id: 'bench' }, { id: 'second' }] },

@@ -256,7 +256,7 @@ it('waits in requested order, preserves duplicate labels and rejects invalid sel
   );
   expect(jobs[0].id).not.toBe(jobs[1].id);
   for (const [i, job] of jobs.entries()) expect(job).toEqual({
-    id: expect.any(String), invocation: 1, state: 'running', freeSlots: 1 - i, slotLimit: 2, depth: 1, maxDepth: 2,
+    id: expect.any(String), invocation: 1, state: 'running', freeSlots: 1 - i, slotLimit: 2, depth: 1, maxDepth: null,
   });
   expect(rows).toMatchObject([
     { id: jobs[1].id, state: 'completed', name: 'Lead', result: 'checked right' },
@@ -278,7 +278,7 @@ it('any includes already finished results; a timed wait leaves the slow process 
     await running.promise;
     return reply('ready');
   };
-  const { first, next, timeout, sent, stopped } = await script(
+  const { first, next, timeout, sent, stopped, bounce } = await script(
     `
     const jobs=await Promise.all(['slow','fast'].map(prompt=>tools.agent_run({...task,prompt})));
     const completionOf=jobs.map(j=>j.id);
@@ -288,14 +288,17 @@ it('any includes already finished results; a timed wait leaves the slow process 
     const sent=await tools.send({to:jobs[0].id,input:'revise'});
     await tools.stop({id:jobs[0].id});
     const stopped=await tools.wait({completionOf});
-    return {first,next,timeout,sent,stopped};`,
+    const {message:bounce}=await tools.wait({messageFrom:jobs[0].id,timeout_ms:0});
+    return {first,next,timeout,sent,stopped,bounce};`,
     worker,
     worker
   );
   for (const r of [first, next, timeout])
     expect(r.results).toMatchObject([{ state: 'running' }, { state: 'completed', result: 'ready' }]);
   expect([first.event, next.event, timeout.event]).toEqual(['ready', 'ready', 'timeout']);
-  expect(sent).toEqual({ id: first.results[0].id });
+  expect(sent).toEqual({ id: first.results[0].id, timestamp: expect.any(Number) });
+  expect(bounce).toEqual({ from: sent.id, invocation: 1, timestamp: expect.any(Number),
+    undelivered: { timestamp: sent.timestamp, reason: 'stopped' } });
   expect(stopped.results[0]).toMatchObject({ state: 'stopped', partial: true, stopReason: 'caller' });
   expect(JSON.stringify(stopped)).not.toContain('discarded');
 });
@@ -315,7 +318,7 @@ it('sends during a request, cancels queued work before inference and lists witho
   const jobs = await Promise.all([1, 2].map(() => direct('agent_run', { ...task, notify: false })));
   for (const [i, job] of jobs.entries()) {
     expect(job.structuredContent).toEqual({
-      id: expect.any(String), invocation: 1, state: i ? 'queued' : 'running', freeSlots: 0, slotLimit: 1, depth: 1, maxDepth: 2,
+      id: expect.any(String), invocation: 1, state: i ? 'queued' : 'running', freeSlots: 0, slotLimit: 1, depth: 1, maxDepth: null,
     });
     expect(job.content).toEqual([{ type: 'text', text: JSON.stringify(job.structuredContent) }]);
   }
@@ -328,7 +331,7 @@ it('sends during a request, cancels queued work before inference and lists witho
       results: [{ state: 'running' }, { state: 'queued' }],
     });
     const sent = await direct('send', { to: a, input: 'revise' });
-    expect(sent.structuredContent).toStrictEqual({ id: a });
+    expect(sent.structuredContent).toStrictEqual({ id: a, timestamp: expect.any(Number) });
     await direct('stop', { id: b });
     expect(sessionManager.getEntries().filter(e => e.type === 'usage')).toEqual([]);
   } finally {

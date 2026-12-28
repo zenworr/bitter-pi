@@ -30,6 +30,10 @@ const test = (name, fn) => nodeTest(name, { timeout: 20000 }, fn);
 const call = (name, args) => reply(fauxToolCall(name, args), { stopReason: 'toolUse' });
 const user = content => ({ role: 'user', content, timestamp: Date.now() });
 const task = 'Review the two formats. ' + 'Recent material. '.repeat(80);
+function letter({ timestamp, ...fields }) {
+  assert(Number.isSafeInteger(timestamp) && timestamp > 0);
+  return fields;
+}
 const mail = e => e.type === 'custom_message' && e.customType === 'bitter-pi:mail';
 const lastResult = messages => messages.findLast(m => m.role === 'toolResult');
 const parse = m => JSON.parse(contentText(m.content));
@@ -208,7 +212,7 @@ for (const mode of ['print', 'json', 'rpc'])
           question.resolve();
           return call('wait', { messageFrom: f.sm.getSessionId(), timeout_ms: 5000 });
         }
-        assert.deepEqual(parse(last).message, { from: f.sm.getSessionId(), input: 'Both are valid.' });
+        assert.deepEqual(letter(parse(last).message), { from: f.sm.getSessionId(), input: 'Both are valid.' });
         return reply('Checked both formats.');
       }
       if (!childId && !last) return call('agent_run', ask);
@@ -472,7 +476,7 @@ test('unrelated mail waits for the script; early replies stay in FIFO order and 
   const letters = f.sm.getBranch().filter(mail);
   assert.equal(letters.length, 1);
   const child = (await f.rows()).find(r => r.kind === 'javascript');
-  assert.deepEqual(JSON.parse(letters[0].content), { from: child.id, input: 'two' });
+  assert.deepEqual(letter(JSON.parse(letters[0].content)), { from: child.id, input: 'two' });
   assert.equal(pending, '▸ ↳ From Format check: two');
   assert.equal(render(letters[0]), pending);
 });
@@ -508,7 +512,7 @@ test('resuming a delegate keeps its creator, not the invocation which asked it t
   assert.equal(first.parentInvocation, 1);
   assert.equal(first.result, 'Which format?');
   const follow = await f.run('agent_run', { resume: id, prompt: 'Both', description: 'Continue', notify: false });
-  assert.deepEqual(follow, { id, invocation: 2, state: 'running', freeSlots: 9, slotLimit: 10, depth: 1, maxDepth: 2 });
+  assert.deepEqual(follow, { id, invocation: 2, state: 'running', freeSlots: 9, slotLimit: 10, depth: 1, maxDepth: null });
   const second = JSON.parse((await f.get(id)).result);
   assert.equal(second.result, 'Checked.');
   assert.equal(second.invocation, 2);
@@ -804,7 +808,7 @@ for (const notify of [false, true])
       assert.equal(p.reason, 'completed', p.output);
       const [old, fresh] = JSON.parse(p.output.split('Output:\n')[1]);
       assert.deepEqual(old, { event: 'closed' });
-      assert.deepEqual(fresh.message, { from: id, invocation: 2, input: 'Left only' });
+      assert.deepEqual(letter(fresh.message), { from: id, invocation: 2, input: 'Left only' });
       assert.equal((await f.get(id)).result, 'Left done');
       assert.deepEqual(await f.run('wait', { messageFrom: id, timeout_ms: 0 }), { event: 'closed' });
     } finally {
@@ -908,14 +912,15 @@ test('mail keeps the sending invocation’s name through resume, claim and batch
   });
   f.respond(() => reply('Read.'));
   await f.session.prompt('Check.');
-  assert.equal(draft.content, [first, second].map(row => JSON.stringify(row)).join('\n'));
+  const original = draft.content.split('\n').map(s => JSON.parse(s));
+  assert.deepEqual(original.map(letter), [first, second]);
   assert.equal(draft.frame, '▸ ↳ 2 messages · auth-review, docs');
   const result = await claim;
-  assert.deepEqual(result.structuredContent, { event: 'ready', message: first });
+  assert.deepEqual(result.structuredContent, { event: 'ready', message: original[0] });
   assert.equal(contentText(result.content), JSON.stringify(result.structuredContent));
   assert.equal(render(wait.renderResult(result, {}, theme, { args, state: {} })), '▸ ↳ From auth-review');
   const [rebuilt] = f.sm.getBranch().filter(mail);
-  assert.equal(rebuilt.content, JSON.stringify(second));
+  assert.equal(rebuilt.content, JSON.stringify(original[1]));
   assert.equal(render(card(rebuilt)), '▸ ↳ From docs: Question 3');
   assert.match(render(card(rebuilt, true)), new RegExp(`▾ ↳ From docs\\nID: ${id} · run 2\\nQuestion 3`));
   assert(!JSON.stringify(rebuilt.details).includes('auth-review'));

@@ -7,6 +7,7 @@ import {
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { Agents } from '../../src/agents/agents.ts';
 import agents from '../../src/agents/index.ts';
+import jobs from '../../extensions/jobs.ts';
 import type { Job, RecordData } from '../../src/agents/types.ts';
 import { listing, project, tools, toolResults, collect, runAgent, start } from './helpers/print-mode-runner.ts';
 
@@ -547,6 +548,60 @@ it('discovers the latest visible root per ID across eviction, without widening c
   expect(await t.rows()).toMatchObject([{ id: first.id, result: 'answer two' }]);
 });
 
+it.skipIf(process.platform === 'win32')('can stop a failed lead’s remaining Bash job after the normal expiry time', async () => {
+  const t = await setup({}, undefined, jobs);
+  t.profile('audit', 'extensions: true');
+  const spawn = vi.spyOn(Agents.prototype, 'spawn');
+  onTestFinished(() => spawn.mockRestore());
+  let job = '';
+  t.faux.setResponses([
+    fauxAssistantMessage(fauxToolCall('job_run', { command: 'sleep 45' }), { stopReason: 'toolUse' }),
+    ctx => {
+      job = JSON.parse(toolResults(ctx, 'job_run')[0]).id;
+      return fauxAssistantMessage([], { stopReason: 'error', errorMessage: 'invalid request' });
+    },
+  ]);
+  const lead = await runAgent(t.parent, { subagent_type: 'audit', description: 'review', prompt: 'review' });
+  expect(lead).toMatchObject({ state: 'error', pendingMessages: 0 });
+  const app = spawn.mock.contexts[0] as Agents;
+  const failed = app.jobs.get(lead.id)!;
+  expect(failed.sessionFile).toBeTruthy();
+  failed.completedAt = Date.now() - 660_000;
+  app.evict();
+  await t.call('stop', { id: lead.id });
+  expect(await collect(t.parent, job, 2000)).toMatchObject({ state: 'finished', reason: 'cancelled' });
+  app.evict();
+  expect(app.jobs.size).toBe(0);
+});
+
+it('keeps a persisted worker collectable while its completion notice waits for a warm resume', async () => {
+  const t = await setup();
+  const spawn = vi.spyOn(Agents.prototype, 'spawn');
+  onTestFinished(() => spawn.mockRestore());
+  t.profile('audit', 'extensions: false\nallowed_subagents: leaf');
+  t.profile('leaf', 'extensions: false\npersist_session: true');
+  const finish = Promise.withResolvers<void>();
+  onTestFinished(() => finish.resolve());
+  t.faux.setResponses([
+    fauxAssistantMessage(fauxToolCall('agent_run', { subagent_type: 'leaf', description: 'work', prompt: 'work' }), { stopReason: 'toolUse' }),
+    fauxAssistantMessage([], { stopReason: 'error', errorMessage: 'invalid request' }),
+    async () => { await finish.promise; return fauxAssistantMessage('done'); },
+    fauxAssistantMessage('resumed'),
+  ]);
+  const lead = await runAgent(t.parent, { subagent_type: 'audit', description: 'review', prompt: 'review' });
+  const app = spawn.mock.contexts[0] as Agents;
+  const [child] = app.jobs.get(lead.id)!.delegates;
+  finish.resolve();
+  await child.done;
+  expect(child.sessionFile).toBeTruthy();
+  app.jobs.get(lead.id)!.completedAt = Date.now() - 660_000;
+  app.evict();
+  expect(await t.rows()).toMatchObject([{ pendingMessages: 1 }, { id: child.id }]);
+  expect(await t.result(child.id)).toMatchObject({ result: 'done' });
+  expect(await t.agent('resume', lead.id)).toMatchObject({ result: 'resumed' });
+  expect([...app.rows(app.jobs.get(lead.id)!.lineage)]).toMatchObject([{ id: child.id, result: 'done' }]);
+});
+
 it('never exports the previous branch from an earlier navigation handler', async () => {
   let before, during, transcript, id: string;
   const t = await setup({}, pi => pi.on('session_tree', async () => {
@@ -741,7 +796,7 @@ it('does not strand the fleet, hold a slot or issue a request when its first che
   expect(await t.agent('retry')).toMatchObject({ result: 'answer one' });
 });
 
-it('finalizes a failed owner and stops its delegate even when reporting usage throws after writing', async () => {
+it('reports a failed owner promptly and accounts for its surviving delegate despite a usage write error', async () => {
   const t = await setup({ maxConcurrent: 2 });
   t.profile('audit', 'extensions: false\nallowed_subagents: leaf');
   t.profile('leaf', 'extensions: false');
@@ -760,12 +815,15 @@ it('finalizes a failed owner and stops its delegate even when reporting usage th
     const r = await t.result(id);
     expect(r).toMatchObject({ state: 'error', completedAt: expect.any(Number), error: 'invalid request' });
     expect(notify).toHaveBeenCalledWith(expect.stringContaining('usage write failed'), 'warning');
-    expect((await entered.promise).aborted).toBe(true);
+    expect((await entered.promise).aborted).toBe(false);
+    expect(r.runningChildren).toBe(1);
+    expect((await t.call('processes', {})).structuredContent).toMatchObject({ freeSlots: 1 });
     expect(t.saved()).toMatchObject({ id, status: 'error', error: r.error });
   } finally { release.resolve(); }
   await vi.waitFor(() => expect(t.charges()).toHaveLength(2));
   await t.restart();
-  expect(await t.result(id)).toMatchObject({ state: 'error', error: 'invalid request' });
+  const totalTokens = t.charges().reduce((sum, e) => sum + e.usage.totalTokens, 0);
+  expect(await t.result(id)).toMatchObject({ state: 'error', error: 'invalid request', usage: { totalTokens } });
   expect(t.charges().map(c => c.note)).toEqual(['audit', 'leaf']);
 });
 

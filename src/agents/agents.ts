@@ -6,13 +6,21 @@ import { add } from '../shared/usage.ts';
 import { errorText, isLive, preview, Records, resumable, savesSession, summary, type Charge } from './records.ts';
 import { launchTurns, type Lineage, type ProgramAgents } from '../shared/children.ts';
 import { agentHistory, current, launch } from './controls.ts';
-import { attach, cancelTree, finish, Inbox } from '../shared/mail.ts';
+import { attach, cancelTree, discard, finish, Inbox, resumeInbox } from '../shared/mail.ts';
 import { delivery } from '../shared/delivery.ts';
 import type { Processes } from '../shared/processes.ts';
 import type { Target } from '../shared/wait.ts';
 import type { Args, Context, Job, Owner, Profile, ProgramOwner, RecordData } from './types.ts';
 
-const root = (j: Owner): Owner => j.program || !j.owner ? j : root(j.owner);
+function root(j: Owner) {
+  while (!j.program && j.owner) j = j.owner;
+  return j;
+}
+// A failed run can still own the only cancellation path to a background job.
+function retained(j: Job) {
+  const { box, children } = j.lineage;
+  return j.delegates.size || box?.queued.size || (box?.parked && children?.size);
+}
 // A live agent keeps its children across resumes. Programs have no resumable ID.
 const ownerKey = (owner?: Owner) => owner?.program ? owner : owner?.id;
 
@@ -112,15 +120,23 @@ export class Agents {
     }
     return { agents, queued };
   }
+  private get maxDepth() {
+    const { maxSubagentDepth } = this.settings;
+    return maxSubagentDepth === null ? null : Math.max(1, maxSubagentDepth);
+  }
+  private belowDepthLimit(depth: number) {
+    const limit = this.maxDepth;
+    return limit === null || depth < limit;
+  }
   capacity({ depth }: Lineage) {
-    const { maxConcurrent: slotLimit, maxSubagentDepth } = this.settings;
+    const { maxConcurrent: slotLimit } = this.settings;
     // Cancelling a queued invocation briefly runs its cleanup through begin().
-    return { freeSlots: Math.max(0, slotLimit - this.slots), slotLimit, depth, maxDepth: Math.max(1, maxSubagentDepth) };
+    return { freeSlots: Math.max(0, slotLimit - this.slots), slotLimit, depth, maxDepth: this.maxDepth };
   }
   program(lineage: Lineage): ProgramAgents {
     const owner: ProgramOwner = { program: true, delegates: new Set(), lineage, files: historyFiles(), settled: false };
     const allowed = lineage.allowedSubagents?.length && !lineage.excludeTools?.includes('agent_run') &&
-      (lineage.depth === 0 || lineage.depth < this.settings.maxSubagentDepth);
+      this.belowDepthLimit(lineage.depth);
     const close = async () => {
       owner.settled = true;
       owner.completedAt = Date.now();
@@ -151,9 +167,15 @@ export class Agents {
   private view(r: RecordData, who: Lineage): Target | undefined {
     const j = isLive(r) ? r : undefined;
     const line = j?.lineage ?? (r.notify ? who.box?.notice(r.id, r.invocation) : undefined);
-    const controlled = j?.owner ? (j.owner.program ? j.owner.lineage === who : j.owner.id === who.id) : who === this.hub.root;
-    if (!controlled && (!j || j.settled)) return;
-    return { controlled, line, view() {
+    // A failed lead can neither supervise nor cancel live work. Its own
+    // supervisor may collect and stop those runs, but cannot take them over.
+    let supervisor = j;
+    while (supervisor?.owner && !supervisor.owner.program && supervisor.owner.survivors?.has(supervisor))
+      supervisor = supervisor.owner;
+    const owner = supervisor?.owner;
+    const controlled = owner ? (owner.program ? owner.lineage === who : owner.id === who.id) : who === this.hub.root;
+    if (!controlled && (!j || (j.settled && !(line?.box?.parked && who.parent === line)))) return;
+    return { controlled, line, inherited: supervisor !== j, view() {
       const { id, description, status: state, createdAt, invokedAt, invocation, parentId, parentInvocation, startedAt, completedAt, thinking } = r;
       const model = j?.model ? `${j.model.provider}/${j.model.id}` : r.modelId;
       const peer = { id, name: r.handle ?? r.type, kind: 'agent', parentId, parentInvocation, description: description.slice(0, 512),
@@ -161,7 +183,10 @@ export class Agents {
         accepts: line?.box && !line.box.closed && !line.cancelled ? 'message' : false };
       if (!controlled) return peer;
       const { status, ...data } = summary(r);
-      return { ...peer, ...data, name: peer.name, notice: line?.notice ? 'pending' : j && !j.settled && r.notify ? 'enabled' : j?.notice };
+      return { ...peer, ...data, ...(state === 'running' && j?.progress), name: peer.name,
+        controlled: supervisor !== j || undefined, pendingMessages: line?.box?.size,
+        runningChildren: j?.survivors && j.delegates.size,
+        notice: line?.notice ? 'pending' : j && !j.settled && r.notify ? 'enabled' : j?.notice };
     } };
   }
   target(id: string, who: Lineage) {
@@ -177,13 +202,22 @@ export class Agents {
     const owned = who === this.hub.root ? this.records.saved.keys() : who.agentIds;
     for (const id of owned ?? []) {
       const t = this.target(id, who);
+      if (!t?.controlled) continue;
+      yield t.view(false);
+      const job = this.jobs.get(id);
+      if (job?.survivors && this.records.here(job)) yield* this.survivingRows(job, who);
+    }
+  }
+  private *survivingRows(job: Job, who: Lineage): Generator<object> {
+    for (const child of job.survivors!) if (this.records.here(child)) {
+      const t = this.view(child, who);
       if (t?.controlled) yield t.view(false);
+      if (child.survivors) yield* this.survivingRows(child, who);
     }
   }
 
-  private lifecycle(phase: 'start' | 'end', j: Job) {
+  private lifecycle(phase: 'start' | 'end', j: Job, parent: Lineage) {
     if (this.records.disposed) return; // Direct SDK disposal invalidates Pi before cleanup.
-    const parent = j.lineage.parent!;
     this.pi.events.emit(`bitter-pi:agents:${phase}`, {
       sessionId: this.hub.root.id, id: j.id, invocation: j.invocation, state: j.status,
       parentId: parent.id, parentInvocation: parent.invocation,
@@ -212,10 +246,10 @@ export class Agents {
     const old = a.resume !== undefined ? this.find(a.resume, owner) : undefined;
     if (a.resume !== undefined && !old) throw Error(`Agent not found: ${a.resume}`);
     const live = old && isLive(old) ? old : undefined;
-    if (live && (!live.settled || live.abandoned)) throw Error('This agent is still running or cleaning up. Wait for it to finish before resuming it.');
+    if (live && (!live.settled || live.abandoned || (live.lineage.cancelled && live.delegates.size))) throw Error('This agent is still running or cleaning up. Wait for it to finish before resuming it.');
     if (old && !resumable(old)) throw Error('This agent has no saved conversation to resume. Start a new agent.');
     const other = old && !live && this.jobs.get(old.id);
-    if (other && (!other.settled || other.abandoned)) throw Error('Agent is still active on another branch of this Pi session.');
+    if (other && (!other.settled || other.abandoned || retained(other))) throw Error('Agent is still active on another branch of this Pi session.');
     const opts = this.settings;
     if (!this.discovered) {
       this.reload();
@@ -228,11 +262,13 @@ export class Agents {
     const p = select(this.registry, type);
     if (old && p.name !== old.type) throw Error(`Saved agent profile unavailable: ${old.type}`);
     const depth = (parent?.depth ?? 0) + 1;
-    if (owner && ((depth > 1 && depth > opts.maxSubagentDepth) || !permitted || (permitted !== 'all' && !permitted.some(name => {
+    if (owner && (!this.belowDepthLimit(parent.depth) || !permitted || (permitted !== 'all' && !permitted.some(name => {
       try { return select(this.registry, name).name === p.name; } catch { return false; }
     }))))
       throw Error(`Nested agent not allowed: ${p.name}`);
     // A queued child can deadlock every slot behind its waiting parents.
+    if (live?.delegates.size && this.slots >= opts.maxConcurrent)
+      throw Error('No free slot to resume this agent. Its children are still running under your control. No resume queued.');
     if (depth > 1 && this.slots >= opts.maxConcurrent) throw Error(`0 of ${opts.maxConcurrent} shared slots free. Nested launches do not queue. No agent started.`);
     if (live?.session) {
       if (live.session.sessionFile && !savesSession(p, owner, opts))
@@ -294,7 +330,10 @@ export class Agents {
       j.lineage.anchor = ctx.sessionManager.getLeafId();
     } else {
       (parent.agentIds ??= new Set()).add(id);
-      if (!owner.program) owner.delegates.add(j);
+      if (!owner.program) {
+        if (live) owner.delegates.delete(live);
+        owner.delegates.add(j);
+      }
       // A program also owns the parked conversations of its nested agents.
       const top = root(owner);
       if (top.program) {
@@ -303,6 +342,13 @@ export class Agents {
       }
     }
     attach(j.lineage, () => { this.stop(j, j.lineage.cancelled); });
+    if (live?.lineage.box?.parked) resumeInbox(live.lineage, j.lineage);
+    if (live?.survivors) {
+      live.survivors = undefined;
+      j.delegates = live.delegates;
+      for (const child of j.delegates) child.owner = j;
+      for (const check of this.hub.moves) check();
+    }
     if (other) this.shutdown(other);
     this.jobs.set(j.id, j);
     this.active.add(j);
@@ -315,25 +361,37 @@ export class Agents {
         j.status = 'error'; j.settled = true;
       }).finally(() => {
         this.slots--;
-        // A stopped delegate can still add to the owner's lifetime total.
-        if (owner && !owner.program && !j.abandoned) owner.delegates.delete(j);
+        // Child sessions may outlive this invocation, not the owning session.
+        if (j.status === 'error' && !this.closing && !j.lineage.cancelled) {
+          if (j.delegates.size) j.survivors = new Set(j.delegates);
+          const box = j.lineage.box;
+          if (box && !box.closed) {
+            if (resumable(j)) box.park();
+            else box.reject(j.lineage, 'unavailable');
+          }
+        }
+        if (!j.abandoned) this.detach(j);
         // A waiting caller can consume the notice inside finish(). Keep this
         // invocation active until then so idle cannot overtake its end.
         if (j.notify && !this.closing && j.lineage.cancelled !== 'caller') {
-          this.pending.add(j);
+          // A running agent already keeps the session busy. Mail awaiting its
+          // explicit resume must not keep an otherwise idle session busy.
+          if (!j.owner || j.owner.program) this.pending.add(j);
           finish(j.lineage, preview(j), sent => {
             j.notice = sent ? 'sent' : 'off';
-            this.pending.delete(j);
-            this.released(true);
+            if (this.pending.delete(j)) this.released(true);
           });
         } else finish(j.lineage);
         this.active.delete(j);
-        parent.box?.changed?.();
+        // A failed parent can be retaining this child only for late usage.
+        for (let p = j.lineage.parent; p?.invocation; p = p.parent) {
+          if (!p.done) { p.box?.changed?.(); break; }
+        }
         this.hub.root.box?.changed?.();
         done.resolve();
         // An end listener can synchronously collect the last pending notice.
         this.publishingEnd = true;
-        try { this.lifecycle('end', j); }
+        try { this.lifecycle('end', j, parent); }
         finally { this.publishingEnd = false; }
         this.released();
         this.admit();
@@ -342,9 +400,24 @@ export class Agents {
     };
     if (queued) this.queue.set(j, begin);
     else begin();
-    this.lifecycle('start', j);
+    this.lifecycle('start', j, parent);
     this.refresh();
     return j;
+  }
+  // A failed delegate stays linked while any of its children are active.
+  // Wake the first running ancestor when the last one finishes, even if it
+  // requested no notice. A resumed owner receives all subsequent charges.
+  private detach(j: Job) {
+    while (j.owner && !j.owner.program && !j.delegates.size) {
+      const owner: Job = j.owner;
+      owner.delegates.delete(j);
+      if (!owner.survivors) break;
+      if (!owner.owner && !owner.delegates.size && this.jobs.get(owner.id) === owner) {
+        try { this.records.save(owner); }
+        catch (error) { this.ctx?.ui.notify('Could not confirm that final agent usage was saved: ' + errorText(error), 'warning'); }
+      }
+      j = owner;
+    }
   }
   private async execute(j: Job, ctx: Context, text: string, old: RecordData | undefined, parentPrompt?: string) {
     const { signal } = j.controller;
@@ -361,7 +434,7 @@ export class Agents {
       signal.throwIfAborted();
       const owner = () => current(this, j) as Job;
       const line = () => owner().lineage;
-      const delegate = !!j.profile.allowedSubagents?.length && j.lineage.depth < this.settings.maxSubagentDepth;
+      const delegate = !!j.profile.allowedSubagents?.length && this.belowDepthLimit(j.lineage.depth);
       const customTools = j.isolated ? [] : this.hub.tools(line, j.files);
       const tool = !j.isolated && delegate && !j.profile.disallowedTools?.includes('agent_run') && launch(this, j);
       if (tool) customTools.push(tool);
@@ -378,7 +451,7 @@ export class Agents {
             announced = job.invocation;
             const { depth, maxDepth, freeSlots, slotLimit } = this.capacity(job.lineage);
             return { message: { customType: 'bitter-pi:capacity', display: false,
-              content: `[Pi] Depth ${depth} of ${maxDepth}. At invocation ${job.invocation} start, ${freeSlots} of ${slotLimit} shared slots were free. Nested launches do not queue.` } };
+              content: `[Pi] Depth ${depth}${maxDepth === null ? '' : ` of ${maxDepth}`}. At invocation ${job.invocation} start, ${freeSlots} of ${slotLimit} shared slots were free. Nested launches do not queue.` } };
           });
           j.delivery = delivery(pi, () => line().box);
           if (j.profile.extensions !== false) this.hub.jobs?.install(pi, line);
@@ -414,8 +487,9 @@ export class Agents {
       charges.clear();
     };
     report();
-    const children = [...j.delegates];
-    for (const k of children) if (!k.settled) this.stop(k, 'owner_end');
+    // Errors end the request, not the team's authorization. An explicit
+    // stop (including shutdown) has already cancelled the whole subtree.
+    const children = j.error && !signal.aborted ? [] : [...j.delegates];
     if (children.some(k => !k.settled || k.abandoned)) {
       const rest = Promise.all(children.map(async k => { await k.done; await k.abandoned; }));
       j.abandoned = Promise.all([j.abandoned, rest]);
@@ -436,7 +510,7 @@ export class Agents {
       this.settling++;
       j.abandoned = j.abandoned.then(() => {
         report();
-        if (j.owner && !j.owner.program) j.owner.delegates.delete(j);
+        this.detach(j);
         const leaf = j.sessionLeaf;
         j.sessionLeaf = j.session?.sessionManager.getLeafId() ?? leaf;
         // Descendants can report final usage after their parent was stopped.
@@ -458,8 +532,9 @@ export class Agents {
     return true;
   }
   stop(j?: Job, reason = 'caller') {
-    if (!j || j.settled || j.controller.signal.aborted) return false;
-    const explicit = reason === 'caller' || reason === 'user';
+    if (!j || j.controller.signal.aborted) return false;
+    const explicit = reason === 'caller' || reason === 'user' || reason === 'supervisor';
+    if (j.settled && !(explicit && j.lineage.box?.parked)) return false;
     if (explicit && !j.lineage.cancelled) { cancelTree(j.lineage, reason); return true; }
     j.stopReason = reason; j.stoppedByCaller = reason === 'caller'; j.status = 'stopped';
     j.controller.abort();
@@ -493,6 +568,10 @@ export class Agents {
     }
   }
   private shutdown(j: Job) {
+    if (j.lineage.box?.parked) {
+      j.lineage.box.reject(j.lineage, 'unavailable');
+      discard(j.lineage);
+    }
     if (!j.session) return;
     const task = runner().then(r => r.shutdown(j.session)).finally(() => this.cleanups.delete(task));
     this.cleanups.add(task);
@@ -501,9 +580,12 @@ export class Agents {
   evict(all = false) {
     // A memory-only conversation needs its owners for discovery and resume.
     const keep = new Set<string>();
-    if (!all) for (const j of this.jobs.values()) if (j.session && !j.sessionFile) {
+    if (!all) for (const j of this.jobs.values()) if ((j.session && !j.sessionFile) || retained(j)) {
       for (let p: Owner | undefined = j; p && !p.program; p = p.owner) keep.add(p.id);
     }
+    // A retained lead still lists the workers that survived its failure.
+    // Keep those results collectable, including across nested failures.
+    for (const id of keep) for (const child of this.jobs.get(id)?.survivors ?? []) keep.add(child.id);
     const cutoff = Date.now() - 600000;
     let next = Infinity;
     for (const j of this.jobs.values()) {

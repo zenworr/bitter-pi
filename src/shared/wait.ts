@@ -6,6 +6,7 @@ import { later, cancel } from '../jobs/timer.cjs';
 export interface Target {
   line?: Lineage; // absent for a saved result
   controlled: boolean;
+  inherited?: boolean;
   view(output: boolean): object;
   write?(input: string | null, signal?: AbortSignal): Promise<void>;
 }
@@ -15,7 +16,7 @@ export interface Selection {
   mode?: 'any' | 'all';
   timeout_ms?: number;
 }
-type Result = { event: 'closed' | 'ready' | 'timeout'; message?: Message; results?: object[] };
+type Result = { event: 'closed' | 'ready' | 'timeout' | 'interrupted'; pendingResume?: boolean; message?: Message; results?: object[] };
 
 // A waiter owns its subscriptions. Promise.race against a long-lived job's done
 // promise would retain one reaction per timeout until that job actually exits.
@@ -48,6 +49,8 @@ export async function wait(
   let remaining = sources.size;
   const result = Promise.withResolvers<Result>();
   const bare = !Object.keys(args).length;
+  const timedInbox = !targets && messageFrom === undefined && timeout_ms !== undefined && timeout_ms > 0;
+  const interruptible = direct || bare || timedInbox;
   let settled = false, drainingAgents = false;
   let unlisten: (() => void) | undefined;
   const abort = (error: unknown) => {
@@ -55,7 +58,12 @@ export async function wait(
     unlisten?.();
     result.reject(error);
   };
-  const interrupt = () => abort(Error('Wait interrupted by user steering.'));
+  const interrupt = () => {
+    if (direct || bare) return abort(Error('Wait interrupted by user steering.'));
+    settled = true;
+    unlisten?.();
+    result.resolve({ event: 'interrupted' });
+  };
   const stop = () => abort(signal?.reason);
   function check(expired = false) {
     if (settled) return;
@@ -72,14 +80,15 @@ export async function wait(
     const item = bound?.away ? undefined : box!.first(messageFrom);
     // A user-stopped sender may still owe this inbox a final notice.
     const closed = messageFrom !== undefined && (!bound || bound.away || bound.done ||
-      (bound.cancelled && (bound.cancelled !== 'user' || recipient(bound) !== box)));
+      (bound.cancelled && (bound.cancelled === 'caller' || recipient(bound) !== box)));
     if (!item && !closed && !expired) return;
     settled = true;
     unlisten?.();
     if (item) {
       box!.remove(item);
       result.resolve({ event: 'ready', message: item.message });
-    } else result.resolve({ event: closed ? 'closed' : 'timeout' });
+    } else if (closed && bound?.box?.parked && !bound.away) result.resolve({ event: 'closed', pendingResume: true });
+    else result.resolve({ event: closed ? 'closed' : 'timeout' });
   }
   // One update per finishing invocation; walk the full selection only at
   // collection or when navigation may have invalidated a previously bound ID.
@@ -92,6 +101,10 @@ export async function wait(
     check();
   }
   function moved() {
+    // Resuming a failed lead returns control of its children immediately,
+    // including waits that the supervisor started before the resume.
+    if (targets?.some(t => t.inherited && !lookup(t.line!.id)?.controlled))
+      return abort(Error('Cannot collect an uncontrolled process after its parent resumed.'));
     if (targets?.some(t => t.line?.away)) return abort(Error('Work left the selected branch.'));
     // Shutdown drains agent invocations to final states, but can abandon jobs.
     // Check once at inbox closure, not on every remaining completion.
@@ -103,14 +116,18 @@ export async function wait(
   check(timeout_ms === 0);
   // Steering may already be queued when the tool starts. Don't interrupt a
   // poll or a selection that can return a result without waiting.
-  if (!settled && direct && box.steering?.()) interrupt();
+  if (!settled && interruptible && box.steering?.()) {
+    interrupt();
+    // A script can retry while the same correction is still pending.
+    if (!direct) await setImmediate();
+  }
   if (settled) {
     // Let process exits and cancellation run even in tight Code Mode polling loops.
     if (timeout_ms === 0) await setImmediate();
     return result.promise;
   }
   if (!targets) unlisten = box.listen(messageFrom, check);
-  if (direct || bare) box.interruptible.add(interrupt);
+  if (interruptible) box.interruptible.add(interrupt);
   // A pending promise alone cannot keep a headless Pi process alive.
   const timer = later(() => check(true), timeout_ms ?? Infinity, true);
   for (const line of sources) (line.listeners ??= new Set()).add(update);

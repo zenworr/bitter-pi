@@ -186,7 +186,7 @@ export default function probe(pi) {
             const snap = JSON.parse(text),
               rows = readFileSync(snap.path, 'utf8').trim().split('\n').map(JSON.parse);
             check(
-              snap.depth === 1 && snap.maxDepth === 2 && snap.slotLimit === Math.max(10, count) &&
+              snap.depth === 1 && snap.maxDepth === null && snap.slotLimit === Math.max(10, count) &&
                 snap.freeSlots === snap.slotLimit - count && rows.length === snap.count &&
                 rows.length >= count + jobs + 2 &&
                 rows.some(r => r.id === snap.self && r.parentId === root),
@@ -253,7 +253,7 @@ export default function probe(pi) {
           emit('search', usage());
           return script(`
           const [a,b] = await Promise.all([tools.processes(),tools.processes()]);
-          if (![a,b].every(s=>s.depth===0 && s.maxDepth===2 && s.slotLimit===${Math.max(10, count)} &&
+          if (![a,b].every(s=>s.depth===0 && s.maxDepth===null && s.slotLimit===${Math.max(10, count)} &&
             s.freeSlots===s.slotLimit-${count})) throw Error('root capacity');
           if (a.count!==b.count || a.count!==${count + jobs + retained + 2}) throw Error('inventory '+a.count);
           const rows=(await tools.bash({command:'grep -c '+JSON.stringify('"accepts":"stdin"')+' '+JSON.stringify(a.path)})).output;

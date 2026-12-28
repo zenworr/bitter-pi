@@ -390,6 +390,12 @@ it('distinguishes successful wrap-up and failed work in a batch of process notic
     expect(card.collapsed).toBe(title + ' · SIGKILL · output file error');
     expect(card.expanded).toContain('Disk full');
   }
+  const missed = { from: 'Lead', undelivered: { timestamp: 1000, reason: 'stopped' } };
+  expect(show([missed])).toBe('✗ Message not delivered · Lead stopped');
+  expect(show([parser, missed])).toBe('✗ 2 messages · 1 not delivered');
+  expect(show([missed], true)).toContain('Sent: ');
+  expect(draw('wait', {}, { event: 'ready', message: missed }).collapsed).toBe(show([missed]));
+  expect(draw('send', { to: 'Lead' }, { id: 'Lead', pendingResume: true }).collapsed).toBe('✓ Queued until resume · Lead');
   expect(show([parser])).toBe('✓ Parser · completed after time warning');
   expect(show([parser, check])).toBe('✗ 2 messages · Format failed (exit 7)');
   const agent = { name: 'Docs', state: 'error', error: 'SECRET' };

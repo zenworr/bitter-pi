@@ -23,8 +23,8 @@ export default [
   {
     breaks: 'Enter leaves a direct wait for a specific job blocked',
     file: 'src/shared/wait.ts',
-    from: 'if (direct || bare) box.interruptible.add(interrupt);',
-    to: 'if (bare) box.interruptible.add(interrupt);',
+    from: 'if (interruptible) box.interruptible.add(interrupt);',
+    to: 'if (!direct && interruptible) box.interruptible.add(interrupt);',
     expect: /timed out waiting for \/Tested completionOf\//,
   },
 ];

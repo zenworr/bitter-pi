@@ -1,0 +1,30 @@
+export default [
+  {
+    breaks: 'delegation still stops at depth two by default',
+    file: 'src/agents/agents.ts',
+    from: 'return limit === null || depth < limit;',
+    to: 'return depth < (limit ?? 2);',
+    expect: /delegation missing below the limit/,
+  },
+  {
+    breaks: 'a profile can delegate past the configured limit',
+    file: 'src/agents/agents.ts',
+    from: 'return limit === null || depth < limit;',
+    to: 'return true;',
+    expect: /explicit depth limit ignored/,
+  },
+  {
+    breaks: 'an unlisted profile can be launched by name',
+    file: 'src/agents/agents.ts',
+    from: "permitted !== 'all' && !permitted.some",
+    to: 'false && !permitted.some',
+    expect: /profile allowlist not enforced/,
+  },
+  {
+    breaks: 'a nested launch can queue behind its own callers',
+    file: 'src/agents/agents.ts',
+    from: 'depth > 1 && this.slots >= opts.maxConcurrent',
+    to: 'false',
+    expect: /nested launch escaped the pool/,
+  },
+];

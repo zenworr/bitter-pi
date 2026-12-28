@@ -32,6 +32,9 @@ function observe(j: Job) {
     || j.runTokens !== runTokens || j.runTools !== runTools || j.lastTool !== lastTool || j.contextPercent !== contextPercent
     || j.session !== session || j.settled !== settled || j.model !== model || j.ownUsage?.cost?.total !== cost || j.usage?.totalTokens !== total;
 }
+function activity(j: RecordData) {
+  return isLive(j) && j.status === 'running' ? j.progress : undefined;
+}
 const clean = (s: string) => line(s.slice(0, 512).toWellFormed()) + (s.length > 512 ? '…' : '');
 const countOf = (n: number, unit: string, value = String(n)) => `${value} ${unit}${n === 1 ? '' : 's'}`;
 const clamp = (n: number, max: number) => Math.max(0, Math.min(n, max));
@@ -53,7 +56,7 @@ function ordered(jobs: RecordData[]) {
 export const statusLabel = (job: RecordData) => job.status === 'completed' && job.limit ? 'completed after time warning'
   : job.status === 'aborted' ? 'timed out' : job.status === 'unknown' ? 'Outcome unknown' : job.status;
 const reasons: Record<string, string> = {
-  caller: 'stop requested', user: 'stopped by user', owner_end: 'the agent or program that started it ended',
+  caller: 'stop requested', supervisor: 'stopped by supervisor', user: 'stopped by user', owner_end: 'the agent or program that started it ended',
   session_end: 'Pi session ended or moved to another branch', time: 'time limit reached',
 };
 const mark = {
@@ -65,8 +68,8 @@ const mark = {
 // serialize a snapshot on request, never while rendering the fleet.
 export function snapshot(job: RecordData) {
   const { sessionFile, result, earlierAnswers, error } = job;
-  const run = isLive(job) ? { turns: job.turns, runTokens: job.runTokens, runTools: job.runTools } : undefined;
-  return JSON.stringify({ ...summary(job, false), ...run, sessionFile, error, result, earlierAnswers },
+  const run = isLive(job) ? { pendingMessages: job.lineage?.box?.size, runningChildren: job.survivors && job.delegates.size, turns: job.turns, runTokens: job.runTokens, runTools: job.runTools } : undefined;
+  return JSON.stringify({ ...summary(job, false), ...run, ...activity(job), sessionFile, error, result, earlierAnswers },
     (_, v) => typeof v === 'string' && v.length > 4096 ? v.slice(0, 4096) + '…' : v, 2);
 }
 
@@ -94,7 +97,7 @@ function details(ctx: Context, item: Item | undefined, settings: Settings, width
   }
   if (!item) {
     rows.push(theme.bold('Current settings') + theme.fg('dim', ' · read-only'));
-    for (const [k, v] of Object.entries(settings)) field(k, v);
+    for (const [k, v] of Object.entries(settings)) field(k, v ?? 'No limit');
     const paths = settingsPaths(ctx);
     rows.push(theme.bold('Settings files'), theme.fg('muted', (paths.length > 1
       ? 'Set defaults in the first file. Use the second file to override them for this project.'
@@ -120,7 +123,22 @@ function details(ctx: Context, item: Item | undefined, settings: Settings, width
     if (away(j)) rows.push(theme.fg('warning', j.status === 'queued'
       ? 'Other branch · return to that branch before a slot opens, or this run will stop.'
       : active(j) ? 'Other branch' : 'Other branch · result not saved. Return to that branch before quitting or reloading to save it.'));
-    field('Error', j.error);
+    const progress = activity(j);
+    if (progress) {
+      const { activity, toolName, activityStartedAt, lastProgressAt } = progress;
+      const what = activity === 'tool' ? `Running ${toolName}`
+        : activity === 'waiting' ? (toolName === 'wait' ? 'Waiting for mail or results' : 'Waiting for delegates')
+        : activity === 'inference' ? 'Model inference' : activity === 'compacting' ? 'Compacting context'
+        : activity === 'retrying' ? 'Retrying' : 'Settling';
+      const since = now < 0 ? `since ${new Date(activityStartedAt).toLocaleTimeString()}` : elapsed(now - activityStartedAt);
+      field('Activity', `${what} · ${since}`);
+      field('Last progress', now < 0 ? new Date(lastProgressAt).toLocaleTimeString() : `${elapsed(now - lastProgressAt)} ago`);
+    }
+    if (isLive(j)) {
+      if (j.lineage?.box?.size) field('Pending mail', j.lineage.box.size);
+      if (j.status === 'error' && j.delegates?.size) field('Live subagents', j.delegates.size);
+    }
+    field(progress ? 'Last error' : 'Error', j.error);
     const reason = j.stopReason ?? (j.status === 'aborted' ? j.limit : undefined);
     if (reason) field('Stop reason', reasons[reason] ?? reason);
     field('Result', j.result);
@@ -128,7 +146,7 @@ function details(ctx: Context, item: Item | undefined, settings: Settings, width
     field('Run number', j.invocation);
     if (isLive(j)) field('Started by', j.owner && label(j.owner));
     if (isLive(j)) {
-      field('Last tool', j.lastTool);
+      if (!progress?.toolName) field('Last tool', j.lastTool);
       field('This run', [countOf(j.turns, 'turn'), j.runTools != null && countOf(j.runTools, 'tool call'),
         j.runTokens != null && countOf(j.runTokens, 'token', short(j.runTokens))].filter(Boolean).join(' · '));
       if (j.contextPercent != null) field('Context used', Math.round(j.contextPercent) + '%');
@@ -271,10 +289,13 @@ export function pick(ctx: Context, app: API, actions: (item: Item) => string[],
     function render(width: number) {
       const h = tui.terminal.rows;
       // Pi and the shared activity clock already repaint. Never schedule a tick.
-      const live = !tab && !raw && !missing && (item && 'status' in item ? active(item) : runs.length && active(runs[0]));
+      // An errored agent may still have live delegates or receive their mail.
+      const live = !tab && !raw && !missing && (item && 'status' in item ? active(item) || (isLive(item) && item.status === 'error')
+        : runs.length && active(runs[0]));
       // With the widget hidden there may be no clock. Don't leave a stale
       // stopwatch on screen or create a second timer just for the menu.
-      const now = live && app.ticking?.() !== false ? Date.now() : -1, tick = Math.floor(now / 1000);
+      const sample = live ? Date.now() : -1, now = live && app.ticking?.() !== false ? sample : -1;
+      const tick = Math.floor((item ? sample : now) / 1000);
       if (frame && columns === width && height === h && tick === second) return frame;
       if (columns !== width) cache.clear();
       else if (tick !== second) for (const j of cache.keys()) if (active(j)) cache.delete(j);

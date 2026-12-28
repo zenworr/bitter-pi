@@ -46,7 +46,7 @@ afterEach(() => {
 describe('effective settings', () => {
   it('returns a fresh serializable view, validating project values before overriding user settings', () => {
     const defaults = trustedSettings();
-    expect(defaults).toStrictEqual({ maxConcurrent: 10, maxSubagentDepth: 2,
+    expect(defaults).toStrictEqual({ maxConcurrent: 10, maxSubagentDepth: null,
       rememberAgents: true, reportUsage: true, widgetMode: 'all',
       showModel: false, showCost: false });
     write('home/subagents.json', { maxConcurrent: 1, widgetMode: 'off', showModel: true });
@@ -59,6 +59,14 @@ describe('effective settings', () => {
     write('.pi/subagents.json', { maxConcurrent: 3, maxSubagentDepth: 0, widgetMode: 'off' });
     expect(trustedSettings()).toStrictEqual({ ...defaults, maxConcurrent: 3, maxSubagentDepth: 0,
       showModel: true, widgetMode: 'off' });
+  });
+
+  it('does not let invalid overrides remove a configured depth limit', () => {
+    write('home/subagents.json', { maxSubagentDepth: 2 });
+    for (const maxSubagentDepth of [null, -1, 1.5, 'all']) {
+      write('.pi/subagents.json', { maxSubagentDepth });
+      expect(trustedSettings().maxSubagentDepth).toBe(2);
+    }
   });
 
   it('accepts large limits but ignores project integers outside the safe range', () => {

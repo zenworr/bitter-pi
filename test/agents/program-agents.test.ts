@@ -2,7 +2,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { fauxToolCall, getCurrentSystemPrompt } from '@earendil-works/pi-ai';
+import { fauxAssistantMessage, fauxToolCall, getCurrentSystemPrompt } from '@earendil-works/pi-ai';
 import { createEventBus, SessionManager, type AgentSession } from '@earendil-works/pi-coding-agent';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import type { Lineage, ProgramAgents } from '../../src/shared/children.ts';
@@ -132,6 +132,45 @@ it('collects quiet and notifying answers without synthetic history, parent notif
   expect(entries.filter(e => e.type === 'custom' && e.customType === 'subagents:record')).toHaveLength(0);
   expect(parent.messages.some(m => m.role === 'custom' && m.customType === 'bitter-pi:mail')).toBe(false);
   expect(parent.extensionRunner.hasHandlers('turn_end')).toBe(false);
+});
+
+it('releases a parked lead and its child notice when the owning program exits', async () => {
+  const workspace = project(), eventBus = createEventBus();
+  workspace.profile('lead', 'allowed_subagents: worker');
+  workspace.profile('worker');
+  let program!: Lineage;
+  const leadEnded = Promise.withResolvers<void>();
+  const starts: unknown[] = [], ends: unknown[] = [];
+  eventBus.on('bitter-pi:agents:program', data => { program = (data as { line: Lineage }).line; });
+  eventBus.on('bitter-pi:agents:start', e => { starts.push(e); });
+  eventBus.on('bitter-pi:agents:end', e => { ends.push(e); leadEnded.resolve(); });
+  const { parentSession: parent } = await runPrintMode({
+    workspace, eventBus, extensionPaths: [jobs], codemode: true,
+    respond(ctx) {
+      if (!isSubagentContext(ctx)) return 'ready';
+      if (firstUserText(ctx) === 'review') return leadEnded.promise.then(() => 'done');
+      const [receipt] = toolResults(ctx);
+      if (!receipt) return fauxToolCall('agent_run', { ...task, notify: true });
+      // Leave the worker ID in the lead’s partial result so the program can collect it.
+      return fauxAssistantMessage(JSON.parse(receipt).id, { stopReason: 'error', errorMessage: 'invalid request' });
+    },
+  });
+  const { id } = await execute(parent, 'job_run', { code: `
+    const lead = await tools.agent_run({ subagent_type: 'lead', prompt: 'lead', description: 'lead', notify: false });
+    const result = async id => (await tools.wait({ completionOf: id })).results[0];
+    const failed = await result(lead.id);
+    const answer = await result(failed.result);
+    return { failed, answer, parked: await result(lead.id) };
+  ` });
+  const result = await read(parent, id);
+  expect(result).toMatchObject({ failed: { state: 'error', runningChildren: 1 }, answer: { result: 'done' }, parked: { pendingMessages: 1 } });
+  const lead = { id: result.failed.id, parentId: id, invocation: 1 };
+  const child = { id: result.answer.id, parentId: lead.id, invocation: 1, parentInvocation: 1 };
+  expect(starts).toMatchObject([lead, child]);
+  expect(ends).toMatchObject([{ ...lead, state: 'error' }, { ...child, state: 'completed' }]);
+  expect(program.children?.size).toBe(0);
+  expect(program.parent!.children?.has(program)).toBe(false);
+  expect(await execute(parent, 'processes').then(listing)).not.toContainEqual(expect.objectContaining({ kind: 'agent' }));
 });
 
 it('keeps the settled creator’s delegation and depth through nested programs', async () => {
@@ -507,7 +546,7 @@ it('only binds the matching root and rechecks cancelled ancestry before a queued
   const first = runAgent(parent, { ...task, prompt: 'first', notify: false });
   try {
     const queued = await call('agent_run', { ...task, notify: true });
-    expect(queued).toMatchObject({invocation:1,state:'queued',depth:1,slotLimit:1,freeSlots:0,maxDepth:2});
+    expect(queued).toMatchObject({invocation:1,state:'queued',depth:1,slotLimit:1,freeSlots:0,maxDepth:null});
     // The ancestor is cancelled before the program's own shutdown reaches Agents.
     cancelTree(ancestor);
     held.resolve('released');

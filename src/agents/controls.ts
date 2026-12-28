@@ -17,16 +17,17 @@ function description(app: Agents, owner?: Owner) {
     p => !allowed || allowed === 'all' || allowed.some(n => n.toLowerCase() === p.name.toLowerCase())
   );
   const { maxConcurrent, maxSubagentDepth } = app.settings;
-  const depth = maxSubagentDepth <= 1 ? 'Only the main agent can delegate.'
+  const depth = maxSubagentDepth === null ? 'No depth limit (maxDepth: null). Profiles can restrict delegation.'
+    : maxSubagentDepth <= 1 ? 'Only the main agent can delegate.'
     : `Maximum depth ${maxSubagentDepth} (main: 0); profiles can restrict delegation further.`;
   const queue = owner?.lineage.depth ? 'Nested launches do not queue.' : 'Your excess launches queue. Nested launches do not.';
   return `Start or resume a subagent. ${maxConcurrent} shared subagent slot${maxConcurrent === 1 ? '' : 's'}; waiting agents keep theirs. ${depth} ${queue} ` +
     'Returns immediately with id, invocation, state (running or queued), freeSlots after acceptance, slotLimit, worker depth and maxDepth. ' +
-    'Resumes keep the ID and increment invocation. Pinned profile settings take precedence. Only profiles marked "inherits instructions" receive your project instructions.' +
+    'Resumes keep the ID and increment invocation. On error, unread mail waits for resume. Surviving children keep working; you can inspect or stop them until their parent resumes. Pinned profile settings take precedence. Only profiles marked "inherits instructions" receive your project instructions.' +
     `${owner?.program ? ' Queued and running subagents stop when this program ends.' : ''}\n${roster(profiles)}`;
 }
 
-// A child keeps its tool definitions across live resumes, not its old inbox.
+// A child keeps its tool definitions across live resumes, not its old invocation.
 export function current(app: Agents, initial?: Owner) {
   return initial && !initial.program ? (app.jobs.get(initial.id) ?? initial) : initial;
 }
@@ -63,7 +64,7 @@ export function launch(app: Agents, initial?: Owner): ToolDefinition {
     description: description(app, initial),
     outputSchema: Type.Object({
       id: Type.String(), invocation: Type.Integer(), state: Type.Union([Type.Literal('running'), Type.Literal('queued')]),
-      freeSlots: Type.Integer(), slotLimit: Type.Integer(), depth: Type.Integer(), maxDepth: Type.Integer(),
+      freeSlots: Type.Integer(), slotLimit: Type.Integer(), depth: Type.Integer(), maxDepth: Type.Union([Type.Integer(), Type.Null()]),
     }),
     parameters: ours(Type.Object(
       {

@@ -1,7 +1,7 @@
 import { stripTerminalSequences } from '@earendil-works/pi-tui';
 import { short } from '../shared/activity.ts';
 import { steeringSession } from './agents.ts';
-import { active, away, isLive, resumable } from './records.ts';
+import { active, away, isLive, resumable, settling } from './records.ts';
 import { conversation } from './conversation.ts';
 import { duration, pick, settingsPaths, snapshot, statusLabel, type Choice, type Watch } from './menu-view.ts';
 import { label, line, role, type API } from './ui.ts';
@@ -23,6 +23,7 @@ function actions(item: RecordData | Profile) {
   if (!('status' in item)) return item.enabled === false ? [] : ['Start agent'];
   const live = isLive(item) ? item : undefined;
   const choices = ['Conversation'];
+  if (live?.lineage?.box?.parked && (live.lineage.box.size || live.lineage.children?.size)) choices.push('Stop');
   if (live && (live.owner || away(live))) {
     if (active(live)) choices.push('Stop');
     return choices;
@@ -30,7 +31,7 @@ function actions(item: RecordData | Profile) {
   if (live && active(live)) {
     if (!live.isolated || steeringSession(live)) choices.push('Message');
     choices.push('Stop');
-  } else if (!live?.abandoned && live?.settled !== false && resumable(item)) {
+  } else if ((!live || !settling(live)) && resumable(item)) {
     choices.push('Resume');
   }
   return choices;
@@ -47,8 +48,10 @@ async function inspect(ctx: Context, app: API, job: RecordData, action: string) 
     await ctx.ui.editor(`${name} · ${action} · snapshot · edits not saved`, stripTerminalSequences(snapshot(job)));
   } else if (action === 'Stop') {
     const target = `${away(job) ? 'Other branch · ' : ''}${name} · ${job.id} · run ${job.invocation ?? 1}`;
-    if (await ctx.ui.confirm('Stop this run and all agents and jobs it started?', line(`${target} · ${job.description.slice(0, 512)}`))
-        && (!isLive(job) || !active(job) || !current() || !app.stop(job)))
+    const prompt = active(job) ? 'Stop this run and all agents and jobs it started?'
+      : 'Stop the remaining work and discard this agent’s unread messages?';
+    if (await ctx.ui.confirm(prompt, line(`${target} · ${job.description.slice(0, 512)}`))
+        && (!isLive(job) || !current() || !actions(job).includes('Stop') || !app.stop(job)))
       ctx.ui.notify('Nothing was stopped. This run already ended or changed.');
   } else {
     const available = () => current() && actions(job).includes(action);

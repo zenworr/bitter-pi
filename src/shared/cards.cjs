@@ -45,7 +45,7 @@ module.exports = function cards(tui, display) {
       case 'cleanup_error': return 'cleanup failed';
       case 'signal': return 'ended by signal';
       case 'stopped':
-      case 'cancelled': return r.stopReason === 'user' ? 'stopped by user' : 'stopped';
+      case 'cancelled': return r.stopReason === 'user' ? 'stopped by user' : r.stopReason === 'supervisor' ? 'stopped by supervisor' : 'stopped';
       case 'timeout': return 'timed out';
       case 'aborted': return r.limit === 'time' ? 'timed out' : 'aborted';
       default: return label(r.reason || r.state).replaceAll('_', ' ');
@@ -56,6 +56,8 @@ module.exports = function cards(tui, display) {
     return [
       label(r.name || r.label) || shortId(r.id) || label(r.kind || r.id),
       status(r),
+      r.runningChildren && `${r.runningChildren} still running`,
+      r.pendingMessages && `${r.pendingMessages} unread`,
       label(r.signal),
       r.settling && 'cleanup pending',
       r.outputFileError && 'output file error',
@@ -109,11 +111,15 @@ module.exports = function cards(tui, display) {
     const r = /** @type {Row | undefined} */ (m.completion);
     const from = label(m.from);
     const toggle = index ? null : expanded; // A batch opens as one card.
-    const title = r ? header(theme, mark(r), outcome(r), toggle) : header(theme, '↳', `From ${label(sender) || shortId(from) || from}`, toggle);
+    const who = label(sender) || shortId(from) || from;
+    const missed = /** @type {Row | undefined} */ (m.undelivered);
+    const title = missed ? header(theme, '✗', `Message not delivered · ${who} ${missed.reason === 'stopped' ? 'stopped' : 'unavailable'}`, toggle)
+      : r ? header(theme, mark(r), outcome(r), toggle) : header(theme, '↳', `From ${who}`, toggle);
     if (!expanded) return title;
     return [
       title,
       theme.fg('dim', details({ id: from, invocation: m.invocation })),
+      typeof missed?.timestamp === 'number' && `Sent: ${new Date(missed.timestamp).toLocaleString()}`,
       plain(m.input ?? r?.result ?? r?.output),
       plain(r?.error),
       plain(r?.outputFileError),
@@ -130,16 +136,18 @@ module.exports = function cards(tui, display) {
       if (expanded) return new Text(rows.map((row, i) => message(row, true, theme, names?.[i], i)).join('\n\n'), 0, 0);
       if (rows.length === 1) {
         const [row] = rows;
-        if (row.completion) return single(message(row, false, theme));
+        if (row.completion || row.undelivered) return single(message(row, false, theme));
         return single(header(theme, '↳', `From ${label(names?.[0]) || shortId(row.from) || label(row.from)}: ${label(row.input)}`));
       }
       const failures = rows.filter(row => mark(row.completion ?? {}) === '✗');
       const senders = names && [...new Set(names.map(label).filter(Boolean))].join(', ');
       const parts = [`${rows.length} messages`];
+      const missed = rows.filter(row => row.undelivered).length;
+      if (missed) parts.push(`${missed} not delivered`);
       if (failures.length) parts.push(errorCount(failures.length));
       if (senders) parts.push(senders);
       if (failures.length === 1) return oneError(theme, parts, failures[0].completion);
-      return single(header(theme, failures.length ? '✗' : '↳', parts.join(' · ')));
+      return single(header(theme, failures.length || missed ? '✗' : '↳', parts.join(' · ')));
     } catch {
       return single(theme.fg('dim', label(content)));
     }
@@ -155,7 +163,7 @@ module.exports = function cards(tui, display) {
   /** @param {Row} value @param {boolean} poll @param {boolean} expanded @param {Theme} theme @param {string} [sender] */
   function collected(value, poll, expanded, theme, sender) {
     if (value.message) return message(/** @type {Row} */ (value.message), expanded, theme, sender);
-    if (value.event === 'closed') return header(theme, '○', 'Sender unavailable', expanded);
+    if (value.event === 'closed') return header(theme, '○', value.pendingResume ? 'Sender needs to resume' : 'Sender unavailable', expanded);
     const rows = /** @type {Row[]} */ (value.results ?? []);
     const timeout = value.event === 'timeout';
     /** @type {string[]} */ const parts = timeout && !poll ? ['Wait timed out'] : [];
@@ -361,7 +369,7 @@ module.exports = function cards(tui, display) {
                 ? [who, role && (!who || role.toLowerCase() !== who.toLowerCase()) && role, queued && 'queued at launch',
                   task !== who && task !== role && task, note, args.stdin && 'input open', args.resume && `run ${value.invocation}`]
                   .filter(Boolean).join(' · ') || title
-                : `${name === 'stop' ? 'Stop requested' : args.input === null ? 'Input closed' : 'Sent'} · ${label(target) || shortId(value.id) || label(value.id)}`;
+                : `${name === 'stop' ? 'Stop requested' : args.input === null ? 'Input closed' : value.pendingResume ? 'Queued until resume' : 'Sent'} · ${label(target) || shortId(value.id) || label(value.id)}`;
               summary = header(theme, launch ? '↗' : '✓', line, expanded) + (expanded ? limit + '\n' + details(value) : '');
               if (expanded && queued && Number.isSafeInteger(value.freeSlots) && Number.isSafeInteger(value.slotLimit))
                 summary += `\nWorker slots free at launch: ${value.freeSlots} of ${value.slotLimit}`;

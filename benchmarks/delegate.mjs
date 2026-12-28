@@ -105,7 +105,7 @@ if (!process.permission) {
         const free = prompt === prompts[maxConcurrent] ? Number(/start, (\d+) of/.exec(history.at(-1)[1])?.[1])
           : Math.max(0, maxConcurrent - width);
         assert(free >= 0 && free < maxConcurrent);
-        expected.push(['user', `[Pi] Depth 1 of 2. At invocation ${invocation} start, ${free} of ${maxConcurrent} shared slots were free. Nested launches do not queue.`]);
+        expected.push(['user', `[Pi] Depth 1. At invocation ${invocation} start, ${free} of ${maxConcurrent} shared slots were free. Nested launches do not queue.`]);
       }
       assert.deepEqual(history, expected);
       arrivals.set(prompt, { at, history });
@@ -129,7 +129,7 @@ if (!process.permission) {
     const end = now(), times = Array.from(arrivals.values(), r => r.at), ready = Math.max(...times);
     if (capacity) receipts.forEach((r, i) => assert.deepEqual(r, {
       id: r.id, invocation, state: i < maxConcurrent ? 'running' : 'queued',
-      freeSlots: Math.max(0, maxConcurrent - i - 1), slotLimit: maxConcurrent, depth: 1, maxDepth: 2,
+      freeSlots: Math.max(0, maxConcurrent - i - 1), slotLimit: maxConcurrent, depth: 1, maxDepth: null,
     }));
     clearTimeout(timeout);
     const entries = sessionManager.getEntries().slice(before);

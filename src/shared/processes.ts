@@ -35,6 +35,8 @@ const id = Type.String({ minLength: 1 });
 const strict = { additionalProperties: false };
 const ok = Type.Object({ id });
 const outcome = {
+  runningChildren: Type.Optional(Type.Integer()),
+  pendingMessages: Type.Optional(Type.Integer()),
   state: Type.String(),
   result: Type.Optional(Type.String()),
   earlierAnswers: Type.Optional(Type.Array(Type.String())),
@@ -80,8 +82,8 @@ function reply(r: Awaited<ReturnType<typeof wait>>) {
     bytes += Buffer.byteLength(JSON.stringify(row)) + 1;
     if (bytes <= DEFAULT_MAX_BYTES - 64) continue;
     const states = results.map(row => {
-      const { id, state, reason, stopReason, exitCode, invocation, settling, completedAt } = row as Record<string, unknown>;
-      return { id, state, reason, stopReason, exitCode, invocation, settling, completedAt: settling ? completedAt : undefined };
+      const { id, state, reason, stopReason, exitCode, invocation, settling, completedAt, runningChildren, pendingMessages } = row as Record<string, unknown>;
+      return { id, state, reason, stopReason, exitCode, invocation, runningChildren, pendingMessages, settling, completedAt: settling ? completedAt : undefined };
     });
     const { event } = r;
     let text = JSON.stringify({ event, results: states, truncated: true });
@@ -292,14 +294,14 @@ export class Processes {
         name: 'processes',
         label: 'Processes',
         description:
-          'List live peers and work you control on this branch. Returns your ID (self), a read-only JSONL path and row count. With Agents: freeSlots, slotLimit, your depth and maxDepth. Each row, including yours, has id, parentId, state and accepts ("message", "stdin" or false). ' +
+          'List live peers and work you control on this branch. Returns your ID (self), a read-only JSONL path and row count. With Agents: freeSlots, slotLimit, your depth and maxDepth (null: unlimited). Each row, including yours, has id, parentId, state and accepts ("message", "stdin" or false). ' +
           (this.socket ? 'The session row includes a Unix socket path (socket) accepting one JSON line {from, input} per connection. ' : '') +
-          'Controlled work includes results, log paths and usage where available. ownUsage excludes delegates; usage includes them. File expires at run end.',
+          'Controlled work includes results, log paths, usage and live agent activity with timestamps and pendingMessages. ownUsage excludes delegates; usage includes them. File expires at run end.',
         parameters: ours(Type.Object({}, strict)),
         outputSchema: Type.Object({
           self: id, path: id, count: Type.Integer(),
           freeSlots: Type.Optional(Type.Integer()), slotLimit: Type.Optional(Type.Integer()),
-          depth: Type.Optional(Type.Integer()), maxDepth: Type.Optional(Type.Integer()),
+          depth: Type.Optional(Type.Integer()), maxDepth: Type.Optional(Type.Union([Type.Integer(), Type.Null()])),
         }),
         annotations: { readOnlyHint: true },
         async execute(_, _args, signal) {
@@ -313,21 +315,22 @@ export class Processes {
         name: 'send',
         label: 'Send',
         description:
-          'Deliver input to a live process. Returns { id } on acceptance, not a reply. Messages can wake the idle main session.',
+          'Send a message or write to stdin. Returns id on acceptance, not a reply. Messages include timestamp (Unix ms). They can wake the main session; pendingResume means a failed agent needs an explicit resume.',
         parameters: ours(Type.Object({
           to: Type.String({ minLength: 1, description: 'ID of a process accepting messages or stdin.' }),
           input: Type.Union([Type.String(), Type.Null()], {
             description: 'Message text. For stdin, literal UTF-8 text without an added newline, or null for EOF.',
           }),
         }, strict)),
-        outputSchema: ok,
+        outputSchema: Type.Object({ id, timestamp: Type.Optional(Type.Integer()), pendingResume: Type.Optional(Type.Boolean()) }),
         async execute(_, { to, input }, signal) {
           signal?.throwIfAborted();
           const who = caller(),
             target = hub.lookup(to, who);
           if (!target) throw Error(`No live process with this ID on this branch: ${to}`);
           const { line } = target;
-          if (!line || line.done || line.away || line.cancelled) throw Error(`Process closed: ${to}`);
+          if (!line || (line.done && !line.box?.parked) || line.away || line.cancelled) throw Error(`Process closed: ${to}`);
+          let timestamp: number | undefined;
           if (target.write) await target.write(input, signal);
           else if (input === null) throw Error('EOF requires an open Bash input pipe.');
           else if (line.box) {
@@ -335,9 +338,9 @@ export class Processes {
               const sender = nameOf(hub.lookup(who.id, line));
               if (sender) hub.senders.set(who, sender);
             }
-            line.box.post(who, { input });
+            timestamp = line.box.post(who, { input });
           } else throw Error(`Process does not accept messages: ${to}`);
-          return result({ id: to }, who === hub.root ? nameOf(target) : undefined);
+          return result({ id: to, timestamp, pendingResume: line.box?.parked || undefined }, who === hub.root ? nameOf(target) : undefined);
         },
       }),
       defineTool({
@@ -348,7 +351,8 @@ export class Processes {
           'Receive a message or completion notice (any sender by default), or collect results for work you control. Does not wait for user input. ' +
           'Messages are consumed once. Agents receive uncollected messages and notices automatically as JSON in the conversation. ' +
           'Notices may omit results. Results remain available after collection, which withdraws pending notices. ' +
-          'Returns event "ready", "timeout" or "closed" (no further reply), with message or results. Ready does not imply success. ' +
+          'Returns event "ready", "timeout" or "closed" (sender inactive; pendingResume if awaiting resume), with message or results. Ready does not imply success. ' +
+          'In scripts, a timed wait without a target returns event "interrupted" on user steering if it would block. ' +
           'Results include state and, where applicable, result (final answer), earlierAnswers (oldest first), error, reason, exitCode, ' +
           'output (tail) and outputFile (log path). Large batches may display only states or a count.',
         parameters: ours(Type.Object(
@@ -380,10 +384,11 @@ export class Processes {
           strict
         )),
         outputSchema: Type.Object({
-          event: Type.String(),
+          event: Type.String(), pendingResume: Type.Optional(Type.Boolean()),
           message: Type.Optional(
             Type.Object({
-              from: id,
+              from: id, timestamp: Type.Integer(),
+              undelivered: Type.Optional(Type.Object({ timestamp: Type.Integer(), reason: Type.String() })),
               invocation: Type.Optional(Type.Integer()),
               input: Type.Optional(Type.String()),
               completion: Type.Optional(Type.Object(outcome)),
@@ -403,7 +408,7 @@ export class Processes {
         async execute(call, args, signal) {
           const who = caller();
           const pending = who === hub.root && !args.completionOf && who.box?.first(args.messageFrom);
-          // Only a model-issued wait can yield without discarding a script.
+          // Direct waits report steering as an error; timed inbox reads in scripts return an event.
           // Execution events preserve even empty parent IDs, unlike tool_call.
           const direct = who === hub.root && hub.outer?.calls.has(call) && !hub.outer.nested?.has(call);
           const received = await wait(who, args, id => hub.lookup(id, who), hub.moves, signal, direct);
@@ -419,7 +424,7 @@ export class Processes {
         name: 'stop',
         label: 'Stop',
         description:
-          'Cancel work you control and its descendants (Bash: original process group). For finished work, withdraw only its pending notice.',
+          'Cancel work you control and its descendants (Bash: original process group). For failed agents, also discards unread mail. Otherwise, finished work only loses its pending notice.',
         parameters: ours(Type.Object({ id: Type.String({ minLength: 1, description: 'Process ID.' }) }, strict)),
         outputSchema: ok,
         async execute(_, { id }, signal) {
@@ -427,7 +432,7 @@ export class Processes {
           const who = caller();
           const target = hub.lookup(id, who);
           if (!target?.controlled) throw Error(`Unknown or uncontrolled process: ${id}`);
-          if (target.line) cancelTree(target.line);
+          if (target.line) cancelTree(target.line, target.inherited ? 'supervisor' : 'caller');
           return result({ id }, who === hub.root ? nameOf(target) : undefined);
         },
       }),

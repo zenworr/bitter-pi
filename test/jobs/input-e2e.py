@@ -66,7 +66,8 @@ export default pi => {
     }
     const args = kind === 'message' || (kind === 'follow' && script === 'direct') ? {messageFrom:job} :
       kind === 'completion' || kind === 'withdraw' ? {completionOf:job} :
-      kind === 'timed' ? {timeout_ms:650} : {};
+      kind === 'timed' ? {timeout_ms:30000} : {};
+    if (script === 'js' && when === 'before' && ['message', 'completion'].includes(kind)) args.timeout_ms = 30000;
     return script === 'js' ? tool('codemode', {code:`try { return await tools.wait(${JSON.stringify(args)}) }
       catch (e) { return 'caught: ' + e.message }`}) : tool('wait', args);
   }));
@@ -203,8 +204,11 @@ def run(mode, d):
                                 assert json.loads(expect('custom', key)[2])['completion']['exitCode'] == 0
                         if driver == 'js':
                             assert 'caught:' in expect('codemode', key, False)[3]
+                    elif kind == 'timed':
+                        assert json.loads(wait[3]) == {'event': 'interrupted'}, wait
+                        assert 'interrupted' in expect('codemode', key, False)[3]
                     else:
-                        assert json.loads(wait[3])['event'] == ('timeout' if kind == 'timed' else 'ready'), wait
+                        assert json.loads(wait[3])['event'] == 'ready', wait
                     expect('resume', key, 1)
                     assert events().count(['user', correction]) == 1
                     assert ['user', 'withdraw-me'] not in events()

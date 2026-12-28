@@ -2,7 +2,7 @@ import { statSync } from 'node:fs';
 import { mkdir, open as openFile, rm } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { clampThinkingLevel, contentText, type Usage } from '@earendil-works/pi-ai';
-import { calculateContextTokens, createAgentSession, SessionManager, type AgentSession, type ModelRegistry, type ModelRuntime } from '@earendil-works/pi-coding-agent';
+import { calculateContextTokens, createAgentSession, SessionManager, type AgentSession, type AgentSessionEvent, type ModelRegistry, type ModelRuntime } from '@earendil-works/pi-coding-agent';
 import { choose } from './profiles.ts';
 import { savesSession } from './records.ts';
 import { matchesSavedLeaf, readSaved } from './history.ts';
@@ -11,7 +11,7 @@ import { scope } from './scope.ts';
 import { ancestors } from '../shared/branch.ts';
 import { inChild } from '../shared/children.ts';
 import { setMonitorName } from '../shared/monitor-client.ts';
-import type { ChildOptions, Job } from './types.ts';
+import type { ChildOptions, Job, Progress } from './types.ts';
 
 const closed = new WeakSet<AgentSession>();
 
@@ -236,6 +236,9 @@ function guardRequests(session: AgentSession, job: Job, reply: Hooks['reply']) {
   if (expected || pin || resume) agent.prepareRequest = checked;
   const guard: NonNullable<typeof original> = async (messages, signal) => {
     stop.throwIfAborted();
+    // A provider can stay silent between dispatch and the first response
+    // event. Committed input is already delivered, even if stopped then.
+    job.delivery?.confirm(session);
     const result = original ? await original(messages, signal) : messages;
     stop.throwIfAborted();
     return result;
@@ -255,8 +258,56 @@ function guardRequests(session: AgentSession, job: Job, reply: Hooks['reply']) {
 
 // A logically finished delegate can remain attached for late accounting only.
 function waiting(job: Job) {
-  for (const child of job.delegates) if (!child.lineage.done) return true;
+  for (const child of job.delegates) if (!child.lineage.done || waiting(child)) return true;
   return false;
+}
+
+// A wrapper such as Code Mode is active again once its last nested call returns.
+// Report one active leaf, preferring work over waits when both run in parallel.
+function track(job: Job) {
+  type Call = { name: string; started: number; children: number };
+  let calls: Map<string, Call> | undefined, tools: Set<Call>, waits: Set<Call>;
+  const leaves = (call: Call) => call.name === 'wait' ? waits : tools;
+  function phase(activity: Progress['activity'], call?: Call) {
+    const now = Date.now();
+    const old = job.progress;
+    if (!call && old?.activity === activity && !old.toolName) old.lastProgressAt = now;
+    else job.progress = { activity, activityStartedAt: call?.started ?? now, lastProgressAt: now, toolName: call?.name };
+  }
+  function trackEvent(e: AgentSessionEvent) {
+    switch (e.type) {
+      case 'turn_start': return phase('inference');
+      case 'compaction_start': case 'summarization_retry_attempt_start': return phase('compacting');
+      case 'auto_retry_start': case 'summarization_retry_scheduled': return phase('retrying');
+      case 'compaction_end': case 'agent_end': case 'agent_settled': return phase('settling');
+      case 'tool_execution_start': case 'tool_execution_end': {
+        if (!calls) { calls = new Map(); tools = new Set(); waits = new Set(); }
+        const parent = e.parentToolCallId !== undefined ? calls.get(e.parentToolCallId) : undefined;
+        if (e.type === 'tool_execution_start') {
+          if (parent && ++parent.children === 1) leaves(parent).delete(parent);
+          const call = { name: e.toolName, started: Date.now(), children: 0 };
+          calls.set(e.toolCallId, call);
+          leaves(call).add(call);
+        } else {
+          const call = calls.get(e.toolCallId);
+          if (!call) return;
+          calls.delete(e.toolCallId);
+          leaves(call).delete(call);
+          if (parent && --parent.children === 0) leaves(parent).add(parent);
+        }
+        const tool = tools.values().next().value, wait = waits.values().next().value;
+        return phase(tool ? 'tool' : wait ? 'waiting' : 'settling', tool ?? wait);
+      }
+      case 'turn_end':
+        // A script can return without awaiting every nested call.
+        if (calls?.size) { calls.clear(); tools.clear(); waits.clear(); }
+        return phase('settling');
+      case 'message_start': case 'message_update': case 'message_end': case 'tool_execution_update':
+        // All stream updates count, including reasoning and incremental tool arguments.
+        if (job.progress) job.progress.lastProgressAt = Date.now();
+    }
+  }
+  return { trackEvent, phase };
 }
 
 async function drive(o: ChildOptions, task: string, hooks: Hooks) {
@@ -297,8 +348,10 @@ async function drive(o: ChildOptions, task: string, hooks: Hooks) {
       }
     }
   }
+  const { trackEvent, phase } = track(job);
   const off = session.subscribe(e => {
     if (job.abandoned) return;
+    trackEvent(e);
     if (e.type !== 'message_update') {
       meter();
       if (selected !== session.model) {
@@ -372,11 +425,13 @@ async function drive(o: ChildOptions, task: string, hooks: Hooks) {
         continue;
       }
       if (!waiting(job)) break;
+      phase('waiting');
       const changed = Promise.withResolvers<void>();
       box.changed = changed.resolve;
       try { await changed.promise; }
       finally { box.changed = undefined; }
     }
+    if (job.progress?.activity === 'waiting') phase('settling');
     if (!signal.aborted && !job.error) {
       if (answer) job.result = answer;
       else job.error = 'Agent ended without a final answer.';
@@ -388,7 +443,9 @@ async function drive(o: ChildOptions, task: string, hooks: Hooks) {
     if (!job.abandoned && !job.result) partial();
     if (signal.aborted || job.error) session.clearQueue();
     signal.removeEventListener('abort', onAbort);
-    job.lineage.box?.close();
+    // Stop taking input as soon as the last successful turn ends. On error
+    // the manager keeps the inbox for a later invocation of this agent.
+    if (job.result && !job.partial && !job.error) box?.close();
     await restore();
   }
 }

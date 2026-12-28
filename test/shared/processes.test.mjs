@@ -4,7 +4,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { setImmediate as tick } from 'node:timers/promises';
 import { DEFAULT_MAX_BYTES } from '@earendil-works/pi-coding-agent';
 import { registerHistory } from '../../src/shared/history-tool.ts';
-import { Inbox } from '../../src/shared/mail.ts';
+import { cancelTree, finish, Inbox, resumeInbox } from '../../src/shared/mail.ts';
 import { Processes } from '../../src/shared/processes.ts';
 import { wait } from '../../src/shared/wait.ts';
 
@@ -26,6 +26,38 @@ function fixture(t) {
   t.after(() => emit('session_shutdown'));
   return { hub, tools, pi, sm, ctx, emit };
 }
+
+test('a late stop by a supervisor preserves the lead’s notice even for a failed worker', () => {
+  for (const failed of [false, true]) {
+    const parent = { id: 'lead', invocation: 1, box: new Inbox() };
+    parent.box.park();
+    const worker = { id: 'child', invocation: 1, parent, box: new Inbox() };
+    if (failed) worker.box.park();
+    const state = failed ? 'error' : 'completed';
+    finish(worker, { state }, () => {});
+    cancelTree(worker, 'supervisor');
+    assert.equal(parent.box.first()?.message.completion.state, state);
+    cancelTree(worker, 'caller');
+    assert.equal(parent.box.size, 0);
+  }
+});
+
+test('a non-delivery follows the sender through a warm recovery, not a fresh inbox', () => {
+  const one = { id: 'sender', invocation: 1, box: new Inbox() }, two = { id: one.id, invocation: 2 };
+  const peer = { id: 'peer', invocation: 1, box: new Inbox() };
+  const sent = peer.box.post(one, { input: 'pending' });
+  one.box.park();
+  finish(one);
+  resumeInbox(one, two);
+  peer.box.reject(peer, 'stopped');
+  assert.deepEqual(two.box.first()?.message.undelivered, { timestamp: sent, reason: 'stopped' });
+  peer.box.post(two, { input: 'later' });
+  finish(two);
+  const fresh = new Inbox();
+  two.box = fresh;
+  peer.box.reject(peer, 'stopped');
+  assert.equal(fresh.size, 0);
+});
 
 test('targeted and wildcard readers compete in arrival order; closing rejects every group', async () => {
   const box = new Inbox(), moves = new Set(), a = { id: 'a' }, b = { id: 'b' };
@@ -54,6 +86,27 @@ test('targeted and wildcard readers compete in arrival order; closing rejects ev
   await Promise.all(closed);
   assert.equal(box.readers.size, 0);
   assert.equal(moves.size, 0);
+});
+
+test('steering releases timed script readers without consuming mail or blocking retries', async () => {
+  const box = new Inbox(), moves = new Set(), sender = { id: 'sender' };
+  const read = (timeout_ms = 30000) => wait({ box }, { timeout_ms }, () => undefined, moves);
+  const blocked = [read(), read()];
+  box.steering = () => true;
+  for (const interrupt of box.interruptible) interrupt();
+  box.post(sender, { input: 'arrived after steering' });
+  for (const pending of blocked) assert.deepEqual(await pending, { event: 'interrupted' });
+  assert.equal(box.readers.size, 0);
+  assert.equal(box.interruptible.size, 0);
+  assert.equal(moves.size, 0);
+  assert.equal((await read()).message.input, 'arrived after steering');
+  assert.deepEqual(await read(0), { event: 'timeout' });
+  let yielded = false;
+  setImmediate(() => { yielded = true; });
+  assert.deepEqual(await read(), { event: 'interrupted' });
+  assert.ok(yielded, 'retrying a wait must let cancellation run');
+  box.steering = undefined;
+  assert.deepEqual(await read(1), { event: 'timeout' });
 });
 
 test('steering interrupts only the blocking direct selection, even with a shared call ID', async t => {

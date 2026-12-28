@@ -260,8 +260,12 @@ it('does not deliver pending steering from a stopped request on live resume', as
   ]);
   const id = await start();
   await entered.promise;
-  expect(await call('send', { to: id, input: 'audit the logs' })).toEqual({id});
+  const sent = await call('send', { to: id, input: 'audit the logs' }) as { timestamp: number };
+  expect(sent).toEqual({id, timestamp: expect.any(Number)});
+  const returned = call('wait', { messageFrom: id, timeout_ms: 1000 });
   await call('stop',{id});
+  expect(await returned).toMatchObject({ event: 'ready', message: { from: id,
+    undelivered: { reason: 'stopped', timestamp: sent.timestamp } } });
   const stopped = await read(id) as Pick<RecordData, 'ownUsage'>;
   expect(stopped).toMatchObject({ id, state: 'stopped', stopReason: 'caller' });
   // The faux provider reports usage even though its aborted reply is discarded.
@@ -272,4 +276,62 @@ it('does not deliver pending steering from a stopped request on live resume', as
   expect(charges()).toHaveLength(2);
   expect(resumed.ownUsage?.totalTokens).toBe(charges().reduce((sum, e) => sum + e.usage.totalTokens, 0));
   expect(requests).toEqual([['inspect', 'translate']]);
+});
+
+it('does not return a letter already submitted to a silent provider', async () => {
+  const { faux, start, call, read, resume } = await setup();
+  const entered = Promise.withResolvers<string>();
+  const marker = 'Approval already delivered';
+  faux.setResponses([
+    async (ctx, options) => {
+      entered.resolve(JSON.stringify(ctx.messages));
+      await new Promise(resolve => options!.signal!.addEventListener('abort', resolve, { once: true }));
+      return reply('ignored');
+    },
+    ctx => reply(`Delivery count: ${JSON.stringify(ctx.messages).split(marker).length - 1}`),
+  ]);
+  const id = await start();
+  await call('send', { to: id, input: marker });
+  expect(await entered.promise).toContain(marker);
+  expect(await read(id, 0)).toMatchObject({ state: 'running', pendingMessages: 0 });
+  await call('stop', { id });
+  expect(await read(id)).toMatchObject({ state: 'stopped' });
+  expect(await call('wait', { timeout_ms: 0 })).toEqual({ event: 'timeout' });
+  expect(await resume(id)).toMatchObject({ result: 'Delivery count: 1' });
+});
+
+it('a stopped delegate awaiting late tool usage does not hold its supervisor’s answer', async () => {
+  const { profile, faux, start, read, busy } = await setup(
+    fileURLToPath(new URL('./fixtures/blocking-tool-ext.mjs', import.meta.url)));
+  profile('audit', 'extensions: false\nallowed_subagents: lead');
+  profile('lead', 'extensions: false\nallowed_subagents: leaf');
+  profile('leaf', 'extensions: true');
+  const entered = Promise.withResolvers<void>(), stopped = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  vi.stubGlobal(Symbol.for('pi-subagents:test:blocking-tool'), {
+    entered(signal: AbortSignal) {
+      signal.addEventListener('abort', () => stopped.resolve(), { once: true });
+      entered.resolve();
+    },
+    release: release.promise, completed() {}, usage: tokens(19),
+  });
+  onTestFinished(() => { release.resolve(); vi.unstubAllGlobals(); vi.useRealTimers(); });
+  const launch = (name: string) => reply(fauxToolCall('agent_run', {
+    subagent_type: name, description: name, prompt: name, notify: false,
+  }), { stopReason: 'toolUse' });
+  faux.setResponses([
+    launch('lead'), async ctx => {
+      await entered.promise;
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      return reply(fauxToolCall('stop', { id: JSON.parse(toolResults(ctx)[0]).id }), { stopReason: 'toolUse' });
+    },
+    launch('leaf'), reply('lead answer'), reply(fauxToolCall('blocking_tool', {}), { stopReason: 'toolUse' }),
+    reply('supervisor answer'),
+  ]);
+  const id = await start();
+  await stopped.promise;
+  await vi.advanceTimersByTimeAsync(5000);
+  vi.useRealTimers();
+  expect(await read(id, 2000)).toMatchObject({ state: 'completed', settling: true, result: 'supervisor answer' });
+  release.resolve();
+  await vi.waitFor(() => expect(busy()).toBe(false));
 });
