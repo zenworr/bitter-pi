@@ -1,5 +1,21 @@
 # Changelog
 
+## [3.0.0]
+
+### Before upgrading
+
+- **A failed agent no longer stops its team.** Workers can keep changing files and incurring charges. Open `/agents` to resume the lead or stop the remaining work. A normal finish still waits for delegates. Quitting Pi still stops them.
+- **No default delegation depth limit.** Set `"maxSubagentDepth": 2` in `subagents.json` to keep the 2.x default. Existing limits, profile permissions and the shared slot budget still apply. `maxDepth` can now be `null`.
+- **Timed inbox waits in Code Mode can return `event: "interrupted"`** when you steer Pi. The script can return what it already collected. Targeted waits in scripts still run to completion or timeout.
+
+[Check scripts and settings](docs/setup.md#upgrading-from-2x) before [updating](docs/setup.md#updating).
+
+### Following work and recovering from failures
+
+- `/agents` shows the current activity, when Pi last saw progress and unread mail. `processes()` and status polls expose the same activity to the agent supervising the work.
+- If a lead fails, its caller can inspect and stop surviving workers until the lead resumes. The lead releases its slot and doesn’t restart automatically. A resume with live workers needs a free slot.
+- A warm resume after failure delivers unread messages with their original timestamps and senders. An explicit stop discards unread messages and reports non-delivery to senders whose inboxes are still open. The inbox doesn’t survive a reload or restart.
+
 ## [2.0.0]
 
 ### Before upgrading

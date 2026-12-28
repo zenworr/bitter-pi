@@ -136,11 +136,11 @@ Pi validates arguments and runs the hooks installed in the job session. Parent-o
 
 ### Delegation
 
-With [Agents](agents.md#tools-and-delegation) installed, a program inherits its creator’s delegation permissions and depth. Agents whose profiles use `prompt_mode: append` inherit instructions from the program’s creator at launch, not from a later conversation. The job itself doesn’t consume an agent slot. When the program ends, Pi stops its running and queued subagents. Jobs it launched separately can keep running.
+With [Agents](agents.md#tools-and-delegation) installed, a program inherits its creator’s delegation permissions and depth. Agents whose profiles use `prompt_mode: append` inherit instructions from the program’s creator at launch, not from a later conversation. The job itself doesn’t consume an agent slot. When the program ends, Pi stops its running and queued subagents, including the workers of a [failed lead](agents.md#when-an-agent-fails). Unread agent mail expires with the program. Jobs it launched separately can keep running.
 
 ## Sessions and branches
 
-A job can outlive the agent or program that launched it. Its [completion notice](coordination.md#completion-notices) can still reach the main conversation. Explicitly [stopping](coordination.md#stop) a running task cancels its descendants too.
+A job can outlive the agent or program that launched it. Its [completion notice](coordination.md#completion-notices) can still reach the main conversation. Explicitly [stopping](coordination.md#stop) a running task or a failed agent with remaining work cancels its descendants too.
 
 - A resumed agent can list, collect and stop jobs from its earlier runs. Stopping the resumed run leaves those earlier jobs alone.
 - Compaction leaves jobs running.

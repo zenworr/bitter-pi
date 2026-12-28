@@ -19,7 +19,7 @@ Tab switches between **Runs**, **Profiles** and **Settings**. Press Enter to ope
 | Action | Description |
 | --- | --- |
 | **Message** | Send instructions to a running agent. Only non-isolated agents can also receive messages while queued. |
-| **Stop** | Cancel the selected run and its descendants, leaving its parent and siblings alone. |
+| **Stop** | Cancel the selected run and its descendants, leaving its parent and siblings alone. If the run failed, stop its remaining work and discard unread mail. |
 | **Resume** | Continue a finished conversation with the same profile and model. |
 | **Conversation** or `c` | Read the conversation. Use ← and → to select a message or tool, Enter to open or close a tool, ↑ and ↓ to scroll and `c` to copy the selected preview. |
 | `v` | View a JSON snapshot. Pi shortens strings longer than 4,096 characters. |
@@ -29,6 +29,19 @@ Tab switches between **Runs**, **Profiles** and **Settings**. Press Enter to ope
 Press **Enter** on a tool to see its arguments and output. Opening a tool, scrolling or selecting an older message pauses the view, not the agent. Press **End** to catch up and follow new messages again. Previews and copies can be shortened. [History](context.md#history) can show more of a long result.
 
 The activity panel shows running (●) and queued (○) agents. A named agent’s profile appears beside its name, both here and in **Runs**. The launch message records whether it had to queue. On compact rows, `4↻ 7⚙ 48k 4%` means 4 turns, 7 tool calls, about 48,000 tokens and 4% of context used. `12m 14s` is the elapsed time. Time, turns, tool calls and tokens count from the most recent start or resume. The run details include lifetime totals.
+
+Open a running agent to see **Activity** and **Last progress**. A long model request, a tool call and a wait for another agent can all look quiet in the conversation. Pi shows when it last saw an update, including streamed output. A quiet interval alone doesn’t tell you whether the agent is stuck.
+
+### When an agent fails
+
+When a run ends in error, for example because the provider refused a request or the model ran out of context, the agent releases its slot. **Its subagents keep working.** They can still change files and incur charges. A normal finish is different: the agent waits for its subagents before finishing.
+
+In `/agents`, open the failed run to check **Live subagents** and **Pending mail**. You can:
+
+- **Resume** a top-level agent with a follow-up. It gets its unread mail, including any results sent while it was away, and regains control of its subagents. If its team is still running and all slots are full, the resume is refused rather than queued. You can try again when a slot opens.
+- **Stop** the whole team from the failed run, or open one worker and stop only its part of the work. Stopping the team discards unread instructions. It doesn’t erase the original error or undo changes already made.
+
+Pi doesn’t restart a failed agent when a message arrives. Pending mail and control of the team stay in memory only. Quitting, switching sessions or running `/reload` stops the work and clears that mail. [How agents supervise a failed team](coordination.md#supervising-a-team)
 
 ### Sessions and branches
 
@@ -53,10 +66,10 @@ A **cold resume** reopens a saved conversation after Pi has dropped it from memo
 Starts or resumes a subagent and returns a receipt immediately, even when queued. Use `id` for follow-ups. Names are display labels and can repeat.
 
 ```json
-{ "id": "…", "invocation": 1, "state": "running", "freeSlots": 2, "slotLimit": 10, "depth": 1, "maxDepth": 2 }
+{ "id": "…", "invocation": 1, "state": "running", "freeSlots": 2, "slotLimit": 10, "depth": 1, "maxDepth": null }
 ```
 
-`state` is `running` or `queued`. `freeSlots` counts shared subagent slots **after** acceptance. It’s a snapshot, not a reservation. `depth` belongs to the launched agent. The main agent is at depth 0 and takes no slot. `maxDepth` is the effective limit (1 for either setting 0 or 1); a profile can forbid delegation earlier.
+`state` is `running` or `queued`. `freeSlots` counts shared subagent slots **after** acceptance. It’s a snapshot, not a reservation. `depth` belongs to the launched agent. The main agent is at depth 0 and takes no slot. `maxDepth` is `null` if there’s no depth limit. Otherwise it’s the effective limit (1 for either setting 0 or 1). A profile can forbid delegation at any depth.
 
 An agent with `agent_run` gets its depth and a fresh slot count when it actually starts or resumes. [`processes()`](coordination.md#processes) reports current capacity and the caller’s depth.
 
@@ -74,7 +87,7 @@ An agent with `agent_run` gets its depth and a fresh slot count when it actually
 
 On both warm and cold resumes, you can change `model`, `thinking` or both unless the profile pins them. Switching models may lose the prompt cache or require an extra request to convert an encrypted checkpoint to text.
 
-The first run has `invocation: 1`. Resuming increments `invocation` and keeps the same ID. Pending messages from the previous run don’t carry over.
+The first run has `invocation: 1`. Resuming increments `invocation` and keeps the same ID. After a failure, a warm resume also keeps [unread messages](coordination.md#send). After an explicit stop, it starts with an empty inbox.
 
 ### Results and transcripts
 
@@ -161,14 +174,14 @@ Set defaults in `~/.pi/agent/subagents.json`. Trusted projects can override indi
 | Setting | Default | Description |
 | --- | --- | --- |
 | `maxConcurrent` | `10` | Maximum number of subagents running at once, including those waiting for other work (positive integer). Also affects [Code Mode workers](jobs.md#code-mode-workers). |
-| `maxSubagentDepth` | `2` | Maximum depth (nonnegative integer). Both 0 and 1 allow the main agent to delegate but prevent subagents from delegating. Jobs keep their creator’s depth. |
+| `maxSubagentDepth` | No limit | Set a nonnegative integer to limit depth. Both 0 and 1 allow the main agent to delegate but prevent subagents from delegating. Jobs keep their creator’s depth. |
 | `rememberAgents` | `true` | Save top-level subagent conversations separately from Pi’s main resume picker. |
 | `reportUsage` | `true` | Include subagent charges in the parent’s [session totals](context.md#usage-and-cost). |
 | `widgetMode` | `"all"` | Set to `"off"` to show only the active count. |
 | `showModel` | `false` | Show the model and reasoning effort. |
 | `showCost` | `false` | Show estimated cost. |
 
-Waiting agents retain their slots. When all slots are full, launches by the main session or its JavaScript jobs queue. Launches by subagents or their jobs fail immediately.
+Waiting agents retain their slots. When all slots are full, launches by the main session or its JavaScript jobs queue. Launches by subagents or their jobs fail immediately. A [resume with an active team](#when-an-agent-fails) also needs a free slot immediately.
 
 In print and JSON modes, Pi waits for outstanding subagents without a deadline and can answer their questions while waiting. Jobs and their subagents don’t keep Pi open.
 

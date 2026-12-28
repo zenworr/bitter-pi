@@ -59,9 +59,24 @@ Some guides shorten these commands to `bitter-pi computer`, `bitter-pi browser` 
 
 Add `--help` after a command to see its options.
 
+## Upgrading from 2.x
+
+**If a subagent fails, the work it delegated can continue changing files and incurring charges.** The failed agent releases its slot. It doesn’t restart automatically. Open `/agents` and select the failed run to **Resume** it or **Stop** its remaining work. [How recovery works](agents.md#when-an-agent-fails)
+
+**Delegation has no depth limit by default.** To keep the 2.x default, set `"maxSubagentDepth": 2` in `~/.pi/agent/subagents.json`. Existing limits still apply, as do the shared slot limit and each profile’s permissions. [Agent settings](agents.md#settings)
+
+If you use scripts, check these calls before [updating](#updating):
+
+| Call | What changed in 3.0 |
+| --- | --- |
+| `agent_run`, `processes` | `maxDepth` is `null` without a limit. Test for `null` before comparing it with a number. After a failure, check the lead’s `runningChildren` in `processes()` before launching replacements. |
+| `tools.wait({ timeout_ms: … })` in Code Mode | While waiting for any message, a correction from the user can return `event: "interrupted"`. Return the results collected so far to let Pi read the correction. [Which waits can be interrupted](coordination.md#steering-during-a-wait) |
+| `send`, `wait` | Messages and their receipts include a Unix millisecond `timestamp`. Check for `undelivered` on incoming messages and `pendingResume` on receipts and closed waits. [Message delivery](coordination.md#send) |
+| `stop` | Stopping a failed agent cancels its remaining work and discards its unread messages. Stopping one of its surviving agents directly can produce `stopReason: "supervisor"`. |
+
 ## Upgrading from 1.x
 
-Bitter Pi 2 removes two optional timers. If you use scripts or custom settings, check these calls before following the [usual update steps](#updating).
+Read the [3.0 changes](#upgrading-from-2x) as well. Bitter Pi 2 removed two optional timers. If you use scripts or custom settings, check these calls before following the [usual update steps](#updating).
 
 | If you used… | What to change |
 | --- | --- |

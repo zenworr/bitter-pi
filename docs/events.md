@@ -57,11 +57,11 @@ Every notification includes `sessionId`. An extension that isn’t loaded emits 
 
 Use `id` and `invocation` to match an end to its start while the run is live, not as a permanent key. If you resume the same agent from two conversation branches, both runs can have the same `invocation`. To count runs, count every start.
 
-`agents:end` fires once when the run finishes, after Pi posts any completion notice or the caller collects the result. `state` is `completed`, `error` or `stopped`. Cancelling a queued agent also ends it.
+`agents:end` fires once when the run finishes, after Pi posts any completion notice or the caller collects the result. `state` is `completed`, `error` or `stopped`. Cancelling a queued agent also ends it. An `error` ends that invocation, not the [work it delegated](agents.md#when-an-agent-fails). Child runs can end later, even after the parent resumes.
 
 `agents:idle` fires when no subagents are queued, running or cleaning up after cancellation. If completion notices are still pending, it fires again when none are left. **It doesn’t mean the session is idle.** [Check the status](#checking-for-activity) first.
 
-Nested agents and agents started by JavaScript jobs are included. `parentId` is the immediate parent: the main session, a job or another agent. `parentInvocation` is the parent’s run number when the parent is an agent.
+Nested agents and agents started by JavaScript jobs are included. `parentId` is the immediate parent: the main session, a job or another agent. `parentInvocation` is the parent’s run number when it launched this invocation. The start and end events use the same parent details even if that parent resumes in between.
 
 ### Jobs
 
@@ -144,7 +144,7 @@ When the connection closes, `reason` tells you why. `ended` means Pi closed the 
 **No reply means that the extension isn’t loaded, hasn’t started or belongs to another session.** Don’t wait for one.
 
 - **`running`** means work is executing, queued (agents) or still cleaning up. This includes jobs that are stopping after you moved to another branch.
-- **`busy`** also covers pending notices, messages waiting for the main session and shutdown. Agent notices waiting on another branch count too. A `cleanup_error` alone doesn’t keep a session busy.
+- **`busy`** also covers pending notices, messages waiting for the main session and shutdown. Agent notices for the main session waiting on another branch count too. Mail waiting for an explicit agent resume doesn’t keep the session busy. A `cleanup_error` alone doesn’t keep a session busy.
 - **`visibleCount`** is the number of jobs to display, including finished jobs with pending notices. It’s zero when Pi’s activity panel already shows them.
 - **`continuing`** is true from an accepted `compact` request until its `session:continuation` event or shutdown.
 

@@ -15,7 +15,7 @@ The model can call these tools directly or from JavaScript as `tools.processes()
 
 `processes()` returns `{ self, path, count }`. `self` is the caller’s ID. `path` points to a read-only file containing one JSON object per line. `count` is the number of rows. The file lasts until the caller’s run ends.
 
-With Agents installed, the reply also includes `freeSlots`, `slotLimit`, `depth` and `maxDepth`. These are the same [subagent limits](agents.md#agent_run) as in a launch receipt, but sampled now and with the **caller’s** depth. JavaScript jobs keep their creator’s depth. The slot count covers the session, not just the agents in the file.
+With Agents installed, the reply also includes `freeSlots`, `slotLimit`, `depth` and `maxDepth`. These are the same [subagent limits](agents.md#agent_run) as in a launch receipt, but sampled now and with the **caller’s** depth. `maxDepth: null` means there is no depth limit. JavaScript jobs keep their creator’s depth. The slot count covers the session, not just the agents in the file.
 
 The listing shows live **peers** on this branch (the main session, agents and jobs) and work you control. Check `accepts` before sending input. You may see a peer’s description, but visibility alone doesn’t grant access to its assignment prompt, transcript or result.
 
@@ -31,6 +31,27 @@ The listing shows live **peers** on this branch (the main session, agents and jo
 | `startedAt`, `completedAt` | Start and finish times in Unix milliseconds, when available. |
 
 To find the caller’s parent, match `id` to `self` and read `parentId`.
+
+### Live activity
+
+For work you control, `pendingMessages` counts messages and notices waiting in the inbox on this branch. It doesn’t count messages already in the conversation, even if the agent hasn’t acted on them.
+
+A running agent also reports its current `activity` once Pi sees the first event. A [status poll](#wait) returns the same information. Times are Unix milliseconds.
+
+| Field | Meaning |
+| --- | --- |
+| `activity` | `inference`, `tool`, `waiting`, `compacting`, `retrying` or `settling` (finishing a turn or run). |
+| `activityStartedAt` | When that activity or tool call began. |
+| `lastProgressAt` | Last update Pi observed, including streamed model output or a tool update. Silence doesn’t establish that work has stopped. |
+| `toolName` | One active tool, when applicable. If several run at once, Pi shows a non-`wait` tool first. `waiting` with `toolName: "wait"` is a tool call; without it the agent is waiting for its own delegates. |
+
+### Supervising a team
+
+If a delegated agent fails, its caller can inspect and stop the agents that were still working for it. The failure notice reports `runningChildren` and `pendingMessages` when present. Check `processes()` for current counts and rows marked `controlled: true`. `parentId` still identifies the original lead.
+
+- Use `wait({ completionOf: id })` to collect a surviving worker’s result. This **doesn’t** remove the lead’s copy of its notice. Earlier private results and transcripts don’t become visible to the supervisor.
+- To return control, [resume the lead](agents.md#when-an-agent-fails). Only the lead can resume its own workers. An outstanding wait by the supervisor for a worker’s result ends with an error when the lead resumes. The worker keeps running.
+- If another agent in that chain fails, supervision passes up to the nearest caller that can still act. A JavaScript job loses control and its delegates stop when the program exits.
 
 ### Session socket
 
@@ -49,7 +70,7 @@ The message goes to the main session’s inbox on the current branch. `wait()` c
 
 ## `send`
 
-`send({ to: id, input: text })` returns `{ id }` when the recipient accepts the input. This doesn’t mean the recipient has acted on it.
+`send({ to: id, input: text })` returns `{ id, timestamp }` for a message or `{ id }` for Bash input. The timestamp is the send time in Unix milliseconds. Acceptance doesn’t mean the recipient has acted on the input.
 
 | Recipient | Delivery |
 | --- | --- |
@@ -59,7 +80,15 @@ The message goes to the main session’s inbox on the current branch. `wait()` c
 
 A message can wake an idle session, even while you watch progress in `/agents` or `/jobs`. A draft or a question awaiting your answer can delay delivery. If you interrupt Pi’s response with Esc, pending messages wait for another turn or a new message.
 
-`No live process with this ID on this branch` can mean a peer has finished, even if the ID was valid earlier. A finished subagent can receive messages again after it [resumes](agents.md#agent_run).
+If an agent fails, **unread mail waits for a warm resume** with its original sender, invocation and timestamp. While the agent is inactive, its supervisor and surviving direct subagents can still send to it. The receipt includes `pendingResume: true`. Mail alone won’t restart it. Other peers may get `No live process with this ID on this branch`.
+
+If the recipient is explicitly stopped, Pi discards its unread messages and reports non-delivery to each sender whose inbox is still open. For example:
+
+```json
+{ "from": "worker-id", "invocation": 1, "timestamp": 1798475540000, "undelivered": { "timestamp": 1798475538721, "reason": "stopped" } }
+```
+
+The outer timestamp is the report time. `undelivered.timestamp` matches the original send receipt. `reason: "unavailable"` means the agent couldn’t keep the message for a resume. A message already added to the conversation or collected by `wait` isn’t returned. There is no delivery log across reloads or restarts.
 
 ## `wait`
 
@@ -84,9 +113,10 @@ Use either `messageFrom` or `completionOf`, not both. Only `completionOf` accept
 | --- | --- |
 | `ready` | A `message` or the requested `results` are available. |
 | `timeout` | The wait expired. The work continues. Omit `timeout_ms` to wait indefinitely. |
-| `closed` | The sender selected by `messageFrom` is unknown, unavailable on this branch or finished with no pending messages. |
+| `closed` | No more messages are available from the selected sender. `pendingResume: true` means it failed and hasn’t resumed. |
+| `interrupted` | A timed, untargeted wait in Code Mode yielded to [user steering](#steering-during-a-wait). |
 
-A `message` contains `from`, an agent’s `invocation` when applicable, and either `input` or `completion`. Pi automatically delivers uncollected messages and notices to agents as JSON in the conversation. JavaScript jobs receive them only through `wait`.
+A `message` contains `from`, `timestamp`, an agent’s `invocation` when applicable, and one of `input`, `completion` or [`undelivered`](#send). Pi automatically delivers uncollected messages and notices to agents as JSON in the conversation. JavaScript jobs receive them only through `wait`.
 
 A `completionOf` wait returns `results` in request order for every selected ID, including unfinished tasks on timeout or in `"any"` mode. For large batches, Pi may shorten the displayed results to states or a count. Code Mode receives the complete structured results. Filter the original batch in Code Mode before resuming agents: later waits by ID select the current invocation.
 
@@ -100,9 +130,23 @@ After a restart, `state: "unknown"` means the saved session has no final record 
 
 In print and JSON modes, a `wait` timeout doesn’t limit [how long Pi stays open for subagents](agents.md#settings).
 
+### Steering during a wait
+
 Press Enter or use RPC `steer` to redirect the main agent during a direct `wait`, even one with a target or timeout. The work continues and the agent can still collect the result. Esc interrupts the wait without sending an instruction. A follow-up stays queued.
 
-Inside a Code Mode script, steering can interrupt `tools.wait()` with no arguments. A script waiting for a particular task, sender or timeout keeps running.
+In a Code Mode script, a timed wait for **any message** returns `{ event: "interrupted" }` if it would block while a correction is pending. The script keeps control so it can return earlier results without losing them:
+
+```js
+const messages = []
+while (messages.length < 5) {
+  const next = await tools.wait({ timeout_ms: 30000 })
+  if (next.event !== "ready") return { messages, event: next.event }
+  messages.push(next.message)
+}
+return { messages }
+```
+
+Pi reads the correction after the script returns. Another blocking inbox wait can return `interrupted` again. A ready message or a zero-timeout poll still returns immediately. Steering interrupts `tools.wait()` **without arguments** with an error as before. Inside scripts it doesn’t interrupt `messageFrom` or `completionOf` waits.
 
 Pi tells extensions when you submit input, but not when it accepts a correction into the queue. If another extension delays processing, a correction can still wait behind a tool. If it intercepts Enter while a follow-up is already queued, the wait can end even though the correction didn’t go through.
 
@@ -112,9 +156,9 @@ Pi tells extensions when you submit input, but not when it accepts a correction 
 
 Notices and results both report `state`. A notice that omits any answer text has `truncated: true`.
 
-If you stop a task in `/agents` or `/jobs`, its result and any requested notice include `stopReason: "user"`. The notice can satisfy a pending `wait()` or wake an idle caller. Only the selected task sends a notice, not the descendants stopped with it. Collecting its result first still withdraws the notice.
+If you stop an active task in `/agents` or `/jobs`, its result and any requested notice include `stopReason: "user"`. The notice can satisfy a pending `wait()` or wake an idle caller. Only the selected task sends a notice, not the descendants stopped with it. Collecting its result first still withdraws the notice.
 
-A job’s notice goes to its caller, which can be a running JavaScript job. If the caller has finished, the nearest running parent agent or the main session receives it instead. Direct messages aren’t forwarded and don’t carry over when an agent resumes.
+A job’s notice goes to its caller, which can be a running JavaScript job. If the caller has finished, the nearest running parent agent or the main session receives it instead. Direct messages are never forwarded to an ancestor. A failed agent keeps its own messages and subagent notices for a warm resume.
 
 ### Prompt cache warming
 
@@ -122,6 +166,8 @@ With `cacheWarming` set to `"idle"`, Pi may refresh the prompt cache while the m
 
 ## `stop`
 
-`stop({ id })` cancels an active task and its descendants, including queued launches. For Bash, cancellation targets the original process group. Processes that change groups or start a new session can survive. Cancellation with `stop` doesn’t send a completion notice.
+`stop({ id })` cancels an active task and its descendants, including queued launches. For Bash, cancellation targets the original process group. Processes that change groups or start a new session can survive. Stopping your own delegate suppresses its completion notice. If a [temporary supervisor](#supervising-a-team) stops a running worker, the result reports `stopReason: "supervisor"`. The lead still gets any requested notice on resume, even if the worker finished just before the stop.
 
-For finished work, `stop` only withdraws the pending notice. Stop any surviving jobs by their own IDs.
+**After an agent fails**, `stop` on its ID cancels the remaining team and descendant jobs, discards unread mail and withdraws the caller’s own pending failure notice. The original error stays available. A later resume doesn’t replay the discarded instructions.
+
+For other finished work, `stop` only withdraws the caller’s own pending notice. Stop any surviving jobs by their own IDs.

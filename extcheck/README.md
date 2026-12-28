@@ -25,17 +25,23 @@ pi-extcheck . --pi "$PI_CLI" --scenario conversation --prove
 pi-extcheck . --pi "$PI_CLI"          # standard check and all scenarios not marked slow
 ```
 
-The standard check doesn’t run Bitter Pi’s commands. Its “Not tested” list applies only to that check. The **50 regular scenarios** below exercise real extensions together. The [10 slow scenarios](#slow-scenarios) run only when named. To run both sets and the [regression controls](#known-regressions), use the [full benchmark commands](../benchmarks/README.md#with-pi-extcheck).
+The standard check doesn’t run Bitter Pi’s commands. Its “Not tested” list applies only to that check. The **56 regular scenarios** below exercise real extensions together. The [10 slow scenarios](#slow-scenarios) run only when named. To run both sets and the [regression controls](#known-regressions), use the [full benchmark commands](../benchmarks/README.md#with-pi-extcheck).
 
 | Scenario | What to look for |
 | --- | --- |
 | `conversation` | Compare browsing 16 and 128 folded reads in `/agents`. Open a result, keep it still across new activity and a resize, then catch up with End. Verify failures and that the first run still ends at its own answer after a resume. |
 | `selection` | Check which tools the model can see and call, directly and through Code Mode, when extensions load alone or in combination. |
 | `cli-settings` | Re-enable editing with `--tools` and have a worker edit a file. Check that explicit exclusions still apply. Contrast foreground Bash with the shell and environment `job_run` describes and uses. |
+| `agent-activity` | Stream reasoning and tool arguments. Check the agent’s progress in `/agents` and `processes`, overlapping calls, waiting for delegates, retry on resume and what a peer can see. |
+| `depth` | Delegate past the old limit, run Bash with a custom profile, exhaust the shared slots and check an allowlist. After reload, check an explicit depth limit. |
 | `capacity` | Fill the shared pool alongside a Bash job. Check live and queued counts from the main agent and a worker, a nested refusal, fresh slot counts from direct calls and Code Mode, and the next request after a warm model switch. |
 | `saved-agent` | Simulate a usage write that reports failure after recording the charge. Keep the answer, count the charge once and read the worker’s transcript through two forks. |
 | `worker-handoff` | Switch live and reopened workers with encrypted checkpoints. Verify that a conversion denial reaches the parent even when a smaller model needs compaction before its first turn. |
 | `coordination` | A completion notice wakes the idle parent with both a report and a later acknowledgment. After restarting Pi, resume the same subagent on a different model and collect its new result without waking the parent again. |
+| `recovery` | Fail a lead with two workers still running. Check supervision, timestamps and mail order. A late stop must preserve the first worker’s notice. The lead resumes before the second worker finishes. |
+| `supervision` | Fill the pool after a lead fails. A refused resume must preserve control. Stop one worker, resume the lead and check that the supervisor’s earlier wait ends and the lead can collect both results. |
+| `undelivered` | Stop a running lead, then a failed one. Check recursive cancellation, non-delivery reports to the main agent and a resumed peer, and that discarded mail stays gone on resume. |
+| `nested-steering` | Redirect Pi during a timed Code Mode inbox wait. Preserve earlier results, interrupt consecutive waits, leave targeted waits and polls alone and receive the correction once. |
 | `steering` | Check the wait wording for a sender, a timeout and one, any or all results. Press Enter to interrupt the wait. The next request must receive the correction before the jobs can finish, and the same jobs must return their results. |
 | `menu-stop` | Stop a job and a worker from the terminal while the caller waits, then again with an idle caller. Check who stopped the task, one requested notice and a result that’s still available by ID. |
 | `roles` | Follow named agents from launch through queue, narrow panel, `/agents`, message receipt, branch change and resume. Check which features an isolated profile actually loads. |
@@ -86,7 +92,7 @@ Run timing checks on a quiet host, one at a time. The checker judges limits acro
 
 ## Known regressions
 
-`--prove` removes the whole package and, where applicable, drops measured keys and delays redraws. That doesn’t show that a scenario notices the bug it was written for. The [139 controls](controls.mjs) introduce one regression at a time in a copy of the package and expect the scenario to fail with a particular message:
+`--prove` removes the whole package and, where applicable, drops measured keys and delays redraws. That doesn’t show that a scenario notices the bug it was written for. The [168 controls](controls.mjs) introduce one regression at a time in a copy of the package and expect the scenario to fail with a particular message:
 
 ```sh
 node extcheck/controls.mjs --check    # validate edits only, without starting Pi

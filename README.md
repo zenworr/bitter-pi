@@ -14,6 +14,8 @@ Bitter Pi adds [extensions](#extensions) to the [Pi coding agent](https://pi.dev
 
 ## Installation
 
+**Already using Bitter Pi?** In 3.0, subagents can keep working and incurring charges after the agent that started them fails. [Check what changes before updating.](docs/setup.md#upgrading-from-2x)
+
 You need **Pi 1.10 or later**, **Node.js 24 or later** and **Git**. No additional Node.js packages are required at runtime.
 
 In a terminal, run:
@@ -60,7 +62,11 @@ You can keep working while subagents and jobs run. A completion notice can wake 
 
 ![Two subagents report on offline maps and walking directions while browser tests run](screenshots/hero-live.png)
 
-**In `/agents`**, open a run and press **c** to follow its conversation. Tools take one line each. Press **Enter** on a tool to inspect its output and **End** to catch up.
+**In `/agents`**, open a run to see what the agent is doing and when Pi last saw progress. Here, `walking` has been running a Bash command for 17 seconds and has one unread message.
+
+![Details for the walking agent, showing the active tool, last progress, pending mail and usage](screenshots/agent-details.png)
+
+Press **c** to follow the conversation. Tools take one line each. Press **Enter** on a tool to inspect its output and **End** to catch up.
 
 ![An agent investigating walking routes that include stairs](screenshots/agent-conversation-live.png)
 
@@ -190,7 +196,7 @@ Start Pi with `pi --tools +codemode` or [enable Code Mode by default](docs/setup
 
 ## Updating and removing
 
-**Upgrading from 1.x?** [Check your scripts and settings](docs/setup.md#upgrading-from-1x) for two removed agent timers and changes to checkpoint recovery.
+**Upgrading from 2.x?** [Check how delegation, recovery and waits have changed](docs/setup.md#upgrading-from-2x). From 1.x, also [check for removed timers and changes to checkpoint recovery](docs/setup.md#upgrading-from-1x).
 
 Let agents and jobs finish, quit Pi, then [update Bitter Pi](docs/setup.md#updating) and start it again. Update any desktop helpers separately.
 
