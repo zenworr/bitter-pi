@@ -2,7 +2,9 @@
 
 Bitter Pi adds [extensions](#extensions) to the [Pi coding agent](https://pi.dev) for subagents, background jobs, conversation history, context management and browser or desktop control.
 
-[Our philosophy](PHILOSOPHY.md): Give agents the tools and context they need. Leave the strategy to them.
+**Bitter Pi is built for the frontier models of the future.** [Our philosophy](PHILOSOPHY.md) is to give agents the tools and context they need and leave the strategy to them. As models improve, they can find better ways to use the same tools.
+
+**GPT-6.3 Astra is the minimum level of model capability we recommend for good results today.** Less capable models can run the extensions, but may struggle to decide when to delegate, how to coordinate agents or which context to keep.
 
 ![The /agents view showing running, queued and finished tasks, including two nested agents](screenshots/agents.png)
 
