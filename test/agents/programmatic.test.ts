@@ -264,6 +264,34 @@ it.each([true, false])('inherits policy, not the resumed lead’s identity or to
   expect(child).not.toMatch(/Subagents are separate|Use edit for targeted changes/);
 });
 
+it('renders identity before configured extensions freeze the prompt, but respects an opaque replacement', async () => {
+  const { agentDir, script, session, faux } = await setup({}, true);
+  const addon = agentDir + '/extra.ts';
+  writeFileSync(addon, `export default pi => {
+    pi.on('before_agent_start', event => ({ systemPrompt: event.prompt === 'replace'
+      ? 'Only this.' : event.systemPrompt + '\\n\\nExtra turn instructions.' }));
+  }`);
+  writeFileSync(agentDir + '/settings.json', JSON.stringify({ extensions: [addon] }));
+  let lead = '', child = '', replacement = '';
+  const result = await script(`return await run({ ...task, subagent_type: 'delegate', notify: false });`,
+    ctx => {
+      lead = getCurrentSystemPrompt(ctx.messages);
+      return callTool('agent_run', { ...task, subagent_type: 'append', notify: false });
+    },
+    ctx => callTool('wait', { completionOf: JSON.parse(toolResults(ctx)[0]).id }),
+    ctx => { child = getCurrentSystemPrompt(ctx.messages); return reply('checked'); },
+    ctx => reply(JSON.parse(toolResults(ctx, 'wait')[0]).results[0].result));
+  expect(result.result).toBe('checked');
+  for (const [name, content] of [['delegate', lead], ['append', child]]) {
+    expect(content.match(/<active_agent .*?\/>/g)).toEqual([`<active_agent name="${name}"/>`]);
+    for (const marker of ['# Environment', 'Your final answer is returned', 'Extra turn instructions.', 'Parent-only policy.'])
+      expect(content.split(marker)).toHaveLength(2);
+  }
+  faux.setResponses([ctx => { replacement = getCurrentSystemPrompt(ctx.messages); return reply('checked'); }]);
+  await runAgent(session, { ...task, subagent_type: 'append', prompt: 'replace' });
+  expect(replacement).toBe('Only this.');
+});
+
 it('uses System for a profile launched from the idle /agents menu', async () => {
   const { runner, faux } = await setup({}, true);
   const ctx = runner.createCommandContext();

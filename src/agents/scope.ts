@@ -81,11 +81,13 @@ export async function scope(o: ChildOptions, systemPrompt = prompt(o)) {
   // Pi puts sections after cwd, outside the policy inherited by agents and
   // JavaScript jobs. Isolated sessions have no hooks or delegation.
   const current = identity(o);
+  function identify(pi: ExtensionAPI) {
+    pi.on('before_agent_start', ({ systemPromptOptions: opts }) => { opts.sections.bitter_agent = current; });
+  }
   let session: AgentSession;
   function gate(pi: ExtensionAPI) {
     o.install?.(pi);
-    pi.on('before_agent_start', ({ systemPromptOptions: opts }, ctx) => {
-      opts.sections.bitter_agent = current;
+    if (o.parentTools || !disabled) pi.on('before_agent_start', ({ systemPromptOptions: opts }, ctx) => {
       // System keeps capabilities after the cwd boundary. Rebuild them for the child’s own tools.
       if (o.parentTools && opts.customPrompt?.startsWith(introduction + '\n\n')) return describe(pi, opts, ctx, 'append');
       if (o.parentTools && opts.customPrompt) opts.customPrompt = scopedRules(opts.customPrompt, o.parentTools, opts.selectedTools);
@@ -112,7 +114,16 @@ export async function scope(o: ChildOptions, systemPrompt = prompt(o)) {
       { name: 'tool-search', builtin: true, replaceable: true, factory: createToolSearchExtension() },
       { name: 'mcp', builtin: true, replaceable: true, factory: createMcpExtension() },
       { name: 'child-scope', hidden: true, factory: gate },
+      { name: 'child-identity', hidden: true, factory: identify },
     ],
+    // Configured handlers can freeze event.systemPrompt. Supply identity before
+    // they render it, without moving the tool, delivery or policy hooks.
+    extensionsOverride(base) {
+      const list = base.extensions;
+      const index = list.findIndex(ext => ext.path === '<inline:child-identity>');
+      if (index > 0) list.unshift(...list.splice(index, 1));
+      return base;
+    },
   });
   await resourceLoader.reload();
   // Parked child sessions must never spend tokens warming a cache. Don't use
