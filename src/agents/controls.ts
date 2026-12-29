@@ -64,7 +64,7 @@ export function launch(app: Agents, initial?: Owner): ToolDefinition {
     description: [description(app, initial), ...shown].join('\n'),
     outputSchema: Type.Object({
       id: Type.String(), invocation: Type.Integer(), state: Type.Union([Type.Literal('running'), Type.Literal('queued')]),
-      profileUpdate: Type.Optional(field('Current profile entry if it differs from the list above.')),
+      profileUpdate: Type.Optional(field('Profile entry if different from the one listed. Warm resumes keep their original instructions.')),
       freeSlots: Type.Integer(), slotLimit: Type.Integer(), depth: Type.Integer(), maxDepth: Type.Union([Type.Integer(), Type.Null()]),
     }),
     parameters: ours(Type.Object(
@@ -104,7 +104,7 @@ export function launch(app: Agents, initial?: Owner): ToolDefinition {
       // Compare only what we advertised. Never echo the profile body or claim a model has answered.
       const [entry] = roster([j.profile]);
       const structuredContent = { id: j.id, invocation: j.invocation, state, ...app.capacity(j.lineage),
-        ...(!shown.includes(entry) && { profileUpdate: entry }) };
+        ...(!shown.includes(entry) && { profileUpdate: j.invocation > 1 && j.session ? `${entry} (resumed with original instructions)` : entry }) };
       // Resumes need not supply either label. Keep the resolved identity for display and replay only.
       const details = { name: j.handle?.slice(0, 256), profile: j.type.slice(0, 256) };
       return { content: [{ type: 'text', text: JSON.stringify(structuredContent) }], details, structuredContent };
