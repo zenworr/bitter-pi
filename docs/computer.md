@@ -156,7 +156,7 @@ OS packages and permissions are separate.
 
 Computer is included in Bitter Pi. If you [load selected extensions](../README.md#loading-selected-extensions), include `extensions/computer.ts`. Browser isn’t required.
 
-With [Code Mode](setup.md#enabling-code-mode) off, the model can call `computer` directly. In Code Mode, `await api('computer')` describes the tool. To check the connection and available operations without taking a screenshot or inspecting applications:
+With [Code Mode](setup.md#enabling-code-mode) off, the model can call `computer` directly. In Code Mode, `await describeTool('computer')` describes the tool. To check the connection and available operations without taking a screenshot or inspecting applications:
 
 ```js
 return await tools.computer({ method: 'capabilities' });

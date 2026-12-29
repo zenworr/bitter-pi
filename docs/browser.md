@@ -117,7 +117,7 @@ To update, follow [these steps](#updating-without-nodejs) instead of moving or r
 
 Browser is included in Bitter Pi. If you [load selected extensions](../README.md#loading-selected-extensions), include `extensions/browser.ts`. Disabling Browser in Pi doesn’t turn off access for other programs.
 
-The model can call `browser` directly when [Code Mode](setup.md#enabling-code-mode) is off. In Code Mode, `await api('browser')` describes the tool and `await tools.browser({ method: 'ping' })` checks the connection.
+The model can call `browser` directly when [Code Mode](setup.md#enabling-code-mode) is off. In Code Mode, `await describeTool('browser')` describes the tool and `await tools.browser({ method: 'ping' })` checks the connection.
 
 Pi connects on the first command that needs the browser and reuses the connection across turns in the same run, including queued follow-ups. Subagents and JavaScript jobs use their own connections.
 

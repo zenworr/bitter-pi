@@ -23,9 +23,10 @@ export function exportsBranch(tool: ToolInfo | undefined): boolean {
   return tool?.name === 'history' && Object.getOwnPropertyDescriptor(tool.parameters, brand)?.value === 'branch-history';
 }
 
+// api(name) can resolve a same-named MCP namespace before the tool.
 const hints = {
-  browser: "tools.browser (Chromium tabs and CDP): api('browser')",
-  computer: "tools.computer (desktop and native apps): api('computer')",
+  browser: "tools.browser (Chromium tabs and CDP): describeTool('browser')",
+  computer: "tools.computer (desktop and native apps): describeTool('computer')",
 };
 
 // Let Pi select the tools. Hide only the duplicate declaration, not the tool.

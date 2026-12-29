@@ -140,9 +140,10 @@ for (const [mode, flags, change] of [
     assert.equal(requests[0].params.returnByValue, true);
     assert(!JSON.stringify(messages).includes('intermediate'));
     const firstReply = JSON.parse(results[0].content.at(-1).text);
-    const [docs, schema] = mode === 'nested' ? firstReply : [JSON.stringify(toolsAdded.find(tool => tool.name === 'browser')), firstReply];
+    const [docs, schema] = mode === 'nested' ? firstReply : [[JSON.stringify(toolsAdded.find(tool => tool.name === 'browser'))], firstReply];
+    assert.equal(docs.length, mode === 'nested' ? 2 : 1);
     for (const key of ['schema', 'debugger.getTargets', 'tabId', 'targetId', 'tabs.query', 'positional array', 'CDP takes an object', 'does not cancel']) {
-      assert(docs.includes(key), key);
+      for (const doc of docs) assert(doc.includes(key), key);
     }
     const reference = resolve(root, 'src/browser/reference');
     assert.deepEqual(schema, {

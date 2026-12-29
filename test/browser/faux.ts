@@ -23,7 +23,7 @@ export default function (pi) {
   const tree = { method: 'Accessibility.getFullAXTree', tabId: 7 };
   const shot = { method: 'Page.captureScreenshot', tabId: 7, params: { format: 'jpeg' } };
   const code = `
-    const apiDoc = await api('browser');
+    const apiDoc = [await describeTool('browser'), await api('browser')];
     const schema = await tools.browser({method:'schema'});
     const [value, tree] = await Promise.all([
       tools.browser(${JSON.stringify(js)}), tools.browser(${JSON.stringify(tree)})
