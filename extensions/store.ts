@@ -17,7 +17,9 @@ export default function (pi: ExtensionAPI) {
     name: "store_keys",
     exposure: "codemode",
     label: "Code Mode store",
-    description: "List committed Code Mode store entries on this branch without loading their values. Returns { key, chars } per entry. Large direct calls return a JSONL path and count until run end. chars counts the key and its JSON-encoded value. Values survive compaction and resume. Changes in this script are not yet visible. load(key) reads a value; store(key, undefined) deletes it.",
+    description: "List Code Mode keys and sizes on this branch without loading values. The list excludes changes in the current script. " +
+      "Values survive compaction and resume. load(key) reads a value and store(key, undefined) deletes it. " +
+      "Each entry has a key and chars, the combined length of the key and JSON-encoded value. Large direct listings return a JSONL path and count until run end.",
     parameters: Type.Object({}),
     outputSchema: Type.Array(Type.Object({ key: Type.String(), chars: Type.Integer() })),
     annotations: { readOnlyHint: true },

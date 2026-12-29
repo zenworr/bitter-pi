@@ -123,7 +123,10 @@ test('a single factual availability note without tool recipes', async (t) => {
   assert.match(text, /oldest first/);
   assert.match(text, /Path expires at run end.*refresh can extend or replace.*at export time/);
   assert.doesNotMatch(text, /script end/);
-  assert.match(text, /Read-only JSONL/);
+  assert.match(text, /read-only JSONL/i);
+  assert.match(text, /messages, tool calls and results from before compaction/i);
+  assert.match(text, /callId.*toolCall.*toolResult/);
+  assert.match(text, /nestedCalls.*status.*arguments.*not results.*partial.*complete: false/);
   assert.match(text, /compaction.*native.*text.*tokensBefore/);
   assert.doesNotMatch(text, /\b(?:python|jq|node|rg|bash)\b/i);
 });

@@ -56,7 +56,8 @@ test('session is a read-only, no-argument direct tool with structured output and
   assert.equal(tool.parameters.type, 'object');
   assert.deepEqual(tool.parameters.properties, {});
   assert.ok(tool.outputSchema);
-  assert.ok(tool.description.trim());
+  assert.match(tool.description, /last reply.*this branch since the last user message.*all branches/i);
+  assert.match(tool.description, /separate recorded subagent usage.*unknown values are null/i);
   assert.deepEqual(tool.promptGuidelines ?? [], []);
   const s = await info();
   assert.deepEqual(Object.keys(s).sort(), ['compactions', 'context', 'model', 'time', 'usage']);

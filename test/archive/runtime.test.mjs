@@ -122,8 +122,10 @@ test('direct and Code Mode calls share the archive across sessions', async (t) =
         assert.equal(names.includes(name), !excluded);
       if (!code) assert.equal(existsSync(cache), false, 'archive created before first call');
       if (excluded) return;
-      const { description } = session.getAllTools().find((tool) => tool.name === name);
-      assert.match(description, /JSONL/i);
+      const { description, parameters } = session.getAllTools().find((tool) => tool.name === name);
+      assert.match(description, /across projects.*user or assistant text.*session/i);
+      assert.match(description, /row count.*read-only JSONL/i);
+      assert.match(parameters.properties.session.description, /host:source:id.*original host.*tool calls.*results.*compaction/i);
       assert.match(description, /expires at run end/);
       assert.match(description, /Omits excluded and recognized subagent sessions/);
       assert.doesNotMatch(description, /\b(always|must|should|grep|rg|jq|python|node|hindsight)\b/i);

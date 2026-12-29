@@ -37,12 +37,14 @@ export default function archive(pi: ExtensionAPI) {
     name: 'archive',
     label: 'Archive',
     description:
-      'Export saved conversations across projects to a read-only JSONL file. Local Codex: sessions/ only, not archived_sessions/. Omits excluded and recognized subagent sessions. Returns path and count. File expires at run end. Without session: user and assistant text, session (host:source:id), source, timestamp, role and cwd when available.',
+      'Export saved conversations across projects. By default, each row contains user or assistant text with its session, source, timestamp, role and cwd when available. ' +
+      'Omits excluded and recognized subagent sessions. Local Codex: sessions/ only, not archived_sessions/. ' +
+      'Returns the path and row count of a read-only JSONL file. File expires at run end.',
     parameters: ours(Type.Object({
       session: Type.Optional(
         Type.String({
           minLength: 1,
-          description: 'Full session field. On the original host, includes tool calls, results and Pi compaction boundaries.',
+          description: 'The full session field (host:source:id) selects one conversation on its original host, including tool calls, results and Pi compaction boundaries.',
         }),
       ),
     })),

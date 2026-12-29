@@ -61,7 +61,9 @@ export function registerCompact(pi: ExtensionAPI) {
   pi.registerTool({
     ...compactCard,
     name: 'compact', label: 'Compact session', exposure: 'model-only',
-    description: 'Request compaction at the end of this run. Call alone and directly. Pi resumes once with the outcome, even on failure, unless cancelled or superseded by input or navigation. Already queued input may arrive before compaction instead.',
+    description: 'Request context compaction at the end of this run. Call directly as the only tool in your reply. ' +
+      'Pi normally resumes once with the outcome, even on failure. Cancellation, new input or navigation can prevent this. ' +
+      'Already queued input can replace that continuation and arrive before compaction.',
     parameters: ours(Type.Object({}, { additionalProperties: false })),
     async execute(id, _args, signal, _update, ctx) {
       signal?.throwIfAborted();

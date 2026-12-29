@@ -31,6 +31,9 @@ test("store_keys lists only current-branch keys and their JSON storage cost", as
   assert.deepEqual(tools.map(tool => tool.name), ["store_keys"]);
   const [tool] = tools;
   assert.equal(tool.exposure, "codemode");
+  assert.match(tool.description, /this branch.*excludes changes in the current script/i);
+  assert.match(tool.description, /survive compaction and resume/i);
+  assert.match(tool.description, /direct listings.*JSONL path and count until run end/i);
   assert.deepEqual(tool.parameters.properties, {});
   assert.equal(tool.outputSchema.type, "array");
 

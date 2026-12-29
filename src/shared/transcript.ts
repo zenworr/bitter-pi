@@ -2,11 +2,9 @@ import { setImmediate } from 'node:timers/promises';
 import type { SessionEntry } from '@earendil-works/pi-coding-agent';
 import { messageRows } from './pi-transcript.mjs';
 
-export const transcriptDescription = 'Read-only JSONL path and row count, oldest first, including pre-compaction entries. ' +
-  'Rows have id, timestamp and role. Messages contain text. A callId links toolCall (tool, arguments) to toolResult (tool, text, error). ' +
-  'Tool results may include nestedCalls (calls with status and recorded arguments; complete: false if partial). ' +
-  'Incomplete replies have stopReason (error, aborted or length) and any errorMessage. ' +
-  'Also includes bashExecution (command, text), branchSummary (text) and compaction (method: native or text, tokensBefore).';
+export const transcriptDescription = 'Rows have id, timestamp and role. A callId links toolCall arguments to toolResult text and error status. ' +
+  'When present, nestedCalls shows status and recorded arguments, not results. It marks partial data with complete: false. ' +
+  'Incomplete replies include stopReason and any errorMessage. Other roles include bashExecution, branchSummary and compaction (native or text, with tokensBefore).';
 
 export async function* transcript(entries: Iterable<SessionEntry>, stats: { count: number }, signal: AbortSignal) {
   // FileHandle.writeFile consumes each chunk before asking for the next.

@@ -39,15 +39,15 @@ export function registerHistory(pi: ExtensionAPI, ctx: ExtensionContext, source:
     const id = Type.String({
       minLength: 1,
       description: source.shared
-        ? 'ID of your own delegate. Use "parent" or your parentId for the conversation snapshot shared with you at launch.'
+        ? 'ID of your own delegate. The snapshot shared with you at launch is available as "parent" or your parentId.'
         : 'ID of your own delegate.',
     });
     const description = [
-      current ? 'Export the current conversation branch.' : 'Export a conversation transcript by ID.',
-      current && agent && 'An id selects a different transcript.',
+      current ? `Export your current conversation branch${agent ? ' by default' : ''}.` : 'Export a conversation transcript by ID.',
+      'Includes messages, tool calls and results from before compaction.',
+      'Returns the path and row count of a read-only JSONL file, oldest first. Path expires at run end.',
+      current && 'A refresh can extend or replace your branch file. The count is fixed at export time.',
       transcriptDescription,
-      'Path expires at run end.',
-      current && 'A refresh can extend or replace the file; count reflects the rows at export time.',
     ]
       .filter(Boolean)
       .join(' ');
