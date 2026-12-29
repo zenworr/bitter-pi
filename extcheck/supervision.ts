@@ -24,7 +24,7 @@ const probe = () => `
     await denied(tools.wait({ completionOf: id, timeout_ms: 0 })),
     await denied(tools.stop({ id })),
   ];`;
-const peerDenied = ([history, resume, poll, stop]: string[]) => /unavailable/.test(history) && /not found/.test(resume)
+const peerDenied = ([history, resume, poll, stop]: string[]) => /Only the owner/.test(history) && /Only the owner/.test(resume)
   && /uncontrolled/.test(poll) && /uncontrolled/.test(stop);
 
 export default {

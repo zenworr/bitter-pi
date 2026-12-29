@@ -3,7 +3,7 @@ export default [
     breaks: 'temporary supervision grants access to the worker’s conversation',
     file: 'src/agents/agents.ts',
     from: "if (role === 'owner') return r;",
-    to: "if (role !== 'peer') return r;",
+    to: "if (role === 'owner' || role === 'supervisor') return r;",
     expect: /supervision did not explain transcript and resume limits: allowed/,
   },
   {

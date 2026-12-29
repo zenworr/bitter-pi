@@ -169,23 +169,24 @@ export class Agents {
     const owner = supervisor?.owner;
     // Agents keep their IDs across resumes. Programs own work only for their lifetime.
     const controlled = owner ? (owner.program ? owner.lineage === who : owner.id === who.id) : who === this.hub.root;
-    if (!controlled) return 'peer';
-    return supervisor === j ? 'owner' : 'supervisor';
+    if (controlled) return supervisor === j ? 'owner' : 'supervisor';
+    // Do not disclose a private result or an agent on another branch in a refusal.
+    if (j && (!j.settled || (j.lineage.box?.parked && who.parent === j.lineage))) return 'peer';
   }
   owned(id: string, who: Lineage) {
     const r = this.record(id);
     if (!r) return;
     const role = this.authority(isLive(r) ? r : undefined, who);
     if (role === 'owner') return r;
-    if (role === 'supervisor')
-      throw Error('Temporary supervisors can collect results and stop work. Only the owner can read the transcript or resume this agent.');
+    if (role) throw Error((role === 'supervisor' ? 'Temporary supervisors can collect results and stop work. ' : '') +
+      'Only the owner can read this agent’s transcript or resume it.');
   }
   private view(r: RecordData, who: Lineage): Target | undefined {
     const j = isLive(r) ? r : undefined;
     const line = j?.lineage ?? (r.notify ? who.box?.notice(r.id, r.invocation) : undefined);
     const role = this.authority(j, who);
+    if (!role) return;
     const controlled = role !== 'peer', inherited = role === 'supervisor';
-    if (!controlled && (!j || (j.settled && !(line?.box?.parked && who.parent === line)))) return;
     return { controlled, line, inherited, view() {
       const { id, description, status: state, createdAt, invokedAt, invocation, parentId, parentInvocation, startedAt, completedAt, thinking } = r;
       const model = j?.model ? `${j.model.provider}/${j.model.id}` : r.modelId;

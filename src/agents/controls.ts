@@ -19,7 +19,7 @@ function description(app: Agents, owner?: Owner) {
   const queue = owner?.lineage.depth ? 'Nested launches do not queue.' : 'Your excess launches queue. Nested launches do not.';
   return `Start or resume a subagent. ${maxConcurrent} shared subagent slot${maxConcurrent === 1 ? '' : 's'}; waiting agents keep theirs. ${depth} ${queue} ` +
     'Returns immediately with id, invocation, state (running or queued), freeSlots after acceptance, slotLimit, worker depth and maxDepth. ' +
-    'Resumes keep the ID and increment invocation. On error, unread mail waits for resume. Surviving children keep working; you can inspect or stop them until their parent resumes. Profiles are read at launch. Pins take precedence. Extensions can add tools. Only profiles marked "inherits instructions" receive your project instructions.' +
+    'Resumes keep the ID and increment invocation. On error, unread mail waits for resume. Surviving children keep working; you can collect their results or stop them until their parent resumes. Profiles are read at launch. Pins take precedence. Extensions can add tools. Only profiles marked "inherits instructions" receive your project instructions.' +
     `${owner?.program ? ' Queued and running subagents stop when this program ends.' : ''}`;
 }
 
