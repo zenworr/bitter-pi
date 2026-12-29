@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import type { JsonValue } from '@earendil-works/pi-ai';
 import { DEFAULT_MAX_BYTES, type ExtensionAPI, type ExtensionContext } from '@earendil-works/pi-coding-agent';
 import { Type } from 'typebox';
+import { desktopRun } from '../shared/desktop-run.ts';
 import { privateDir } from '../shared/disk.cjs';
 import { codeLoadout, ours } from '../shared/loadout.ts';
 import { monitorClient } from '../shared/monitor-client.ts';
@@ -137,6 +138,7 @@ export default function computer(pi: ExtensionAPI) {
   // Setup can outlive the session that started it. Its UI must not be used after that.
   let session = new AbortController();
   onSessionClose(pi, () => {
+    offCheckpoint?.();
     session.abort();
     session = new AbortController();
   });
@@ -177,7 +179,7 @@ export default function computer(pi: ExtensionAPI) {
 
   let shared: Connection | undefined, input: Connection | undefined;
   let dir: string | undefined, events: { fd: number; path: string; error?: Error } | undefined;
-  let sequence = 0, run: { signal?: AbortSignal } = {};
+  let sequence = 0;
   const temp = (name: string) => join((dir ??= privateDir('computer')), name);
   function record(data: string | Buffer) {
     if (!events) return;
@@ -205,15 +207,8 @@ export default function computer(pi: ExtensionAPI) {
     return events;
   }
 
-  // Parallel direct and nested calls can share an ID. Pi passes tool_call's
-  // validated input object to execute; blocked calls need no strong reference.
-  const calls = new WeakMap<object, { run: typeof run; nested: boolean }>();
-  pi.on('tool_call', e => {
-    if (e.toolName === 'computer') calls.set(e.input, { run, nested: e.parentToolCallId !== undefined });
-  });
   function disconnect() {
     const reason = Error(runEnded);
-    run = {};
     shared?.close(reason);
     input?.close(reason);
     shared = input = undefined;
@@ -228,25 +223,20 @@ export default function computer(pi: ExtensionAPI) {
       if (folder) rmSync(folder, { recursive: true, force: true });
     }
   }
-  // A cancelled tool can delay settlement indefinitely. Release input on abort.
-  pi.on('agent_start', (_, ctx) => {
-    const signal = ctx.signal;
-    run = { signal };
-    if (signal) addAbortListener(signal, () => { if (run.signal === signal) cleanup(); });
-  });
-  // Mid-run compaction can pause a drag or key hold. Keep observations and files.
-  pi.on('session_before_compact', () => {
-    input?.close(Error('Pi closed the agent’s mouse and keyboard connection to compact the conversation. Some input may have been delivered or may still reach the desktop.'));
-    input = undefined;
-  });
-  // Pi can compact or retry after agent_end. Release input now, but keep files until it settles.
-  pi.on('agent_end', () => {
+  const lifetime = desktopRun(pi, 'computer', () => {
     const live = shared && !shared.closed;
     disconnect();
     if (live) try { record('{"method":"disconnect"}\n'); } catch { /* The next subscription reports it. */ }
+  }, cleanup);
+  // Mid-run compaction can pause a drag or key hold. Keep observations and files.
+  function releaseInput() {
+    input?.close(Error('Pi closed the agent’s mouse and keyboard connection to compact the conversation. Some input may have been delivered or may still reach the desktop.'));
+    input = undefined;
+  }
+  pi.on('session_before_compact', releaseInput);
+  const offCheckpoint = pi.events?.on?.('bitter-pi:before-checkpoint', signal => {
+    if (signal && signal === lifetime.current.signal) releaseInput();
   });
-  pi.on('agent_settled', cleanup);
-  onSessionClose(pi, cleanup);
 
   function connect(method: string) {
     // Closing the input connection cancels undelivered input and releases what it holds,
@@ -259,6 +249,7 @@ export default function computer(pi: ExtensionAPI) {
     const id = ++sequence;
     let target = method === 'input' ? input : shared;
     if (target?.closed) target = undefined;
+    const run = lifetime.current;
     const client = target ? undefined : monitorClient(ctx, run.signal ?? run);
     const line = JSON.stringify({ id, method, params, client }) + '\n';
     target ??= connect(method);
@@ -325,26 +316,22 @@ export default function computer(pi: ExtensionAPI) {
     parameters,
     outputSchema: Type.Unknown(),
     async execute(_call, args, signal, _update, ctx) {
-      const call = calls.get(args);
-      calls.delete(args);
-      const nested = call?.nested;
+      const call = lifetime.take(args);
+      const started = call?.started ?? lifetime.current, nested = call?.nested;
       const { method, params, file, timeoutMs } = args;
       const sessionId = ctx.sessionManager.getSessionId();
-      const started = call?.run ?? run;
       function output(value: JsonValue, text?: string) {
         return { content: nested ? [] : [{ type: 'text' as const, text: text ?? JSON.stringify(value) }], details: {}, structuredContent: value };
       }
       let outcome = 'ok', log: typeof events;
       try {
         signal?.throwIfAborted();
-        // A nested tool can supply a fresh signal or wait in another tool_call hook.
-        // Bare SDK definition calls have no tool_call; disposal still invalidates their replies.
-        if (call && (!started.signal || started.signal.aborted || started !== run)) throw Error('The agent’s run ended. Request not sent.');
+        if (lifetime.stale(call)) throw Error('The agent’s run ended. Request not sent.');
         if (method === 'cancel') throw Error('cancel is reserved for internal use.');
         if (subscribes(method)) log = subscription();
         const result = method === 'schema' ? schema : await send(ctx, method, params, timeoutMs ?? 30000, signal);
         // Cleanup can run between the reply and this continuation. Don't create files after it.
-        if (run !== started) throw Error(runEnded);
+        if (lifetime.current !== started) throw Error(runEnded);
         if (method === 'capture') {
           const { data, mimeType, view } = result as unknown as Capture;
           if (file) {

@@ -4,9 +4,9 @@ import { createConnection, type Socket } from 'node:net';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { onSessionClose } from '../shared/session-close.ts';
 import { DEFAULT_MAX_BYTES, type ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { Type } from 'typebox';
+import { desktopRun } from '../shared/desktop-run.ts';
 import { privateDir } from '../shared/disk.cjs';
 import { codeLoadout, ours } from '../shared/loadout.ts';
 import { monitorClient } from '../shared/monitor-client.ts';
@@ -69,38 +69,20 @@ export default function browser(pi: ExtensionAPI) {
     pending.clear();
     if (sessionId) emit({ sessionId, connected: false, reason });
   }
-  // Parallel direct and nested calls can share an ID. Pi passes tool_call's
-  // validated input object to execute; blocked calls need no strong reference.
-  let run: { signal?: AbortSignal } = {};
-  const inputs = new WeakMap<object, { run: typeof run; nested: boolean }>();
-  pi.on('tool_call', e => {
-    if (e.toolName === 'browser') inputs.set(e.input, { run, nested: e.parentToolCallId !== undefined });
-  });
-  function endRun() {
-    const { signal } = run;
-    run = {};
+  const lifetime = desktopRun(pi, 'browser', endRun, cleanup);
+  function endRun(signal?: AbortSignal) {
     if (socket) disconnect(signal?.aborted ? cancelled(signal.reason) : Error(runEnded), 'ended');
   }
-  function cleanup() {
+  function cleanup(signal?: AbortSignal) {
     const fd = events, folder = dir;
     dir = events = recordingError = undefined;
-    endRun();
+    endRun(signal);
     try {
       if (fd !== undefined) closeSync(fd);
     } finally {
       if (folder) rmSync(folder, { recursive: true, force: true });
     }
   }
-  // A cancelled tool can delay settlement indefinitely. Stop recording on abort.
-  pi.on('agent_start', (_, ctx) => {
-    const signal = ctx.signal;
-    const owner = run = { signal };
-    if (signal) addAbortListener(signal, () => { if (run === owner) cleanup(); });
-  });
-  // Pi can compact or retry after agent_end. Disconnect now, but keep files until it settles.
-  pi.on('agent_end', endRun);
-  pi.on('agent_settled', cleanup);
-  onSessionClose(pi, cleanup);
 
   function record(fd: number, data: Buffer | string) {
     try {
@@ -200,11 +182,9 @@ export default function browser(pi: ExtensionAPI) {
     parameters,
     outputSchema: Type.Unknown(),
     async execute(_call, args, signal, _update, ctx) {
-      // A nested tool can supply its own signal and wait in another hook past run cleanup.
-      const input = inputs.get(args);
-      inputs.delete(args);
-      const started = input?.run ?? run, nested = input?.nested;
-      if (input && (!started.signal || started.signal.aborted || started !== run)) throw Error('The agent’s run ended. Command not sent.');
+      const call = lifetime.take(args);
+      const started = call?.started ?? lifetime.current, nested = call?.nested;
+      if (lifetime.stale(call)) throw Error('The agent’s run ended. Command not sent.');
       signal?.throwIfAborted();
       const { file, timeoutMs = 30000, ...request } = args;
       const id = ++sequence;
@@ -212,7 +192,7 @@ export default function browser(pi: ExtensionAPI) {
       let raw: string | Buffer;
       if (method === 'schema') raw = JSON.stringify(schema);
       else {
-        const client = socket ? undefined : monitorClient(ctx, run.signal ?? run);
+        const client = socket ? undefined : monitorClient(ctx, started.signal ?? started);
         let payload = JSON.stringify({ ...request, id, client }) + '\n';
         // Optional metadata must leave room for the native [channel, request] envelope.
         if (client && Buffer.byteLength(payload) > 1024 * 1024 - 24)
@@ -243,7 +223,7 @@ export default function browser(pi: ExtensionAPI) {
           pending.delete(id);
         }
       }
-      if (started !== run) throw Error(runEnded);
+      if (started !== lifetime.current) throw Error(runEnded);
       if (signal?.aborted) throw cancelled(signal.reason);
       let output: { path: string } | undefined;
       if (method === 'debugger.events') {

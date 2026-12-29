@@ -1,7 +1,7 @@
 export default [
   {
-    breaks: 'Browser deletes files before retry',
-    file: 'src/browser/index.ts',
+    breaks: 'desktop clients delete files before retry',
+    file: 'src/shared/desktop-run.ts',
     from: "pi.on('agent_end', endRun);",
     to: "pi.on('agent_end', cleanup);",
     expect: /retry lost result files/,

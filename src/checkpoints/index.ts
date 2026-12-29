@@ -586,6 +586,8 @@ export default function checkpoints(pi: ExtensionAPI) {
   });
 
   pi.on('session_before_compact', async (event, ctx) => {
+    // A wait or veto here can delay or skip Computer’s own compaction hook.
+    pi.events.emit('bitter-pi:before-checkpoint', ctx.signal);
     const { preparation, signal, customInstructions, willRetry, reason } = event;
     // Pi checks the threshold before it allows the failed turn to settle.
     if (reason === 'threshold' && offRetry && inserted) return { cancel: true };

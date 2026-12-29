@@ -165,7 +165,7 @@ All subscriptions on the connection share this file. `debugger.onDetach` means t
 
 Browser closes the connection when a run ends or you cancel it, and before an automatic retry or end-of-run compaction. Debugger settings and child sessions may not survive detachment. Result and event files last through automatic retries. Pi deletes them when the run finishes or you cancel it. After a retry, Pi connects again on demand, but recording stays stopped until the next `debugger.events` call. Automatic compaction between turns keeps the connection and files. Deleting these files doesn’t delete conversation history, job logs or separate files Pi’s Code Mode saves for displayed images and long text output.
 
-Pi runs extension callbacks in load order. If you load extensions individually, put Browser before Agents and Jobs. Otherwise, in print and JSON modes, Browser can keep recording events while Pi waits for subagents.
+In print and JSON modes, Browser stops recording before Bitter Pi waits for subagents, regardless of which Bitter Pi extension loads first. Pi runs extension callbacks in load order, so an earlier third-party extension can still delay disconnection.
 
 The default reply timeout is 30 seconds. Set `timeoutMs` to change it or use `0` to wait indefinitely. Timing out doesn’t cancel the command.
 

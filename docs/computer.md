@@ -172,7 +172,7 @@ Computer closes its connections when a run ends or you cancel it, and before an 
 
 During automatic compaction between turns in the same run, Computer keeps its files and subscriptions but closes the input connection when Pi notifies it. A held key or button can be released mid-drag.
 
-Pi runs extension callbacks in load order. The package loads Computer first. If you load extensions individually, put Computer before Agents, Jobs and Checkpoints. Otherwise, in print and JSON modes, input can stay held while Pi waits for subagents. An earlier extension can also start summarizing or cancel compaction before Computer is notified.
+Computer closes the input connection before Checkpoints starts summarizing and before Bitter Pi waits for subagents in print and JSON modes, regardless of which Bitter Pi extension loads first. Pi runs extension callbacks in load order, so an earlier third-party extension can still delay release or cancel compaction before Computer is notified.
 
 ### Screens and input
 

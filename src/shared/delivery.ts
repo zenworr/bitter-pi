@@ -203,7 +203,11 @@ export function delivery(pi: ExtensionAPI, inbox: () => Inbox | undefined, root?
   pi.on('agent_end', async (_, ctx) => {
     confirm(ctx);
     if (!root || cut || failed || paused || draft || ctx.signal?.aborted || ctx.hasPendingMessages()) return;
-    if (ctx.mode === 'print' || ctx.mode === 'json') await root.drain?.();
+    if (ctx.mode === 'print' || ctx.mode === 'json') {
+      // Desktop extensions may be later in Pi's serial agent_end handlers.
+      pi.events.emit('bitter-pi:before-drain', ctx.signal);
+      await root.drain?.();
+    }
     if (!ctx.signal?.aborted) send();
   });
   pi.on('agent_settled', (e, ctx) => {

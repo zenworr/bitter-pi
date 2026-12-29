@@ -1,8 +1,12 @@
 import assert from 'node:assert/strict';
+import { channel } from 'node:diagnostics_channel';
+import { once } from 'node:events';
 import { existsSync, readFileSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
+import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createInterface } from 'node:readline';
 import test from 'node:test';
 import { createAssistantMessageEventStream, getCurrentTools, toToolDeclaration } from '@earendil-works/pi-ai';
 import { getBuiltinModel } from '@earendil-works/pi-ai/providers/all';
@@ -214,7 +218,7 @@ async function fixture(t, model, options = {}) {
       noPromptTemplates: true,
       noContextFiles: true,
       systemPromptOverride: options.system ? undefined : () => 'Synthetic test.',
-      additionalExtensionPaths: ['checkpoints', options.agentHistory ? 'agents' : 'history', ...(options.compactTurn ? ['session'] : [])]
+      additionalExtensionPaths: ['checkpoints', ...(options.computer ? ['computer'] : []), options.agentHistory ? 'agents' : 'history', ...(options.compactTurn ? ['session'] : [])]
         .slice(options.beforeCheckpoints ? 1 : 0).map(name => join(import.meta.dirname, '../../extensions/', name + '.ts')),
       extensionFactories: [
         ...(options.beforeCheckpoints ? [options.beforeCheckpoints, checkpoints] : []),
@@ -248,6 +252,7 @@ async function fixture(t, model, options = {}) {
       onError: (e) => errors.push(e.error),
     });
     const active = options.lookup ? ['history', lookup.name] : ['history'];
+    if (options.computer) active.push('computer');
     if (options.compactTurn) active.push('compact', 'session');
     if (options.agentHistory) session.setActiveToolsByName(['history']);
     if (!options.wireKey) assert.deepEqual(session.getActiveToolNames().sort(), active.sort());
@@ -2750,4 +2755,44 @@ test('a Session reading already closes the Claude prefix before an exact-fit use
   const cut = await f.session.compact();
   assert.equal(cut.firstKeptEntryId, first);
   assert.match(f.native[0].request.frames.at(-1).message.content[0].text, /^\[Pi\] ctx /);
+});
+
+test('Computer releases held input before the native summary even when Checkpoints loads first', { timeout: 10000 }, async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'cut-'));
+  const path = join(dir, 'socket');
+  const old = process.env.BITTER_COMPUTER_SOCKET;
+  process.env.BITTER_COMPUTER_SOCKET = path;
+  const peer = createServer(socket => createInterface({ input: socket }).once('line', data => {
+    const { id, method } = JSON.parse(data);
+    assert.equal(method, 'input');
+    socket.write(JSON.stringify({ id, result: { submitted: 1 } }) + '\n');
+  }));
+  const sockets = [], clients = channel('net.client.socket');
+  const track = ({ socket }) => sockets.push(socket);
+  clients.subscribe(track);
+  t.after(async () => {
+    clients.unsubscribe(track);
+    peer.close();
+    if (old === undefined) delete process.env.BITTER_COMPUTER_SOCKET;
+    else process.env.BITTER_COMPUTER_SOCKET = old;
+    await rm(dir, { recursive: true, force: true });
+  });
+  await once(peer.listen(path), 'listening');
+  const gate = Promise.withResolvers(), started = Promise.withResolvers();
+  const f = await fixture(t, codex, {
+    gate: gate.promise, started, computer: true,
+    answer(m, _, n) {
+      if (n > 1) return assistant(m, 'Finished.');
+      const params = { events: [{ type: 'key', keycode: 29, down: true }] };
+      return { ...assistant(m, '', 9100), stopReason: 'toolUse',
+        content: [{ type: 'toolCall', id: 'key', name: 'computer', arguments: { method: 'input', params } }] };
+    },
+  });
+  const prompt = f.session.prompt('Continue.');
+  await started.promise;
+  const closed = sockets.map(s => s.destroyed);
+  gate.resolve();
+  await prompt;
+  assert.equal(f.sm.getBranch().find(e => e.message?.toolCallId === 'key').message.isError, false);
+  assert.deepEqual(closed, [true]);
 });

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { channel } from 'node:diagnostics_channel';
-import { once } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -22,7 +22,7 @@ test('desktop clients in real Pi runs', async t => {
   const path = join(cwd, 'socket');
   t.after(() => rmSync(cwd, { force: true, recursive: true }));
   // The modules resolve their sockets on import. Both point only at this private peer.
-  for (const [key, value] of Object.entries({ BITTER_BROWSER_SOCKET: path, BITTER_COMPUTER_SOCKET: path, XDG_CACHE_HOME: cwd })) {
+  for (const [key, value] of Object.entries({ BITTER_BROWSER_SOCKET: path, BITTER_COMPUTER_SOCKET: path, XDG_CACHE_HOME: cwd, PI_CODING_AGENT_DIR: cwd })) {
     const old = process.env[key];
     process.env[key] = value;
     t.after(() => { if (old === undefined) delete process.env[key]; else process.env[key] = old; });
@@ -51,6 +51,9 @@ test('desktop clients in real Pi runs', async t => {
     ['mid-loop', [browser, computer]],
     ['abort', [browser, computer]],
     ['settle', [computer, browser]],
+    ['shared bus', [computer, browser]],
+    ['print', [browser, computer]],
+    ['json', [computer, browser]],
     ['retry', [browser, computer]],
   ]) await t.test(`${mode}: ${extensions.map(e => e.name).join(', ')}`, { timeout: 10000 }, async t => {
     const tools = extensions.filter(e => e !== session).map(e => e.name);
@@ -79,21 +82,38 @@ test('desktop clients in real Pi runs', async t => {
     const keepRecentTokens = mode === 'threshold' ? 8500 : mode === 'mid-loop' ? 1000 : 256;
     const settingsManager = SettingsManager.inMemory({ cacheWarming: 'off', retry: { enabled: mode === 'retry', baseDelayMs: 1 },
       compaction: { enabled: true, reserveTokens: contextWindow - 9000, keepRecentTokens } });
-    const resourceLoader = new DefaultResourceLoader({
+    const headless = mode === 'print' || mode === 'json';
+    let agents;
+    const bus = new EventEmitter();
+    const eventBus = {
+      emit: (name, data) => bus.emit(name, data),
+      on(name, fn) { bus.on(name, fn); return () => bus.off(name, fn); },
+    };
+    const load = () => new DefaultResourceLoader({
+      eventBus: mode === 'shared bus' ? eventBus : undefined,
       cwd, agentDir: cwd, settingsManager, noExtensions: true, noSkills: true, noThemes: true,
       noPromptTemplates: true, noContextFiles: true,
+      additionalExtensionPaths: headless ? [join(import.meta.dirname, '../../extensions/agents.ts')] : [],
       extensionFactories: [pi => {
+        if (headless) pi.on('session_start', (_, ctx) => pi.events.emit('bitter-pi:processes', {
+          manager: ctx.sessionManager, accept: hub => { agents = hub.agents; },
+        }));
         pi.on('session_before_compact', () => { observe('before compact'); });
       }, ...extensions],
     });
-    await resourceLoader.reload();
-    assert.deepEqual(resourceLoader.getExtensions().errors, []);
-    const { session: agent } = await createAgentSession({
-      cwd, agentDir: cwd, modelRuntime, model: faux.getModel(), sessionManager, noTools: 'builtin',
-      settingsManager, resourceLoader,
-    });
-    t.after(() => agent.dispose());
-    await agent.bindExtensions({ onError: e => errors.push(e.error) });
+    async function open(sessionManager) {
+      const resourceLoader = load();
+      await resourceLoader.reload();
+      assert.deepEqual(resourceLoader.getExtensions().errors, []);
+      const { session: agent } = await createAgentSession({
+        cwd, agentDir: cwd, modelRuntime, model: faux.getModel(), sessionManager, noTools: 'builtin',
+        settingsManager, resourceLoader,
+      });
+      t.after(() => agent.dispose());
+      await agent.bindExtensions({ mode: headless ? mode : undefined, onError: e => errors.push(e.error) });
+      return agent;
+    }
+    const agent = await open(sessionManager);
     agent.subscribe(event => {
       if (event.type === 'compaction_start') observe(event.reason);
       if (event.type === 'message_end' && event.message.role === 'toolResult' && tools.includes(event.message.toolName)) {
@@ -101,6 +121,65 @@ test('desktop clients in real Pi runs', async t => {
       }
     });
     const start = tools.map(name => call(name, requests[name]));
+    if (mode === 'shared bus') {
+      const drain = 'bitter-pi:before-drain', checkpoint = 'bitter-pi:before-checkpoint';
+      const listeners = () => [bus.listenerCount(drain), bus.listenerCount(checkpoint)];
+      await agent.reload();
+      assert.deepEqual(listeners(), [2, 1]);
+      const other = await open(SessionManager.inMemory(cwd));
+      // Both sessions open sockets. Only the outer session's files are tracked.
+      const useBoth = () => reply(tools.map(name => call(name, requests[name])), { stopReason: 'toolUse' });
+      faux.setResponses([useBoth(), async () => {
+        await other.prompt('Other');
+        other.dispose();
+        observe('disposed');
+        return reply('Done');
+      }, useBoth(), () => {
+        observe('both');
+        bus.emit(checkpoint, other.agent.signal);
+        observe('compacting');
+        bus.emit(drain, other.agent.signal);
+        observe('waiting');
+        return reply('Done');
+      }]);
+      await agent.prompt('Fixture');
+      observe('settled');
+      assert.deepEqual(observations, [
+        ['both', 4, 2], ['compacting', 3, 2], ['waiting', 2, 2], ['disposed', 2, 2], ['settled', 0, 0],
+      ]);
+      assert.deepEqual(listeners(), [2, 1]);
+      await agent.extensionRunner.emit({ type: 'session_shutdown', reason: 'quit' });
+      assert.deepEqual(listeners(), [0, 0]);
+      assert.deepEqual(errors, []);
+      return;
+    }
+    if (headless) {
+      // Wait inside the real drain, not just an earlier observer of agent_end.
+      const gate = Promise.withResolvers();
+      const drain = agents.drain;
+      t.mock.method(agents, 'drain', function () {
+        const waiting = drain.call(this);
+        observe('waiting');
+        gate.resolve();
+        return waiting;
+      });
+      const respond = async ({ messages }) => {
+        if (messages.some(m => m.role === 'user' && JSON.stringify(m.content).includes('Child'))) {
+          await gate.promise;
+          observe('child');
+        }
+        return reply('Done');
+      };
+      faux.setResponses([
+        reply([...start, call('agent_run', { subagent_type: 'general-purpose', description: 'fixture', prompt: 'Child', notify: false })], { stopReason: 'toolUse' }),
+        respond, respond,
+      ]);
+      await agent.prompt('Parent');
+      observe('settled');
+      assert.deepEqual(errors, []);
+      assert.deepEqual(observations, [['waiting', 0, 2], ['child', 0, 2], ['settled', 0, 0]]);
+      return;
+    }
     if (mode === 'mid-loop') {
       // The two tasks together exceed the threshold before the next tool turn. The
       // observer above runs first, before Computer can release its input socket.
