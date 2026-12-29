@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
-import { isChild, type Lineage, type ProgramAgents } from '../shared/children.ts';
+import { isChild } from '../shared/children.ts';
 import { join } from '../shared/processes.ts';
 import { onDispose } from '../shared/session-close.ts';
 import { registerWorkers } from '../shared/workers.ts';
@@ -13,7 +13,7 @@ import { registerNotices, ui } from './ui.ts';
 export default function agents(pi: ExtensionAPI) {
   if (isChild()) return;
   const app = new Agents(pi);
-  let offDispose: (() => void) | undefined, offProgram: (() => void) | undefined, offStatus: (() => void) | undefined;
+  let offDispose: (() => void) | undefined, offStatus: (() => void) | undefined;
   let cleanup: NodeJS.Timeout | undefined;
   const panel = ui(pi, {
     settings: app.settings, list: () => [...app.jobs.values()],
@@ -67,10 +67,6 @@ export default function agents(pi: ExtensionAPI) {
         pi.registerTool(updated); tool = updated;
       }
     }
-    offProgram ??= pi.events.on('bitter-pi:agents:program', data => {
-      const { root, line, attach } = data as { root: unknown; line: Lineage; attach: (controls: ProgramAgents) => void };
-      if (root === ctx.sessionManager) attach(app.program(line));
-    });
     offStatus ??= pi.events.on('bitter-pi:agents:status', reply => {
       if (typeof reply === 'function') { reply(app.status()); return; }
       // Sessions can share an SDK bus. A named request gets one identified reply.
@@ -84,7 +80,7 @@ export default function agents(pi: ExtensionAPI) {
   pi.on('agent_settled', () => app.files.reset());
   async function shutdown() {
     clearTimeout(cleanup);
-    offProgram?.(); panel.dispose();
+    panel.dispose();
     // An end listener can dispose the SDK session while other agents stop.
     try { await app.close(); }
     finally { offDispose?.(); offStatus?.(); }

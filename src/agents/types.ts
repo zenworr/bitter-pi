@@ -36,7 +36,7 @@ export interface RecordData {
   isolated?: boolean; interrupted?: boolean;
 }
 export interface ProgramOwner {
-  program: true; creator?: ProgramCreator; delegates: Set<Job>; lineage: Lineage; files: Job['files']; settled: boolean; completedAt?: number;
+  program: true; creator: ProgramCreator; delegates: Set<Job>; lineage: Lineage; files: Job['files']; settled: boolean; completedAt?: number;
 }
 export type Owner = Job | ProgramOwner;
 export interface Progress {

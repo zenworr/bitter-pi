@@ -40,7 +40,7 @@ export default {
     if (last.toolName !== 'wait') return t.call('wait', { completionOf: data.id });
     const [row] = data.results;
     if (agent) return row.result;
-    t.check(row.reason === 'completed' && row.output.trim().endsWith('Checked'), 'nested result reached the root');
+    t.check(row.reason === 'completed' && row.output.trim().endsWith('Checked'), 'missing nested result at the root: ' + row.error);
     return 'Collected';
   },
   async run(t) {

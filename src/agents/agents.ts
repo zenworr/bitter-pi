@@ -4,7 +4,7 @@ import { captureHistory, historyFiles } from './history.ts';
 import { profiles, settings, select, choose } from './profiles.ts';
 import { add } from '../shared/usage.ts';
 import { errorText, isLive, preview, Records, resumable, savesSession, summary, type Charge } from './records.ts';
-import { launchTurns, type Lineage, type ProgramAgents } from '../shared/children.ts';
+import { launchTurns, type Lineage, type ProgramCreator } from '../shared/children.ts';
 import { agentHistory, current, launch } from './controls.ts';
 import { attach, cancelTree, discard, finish, Inbox, resumeInbox } from '../shared/mail.ts';
 import { delivery } from '../shared/delivery.ts';
@@ -131,8 +131,8 @@ export class Agents {
     // Cancelling a queued invocation briefly runs its cleanup through begin().
     return { freeSlots: Math.max(0, slotLimit - this.slots), slotLimit, depth, maxDepth: this.maxDepth };
   }
-  program(lineage: Lineage): ProgramAgents {
-    const owner: ProgramOwner = { program: true, delegates: new Set(), lineage, files: historyFiles(), settled: false };
+  program(lineage: Lineage, creator: ProgramCreator) {
+    const owner: ProgramOwner = { program: true, creator, delegates: new Set(), lineage, files: historyFiles(), settled: false };
     const allowed = lineage.allowedSubagents?.length && !lineage.excludeTools?.includes('agent_run') &&
       this.belowDepthLimit(lineage.depth);
     const close = async () => {
@@ -153,8 +153,7 @@ export class Agents {
     };
     let cleanup: Promise<void> | undefined;
     return { tools: allowed ? [launch(this, owner)] : [],
-      inherit: creator => { owner.creator = creator; },
-      bind: pi => { if (allowed) pi.on('session_start', (_, ctx) => agentHistory(pi, ctx, this, owner)); },
+      bind: (pi: ExtensionAPI) => { if (allowed) pi.on('session_start', (_, ctx) => agentHistory(pi, ctx, this, owner)); },
       close: () => cleanup ??= close() };
   }
   private record(id: string) {
@@ -474,7 +473,7 @@ export class Agents {
           });
         },
         parentTools: !j.session && j.profile.promptMode === 'append'
-          ? (j.owner?.program ? j.owner.creator?.tools : undefined) ?? parent.getAllTools() : undefined,
+          ? (j.owner?.program ? j.owner.creator.tools : parent.getAllTools()) : undefined,
         customTools: customTools.filter(t => !j.profile.disallowedTools?.includes(t.name)), resetHistory: j.files.reset,
       }, text, {
         reply: this.ctx?.mode === 'tui' && this.settings.maxConcurrent > replyWidth

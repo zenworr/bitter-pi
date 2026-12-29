@@ -6,4 +6,11 @@ export default [
     to: ';',
     expect: /DDDDNNNN/,
   },
+  {
+    breaks: 'JavaScript jobs lose the ability to launch agents',
+    file: 'src/jobs/javascript.cjs',
+    from: 'launch.creator && hub.agents',
+    to: 'false',
+    expect: /missing nested result at the root: [^]*tools\.agent_run does not exist/,
+  },
 ];

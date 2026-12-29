@@ -3,15 +3,20 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { fauxAssistantMessage, fauxToolCall, getCurrentSystemPrompt } from '@earendil-works/pi-ai';
-import { createEventBus, SessionManager, type AgentSession } from '@earendil-works/pi-coding-agent';
+import { createEventBus, type AgentSession, type EventBus } from '@earendil-works/pi-coding-agent';
 import { expect, it, onTestFinished, vi } from 'vitest';
-import type { Lineage, ProgramAgents } from '../../src/shared/children.ts';
+import type { Processes } from '../../src/shared/processes.ts';
 import {
   execute, runAgent, collect, listing, firstUserText, isSubagentContext, project, runPrintMode, toolResults, tools,
 } from './helpers/print-mode-runner.ts';
 
 const jobs = fileURLToPath(new URL('../../extensions/jobs.ts', import.meta.url));
 const task = { subagent_type: 'worker', prompt: 'review', description: 'review' };
+function jobLine(bus: EventBus, parent: AgentSession, id: string) {
+  let hub!: Processes;
+  bus.emit('bitter-pi:processes', { manager: parent.sessionManager, accept: (value: Processes) => { hub = value; } });
+  return hub.lookup(id, hub.root)!.line!;
+}
 async function read(parent: AgentSession, id: string) {
   const result = await collect(parent,id,10000);
   expect(result, JSON.stringify(result)).toMatchObject({ state: 'finished', reason: 'completed' });
@@ -138,10 +143,8 @@ it('releases a parked lead and its child notice when the owning program exits', 
   const workspace = project(), eventBus = createEventBus();
   workspace.profile('lead', 'allowed_subagents: worker');
   workspace.profile('worker');
-  let program!: Lineage;
   const leadEnded = Promise.withResolvers<void>();
   const starts: unknown[] = [], ends: unknown[] = [];
-  eventBus.on('bitter-pi:agents:program', data => { program = (data as { line: Lineage }).line; });
   eventBus.on('bitter-pi:agents:start', e => { starts.push(e); });
   eventBus.on('bitter-pi:agents:end', e => { ends.push(e); leadEnded.resolve(); });
   const { parentSession: parent } = await runPrintMode({
@@ -168,6 +171,7 @@ it('releases a parked lead and its child notice when the owning program exits', 
   const child = { id: result.answer.id, parentId: lead.id, invocation: 1, parentInvocation: 1 };
   expect(starts).toMatchObject([lead, child]);
   expect(ends).toMatchObject([{ ...lead, state: 'error' }, { ...child, state: 'completed' }]);
+  const program = jobLine(eventBus, parent, id);
   expect(program.children?.size).toBe(0);
   expect(program.parent!.children?.has(program)).toBe(false);
   expect(await execute(parent, 'processes').then(listing)).not.toContainEqual(expect.objectContaining({ kind: 'agent' }));
@@ -180,8 +184,6 @@ it('keeps the settled creator’s delegation and depth through nested programs',
   workspace.profile('worker', 'allowed_subagents: all\nprompt_mode: append');
   workspace.profile('other');
   const eventBus = createEventBus();
-  const lines: Lineage[] = [];
-  eventBus.on('bitter-pi:agents:program', data => { lines.push((data as { line: Lineage }).line); });
   let instructions = '', reasoning: string | undefined;
   let creatorDone = false, granted: string[] = [], workerRanAfterExit = false;
   const nested = `
@@ -230,9 +232,9 @@ it('keeps the settled creator’s delegation and depth through nested programs',
   expect(reasoning).toBe('low');
   expect(granted).toContain('job_run');
   expect(granted).not.toContain('agent_run');
-  expect(lines).toHaveLength(2);
-  expect(lines[1].parent).toBe(lines[0]);
-  expect(lines[0].parent).toMatchObject({ depth: 1, allowedSubagents: ['worker'], excludeTools: ['stop', 'mcp__example__secret'] });
+  const outer = jobLine(eventBus, parent, JSON.parse(lead.result).id);
+  expect(jobLine(eventBus, parent, child.id).parent).toBe(outer);
+  expect(outer.parent).toMatchObject({ depth: 1, allowedSubagents: ['worker'], excludeTools: ['stop', 'mcp__example__secret'] });
 });
 
 it.each(['return', 'throw', 'stop agent', 'stop job', 'nested', 'late'])('%s: stops a program’s outstanding agent, propagating only explicit stops to its job', async end => {
@@ -518,43 +520,39 @@ it('cancels running and queued agents before an uncooperative program tool unwin
   } finally { release.resolve(); vi.unstubAllGlobals(); }
 });
 
-it('only binds the matching root and rechecks cancelled ancestry before a queued agent starts', async () => {
+it('keeps program owners separate on a shared bus and cancels queued work through a nested job', async () => {
   const workspace = project({ maxConcurrent: 1 });
   workspace.profile('worker');
   const eventBus = createEventBus();
+  const options = { workspace, eventBus, extensionPaths: [jobs], codemode: true };
   const held = Promise.withResolvers<string>();
   const requests: string[] = [];
-  const { parentSession: parent } = await runPrintMode({
-    workspace, eventBus,
-    respond(ctx) {
-      if (!isSubagentContext(ctx)) return 'ready';
-      requests.push(firstUserText(ctx));
-      return held.promise;
-    },
-  });
-  const ancestor: Lineage = {id:'root',depth: 0, allowedSubagents: 'all', anchor: null };
-  const line = { ...ancestor,id:'program',parent:ancestor };
-  const {attach: link,cancelTree}=await import('../../src/shared/mail.ts');
-  link(line,()=>{});
-  const attach = vi.fn<(controls: ProgramAgents) => void>();
-  eventBus.emit('bitter-pi:agents:program', { root: SessionManager.inMemory(), line, attach });
-  expect(attach).not.toHaveBeenCalled();
-  eventBus.emit('bitter-pi:agents:program', { root: parent.sessionManager, line, attach });
-  expect(attach).toHaveBeenCalledOnce();
-  const [owner] = attach.mock.calls[0];
-  const call = async (name: string, args: object) => (await owner.tools.find(t => t.name === name)!.execute(
-    name, args, undefined, undefined, parent.extensionRunner.createToolContext(name))).structuredContent;
+  const { parentSession: parent } = await runPrintMode({ ...options, respond(ctx) {
+    if (!isSubagentContext(ctx)) return 'ready';
+    requests.push(firstUserText(ctx));
+    return held.promise;
+  } });
+  const { parentSession: other } = await runPrintMode({ ...options, respond: () => 'other answer' });
   const first = runAgent(parent, { ...task, prompt: 'first', notify: false });
   try {
-    const queued = await call('agent_run', { ...task, notify: true });
-    expect(queued).toMatchObject({invocation:1,state:'queued',depth:1,slotLimit:1,freeSlots:0,maxDepth:null});
-    // The ancestor is cancelled before the program's own shutdown reaches Agents.
-    cancelTree(ancestor);
+    const launch = `const child = await tools.agent_run(${JSON.stringify(task)});`;
+    const nested = `${launch}
+      await tools.send({to: '${parent.sessionManager.getSessionId()}', input: JSON.stringify(child)});
+      await tools.sleep({ seconds: 30 });`;
+    const { id } = await execute(parent, 'job_run', { code: `
+      const job = await tools.job_run({ code: ${JSON.stringify(nested)} });
+      await tools.wait({ completionOf: job.id });` });
+    const { message } = await execute(parent, 'wait', { timeout_ms: 10000 });
+    expect(JSON.parse(message.input)).toMatchObject({ invocation: 1, state: 'queued', depth: 1, slotLimit: 1, freeSlots: 0, maxDepth: null });
+    const independent = await execute(other, 'job_run', { code: `${launch}
+      return (await tools.wait({ completionOf: child.id })).results[0];` });
+    expect(await read(other, independent.id)).toMatchObject({ result: 'other answer' });
+    await execute(parent, 'stop', { id });
     held.resolve('released');
     await first;
-    await owner.close();
+    for (const job of [id, message.from]) expect(await collect(parent, job, 10000)).toMatchObject({ reason: 'cancelled' });
     expect(requests).toEqual(['first']);
-  } finally { held.resolve('cleanup'); await owner.close(); }
+  } finally { held.resolve('cleanup'); }
 });
 
 it('resolves pins, explicit selections and allowed models against the root registry, not the driver', async () => {

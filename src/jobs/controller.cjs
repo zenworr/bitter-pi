@@ -166,7 +166,7 @@ function controller(pi, programTools, install) {
         const lists = snapshots('processes');
         /** @type {Caller} */ const scope = { line, lists };
         const tools = [...programTools(scope), ...hub.tools(() => /** @type {Lineage} */ (scope.line), lists)];
-        require('./javascript.cjs').runProgram(j, p.code, script, pi, hub.ctx.sessionManager, scope, tools, meter(j),
+        require('./javascript.cjs').runProgram(j, p.code, script, pi, hub, scope, tools, meter(j),
           changed, done, out);
       } else run(j, p.command ?? '', ctx.cwd, p.timeoutSeconds, changed, done, out, p.stdin, bashEnv(ctx));
     } catch (e) {

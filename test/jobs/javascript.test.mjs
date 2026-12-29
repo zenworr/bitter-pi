@@ -12,7 +12,7 @@ import jobs from '../../extensions/jobs.ts';
 import { cancelTree } from '../../src/shared/mail.ts';
 
 // No provider or credentials. Exercise Pi's actual callable set in each child.
-async function open(t, mode = 'on', config = {}, extra = [], models = false) {
+async function open(t, mode = 'on', config = {}, extra = [], models = false, paths = []) {
   const cwd = mkdtempSync(join(tmpdir(), 'bitter-js-'));
   process.env.PI_CODING_AGENT_DIR = cwd;
   process.env.PI_OFFLINE = '1';
@@ -22,7 +22,8 @@ async function open(t, mode = 'on', config = {}, extra = [], models = false) {
   const options = { cwd, agentDir: cwd, settingsManager };
   const resourceLoader = new DefaultResourceLoader({ ...options, noExtensions: true, noSkills: true,
     noThemes: true, noContextFiles: true, noPromptTemplates: true,
-    extensionFactories: [jobs, mode === 'foreign' ? foreign : createCodemodeExtension({ mode: mode || 'on', models }), ...extra] });
+    additionalExtensionPaths: paths,
+    extensionFactories: [...(paths.length ? [] : [jobs]), mode === 'foreign' ? foreign : createCodemodeExtension({ mode: mode || 'on', models }), ...extra] });
   await resourceLoader.reload();
   const modelRuntime = await ModelRuntime.create({ credentials: new InMemoryCredentialStore(), modelsPath: null, refreshOnCreate: false });
   const { session } = await createAgentSession({ ...options, modelRuntime, resourceLoader, sessionManager: SessionManager.inMemory(cwd), ...config });
@@ -411,17 +412,21 @@ test('an unrelated connecting MCP server does not delay a short job', async t =>
   } finally { ready.resolve(); }
 });
 
+// The Agents SDK suite loads Agents first. Exercise the reverse order here.
+async function withAgents(t, extra = []) {
+  let events, fleet;
+  const paths = ['jobs', 'agents'].map(name => join(import.meta.dirname, `../../extensions/${name}.ts`));
+  const sdk = await open(t, 'on', {}, [...extra, pi => { events = pi.events; }], false, paths);
+  events.emit('bitter-pi:processes', { manager: sdk.session.sessionManager, accept: hub => { fleet = hub.agents; } });
+  return { ...sdk, fleet };
+}
+
 test('nested programs carry only launch instructions and guidelines to the agent owner', async t => {
-  const snapshots = [], guidelines = ['Creator guideline.'];
-  const delegate = { name: 'agent_run', label: 'Launch', description: 'Fixture delegate', promptGuidelines: guidelines,
+  const guidelines = ['Creator guideline.'];
+  const delegate = { name: 'probe', label: 'Probe', description: 'Fixture delegate', promptGuidelines: guidelines,
     parameters: { type: 'object', properties: {} }, execute: async () => ({ content: [] }) };
-  const { session, read } = await open(t, 'on', {}, [pi => {
-    pi.registerTool(delegate);
-    pi.events.on('bitter-pi:agents:program', event => {
-      assert.deepEqual(Object.keys(event).sort(), ['attach', 'line', 'root']);
-      event.attach({ tools: [delegate], bind() {}, async close() {}, inherit: value => snapshots.push(value) });
-    });
-  }]);
+  const { session, read, fleet } = await withAgents(t, [pi => pi.registerTool(delegate)]);
+  const owners = t.mock.method(fleet, 'program');
   const ctx = session.extensionRunner.createToolContext('launch');
   const tool = session.getToolDefinition('job_run');
   const accepted = await tool.execute('launch', { code: "return await tools.job_run({code:'return 42'})" },
@@ -430,11 +435,35 @@ test('nested programs carry only launch instructions and guidelines to the agent
   const outer = await read(accepted.structuredContent);
   const nested = await read(JSON.parse(outer.output.split('Output:\n')[1]));
   assert.equal(nested.reason, 'completed', JSON.stringify(nested));
+  const snapshots = owners.mock.calls.map(call => call.arguments[1]);
   assert.equal(snapshots.length, 2);
   assert.equal(snapshots[0].prompt, 'Creator only.');
-  assert.deepEqual(snapshots[0].tools.find(t => t.name === 'agent_run'), { name: 'agent_run', promptGuidelines: ['Creator guideline.'] });
+  assert.deepEqual(snapshots[0].tools.find(t => t.name === 'probe'), { name: 'probe', promptGuidelines: ['Creator guideline.'] });
   assert.ok(snapshots[0].tools.every(t => t.promptGuidelines?.length));
   assert.equal(snapshots[1], snapshots[0]);
+});
+
+test('a failed program startup closes its agent owner; deselecting delegation creates none', async t => {
+  const { cwd, session, start, read, fleet } = await withAgents(t);
+  const program = fleet.program;
+  let close;
+  const owners = t.mock.method(fleet, 'program', function (...args) {
+    const owner = program.apply(this, args);
+    close = t.mock.method(owner, 'close');
+    return owner;
+  });
+  const fixture = join(cwd, 'fail.mjs');
+  writeFileSync(fixture, `export default pi => { pi.on('session_start', () => { throw Error('fixture start failed'); }); }`);
+  writeFileSync(join(cwd, 'settings.json'), JSON.stringify({ extensions: [fixture] }));
+  const failure = await read(await start('return 42'));
+  assert.equal(failure.reason, 'start_error', JSON.stringify(failure));
+  assert.match(failure.error, /fixture start failed/);
+  assert.equal(close.mock.callCount(), 1);
+  writeFileSync(join(cwd, 'settings.json'), '{}');
+  session.setActiveToolsByName(session.getActiveToolNames().filter(name => name !== 'agent_run'));
+  const next = await read(await start('return 42'));
+  assert.equal(next.reason, 'completed', JSON.stringify(next));
+  assert.equal(owners.mock.callCount(), 1);
 });
 
 test('a nested job uses the original explicit model access and charges only its own job', async t => {

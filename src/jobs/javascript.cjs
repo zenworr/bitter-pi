@@ -5,7 +5,7 @@ const { appendTail } = require('./output.cjs');
 const { clean } = require('./notices.cjs');
 const startProgram = launchTurns();
 /** @import { ExtensionAPI, ExtensionToolContext, ToolDefinition } from '@earendil-works/pi-coding-agent' */
-/** @import { ProgramAgents } from '../shared/children.ts' */
+/** @import { Agents } from '../agents/agents.ts' */
 /** @import { Job, Caller, OutputStream } from './types.ts' */
 /** @typedef {Parameters<typeof import('./program.ts').program>[0]} Options */
 
@@ -36,13 +36,13 @@ function capture(ctx, api, parent) {
 }
 
 /** @param {Job} j @param {string} code @param {ReturnType<typeof capture>} launch
- * @param {ExtensionAPI} root @param {ExtensionToolContext['sessionManager']} manager @param {Caller} scope @param {ToolDefinition[]} customTools
+ * @param {ExtensionAPI} root @param {{ agents?: Pick<Agents, 'program'> }} hub @param {Caller} scope @param {ToolDefinition[]} customTools
  * @param {Options['usage']} usage @param {() => void} changed @param {() => void} done @param {OutputStream} out */
-function runProgram(j, code, launch, root, manager, scope, customTools, usage, changed, done, out) {
+function runProgram(j, code, launch, root, hub, scope, customTools, usage, changed, done, out) {
   const release = claimWorker();
   const controller = new AbortController();
   const { signal } = controller;
-  /** @type {ProgramAgents | undefined} */ let agents;
+  /** @type {ReturnType<Agents['program']> | undefined} */ let agents;
   const deadline = j.deadlineAt ? later(() => j.stop?.('timeout'), j.deadlineAt - Date.now()) : undefined;
   scope.program = { creator: launch.creator, tools: launch.ctx.tools, pending: launch.pending, modelRegistry: launch.ctx.modelRegistry };
   function finish() {
@@ -72,15 +72,10 @@ function runProgram(j, code, launch, root, manager, scope, customTools, usage, c
       const { program } = await loadProgram();
       await startProgram();
       signal.throwIfAborted();
-      const { creator } = launch;
-      if (creator) root.events.emit('bitter-pi:agents:program', {
-        root: manager, line: j.line,
-        attach(/** @type {ProgramAgents} */ owner) {
-          agents = owner;
-          owner.inherit?.(creator);
-          customTools.push(...owner.tools);
-        },
-      });
+      if (launch.creator && hub.agents) {
+        agents = hub.agents.program(j.line, launch.creator);
+        customTools.push(...agents.tools);
+      }
       await program({ ...launch, code, signal, customTools, usage, finish, rootEvents: root.events, excludeTools: j.line.excludeTools,
         start() { j.startedAt = Date.now(); j.state = 'running'; changed(); },
         bind(api) { scope.pi = api; agents?.bind(api); },

@@ -1,7 +1,7 @@
 import { setImmediate } from 'node:timers/promises';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { Inbox, Letter } from './mail.ts';
-import type { ExtensionAPI, ExtensionContext, ToolDefinition } from '@earendil-works/pi-coding-agent';
+import type { ExtensionContext, ToolDefinition } from '@earendil-works/pi-coding-agent';
 
 // A child loader can import a separate copy of either extension, even via a symlink.
 const key = Symbol.for('bitter-pi:child-loader');
@@ -52,11 +52,4 @@ export interface ProgramCreator {
   prompt: string;
   thinking: ExtensionContext['thinkingLevel'];
   tools: Pick<ToolDefinition, 'name' | 'promptGuidelines'>[];
-}
-
-export interface ProgramAgents {
-  inherit?(creator: ProgramCreator): void;
-  tools: ToolDefinition[];
-  bind(pi: ExtensionAPI): void;
-  close(): Promise<void>;
 }
