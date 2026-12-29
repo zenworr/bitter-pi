@@ -1,5 +1,19 @@
 export default [
   {
+    breaks: 'temporary supervision grants access to the worker’s conversation',
+    file: 'src/agents/agents.ts',
+    from: "if (role === 'owner') return r;",
+    to: "if (role !== 'peer') return r;",
+    expect: /supervision did not explain transcript and resume limits: allowed/,
+  },
+  {
+    breaks: 'Code Mode omits live activity from the wait signature',
+    file: 'src/shared/processes.ts',
+    from: 'activity: Type.Optional(Type.String()),',
+    to: '',
+    expect: /wait signature misplaced live progress/,
+  },
+  {
     breaks: 'a full pool queues the lead and leaves its workers without a supervisor',
     file: 'src/agents/agents.ts',
     from: 'if (live?.delegates.size && this.slots >= opts.maxConcurrent)',

@@ -11,6 +11,22 @@ const texts = (messages: any[]) => messages.filter(m => m.role === 'user').flatM
 const mail = (messages: any[]) => texts(messages).filter(s => s.startsWith('{"from"')).map(s => JSON.parse(s));
 const stopped = (r: any) => r?.state === 'stopped' && r.stopReason === 'supervisor';
 
+// Ask about the same live worker before, during and after supervision.
+const probe = () => `
+  const id = ${JSON.stringify(second)};
+  const denied = call => call.then(() => 'allowed', e => String(e.message ?? e));
+  const privateCalls = async () => [
+    await denied(tools.history({ id })),
+    await denied(tools.agent_run({ resume: id, prompt: 'Mine', description: 'Take over' })),
+  ];
+  const asPeer = async () => [
+    ...await privateCalls(),
+    await denied(tools.wait({ completionOf: id, timeout_ms: 0 })),
+    await denied(tools.stop({ id })),
+  ];`;
+const peerDenied = ([history, resume, poll, stop]: string[]) => /unavailable/.test(history) && /not found/.test(resume)
+  && /uncontrolled/.test(poll) && /uncontrolled/.test(stop);
+
 export default {
   session: 0,
   files: () => ({ 'agent/subagents.json': JSON.stringify({ maxConcurrent: 3 }) }),
@@ -37,6 +53,7 @@ export default {
       }
       if (turn === 3) {
         second = data().id;
+        await t.until('healthy');
         return t.fail('Private failure');
       }
       if (turn === 4) {
@@ -45,14 +62,18 @@ export default {
           'resumed lead did not learn who stopped its worker');
         return t.call('wait', { completionOf: first });
       }
-      const [row] = data().results;
       if (turn === 5) {
+        const [row] = data().results;
         t.check(row.id === first && stopped(row), 'resumed lead could not collect the stopped worker');
+        return t.call('history', { id: second });
+      }
+      if (turn === 6) {
+        t.check(data().count > 0, 'resumed lead lost access to its worker’s history');
         await t.until('returned');
         t.signal('second');
         return t.call('wait', { completionOf: second });
       }
-      t.check(row.result === 'Second finished', 'resumed lead did not collect the surviving worker');
+      t.check(data().results[0].result === 'Second finished', 'resumed lead did not collect the surviving worker');
       return 'Recovered';
     }
 
@@ -60,43 +81,59 @@ export default {
     if (turn === 1) return t.call('agent_run', task('Lead'));
     if (turn === 2) {
       lead = data().id;
-      return t.call('wait', { completionOf: lead });
+      await t.arrived('healthy');
+      return t.call('codemode', { code: `${probe()} return await asPeer();` });
     }
     if (turn === 3) {
+      t.check(peerDenied(JSON.parse((last.content.at(-1) as any).text)), 'main agent could act on a healthy lead’s worker');
+      t.signal('healthy');
+      return t.call('wait', { completionOf: lead });
+    }
+    if (turn === 4) {
       const [row] = data().results;
       t.check(row.state === 'error' && row.runningChildren === 2, 'failed lead does not report its running workers');
       return t.call('agent_run', task('Filler'));
     }
-    if (turn === 4) {
+    if (turn === 5) {
       filler = data().id;
       t.check(data().freeSlots === 0, 'the pool is not full');
       return t.call('agent_run', { resume: lead, prompt: 'Continue', description: 'Too early' }, { mayFail: true });
     }
-    if (turn === 5) {
+    if (turn === 6) {
       t.check(last.isError, 'a full pool queued the failed lead');
       if (!last.isError) return 'No one is in control';
       // Only the supervisor can do this, so the refusal left it in control.
       return t.call('stop', { id: first });
     }
-    if (turn === 6) return t.call('wait', { completionOf: first });
-    if (turn === 7) {
+    if (turn === 7) return t.call('wait', { completionOf: first });
+    if (turn === 8) {
       t.check(stopped(data().results[0]), 'the stop was not attributed to the supervisor');
       return t.call('codemode', { code: `
-        const pending = tools.wait({ completionOf: ${JSON.stringify(second)} }).then(() => 'collected', e => String(e.message ?? e));
+        ${probe()}
+        const [history, resume] = await privateCalls();
+        const signature = await api('wait');
+        const pending = tools.wait({ completionOf: id }).then(() => 'collected', e => String(e.message ?? e));
         // Give the wait time to start, and check that it was allowed to.
-        const { results: [row] } = await tools.wait({ completionOf: ${JSON.stringify(second)}, timeout_ms: 50 });
+        const { results: [row] } = await tools.wait({ completionOf: id, timeout_ms: 50 });
         const { invocation } = await tools.agent_run({ resume: ${JSON.stringify(lead)}, prompt: 'Continue', description: 'Second pass', notify: false });
         const late = tools.wait({ completionOf: ${JSON.stringify(filler)}, timeout_ms: 2000 }).then(() => 'still waiting');
-        return [row.state, invocation, await Promise.race([pending, late])];` });
+        const outcome = await Promise.race([pending, late]);
+        return [row, invocation, outcome, history, resume, signature, await asPeer()];` });
     }
-    if (turn === 8) {
-      const [state, invocation, outcome] = JSON.parse((last.content.at(-1) as any).text);
-      t.check(state === 'running' && invocation === 2, 'the wait or the resume did not start');
+    if (turn === 9) {
+      const [row, invocation, outcome, history, resume, signature, after] = JSON.parse((last.content.at(-1) as any).text);
+      t.check(peerDenied(after), 'main agent could act on the resumed lead’s worker');
+      t.check(/supervis/i.test(history) && /supervis/i.test(resume), `supervision did not explain transcript and resume limits: ${history}, ${resume}`);
+      const fields = ['activity', 'activityStartedAt', 'lastProgressAt', 'toolName'];
+      const [notice, results] = signature.split('results?');
+      t.check(fields.every(f => results?.includes(f + '?:') && !notice.includes(f + '?:')), `wait signature misplaced live progress: ${signature}`);
+      t.check(row.activity === 'inference' && row.lastProgressAt >= row.activityStartedAt, 'supervisor could not poll live progress');
+      t.check(row.state === 'running' && invocation === 2, 'the wait or the resume did not start');
       t.check(/uncontrolled/i.test(outcome), `the earlier wait did not end when control returned: ${outcome}`);
       t.signal('returned');
       return t.call('wait', { completionOf: lead });
     }
-    if (turn === 9) {
+    if (turn === 10) {
       const [row] = data().results;
       done = row.state === 'completed' && row.result === 'Recovered' && row.invocation === 2 && !row.runningChildren;
       return t.call('stop', { id: filler });

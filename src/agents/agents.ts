@@ -21,8 +21,6 @@ function retained(j: Job) {
   const { box, children } = j.lineage;
   return j.delegates.size || box?.queued.size || (box?.parked && children?.size);
 }
-// A live agent keeps its children across resumes. Programs have no resumable ID.
-const ownerKey = (owner?: Owner) => owner?.program ? owner : owner?.id;
 
 // One loader per extension generation. No child runtime on sessions that never delegate.
 let runtime: Promise<typeof import('./runner.ts')> | undefined;
@@ -159,23 +157,37 @@ export class Agents {
       bind: pi => { if (allowed) pi.on('session_start', (_, ctx) => agentHistory(pi, ctx, this, owner)); },
       close: () => cleanup ??= close() };
   }
-  find(id: string, owner?: Owner): RecordData | undefined {
-    const live = this.jobs.get(id);
-    if (live && ownerKey(live.owner) === ownerKey(owner) && this.records.here(live)) return live;
-    if (!owner) return this.records.saved.get(id);
+  private record(id: string) {
+    const j = this.jobs.get(id);
+    return j && this.records.here(j) ? j : this.records.saved.get(id);
   }
-  private view(r: RecordData, who: Lineage): Target | undefined {
-    const j = isLive(r) ? r : undefined;
-    const line = j?.lineage ?? (r.notify ? who.box?.notice(r.id, r.invocation) : undefined);
+  private authority(j: Job | undefined, who: Lineage) {
     // A failed lead can neither supervise nor cancel live work. Its own
     // supervisor may collect and stop those runs, but cannot take them over.
     let supervisor = j;
     while (supervisor?.owner && !supervisor.owner.program && supervisor.owner.survivors?.has(supervisor))
       supervisor = supervisor.owner;
     const owner = supervisor?.owner;
+    // Agents keep their IDs across resumes. Programs own work only for their lifetime.
     const controlled = owner ? (owner.program ? owner.lineage === who : owner.id === who.id) : who === this.hub.root;
+    if (!controlled) return 'peer';
+    return supervisor === j ? 'owner' : 'supervisor';
+  }
+  owned(id: string, who: Lineage) {
+    const r = this.record(id);
+    if (!r) return;
+    const role = this.authority(isLive(r) ? r : undefined, who);
+    if (role === 'owner') return r;
+    if (role === 'supervisor')
+      throw Error('Temporary supervisors can collect results and stop work. Only the owner can read the transcript or resume this agent.');
+  }
+  private view(r: RecordData, who: Lineage): Target | undefined {
+    const j = isLive(r) ? r : undefined;
+    const line = j?.lineage ?? (r.notify ? who.box?.notice(r.id, r.invocation) : undefined);
+    const role = this.authority(j, who);
+    const controlled = role !== 'peer', inherited = role === 'supervisor';
     if (!controlled && (!j || (j.settled && !(line?.box?.parked && who.parent === line)))) return;
-    return { controlled, line, inherited: supervisor !== j, view() {
+    return { controlled, line, inherited, view() {
       const { id, description, status: state, createdAt, invokedAt, invocation, parentId, parentInvocation, startedAt, completedAt, thinking } = r;
       const model = j?.model ? `${j.model.provider}/${j.model.id}` : r.modelId;
       const peer = { id, name: r.handle ?? r.type, kind: 'agent', parentId, parentInvocation, description: description.slice(0, 512),
@@ -184,14 +196,13 @@ export class Agents {
       if (!controlled) return peer;
       const { status, ...data } = summary(r);
       return { ...peer, ...data, ...(state === 'running' && j?.progress), name: peer.name,
-        controlled: supervisor !== j || undefined, pendingMessages: line?.box?.size,
+        controlled: inherited || undefined, pendingMessages: line?.box?.size,
         runningChildren: j?.survivors && j.delegates.size,
         notice: line?.notice ? 'pending' : j && !j.settled && r.notify ? 'enabled' : j?.notice };
     } };
   }
   target(id: string, who: Lineage) {
-    const j = this.jobs.get(id);
-    const r = j && this.records.here(j) ? j : this.records.saved.get(id);
+    const r = this.record(id);
     if (r) return this.view(r, who);
   }
   *rows(who: Lineage) {
@@ -243,7 +254,7 @@ export class Agents {
     const ctx = owner?.program ? this.ctx : caller;
     const creator = owner?.program ? owner.creator : undefined;
     if (!ctx) throw Error('Agent owner is no longer active.');
-    const old = a.resume !== undefined ? this.find(a.resume, owner) : undefined;
+    const old = a.resume !== undefined ? this.owned(a.resume, parent) : undefined;
     if (a.resume !== undefined && !old) throw Error(`Agent not found: ${a.resume}`);
     const live = old && isLive(old) ? old : undefined;
     if (live && (!live.settled || live.abandoned || (live.lineage.cancelled && live.delegates.size))) throw Error('This agent is still running or cleaning up. Wait for it to finish before resuming it.');

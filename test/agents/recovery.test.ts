@@ -133,9 +133,12 @@ it('passes control through failed generations, not past a live owner or over its
     { id: lead.id, pendingMessages: 1 }, { id: middle, controlled: true }, { id: leaf, controlled: true, state: 'running' },
   ]);
   await expect(collect(parent, old, 0)).rejects.toThrow('uncontrolled');
+  await expect(execute(parent, 'history', { id: old })).rejects.toThrow('unavailable');
+  await expect(execute(parent, 'history', { id: leaf })).rejects.toThrow(/supervis/i);
   finish.resolve('found');
   const last = await collect(parent, leaf);
   expect(last).toMatchObject({ state: 'completed', result: 'found', notice: 'pending' });
+  await expect(start(parent, { resume: leaf, description: 'retry', prompt: 'retry' })).rejects.toThrow(/supervis/i);
   const owner = await collect(parent, middle), top = await collect(parent, lead.id);
   expect(owner).toMatchObject({ pendingMessages: 1, notice: 'pending', usage: {
     totalTokens: owner.ownUsage.totalTokens + oldTokens + last.usage.totalTokens,

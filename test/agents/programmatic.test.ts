@@ -505,7 +505,7 @@ it.each([
   expect(available).toContain('history');
   expect(available).not.toContain('processes');
   expect(request).not.toContain(parentId);
-  expect(hint).toContain('subagent you control');
+  expect(hint).toContain('your own delegate');
   expect(hint.includes('"parent"')).toBe(inherit_context);
   expect(hint.includes('parentId')).toBe(inherit_context);
   expect(hint.includes('shared with you')).toBe(inherit_context);

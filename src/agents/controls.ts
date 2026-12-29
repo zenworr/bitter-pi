@@ -37,10 +37,10 @@ export function agentHistory(pi: ExtensionAPI, ctx: ExtensionContext, app: Agent
     shared: !!(initial && !initial.program && initial.parentHistory),
     async agent(id, context, signal) {
       const owner = current(app, initial);
-      app.hub.check(owner?.lineage ?? app.hub.root);
+      const who = app.hub.check(owner?.lineage ?? app.hub.root);
       if (owner && !owner.program && owner.parentHistory && (id === 'parent' || id === owner.parentId))
         return files.get(owner.parentHistory, signal);
-      const record = app.find(id, owner);
+      const record = app.owned(id, who);
       if (record && isLive(record) && record.session)
         return files.get(captureHistory(record.session.sessionManager), signal, true);
       if (record?.sessionFile && record.sessionLeaf)

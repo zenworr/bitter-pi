@@ -296,7 +296,7 @@ export class Processes {
         description:
           'List live peers and work you control on this branch. Returns your ID (self), a read-only JSONL path and row count. With Agents: freeSlots, slotLimit, your depth and maxDepth (null: unlimited). Each row, including yours, has id, parentId, state and accepts ("message", "stdin" or false). ' +
           (this.socket ? 'The session row includes a Unix socket path (socket) accepting one JSON line {from, input} per connection. ' : '') +
-          'Controlled work includes results, log paths, usage and live agent activity with timestamps and pendingMessages. ownUsage excludes delegates; usage includes them. File expires at run end.',
+          'Controlled work includes results, log paths, usage and live agent activity with timestamps and pendingMessages. For agents, controlled: true means temporary supervision (collect and stop, not history or resume). ownUsage excludes delegates; usage includes them. File expires at run end.',
         parameters: ours(Type.Object({}, strict)),
         outputSchema: Type.Object({
           self: id, path: id, count: Type.Integer(),
@@ -350,11 +350,10 @@ export class Processes {
         description:
           'Receive a message or completion notice (any sender by default), or collect results for work you control. Does not wait for user input. ' +
           'Messages are consumed once. Agents receive uncollected messages and notices automatically as JSON in the conversation. ' +
-          'Notices may omit results. Results remain available after collection, which withdraws pending notices. ' +
+          'Notices may omit results. Collecting a result withdraws your pending notice, not the result. After resume, the same ID selects the new invocation. ' +
           'Returns event "ready", "timeout" or "closed" (sender inactive; pendingResume if awaiting resume), with message or results. Ready does not imply success. ' +
-          'In scripts, a timed wait without a target returns event "interrupted" on user steering if it would block. ' +
-          'Results include state and, where applicable, result (final answer), earlierAnswers (oldest first), error, reason, exitCode, ' +
-          'output (tail) and outputFile (log path). Large batches may display only states or a count.',
+          'User steering interrupts a blocking direct wait in the main session. In scripts it can leave targeted waits blocked; a timed wait without a target returns "interrupted" if it would block. ' +
+          'Large batches may display only states or a count.',
         parameters: ours(Type.Object(
           {
             messageFrom: Type.Optional(
@@ -399,6 +398,10 @@ export class Processes {
               Type.Object({
                 id,
                 ...outcome,
+                activity: Type.Optional(Type.String()),
+                activityStartedAt: Type.Optional(Type.Integer()),
+                lastProgressAt: Type.Optional(Type.Integer()),
+                toolName: Type.Optional(Type.String()),
                 kind: Type.String(),
                 invocation: Type.Optional(Type.Integer()),
               })
