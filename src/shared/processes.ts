@@ -376,7 +376,7 @@ export class Processes {
               Type.Integer({
                 minimum: 0,
                 maximum: Number.MAX_SAFE_INTEGER,
-                description: 'Zero checks immediately. Omit for no deadline. Timeout leaves work running.',
+                description: 'Zero polls immediately, including available agent activity for completionOf. Omit for no deadline. Timeout leaves work running.',
               })
             ),
           },
