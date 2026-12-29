@@ -136,6 +136,23 @@ function checkTools(initial, all) {
   return names;
 }
 
+// The two nonempty tool arrays have the same framing. Charging a comma per tool
+// therefore gives the exact difference, including changes to Pi's own tools.
+function initialDelta(stock, all) {
+  const bytes = item => Buffer.byteLength(JSON.stringify(item));
+  const tools = new Map();
+  for (const [input, sign] of [[stock, -1], [all, 1]]) {
+    for (const tool of input[0].tools) {
+      tools.set(tool.name, (tools.get(tool.name) ?? 0) + sign * (bytes(tool) + 1));
+    }
+  }
+  const prompt = bytes(all[1]) - bytes(stock[1]);
+  const declarations = [...tools.values()].reduce((sum, n) => sum + n, 0);
+  assert.equal(declarations, bytes(all[0]) - bytes(stock[0]));
+  assert.equal(declarations + prompt, bytes(all) - bytes(stock));
+  return { declarations, prompt, tools: Object.fromEntries([...tools].filter(([, n]) => n)) };
+}
+
 function check(rows, all) {
   assert.equal(rows.length, all ? 8 : 3);
   const { input: initial, ...envelope } = JSON.parse(rows[0].json);
@@ -346,6 +363,7 @@ if (stress) {
     console.log(JSON.stringify({ model: `openai-codex/${modelId}`, codeMode, round: i < 4 ? 1 : 2, step: all[i].step,
       stock: base, withoutSystem: without[i], all: row, extraJsonBytes: base && row.jsonBytes - base.jsonBytes,
       extraInputBytes: base && row.inputBytes - base.inputBytes,
+      initialExtraBytes: i === 0 ? initialDelta(inputs[0], JSON.parse(all[0].json).input) : undefined,
       extraInputJsonO200k: base && python && row.inputJsonO200k - base.inputJsonO200k }));
   }
 }
