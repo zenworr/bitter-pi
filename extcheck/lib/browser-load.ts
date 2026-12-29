@@ -108,14 +108,19 @@ export function browserLoad({ load, ...options }: Options): Scenario {
     async run(t) {
       peer = await startPeer('./browser-peer.mjs', path, load(t.size));
       try {
-        await t.typing('typing while Browser works', () => t.prompt('Read the tabs'));
-        t.check(checkedAgents === load(t.size).agents, 'every agent checked its page');
-        t.check(files.length === 2 * checkedAgents + 2 && !files.some(existsSync) && !leftovers(t.home, 'browser').length, 'result and event files removed');
+        // A single tab can finish before the third typing sample. Include the
+        // live debugger stream, then stop typing before Escape cancels it.
+        let cancelled!: Promise<void>;
+        await t.typing('typing while Browser works', async () => {
+          await t.prompt('Read the tabs');
+          t.check(checkedAgents === load(t.size).agents, 'every agent checked its page');
+          t.check(files.length === 2 * checkedAgents + 2 && !files.some(existsSync) && !leftovers(t.home, 'browser').length, 'result and event files removed');
 
-        const watching = peer.heard('watching');
-        const cancelled = t.prompt('Watch the tab', { ends: 'aborted' });
-        await watching;
-        await t.sleep(200); // Let events pile up on both sides.
+          const watching = peer.heard('watching');
+          cancelled = t.prompt('Watch the tab', { ends: 'aborted' });
+          await watching;
+          await t.sleep(200); // Let events pile up on both sides.
+        });
         t.check(leftovers(t.home, 'browser').length === 1, 'event log open while watching');
         const closed = peer.heard('closed'), from = performance.now();
         await t.press('escape');

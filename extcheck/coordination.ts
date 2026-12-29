@@ -6,7 +6,7 @@ import type { Scenario } from 'pi-extcheck';
 // A message arrives while the child is composing its answer. The acknowledgement
 // must not erase that answer. Then reopen Pi and resume the saved child by ID.
 const report = 'Review: the unit is milliseconds.';
-let cold = false, id = '', calls = 0;
+let cold = false, id = '', calls = 0, sent = 0;
 
 export default {
   session: 0,
@@ -24,7 +24,8 @@ export default {
         await t.until('answer');
         return report;
       }
-      t.check(turn === 2 && JSON.parse(text).input === 'Acknowledge this', 'wrong follow-up');
+      const mail = JSON.parse(text);
+      t.check(turn === 2 && mail.input === 'Acknowledge this' && mail.timestamp === sent, 'wrong follow-up or send time');
       return 'Acknowledged.';
     }
     calls++;
@@ -51,7 +52,10 @@ export default {
       return t.call('send', { to: id, input: 'Acknowledge this' });
     }
     if (turn === 3) {
-      deepStrictEqual(JSON.parse(text), { id });
+      const receipt = JSON.parse(text);
+      sent = receipt.timestamp;
+      t.check(Number.isSafeInteger(sent) && sent > 0, 'missing send time');
+      deepStrictEqual(receipt, { id, timestamp: sent });
       return 'Waiting for the review.';
     }
     const expected = { earlierAnswers: [report], result: 'Acknowledged.', state: 'completed' };

@@ -4,7 +4,7 @@ import { call, native, refuse, say, serve, textOf, type Answer, type Input, type
 
 // One prompt that reads far more than fits in the context. Pi has to compact on its own, in the
 // middle of the tool loop, while someone types. First natively, then with text on another provider.
-const FILES = 48, THRESHOLD = 40_000, WINDOW = 272_000, OVERFLOW_AT = 20;
+const FILES = 96, THRESHOLD = 40_000, WINDOW = 272_000, OVERFLOW_AT = 20;
 const file = (i: number) => `part ${i}: checked the offsets and the revision.\n`.repeat(480 + i * 37 % 120);
 const largest = Math.max(...Array.from({ length: FILES }, (_, i) => file(i).length)) / 4;
 // Encrypted state is large on the wire but a provider doesn't charge its length as tokens.

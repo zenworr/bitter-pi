@@ -71,7 +71,7 @@ The standard check doesn’t run Bitter Pi’s commands. Its “Not tested” li
 | `branches` | Switch between two branches with different checkpoints. Check that neither checkpoint nor its text summary crosses branches. |
 | `fallbacks` | Switch providers, reject checkpoints and check the content and number of requests needed to recover. |
 | `signed` | Replay a signed Anthropic block exactly and fall back to its text after rejection. |
-| `pressure` | Read 48 files in a single turn on each of two providers. Check automatic compactions, overflow recovery and the switch to text summaries. |
+| `pressure` | Read 96 files in a single turn on each of two providers. Check automatic compactions, overflow recovery and the switch to text summaries. |
 | `store` | Check Code Mode visibility, branch isolation, exact key sizes, updates, deletion and restart. |
 | `store-spill` | List 2,500 keys directly. Check that the bounded reply points to a complete, ordered file that expires at settlement. |
 | `store-churn` | Change keys on two branches, including a failed script and a restart. Verify sizes and deletions. |
@@ -81,7 +81,7 @@ The standard check doesn’t run Bitter Pi’s commands. Its “Not tested” li
 | `browser` | Use a simulated browser helper over a Unix socket to check offline references, concurrent out-of-order replies, UTF-8 files, event order, disconnect, reconnect and cleanup. No Chromium session. |
 | `access-time` | Exercise the Browser service worker with a controlled browser API and clock. Check the toolbar deadline and renewal, then verify timed, unlimited and older helper replies for browser recording and desktop capabilities. |
 | `desktop-recovery` | Retry after six parallel calls. Check result files, event logs, connection cleanup, the unchanged turn reading and evidence of completed actions when saving fails. Simulated Browser and Computer peers. |
-| `browser-load` | Compare 1 and 10 agents with separate tabs, plus a job and up to 80 pending clicks. Check event and result files, cancellation and recovery without replaying clicks. |
+| `browser-load` | Compare 1 and 10 agents with separate tabs, plus a job and up to 80 pending clicks. Type through the live event stream. Check event and result files, cancellation and recovery without replaying clicks. |
 | `computer` | Simulate the desktop helper with 1 and 10 agents and up to 40 concurrent lead input batches. Check concurrent reads and input, disconnections and recovery without replaying input. |
 | `agents` | Compare 6 vs 35 concurrent agents plus jobs. Verify replies, files, cancellation, input and an unrelated edit while measuring the main chat before, during and after the work. |
 | `swarm` | Overlap generations of agents editing files. Check that Pi cancels descendant jobs and wakes idle agents. Measure memory use and resume agents after reload. |
