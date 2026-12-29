@@ -21,7 +21,7 @@ export default {
         return t.call('history', { id: 'parent' });
       }
       const sharing = tools.find(tool => tool.name === 'agent_run')?.parameters.properties.inherit_context.description;
-      t.check(/default false.*normal:.*snapshot via history.*isolated:.*into its prompt/is.test(sharing), 'caller cannot distinguish optional history access from inline context');
+      t.check(/default false.*isolated=false:.*snapshot via history.*isolated=true:.*into the prompt/is.test(sharing), 'caller cannot distinguish optional history access from inline context');
       return t.call('codemode', { code: `await tools.read({ path: 'target' }); return 'Checked';` });
     }
     assert(!last.isError, `failed ${last.toolName}`);

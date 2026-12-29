@@ -45,8 +45,8 @@ export function registerHistory(pi: ExtensionAPI, ctx: ExtensionContext, source:
     const description = [
       current ? `Export your current conversation branch${agent ? ' by default' : ''}.` : 'Export a conversation transcript by ID.',
       'Includes messages, tool calls and results from before compaction.',
-      'Returns the path and row count of a read-only JSONL file, oldest first. Path expires at run end.',
-      current && 'A refresh can extend or replace your branch file. The count is fixed at export time.',
+      'Returns a read-only JSONL path and row count, oldest first. Path expires at run end.',
+      current && 'A refresh can extend or replace the file; count reflects rows at export time.',
       transcriptDescription,
     ]
       .filter(Boolean)

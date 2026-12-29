@@ -294,7 +294,7 @@ export class Processes {
         name: 'processes',
         label: 'Processes',
         description:
-          'Check progress without waiting. Returns your ID (self), available slots and your depth with Agents and a read-only JSONL path until run end.\n' +
+          'Check progress without waiting. Returns your ID (self) and a read-only JSONL path valid until run end. With Agents, also your depth and available slots.\n' +
           'Live peers on this branch: id, parentId, state and accepts ("message", "stdin" or false). ' +
           (this.socket ? 'The session socket accepts one JSON line {from, input} per Unix connection. ' : '') +
           'Work you control: results, logs, pendingMessages and live activity with lastProgressAt. usage includes delegates; ownUsage excludes them.\n' +
@@ -317,7 +317,7 @@ export class Processes {
         name: 'send',
         label: 'Send',
         description:
-          'Send a message or write to Bash stdin. Acceptance is not a reply. Messages can wake the main session. pendingResume means delivery awaits explicit resume.',
+          'Send a message or write to Bash stdin. Acceptance is not a reply. Messages can wake the main session; pendingResume means delivery awaits resume.',
         parameters: ours(Type.Object({
           to: Type.String({ minLength: 1, description: 'Recipient ID. See accepts in the process listing.' }),
           input: Type.Union([Type.String(), Type.Null()], {

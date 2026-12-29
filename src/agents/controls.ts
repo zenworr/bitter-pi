@@ -17,7 +17,7 @@ function description(app: Agents, owner?: Owner) {
     : maxSubagentDepth <= 1 ? 'Only the main agent can delegate.'
     : `Maximum depth ${maxSubagentDepth} (main: 0); profiles can restrict delegation further.`;
   const queue = owner?.lineage.depth ? 'Nested launches do not queue.' : 'Only top-level launches queue when full.';
-  return 'Start or resume a subagent. Returns its ID, run number (invocation), depth and remaining slots immediately.\n' +
+  return 'Start or resume a subagent. Immediately returns its ID, run number (invocation), depth and free slots.\n' +
     `${maxConcurrent} shared subagent slot${maxConcurrent === 1 ? '' : 's'}; waiting agents keep theirs. ${queue} ${depth}\n` +
     (owner?.program ? 'Queued and running subagents stop when this program ends.\n' : '') +
     'On failure its workers keep running. You can collect their results or stop them until the agent resumes with its unread messages.\n' +
@@ -73,7 +73,7 @@ export function launch(app: Agents, initial?: Owner): ToolDefinition {
         prompt: field('Assignment or follow-up on resume.'),
         description: field('Short task description visible in the terminal and to peers.'),
         name: Type.Optional(field('Display name. Duplicates allowed.')),
-        subagent_type: Type.Optional(field('Required for a new agent. Profile name from the list above.')),
+        subagent_type: Type.Optional(field('Profile name. Required for new agents.')),
         model: Type.Optional(
           field(
             'Exact provider/model ID. Defaults to the first profile choice or your model.'
@@ -83,13 +83,13 @@ export function launch(app: Agents, initial?: Owner): ToolDefinition {
         notify: bool('Default true. Send you a completion notice.'),
         resume: Type.Optional(
           field(
-            'Continue a finished agent you started by ID. Same conversation, next run. Omit model or thinking to keep it. In memory, keeps original instructions despite profile edits. Reopening from disk loses parent history access.'
+            'ID of a finished agent you started. Continues its conversation as a new run. Omit model or thinking to keep it. In memory, original instructions survive profile edits. Reopening from disk loses parent history access.'
           )
         ),
-        isolated: bool('Restrict tools, not conversation sharing or files. Default false. New agents only: built-ins without extensions, skills, delegation or peer messaging.'),
+        isolated: bool('Disable messaging, delegation, extensions and skills. Built-in tools only. Files stay shared; inherit_context still applies. New agents only, default false.'),
         ...(!initial?.program && {
           inherit_context: bool(
-            'Share your conversation with a new agent, independently of project instructions. Default false. True requires history permission.\nNormal: the agent can read a snapshot via history; nothing is copied into its prompt.\nIsolated: text and summaries go into its prompt, without tool calls or results. Encrypted OpenAI checkpoints appear as placeholders.'
+            'Share your conversation with a new agent, independently of project instructions. Default false. If enabled and history is allowed:\nisolated=false: read a snapshot via history, not in the prompt.\nisolated=true: text and summaries go into the prompt, without tool calls or results. Encrypted OpenAI checkpoints appear as placeholders.'
           ),
         }),
       },

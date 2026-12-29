@@ -37,9 +37,9 @@ export default function archive(pi: ExtensionAPI) {
     name: 'archive',
     label: 'Archive',
     description:
-      'Export saved conversations across projects. By default, each row contains user or assistant text with its session, source, timestamp, role and cwd when available. ' +
+      'Export saved conversations across projects. Default: user or assistant text with session, source, timestamp, role and cwd when available. ' +
       'Omits excluded and recognized subagent sessions. Local Codex: sessions/ only, not archived_sessions/. ' +
-      'Returns the path and row count of a read-only JSONL file. File expires at run end.',
+      'Returns path and row count for read-only JSONL. File expires at run end.',
     parameters: ours(Type.Object({
       session: Type.Optional(
         Type.String({

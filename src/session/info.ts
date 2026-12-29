@@ -120,8 +120,8 @@ export function registerInfo(pi: ExtensionAPI) {
   pi.registerTool({
     ...sessionCard,
     name: 'session', label: 'Session info', parameters: ours(Type.Object({})), outputSchema,
-    description: 'Check model, reasoning effort, time and context usage. Compaction details include the automatic threshold, retention target, count and latest time on this branch. ' +
-      'Token counts, cache usage and estimated USD costs cover the last reply, this branch since the last user message, and the session across all branches. ' +
+    description: 'Check model, reasoning effort, time, context usage, compaction settings, branch compaction count and last compaction time. ' +
+      'Tokens, cache and estimated USD costs cover the last reply, this branch since the last user message and all branches. ' +
       'Totals separate recorded subagent usage. Unknown values are null.',
     annotations: { readOnlyHint: true },
     async execute(_id, _args, _signal, _update, ctx) {

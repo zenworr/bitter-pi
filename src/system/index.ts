@@ -50,7 +50,7 @@ function capabilities(pi: ExtensionAPI, options: Options, child: boolean) {
   if (has('processes')) coordination.push('`processes` shows live peers on this branch. You control your direct subagents and all jobs below you.');
   if (has('send')) coordination.push('Messages via `send` can wake the idle main session.');
   if (has('wait')) coordination.push('With `wait`, messages are read once but results can be collected repeatedly by ID. A completion notice is a message and may omit the result.');
-  if (has('stop')) coordination.push('`stop` cancels a task and its descendants.');
+  if (has('stop')) coordination.push('`stop` cancels active work and its descendants.');
   if (coordination.length) parts.push(coordination.join(' '));
 
   if (has('session')) parts.push('`session` reports context usage, time and costs.');
