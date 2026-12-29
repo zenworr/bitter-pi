@@ -294,9 +294,11 @@ export class Processes {
         name: 'processes',
         label: 'Processes',
         description:
-          'List live peers and work you control on this branch. Returns your ID (self), a read-only JSONL path and row count. With Agents: freeSlots, slotLimit, your depth and maxDepth (null: unlimited). Each row, including yours, has id, parentId, state and accepts ("message", "stdin" or false). ' +
-          (this.socket ? 'The session row includes a Unix socket path (socket) accepting one JSON line {from, input} per connection. ' : '') +
-          'Controlled work includes results, log paths, usage and live agent activity with timestamps and pendingMessages. For agents, controlled: true means temporary supervision (collect and stop, not history or resume). ownUsage excludes delegates; usage includes them. File expires at run end.',
+          'Check progress without waiting. Returns your ID (self), available slots and your depth with Agents and a read-only JSONL path until run end.\n' +
+          'Live peers on this branch: id, parentId, state and accepts ("message", "stdin" or false). ' +
+          (this.socket ? 'The session socket accepts one JSON line {from, input} per Unix connection. ' : '') +
+          'Work you control: results, logs, pendingMessages and live activity with lastProgressAt. usage includes delegates; ownUsage excludes them.\n' +
+          'On an agent, controlled: true means temporary supervision: collect its result or stop it, not read its history or resume it.',
         parameters: ours(Type.Object({}, strict)),
         outputSchema: Type.Object({
           self: id, path: id, count: Type.Integer(),
@@ -315,9 +317,9 @@ export class Processes {
         name: 'send',
         label: 'Send',
         description:
-          'Send a message or write to stdin. Returns id on acceptance, not a reply. Messages include timestamp (Unix ms). They can wake the main session; pendingResume means a failed agent needs an explicit resume.',
+          'Send a message or write to Bash stdin. Acceptance is not a reply. Messages can wake the main session. pendingResume means delivery awaits explicit resume.',
         parameters: ours(Type.Object({
-          to: Type.String({ minLength: 1, description: 'ID of a process accepting messages or stdin.' }),
+          to: Type.String({ minLength: 1, description: 'Recipient ID. See accepts in the process listing.' }),
           input: Type.Union([Type.String(), Type.Null()], {
             description: 'Message text. For stdin, literal UTF-8 text without an added newline, or null for EOF.',
           }),
@@ -348,35 +350,32 @@ export class Processes {
         name: 'wait',
         label: 'Wait',
         description:
-          'Receive a message or completion notice (any sender by default), or collect results for work you control. Does not wait for user input. ' +
-          'Messages are consumed once. Agents receive uncollected messages and notices automatically as JSON in the conversation. ' +
-          'Notices may omit results. Collecting a result withdraws your pending notice, not the result. After resume, the same ID selects the new invocation. ' +
-          'Returns event "ready", "timeout" or "closed" (sender inactive; pendingResume if awaiting resume), with message or results. Ready does not imply success. ' +
-          'User steering interrupts a blocking direct wait in the main session. In scripts it can leave targeted waits blocked; a timed wait without a target returns "interrupted" if it would block. ' +
-          'Large batches may display only states or a count.',
+          'Consume one message or completion notice from any sender, not user input. Agents get uncollected messages automatically in conversation.\n' +
+          'With completionOf, wait for results instead. Messages do not interrupt this wait. Collection clears your pending notices but keeps results.\n' +
+          'Events: ready (not necessarily success), timeout, closed (sender inactive). User corrections interrupt direct waits in the main session. In scripts, waits by ID can stay blocked; timed waits for any message can return "interrupted".',
         parameters: ours(Type.Object(
           {
             messageFrom: Type.Optional(
               Type.String({
                 minLength: 1,
-                description: 'One message or notice from this ID. Mutually exclusive with completionOf.',
+                description: 'Only receive from this ID. Cannot combine with completionOf.',
               })
             ),
             completionOf: Type.Optional(
               Type.Union([id, Type.Array(id, { minItems: 1 })], {
-                description: 'Process ID or IDs. Messages do not interrupt this wait. Results follow request order, including unfinished work on timeout or with mode "any".',
+                description: 'ID or IDs of work you control. Results follow request order, including unfinished tasks. After resume the ID selects the new run. Large batches may display only states or a count.',
               })
             ),
             mode: Type.Optional(
               Type.Union([Type.Literal('all'), Type.Literal('any')], {
-                description: 'For completionOf. Default all. Already finished tasks count immediately.',
+                description: 'For completionOf, default all. Finished tasks count immediately.',
               })
             ),
             timeout_ms: Type.Optional(
               Type.Integer({
                 minimum: 0,
                 maximum: Number.MAX_SAFE_INTEGER,
-                description: 'Zero polls immediately, including available agent activity for completionOf. Omit for no deadline. Timeout leaves work running.',
+                description: '0 polls immediately (completionOf includes live agent activity). Omit to wait indefinitely. Timeout leaves work running.',
               })
             ),
           },

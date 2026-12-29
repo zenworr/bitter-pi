@@ -1,5 +1,12 @@
 export default [
   {
+    breaks: 'the caller expects delegated work to outlive a JavaScript job',
+    file: 'src/jobs/index.cjs',
+    from: 'Any subagents it launches stop when the job ends.',
+    to: '',
+    expect: /job caller not told when delegated work stops/,
+  },
+  {
     breaks: 'root-only extensions also load in children',
     file: 'src/shared/settings.ts',
     from: 'filters.push(`-${file}`);',

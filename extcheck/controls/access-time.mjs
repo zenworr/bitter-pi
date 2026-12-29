@@ -30,8 +30,8 @@ export default [
   {
     breaks: 'Computer treats an older helper as unlimited',
     file: 'src/computer/index.ts',
-    from: 'absent: unknown',
-    to: 'absent: no time limit',
+    from: 'absent means unknown',
+    to: 'absent means unlimited',
     expect: /computer must explain measurement time, unlimited and unknown access/,
   },
 ];

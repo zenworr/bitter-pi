@@ -24,14 +24,18 @@ export default {
         pi.events.on('bitter-pi:children:root-only', exclude => exclude(process.env.PI_CODING_AGENT_DIR + '/extensions/display.ts'));
       });`),
   }),
-  model({ agent, messages }, t) {
+  model({ agent, messages, tools }, t) {
     const last = latest(messages), text = contentText(last.content);
     if (last.role === 'user') {
-      if (!agent) return t.call('job_run', { code: `
-        const pool = await tools.processes();
-        const agent = await tools.agent_run({ subagent_type: 'general-purpose', prompt: 'Delegate', description: 'Delegate', notify: false });
-        if (pool.depth !== 0 || pool.freeSlots !== 10 || agent.depth !== 1 || agent.freeSlots !== 9) throw Error('job capacity');
-        return (await tools.wait({ completionOf: agent.id })).results[0].result;` });
+      if (!agent) {
+        const program = tools.find(tool => tool.name === 'job_run')?.parameters.properties.code.description;
+        t.check(/subagents.*stop when the job ends/i.test(program), 'job caller not told when delegated work stops');
+        return t.call('job_run', { code: `
+          const pool = await tools.processes();
+          const agent = await tools.agent_run({ subagent_type: 'general-purpose', prompt: 'Delegate', description: 'Delegate', notify: false });
+          if (pool.depth !== 0 || pool.freeSlots !== 10 || agent.depth !== 1 || agent.freeSlots !== 9) throw Error('job capacity');
+          return (await tools.wait({ completionOf: agent.id })).results[0].result;` });
+      }
       if (text === 'Inspect') return 'Checked';
       return t.call('agent_run', { subagent_type: 'general-purpose', prompt: 'Inspect', description: 'Inspect', notify: false });
     }

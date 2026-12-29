@@ -27,8 +27,8 @@ export default {
   model({ messages, tools }, t) {
     if (latest(messages)?.role !== 'toolResult') {
       for (const name of ['browser', 'computer']) {
-        const description = tools.find(tool => tool.name === name)?.description ?? '';
-        t.check(/accessRemainingMs.*reply time.*null: no time limit.*absent: unknown/.test(description),
+        const description = tools.find(tool => tool.name === name)?.parameters.properties.method.description ?? '';
+        t.check(/accessRemainingMs.*reply time.*null means unlimited.*absent means unknown/.test(description),
           `${name} must explain measurement time, unlimited and unknown access`);
       }
       return [t.call('browser', { method: 'debugger.events', tabId: 7 }), t.call('computer', { method: 'capabilities' })];

@@ -16,11 +16,12 @@ function description(app: Agents, owner?: Owner) {
   const depth = maxSubagentDepth === null ? 'No depth limit (maxDepth: null). Profiles can restrict delegation.'
     : maxSubagentDepth <= 1 ? 'Only the main agent can delegate.'
     : `Maximum depth ${maxSubagentDepth} (main: 0); profiles can restrict delegation further.`;
-  const queue = owner?.lineage.depth ? 'Nested launches do not queue.' : 'Your excess launches queue. Nested launches do not.';
-  return `Start or resume a subagent. ${maxConcurrent} shared subagent slot${maxConcurrent === 1 ? '' : 's'}; waiting agents keep theirs. ${depth} ${queue} ` +
-    'Returns immediately with id, invocation, state (running or queued), freeSlots after acceptance, slotLimit, worker depth and maxDepth. ' +
-    'Resumes keep the ID and increment invocation. On error, unread mail waits for resume. Surviving children keep working; you can collect their results or stop them until their parent resumes. Profiles are read at launch. Pins take precedence. Extensions can add tools. Only profiles marked "inherits instructions" receive your project instructions.' +
-    `${owner?.program ? ' Queued and running subagents stop when this program ends.' : ''}`;
+  const queue = owner?.lineage.depth ? 'Nested launches do not queue.' : 'Only top-level launches queue when full.';
+  return 'Start or resume a subagent. Returns its ID, run number (invocation), depth and remaining slots immediately.\n' +
+    `${maxConcurrent} shared subagent slot${maxConcurrent === 1 ? '' : 's'}; waiting agents keep theirs. ${queue} ${depth}\n` +
+    (owner?.program ? 'Queued and running subagents stop when this program ends.\n' : '') +
+    'On failure its workers keep running. You can collect their results or stop them until the agent resumes with its unread messages.\n' +
+    'Profiles are read at launch. Pinned settings override arguments. Extensions can add tools. Only profiles marked "inherits instructions" receive project instructions:';
 }
 
 // A child keeps its tool definitions across live resumes, not its old invocation.
@@ -72,23 +73,23 @@ export function launch(app: Agents, initial?: Owner): ToolDefinition {
         prompt: field('Assignment or follow-up on resume.'),
         description: field('Short task description visible in the terminal and to peers.'),
         name: Type.Optional(field('Display name. Duplicates allowed.')),
-        subagent_type: Type.Optional(field('Profile name. Required unless resuming.')),
+        subagent_type: Type.Optional(field('Required for a new agent. Profile name from the list above.')),
         model: Type.Optional(
           field(
-            'Exact provider/model ID. New agents default to your model unless the profile pins one or lists choices (first by default).'
+            'Exact provider/model ID. Defaults to the first profile choice or your model.'
           )
         ),
         thinking: Type.Optional(field('Reasoning effort: off, minimal, low, medium, high, xhigh, max.')),
-        notify: bool('Notify the caller on completion (default true).'),
+        notify: bool('Default true. Send you a completion notice.'),
         resume: Type.Optional(
           field(
-            'ID of your own finished delegate. In-memory resumes keep the original instructions even after profile edits. Omit model or thinking to keep that setting. Reopening from disk does not restore parent history access.'
+            'ID of a finished agent you started. Same ID, next run. Keeps omitted model and thinking settings. In memory, keeps original instructions despite profile edits. Reopening from disk loses parent history access.'
           )
         ),
-        isolated: bool('New agents only. Built-in tools, shared filesystem. No extensions, skills, delegation or peer messaging. Default false.'),
+        isolated: bool('Default false. For new agents, restrict to built-in tools. Still shares files. No extensions, skills, delegation or peer messaging.'),
         ...(!initial?.program && {
           inherit_context: bool(
-            'New agents only. Share a conversation snapshot if history is permitted. Isolated agents get text and summaries without tool calls or results. Encrypted OpenAI checkpoints appear as placeholders. Default false.'
+            'Default false: no conversation shared. If allowed, true lets a new agent read a snapshot via history, not in its prompt. Isolated agents instead receive text and summaries inline, without tool calls or results. Encrypted OpenAI checkpoints appear as placeholders.'
           ),
         }),
       },

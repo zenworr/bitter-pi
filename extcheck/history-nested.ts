@@ -13,10 +13,17 @@ export default {
     'agent/subagents.json': JSON.stringify({ rememberAgents: false }),
     'project/target': 'b.md', 'project/b.md': 'old', 'project/c.md': 'old and old',
   }),
-  model({ agent, messages }, t) {
+  model({ agent, messages, tools }, t) {
     const last = latest(messages);
-    if (last.role === 'user') return agent ? t.call('history', { id: 'parent' })
-      : t.call('codemode', { code: `await tools.read({ path: 'target' }); return 'Checked';` });
+    if (last.role === 'user') {
+      if (agent) {
+        t.check(!JSON.stringify(messages).includes('Check the target and delegate'), 'shared transcript copied into worker prompt');
+        return t.call('history', { id: 'parent' });
+      }
+      const sharing = tools.find(tool => tool.name === 'agent_run')?.parameters.properties.inherit_context.description;
+      t.check(/default false.*snapshot via history/i.test(sharing), 'caller cannot distinguish optional history access from inline context');
+      return t.call('codemode', { code: `await tools.read({ path: 'target' }); return 'Checked';` });
+    }
     assert(!last.isError, `failed ${last.toolName}`);
     if (last.toolName === 'codemode') {
       t.check(!contentText(last.content).includes('b.md'), 'script output already revealed the computed target');

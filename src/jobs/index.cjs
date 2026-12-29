@@ -9,17 +9,17 @@ const { stateLabel } = require('./render.cjs');
 
 const str = T.String({ minLength: 1 }), opt = T.Optional, strict = { additionalProperties: false };
 const command = T.String({ minLength: 1, description: 'Bash from PATH, without a terminal. Ignores shellPath and shellCommandPrefix. stdout and stderr stream to one log. The result includes exitCode.' });
-const code = T.String({ minLength: 1, description: 'Self-contained async JavaScript function body with access to Pi tools, its own Code Mode store and tools.sleep({ seconds }). Runs in its own Pi session, separate from your conversation and its transcript. The program reads incoming messages explicitly. Output at completion. No exit code.' });
+const code = T.String({ minLength: 1, description: 'Async JavaScript function body. The job runs in a separate Pi session without your conversation. Any subagents it launches stop when the job ends. It has Pi tools, its own Code Mode store and tools.sleep({ seconds }). It receives messages only via tools.wait. Output at completion, no exit code.' });
 const options = {
   label: opt(T.String({ description: 'Plain-text label visible in the terminal and to peers.' })),
   stdin: opt(T.Boolean({ description: 'Bash only. Open an input pipe. Default false.' })),
-  notify: opt(T.Boolean({ description: 'Send a completion notice with a short output preview. Default false.' })),
+  notify: opt(T.Boolean({ description: 'Default false. Send a completion notice with an output preview.' })),
   timeoutSeconds: opt(T.Integer({ minimum: 1, description: 'Time limit including startup. No deadline by default.' })),
 };
 const bash = ours(T.Object({ command, ...options }, strict));
 const both = ours(T.Object({ command: opt(command), code: opt(code), ...options }, strict));
 const output = T.Object({ id: str });
-const lifetime = "Reloading, quitting or branching before launch stops the job and removes its log. Print and JSON runs don't wait for jobs.";
+const lifetime = "Reloading, quitting or branching back before the launch stops the job and removes its log. Print and JSON runs don't wait for jobs.";
 const scriptDescription = `Start a background job in the current directory. Returns its ID immediately. Supply command or code, not both. ${lifetime}`;
 /** @typedef {Static<typeof both>} Params */
 

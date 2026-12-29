@@ -41,33 +41,24 @@ function capabilities(pi: ExtensionAPI, options: Options, child: boolean) {
   const parts: string[] = [];
   const code = active.includes('codemode') && isCodeMode(tools.get('codemode'));
   if (code) parts.push('Code Mode runs JavaScript in a sandbox. Scripts can call tools concurrently, filter results before returning them and store values across calls on this branch.');
-  const jobs = has('job_run');
-  if (jobs) {
-    const work = code ? 'Bash commands or JavaScript programs' : 'Bash commands';
-    parts.push(`Background jobs run ${work} independently of your conversation. Completion notices are optional.`);
-  }
-  const agents = has('agent_run');
-  if (agents) {
-    parts.push('Subagents are separate Pi sessions with their own context, model and tools. They can work concurrently with you and retain their conversations across invocations.');
-  }
-  const send = has('send'), wait = has('wait');
-  const actions: string[] = [];
-  if (has('processes')) actions.push(wait ? 'discover live peers' : 'discover live peers and inspect results');
-  if (send) actions.push(wait ? 'exchange messages' : 'send messages');
-  if (wait && !send) actions.push('receive messages');
-  if (wait) actions.push('collect results');
-  if (has('stop')) actions.push('cancel work');
-  if (actions.length) {
-    const list = actions.length === 1 ? actions[0] : `${actions.slice(0, -1).join(', ')} and ${actions.at(-1)}`;
-    const peers = agents && jobs ? 'Agents and jobs' : 'Processes';
-    parts.push(`${peers} have unique IDs. You can ${list}.` + (send ? ' Messages can wake the idle main session.' : ''));
-  }
-  if (has('session')) parts.push('You can inspect context usage, the automatic compaction threshold, elapsed time, token counts and estimated costs.');
-  if (has('compact')) parts.push('You can compact your working context and continue the current task.');
+  const work = [];
+  if (has('agent_run')) work.push('Subagents are separate Pi sessions on the same filesystem. Each has its own conversation, which you can resume.');
+  if (has('job_run')) work.push(`Background jobs run ${code ? 'Bash commands or JavaScript programs' : 'Bash commands'} while you continue working.`);
+  if (work.length) parts.push(work.join(' ') + ' Each launch returns an ID immediately.');
+
+  const coordination = [];
+  if (has('processes')) coordination.push('`processes` shows live peers on this branch. You control agents you start and jobs anywhere below you.');
+  if (has('send')) coordination.push('Messages via `send` can wake the idle main session.');
+  if (has('wait')) coordination.push('With `wait`, messages are read once but results can be collected repeatedly by ID. A completion notice is a message and may omit the result.');
+  if (has('stop')) coordination.push('`stop` cancels a task and its descendants.');
+  if (coordination.length) parts.push(coordination.join(' '));
+
+  if (has('session')) parts.push('`session` reports context usage, time and costs.');
+  if (has('compact')) parts.push('`compact` lets you summarize older messages and continue working.');
   if (active.includes('history') && exportsBranch(tools.get('history'))) {
-    parts.push('The transcript of this conversation branch includes messages, tool calls and results from before compaction.');
+    parts.push('`history` exports the transcript of this conversation branch, including tool results from before compaction.');
   }
-  if (has('archive')) parts.push('You can access conversations saved across projects on this machine.');
+  if (has('archive')) parts.push('`archive` exports saved conversations across projects on this machine.');
   // These stay callable when Code Mode hides their declarations. Skip the hint if Pi already inlined their docs.
   for (const [name, target] of [['browser', 'browser'], ['computer', 'desktop']]) {
     const tool = tools.get(name);

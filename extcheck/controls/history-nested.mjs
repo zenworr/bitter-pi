@@ -1,5 +1,12 @@
 export default [
   {
+    breaks: 'the parent cannot tell whether its conversation is shared by default',
+    file: 'src/agents/controls.ts',
+    from: 'Default false: no conversation shared.',
+    to: '',
+    expect: /caller cannot distinguish optional history access from inline context/,
+  },
+  {
     breaks: 'History drops nested calls',
     file: 'src/shared/pi-transcript.mjs',
     from: 'if (branch && Array.isArray(nestedCalls?.calls))',

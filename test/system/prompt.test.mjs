@@ -129,8 +129,8 @@ test('the full package tracks tool selection across runs without patching unchan
   assert.match(first.text, intro);
   assert.match(first.text, /“running” counts jobs and other agents on this branch.*\+1 queued/);
   for (const s of ['Code Mode runs', 'concurrently', 'store values', 'Bash commands or JavaScript programs',
-    'Subagents are separate', 'exchange messages', 'collect results', 'cancel work', 'automatic compaction',
-    'compact your working context', 'before compaction', 'across projects', 'store_keys', 'the user’s browser', 'the user’s desktop']) assert(first.text.includes(s), s);
+    'Subagents are separate', 'Messages via `send`', 'results can be collected repeatedly', '`stop` cancels', 'context usage',
+    '`compact` lets you', 'before compaction', 'across projects', 'store_keys', 'the user’s browser', 'the user’s desktop']) assert(first.text.includes(s), s);
   assert.match(instructions(first, 'history'), /(?:history|Path) expires at run end/);
   assert.doesNotMatch(instructions(first, 'history'), /script end/);
   assert.match(instructions(first, 'archive'), /Archive result paths expire at the end of the run|File expires at run end/);
@@ -138,7 +138,7 @@ test('the full package tracks tool selection across runs without patching unchan
   assert.deepEqual(await prompt(), first);
   const reduced = await prompt(['session', 'read']);
   assert.match(reduced.text, /context usage/);
-  assert.doesNotMatch(reduced.text, /Code Mode|Subagents|Background|compact your|transcript|across projects|expire|oldText|store_keys|browser|desktop/i);
+  assert.doesNotMatch(reduced.text, /Code Mode|Subagents|Background|`compact`|transcript|across projects|expire|oldText|store_keys|browser|desktop/i);
   assert.deepEqual(reduced.tools.sort(), ['read', 'session']);
   assert.equal((await prompt(first.active)).text, first.text);
 });
@@ -194,10 +194,10 @@ test('Browser and Computer are described together in both declaration modes', as
 
 test('shared controls describe only visible operations, independently of launch tools', async t => {
   const prompt = await fixture(t, { suite: true });
-  for (const [tool, expected] of [['send', 'send messages'], ['wait', 'receive messages and collect results'],
-    ['processes', 'discover live peers and inspect results'], ['stop', 'cancel work']]) {
+  const controls = ['send', 'wait', 'processes', 'stop'];
+  for (const tool of controls) {
     const { text } = await prompt([tool]);
-    assert.equal(text.match(/Processes have unique IDs. You can ([^.]+)\./)?.[1], expected);
+    assert.deepEqual(controls.filter(name => text.includes('`' + name + '`')), [tool]);
     assert.equal(text.includes('wake the idle main session'), tool === 'send');
     assert.doesNotMatch(text, /Background jobs|Subagents are separate|Code Mode/);
   }
@@ -207,7 +207,7 @@ test('a symlinked package describes Bash-only jobs and direct branch history wit
   const prompt = await fixture(t, { suite: true, link: true });
   const { text, declarations } = await prompt();
   assert.match(text, /Subagents are separate/);
-  assert.match(text, /Background jobs run Bash commands independently/);
+  assert.match(text, /Background jobs run Bash commands while/);
   assert.match(text, /context usage/);
   assert.match(text, /transcript of this conversation branch/);
   assert.doesNotMatch(text, /Code Mode|script end|JavaScript/);

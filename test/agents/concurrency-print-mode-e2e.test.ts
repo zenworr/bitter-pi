@@ -59,7 +59,7 @@ it.each([1, 2])('shares maxConcurrent: %i across parallel launches', async limit
   });
   expect(description).toContain(`${limit} shared subagent slot`);
   expect(description).toContain('No depth limit (maxDepth: null). Profiles can restrict delegation.');
-  expect(description).toContain('Your excess launches queue. Nested launches do not.');
+  expect(description).toContain('Only top-level launches queue when full.');
   expect(order).toHaveLength(4);
   expect(peak).toBe(limit);
   if (limit === 1) expect(order[1]).toBe(order[0].replace('start:', 'end:'));
