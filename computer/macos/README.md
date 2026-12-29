@@ -27,7 +27,9 @@ make -C computer/macos zip
 
 `make -C computer/macos setup` builds from a read-only copy of the npm package, then installs, updates and removes the app in a temporary home. It doesn’t open the app or touch your own copy.
 
-Hosted macOS 26 checks on Apple Silicon and Intel cover offline tests, packaging and startup. They don’t turn on Desktop access or install a downloaded copy.
+On a **disposable test account only**, `node test/computer/setup-macos-live.mjs --smoke` also opens the updated app before uninstalling it. It checks startup with access **Off** and quits the app. The temporary home isolates the installation, **not** the running app or saved access. The check refuses to open the app if Bitter Computer is running or the account has a saved access file.
+
+Hosted macOS 26 checks run the offline tests and this installation and startup check on Intel for pull requests and on both Intel and Apple Silicon for main. The full manual CI run also tests ZIP packaging and startup on both. None of these checks turn on Desktop access or install a downloaded copy.
 
 On one Intel Mac running macOS Sequoia, the installer took 4 min 36 s on the first run and 2 min 40 s in a separate clean build. The first screenshot succeeded, but an [extra macOS dialog](../../docs/computer.md#macos-asks-about-the-private-window-picker) took focus until the owner chose **Allow**. This doesn’t cover the ZIP, Apple Silicon or macOS 27.
 

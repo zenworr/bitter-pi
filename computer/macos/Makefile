@@ -1,4 +1,4 @@
-.PHONY: check app zip smoke setup
+.PHONY: check app verify zip smoke setup
 
 OUT = $(abspath ../../.cache/macos)
 APP = $(OUT)/Bitter Computer.app
@@ -37,22 +37,24 @@ app:
 	printf %s "$(SOURCE)" > "$(APP)/Contents/Resources/bitter-pi-source"
 	codesign --force --options runtime --identifier $(ID) --sign - "$(APP)"
 
-# Verify the archive, not the build directory.
-zip: app
+# Check the installed native app, or both slices of the unpacked ZIP.
+VERIFY_ARCHS = $(shell uname -m)
+verify:
+	codesign --verify --strict --verbose=2 "$(APP)"
+	codesign -d --verbose=2 "$(APP)" 2>&1 | grep -qx 'Identifier=$(ID)'
+	plutil -lint "$(APP)/Contents/Info.plist"
+	cd "$(APP)/Contents/Resources" && swift -e 'import AppKit; let image = NSImage(contentsOfFile: "bitter-pi.svg")!; precondition(image.isValid && abs(image.size.height / image.size.width - 0.3) < 0.001)'
+	lipo "$(APP)/Contents/MacOS/BitterComputer" -verify_arch $(VERIFY_ARCHS)
+
+# Verify the archive, not the build directory. Only smoke opens it (disposable accounts only).
+zip smoke: app
 	rm -f "$(OUT)/BitterComputer.zip"
 	ditto -c -k --keepParent "$(APP)" "$(OUT)/BitterComputer.zip"
 	cd "$(OUT)" && shasum -a 256 BitterComputer.zip > BitterComputer.zip.sha256 && shasum -a 256 -c BitterComputer.zip.sha256
 	set -e; dir=$$(mktemp -d); trap 'rm -rf "$$dir"' EXIT; \
 	  ditto -x -k "$(OUT)/BitterComputer.zip" "$$dir"; app="$$dir/Bitter Computer.app"; \
-	  codesign --verify --strict --verbose=2 "$$app"; \
-	  codesign -d --verbose=2 "$$app" 2>&1 | grep -qx 'Identifier=$(ID)'; \
-	  plutil -lint "$$app/Contents/Info.plist"; \
-	  (cd "$$app/Contents/Resources" && swift -e 'import AppKit; let image = NSImage(contentsOfFile: "bitter-pi.svg")!; precondition(image.isValid && abs(image.size.height / image.size.width - 0.3) < 0.001)'); \
-	  lipo "$$app/Contents/MacOS/BitterComputer" -verify_arch arm64 x86_64
-
-# Opens the packaged app. Use a disposable account without a running copy.
-smoke: zip
-	sh smoke.sh "$(OUT)/BitterComputer.zip"
+	  make verify APP="$$app" VERIFY_ARCHS="arm64 x86_64"; \
+	  if [ "$@" = smoke ]; then sh smoke.sh "$$app"; fi
 
 # Installs, updates and removes a native build in a temporary home. Doesn't open the app.
 setup:

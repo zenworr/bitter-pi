@@ -211,12 +211,12 @@ jobs:
         if: runner.os == 'macOS'
         timeout-minutes: 12
         run: make -C computer/macos check
-      - name: Computer on macOS (user installation)
+      - name: Computer on macOS (user installation and startup with access off)
         if: runner.os == 'macOS'
         timeout-minutes: 12
-        run: make -C computer/macos setup
-      - name: Computer on macOS (packaged app with access off)
-        if: runner.os == 'macOS'
+        run: node test/computer/setup-macos-live.mjs --smoke
+      - name: Computer on macOS (universal ZIP and startup with access off)
+        if: runner.os == 'macOS' && github.event_name == 'workflow_dispatch'
         timeout-minutes: 12
         run: make -C computer/macos smoke
       - name: Browser with Chrome for Testing

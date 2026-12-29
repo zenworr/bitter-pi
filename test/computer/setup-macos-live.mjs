@@ -1,5 +1,5 @@
 // Builds, installs, updates and removes the real app with Apple's tools. Run by `make -C computer/macos setup`.
-// The home and package are temporary, with spaces in their paths. The app is never opened.
+// The home and package are temporary, with spaces in their paths. Only --smoke opens the app.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync } from 'node:fs';
@@ -38,11 +38,14 @@ try {
   appendFileSync(main, '// Changed\n');
   chmodSync(main, 0o444);
   assert.match(await macSetup('open', run), /updated/);
-  await system('/usr/bin/codesign', ['--verify', '--strict', app]);
+  await system('/usr/bin/make', ['-C', join(root, 'computer/macos'), 'verify', `APP=${app}`]);
   assert.notEqual(statSync(app).ino, ino);
   assert.equal(opened, 3);
   assert.deepEqual(readdirSync(join(process.env.HOME, 'Applications')), ['Bitter Computer.app']);
 
+  if (process.argv.includes('--smoke')) {
+    execFileSync('/bin/sh', [join(root, 'computer/macos/smoke.sh'), app], { stdio: 'inherit' });
+  }
   console.log(await macSetup('uninstall', run));
   assert(!existsSync(app));
 } finally {
