@@ -185,12 +185,14 @@ The work takes less than a second here, so one or two scrolls can determine the 
 
 **Sustained work.** Eight of the [ten slow scenarios](../extcheck/README.md#slow-scenarios) measure responsiveness in the main chat. Here’s the largest workload in each, on the same CachyOS machine. Each ran for one timed round. [All ten reports](results/slow.jsonl)
 
+We repeated the Browser test on 29 December (UTC) to include typing while debugger events streamed in. The table and report use that run.
+
 | Workload | Typical delay | Longest block | Typical delay after work |
 | --- | ---: | ---: | ---: |
 | 1,000 agents and 240 jobs | 6.32 ms | 1,795 ms | 0.93 ms |
 | 100 generations of agents, then more work | 11.73 ms | 650 ms | 0.75 ms |
 | Repeated compaction after 1,800 earlier compactions | 69.53 ms | 1,049 ms | 0.58 ms |
-| Browser with 100 agents | 1.38 ms | 355 ms | 0.65 ms |
+| Browser with 100 agents | 0.70 ms | 341 ms | 0.64 ms |
 | Computer with 100 agents | 15.73 ms | 181 ms | 0.62 ms |
 | Bursts of 200 jobs and 20 agents | 1.89 ms | 52 ms | 0.60 ms |
 | Repeated writes and listings with 640 keys | 0.77 ms | 172 ms | 0.73 ms |
