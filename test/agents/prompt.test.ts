@@ -4,7 +4,7 @@ import { dirname, join } from 'node:path';
 import { SessionManager } from '@earendil-works/pi-coding-agent';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { captureHistory } from '../../src/agents/history.ts';
-import { inherited, prompt } from '../../src/agents/prompt.ts';
+import { identity, inherited, prompt } from '../../src/agents/prompt.ts';
 import type { ChildOptions, Job, Profile } from '../../src/agents/types.ts';
 
 let home: string, project: string, agent: string;
@@ -40,22 +40,31 @@ it('retains the parent policy prefix and examples, dropping only Pi inventory an
     '<model>\nYou are powered by the model M (provider: p).\n</model>', cwd, '<ext>\nParent only\n</ext>'];
   const o = options({ promptMode: 'append', skills: false }, [intro, inventory, policy, custom, ...suffix].join('\n\n'));
   const text = prompt(o);
-  expect(text.split('\n\n<active_agent name="review"/>')[0]).toBe([intro, policy, custom].join('\n\n'));
+  expect(text.split('\n\n<agent_instructions>')[0]).toBe([intro, policy, custom].join('\n\n'));
   expect(text).toContain('<agent_instructions>\nRole text.\n</agent_instructions>');
   for (const forced of [[intro, inventory].join('\n\n'), 'Custom\n\n' + inventory, '<skills>\nPolicy\n</skills>']) {
     const child = options({ promptMode: 'append', prompt: '' }, forced + (forced.startsWith('Custom') ? `\n\n${cwd}` : ''));
-    expect(prompt(child).startsWith(forced + '\n\n<active_agent')).toBe(true);
+    expect(prompt(child)).toBe(forced);
     expect(prompt(child)).not.toContain('agent_instructions');
   }
+});
+
+it('preserves a literal invocation example and keeps an empty replacement independent of Pi defaults', () => {
+  const example = `Example:\n\n${identity(options())}`;
+  expect(prompt(options({ promptMode: 'append', prompt: '' }, example))).toBe(example);
+  const fresh = prompt(options({ promptMode: 'replace', prompt: '' }, example));
+  expect(fresh.trim()).not.toBe('');
+  expect(fresh).not.toContain('Example:');
 });
 
 it.each(['append', 'replace'] as const)('uses the child cwd and role in %s mode', promptMode => {
   const o = options({ promptMode });
   const text = prompt(o);
   expect(text.startsWith('Parent policy.')).toBe(promptMode === 'append');
-  expect(text).toContain('Your final answer is returned to the agent or program that started you.');
-  expect(text).toContain(`<active_agent name="review"/>`);
-  expect(text).toContain(`Working directory: ${o.cwd}\nPlatform: ${process.platform}`);
+  expect(text).not.toContain('<active_agent');
+  expect(identity(o)).toContain('Your final answer is returned to the agent or program that started you.');
+  expect(identity(o)).toContain(`<active_agent name="review"/>`);
+  expect(identity(o)).toContain(`Working directory: ${o.cwd}\nPlatform: ${process.platform}`);
   expect(text.endsWith(promptMode === 'append' ? '<agent_instructions>\nRole text.\n</agent_instructions>' : 'Role text.')).toBe(true);
 });
 

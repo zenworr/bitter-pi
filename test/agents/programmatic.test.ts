@@ -218,6 +218,52 @@ it('omits isolated edit guidance when the CLI limits the child to read', async (
   expect(content).not.toContain('oldText');
 });
 
+it('keeps late parent policy when a queued append worker starts after settlement', async () => {
+  const { direct, faux, session } = await setup({ maxConcurrent: 1 }, true);
+  session.extensionRunner.setUIContext(undefined, 'rpc'); // End the parent turn without draining workers.
+  const busy = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  let content = '';
+  faux.setResponses([
+    async () => { busy.resolve(); await release.promise; return reply('done'); },
+    callTool('agent_run', { ...task, subagent_type: 'append', notify: false }),
+    reply('queued'),
+    ctx => { content = getCurrentSystemPrompt(ctx.messages); return reply('checked'); },
+  ]);
+  await direct('agent_run', { ...task, notify: false });
+  try {
+    await busy.promise;
+    await session.prompt('Delegate');
+  } finally { release.resolve(); }
+  const receipt = JSON.parse(toolResults(session)[0]);
+  expect(receipt.state).toBe('queued');
+  await direct('wait', { completionOf: receipt.id });
+  expect(content.match(/Parent-only policy\./g)).toHaveLength(1);
+  expect(content.match(/<active_agent .*?\/>/g)).toEqual(['<active_agent name="append"/>']);
+});
+
+it.each([true, false])('inherits policy, not the resumed lead’s identity or tools (System: %s)', async withSystem => {
+  const { script, session, profile, faux } = await setup({}, withSystem);
+  profile('lead', 'prompt_mode: append\nallowed_subagents: append', 'Lead policy.');
+  const first = await script(`return await run({ ...task, subagent_type: 'lead', notify: false });`, reply('ready'));
+  let lead = '', child = '', granted: string[] = [];
+  faux.setResponses([
+    ctx => {
+      lead = getCurrentSystemPrompt(ctx.messages);
+      return callTool('agent_run', { ...task, subagent_type: 'append', notify: false });
+    },
+    ctx => callTool('wait', { completionOf: JSON.parse(toolResults(ctx)[0]).id }),
+    ctx => { child = getCurrentSystemPrompt(ctx.messages); granted = tools(ctx); return reply('checked'); },
+    ctx => reply(JSON.parse(toolResults(ctx, 'wait')[0]).results[0].result),
+  ]);
+  expect(await runAgent(session, { ...task, resume: first.id })).toMatchObject({ result: 'checked', invocation: 2 });
+  expect(lead.match(/<active_agent .*?\/>/g)).toEqual(['<active_agent name="lead"/>']);
+  expect(child.match(/<active_agent .*?\/>/g)).toEqual(['<active_agent name="append"/>']);
+  expect(child.match(/Lead policy\.|append agent/g)).toEqual(['Lead policy.', 'append agent']);
+  expect(child.match(/Parent-only policy\./g)?.length ?? 0).toBe(withSystem ? 1 : 0);
+  expect(granted).not.toContain('agent_run');
+  expect(child).not.toMatch(/Subagents are separate|Use edit for targeted changes/);
+});
+
 it('uses System for a profile launched from the idle /agents menu', async () => {
   const { runner, faux } = await setup({}, true);
   const ctx = runner.createCommandContext();

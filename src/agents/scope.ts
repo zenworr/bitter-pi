@@ -3,7 +3,7 @@ import {
   createCodemodeExtension, createMcpExtension, createToolSearchExtension, getAgentDir, parseArgs,
 } from '@earendil-works/pi-coding-agent';
 import type { ChildOptions } from './types.ts';
-import { prompt, scopedRules } from './prompt.ts';
+import { identity, prompt, scopedRules } from './prompt.ts';
 import { builtins } from './profiles.ts';
 import { onSessionClose } from '../shared/session-close.ts';
 import { childSettings } from '../shared/settings.ts';
@@ -78,10 +78,14 @@ export async function scope(o: ChildOptions, systemPrompt = prompt(o)) {
   const local = disabled ? [...requested, ...injected].filter(name => selected(name)) : undefined;
   if (local) systemPrompt = scopedRules(systemPrompt, o.parentTools, local);
 
+  // Pi puts sections after cwd, outside the policy inherited by agents and
+  // JavaScript jobs. Isolated sessions have no hooks or delegation.
+  const current = identity(o);
   let session: AgentSession;
   function gate(pi: ExtensionAPI) {
     o.install?.(pi);
-    if (o.parentTools || !disabled) pi.on('before_agent_start', ({ systemPromptOptions: opts }, ctx) => {
+    pi.on('before_agent_start', ({ systemPromptOptions: opts }, ctx) => {
+      opts.sections.bitter_agent = current;
       // System keeps capabilities after the cwd boundary. Rebuild them for the child’s own tools.
       if (o.parentTools && opts.customPrompt?.startsWith(introduction + '\n\n')) return describe(pi, opts, ctx, 'append');
       if (o.parentTools && opts.customPrompt) opts.customPrompt = scopedRules(opts.customPrompt, o.parentTools, opts.selectedTools);
@@ -97,7 +101,7 @@ export async function scope(o: ChildOptions, systemPrompt = prompt(o)) {
         return { block: true, reason: `Tool "${toolName}" is not available to this subagent.` };
     });
   }
-  const resourceLoader = isolated ? isolatedLoader(systemPrompt) : new DefaultResourceLoader({
+  const resourceLoader = isolated ? isolatedLoader(`${systemPrompt}\n\n${current}`) : new DefaultResourceLoader({
     cwd: ctx.cwd, agentDir, settingsManager,
     systemPrompt: '', systemPromptOverride: () => systemPrompt, appendSystemPrompt: [],
     noContextFiles: true, noPromptTemplates: true, noThemes: true, noSkills,

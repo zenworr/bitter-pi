@@ -224,7 +224,8 @@ it('keeps the settled creator’s delegation and depth through nested programs',
   expect(JSON.stringify(answer.denied)).toContain('Nested agent not allowed: other');
   expect(answer.answer).toMatchObject({ state: 'completed', result: 'allowed worker', model: 'faux/creator' });
   expect(workerRanAfterExit).toBe(true);
-  expect(instructions).toContain('LEAD_POLICY');
+  expect(instructions.match(/LEAD_POLICY/g)).toHaveLength(1);
+  expect(instructions.match(/<active_agent .*?\/>/g)).toEqual(['<active_agent name="worker"/>']);
   expect(instructions).not.toContain('Delegate work with the agent_run');
   expect(reasoning).toBe('low');
   expect(granted).toContain('job_run');

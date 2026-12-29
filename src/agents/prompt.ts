@@ -30,14 +30,18 @@ export function scopedRules(text: string, tools: ChildOptions['parentTools'], ac
   });
 }
 
-export function prompt({ ctx, job: { profile }, cwd, parentPrompt }: ChildOptions): string {
-  const { prompt: role, name } = profile;
-  const append = profile.promptMode === 'append';
-  const parts = [append && (parent(ctx, parentPrompt) || 'You are a general-purpose coding agent.'), `<active_agent name="${name}"/>`,
+export function identity({ job: { profile }, cwd }: ChildOptions) {
+  return [`<active_agent name="${profile.name}"/>`,
     'You are a subagent running inside Pi. Your final answer is returned to the agent or program that started you.',
-    `# Environment\nWorking directory: ${cwd}\nPlatform: ${process.platform}`];
-  if (role.trim()) parts.push(append ? `<agent_instructions>\n${role}\n</agent_instructions>` : role);
-  return parts.filter(Boolean).join('\n\n');
+    `# Environment\nWorking directory: ${cwd}\nPlatform: ${process.platform}`].join('\n\n');
+}
+
+export function prompt({ ctx, job: { profile }, parentPrompt }: ChildOptions) {
+  const role = profile.prompt;
+  // Even an empty replacement must override Pi's default preamble.
+  if (profile.promptMode !== 'append') return role || '<agent_instructions/>';
+  const policy = parent(ctx, parentPrompt) || 'You are a general-purpose coding agent.';
+  return role.trim() ? `${policy}\n\n<agent_instructions>\n${role}\n</agent_instructions>` : policy;
 }
 
 export function inherited(job: Job): string {

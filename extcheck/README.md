@@ -33,7 +33,7 @@ The standard check doesn’t run Bitter Pi’s commands. Its “Not tested” li
 | `selection` | Check which tools the model can see and call, directly and through Code Mode, when extensions load alone or in combination. |
 | `cli-settings` | Re-enable editing with `--tools` and have a worker edit a file. Check that explicit exclusions still apply. Contrast foreground Bash with the shell and environment `job_run` describes and uses. |
 | `agent-activity` | Stream reasoning and tool arguments. Check the agent’s progress in `/agents` and `processes`, overlapping calls, waiting for delegates, retry on resume and what a peer can see. |
-| `depth` | Delegate past the old limit, run Bash with a custom profile, exhaust the shared slots and check an allowlist. After reload, check an explicit depth limit. |
+| `depth` | Delegate past the old limit, check inherited instructions and a single current identity, run Bash with a custom profile, exhaust the shared slots and check an allowlist. After reload, check an explicit depth limit. |
 | `capacity` | Fill the shared pool alongside a Bash job. Check live and queued counts from the main agent and a worker, a nested refusal, fresh slot counts from direct calls and Code Mode, and the next request after a warm model switch. |
 | `saved-agent` | Simulate a usage write that reports failure after recording the charge. Keep the answer, count the charge once and read the worker’s transcript through two forks. |
 | `worker-handoff` | Switch live and reopened workers with encrypted checkpoints. Verify that a conversion denial reaches the parent even when a smaller model needs compaction before its first turn. |

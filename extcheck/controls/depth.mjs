@@ -1,5 +1,12 @@
 export default [
   {
+    breaks: 'nested agents inherit the caller’s active identity',
+    file: 'src/agents/scope.ts',
+    from: 'opts.sections.bitter_agent = current;',
+    to: "opts.customPrompt += '\\n\\n' + current;",
+    expect: /wrong active agent identity/,
+  },
+  {
     breaks: 'delegation still stops at depth two by default',
     file: 'src/agents/agents.ts',
     from: 'return limit === null || depth < limit;',
