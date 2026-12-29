@@ -181,7 +181,9 @@ test('wait describes automatic delivery and separate answers in results and noti
     assert(!row.required.includes('signal'));
     assert(!row.required.includes('earlierAnswers'));
   }
-  assert.match(wait.description, /messages and notices automatically/i);
+  assert.match(wait.description, /one message or completion notice/i);
+  assert.match(wait.description, /agents get uncollected messages automatically/i);
+  assert.match(wait.description, /clears your pending notices but keeps results/i);
 });
 
 for (const mode of ['print', 'json', 'rpc'])
