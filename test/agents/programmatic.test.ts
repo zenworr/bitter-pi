@@ -241,7 +241,14 @@ it('uses System for a profile launched from the idle /agents menu', async () => 
 
 it('waits in requested order, preserves duplicate labels and rejects invalid selections atomically', async () => {
   const { script } = await setup();
-  const answer: FauxResponseFactory = ctx => reply(`checked ${firstUserText(ctx)}`);
+  // Neither slot may be released before both launch receipts have been issued.
+  const both = Promise.withResolvers<void>();
+  let started = 0;
+  const answer: FauxResponseFactory = async ctx => {
+    if (++started === 2) both.resolve();
+    await both.promise;
+    return reply(`checked ${firstUserText(ctx)}`);
+  };
   const { jobs, rows, errors } = await script(
     `
     const jobs=await Promise.all(['left','right'].map(prompt=>tools.agent_run({...task,prompt})));
