@@ -7,7 +7,7 @@ runs:
       with:
         persist-credentials: false
         repository: zenworr/pi-extcheck
-        ref: 695ac4cab727b048ff4980a8e219b3778a057b72 # v0.2.0
+        ref: 4ea49dd4e7eb2fb1b296bdc3b211851f0746a95f # v0.2.1
         path: pi-extcheck
     - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
       with:
