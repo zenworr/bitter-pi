@@ -4,8 +4,7 @@ import {
 } from '@earendil-works/pi-coding-agent';
 import { meterAllowed, sessionStatus, workSource } from '../shared/meter.ts';
 import { correction, replayFacts } from '../shared/compaction-facts.ts';
-import { branchHistory } from '../shared/history-note.ts';
-import { isCodeMode, owns } from '../shared/loadout.ts';
+import { exportsBranch, isCodeMode, owns } from '../shared/loadout.ts';
 
 export const introduction = `You are a coding agent running inside Pi. Complete the user's task accurately and efficiently. You decide how to organize the work and manage your time and context.`;
 
@@ -65,7 +64,7 @@ function capabilities(pi: ExtensionAPI, options: Options, child: boolean) {
   }
   if (has('session')) parts.push('You can inspect context usage, the automatic compaction threshold, elapsed time, token counts and estimated costs.');
   if (has('compact')) parts.push('You can compact your working context and continue the current task.');
-  if (has('history') && tools.get('history')?.description.startsWith(branchHistory)) {
+  if (active.includes('history') && exportsBranch(tools.get('history'))) {
     parts.push('The transcript of this conversation branch includes messages, tool calls and results from before compaction.');
   }
   if (has('archive')) parts.push('You can access conversations saved across projects on this machine.');

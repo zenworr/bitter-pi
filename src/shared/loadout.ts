@@ -11,12 +11,16 @@ export function isCodeMode(tool: ToolInfo | undefined): boolean {
 // SDK factories and independent package copies share the symbol, not a path.
 // Pi preserves schema identity; the marker stays out of declarations on the wire.
 const brand = Symbol.for('bitter-pi');
-export function ours<T extends object>(parameters: T): T {
-  return Object.defineProperty(parameters, brand, { value: true });
+export function ours<T extends object>(parameters: T, value: true | 'branch-history' = true): T {
+  return Object.defineProperty(parameters, brand, { value });
 }
 
 export function owns(tool: ToolInfo | undefined): boolean {
   return !!tool && Object.hasOwn(tool.parameters, brand);
+}
+
+export function exportsBranch(tool: ToolInfo | undefined): boolean {
+  return tool?.name === 'history' && Object.getOwnPropertyDescriptor(tool.parameters, brand)?.value === 'branch-history';
 }
 
 const hints = {

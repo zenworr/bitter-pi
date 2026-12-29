@@ -9,11 +9,13 @@ export default {
   session: 'lib/branch.mjs',
   files: () => ({ 'project/before.txt': 'résumé 17', 'project/after.txt': 'revision 18' }),
   pi: { extensions: ['builtin:codemode'], settings: { defaultTools: ['+codemode'], compaction: { enabled: false, keepRecentTokens: 10 } } },
-  model({ kind, turn, messages }, t) {
+  model({ kind, turn, messages, systemPrompt }, t) {
     if (kind === 'other') return 'Summary without the evidence.';
     if (turn === 1) return t.call('read', { path: 'before.txt' });
     if (turn === 4) return 'Ready for compaction.';
     if (turn === 5) {
+      t.check(systemPrompt.includes('transcript of this conversation branch'), 'missing branch history capability');
+      t.check(JSON.stringify(messages).includes('The history tool includes'), 'missing history reminder after compaction');
       t.check(!JSON.stringify(messages).includes('résumé 17'), 'first result still in model context');
       return t.call('read', { path: 'after.txt' });
     }

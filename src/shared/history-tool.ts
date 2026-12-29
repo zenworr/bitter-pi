@@ -2,7 +2,6 @@ import { Type } from 'typebox';
 import { ours } from './loadout.ts';
 import type { ExtensionAPI, ExtensionContext, ExtensionToolContext } from '@earendil-works/pi-coding-agent';
 import { transcriptCard } from './activity.ts';
-import { branchHistory } from './history-note.ts';
 import { transcriptDescription } from './transcript.ts';
 
 type Export = { path: string; count: number };
@@ -44,7 +43,7 @@ export function registerHistory(pi: ExtensionAPI, ctx: ExtensionContext, source:
         : 'ID of a subagent you control.',
     });
     const description = [
-      current ? branchHistory : 'Export a conversation transcript by ID.',
+      current ? 'Export the current conversation branch.' : 'Export a conversation transcript by ID.',
       current && agent && 'An id selects a different transcript.',
       transcriptDescription,
       'Path expires at run end.',
@@ -52,12 +51,13 @@ export function registerHistory(pi: ExtensionAPI, ctx: ExtensionContext, source:
     ]
       .filter(Boolean)
       .join(' ');
+    const parameters = Type.Object(agent ? { id: current ? Type.Optional(id) : id } : {}, { additionalProperties: false });
     pi.registerTool({
       ...transcriptCard('History'),
       name: 'history',
       label: 'History',
       description,
-      parameters: ours(Type.Object(agent ? { id: current ? Type.Optional(id) : id } : {}, { additionalProperties: false })),
+      parameters: ours(parameters, current ? 'branch-history' : true),
       outputSchema: Type.Object({ path: Type.String(), count: Type.Integer() }),
       async execute(_call, args, signal, _update, context) {
         const { id } = args as { id?: string };

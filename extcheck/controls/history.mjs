@@ -1,5 +1,12 @@
 export default [
   {
+    breaks: 'joining History and Agents loses current-branch support in discovery',
+    file: 'src/shared/history-tool.ts',
+    from: "current ? 'branch-history' : true",
+    to: "current && !agent ? 'branch-history' : true",
+    expect: /missing branch history capability/,
+  },
+  {
     breaks: 'edits no longer remove messages from the export',
     file: 'src/history/index.ts',
     from: 'if (!edited.delete(entry.id)) pending.push(entry);',

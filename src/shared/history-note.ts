@@ -1,6 +1,6 @@
 import type { ContextWithSystemEvent, ExtensionAPI } from '@earendil-works/pi-coding-agent';
+import { exportsBranch } from './loadout.ts';
 
-export const branchHistory = 'Export the current conversation branch.';
 const note = 'The history tool includes messages and tool results from before compaction.';
 
 // Native compaction bypasses context_with_system. Keep this note at
@@ -11,7 +11,7 @@ export function addHistoryNote(
   const cut = messages.findIndex((m) => m.role === 'compactionSummary');
   if (cut < 0 || !pi.getActiveTools().includes('history')) return;
   // A namesake or Agents alone cannot export the current branch.
-  if (!(registry ?? pi.getAllTools()).some(t => t.name === 'history' && t.description.startsWith(branchHistory))) return;
+  if (!(registry ?? pi.getAllTools()).some(exportsBranch)) return;
   messages.splice(cut + 1, 0, {
     role: 'custom',
     customType: 'native-compaction:resume',
