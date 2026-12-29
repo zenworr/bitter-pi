@@ -108,6 +108,10 @@ jobs:
           pi-extcheck . --pi "$PI_CLI" --prove
 
   controls:
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [long, rest]
     runs-on: ubuntu-22.04
     timeout-minutes: 40
     steps:
@@ -120,7 +124,7 @@ jobs:
         working-directory: bitter-pi
         run: |
           ulimit -Sn 16384
-          node extcheck/controls.mjs
+          node extcheck/controls.mjs --part "${{ matrix.part }}"
 
   # Daily or by hand. A failed scenario doesn't stop the others.
   slow-scenarios:

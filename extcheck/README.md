@@ -149,4 +149,4 @@ A shorter comparison on the same Linux dev host used 1,800 saved compactions and
 
 ## In CI
 
-Pull requests and pushes to `main` run the standard check, all scenarios not marked `slow` with `--prove`, and all controls. Daily and manual runs also check each slow scenario on its own runner, without `--prove`. A failure in one doesn’t cancel the others. An inconclusive check fails CI. Mark a scenario `slow: true` to put it in the daily and manual group. CI pins the checker’s revision in [`action.yml`](../.github/actions/pi-extcheck/action.yml).
+Pull requests and pushes to `main` run the standard check, all scenarios not marked `slow` with `--prove`, and all controls. Two runners split the control groups (`--part long` and `--part rest`); each runs its checks serially. Daily and manual runs also check each slow scenario on its own runner, without `--prove`. A failure in one doesn’t cancel the others. An inconclusive check fails CI. Mark a scenario `slow: true` to put it in the daily and manual group. CI pins the checker’s revision in [`action.yml`](../.github/actions/pi-extcheck/action.yml).
