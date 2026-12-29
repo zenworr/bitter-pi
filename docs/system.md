@@ -12,7 +12,9 @@ A subagent with its own profile and Session enabled gets the explanation and its
 
 System keeps project instructions, skills and guidance from other extensions. If the tool set changes during a run, Pi updates the tool declarations on the next model request. System updates the prompt’s tool summary and instructions only when the next run starts. Until then, the prompt may still mention removed tools or omit instructions for tools loaded by `tool_search`.
 
-Tool definitions carry their own instructions. For example, the `edit` tool specifies how text must match and which edits can be combined in one call.
+The prompt explains how the available tools fit together. For example, a completion notice is a message the agent receives once. The result remains available by ID. The `wait` tool explains how to retrieve either one.
+
+Argument descriptions explain the consequences of a choice. On `agent_run`, the profile determines whether the worker receives project instructions. `inherit_context` controls [conversation sharing](agents.md#instructions-and-conversation-access) separately. On `job_run`, the `code` argument explains that any agents the program launches stop when it exits. These details remain available with System disabled.
 
 ## Configuration
 

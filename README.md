@@ -14,7 +14,7 @@ Bitter Pi adds [extensions](#extensions) to the [Pi coding agent](https://pi.dev
 
 ## Installation
 
-**Already using Bitter Pi?** In 3.0, subagents can keep working and incurring charges after the agent that started them fails. [Check what changes before updating.](docs/setup.md#upgrading-from-2x)
+**Upgrading from 2.x?** Since 3.0, subagents can keep working and incurring charges after the agent that started them fails. [Check what changes before updating.](docs/setup.md#upgrading-from-2x)
 
 You need **Pi 1.10 or later**, **Node.js 24 or later** and **Git**. No additional Node.js packages are required at runtime.
 

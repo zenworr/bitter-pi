@@ -1,5 +1,22 @@
 # Changelog
 
+## [3.1.0]
+
+### Delegation and coordination
+
+- Nested agents now see their own identity, working directory and where their answer goes, without repeated instructions addressed to their parent.
+- The model sees how conversation sharing differs from project instructions and tool isolation. It also learns before launching a JavaScript job that the job’s subagents stop when the job ends. **The defaults haven’t changed.**
+- After a lead fails, its caller can collect results or stop surviving workers, not resume them or read their conversations. The tools now explain that distinction. A premature resume can no longer interrupt the handoff of the team and its unread messages.
+- `agent_run` reports a changed profile listing in `profileUpdate`. Resuming a conversation still in memory keeps its original instructions. `wait` now describes the live activity already returned by a status poll.
+
+### Browser and Computer
+
+- Browser stops recording and Computer releases held input before Bitter Pi waits for subagents in print and JSON modes, regardless of extension order. Computer also releases input before Checkpoints starts summarizing.
+- When only some accessibility subscriptions succeed, Computer reports what the helper could confirm and keeps the original error and any available event log.
+- The model can find the exact Browser and Computer tool descriptions in Code Mode even with a same-named MCP server. The direct tools point to local references for detailed arguments.
+
+[Update Bitter Pi and the helpers you use](docs/setup.md#updating) · [Benchmarks and stress tests](benchmarks/README.md)
+
 ## [3.0.0]
 
 ### Before upgrading
