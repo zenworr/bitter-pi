@@ -42,7 +42,15 @@ it('keeps a surviving child, its mail and late usage on the resumed branch', asy
   const first = await runAgent(parent, task('lead'));
   expect(first).toMatchObject({ state: 'error', runningChildren: 1 });
   const tree = parent.sessionManager, before = tree.getLeafId()!;
-  const second = await runAgent(parent, { resume: first.id, description: 'retry', prompt: 'retry' });
+  const retry = { resume: first.id, description: 'retry', prompt: 'retry' };
+  // A refused checkpoint must not transfer either the inbox or control of the worker.
+  await execute(parent, 'send', { to: first.id, input: 'for the next invocation' });
+  const save = vi.spyOn(tree, 'appendCustomEntry').mockImplementationOnce(() => { throw Error('disk full'); });
+  try { await expect(start(parent, retry)).rejects.toThrow('disk full'); }
+  finally { save.mockRestore(); }
+  expect(await collect(parent, first.id)).toMatchObject({ invocation: 1, pendingMessages: 1 });
+  expect(await collect(parent, child, 0)).toMatchObject({ controlled: true, state: 'running' });
+  const second = await runAgent(parent, retry);
   expect(second).toMatchObject({ state: 'error', invocation: 2, runningChildren: 1 });
   const after = tree.getLeafId()!;
   const ended = Promise.withResolvers<void>();
@@ -61,7 +69,7 @@ it('keeps a surviving child, its mail and late usage on the resumed branch', asy
   await parent.navigateTree(after);
   expect(await mail()).toMatchObject({ event: 'ready', message: { from: child, input: 'branch mail' } });
   const late = await collect(parent, child);
-  expect(late).toMatchObject({ result: 'late result' });
+  expect(late).toMatchObject({ result: 'late result', parentId: first.id, parentInvocation: 1 });
   expect(charges()).toMatchObject([{ usage: first.ownUsage }, {}, { usage: late.usage }]);
   expect(await collect(parent, first.id)).toMatchObject({ invocation: 2, pendingMessages: 1,
     usage: { totalTokens: second.usage.totalTokens + late.usage.totalTokens } });

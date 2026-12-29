@@ -311,8 +311,8 @@ export class Agents {
       createdAt: old ? old.createdAt : invokedAt, workDir: ctx.cwd, modelId: old?.modelId,
       handle: a.name?.trim() || old?.handle || p.name, notice: 'off',
       status: 'queued', description: a.description, notify: a.notify ?? true,
-      lineage: { id, invocation, parent, depth, agentIds: live?.lineage.agentIds, allowedSubagents: p.allowedSubagents, excludeTools: p.disallowedTools,
-        box: isolated ? undefined : new Inbox(), anchor: parent.anchor },
+      lineage: { id, invocation, parent, depth, allowedSubagents: p.allowedSubagents, excludeTools: p.disallowedTools,
+        anchor: parent.anchor },
       get anchor() { return this.lineage.anchor; }, isolated, inheritContext,
       parentHistory: live?.parentHistory ?? (!old && inheritContext ? captureHistory(ctx.sessionManager) : undefined),
       model, thinking,
@@ -338,27 +338,8 @@ export class Agents {
     if (!owner) {
       this.records.save(j);
       j.lineage.anchor = ctx.sessionManager.getLeafId();
-    } else {
-      (parent.agentIds ??= new Set()).add(id);
-      if (!owner.program) {
-        if (live) owner.delegates.delete(live);
-        owner.delegates.add(j);
-      }
-      // A program also owns the parked conversations of its nested agents.
-      const top = root(owner);
-      if (top.program) {
-        if (live) top.delegates.delete(live);
-        top.delegates.add(j);
-      }
     }
-    attach(j.lineage, () => { this.stop(j, j.lineage.cancelled); });
-    if (live?.lineage.box?.parked) resumeInbox(live.lineage, j.lineage);
-    if (live?.survivors) {
-      live.survivors = undefined;
-      j.delegates = live.delegates;
-      for (const child of j.delegates) child.owner = j;
-      for (const check of this.hub.moves) check();
-    }
+    this.attach(j, live);
     if (other) this.shutdown(other);
     this.jobs.set(j.id, j);
     this.active.add(j);
@@ -413,6 +394,36 @@ export class Agents {
     this.lifecycle('start', j, parent);
     this.refresh();
     return j;
+  }
+  // Only after the launch checkpoint succeeds: attach this invocation and
+  // transfer the conversation's live links, never its original launch receipt.
+  private attach(j: Job, live?: Job) {
+    const { owner, lineage } = j;
+    if (owner) {
+      (owner.lineage.agentIds ??= new Set()).add(j.id);
+      if (!owner.program) {
+        if (live) owner.delegates.delete(live);
+        owner.delegates.add(j);
+      }
+      // A program also owns the parked conversations of its nested agents.
+      const top = root(owner);
+      if (top.program) {
+        if (live) top.delegates.delete(live);
+        top.delegates.add(j);
+      }
+    }
+    attach(lineage, () => { this.stop(j, lineage.cancelled); });
+    lineage.agentIds = live?.lineage.agentIds;
+    // Mail can survive without workers. Conversely, stopping a failed lead
+    // discards mail but leaves its workers' results under supervision.
+    if (live?.lineage.box?.parked) resumeInbox(live.lineage, lineage);
+    else if (!j.isolated) lineage.box = new Inbox();
+    if (live?.survivors) {
+      live.survivors = undefined;
+      j.delegates = live.delegates;
+      for (const child of j.delegates) child.owner = j;
+      for (const check of this.hub.moves) check();
+    }
   }
   // A failed delegate stays linked while any of its children are active.
   // Wake the first running ancestor when the last one finishes, even if it
