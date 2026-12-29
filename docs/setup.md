@@ -93,7 +93,7 @@ Job deadlines (`timeoutSeconds` on `job_run`) still work.
 
 ## Updating
 
-Let subagents and jobs finish, save any job logs you need, then **quit Pi before updating**. A running session can mix old and new code and fail to start agents or jobs. Quitting clears job logs. Turn off access before updating a helper if you don’t want it to resume automatically.
+Let subagents and jobs finish, save any job logs you need, then **quit Pi before updating**. A running session can mix old and new code and fail to start agents or jobs. If you load extensions from separate checkouts, keep them on the same version. Quitting clears job logs. Turn off access before updating a helper if you don’t want it to resume automatically.
 
 1. In a terminal on each machine where you installed Bitter Pi, run:
 

@@ -74,6 +74,8 @@ function runProgram(j, code, launch, root, hub, scope, customTools, usage, chang
       signal.throwIfAborted();
       if (launch.creator && hub.agents) {
         agents = hub.agents.program(j.line, launch.creator);
+        // Separately installed Agents 3.0 accepts the creator on the returned owner instead.
+        if ('inherit' in agents && typeof agents.inherit === 'function') agents.inherit(launch.creator);
         customTools.push(...agents.tools);
       }
       await program({ ...launch, code, signal, customTools, usage, finish, rootEvents: root.events, excludeTools: j.line.excludeTools,
