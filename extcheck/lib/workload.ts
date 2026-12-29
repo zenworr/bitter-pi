@@ -1,11 +1,11 @@
+import { answerAndCollect, sendSensors, startFleet } from './fleet.mjs';
 import { latest } from './turn.ts';
 // The whole suite at once: subagents, Bash jobs with open pipes, a JavaScript job, history,
 // Archive, Browser, the store and messages. No tool is replaced. The model is scripted, and
 // every reply is checked, so a run that did less work can't count as a fast one.
 import { execFileSync } from 'node:child_process';
-import { once } from 'node:events';
 import { closeSync, existsSync, openSync, readFileSync, readSync, readdirSync, realpathSync, statSync } from 'node:fs';
-import { createConnection, createServer } from 'node:net';
+import { createServer } from 'node:net';
 import { createInterface } from 'node:readline';
 import { contentText, getCurrentSystemPrompt, getCurrentTools } from '@earendil-works/pi-ai';
 import type { Limit, Request, Scenario, Tools } from 'pi-extcheck';
@@ -83,11 +83,7 @@ export function workload({ heapMiB, ...options }: Options): Scenario {
       if (i === readers) { // One reader floods the session's socket first.
         const session = rows.find(r => r.kind === 'session' && r.id === root), path = realpathSync(session.socket);
         must(session.state === 'working', 'session socket');
-        await Promise.all(Array.from({ length: jobs }, async (_, j) => {
-          const client = createConnection(path);
-          client.end(JSON.stringify({ from: 'sensor-' + j, input: 'révision-' + j }) + '\n');
-          await once(client, 'close');
-        }));
+        await sendSensors(path, jobs);
       }
     }
     if (last.toolName === 'bash') must(text.trim() === (i ? 'verified' : 'MATCH-HISTORY-PROBE\nREPORT-LINE-104'), `history lookup: ${text.slice(0, 120)}`);
@@ -112,27 +108,7 @@ export function workload({ heapMiB, ...options }: Options): Scenario {
     if (turns === 1) {
       const prompt = getCurrentSystemPrompt(messages);
       must(prompt.includes('<bitter_pi>') && prompt.includes('Subagents are separate'), 'System prompt');
-      // The JavaScript job checks the complete logs on disk, not the results of the wait.
-      const audit = `
-        await tools.send({to:'${root}',input:'running'});
-        const paths=JSON.parse((await tools.wait({messageFrom:'${root}'})).message.input);
-        const lines=${expectedLines};
-        await Promise.all(paths.map(async (path,i)=>{
-          if ((await tools.read({path}))!==lines+'pipe-'+(i+1)+':progress') throw Error('bad log '+i);
-        }));
-        return 'verified:'+paths.length;`;
-      return script(`
-      const program = await tools.job_run({code:${JSON.stringify(audit)}});
-      store('program',program);
-      const agents = await Promise.all(Array.from({length:${count}},(_,i)=>tools.agent_run({
-        prompt:'task-'+i,description:'Check '+i,subagent_type:'reader',inherit_context:i<${readers},notify:false})));
-      agents.forEach(({id},i)=>store('task-'+i,{id,label:'Révision '+i}));
-      const jobs = await Promise.all(Array.from({length:${jobs}},(_,i)=>tools.job_run({
-        command:'read -r marker; for ((n=0;n<${PROGRESS};n++)); do echo sample $n: checked; done; printf "pipe-'+i+'%s" "$marker"; exec cat',
-        stdin:true})));
-      store('agents',agents); store('jobs',jobs);
-      if((await tools.wait({messageFrom:program.id})).message?.input!=='running') throw Error('JS job did not start');
-      return [agents.length,jobs.length];`);
+      return script(startFleet({ root, count, readers, jobs, progress: PROGRESS, expectedLines }, 6));
     }
     must(!last.isError, text.slice(0, 300));
     if (turns === 2) {
@@ -202,14 +178,7 @@ export function workload({ heapMiB, ...options }: Options): Scenario {
       const stop=await tools.stop({id:jobs[0].id});
       const cancelled=await tools.wait({completionOf:stop.id});
       if(cancelled.results[0].reason!=='cancelled') throw Error('not stopped');
-      const deliver=async i=>{
-        const ops=[];
-        if(i<agents.length)ops.push(tools.send({to:agents[i].id,input:'answer-'+i}));
-        if(i&&i<jobs.length)ops.push(tools.send({to:jobs[i].id,input:null}));
-        await Promise.all(ops);
-      };
-      await Promise.all(Array.from({length:Math.max(agents.length,jobs.length)},(_,i)=>deliver(i)));
-      const {results}=await tools.wait({completionOf:[...agents,...jobs].map(t=>t.id)});
+      ${answerAndCollect(6)}
       if(!agents.every(({id},i)=>results[i].id===id && results[i].state==='completed' && results[i].result==='checked-'+i))
         throw Error('agent result');
       const logs=results.slice(agents.length+1), lines=${expectedLines};

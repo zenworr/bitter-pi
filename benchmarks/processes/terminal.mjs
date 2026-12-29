@@ -1,7 +1,7 @@
 // Loaded into a real interactive Pi by terminal.py. No tool implementations or
 // queues are replaced. Only the provider and the workload barriers are scripted.
-import { createConnection, createServer } from 'node:net';
-import { once } from 'node:events';
+import { answerAndCollect, sendSensors, startFleet } from '../../extcheck/lib/fleet.mjs';
+import { createServer } from 'node:net';
 import { createInterface } from 'node:readline';
 import { appendFileSync, closeSync, existsSync, openSync, readSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import {
@@ -199,11 +199,7 @@ export default function probe(pi) {
               const session = rows.find(r => r.kind === 'session' && r.id === root);
               const path = realpathSync(session.socket);
               check(session.state === 'working' && path.startsWith(realpathSync(process.env.TMPDIR) + '/'), 'session socket');
-              await Promise.all(Array.from({ length: jobs }, async (_, j) => {
-                const client = createConnection(path);
-                client.end(JSON.stringify({ from: 'sensor-' + j, input: 'révision-' + j }) + '\n');
-                await once(client, 'close');
-              }));
+              await sendSensors(path, jobs);
             }
           }
           if (last.toolName === 'bash') check(text.trim() === (i ? 'verified' : 'MATCH-HISTORY-PROBE\nREPORT-LINE-104'),
@@ -224,28 +220,7 @@ export default function probe(pi) {
           emit('work', { declarations, indirect: indirect(), ...usage() });
           check(prompt.startsWith('You are a coding agent running inside Pi.') && prompt.includes('<bitter_pi>') &&
             prompt.includes('Subagents are separate') && prompt.includes('Bash commands or JavaScript programs'), 'System prompt');
-          // The JavaScript job audits the complete on-disk logs, not the
-          // foreground wait result. Include the pipe marker in every check.
-          const audit = `
-            await tools.send({to:'${root}',input:'running'});
-            const paths=JSON.parse((await tools.wait({messageFrom:'${root}'})).message.input);
-            const lines=${expectedLines};
-            await Promise.all(paths.map(async (path,i)=>{
-              if ((await tools.read({path}))!==lines+'pipe-'+(i+1)+':progress') throw Error('bad log '+i);
-            }));
-            return 'verified:'+paths.length;`;
-          return script(`
-          const program = await tools.job_run({code:${JSON.stringify(audit)}});
-          store('program',program);
-          const agents = await Promise.all(Array.from({length:${count}},(_,i)=>tools.agent_run({
-            prompt:'task-'+i,description:'Check '+i,subagent_type:'reader',inherit_context:i<${readers},notify:false})));
-          agents.forEach(({id},i)=>store('task-'+i,{id,label:'Révision '+i}));
-          const jobs = await Promise.all(Array.from({length:${jobs}},(_,i)=>tools.job_run({
-            command:'read -r marker; for ((n=0;n<${progress};n++)); do echo sample $n: checked; done; printf "pipe-'+i+'%s" "$marker"; exec cat',
-            stdin:true})));
-          store('agents',agents); store('jobs',jobs);
-          if((await tools.wait({messageFrom:program.id})).message?.input!=='running') throw Error('JS job did not start');
-          return [agents.length,jobs.length];`);
+          return script(startFleet({ root, count, readers, jobs, progress, expectedLines }, 10));
         }
         check(!last.isError, text.slice(0, 300));
         if (phase === 2) {
@@ -296,14 +271,7 @@ export default function probe(pi) {
           const stop=await tools.stop({id:jobs[0].id});
           const cancelled=await tools.wait({completionOf:stop.id});
           if(cancelled.results[0].reason!=='cancelled') throw Error('not stopped');
-          const deliver=async i=>{
-            const ops=[];
-            if(i<agents.length)ops.push(tools.send({to:agents[i].id,input:'answer-'+i}));
-            if(i&&i<jobs.length)ops.push(tools.send({to:jobs[i].id,input:null}));
-            await Promise.all(ops);
-          };
-          await Promise.all(Array.from({length:Math.max(agents.length,jobs.length)},(_,i)=>deliver(i)));
-          const {results}=await tools.wait({completionOf:[...agents,...jobs].map(t=>t.id)});
+          ${answerAndCollect(10)}
           if(!agents.every(({id},i)=>results[i].id===id && results[i].state==='completed' && results[i].result==='checked-'+i))
             throw Error('agent result');
           const logs=results.slice(agents.length+1), lines=${expectedLines};
