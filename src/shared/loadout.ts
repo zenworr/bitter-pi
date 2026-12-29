@@ -24,8 +24,8 @@ export function exportsBranch(tool: ToolInfo | undefined): boolean {
 }
 
 const hints = {
-  browser: 'tools.browser (CDP)',
-  computer: "tools.computer (desktop; describeTool('computer'); image(shot) for captures)",
+  browser: "tools.browser (Chromium tabs and CDP): api('browser')",
+  computer: "tools.computer (desktop and native apps): api('computer')",
 };
 
 // Let Pi select the tools. Hide only the duplicate declaration, not the tool.

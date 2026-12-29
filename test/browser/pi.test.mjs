@@ -139,27 +139,31 @@ for (const [mode, flags, change] of [
     assert(results.flatMap((r) => r.content).some((b) => b.type === 'image' && b.data === '/9j/2Q=='));
     assert.equal(requests[0].params.returnByValue, true);
     assert(!JSON.stringify(messages).includes('intermediate'));
+    const firstReply = JSON.parse(results[0].content.at(-1).text);
+    const [docs, schema] = mode === 'nested' ? firstReply : [JSON.stringify(toolsAdded.find(tool => tool.name === 'browser')), firstReply];
+    for (const key of ['schema', 'debugger.getTargets', 'tabId', 'targetId', 'tabs.query', 'positional array', 'CDP takes an object', 'does not cancel']) {
+      assert(docs.includes(key), key);
+    }
+    const reference = resolve(root, 'src/browser/reference');
+    assert.deepEqual(schema, {
+      browser: `${reference}/browser_protocol.json`,
+      javascript: `${reference}/js_protocol.json`,
+      extensions: `${reference}/chrome.d.ts`,
+      socket: path,
+    });
+    for (const [file, domain] of [
+      [schema.browser, 'Page'],
+      [schema.javascript, 'Runtime'],
+    ]) {
+      assert(JSON.parse(readFileSync(file)).domains.some((d) => d.domain === domain));
+    }
+    assert.match(readFileSync(schema.extensions, 'utf8'), /namespace tabs/);
     if (mode === 'nested') {
       assert.deepEqual(requests[3].params, [{ active: false }]);
-      assert.deepEqual(JSON.parse(results[0].content.at(-1).text), [
-        true, 7, 5000, 42, 'No reply within 50 ms. The command may still be running.', 'No such tab',
+      assert.deepEqual(firstReply.slice(2), [
+        7, 5000, 42, 'No reply within 50 ms. The command may still be running.', 'No such tab',
       ]);
     } else {
-      const schema = JSON.parse(results[0].content[0].text);
-      const reference = resolve(root, 'src/browser/reference');
-      assert.deepEqual(schema, {
-        browser: `${reference}/browser_protocol.json`,
-        javascript: `${reference}/js_protocol.json`,
-        extensions: `${reference}/chrome.d.ts`,
-        socket: path,
-      });
-      for (const [file, domain] of [
-        [schema.browser, 'Page'],
-        [schema.javascript, 'Runtime'],
-      ]) {
-        assert(JSON.parse(readFileSync(file)).domains.some((d) => d.domain === domain));
-      }
-      assert.match(readFileSync(schema.extensions, 'utf8'), /namespace tabs/);
       const files = JSON.parse(readFileSync(`${cwd}/files.json`));
       const [tree, tab, first, second] = results.slice(2, 6).map((r) => JSON.parse(r.content[0].text).path);
       assert.equal(JSON.parse(files[tree]).nodes.length, 5000);

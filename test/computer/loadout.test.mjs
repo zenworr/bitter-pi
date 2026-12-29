@@ -17,8 +17,8 @@ function hints(registered, active = registered.map(t => t.name), mode) {
 const code = { ...tool('codemode'), exposure: 'model-only',
   parameters: { type: 'object', properties: { code: { type: 'string' } }, required: ['code'] } };
 const browser = tool('browser'), computer = tool('computer');
-const cdp = 'tools.browser (CDP)';
-const desktop = "tools.computer (desktop; describeTool('computer'); image(shot) for captures)";
+const cdp = "tools.browser (Chromium tabs and CDP): api('browser')";
+const desktop = "tools.computer (desktop and native apps): api('computer')";
 
 test('Code Mode hints name exactly the active Bitter tools, whichever hook runs last', () => {
   assert.deepEqual(hints([code, browser, computer]), [[cdp, desktop], [cdp, desktop]]);

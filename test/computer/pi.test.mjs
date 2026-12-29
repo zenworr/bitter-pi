@@ -84,21 +84,29 @@ for (const [mode, flags] of [
   assert(used[0].sessionId);
   assert.deepEqual(Object.keys(used[0]).sort(), ['action', 'outcome', 'sessionId']);
   const events = used.map(e => `${e.action} ${e.outcome}`);
+  const firstReply = JSON.parse(results[0].content.at(-1).text);
+  const [docs, schema] = mode === 'nested' ? firstReply : [[JSON.stringify(toolsAdded.find(tool => tool.name === 'computer'))], firstReply];
+  assert.equal(docs.length, mode === 'nested' ? 2 : 1);
+  for (const doc of docs) {
+    for (const key of ['schema', 'protocol', 'capabilities', 'capture.sources', 'view.pixels', 'submitted', 'timeoutMs']) assert(doc.includes(key), key);
+  }
+  const reference = resolve(root, 'src/computer/reference');
+  assert.deepEqual(schema, { protocol: `${reference}/protocol.md`, accessibility: { 'at-spi2': `${reference}/atspi`, ax: `${reference}/ax.md` }, socket: path });
+  const protocol = readFileSync(schema.protocol, 'utf8');
+  for (const key of ['## capture', '## input', '### Platform codes', 'atspi.tree', 'ax.tree']) assert(protocol.includes(key), key);
   if (mode === 'nested') {
     // Browser and Computer each add their own line.
     assert.match(toolsAdded.find(tool => tool.name === 'codemode').description, /tools\.browser[^]*tools\.computer/);
-    assert.deepEqual(JSON.parse(results[0].content.at(-1).text),
-      [true, 5000, 1, 'Index out of range {"name":"org.example.Error"}']);
+    assert.deepEqual(firstReply.slice(2),
+      [5000, 1, 'Index out of range {"name":"org.example.Error"}']);
     assert.deepEqual(requests.find(r => r.method === 'input').params.view, view);
     assert.equal(connections.length, 2);
-    assert.deepEqual(events.sort(), ['accessibility error', 'accessibility ok', 'capture ok', 'input ok']);
+    assert.deepEqual(events.sort(), ['accessibility error', 'accessibility ok', 'capture ok', 'input ok', 'schema ok']);
     return;
   }
   assert.equal(connections.length, 1);
   assert.deepEqual(events, ['schema ok', 'capture ok', 'capture ok', 'accessibility ok', 'subscribe ok']);
-  const [schema, shot, saved, tree, subscription] = results.map(r => JSON.parse(r.content.at(-1).text));
-  const reference = resolve(root, 'src/computer/reference');
-  assert.deepEqual(schema, { protocol: `${reference}/protocol.md`, accessibility: { 'at-spi2': `${reference}/atspi`, ax: `${reference}/ax.md` }, socket: path });
+  const [, shot, saved, tree, subscription] = results.map(r => JSON.parse(r.content.at(-1).text));
   assert.deepEqual(shot, { view });
   assert.deepEqual(saved.view, view);
   assert.equal(files[saved.path], PNG);
@@ -542,8 +550,9 @@ test('coordinates from a preview Pi resized reach the edge of the original view'
   assert.deepEqual(sent, original);
   // The helpers accept 0 to W - 1 and 0 to H - 1.
   assert(x > W - 2 && x <= W - 1 && y > H - 2 && y <= H - 1, `${x}, ${y}`);
-  assert.match(agent.agent.state.tools.find(tool => tool.name === 'computer').description,
-    /absolute moves require the capture's view; x\/y are zero-based in view\.pixels, not a resized preview\./);
+  const { params } = agent.agent.state.tools.find(tool => tool.name === 'computer').parameters.properties;
+  assert.match(params.description, /absolute moves require the capture’s view alongside events/i);
+  assert.match(params.description, /zero-based in view\.pixels, not a resized preview/);
 });
 
 for (const stage of ['abort', 'settlement', 'next run'])

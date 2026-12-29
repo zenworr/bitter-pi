@@ -24,6 +24,7 @@ export default function (pi) {
   const shot = { method: 'Page.captureScreenshot', tabId: 7, params: { format: 'jpeg' } };
   const code = `
     const apiDoc = await api('browser');
+    const schema = await tools.browser({method:'schema'});
     const [value, tree] = await Promise.all([
       tools.browser(${JSON.stringify(js)}), tools.browser(${JSON.stringify(tree)})
     ]);
@@ -32,7 +33,7 @@ export default function (pi) {
     const tab = await tools.browser({method:'tabs.create',params:[{active:false}]});
     const error = await failure({method:'tabs.get', params:[404]});
     image(await tools.browser(${JSON.stringify(shot)}));
-    return [JSON.stringify(apiDoc).includes('tabId'), value.result.value.length, tree.nodes.length, tab.id, timeout, error];`;
+    return [apiDoc, schema, value.result.value.length, tree.nodes.length, tab.id, timeout, error];`;
   const steps = {
     direct: [
       { method: 'schema' },
