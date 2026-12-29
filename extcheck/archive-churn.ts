@@ -1,7 +1,7 @@
 import { archiveChurn } from './lib/archive-churn.ts';
 
 export default archiveChurn({
-  sizes: [100, 1500],
+  sizes: [500, 1500],
   limits: {
     'first export ms': { max: 1200, why: 'read all saved sessions once, including tool output' },
     'unchanged export ms': { max: 300, why: 'the other profile can reuse the same snapshot' },
