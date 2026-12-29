@@ -1,5 +1,12 @@
 export default [
   {
+    breaks: 'a profile edit takes effect silently after the caller saw the old entry',
+    file: 'src/agents/controls.ts',
+    from: '!shown.includes(entry)',
+    to: 'false',
+    expect: /queued launch did not report the edited profile entry/,
+  },
+  {
     breaks: 'the launch receipt implies that queued work has already started',
     file: 'src/shared/cards.cjs',
     from: "queued && 'queued at launch'",

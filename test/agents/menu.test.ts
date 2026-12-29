@@ -525,12 +525,12 @@ describe('/agents', () => {
 
   it('shows isolation overrides without changing what the profile contains', async () => {
     const profile = { name: 'reviewer', description: 'Check work', extensions: true, skills: true,
-      isolated: true, allowedSubagents: ['worker'], prompt: 'private' };
+      isolated: true, tools: [], allowedSubagents: ['worker'], prompt: 'private' };
     const { text, key, done } = setup([], [profile]);
     key(tab, enter);
     expect(text()).toContain('Files are still shared.');
     expect(text()).toMatch(/extensions +off \(isolated\)\nskills +off \(isolated\)/);
-    expect(text()).not.toMatch(/private|\[worker\]/);
+    expect(text()).not.toMatch(/private|\[worker\]|Extensions can add tools/);
     expect(profile.extensions && profile.skills).toBe(true);
     key(esc, esc);
     await done;
@@ -539,8 +539,8 @@ describe('/agents', () => {
   it('shows profile fields with their YAML names and values', async () => {
     const { text, key, done } = setup([], [{ name: 'worker', description: 'Work', prompt: '', promptMode: 'append',
       inheritContext: false, persistSession: true, tools: ['read', 'bash'], disallowedTools: ['wait'], allowedSubagents: [] }]);
-    key(tab, enter);
-    expect(text()).toMatch(/prompt_mode +append\ninherit_context\nfalse\npersist_session\ntrue\ntools +\[read, bash\]\ndisallowed_tools\n\[wait\]\nallowed_subagents\n\[\]/);
+    key(tab, enter, down);
+    expect(text()).toMatch(/prompt_mode +append\ninherit_context\nfalse\npersist_session\ntrue\ntools \(built-in\)\n\[read, bash\]\nExtensions can add tools beyond this list\.\ndisallowed_tools\n\[wait\]\nallowed_subagents\n\[\]/);
     key(esc, esc);
     await done;
   });

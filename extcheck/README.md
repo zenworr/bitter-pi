@@ -44,7 +44,7 @@ The standard check doesn’t run Bitter Pi’s commands. Its “Not tested” li
 | `nested-steering` | Redirect Pi during a timed Code Mode inbox wait. Preserve earlier results, interrupt consecutive waits, leave targeted waits and polls alone and receive the correction once. |
 | `steering` | Check the wait wording for a sender, a timeout and one, any or all results. Press Enter to interrupt the wait. The next request must receive the correction before the jobs can finish, and the same jobs must return their results. |
 | `menu-stop` | Stop a job and a worker from the terminal while the caller waits, then again with an idle caller. Check who stopped the task, one requested notice and a result that’s still available by ID. |
-| `roles` | Follow named agents from launch through queue, narrow panel, `/agents`, message receipt, branch change and resume. Check which features an isolated profile actually loads. |
+| `roles` | Check an edited profile at acceptance. Follow named agents from launch through queue, narrow panel, `/agents`, message receipt, branch change and resume. Check which features an isolated profile actually loads. |
 | `receipts` | Click identical-looking results received by `wait` and by notification. Open and close them separately, resize, then use Ctrl+O for both. Match a job without a label to its short ID. |
 | `messages` | Compare automatic messages and replies to a wait. Check the sender, previews, grouped failures, narrow summaries and where to inspect a shortened result. |
 | `details` | Expand session, export and capacity details. Distinguish long job labels before stopping one and verify the reason afterward. |

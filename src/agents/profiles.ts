@@ -119,7 +119,7 @@ export function choose(ctx: Context, p: Profile, requested?: string, resume?: Pi
   return found;
 }
 
-export function roster(profiles: Profile[]): string {
+export function roster(profiles: Profile[]) {
   return profiles.filter(p => p.enabled !== false).map(p => {
     const tools = (p.tools ?? builtins).filter(t => !p.disallowedTools?.includes(t));
     const names = builtins.every(t => tools.includes(t)) && !tools.includes('powershell') ? '*' : tools.join(',') || 'none';
@@ -132,5 +132,5 @@ export function roster(profiles: Profile[]): string {
       .filter(([, value]) => value !== undefined).map(([key, value]) => `${key}=${value}`);
     if (pins.length) parts.push(`pinned: ${pins.join(', ')}`);
     return `- ${p.name}: ${p.description} (${parts.join('; ')})`;
-  }).join('\n');
+  });
 }

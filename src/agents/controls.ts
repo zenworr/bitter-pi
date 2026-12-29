@@ -12,10 +12,6 @@ import { isLive } from './records.ts';
 const field = (description: string) => Type.String({ description });
 const bool = (description: string) => Type.Optional(Type.Boolean({ description }));
 function description(app: Agents, owner?: Owner) {
-  const allowed = owner?.lineage.allowedSubagents;
-  const profiles = [...app.registry.values()].filter(
-    p => !allowed || allowed === 'all' || allowed.some(n => n.toLowerCase() === p.name.toLowerCase())
-  );
   const { maxConcurrent, maxSubagentDepth } = app.settings;
   const depth = maxSubagentDepth === null ? 'No depth limit (maxDepth: null). Profiles can restrict delegation.'
     : maxSubagentDepth <= 1 ? 'Only the main agent can delegate.'
@@ -23,8 +19,8 @@ function description(app: Agents, owner?: Owner) {
   const queue = owner?.lineage.depth ? 'Nested launches do not queue.' : 'Your excess launches queue. Nested launches do not.';
   return `Start or resume a subagent. ${maxConcurrent} shared subagent slot${maxConcurrent === 1 ? '' : 's'}; waiting agents keep theirs. ${depth} ${queue} ` +
     'Returns immediately with id, invocation, state (running or queued), freeSlots after acceptance, slotLimit, worker depth and maxDepth. ' +
-    'Resumes keep the ID and increment invocation. On error, unread mail waits for resume. Surviving children keep working; you can inspect or stop them until their parent resumes. Pinned profile settings take precedence. Only profiles marked "inherits instructions" receive your project instructions.' +
-    `${owner?.program ? ' Queued and running subagents stop when this program ends.' : ''}\n${roster(profiles)}`;
+    'Resumes keep the ID and increment invocation. On error, unread mail waits for resume. Surviving children keep working; you can inspect or stop them until their parent resumes. Profiles are read at launch. Pins take precedence. Extensions can add tools. Only profiles marked "inherits instructions" receive your project instructions.' +
+    `${owner?.program ? ' Queued and running subagents stop when this program ends.' : ''}`;
 }
 
 // A child keeps its tool definitions across live resumes, not its old invocation.
@@ -57,13 +53,18 @@ export function agentHistory(pi: ExtensionAPI, ctx: ExtensionContext, app: Agent
   });
 }
 export function launch(app: Agents, initial?: Owner): ToolDefinition {
+  const allowed = initial?.lineage.allowedSubagents;
+  const shown = roster([...app.registry.values()].filter(
+    p => !allowed || allowed === 'all' || allowed.some(n => n.toLowerCase() === p.name.toLowerCase())
+  ));
   return defineTool({
     ...(!initial && processCard('agent_run')),
     name: 'agent_run',
     label: 'Run agent',
-    description: description(app, initial),
+    description: [description(app, initial), ...shown].join('\n'),
     outputSchema: Type.Object({
       id: Type.String(), invocation: Type.Integer(), state: Type.Union([Type.Literal('running'), Type.Literal('queued')]),
+      profileUpdate: Type.Optional(field('Current profile entry if it differs from the list above.')),
       freeSlots: Type.Integer(), slotLimit: Type.Integer(), depth: Type.Integer(), maxDepth: Type.Union([Type.Integer(), Type.Null()]),
     }),
     parameters: ours(Type.Object(
@@ -100,7 +101,10 @@ export function launch(app: Agents, initial?: Owner): ToolDefinition {
       const j = app.spawn(ctx, args as Args, current(app, initial));
       // A synchronous start listener can already have changed status to stopped.
       const state = j.startedAt === undefined ? 'queued' : 'running';
-      const structuredContent = { id: j.id, invocation: j.invocation, state, ...app.capacity(j.lineage) };
+      // Compare only what we advertised. Never echo the profile body or claim a model has answered.
+      const [entry] = roster([j.profile]);
+      const structuredContent = { id: j.id, invocation: j.invocation, state, ...app.capacity(j.lineage),
+        ...(!shown.includes(entry) && { profileUpdate: entry }) };
       // Resumes need not supply either label. Keep the resolved identity for display and replay only.
       const details = { name: j.handle?.slice(0, 256), profile: j.type.slice(0, 256) };
       return { content: [{ type: 'text', text: JSON.stringify(structuredContent) }], details, structuredContent };

@@ -112,7 +112,9 @@ function details(ctx: Context, item: Item | undefined, settings: Settings, width
     if (item.isolated) rows.push(theme.fg('muted', 'No delegation or peer messages. Files are still shared.'));
     for (const [k, v] of Object.entries(fields)) {
       const off = item.isolated && (k === 'extensions' || k === 'skills' || (k === 'allowedSubagents' && v != null));
-      field(k.replace(/[A-Z]/g, c => '_' + c.toLowerCase()), off ? 'off (isolated)' : v);
+      field(k === 'tools' ? 'tools (built-in)' : k.replace(/[A-Z]/g, c => '_' + c.toLowerCase()), off ? 'off (isolated)' : v);
+      if (k === 'tools' && item.tools && !item.isolated && item.extensions !== false)
+        rows.push(theme.fg('muted', 'Extensions can add tools beyond this list.'));
     }
   } else {
     const j = item;

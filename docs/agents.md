@@ -132,7 +132,7 @@ Pi loads profiles in this order. The last definition of a name wins, even if itâ
 2. `.agents/agents/` in trusted projects
 3. `.pi/agents/` in trusted projects
 
-An unknown field disables the profile. Set `enabled: false` to disable one explicitly. Profile edits apply to new launches. Run `/reload` after active agents and jobs finish to refresh the profile list Pi sees or apply settings changes.
+An unknown field disables the profile. Set `enabled: false` to disable one explicitly. Profile edits apply to new launches. If the profile entry differs from the one listed by `agent_run`, the receipt includes the updated entry as `profileUpdate`. It describes the profile, not the final tool selection or the model that responded. Run `/reload` after active agents and jobs finish to refresh the profile list Pi sees or apply settings changes.
 
 ### Model selection
 

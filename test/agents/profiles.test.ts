@@ -116,7 +116,7 @@ describe('profile discovery and dispatch', () => {
     const registry = load();
     expect([...registry.keys()]).toEqual(['general-purpose']);
     const general = select(registry, ' GENERAL-PURPOSE ');
-    expect(roster([general])).toContain('inherits instructions');
+    expect(roster([general])[0]).toContain('inherits instructions');
     expect(general).toMatchObject({ name: 'general-purpose', allowedSubagents: 'all', promptMode: 'append' });
     expect(general.tools).toBeUndefined();
     expect(general.model).toBeUndefined();
@@ -148,7 +148,7 @@ describe('profile discovery and dispatch', () => {
     expect(() => select(registry, 'AUDIT')).toThrow('Unknown or disabled');
     expect(() => select(registry, 'missing')).toThrow('Enabled profiles: Audit, audit');
     expect(() => select(registry, 'general-purpose')).toThrow('disabled');
-    expect(roster([...registry.values()])).not.toContain('general-purpose');
+    expect(roster([...registry.values()]).join('\n')).not.toContain('general-purpose');
     agent('enabled: true', 'general-purpose');
     expect(select(load(), 'general-purpose').allowedSubagents).toBeUndefined();
   });
@@ -219,7 +219,7 @@ isolated: false`);
       expect(warn).toHaveBeenCalledWith(expect.stringContaining(broken));
       expect(() => select(registry, 'review')).toThrow('Enabled profiles: plan');
       expect(select(registry, 'plan').description).toBe('local');
-      expect(roster([...registry.values()])).not.toContain('review');
+      expect(roster([...registry.values()]).join('\n')).not.toContain('review');
     });
 });
 
@@ -233,8 +233,8 @@ disallowed_tools: [write]`);
     const profile = load().get('audit')!;
     expect(profile.model).toEqual(ids);
     const suffix = '(built-ins: read; exact models (default first): local/org/fast | local/other:free)';
-    expect(roster([profile])).toBe(`- audit: Check. Report. ${suffix}`);
-    expect(roster([{ ...audit, model: ids[1], thinking: 'max', inheritContext: false, isolated: true }]))
+    expect(roster([profile])[0]).toBe(`- audit: Check. Report. ${suffix}`);
+    expect(roster([{ ...audit, model: ids[1], thinking: 'max', inheritContext: false, isolated: true }])[0])
       .toBe('- audit: Check. Report. (built-ins: *; extensions: off; pinned: model=local/other:free, thinking=max, inherit_context=false, isolated=true)');
   });
 

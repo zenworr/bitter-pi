@@ -1,3 +1,4 @@
+import { writeFileSync } from 'node:fs';
 import { contentText } from '@earendil-works/pi-ai';
 import type { Scenario } from 'pi-extcheck';
 import { latest } from './lib/turn.ts';
@@ -30,9 +31,15 @@ export default {
     if (text === 'Collect') return t.call('wait', { completionOf: [worker, reviewer] });
     if (text === 'Recheck') return t.call('agent_run', { resume: worker, description: 'Second pass', prompt: 'Recheck', notify: false });
     if (last.toolName === 'agent_run') {
-      const { id, invocation } = JSON.parse(text);
+      const { id, invocation, profileUpdate } = JSON.parse(text);
       if (invocation === 2) return t.call('wait', { completionOf: id });
-      if (!worker) { worker = id; return 'Backend launched'; }
+      if (!worker) {
+        t.check(!profileUpdate, 'unchanged profile reported as edited');
+        worker = id;
+        return 'Backend launched';
+      }
+      t.check(profileUpdate?.includes('built-ins: read; extensions: off') && !profileUpdate.includes('Review the design.'),
+        'queued launch did not report the edited profile entry');
       reviewer = id;
       return 'Review requested';
     }
@@ -42,6 +49,7 @@ export default {
   async run(t) {
     await t.prompt('Start');
     await t.arrived('review');
+    writeFileSync(`${t.home}/agent/agents/advisor.md`, '---\ndescription: Design review\ntools: read\nisolated: true\n---\nReview the design.');
     await t.prompt('Add review');
     await t.resize({ columns: 92, rows: 38 });
     const chat = (await t.screen()).text;
@@ -64,7 +72,7 @@ export default {
     await t.press('tab', { shows: /Design review/ });
     await t.press('enter', { shows: /Start agent/ });
     const profile = (await t.screen()).text;
-    t.check(/extensions +off \(isolated\)/.test(profile) && /skills +off \(isolated\)/.test(profile) && profile.includes('Files are still shared'),
+    t.check(profile.includes('tools (built-in)') && /extensions +off \(isolated\)/.test(profile) && /skills +off \(isolated\)/.test(profile) && profile.includes('Files are still shared'),
       'profile obscured isolated settings');
     await t.press('escape', { gone: /Start agent/ });
     await t.press('escape', { gone: /Runs +Profiles +Settings/ });
