@@ -294,6 +294,53 @@ test('a reply racing with cancellation leaves no files', async t => {
   }
 });
 
+test('a subscription error keeps the original evidence and its live log without replay', async t => {
+  const event = { method: 'ax.event', params: { notification: 'a', ref: 'a:1' } };
+  const fields = { code: -25204, notifications: ['a'], errors: { b: 'kAXErrorCannotComplete (-25204)' },
+    unconfirmed: ['b'], notAttempted: ['c'] };
+  const { call, requests, hooks, used } = await client(t, ({ id, params }, { send, reply }) => {
+    send(event);
+    if (params.notifications.includes('b')) send({ id, error: { message: 'AX deadline', ...fields } });
+    else reply({ notifications: params.notifications });
+  });
+  const subscribe = notifications => call('ax.subscribe', { params: { ref: 'a:1', notifications } });
+  let path;
+  await assert.rejects(subscribe(['a', 'b', 'c']), e => {
+    const [message, file] = e.message.split('\nEvent log: ');
+    assert.equal(message, 'AX deadline ' + JSON.stringify(fields));
+    path = file;
+    assert.deepEqual(JSON.parse(readFileSync(path)), event);
+    return true;
+  });
+  assert.equal((await subscribe(['c'])).path, path);
+  assert.deepEqual(requests.map(r => [r.connection, r.params.notifications]), [[0, ['a', 'b', 'c']], [0, ['c']]]);
+  assert.deepEqual(used, ['subscribe error', 'subscribe ok']);
+  assert.equal(readFileSync(path, 'utf8'), (JSON.stringify(event) + '\n').repeat(2));
+  hooks.agent_settled();
+  assert(!existsSync(path));
+});
+
+test('a subscription timeout exposes later events but a run abort leaves no path', async t => {
+  let late;
+  const { call, run, used } = await client(t, ({ method }, { send, reply }) => {
+    if (method === 'ping') { late(); reply('connected'); }
+    else if (!late) late = () => send(focused);
+    else run.abort();
+  });
+  let path;
+  await assert.rejects(call('atspi.subscribe', { timeoutMs: 50 }), e => {
+    assert.equal(e.name, 'TimeoutError');
+    assert.match(e.message, /may still take effect/);
+    path = e.message.split('\nEvent log: ')[1];
+    return true;
+  });
+  await call('ping');
+  assert.deepEqual(JSON.parse(readFileSync(path)), focused);
+  await assert.rejects(call('atspi.subscribe'), e => !e.message.includes(path));
+  assert(!existsSync(path));
+  assert.deepEqual(used, ['subscribe timeout', 'ping ok', 'subscribe cancelled']);
+});
+
 test('fragmented UTF-8 events stay in order and a break is recorded', async t => {
   const event = { method: 'atspi.event', params: { event: 'object:text-changed:insert', data: '🌐雪' } };
   let socket;
@@ -586,7 +633,7 @@ for (const pending of [false, true])
       restore();
     }
     await call('input');
-    await assert.rejects(call('atspi.subscribe'), /Subscription not sent.*ENOSPC/);
+    await assert.rejects(call('atspi.subscribe'), e => /Subscription not sent.*ENOSPC/.test(e.message) && e.message.endsWith(first.path));
     const next = await call('atspi.subscribe');
     assert.notEqual(first.path, next.path);
     for (const { path } of [first, next]) assert.deepEqual(JSON.parse(readFileSync(path)), focused);
@@ -610,13 +657,15 @@ test('concurrent subscription replies share their failed log; a pending action r
   const replies = [];
   const { call } = await client(t, ({ method, id }, { socket }) => {
     if (method === 'atspi.subscribe') replies.push({ id, result: { events: [] } });
+    else if (method === 'ax.subscribe') replies.push({ id, error: { message: 'AX failed', code: -25200 } });
     else socket.write([...replies, focused].map(row => JSON.stringify(row) + '\n').join(''));
   });
   const restore = failEventWrites(t);
   try {
     await Promise.all([
-      assert.rejects(call('atspi.subscribe'), /event log is incomplete.*ENOSPC/),
-      assert.rejects(call('atspi.subscribe'), /event log is incomplete.*ENOSPC/),
+      assert.rejects(call('atspi.subscribe'), /Subscription reply: {"events":\[\]}\n.*event log is incomplete.*ENOSPC.*\nEvent log:/),
+      assert.rejects(call('atspi.subscribe'), /Subscription reply: {"events":\[\]}\n.*event log is incomplete.*ENOSPC.*\nEvent log:/),
+      assert.rejects(call('ax.subscribe'), /AX failed {"code":-25200}\n.*event log is incomplete.*ENOSPC.*\nEvent log:/),
       assert.rejects(call('org.a11y.atspi.Action.DoAction'), /Requests may have taken effect.*ENOSPC/),
     ]);
   } finally { restore(); }

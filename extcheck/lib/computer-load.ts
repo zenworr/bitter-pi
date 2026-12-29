@@ -116,8 +116,18 @@ export function computerLoad({ load, ...options }: Options): Scenario {
     if (turn === 4) return script(`
       await ${computer({ method: 'atspi.subscribe', params: { app: ':1.8', events: focus } })};
       await Promise.all([${computer({ method: 'atspi.watch', timeoutMs: 0 })}, ${computer({ method: 'input', timeoutMs: 0, params: { events: [{ type: 'text', text: 'stall-cancel' }] } })}]);`, { mayFail: true });
-    if (turn === 5) return script(`return {status: await ${computer({ method: 'ping' })}}`);
-    t.check(value(messages).status === 'connected', 'connected after cancelling');
+    if (turn === 5) return script(`
+      const status = await ${computer({ method: 'ping' })};
+      const failed = await ${computer({ method: 'atspi.subscribe', params: {
+        app: ':1.9', events: [...focus, 'object:text-changed', 'object:property-change'],
+      } })}.then(() => 'answered', e => e.message);
+      return {status, failed};`);
+    const { status, failed } = value(messages);
+    t.check(status === 'connected', 'connected after cancelling');
+    const [error, file] = failed.split('\nEvent log: ');
+    t.check(error === 'Registry timeout {"timedOut":true,"events":["object:state-changed:focused"],"unconfirmed":"object:text-changed","handlerInstalled":true,"notAttempted":["object:property-change"]}',
+      'partial subscription keeps the registration error');
+    t.check(!!file && await peer.ask('events', { file, app: ':1.9' }) === true, 'partial subscription exposes the recorded event');
     return t.reply('Back.');
   }
 

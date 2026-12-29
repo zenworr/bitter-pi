@@ -1,5 +1,5 @@
 import { addAbortListener } from 'node:events';
-import { closeSync, openSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, openSync, rmSync, writeFileSync } from 'node:fs';
 import { createConnection, type Socket } from 'node:net';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -186,14 +186,17 @@ export default function computer(pi: ExtensionAPI) {
       throw events.error;
     }
   }
+  function eventLog(log: { path: string }) {
+    return existsSync(log.path) ? `\nEvent log: ${log.path}` : '';
+  }
   function subscription() {
     // Unsolicited events can fail with no caller waiting. Report the gap before
     // accepting another subscription; never append across it without a marker.
     if (events?.error) {
-      const { fd, error } = events;
+      const log = events, error = events.error;
       events = undefined;
-      closeSync(fd);
-      throw Error('Subscription not sent. ' + error.message);
+      closeSync(log.fd);
+      throw Error('Subscription not sent. ' + error.message + eventLog(log));
     }
     if (!events) {
       const path = temp(`events-${++sequence}.jsonl`);
@@ -331,14 +334,14 @@ export default function computer(pi: ExtensionAPI) {
       function output(value: JsonValue, text?: string) {
         return { content: nested ? [] : [{ type: 'text' as const, text: text ?? JSON.stringify(value) }], details: {}, structuredContent: value };
       }
-      let outcome = 'ok';
+      let outcome = 'ok', log: typeof events;
       try {
         signal?.throwIfAborted();
         // A nested tool can supply a fresh signal or wait in another tool_call hook.
         // Bare SDK definition calls have no tool_call; disposal still invalidates their replies.
         if (call && (!started.signal || started.signal.aborted || started !== run)) throw Error('The agent’s run ended. Request not sent.');
         if (method === 'cancel') throw Error('cancel is reserved for internal use.');
-        const log = subscribes(method) ? subscription() : undefined;
+        if (subscribes(method)) log = subscription();
         const result = method === 'schema' ? schema : await send(ctx, method, params, timeoutMs ?? 30000, signal);
         // Cleanup can run between the reply and this continuation. Don't create files after it.
         if (run !== started) throw Error(runEnded);
@@ -353,7 +356,7 @@ export default function computer(pi: ExtensionAPI) {
             details: {}, structuredContent: { ...image, view } };
         }
         if (log) {
-          if (log.error) throw log.error;
+          if (log.error) throw Error(`Subscription reply: ${JSON.stringify(result)}`);
           return output({ ...result as object, path: log.path });
         }
         if (nested && !file) return output(result);
@@ -369,6 +372,13 @@ export default function computer(pi: ExtensionAPI) {
         return output({ path: save(`${++sequence}.json`, text) });
       } catch (e) {
         outcome = signal?.aborted || started.signal?.aborted ? 'cancelled' : e instanceof DOMException && e.name === 'TimeoutError' ? 'timeout' : 'error';
+        // A failed registration can still emit events. Don't mutate a disconnect error shared by other calls.
+        if (log && e instanceof Error) {
+          const gap = log.error && e !== log.error ? `\n${log.error.message}` : '';
+          const message = e.message + gap + eventLog(log);
+          if (e instanceof DOMException) throw new DOMException(message, e.name);
+          throw Object.assign(Error(message, { cause: e }), { name: e.name });
+        }
         throw e;
       } finally {
         // Pi rejects events from a disposed session. Keep the tool's own result or error.

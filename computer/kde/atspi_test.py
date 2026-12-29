@@ -339,6 +339,23 @@ class Bus(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all(len(node['errors']) == 5 for node in failed))
         self.assertTrue(all(node.keys() == {'ref', 'parent', 'errors'} and len(node['errors']) == 1 for node in unread))
 
+    async def test_subscription_timeout_keeps_both_signal_handlers(self):
+        app = await self.app({'0': []})
+        events = ['object:state-changed', 'object:text-changed', 'object:property-change']
+        expired = self.expire(lambda name, path, member: member == 'RegisterEvent' and self.registered)
+        with self.assertRaisesRegex(Failure, 'Timeout was reached') as caught:
+            await self.request('atspi.subscribe', events=events)
+        self.assertEqual(len(expired), 1)
+        self.assertEqual(self.registered, [(events[0], [], '')])
+        self.assertTrue(self.client.listening)
+        for member in ['StateChanged', 'TextChanged']:
+            app.bus.emit_signal(None, APP + '0', A11Y + 'Event.Object', member,
+                                V('(siiv)', ('', 1, 0, V('i', 0))))
+        self.assertEqual([(await asyncio.wait_for(self.events.get(), 5))['params']['event'] for _ in range(2)],
+                         events[:2])
+        self.assertEqual(caught.exception.data, {'timedOut': True, 'events': events[:1], 'unconfirmed': events[1],
+                                                 'handlerInstalled': True, 'notAttempted': events[2:]})
+
     async def test_events_are_filtered_and_end_with_the_client(self):
         app, other = await self.app({'0': []}), await self.app({'0': []})
         self.assertFalse(self.client.listening)

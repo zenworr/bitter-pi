@@ -74,7 +74,7 @@ Strings, numbers, booleans, arrays and `null` are plain JSON. Other values are a
 - `actions: true` adds the names of its actions.
 - An element that appears again is listed without its children.
 
-`ax.subscribe` takes `{ ref, notifications }`, for example `notifications: ["AXFocusedUIElementChanged"]`. `ref` is an application or one of its elements; there is no desktop-wide subscription. It returns `{ notifications, errors? }` with those registered and any that failed, or an error if none could be registered. Events arrive as `{ method: "ax.event", params: { notification, ref, info? } }` until the connection closes. In Pi, the result includes the `path` to the live JSONL file.
+`ax.subscribe` takes `{ ref, notifications }`, for example `notifications: ["AXFocusedUIElementChanged"]`. `ref` is an application or one of its elements; there is no desktop-wide subscription. It returns `{ notifications, errors? }` with those registered and any that failed, or an error if none could be registered. If all registrations fail or a native deadline interrupts registration, the error includes `notifications`, `errors`, `unconfirmed` (names with `kAXErrorCannotComplete`, which may still have registered) and `notAttempted`. Events arrive as `{ method: "ax.event", params: { notification, ref, info? } }` until the connection closes. In Pi, the result includes the `path` to the live JSONL file.
 
 ## Errors
 

@@ -23,4 +23,11 @@ export default [
     to: '() => {}',
     expect: /log ends with the disconnect/,
   },
+  {
+    breaks: 'a subscription error hides the event log',
+    file: 'src/computer/index.ts',
+    from: '\\nEvent log: ${log.path}',
+    to: '',
+    expect: /partial subscription exposes the recorded event/,
+  },
 ];

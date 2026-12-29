@@ -196,6 +196,6 @@ Computer writes files on the **Pi host**. `file: true` saves a capture as an ima
 
 If Pi can’t save a result, the error says the request returned and includes the result if it’s short, such as the `submitted` count or a capture’s `view`.
 
-`atspi.subscribe` and `ax.subscribe` return the path to a shared live JSONL file for the run. A lost connection or an automatic retry adds `{"method":"disconnect"}`. Reconnecting doesn’t restore subscriptions. If recording fails, the next subscription reports the gap instead of appending to an incomplete file. A later subscription starts a new file.
+`atspi.subscribe` and `ax.subscribe` return the path to a shared live JSONL file for the run. A subscription can take effect in part. Errors include the log path while it’s available, and the helper reports which registrations it could confirm. A lost connection or an automatic retry adds `{"method":"disconnect"}`. Reconnecting doesn’t restore subscriptions. If recording fails, the next subscription reports the gap instead of appending to an incomplete file. A later subscription starts a new file.
 
 Computer’s own files last through automatic retries. Pi deletes them when the run finishes or is cancelled. **Code Mode’s `image(shot)` also saves a separate temporary image** and reports its path. Computer doesn’t delete that copy or remove images from conversation history.

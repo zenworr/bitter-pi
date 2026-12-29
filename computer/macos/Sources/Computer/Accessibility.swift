@@ -93,11 +93,31 @@ extension Targets {
     func register(_ notifications: [String], _ element: AXUIElement, _ lease: Lease,
                   registered: () -> Void = {}, add: @escaping (String) -> AXError) async throws -> [(String, AXError)] {
         var failures: [(String, AXError)] = []
-        for name in notifications {
-            let error = try await run(element, lease) { try bulkCall { add(name) } }
-            if error == .success || error == .notificationAlreadyRegistered { registered() }
-            else { failures.append((name, error)) }
+        var confirmed: [String] = []
+        func partial(_ error: Failure) -> Failure {
+            var data = error.data
+            data["notifications"] = confirmed
+            data["errors"] = Dictionary(failures.map { ($0.0, describe($0.1)) }, uniquingKeysWith: { first, _ in first })
+            data["unconfirmed"] = failures.filter { $0.1 == .cannotComplete }.map(\.0)
+            data["notAttempted"] = Array(notifications.dropFirst(confirmed.count + failures.count))
+            return Failure(error.message, data)
         }
+        for name in notifications {
+            do {
+                let error = try await run(element, lease) { try bulkCall { add(name) } }
+                if error == .success || error == .notificationAlreadyRegistered {
+                    confirmed.append(name)
+                    registered()
+                } else { failures.append((name, error)) }
+            } catch let error as Failure {
+                // A native deadline interrupted add; a rejected target never reached it.
+                if error.data["code"] as? Int == Int(AXError.cannotComplete.rawValue) {
+                    failures.append((name, .cannotComplete))
+                }
+                throw partial(error)
+            }
+        }
+        if confirmed.isEmpty, let first = failures.first { throw partial(failure(first.1)) }
         return failures
     }
 }
@@ -551,7 +571,6 @@ struct AXTree {
         let failures = try await targets.register(notifications, element, client.lease, registered: client.listening) {
             AXObserverAddNotification(observer, element, $0 as CFString, context)
         }
-        if failures.count == notifications.count { try verify(failures[0].1) }
         let failed = Dictionary(failures.map { ($0.0, describe($0.1)) }, uniquingKeysWith: { first, _ in first })
         var result: [String: Any] = ["notifications": notifications.filter { failed[$0] == nil }]
         if !failed.isEmpty { result["errors"] = failed }

@@ -140,7 +140,7 @@ If `capabilities.accessibility.IsEnabled` is false, KDE and Qt apps may be missi
 
 An error with `timedOut: true` means the application didn’t answer within 25 seconds. An action may still have run. If all basic reads of one object time out, the tree marks remaining objects from that application as not read under `errors["atspi.tree"]`. A single slow field doesn’t suppress other reads.
 
-Subscribed events arrive as `{ method: "atspi.event", params: { event, ref, detail1, detail2, data, properties? } }` until the connection closes. They can precede the subscription’s reply. Overlapping subscriptions each send the event.
+Subscribed events arrive as `{ method: "atspi.event", params: { event, ref, detail1, detail2, data, properties? } }` until the connection closes. They can precede the subscription’s reply. Overlapping subscriptions each send the event. If registration stops on an error, `events` lists confirmed registrations, `unconfirmed` names the interrupted event, `handlerInstalled` says whether it already has a local signal handler and `notAttempted` lists the rest. An installed handler can still receive events.
 
 ## Accessibility on macOS
 
@@ -148,4 +148,4 @@ Subscribed events arrive as `{ method: "atspi.event", params: { event, ref, deta
 
 ## Events in Pi
 
-`atspi.subscribe` and `ax.subscribe` also return the `path` to a live JSONL file shared by all subscriptions. If the connection breaks or closes for an automatic retry, Pi records `{"method":"disconnect"}`. Reconnecting doesn’t restore subscriptions.
+`atspi.subscribe` and `ax.subscribe` also return the `path` to a live JSONL file shared by all subscriptions. Subscription errors include the event log path while it’s available. A timeout doesn’t rule out later events. If the connection breaks or closes for an automatic retry, Pi records `{"method":"disconnect"}`. Reconnecting doesn’t restore subscriptions.

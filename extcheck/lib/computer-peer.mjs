@@ -42,6 +42,10 @@ serve(process.argv[2], socket => {
         case 'atspi.subscribe':
           app = params.app;
           logs.set(app, log = new Log());
+          if (app === ':1.9') return socket.write(Buffer.concat([batch(1), line({ id, error: {
+            message: 'Registry timeout', timedOut: true, events: params.events.slice(0, 1), unconfirmed: params.events[1],
+            handlerInstalled: true, notAttempted: params.events.slice(2),
+          } })]));
           return socket.write(Buffer.concat([batch(1), line({ id, result: { events: params.events } })])); // May precede the reply.
         case 'atspi.tree':
           if (params?.depth === 0) {

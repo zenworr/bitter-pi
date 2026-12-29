@@ -237,19 +237,44 @@ final class AccessibilityTests: XCTestCase {
         XCTAssertEqual(failures.map(\.1), [.cannotComplete, .notificationUnsupported])
     }
 
+    func testAllNotificationFailuresKeepTheFirstErrorAndTheOtherOutcomes() async throws {
+        do {
+            _ = try await Targets().register(["a", "b"], element(), Lease()) {
+                $0 == "a" ? .notificationUnsupported : .cannotComplete
+            }
+            XCTFail("Expected the native error")
+        } catch let error as Failure {
+            XCTAssertEqual(error.message, describe(.notificationUnsupported))
+            XCTAssertEqual(error.data["notifications"] as? [String], [])
+            XCTAssertEqual(error.data["errors"] as? [String: String],
+                           ["a": describe(.notificationUnsupported), "b": describe(.cannotComplete)])
+            XCTAssertEqual(error.data["unconfirmed"] as? [String], ["b"])
+            XCTAssertEqual(error.data["notAttempted"] as? [String], [])
+            XCTAssertTrue(JSONSerialization.isValidJSONObject(error.data))
+        }
+    }
+
     func testNativeDeadlineStopsTheBulkOperation() async throws {
         var asked: [String] = []
         do {
-            _ = try await Targets().register(["a", "b"], element(), Lease()) {
+            _ = try await Targets().register(["a", "b", "c", "d"], element(), Lease()) {
                 asked.append($0)
+                if $0 == "a" { return .notificationAlreadyRegistered }
+                if $0 == "b" { return .notificationUnsupported }
                 Thread.sleep(forTimeInterval: 5.1)
                 return .cannotComplete
             }
             XCTFail("Expected the native error")
         } catch let error as Failure {
             XCTAssertEqual(error.data["name"] as? String, "kAXErrorCannotComplete")
+            XCTAssertEqual(error.data["notifications"] as? [String], ["a"])
+            XCTAssertEqual(error.data["errors"] as? [String: String],
+                           ["b": describe(.notificationUnsupported), "c": describe(.cannotComplete)])
+            XCTAssertEqual(error.data["unconfirmed"] as? [String], ["c"])
+            XCTAssertEqual(error.data["notAttempted"] as? [String], ["d"])
+            XCTAssertTrue(JSONSerialization.isValidJSONObject(error.data))
         }
-        XCTAssertEqual(asked, ["a"])
+        XCTAssertEqual(asked, ["a", "b", "c"])
     }
 
     func testElementReadStopsWithTheConnection() {

@@ -252,15 +252,22 @@ class Atspi:
             if not re.fullmatch('[A-Za-z]+', kind) or not re.fullmatch('[A-Za-z-]*', member):
                 raise Failure(f'Expected an AT-SPI event name: {event}')
             parsed.append((event, f'{PREFIX}Event.{camel(kind)}', camel(member) or None, detail.replace(':', '/')))
-        for event, interface, member, detail in parsed:
-            flags = Gio.DBusSignalFlags
-            self.bus.signal_subscribe(app, interface, member, None, detail or None, flags.NONE, self.receive)
-            self.listening = True
-            if detail:
-                # Also match qualified details: text-changed:insert covers insert/system.
-                self.bus.signal_subscribe(app, interface, member, None, detail + '/', flags.MATCH_ARG0_PATH, self.receive)
-            await self.invoke(ROOT[:1] + ('/org/a11y/atspi/registry',), REGISTRY, 'RegisterEvent',
-                              V('(sass)', (event, [], app or '')))
+        for i, (event, interface, member, detail) in enumerate(parsed):
+            installed = False
+            try:
+                flags = Gio.DBusSignalFlags
+                self.bus.signal_subscribe(app, interface, member, None, detail or None, flags.NONE, self.receive)
+                installed = self.listening = True
+                if detail:
+                    # Also match qualified details: text-changed:insert covers insert/system.
+                    self.bus.signal_subscribe(app, interface, member, None, detail + '/', flags.MATCH_ARG0_PATH, self.receive)
+                await self.invoke(ROOT[:1] + ('/org/a11y/atspi/registry',), REGISTRY, 'RegisterEvent',
+                                  V('(sass)', (event, [], app or '')))
+            except Exception as error:
+                # Local matches survive even when RegisterEvent doesn't answer.
+                raise Failure(str(error) or type(error).__name__, **(error.data if isinstance(error, Failure) else {}),
+                              events=[name for name, *_ in parsed[:i]], unconfirmed=event,
+                              handlerInstalled=installed, notAttempted=[name for name, *_ in parsed[i + 1:]]) from error
         return {'events': events}
 
     def receive(self, bus, sender, path, interface, member, args):
