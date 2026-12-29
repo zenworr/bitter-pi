@@ -42,12 +42,12 @@ function capabilities(pi: ExtensionAPI, options: Options, child: boolean) {
   const code = active.includes('codemode') && isCodeMode(tools.get('codemode'));
   if (code) parts.push('Code Mode runs JavaScript in a sandbox. Scripts can call tools concurrently, filter results before returning them and store values across calls on this branch.');
   const work = [];
-  if (has('agent_run')) work.push('Subagents are separate Pi sessions on the same filesystem. Each has its own conversation, which you can resume.');
-  if (has('job_run')) work.push(`Background jobs run ${code ? 'Bash commands or JavaScript programs' : 'Bash commands'} while you continue working.`);
-  if (work.length) parts.push(work.join(' ') + ' Each launch returns an ID immediately.');
+  if (has('agent_run')) work.push('Subagents are separate Pi sessions on the same filesystem. Each starts its own conversation. Sharing yours is off by default, independent of project instructions.');
+  if (has('job_run')) work.push(`Background jobs run ${code ? 'Bash commands or JavaScript programs' : 'Bash commands'}.`);
+  if (work.length) parts.push(work.join(' ') + ' A launch returns an ID immediately, so you can keep working.');
 
   const coordination = [];
-  if (has('processes')) coordination.push('`processes` shows live peers on this branch. You control agents you start and jobs anywhere below you.');
+  if (has('processes')) coordination.push('`processes` shows live peers on this branch. You control your direct subagents and all jobs below you.');
   if (has('send')) coordination.push('Messages via `send` can wake the idle main session.');
   if (has('wait')) coordination.push('With `wait`, messages are read once but results can be collected repeatedly by ID. A completion notice is a message and may omit the result.');
   if (has('stop')) coordination.push('`stop` cancels a task and its descendants.');

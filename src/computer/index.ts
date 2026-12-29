@@ -291,7 +291,7 @@ export default function computer(pi: ExtensionAPI) {
   const parameters = ours(Type.Object({
     method: Type.String({ description:
       'ping checks the connection. capabilities reports platform, displays, input devices, accessibility and accessRemainingMs at reply time (null means unlimited, absent means unknown).\n' +
-      'schema returns offline paths to the socket, accessibility references and protocol (examples, event formats and platform codes).' }),
+      'schema returns offline paths to the socket, accessibility references and protocol (capture region, size and format, tree depth, input events and platform-specific button and key codes).' }),
     params: Type.Optional(Type.Object({}, { additionalProperties: true, description:
       'capture returns an image block and view. With multiple displays, pass source from capabilities.capture.sources[i].source.\n' +
       'input takes an events array. Absolute moves require the capture’s view alongside events. ' +

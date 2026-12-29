@@ -2,8 +2,8 @@ export default [
   {
     breaks: 'the parent cannot tell whether its conversation is shared by default',
     file: 'src/agents/controls.ts',
-    from: 'Default false: no conversation shared.',
-    to: '',
+    from: 'Default false. True requires history permission.',
+    to: 'True requires history permission.',
     expect: /caller cannot distinguish optional history access from inline context/,
   },
   {

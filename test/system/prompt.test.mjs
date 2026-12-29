@@ -207,7 +207,7 @@ test('a symlinked package describes Bash-only jobs and direct branch history wit
   const prompt = await fixture(t, { suite: true, link: true });
   const { text, declarations } = await prompt();
   assert.match(text, /Subagents are separate/);
-  assert.match(text, /Background jobs run Bash commands while/);
+  assert.match(text, /Background jobs run Bash commands\./);
   assert.match(text, /context usage/);
   assert.match(text, /transcript of this conversation branch/);
   assert.doesNotMatch(text, /Code Mode|script end|JavaScript/);
@@ -258,7 +258,7 @@ test('Code Mode only keeps hidden tools out of the direct instructions', async t
   const { text, tools } = await prompt();
   assert.deepEqual(tools.sort(), ['codemode', 'compact']);
   assert.match(text, /Code Mode runs/);
-  assert.match(text, /compact your working context/);
+  assert.match(text, /`compact` lets you summarize/);
   assert.match(text, /<codemode>[^]*history[^]*Path expires at run end/);
   assert.match(text, /<codemode>[^]*?\bbrowser\b/);
   assert.match(text, /<codemode>[^]*?\bcomputer\b/);

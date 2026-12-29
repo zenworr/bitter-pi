@@ -290,7 +290,7 @@ async function checkpoints(session, script, rows) {
       const { input } = JSON.parse(json);
       meterInputBytes += meterBytes(input); // Every replay includes the item and its comma.
       checkTools(input, true);
-      assert.match(input[1].content, /You can compact your working context/);
+      assert.match(input[1].content, /`compact` lets you summarize/);
       return input;
     });
     const [trigger, resume, done] = inputs.splice(-3);

@@ -21,7 +21,7 @@ function description(app: Agents, owner?: Owner) {
     `${maxConcurrent} shared subagent slot${maxConcurrent === 1 ? '' : 's'}; waiting agents keep theirs. ${queue} ${depth}\n` +
     (owner?.program ? 'Queued and running subagents stop when this program ends.\n' : '') +
     'On failure its workers keep running. You can collect their results or stop them until the agent resumes with its unread messages.\n' +
-    'Profiles are read at launch. Pinned settings override arguments. Extensions can add tools. Only profiles marked "inherits instructions" receive project instructions:';
+    'Profiles are read at launch. Pinned settings override arguments. Extensions can add tools. Project instructions are shared only where marked:';
 }
 
 // A child keeps its tool definitions across live resumes, not its old invocation.
@@ -83,13 +83,13 @@ export function launch(app: Agents, initial?: Owner): ToolDefinition {
         notify: bool('Default true. Send you a completion notice.'),
         resume: Type.Optional(
           field(
-            'ID of a finished agent you started. Same ID, next run. Keeps omitted model and thinking settings. In memory, keeps original instructions despite profile edits. Reopening from disk loses parent history access.'
+            'Continue a finished agent you started by ID. Same conversation, next run. Omit model or thinking to keep it. In memory, keeps original instructions despite profile edits. Reopening from disk loses parent history access.'
           )
         ),
-        isolated: bool('Default false. For new agents, restrict to built-in tools. Still shares files. No extensions, skills, delegation or peer messaging.'),
+        isolated: bool('Restrict tools, not conversation sharing or files. Default false. New agents only: built-ins without extensions, skills, delegation or peer messaging.'),
         ...(!initial?.program && {
           inherit_context: bool(
-            'Default false: no conversation shared. If allowed, true lets a new agent read a snapshot via history, not in its prompt. Isolated agents instead receive text and summaries inline, without tool calls or results. Encrypted OpenAI checkpoints appear as placeholders.'
+            'Share your conversation with a new agent, independently of project instructions. Default false. True requires history permission.\nNormal: the agent can read a snapshot via history; nothing is copied into its prompt.\nIsolated: text and summaries go into its prompt, without tool calls or results. Encrypted OpenAI checkpoints appear as placeholders.'
           ),
         }),
       },
