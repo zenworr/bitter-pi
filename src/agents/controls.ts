@@ -88,7 +88,7 @@ export function launch(app: Agents, initial?: Owner): ToolDefinition {
         isolated: bool('New agents only. Built-in tools, shared filesystem. No extensions, skills, delegation or peer messaging. Default false.'),
         ...(!initial?.program && {
           inherit_context: bool(
-            'New agents only. Share a conversation snapshot if history is permitted. Isolated agents get text and summaries without tool calls or results. Default false.'
+            'New agents only. Share a conversation snapshot if history is permitted. Isolated agents get text and summaries without tool calls or results. Encrypted OpenAI checkpoints appear as placeholders. Default false.'
           ),
         }),
       },
