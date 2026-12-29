@@ -82,6 +82,7 @@ export default {
     if (turn === 2) {
       lead = data().id;
       await t.arrived('healthy');
+      await t.arrived('second'); // The worker has a transcript and a live inference to inspect.
       return t.call('codemode', { code: `${probe()} return await asPeer();` });
     }
     if (turn === 3) {

@@ -64,7 +64,7 @@ export function launch(app: Agents, initial?: Owner): ToolDefinition {
     description: [description(app, initial), ...shown].join('\n'),
     outputSchema: Type.Object({
       id: Type.String(), invocation: Type.Integer(), state: Type.Union([Type.Literal('running'), Type.Literal('queued')]),
-      profileUpdate: Type.Optional(field('Profile entry if different from the one listed. Warm resumes keep their original instructions.')),
+      profileUpdate: Type.Optional(field('Current profile entry if different from the one listed.')),
       freeSlots: Type.Integer(), slotLimit: Type.Integer(), depth: Type.Integer(), maxDepth: Type.Union([Type.Integer(), Type.Null()]),
     }),
     parameters: ours(Type.Object(
@@ -82,7 +82,7 @@ export function launch(app: Agents, initial?: Owner): ToolDefinition {
         notify: bool('Notify the caller on completion (default true).'),
         resume: Type.Optional(
           field(
-            'ID of a finished agent. Keeps its conversation and profile. Omit model or thinking to keep that setting. Reopening from disk does not restore parent history access.'
+            'ID of your own finished delegate. In-memory resumes keep the original instructions even after profile edits. Omit model or thinking to keep that setting. Reopening from disk does not restore parent history access.'
           )
         ),
         isolated: bool('New agents only. Built-in tools, shared filesystem. No extensions, skills, delegation or peer messaging. Default false.'),
