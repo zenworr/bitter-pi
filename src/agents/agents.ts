@@ -257,10 +257,12 @@ export class Agents {
     const old = a.resume !== undefined ? this.owned(a.resume, parent) : undefined;
     if (a.resume !== undefined && !old) throw Error(`Agent not found: ${a.resume}`);
     const live = old && isLive(old) ? old : undefined;
-    if (live && (!live.settled || live.abandoned || (live.lineage.cancelled && live.delegates.size))) throw Error('This agent is still running or cleaning up. Wait for it to finish before resuming it.');
+    // A final record can notify listeners before mail is parked and
+    // supervision is published. Only a finished lineage is safe to replace.
+    if (live && (!live.lineage.done || live.abandoned || (live.lineage.cancelled && live.delegates.size))) throw Error('This agent is still running or cleaning up. Wait for it to finish before resuming it.');
     if (old && !resumable(old)) throw Error('This agent has no saved conversation to resume. Start a new agent.');
     const other = old && !live && this.jobs.get(old.id);
-    if (other && (!other.settled || other.abandoned || retained(other))) throw Error('Agent is still active on another branch of this Pi session.');
+    if (other && (!other.lineage.done || other.abandoned || retained(other))) throw Error('Agent is still active on another branch of this Pi session.');
     const opts = this.settings;
     if (!this.discovered) {
       this.reload();

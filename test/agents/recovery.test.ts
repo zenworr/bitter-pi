@@ -21,6 +21,38 @@ async function setup(respond: Responder, maxConcurrent = 4) {
   return { parent, rows, charges, eventBus };
 }
 
+it('does not resume from the failure record before supervision is ready', async () => {
+  const finish = Promise.withResolvers<string>(), early = Promise.withResolvers<unknown>();
+  onTestFinished(() => finish.resolve('cleanup'));
+  let child = '';
+  const { parent, rows } = await setup(ctx => {
+    if (firstUserText(ctx) === 'child') return finish.promise;
+    const [receipt] = toolResults(ctx);
+    if (!receipt) return launch('child', false);
+    if (!child) { child = receiptId(receipt); return fail(); }
+    return toolResults(ctx, 'wait')[0] ?? fauxToolCall('wait', { completionOf: child });
+  });
+  const retry = (resume: string) => start(parent, { resume, description: 'retry', prompt: 'retry' });
+  const off = parent.subscribe(e => {
+    if (e.type !== 'entry_appended' || e.entry.type !== 'custom' || e.entry.customType !== 'subagents:record') return;
+    const { id, status } = e.entry.data as { id: string; status: string };
+    if (status !== 'error') return;
+    off();
+    queueMicrotask(() => early.resolve(retry(id)));
+  });
+  const lead = await start(parent, task('lead'));
+  await expect(early.promise).rejects.toThrow('still running or cleaning up');
+  expect(await collect(parent, lead.id)).toMatchObject({ invocation: 1, state: 'error', runningChildren: 1 });
+  const supervised = { id: child, controlled: true, state: 'running' };
+  expect(await collect(parent, child, 0)).toMatchObject(supervised);
+  expect(await rows()).toContainEqual(expect.objectContaining(supervised));
+  expect(await retry(lead.id)).toMatchObject({ invocation: 2 });
+  await expect(collect(parent, child, 0)).rejects.toThrow('uncontrolled');
+  finish.resolve('done');
+  const resumed = await collect(parent, lead.id);
+  expect(JSON.parse(resumed.result).results[0]).toMatchObject({ id: child, parentInvocation: 1, result: 'done' });
+});
+
 it('keeps a surviving child, its mail and late usage on the resumed branch', async () => {
   const send = Promise.withResolvers<void>(), sent = Promise.withResolvers<void>(), release = Promise.withResolvers<string>();
   let child = '';
