@@ -110,6 +110,9 @@ it('collects quiet and notifying answers without synthetic history, parent notif
     },
   });
   const { id } = await execute(parent, 'job_run', { code: `
+    const docs = await describeTool('agent_run');
+    if (!docs.includes('no conversation to share') || docs.includes('inherit_context still applies'))
+      throw Error('A program cannot share a conversation, even with a profile pin.');
     const task = ${JSON.stringify(task)};
     const first = await tools.agent_run({ ...task, notify: true });
     const second = await tools.agent_run({ ...task, notify: false, prompt: 'check' });

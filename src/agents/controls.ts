@@ -19,7 +19,7 @@ function description(app: Agents, owner?: Owner) {
   const queue = owner?.lineage.depth ? 'Nested launches do not queue.' : 'Only top-level launches queue when full.';
   return 'Start or resume a subagent. Immediately returns its ID, run number (invocation), depth and free slots.\n' +
     `${maxConcurrent} shared subagent slot${maxConcurrent === 1 ? '' : 's'}; waiting agents keep theirs. ${queue} ${depth}\n` +
-    (owner?.program ? 'Queued and running subagents stop when this program ends.\n' : '') +
+    (owner?.program ? 'This program has no conversation to share, even if a profile pins inherit_context. Queued and running subagents stop when this program ends.\n' : '') +
     'On failure its workers keep running. You can collect their results or stop them until the agent resumes with its unread messages.\n' +
     'Profiles are read at launch. Pinned settings override arguments. Extensions can add tools. Project instructions are shared only where marked:';
 }
@@ -86,7 +86,8 @@ export function launch(app: Agents, initial?: Owner): ToolDefinition {
             'ID of a finished agent you started. Continues its conversation as a new run. Omit model or thinking to keep it. In memory, original instructions survive profile edits. Reopening from disk loses parent history access.'
           )
         ),
-        isolated: bool('Disable messaging, delegation, extensions and skills. Built-in tools only. Files stay shared; inherit_context still applies. New agents only, default false.'),
+        isolated: bool('Disable messaging, delegation, extensions and skills. Built-in tools only. Files stay shared' +
+          (initial?.program ? '.' : '; inherit_context still applies.') + ' New agents only, default false.'),
         ...(!initial?.program && {
           inherit_context: bool(
             'Share your conversation with a new agent, independently of project instructions. Default false. If enabled and history is allowed:\nisolated=false: read a snapshot via history, not in the prompt.\nisolated=true: text and summaries go into the prompt, without tool calls or results. Encrypted OpenAI checkpoints appear as placeholders.'
