@@ -230,7 +230,7 @@ export default function computer(pi: ExtensionAPI) {
   }, cleanup);
   // Mid-run compaction can pause a drag or key hold. Keep observations and files.
   function releaseInput() {
-    input?.close(Error('Pi closed the agent’s mouse and keyboard connection to compact the conversation. Some input may have been delivered or may still reach the desktop.'));
+    input?.close(Error('Pi closed the agent’s mouse and keyboard connection before attempting to compact the conversation. Some input may have been delivered or may still reach the desktop.'));
     input = undefined;
   }
   pi.on('session_before_compact', releaseInput);
