@@ -11,6 +11,6 @@ export default [
     file: 'src/history/index.ts',
     from: 'if (!keep || idle || epoch !== generation) return discard(file);',
     to: 'return discard(file);',
-    expect: /% of a switch/,
+    exceeds: 'export after another prompt, % of a switch',
   },
 ];

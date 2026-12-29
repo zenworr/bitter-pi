@@ -92,7 +92,7 @@ Run timing checks on a quiet host, one at a time. The checker judges limits acro
 
 ## Known regressions
 
-`--prove` removes the whole package and, where applicable, drops measured keys and delays redraws. That doesn’t show that a scenario notices the bug it was written for. The [168 controls](controls.mjs) introduce one regression at a time in a copy of the package and expect the scenario to fail with a particular message:
+`--prove` removes the whole package and, where applicable, drops measured keys and delays redraws. That doesn’t show that a scenario notices the bug it was written for. The [controls](controls.mjs) introduce one regression at a time in a copy of the package. A broken workflow can prevent measurement; the runner looks for the expected failure in the report. The Archive and History cache controls require a failing verdict on the specified ratio. An inconclusive measurement isn’t evidence of a slowdown.
 
 ```sh
 node extcheck/controls.mjs --check    # validate edits only, without starting Pi

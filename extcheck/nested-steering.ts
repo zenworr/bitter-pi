@@ -11,9 +11,14 @@ export default {
   pi: { extensions: ['builtin:codemode'], settings: { defaultTools: ['+codemode'] } },
   files: () => ({
     'agent/extensions/observe.ts': `export default pi => {
+      let count = 0, active;
       pi.on('tool_execution_start', (e, ctx) => {
-        if (e.toolName === 'wait' && e.args.timeout_ms === 30000)
-          ctx.ui.setStatus('observer', 'Monitoring builds');
+        if (e.toolName !== 'wait' || e.args.timeout_ms !== 30000) return;
+        active = e.toolCallId;
+        ctx.ui.setStatus('observer', 'Monitoring builds ' + ++count);
+      });
+      pi.on('tool_execution_end', (e, ctx) => {
+        if (e.toolCallId === active) ctx.ui.setStatus('observer', undefined);
       });
     }`,
   }),
@@ -47,8 +52,17 @@ export default {
   },
   async run(t) {
     const request = t.prompt('Monitor the builds');
-    await t.sees(/Monitoring builds/, { within: 5 });
-    await t.press(`\x1b[200~${correction}\x1b[201~\r`, { shows: /Small suite complete/, within: 5 });
+    await t.sees(/Monitoring builds 1/, { within: 5 });
+    try {
+      await t.press(`\x1b[200~${correction}\x1b[201~\r`, { shows: /Small suite complete/, within: 5 });
+    } catch (error) {
+      const { text } = await t.screen();
+      if (text.includes(`Steering: ${correction}`)) {
+        t.check(!text.includes('Monitoring builds 1'), 'active inbox wait blocked with correction queued');
+        t.check(!text.includes('Monitoring builds 2'), 'next inbox wait blocked with correction queued');
+      }
+      throw error;
+    }
     await request;
   },
 } satisfies Scenario;

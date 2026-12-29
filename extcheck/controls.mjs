@@ -4,7 +4,7 @@
 import { spawnSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { stripVTControlCharacters } from 'node:util';
+import { missedFinding } from './lib/control.mjs';
 
 const root = join(import.meta.dirname, '..'), pi = process.env.PI_CLI;
 // Below the package, a copy finds the same node_modules as the package does.
@@ -43,7 +43,7 @@ if (checkOnly) {
 
 /** Why the control failed, or nothing if the scenario noticed. */
 function missed(scenario, control) {
-  const { file, expect } = control;
+  const { file } = control;
   const copy = mkdtempSync(join(scratch, 'control-'));
   try {
     // The scenarios too: some of them name the package they belong to.
@@ -56,12 +56,7 @@ function missed(scenario, control) {
     if (run.signal) throw Error(`pi-extcheck was stopped by ${run.signal}`);
     if (run.status !== 1 && run.status !== 2) return run.status ? `the check itself failed: ${run.stderr.slice(-1000)}` : 'the scenario passed';
     if (!run.stdout.trim()) return `no report from pi-extcheck: ${run.stderr.slice(-1000)}`;
-    const findings = JSON.parse(run.stdout).findings
-      .filter(f => f.level === 'fail' || f.level === 'unclear')
-      .map(f => stripVTControlCharacters([f.title, ...f.details].join('\n')));
-    // Another failure proves nothing about this line.
-    if (!findings.some(text => text.startsWith(`${scenario}: `) && expect.test(text)))
-      return `expected ${expect}, got:\n${findings.join('\n').slice(0, 2000)}`;
+    return missedFinding(scenario, control, JSON.parse(run.stdout).findings);
   } finally { rmSync(copy, { recursive: true, force: true }); }
 }
 

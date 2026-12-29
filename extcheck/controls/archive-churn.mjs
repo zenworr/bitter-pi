@@ -11,7 +11,7 @@ export default [
     file: 'src/archive/archive.mjs',
     from: 'const reuse = saved && saved.version === input.version;',
     to: 'const reuse = false;',
-    expect: /% of the first/,
+    exceeds: 'export after changes, % of the first',
   },
   {
     breaks: 'text removed by an edit stays in the export',

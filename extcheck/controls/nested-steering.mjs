@@ -4,14 +4,14 @@ export default [
     file: 'src/shared/wait.ts',
     from: 'if (interruptible) box.interruptible.add(interrupt);',
     to: 'if (direct || bare) box.interruptible.add(interrupt);',
-    expect: /timed out waiting for \/Small suite complete\//,
+    expect: /check failed: active inbox wait blocked with correction queued/,
   },
   {
     breaks: 'the next inbox wait blocks behind the same correction',
     file: 'src/shared/wait.ts',
     from: 'if (!settled && interruptible && box.steering?.())',
     to: 'if (!settled && direct && box.steering?.())',
-    expect: /timed out waiting for \/Small suite complete\//,
+    expect: /check failed: next inbox wait blocked with correction queued/,
   },
   {
     breaks: 'steering interrupts targeted waits in the same script',
