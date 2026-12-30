@@ -1,11 +1,14 @@
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { isKeyRelease, matchesKey } from '@earendil-works/pi-tui';
-import { active, isLive } from './records.ts';
-import { activity, agentView, maxRows } from '../shared/activity.ts';
-import type { Context, Job, Owner, Profile, RecordData, Settings } from './types.ts';
+import { active } from './records.ts';
+import { activity, maxRows } from '../shared/activity.ts';
+import type { Context, Job, Profile, RecordData, Settings } from './types.ts';
+import { notify } from '../shared/notify.ts';
+import { entry, line, roster } from './roster.ts';
 
 export type API = {
   settings: Settings;
+  externalSettings?: boolean;
   ticking?(): boolean;
   profiles(): Profile[];
   list(): Job[];
@@ -17,11 +20,8 @@ export type API = {
   launch(ctx: Context, profile: Profile | RecordData, message: string): void;
 };
 
-const { entry, roster, registerNotices, label: viewLabel, line, role } = agentView();
 type Entry = ReturnType<typeof entry>;
-export { line, role, registerNotices };
-export const label = (owner: Owner | RecordData) => 'program' in owner && owner.program ? 'JavaScript job'
-  : isLive(owner) ? viewLabel(owner) : owner.handle ?? owner.type;
+let menuModule: Promise<typeof import('./menu.ts')> | undefined;
 
 export function ui(pi: ExtensionAPI, app: API) {
   let screen: Context['ui'] | undefined;
@@ -79,7 +79,7 @@ export function ui(pi: ExtensionAPI, app: API) {
     terminal = ctx.mode === 'tui';
     if (!terminal) return;
     view = activity(pi, screen);
-    unsubscribe = screen.onTerminalInput?.(data => {
+    unsubscribe = screen.onTerminalInput(data => {
       if (opening || !total || isKeyRelease(data) || !matchesKey(data, 'down') || !view?.focused() || ctx.ui.getEditorText()) return;
       void open(ctx);
       return { consume: true };
@@ -98,8 +98,13 @@ export function ui(pi: ExtensionAPI, app: API) {
   function refresh() {
     pending = false;
     if (!screen) return;
-    render(app.active?.() ?? app.list().filter(active));
-    updateMenu?.(app.withSaved(app.list()));
+    try {
+      render(app.active?.() ?? app.list().filter(active));
+      updateMenu?.(app.withSaved(app.list()));
+    } catch (error) {
+      console.error('Agent display failed:', error);
+      dispose(false, true);
+    }
   }
   // RPC commands can supply their own UI without a mounted session screen.
   let generation = 0;
@@ -108,25 +113,36 @@ export function ui(pi: ExtensionAPI, app: API) {
     const original = generation;
     opening = true;
     try {
-      const { menu } = await import('./menu.ts');
+      const { menu } = await (menuModule ??= import('./menu.ts'));
       if (generation !== original) return;
       await menu(ctx, { ...app, ticking: () => !!view?.ticking() }, listener => { updateMenu = listener; });
     }
-    catch (error) { if (generation === original) ctx.ui.notify(line(String(error)), 'error'); }
+    catch (error) { if (generation === original) notify(ctx, line(String(error)), 'error'); }
     finally { opening = false; updateMenu = undefined; }
     refresh();
   }
   pi.registerCommand('agents', { description: 'Manage agent runs and view profiles and settings', handler: (_, ctx) => open(ctx) });
-  function dispose(stale = false) {
+  // Independent releases: a broken status line must not strand the widget, a
+  // shared clock, or the children whose shutdown runs after this adapter.
+  function release(clear: () => void) {
+    try { clear(); } catch (error) { console.error('Agent display cleanup failed:', error); }
+  }
+  function dispose(stale = false, failed = false) {
     generation++;
     pending = false;
-    try { unsubscribe?.(); } catch (error) { if (!stale) throw error; }
-    unsubscribe = undefined;
-    updateMenu = undefined;
-    if (!stale) render([]);
-    screen = undefined;
-    view?.release(stale);
-    view = undefined;
+    const ui = screen, panel = view, off = unsubscribe;
+    screen = view = unsubscribe = updateMenu = undefined;
+    if (off) release(off);
+    if (!stale && ui) {
+      if (lastStatus || failed) release(() => ui.setStatus('subagents', undefined));
+      if (lastText || (failed && !terminal)) release(() => ui.setWidget('subagents', undefined));
+      if (panel && total) release(() => panel.update('agents', []));
+    }
+    if (panel) release(() => panel.release(stale));
+    // Don't retain live jobs or suppress the first paint after a rebind.
+    rows = [];
+    total = queued = 0;
+    lastStatus = lastText = options = '';
   }
   return { refresh, schedule, dispose };
 }

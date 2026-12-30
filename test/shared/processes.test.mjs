@@ -11,19 +11,19 @@ import { wait } from '../../src/shared/wait.ts';
 function fixture(t) {
   const hooks = {}, tools = {};
   const pi = {
-    events: { on() {}, emit() {} }, registerCommand() {},
+    events: { on() {}, emit() {} }, registerCommand() {}, registerMessageRenderer() {}, getCommands: () => [],
     on(name, fn) { (hooks[name] ??= []).push(fn); },
     registerTool(tool) { tools[tool.name] = tool; },
   };
-  const sm = { getSessionId: () => 'synthetic' };
-  const ctx = { sessionManager: sm, isIdle: () => false };
+  const sm = { getSessionId: () => 'synthetic', getHeader: () => undefined, getLeafId: () => null, getSessionName: () => undefined };
+  const ctx = { sessionManager: sm, isIdle: () => false, ui: { getEditorText: () => '' } };
   const emit = async (name, data) => {
     let result;
     for (const fn of hooks[name] ?? []) result = await fn(data, ctx);
     return result;
   };
   const hub = new Processes(pi, ctx);
-  t.after(() => emit('session_shutdown'));
+  t.after(() => { if (!hub.disposed) return emit('session_shutdown'); });
   return { hub, tools, pi, sm, ctx, emit };
 }
 
@@ -474,4 +474,48 @@ test('draining completions still honor cancellation, deadlines, navigation and c
   await moved;
   assert.equal(hub.moves.size, 0);
   assert.equal(line.listeners.size, 0);
+});
+
+test('independent cleanup failures reach Pi together, after every owner finishes', async t => {
+  const { hub, emit } = fixture(t);
+  const errors = [Error('agents failed'), Error('jobs failed')];
+  hub.agents = { async close() { throw errors[0]; } };
+  hub.jobs = { async close() { await tick(); throw errors[1]; } };
+  await assert.rejects(emit('session_shutdown'), error => {
+    assert.deepEqual(error.errors, errors);
+    // Pi emits only the exception message to the host's onError listener.
+    assert.match(error.message, /agents failed/);
+    assert.match(error.message, /jobs failed/);
+    return true;
+  });
+  assert.ok(hub.disposed);
+});
+
+for (const hasUI of [false, true]) test(`failed delivery keeps the message and diagnostic (UI: ${hasUI})`, async t => {
+  const { hub, ctx, pi, tools, emit } = fixture(t);
+  const diagnostics = t.mock.method(console, 'error', () => {});
+  pi.sendMessage = () => { throw Error('send failed'); };
+  ctx.hasPendingMessages = () => false;
+  ctx.hasUI = hasUI;
+  ctx.ui.notify = () => { throw Error('notify failed'); };
+  await emit('agent_start');
+  hub.root.box.post({ id: 'peer' }, { input: 'waiting' });
+  await emit('agent_end');
+  const messages = diagnostics.mock.calls.flatMap(call => call.arguments).map(String).join(' ');
+  assert.match(messages, /send failed/);
+  assert.equal(messages.includes('notify failed'), hasUI);
+  assert.equal((await tools.wait.execute('read', {})).structuredContent.message.input, 'waiting');
+});
+
+test('a finished script cannot act or resolve names through a stale process tool', async t => {
+  const { hub } = fixture(t);
+  let caller = { id: 'script', parent: hub.root, box: new Inbox() };
+  const tools = hub.tools(() => caller, hub.files);
+  caller = undefined;
+  hub.lookup = () => assert.fail('must not inspect a live target without a caller');
+  for (const tool of tools) await assert.rejects(tool.execute('late', {}), /no longer active/);
+  const state = {};
+  tools.find(tool => tool.name === 'wait').renderCall({ completionOf: 'other' }, { fg: (_, text) => text },
+    { isPartial: true, executionStarted: true, state });
+  assert.equal(state.waiting, 'Waiting for other to finish');
 });

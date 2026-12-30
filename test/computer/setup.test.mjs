@@ -18,11 +18,11 @@ test('setup accepts only explicit local actions; help does not require a desktop
 
 test('SSH takes precedence over a display; headless Linux points back to the desktop', async t => {
   t.mock.property(process, 'env', { SSH_CONNECTION: 'ssh', WAYLAND_DISPLAY: 'wayland-0' });
-  assert.match(await run([]), /Desktop access is on.*immediately.*bitter-pi connect HOST computer/s);
+  assert.match(await run([]), /Desktop access is on.*immediately.*node bin\/bitter-pi\.mjs connect HOST computer/s);
   if (process.platform === 'linux') {
     delete process.env.SSH_CONNECTION;
     delete process.env.WAYLAND_DISPLAY;
-    assert.match(await run([]), /KDE Plasma.*GNOME on Wayland.*Python 3\.13.*bitter-pi connect HOST computer/s);
+    assert.match(await run([]), /KDE Plasma.*GNOME on Wayland.*Python 3\.13.*node bin\/bitter-pi\.mjs connect HOST computer/s);
   }
 });
 

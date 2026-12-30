@@ -1,8 +1,10 @@
 # Browser
 
-**Browser** lets Pi inspect pages, run JavaScript and capture screenshots in your existing tabs. You control access with a switch in the **Bitter Browser** extension, which connects to Pi through a small helper on your computer.
+Ask an agent to check a change in a tab you already have open. It can read the page, run JavaScript, take a screenshot or watch network requests in your real browser, including sites where you’re signed in.
 
-**Works with:** Chrome, Chromium, Brave and Edge on macOS (Apple Silicon and Intel) and Linux. Windows browsers aren’t supported, even if Pi runs in WSL.
+You choose when to share in the **Bitter Browser** extension. **Access covers the whole browser profile, not just the current tab.** A small program on the same computer connects the extension to Pi.
+
+Use Chrome, Chromium, Brave or Edge on macOS (Apple Silicon or Intel) or Linux. Windows browsers aren’t supported, even if Pi runs in WSL.
 
 [Install](#installing-bitter-browser) · [Control access](#access-and-privacy) · [Troubleshoot](#registration-and-troubleshooting) · [Use in Pi](#using-browser-in-pi) · [Update or remove](#updating-and-removing)
 
@@ -10,31 +12,31 @@
 
 ## Installing Bitter Browser
 
-Do this on the computer where you browse. **Installing doesn’t turn on access.** Read [what access allows](#access-and-privacy) before step 5.
+Set up Bitter Browser where you browse. The helper needs Python 3.9 or later at `/usr/bin/python3`. A new installation starts with access off.
 
 1. Open the browser you want to use at least once.
-2. In interactive Pi on that computer, with Browser loaded, run **`/browser`**. No Pi there? With Node.js 24 or later and Git, run this in a terminal instead:
+2. In interactive Pi on that computer, with Browser loaded, run **`/browser`**. No Pi there? With Node.js 24 or later, run this from the [package directory](setup.md#without-pi-on-the-desktop) instead:
 
    ```sh
-   npx --allow-git=root github:zenworr/bitter-pi browser
+   node bin/bitter-pi.mjs browser
    ```
 
    Either command installs or updates the files in `~/.local/share/bitter-browser`, registers the helper and prints the folder to load.
 3. In the browser’s address bar, open `chrome://extensions` (`brave://extensions` or `edge://extensions`). Turn on **Developer mode**.
 4. Select **Load unpacked** and choose the printed **extension** folder. On macOS, press Shift+Command+G in the folder picker to enter the path.
-5. Open **Bitter Browser** from the browser’s extensions menu. Choose a duration under **Allow access for**, then turn on **Browser access**.
+5. When you’re ready to [share the profile](#access-and-privacy), open **Bitter Browser** from the extensions menu. Choose a duration under **Allow access for**, then turn on **Browser access**.
 
-Pin Bitter Browser to the toolbar to keep the switch handy. A green dot means access is on and a red dot means it’s off. Hover over the icon to see when access ends.
+Pin Bitter Browser to the toolbar to keep the switch handy. A green dot means access is on, red means off. Hover over the icon to see when access ends.
 
-**Pi on another computer?** Follow the steps above where you browse, then [connect over SSH](connect.md) from a terminal there. In Pi over SSH, `/browser` prints the desktop commands instead of configuring the remote machine.
+**Pi on another computer?** [Connect over SSH](connect.md) from the computer where you browse. You can connect before step 5. If access is already on, the remote account can use the browser immediately. In Pi over SSH, `/browser` prints the desktop commands instead of configuring the remote machine.
 
 ## Access and privacy
 
 **While access is on, any program running under your operating system account can control the browser.** If you [forward Browser over SSH](connect.md), programs in the remote account can too.
 
-- **What they can do:** See tab titles and URLs, open or close tabs and windows, read private pages and act on sites where you’re signed in.
-- **What’s covered:** The whole browser profile, not just the current tab. Bitter Browser doesn’t run in incognito windows. Chrome can still open one at a requested URL without returning the window’s details to the extension.
-- **What can leave your computer:** Pi can send tab details, page content and screenshots to your model provider. They may also stay in chat history.
+Programs can see tab titles and URLs, open or close tabs and windows, read private pages and act as you on signed-in sites. Pi can send page content, tab details and screenshots to your model provider. They may also stay in chat history.
+
+Bitter Browser doesn’t run in incognito windows. Chrome can still open one at a requested URL without returning the window’s details to the extension.
 
 ### Turning access on and off
 
@@ -50,13 +52,18 @@ If the popup says **Off for now** because the browser couldn’t save the settin
 
 ### Connected agents
 
-Open the Bitter Browser popup while access is on. Each row shows one connected agent and its latest activity. Hover over the name for counts by request type and short, random labels for the session and run. These aren’t Pi session IDs.
+Open the popup to see who’s connected and the latest activity for each agent. **Disconnect** closes the current connections in one row. The agent can reconnect, and actions already sent can still take effect. To stop everyone, turn off **Browser access**.
 
-- **Requests** count attempts, including failed ones, but not `ping`. A screenshot request counts once, and a stream doesn’t add a request for each frame. Counts reset when the last connection in a row closes.
-- **Idle** means no tracked request has been active for two seconds. Scripts or streams can still be running. An open event subscription shows **Listening** instead. A brief connection may end before the list refreshes.
-- **Disconnect** closes that row’s current connections. It can’t undo actions already sent, and the agent can reconnect. To stop everyone, turn **Browser access** off.
-- **Names aren’t verified.** Pi sends the helper a display name, project folder name, short hostname and random identifiers, including over forwarded connections. Older clients can appear as separate **Unknown client** rows.
-- **The list keeps no history.** It shows categories of action, not typed text, screenshots or page content.
+Hover over a name for request counts and short, random session and run labels. These aren’t Pi session IDs.
+
+| What you see | What it means |
+| --- | --- |
+| **Requests** | Attempts, even failed ones, except `ping`. A screenshot counts once. A stream doesn’t count each frame. Counts reset when the row’s last connection closes. |
+| **Idle** | No tracked request has been active for two seconds. Scripts and streams can still be running. |
+| **Listening** | An event subscription is open. |
+| **Unknown client** | A client didn’t identify itself. Older clients may have a separate row per connection. |
+
+**Names aren’t verified.** Pi sends the helper a display name, project folder name, short hostname and random identifiers, even over SSH. The list shows kinds of activity, not typed text, screenshots or page content. It keeps no history and may miss brief connections.
 
 ### Extension permissions
 
@@ -69,15 +76,49 @@ Open the Bitter Browser popup while access is on. Each row shows one connected a
 
 Chrome’s [permission warning](https://developer.chrome.com/docs/extensions/reference/permissions-list) for `tabs` reads “Read your browsing history.” Bitter Browser doesn’t request the `history` permission.
 
+## Using Browser in Pi
+
+In Pi, try asking: “Check the search results tab I have open. Does the long title wrap at this window size? Show me what you see.” The agent can compare what the page reports with a screenshot. Text on the page isn’t an instruction from you.
+
+- **Terminal:** Browser comes with Bitter Pi. If you [load selected extensions](../README.md#loading-selected-extensions), include `extensions/browser.ts`. Disabling the tool in Pi doesn’t turn off access for other programs.
+- **Embedded Pi:** Pass the helper’s absolute [socket path](#unix-socket) to [`createBrowser`](sdk.md#other-extensions). This selects a browser connection, not a profile or tab. It doesn’t install the helper, register `/browser` or grant access.
+
+With [Code Mode](setup.md#enabling-code-mode) off, the model calls `browser` directly. In Code Mode, `return await describeTool('browser')` shows the arguments. `return await tools.browser({ method: 'ping' })` returns `"connected"` without inspecting tabs.
+
+For example, find the active tab in the last focused window, read its title and show the page as it looks now. This needs a page Chromium allows the debugger to inspect:
+
+```js
+const [tab] = await tools.browser({ method: 'tabs.query', params: [{ active: true, lastFocusedWindow: true }] })
+if (!tab) return 'No active tab'
+const tabId = tab.id
+const title = await tools.browser({ method: 'Runtime.evaluate', tabId, params: { expression: 'document.title' } })
+image(await tools.browser({ method: 'Page.captureScreenshot', tabId }))
+return title
+```
+
+### Offline references
+
+`method: "schema"` returns the configured `socket` path and paths to three [bundled references](../src/browser/reference) without connecting to the browser:
+
+| Field | File |
+| --- | --- |
+| `browser` | Browser protocol definitions (`browser_protocol.json`) |
+| `javascript` | JavaScript protocol definitions (`js_protocol.json`) |
+| `extensions` | Chrome extension API types (`chrome.d.ts`) |
+
+These files describe the APIs, not which commands your browser permits.
+
 ## Registration and troubleshooting
 
 ### Checking the connection
 
-With **Browser access** on, run this in a terminal on the computer where you browse. It doesn’t read any tabs:
+With **Browser access** on, test the default installation where you browse. This doesn’t read any tabs:
 
 ```sh
 ~/.local/share/bitter-browser/bitter-browser test
 ```
+
+For a [release archive](#installing-without-nodejs), run `src/browser/bitter-browser test` from the extracted folder instead.
 
 `Connected` means the helper can reach the extension. If it can’t connect or **Browser access** won’t stay on:
 
@@ -96,7 +137,7 @@ Setup finds the stable browsers you’ve opened and registers the helper in thes
 | Brave | `Google/Chrome` | `BraveSoftware/Brave-Browser` |
 | Microsoft Edge | `Microsoft Edge` | `microsoft-edge` |
 
-If a browser is already registered to use another installed copy of the helper, setup leaves it alone. Update that copy at its original location. To switch from a previous Bitter Browser installation, remove its extension and its registration as described [below](#updating-and-removing), then repeat setup and load the printed folder.
+If a browser is already registered to use another installed copy of the helper, setup leaves it alone. Update that copy at its original location. To switch copies, [remove the old extension and registration](#updating-and-removing), then repeat setup and load the printed folder.
 
 ### Custom browser directories
 
@@ -113,61 +154,55 @@ If a browser is already registered to use another installed copy of the helper, 
 
 To update, follow [these steps](#updating-without-nodejs) instead of moving or renaming the folder.
 
-## Using Browser in Pi
-
-Browser is included in Bitter Pi. If you [load selected extensions](../README.md#loading-selected-extensions), include `extensions/browser.ts`. Disabling Browser in Pi doesn’t turn off access for other programs.
-
-The model can call `browser` directly when [Code Mode](setup.md#enabling-code-mode) is off. In Code Mode, `await describeTool('browser')` describes the tool and `await tools.browser({ method: 'ping' })` checks the connection.
-
-Pi connects on the first command that needs the browser and reuses the connection across turns in the same run, including queued follow-ups. Subagents and JavaScript jobs use their own connections.
-
-### Offline references
-
-`method: "schema"` returns the configured `socket` path and paths to three [bundled references](../src/browser/reference) without connecting to the browser:
-
-| Field | File |
-| --- | --- |
-| `browser` | Browser protocol definitions (`browser_protocol.json`) |
-| `javascript` | JavaScript protocol definitions (`js_protocol.json`) |
-| `extensions` | Chrome extension API types (`chrome.d.ts`) |
-
-These files describe the APIs, not which commands your browser permits.
-
 ## Commands
 
-`debugger.getTargets` lists targets. Each `id` is a `targetId`. Tabs also have a `tabId`.
-
-Chrome [tabs](https://developer.chrome.com/docs/extensions/reference/api/tabs) and [windows](https://developer.chrome.com/docs/extensions/reference/api/windows) methods take a positional array in `params`. `tabs.query` returns tab details including titles and URLs. [Chrome DevTools Protocol](https://chromedevtools.github.io/devtools-protocol/) (CDP) commands take either `tabId` or `targetId`, an optional `params` object and, for a CDP child session, a `sessionId`.
+To find tabs, use `tabs.query` for titles and URLs or `windows.getAll` to group tabs by window. Chrome [tabs](https://developer.chrome.com/docs/extensions/reference/api/tabs) and [windows](https://developer.chrome.com/docs/extensions/reference/api/windows) methods take their arguments in order in a `params` array:
 
 ```js
-await tools.browser({ method: 'windows.getAll', params: [{ populate: true }] })
-await tools.browser({ method: 'tabs.query', params: [{ active: true }] })
-await tools.browser({ method: 'Runtime.evaluate', tabId: 7, params: { expression: 'document.title' } })
+const windows = await tools.browser({ method: 'windows.getAll', params: [{ populate: true }] })
+const activeTabs = await tools.browser({ method: 'tabs.query', params: [{ active: true }] })
+return { windows, activeTabs }
 ```
 
-The first CDP command attaches the debugger. Commands can run concurrently on the same tab. Clients share the attachment, so enabling a domain or detaching affects everyone using that target. Chromium determines which [domains and targets](https://developer.chrome.com/docs/extensions/reference/api/debugger#restricted_domains) are available.
+To inspect a page, pass its `tabId` and an optional `params` **object** to a [Chrome DevTools Protocol](https://chromedevtools.github.io/devtools-protocol/) (CDP) command. For example, for tab 7:
 
-- `debugger.events` attaches if needed and subscribes to events from the target and its child sessions. Subscribing doesn’t enable CDP domains. Network events, for instance, require `Network.enable`.
-- `debugger.detach` detaches all clients from the target and ends their subscriptions. Otherwise, Bitter Browser asks Chrome to detach when the last connection using that target closes.
-- `ping` returns `"connected"` without inspecting tabs.
+```js
+return await tools.browser({ method: 'Runtime.evaluate', tabId: 7, params: { expression: 'document.title' } })
+```
+
+You can use `targetId` instead of `tabId`. `debugger.getTargets` lists targets: each `id` is a `targetId`, and tabs also have a `tabId`. For a CDP child session, include `sessionId`. Chromium decides which [domains and targets](https://developer.chrome.com/docs/extensions/reference/api/debugger#restricted_domains) are available.
+
+**Agents share the debugger on each target.** The first CDP command or `debugger.events` call attaches it. Commands can run concurrently, even on one tab. Enabling a domain affects other clients too. `debugger.detach` ends **everyone’s** attachment and subscriptions on that target. Otherwise Bitter Browser asks Chrome to detach when the last connection using the target closes.
+
+Pi waits 30 seconds for a reply. Set `timeoutMs` to change this or `0` to wait indefinitely. **A timeout doesn’t cancel the command.**
 
 ### Results and events
 
-Code Mode receives JavaScript values. `Page.captureScreenshot` returns an image block for `image()`. With `file: true`, Browser returns `{ path }` to the original JSON result, even for screenshots. The file contains JSON, not a decoded image.
+**Read a result.** Code Mode gets the JavaScript value and can filter it before returning anything to the model. `Page.captureScreenshot` returns an image block for `image()`. With `file: true`, Pi returns `{ path }` to the original JSON result, even for screenshots. That file is JSON, not a decoded image. Direct calls automatically use files for JSON over 50 KiB. If saving fails, the error says the command returned and includes short results.
 
-If Pi can’t save a result, the error says the command returned and includes the result if it’s short.
+**Watch a tab.** For example, to record network events for tab 7 in Code Mode:
 
-Direct calls automatically return a file path for JSON results over Pi’s output limit (50 KiB in Pi 1.10). Code Mode can process the whole value in JavaScript before applying its own output limit.
+```js
+const log = await tools.browser({ method: 'debugger.events', tabId: 7 })
+await tools.browser({ method: 'Network.enable', tabId: 7 })
+return log
+```
 
-In Pi, `debugger.events` returns a target identifier and the `path` to a live JSONL file. `accessRemainingMs` is the number of milliseconds left when the extension prepared the reply. `null` means no time limit. If the field is missing (older extension), the limit is unknown. Access can end earlier.
+Subscribing alone doesn’t enable a CDP domain. The reply identifies the target and gives the `path` to a live JSONL file. It includes events from child sessions and all other subscriptions on this connection. `accessRemainingMs` reports milliseconds left when the extension prepared the reply. `null` means unlimited. A missing field means unknown (older extension). Access can end sooner.
 
-All subscriptions on the connection share this file. `debugger.onDetach` means the debugger detached from a target. If the connection breaks or closes for a retry, Pi records `debugger.onDisconnect`. If Pi can’t write an event or disconnection to the file, the next subscription reports the error and later ones use a new file. Reconnecting doesn’t restore subscriptions or replay events.
+**Check for gaps.** `debugger.onDetach` marks a target detaching. `debugger.onDisconnect` marks a broken connection or one closed for a retry. Pi doesn’t replay missed events or restore subscriptions. If writing an event or disconnect marker fails, the next subscription reports the error and a later one starts a new file.
 
-Browser closes the connection when a run ends or you cancel it, and before an automatic retry or end-of-run compaction. Debugger settings and child sessions may not survive detachment. Result and event files last through automatic retries. Pi deletes them when the run finishes or you cancel it. After a retry, Pi connects again on demand, but recording stays stopped until the next `debugger.events` call. Automatic compaction between turns keeps the connection and files. Deleting these files doesn’t delete conversation history, job logs or separate files Pi’s Code Mode saves for displayed images and long text output.
+### How long connections and files last
 
-In print and JSON modes, Browser stops recording before Bitter Pi waits for subagents, regardless of which Bitter Pi extension loads first. Pi runs extension callbacks in load order, so an earlier third-party extension can still delay disconnection.
+Pi connects on demand and reuses the connection across turns and queued follow-ups in the same run. Subagents and JavaScript jobs have their own connections.
 
-The default reply timeout is 30 seconds. Set `timeoutMs` to change it or use `0` to wait indefinitely. Timing out doesn’t cancel the command.
+| When | What happens |
+| --- | --- |
+| Automatic compaction between turns | Pi keeps the connection, subscriptions and files. |
+| Automatic retry or end-of-run compaction | Pi closes the connection first. Debugger settings and child sessions may be lost. Files survive retries. Pi reconnects on demand, but recording needs a new `debugger.events` call. |
+| Run finishes or you cancel it | Pi closes the connection and deletes Browser’s result and event files. This doesn’t erase chat history, job logs or Code Mode’s separate copies of displayed images and long text. |
+
+In print and JSON modes, Browser stops recording before Bitter Pi waits for subagents, whichever Bitter Pi extension loads first. Pi runs extension callbacks in load order, so an earlier third-party extension can still delay disconnection.
 
 ## Unix socket
 
@@ -178,29 +213,34 @@ Programs can use Bitter Browser without Pi. The helper listens on a local socket
 
 Use [Connect](connect.md) for remote Pi. For a manual forward, set `BITTER_BROWSER_SOCKET` on the Pi host to the forwarded path. Anyone who can use that socket has the same browser access as a local client. Paths in browser commands refer to the browser’s computer. Pi writes result and event files on the computer running Pi.
 
-Send and receive one JSON object per line. Include a unique JavaScript-safe integer `id` with each [command](#commands). For example, `{"id":1,"method":"ping"}` returns `{"id":1,"result":"connected"}`.
+To check the connection, send one line:
 
-The first request on a connection can include a top-level `client: { id, session?, name?, project?, host? }` for the live list. Use a random lowercase UUIDv4 per run, shared by its connections, and an optional random eight-character lowercase hex session alias. These labels are only for display and don’t grant access. Omit private details and paths.
+```json
+{"id":1,"method":"ping"}
+```
 
-Replies arrive as `{ id, result }` or `{ id, error: { message } }`, possibly out of order. JavaScript exceptions reported in a successful CDP result remain part of that result. Malformed requests can produce an error without an ID and close the connection.
+The reply is `{"id":1,"result":"connected"}`. Send and receive one JSON object per line.
 
-`debugger.events` returns the target identifier and streams events on the same connection. Events carry `method`, optional `params` and a target identifier instead of a request ID. `schema`, `file`, `timeoutMs` and event files are Pi features.
+- **Requests:** Include a unique JavaScript-safe integer `id` with each [command](#commands). `schema`, `file`, `timeoutMs` and event files exist only in Pi.
+- **Replies:** Match `{ id, result }` or `{ id, error: { message } }` by ID, not arrival order. JavaScript exceptions reported in a successful CDP result stay in that result. A malformed request can cause an error without an ID and close the connection.
+- **Events:** `debugger.events` returns the target identifier and streams events on the same connection. Instead of a request ID, events carry a target identifier, `method` and optional `params`.
+- **Size:** Keep each request line within 1 MiB. Including routing metadata, native messages can be up to 1 MiB from helper to extension and 64 MiB from extension to helper. The helper can disconnect clients that stop reading.
 
-Keep each request line within 1 MiB. Native messages, including routing metadata, are limited to 1 MiB from helper to extension and 64 MiB from extension to helper. The helper can disconnect clients that stop reading.
+To identify your program in the live list, include a top-level `client: { id, session?, name?, project?, host? }` on the first request. Use a random lowercase UUIDv4 per run, shared by its connections, and an optional random eight-character lowercase hex session alias. These labels don’t grant access. Omit private details and paths.
 
 ## Updating and removing
 
 ### Updating
 
 1. [Update Bitter Pi](setup.md#updating), then restart Pi (not just `/reload`).
-2. On the computer where you browse, run `/browser` again. Without Pi there, repeat the [`npx` command](#installing-bitter-browser) in a terminal. Use the same `--dir` if you specified one.
+2. On the computer where you browse, run `/browser` again. Without Pi there, repeat the [`node` command](#installing-bitter-browser) in a terminal. Use the same `--dir` if you specified one.
 3. Open `chrome://extensions` in the browser and click **Reload** for Bitter Browser.
 
-Keep the same extension directory: Chromium uses the path to identify it.
+Keep the same extension directory: Chromium uses the path to identify it. If access was on, it can resume automatically after you reload.
 
 ### Updating without Node.js
 
-If you [installed from the release archive](#installing-without-nodejs), update that copy. `/browser` and the `npx` command leave it unchanged while it’s registered.
+If you [installed from the release archive](#installing-without-nodejs), update that copy. `/browser` and the `node` command leave it unchanged while it’s registered.
 
 1. Extract the new archive to a temporary location.
 2. Copy its files over the original installation. Keep the original folder’s path, even if its name contains an older version:

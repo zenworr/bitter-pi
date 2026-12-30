@@ -1,6 +1,6 @@
 import { createReadStream } from "node:fs";
 import { link, open, writeFile } from "node:fs/promises";
-import { snapshots } from "../shared/snapshots.cjs";
+import { snapshots } from "../shared/snapshots.ts";
 import { transcript } from "../shared/transcript.ts";
 import { CURRENT_SESSION_VERSION, type ExtensionContext, type FileEntry, type SessionEntry, SessionManager } from "@earendil-works/pi-coding-agent";
 import { setImmediate } from "node:timers/promises";

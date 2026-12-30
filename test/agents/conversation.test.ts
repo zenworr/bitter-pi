@@ -20,7 +20,7 @@ afterEach(() => { vi.clearAllMocks(); });
 const theme = new Theme({ accent: 12, text: 15, muted: 7, dim: 8, thinkingXhigh: 13, success: 10, warning: 11, error: 9 } as ConstructorParameters<typeof Theme>[0],
   { selectedBg: 0 } as ConstructorParameters<typeof Theme>[1], '256color');
 const user = (sm: SessionManager, content: string) => sm.appendMessage({ role: 'user', content, timestamp: 1 });
-const live = (sm: SessionManager) => ({ sessionManager: sm }) as Job['session'];
+const live = (sm: SessionManager) => ({ sessionManager: sm, subscribe: () => () => {} }) as Job['session'];
 
 async function open(fields: Partial<Job>, mode: Context['mode'] = 'tui') {
   const job = ('done' in fields ? fields : { type: 'worker', status: fields.session ? 'running' : 'completed', ...fields }) as Job;
@@ -28,7 +28,7 @@ async function open(fields: Partial<Job>, mode: Context['mode'] = 'tui') {
   let component: Component & { dispose?(): void };
   const done = vi.fn(), editor = vi.fn();
   const custom = vi.fn(factory => { component = factory(tui, theme, getKeybindings(), done); });
-  const ctx = { mode, hasUI: true, sessionManager: SessionManager.inMemory(), ui: { custom, editor } } as unknown as Context;
+  const ctx = { mode, hasUI: true, sessionManager: SessionManager.inMemory(), ui: { custom, editor, notify: vi.fn() } } as unknown as Context;
   await conversation(ctx, job);
   const frame = (width = 90) => component.render(width);
   const text = (width?: number) => frame(width).map(stripTerminalSequences).join('\n');
@@ -417,9 +417,11 @@ it('follows a stopping run until it settles, without attaching a late copy notic
 async function running() {
   const { cwd, profile } = project();
   profile('reader');
-  const app = new Agents({ events: createEventBus(), appendEntry() {} } as unknown as ExtensionAPI);
+  const parent = SessionManager.inMemory(cwd);
+  const app = new Agents({ events: createEventBus(), appendEntry: parent.appendCustomEntry.bind(parent),
+    getSettings: () => ({}), getActiveTools: () => [], getAllTools: () => [] } as unknown as ExtensionAPI);
   app.cwd = cwd;
-  const ctx = { cwd, mode: 'tui', thinkingLevel: 'off', sessionManager: SessionManager.inMemory(cwd),
+  const ctx = { cwd, mode: 'tui', thinkingLevel: 'off', sessionManager: parent,
     isProjectTrusted: () => true } as unknown as Context;
   app.ctx = ctx;
   const root = { id: 'main', depth: 0, anchor: null };

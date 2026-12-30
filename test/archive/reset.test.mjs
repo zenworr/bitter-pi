@@ -29,14 +29,14 @@ delete process.env.PI_CODING_AGENT_SESSION_DIR;
 assert.equal(homedir(), home, 'must never read real conversations');
 // Load Pi and Archive only once the check above has passed.
 const { createEventBus, SessionManager } = await import('@earendil-works/pi-coding-agent');
-const { default: archive } = await import('../../extensions/archive.ts');
+const { default: archive, createArchive } = await import('../../extensions/archive.ts');
 
-function load(name) {
+function load(name, register = archive) {
   process.env.XDG_CACHE_HOME = join(home, name); // Start each case with an empty cache.
   const handlers = {}, events = createEventBus(), exported = [];
   let tool;
   events.on('bitter-pi:archive:exported', e => { exported.push(e); });
-  archive({ events, on(name, fn) { (handlers[name] ??= []).push(fn); }, registerTool(t) { tool = t; } });
+  register({ events, on(name, fn) { (handlers[name] ??= []).push(fn); }, registerTool(t) { tool = t; } });
   const ctx = { sessionManager: SessionManager.inMemory(home) };
   return {
     ctx, exported,
@@ -111,6 +111,21 @@ test('caller abort before directory creation does not launch a worker', async (t
   assert.equal(started.mock.callCount(), 0);
   assert.deepEqual(readdirSync(cache), []);
   assert.deepEqual(exported, []);
+});
+
+test('two registrations of one scoped factory share a cache but not export lifetimes', async () => {
+  const cache = join(home, 'shared');
+  const factory = createArchive({ cache });
+  const a = load('a', factory), b = load('b', factory);
+  const first = (await a.execute()).structuredContent.path;
+  const second = (await b.execute()).structuredContent.path;
+  assert.equal(dirname(dirname(first)), cache);
+  assert.equal(dirname(dirname(second)), cache);
+  await a.emit('session_shutdown');
+  assert(!existsSync(first));
+  assert(existsSync(second));
+  await b.emit('agent_settled');
+  assert(!existsSync(second));
 });
 
 test('a reset stops a running worker before returning, and leaves other sessions alone', async (t) => {

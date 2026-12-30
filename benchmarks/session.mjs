@@ -62,7 +62,7 @@ async function report(path, since) {
     record(topLevel, safeName(m.toolName), m.isError === true, m.durationMs, chars);
     if (m.toolName !== 'codemode') continue;
 
-    // Pi 1.10 details.calls has named timings. Don't also count message.nestedCalls.
+    // details.calls has named timings. Don't also count message.nestedCalls.
     let slowestNested = null, errors = 0;
     for (const call of m.details?.calls ?? []) {
       if (typeof call?.name !== 'string' || !call.name.trim()) continue;

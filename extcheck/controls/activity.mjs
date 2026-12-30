@@ -1,7 +1,7 @@
 export default [
   {
     breaks: 'a failed send hides possible partial delivery',
-    file: 'src/jobs/run.cjs',
+    file: 'src/jobs/run.ts',
     from: 'if (error) reject(Error(`${error.message}. Some input may already have reached the job.`, { cause: error }));',
     to: 'if (error) reject(error);',
     expect: /broken pipe did not warn of partial delivery/,

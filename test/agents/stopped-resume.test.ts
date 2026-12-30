@@ -98,7 +98,7 @@ it('reopens a stopped child at the final tool leaf and attempts every late charg
     reply(fauxToolCall('blocking_tool', {}), { stopReason: 'toolUse' }),
     ctx => reply(toolResults(ctx, 'blocking_tool').join('')),
   ]);
-  const notify = vi.spyOn(parent.extensionRunner.createContext().ui, 'notify');
+  const notify = vi.spyOn(console, 'error').mockImplementation(() => {});
   onTestFinished(() => notify.mockRestore());
   const id = await start();
   const signal = await entered.promise;
@@ -137,7 +137,7 @@ it('reopens a stopped child at the final tool leaf and attempts every late charg
   // Reopen must work via a current checkpoint, not a relaxed branch check.
   expect.soft(saved.sessionLeaf).toBe(SessionManager.open(saved.sessionFile!).getLeafId());
   expect(saved.error).toBeUndefined();
-  expect(notify).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('usage write uncertain'), 'warning');
+  expect(notify).toHaveBeenCalledExactlyOnceWith(expect.any(String), expect.stringContaining('usage write uncertain'));
   const total = { totalTokens: usage!.totalTokens + 130, cost: { total: usage!.cost.total + 130 } };
   expect(await read(id, 0)).toMatchObject({ id, state: 'stopped', saved: true, stopReason: 'caller',
     usage: total, ownUsage: total });
@@ -183,7 +183,7 @@ it('signals the end of late cleanup even when another completion cannot yet be d
   expect(charges()).toHaveLength(2);
   const { path } = await call('processes', {}) as { path: string };
   expect(existsSync(path)).toBe(true);
-  const notify = vi.spyOn(parent.extensionRunner.createContext().ui, 'notify');
+  const notify = vi.spyOn(console, 'error').mockImplementation(() => {});
   onTestFinished(() => notify.mockRestore());
   const save = tree.appendCustomEntry.bind(tree);
   const checkpoint = vi.spyOn(tree, 'appendCustomEntry').mockImplementationOnce((...args) => {
@@ -193,8 +193,8 @@ it('signals the end of late cleanup even when another completion cannot yet be d
   const append = failAfterCharge(tree);
   await parent.navigateTree(original);
   expect(existsSync(path)).toBe(false); // The shared navigation handler ran through file cleanup.
-  expect(notify).toHaveBeenCalledWith(expect.stringContaining('checkpoint write uncertain'), 'warning');
-  expect(notify).toHaveBeenCalledWith(expect.stringContaining('usage write uncertain'), 'warning');
+  expect(notify).toHaveBeenCalledWith(expect.any(String), expect.stringContaining('checkpoint write uncertain'));
+  expect(notify).toHaveBeenCalledWith(expect.any(String), expect.stringContaining('usage write uncertain'));
   expect(charges().slice(2)).toMatchObject([
     { kind: 'subagent', provider: 'extra', usage: tokens(9) }, { kind: 'subagent', provider: 'faux', usage: tokens(31) },
   ]);

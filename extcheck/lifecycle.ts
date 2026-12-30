@@ -37,7 +37,7 @@ export default {
     if (last.toolName === 'agent_run') {
       const depth = agent ? 2 : 1;
       deepStrictEqual(result, { id: resumed ? lead : result.id, invocation: resumed ? 2 : 1, state: 'running',
-        freeSlots: 10 - depth, slotLimit: 10, depth, maxDepth: null });
+        freeSlots: 10 - depth, slotLimit: 10, depth, maxDepth: null, builtins: ['read', 'bash', 'edit', 'write'] });
       if (agent) leaf = result.id;
       else if (!resumed) lead = result.id;
       else return 'Waiting for the review';

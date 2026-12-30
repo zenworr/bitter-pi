@@ -183,7 +183,7 @@ it('releases a parked lead and its child notice when the owning program exits', 
 it('keeps the settled creator’s delegation and depth through nested programs', async () => {
   const workspace = project({ maxSubagentDepth: 2 });
   writeFileSync(join(workspace.agentDir, 'settings.json'), JSON.stringify({ defaultTools: ['+codemode'] }));
-  workspace.profile('lead', 'model: faux/creator\nthinking: low\nallowed_subagents: worker\ndisallowed_tools: [stop, mcp__example__secret]', 'LEAD_POLICY');
+  workspace.profile('lead', 'model: faux/creator\nthinking: low\ntools: ls\nallowed_subagents: worker\ndisallowed_tools: [stop, mcp__example__secret]', 'LEAD_POLICY');
   workspace.profile('worker', 'allowed_subagents: all\nprompt_mode: append');
   workspace.profile('other');
   const eventBus = createEventBus();
@@ -243,7 +243,7 @@ it('keeps the settled creator’s delegation and depth through nested programs',
 it.each(['return', 'throw', 'stop agent', 'stop job', 'nested', 'late'])('%s: stops a program’s outstanding agent, propagating only explicit stops to its job', async end => {
   const workspace = project({ maxConcurrent: 3 });
   writeFileSync(join(workspace.agentDir, 'settings.json'), JSON.stringify({ defaultTools: ['+codemode'] }));
-  workspace.profile('worker', 'allowed_subagents: worker');
+  workspace.profile('worker', 'tools: ls\nallowed_subagents: worker');
   let descendant = '', aborted = false;
   const started = Promise.withResolvers<void>();
   const { parentSession: parent } = await runPrintMode({

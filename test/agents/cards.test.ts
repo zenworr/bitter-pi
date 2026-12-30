@@ -2,7 +2,7 @@ import { DEFAULT_MAX_BYTES, initTheme, Theme, ToolExecutionComponent } from '@ea
 import { stripTerminalSequences, visibleWidth } from '@earendil-works/pi-tui';
 import { expect, it, vi } from 'vitest';
 import * as tui from '@earendil-works/pi-tui';
-import * as display from '../../src/shared/activity.ts';
+import * as display from '../../src/shared/display.ts';
 import { processCard } from '../../src/shared/cards.ts';
 
 const theme = { fg: (_: string, s: string) => s };
@@ -213,15 +213,15 @@ it('keeps the log tail and later failures visible in a bounded expanded wait', (
 });
 
 it('bounds answer sanitizing and never shows a hyperlink target across a preview cut', () => {
-  const make: typeof import('../../src/shared/cards.cjs') = display.fresh('./cards.cjs');
-  const plain = vi.fn(display.plain), strip = vi.fn(stripTerminalSequences);
-  const tool = make({ ...tui, stripTerminalSequences: strip }, { ...display, plain }).processCard('wait');
+  const plain = vi.spyOn(display, 'plain'), strip = vi.spyOn(tui, 'stripTerminalSequences');
+  const tool = processCard('wait');
   const result = 'Start \x1b(BFinding: ' + 'x'.repeat(4000) + '\x1b]8;;private-' + 'y'.repeat(20000) + '\x07link';
   const content = [{ type: 'text', text: JSON.stringify({ event: 'ready', results: [{ id: 'a', result }] }) }];
   const card = tool.renderResult!({ content } as never, { expanded: true } as never, theme as never, {} as never);
   expect(card.render(80).join('').replace(/\s/g, '')).toMatch(/Finding:x+…$/);
   expect(plain).toHaveBeenCalled();
   expect([...plain.mock.calls, ...strip.mock.calls].every(([s]) => String(s).length <= 4096)).toBe(true);
+  plain.mockRestore(); strip.mockRestore();
 });
 
 it('does not let an unfinished log escape hide another job', () => {

@@ -1,61 +1,77 @@
 # Bitter Computer for Linux
 
-Bitter Computer lets agents see and control your Wayland desktop while you have access turned on. This guide covers the Linux app. See [Computer](../../docs/computer.md) to set it up and use it with Pi.
+Share a screen, let an agent type or click, or let it use controls in your open apps. Bitter Computer runs as your user on KDE Plasma or GNOME under Wayland. You choose when to share in the app and what to share in your desktop’s own dialog. Most testing has been on Plasma.
 
-The app is tested mainly for KDE Plasma and also supports GNOME. It asks for permission through your desktop’s own sharing dialog and doesn’t need root access.
+See [Computer](../../docs/computer.md) for Pi examples and [Connect](../../docs/connect.md) if Pi runs elsewhere.
 
 ## Install and open
 
-On the desktop you want to share, run `/computer` in Pi. Without Pi there, run this in a terminal on that desktop. It needs Node.js 24 or later and Git:
+Run **`/computer`** in interactive Pi on the desktop you want to share. Without Pi there, use Node.js 24 or later in the [matching package directory](../../docs/setup.md#without-pi-on-the-desktop):
+
+```sh
+node bin/bitter-pi.mjs computer
+```
+
+Or, with Git and Node.js 24 or later, run the current GitHub version directly:
 
 ```sh
 npx --allow-git=root github:zenworr/bitter-pi computer
 ```
 
-Either command copies the [app files](AppDir) to `~/.local/share/bitter-computer/AppDir` and opens Bitter Computer. You don’t need to build anything.
+Setup copies the [app files](AppDir) to `~/.local/share/bitter-computer/AppDir` by default, then opens Bitter Computer. You don’t need root, a build or an AppImage. A new installation starts with **Desktop access** off.
 
-Setup checks for missing software before it installs or updates the app, and again if the app doesn’t open. On Debian, Ubuntu, Fedora, Arch, openSUSE and systems based on them, it shows the command that installs what’s missing.
+If software is missing, check the terminal or Pi for the setup message. Setup checks before installing or updating and again if the app fails to open. On Debian, Ubuntu, Fedora, Arch, openSUSE and related distributions, it suggests an install command.
 
-To update the app after [updating Bitter Pi](../../docs/computer.md#updating-and-removing), choose **Quit** in Bitter Computer, then run the same command again.
+To update after [updating Bitter Pi](../../docs/computer.md#updating-and-removing), choose **Quit** in Bitter Computer, then repeat your setup command. Turn access off first if you don’t want sharing to resume.
+
+## Access and privacy
+
+**Any program that can reach Bitter Computer’s socket can use what you share.** This includes programs on another computer if you forward the socket over SSH. Screenshots and app data sent to a model may leave this computer and stay in chat history.
+
+Choose a duration and turn on **Desktop access**. If KDE or GNOME asks what to share, choose there. Programs can connect once you share a screen, the pointer or the keyboard.
+
+| What you allow | What an agent can do |
+| --- | --- |
+| Screens | Capture only the screens you select. |
+| Pointer or keyboard | Click or type in windows on **any screen**, even one you didn’t share. |
+| Accessibility | Read text and use controls in apps, including background apps. This can work even if you refuse pointer and keyboard access. |
+
+**Missing controls in KDE or other Qt apps?** Choose **Enable accessibility** if offered. It turns on accessibility for the whole desktop, even after sharing stops. You can do this before sharing. It doesn’t start a screen reader or turn on **Desktop access**.
+
+**See who’s connected.** The app lists each agent’s latest activity. Hover over a name for session and run labels and request counts. Names aren’t verified. Older clients may appear as **Unknown client**. The app keeps no history of this list.
+
+**Stop one agent or everyone.** Choose **Disconnect** to close an agent’s current connections. It can reconnect. Turn off **Desktop access** to disconnect everyone. Access also ends when time runs out, you stop sharing in KDE or GNOME, or you decline the sharing dialog. The app releases held keys and buttons where possible. It can’t undo actions already sent.
+
+If the app warns that it couldn’t remove the saved access setting, quit and delete the file it names before reopening it. Otherwise access may turn on again.
+
+**Change screens or input permissions.** Turn **Desktop access** off and on to request a new sharing session. Quitting and reopening alone can restore the previous choice without asking. No socket command grants or extends access, but an agent that can already click on your desktop can click in Bitter Computer too.
+
+## Closing, locking and sleep
+
+| What happened | What to expect |
+| --- | --- |
+| You closed the window | With a system tray, sharing continues. Click the tray icon or open the app again. Without a tray, closing the window quits the app. |
+| You chose **Quit** | Everyone disconnects, but the app saves your access setting. Reopening while time remains can restore sharing or show **Reconnect**. The app doesn’t start at login. |
+| The app detected a lock, sleep or display change | Everyone disconnects. The app tries to resume when the desktop allows it. You may see the sharing dialog again or need to choose **Reconnect**. The timer keeps running. |
+| GNOME ended sharing on lock | After unlocking, turn on **Desktop access** again. |
+
+## Scaled displays on GNOME
+
+If any display is scaled, agents can’t move the pointer to a position in a screenshot because GNOME can put it in the wrong place. If you share the pointer, agents can still move it relative to its current position. Scaling doesn’t affect keyboard access. Check `input.absoluteMotion` in the `capabilities` reply for the reason.
+
+**Quit and reopen Bitter Computer after changing the scale in GNOME’s settings.** GNOME 48.7 with GTK 4.18.6 can miss the change. Agents may then stay connected with outdated screen positions, screenshots can fail, and moving to a screenshot position can stay blocked even at 100%.
 
 ## Requirements
 
-Your Linux distribution provides this software. Neither the package nor the AppImage includes it:
+Use your distribution’s packages for these components. Neither Bitter Pi nor the AppImage bundles them:
 
 - A Wayland session with xdg-desktop-portal, including its host app Registry, and a backend with RemoteDesktop and ScreenCast
 - `/usr/bin/python3` 3.13 or later with PyGObject 3.50 or later
 - GTK 4.14 or later, GdkPixbuf, and the GStreamer and GstVideo 1.0 introspection data
 - PipeWire and the GStreamer elements `pipewiresrc`, `videoconvert` and `appsink`
-- The desktop’s screen-lock service and logind. You can’t turn on access if the app can’t watch for locking and sleep.
-- FUSE, only to run the AppImage directly. To run it without FUSE, set `APPIMAGE_EXTRACT_AND_RUN=1`.
+- The desktop’s screen-lock service and logind. The app won’t start sharing if it can’t watch for locking and sleep.
 
-## Access and privacy
-
-**While access is on, any program that can reach the app’s socket can see and control your desktop, within what you share.** The socket is a local file that programs connect through. If you forward it over SSH, programs on the other computer can use it too. Data sent to a model may leave this computer and stay in chat history.
-
-- **Turning on access.** In Bitter Computer, choose a duration and turn on **Desktop access**. KDE or GNOME may then open its own system dialog and ask what to share. Programs can connect once you share a screen, the pointer or the keyboard.
-- **What the system dialog limits.** Choosing one screen there limits which screens agents can capture. If you also allow input, agents can still type or click in apps on other screens. Accessibility can still let agents read and operate apps, even if you don’t allow input.
-- **Changing what you share.** Turn **Desktop access** off, then on again. This disconnects every agent and requests a new sharing session from KDE or GNOME. Quitting and reopening the app isn’t enough, because your desktop may restore the earlier choice without asking.
-- **Connected agents.** While access is on, Bitter Computer lists each agent and its current action. Hover over a name to see its session, run and action counts. Names aren’t verified. Older versions appear as **Unknown client**. The app keeps no history of this list.
-- **Disconnect**, next to an agent’s name, closes that agent’s current connections. The agent can reconnect. To stop every agent, turn off **Desktop access**.
-- **Turning off access.** Access ends when you turn off **Desktop access**, the time runs out, you stop sharing from KDE or GNOME, or you decline the system dialog. Every agent is disconnected. The app releases held keys and buttons where possible. It can’t undo actions already sent.
-- **If the app can’t remove the saved access setting**, Bitter Computer shows a warning with a file path. Delete that file before you reopen the app. Otherwise, access may turn on again.
-- **Accessibility.** Turning on accessibility can let agents read text and use controls in more apps, including KDE and other Qt apps. If Bitter Computer shows **Enable accessibility**, choose it to turn on accessibility for the whole desktop. You can do this before sharing. It doesn’t start a screen reader or turn on **Desktop access**. It stays on after sharing stops.
-
-No command sent through the socket can turn on access or extend it. An agent that can already click on your desktop can still click in Bitter Computer.
-
-## Closing, locking and sleep
-
-- **Closing the window** leaves access on if your desktop has a tray. Click the tray icon or open the app again to show the window. Without a tray, closing the window quits the app.
-- **Quit** in Bitter Computer disconnects every agent but keeps the saved access setting. If time remains when you reopen the app, access can turn on again by itself, or the window shows **Reconnect**. The app doesn’t start when you log in.
-- **Locking, sleep and detected display changes** disconnect every agent. Afterward, the app reconnects if your desktop allows it, although the desktop may ask for permission again. Otherwise, choose **Reconnect** in Bitter Computer. Time spent locked or asleep counts toward the time limit.
-- **Locking on GNOME** may end access completely. If it does, unlock the screen and turn on **Desktop access** again.
-
-## Scaled displays on GNOME
-
-If any display is scaled, agents can’t move the pointer to a position in a screenshot because GNOME can put it in the wrong place. If you share the pointer, agents can still move it relative to its current position. Scaling doesn’t affect keyboard access. `capabilities` reports the reason.
-
-**Quit and reopen Bitter Computer after changing the scale in GNOME’s settings.** GNOME 48.7 with GTK 4.18.6 can miss the change. Agents may then stay connected with outdated screen positions, screenshots can fail, and moving to a screenshot position can stay blocked even at 100%.
+Only the [AppImage](#build-the-appimage) needs FUSE to run directly. Without FUSE, set `APPIMAGE_EXTRACT_AND_RUN=1`.
 
 ## Files and connections
 
@@ -65,6 +81,8 @@ If any display is scaled, agents can’t move the pointer to a position in a scr
 | `$XDG_RUNTIME_DIR/bitter-computer/control.sock` | The socket. It exists only while access is on, and only your user account can open it. |
 | `~/.local/share/applications/io.github.zenworr.BitterComputer.desktop` | The app launcher entry, with an icon under `~/.local/share/icons` |
 
+If set, `XDG_DATA_HOME` replaces `~/.local/share` for the installed app, launcher and icon. An empty or unset `XDG_RUNTIME_DIR` means `/run/user/<uid>`.
+
 The desktop needs the launcher entry to identify the app and show its taskbar icon. Opening the app creates it, or updates it if the app has moved.
 
 The [protocol reference](../../src/computer/reference/protocol.md) describes the messages sent through the socket. The app disconnects a client that sends a malformed request or leaves more than 64 MiB of replies unread.
@@ -73,13 +91,13 @@ Each screenshot opens a new PipeWire stream. Up to two capture processes stay re
 
 ## Remove the app
 
-Choose **Quit** in Bitter Computer. Then run `/computer uninstall` in Pi on that desktop, or add `uninstall` to the `npx` command above. This removes the installed app and its saved access setting. It also removes the launcher entry and icon, unless another copy such as an AppImage has replaced them. Software from your distribution stays installed.
+Choose **Quit** in Bitter Computer. Then run `/computer uninstall` in Pi on that desktop, or append `uninstall` to the `node` or `npx` command above. This removes the installed app and its saved access setting. It also removes the launcher entry and icon, unless another copy such as an AppImage has replaced them. Software from your distribution stays installed.
 
 If you used the AppImage, quit it and delete it yourself. Also delete the launcher entry, its icon and the `bitter-computer` folder that contains `grant`.
 
 ## Build the AppImage
 
-The AppImage is a single-file alternative to the installed copy. It has the same requirements.
+To package the app as a single file, build the AppImage. It still needs the [system packages](#requirements).
 
 On x86-64 Linux, from the repository root:
 
@@ -88,7 +106,7 @@ make -C computer/kde check      # tests and .cache/kde/BitterComputer.AppDir.tgz
 make -C computer/kde appimage   # also .cache/kde/BitterComputer-x86_64.AppImage and its .sha256
 ```
 
-`appimage` downloads appimagetool and the AppImage runtime at the versions and SHA-256 checksums in the [Makefile](Makefile). It then checks that the finished image contains the tested files. The build doesn’t need FUSE. Builds from the same commit produced identical files on the same machine.
+The `appimage` target runs `check`, downloads appimagetool and the AppImage runtime, and checks both downloads against the SHA-256 checksums in the [Makefile](Makefile). It then compares the finished image with the tested files. Building doesn’t require FUSE. Repeated builds of the same commit produced identical files on one machine.
 
 On Debian 13, the build and tests need:
 

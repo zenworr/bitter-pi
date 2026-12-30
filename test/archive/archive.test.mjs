@@ -494,7 +494,7 @@ test('concurrent cold readers share one pinned snapshot across a later refresh',
           XDG_CACHE_HOME: join(roots.cache, '..'),
           XDG_CONFIG_HOME: join(roots.exclude, '..'),
         },
-        workerData: { work },
+        workerData: { work, roots },
       });
       const [result] = await once(worker, 'message');
       return result;

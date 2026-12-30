@@ -13,9 +13,10 @@ const pack = join(temp, 'package');
 try {
   process.env.HOME = join(temp, 'home');
   mkdirSync(process.env.HOME);
-  const archive = execFileSync('npm', ['pack', '--silent', '--ignore-scripts', '--offline', '--pack-destination', temp],
-    { cwd: root, encoding: 'utf8' }).trim();
-  execFileSync('tar', ['-xzf', join(temp, archive), '-C', temp]);
+  const archive = process.env.BITTER_PI_TARBALL || join(temp, execFileSync('npm',
+    ['run', '--silent', '--offline', 'pack:release', '--', '--silent', '--pack-destination', temp],
+    { cwd: root, encoding: 'utf8' }).trim());
+  execFileSync('tar', ['-xzf', archive, '-C', temp]);
   execFileSync('chmod', ['-R', 'a-w', pack]);
   const { macSetup, system } = await import(pathToFileURL(join(pack, 'src/computer/setup-macos.mjs')).href);
   const app = join(process.env.HOME, 'Applications/Bitter Computer.app');

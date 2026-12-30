@@ -1,1 +1,1 @@
-export { default } from '../src/browser/index.ts';
+export { default, createBrowser } from '../src/browser/index.ts';

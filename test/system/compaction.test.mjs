@@ -127,7 +127,7 @@ test('append children rebuild the facts for their own settings and model on warm
   async function child(manager) {
     const { bind, narrow, ...config } = await scope({ ctx: { cwd, isProjectTrusted: () => true }, cwd, parentTools: [],
       parentPrompt: getCurrentSystemPrompt(parent), customTools: [], resetHistory: async () => {},
-      job: { profile: { name: 'worker', prompt: '', promptMode: 'append', extensions: false } } });
+      job: { builtins: [], excludeTools: [], profile: { name: 'worker', prompt: '', promptMode: 'append', extensions: false } } });
     const session = await open({ ...config, model: second, sessionManager: manager });
     bind(session);
     narrow(session);

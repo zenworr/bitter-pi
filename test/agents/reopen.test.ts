@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { contentText, createAssistantMessageEventStream, fauxAssistantMessage, fauxProvider, fauxToolCall } from '@earendil-works/pi-ai';
 import {
@@ -808,13 +808,13 @@ it('reports a failed owner promptly and accounts for its surviving delegate desp
   ]);
   const sm = t.parent.sessionManager, append = sm.appendUsage.bind(sm);
   vi.spyOn(sm, 'appendUsage').mockImplementationOnce((...args) => { append(...args); throw Error('usage write failed'); });
-  const notify = vi.spyOn(t.parent.extensionRunner.createContext().ui, 'notify');
+  const notify = vi.spyOn(console, 'error').mockImplementation(() => {});
   onTestFinished(() => notify.mockRestore());
   const { id } = await start(t.parent, { subagent_type: 'audit', prompt: 'delegate', description: 'test' });
   try {
     const r = await t.result(id);
     expect(r).toMatchObject({ state: 'error', completedAt: expect.any(Number), error: 'invalid request' });
-    expect(notify).toHaveBeenCalledWith(expect.stringContaining('usage write failed'), 'warning');
+    expect(notify).toHaveBeenCalledWith(expect.any(String), expect.stringContaining('usage write failed'));
     expect((await entered.promise).aborted).toBe(false);
     expect(r.runningChildren).toBe(1);
     expect((await t.call('processes', {})).structuredContent).toMatchObject({ freeSlots: 1 });
@@ -831,13 +831,13 @@ it('completes and releases the slot when usage cannot be saved, with only a warn
   const ended: unknown[] = [];
   const t = await setup({ maxConcurrent: 1 }, pi => { pi.events.on('bitter-pi:agents:end', data => { ended.push(data); }); });
   vi.spyOn(t.parent.sessionManager, 'appendUsage').mockImplementationOnce(() => { throw Error('disk full'); });
-  const notify = vi.spyOn(t.parent.extensionRunner.createContext().ui, 'notify');
+  const notify = vi.spyOn(console, 'error').mockImplementation(() => {});
   onTestFinished(() => notify.mockRestore());
   const r = await runAgent(t.parent, { subagent_type: 'audit', prompt: 'first', description: 'test' });
   expect(r).toMatchObject({ state: 'completed', result: 'answer one' });
   expect(r).not.toHaveProperty('error');
   expect(r).not.toHaveProperty('partial');
-  expect(notify).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('disk full'), 'warning');
+  expect(notify).toHaveBeenCalledExactlyOnceWith(expect.any(String), expect.stringContaining('disk full'));
   expect(ended).toMatchObject([{ id: r.id, state: 'completed' }]);
   expect(await t.agent('next')).toMatchObject({ result: 'answer two' });
   await t.restart();
@@ -984,6 +984,64 @@ it('keeps the original parent grant by alias on live resume, but cannot regrant 
   await t.restart();
   expect(await t.agent('reopen', id, { inherit_context: true })).toMatchObject({ id, result: 'cold' });
   expect(grants).toEqual([true, true, false]);
+});
+
+it('reports the original built-ins on warm resume and the selection change on cold resume', async () => {
+  const t = await setup();
+  t.profile('audit', 'extensions: false');
+  const seen: string[][] = [];
+  t.faux.setResponses(Array.from({ length: 3 }, () => ctx => {
+    seen.push(tools(ctx));
+    return fauxAssistantMessage('ok');
+  }));
+  t.parent.setActiveToolsByName(['read', 'agent_run', 'wait']);
+  const first = await start(t.parent, { subagent_type: 'audit', prompt: 'first', description: 'first', isolated: true });
+  expect(first).toMatchObject({ builtins: ['read'], profileUpdate: expect.stringContaining('built-ins: inherited') });
+  expect(await t.result(first.id)).toMatchObject({ result: 'ok', builtins: ['read'] });
+  t.parent.setActiveToolsByName(['write', 'agent_run', 'wait']);
+  const resume = { resume: first.id, description: 'again', prompt: 'again' };
+  const warm = await start(t.parent, resume);
+  expect(warm).toMatchObject({ invocation: 2, builtins: ['read'] });
+  expect(warm).not.toHaveProperty('previousBuiltins');
+  expect(await t.result(first.id)).toMatchObject({ result: 'ok' });
+  await t.restart();
+  expect(await t.result(first.id)).toMatchObject({ saved: true, builtins: ['read'] });
+  t.parent.setActiveToolsByName(['write', 'agent_run', 'wait']);
+  const cold = await start(t.parent, resume);
+  expect(cold).toMatchObject({ invocation: 3, builtins: ['write'], previousBuiltins: ['read'] });
+  expect(await t.result(first.id)).toMatchObject({ result: 'ok', builtins: ['write'] });
+  expect(seen).toEqual([['read'], ['read'], ['write']]);
+});
+
+it('freezes inherited built-ins and denies excluded parent history before queue admission', async () => {
+  const t = await setup({ maxConcurrent: 1 }), current = trackJobs();
+  t.profile('audit', 'disallowed_tools: [history, bash]');
+  const release = Promise.withResolvers<void>(), entered = Promise.withResolvers<void>();
+  let input = '', selected: string[] = [];
+  t.faux.setResponses([
+    async () => { entered.resolve(); await release.promise; return fauxAssistantMessage('ok'); },
+    ctx => {
+      selected = tools(ctx);
+      input = contentText(ctx.messages.find(m => m.role === 'user')!.content);
+      return fauxAssistantMessage('done');
+    },
+  ]);
+  const task = { subagent_type: 'audit', isolated: true, description: 'check' };
+  await start(t.parent, { ...task, prompt: 'occupy slot' });
+  try {
+    await entered.promise;
+    t.parent.setActiveToolsByName(['read', 'bash', 'agent_run', 'wait']);
+    const queued = await start(t.parent, { ...task, prompt: 'queued', inherit_context: true });
+    expect(queued).toMatchObject({ state: 'queued', builtins: ['read'] });
+    expect(t.saved()).toMatchObject({ status: 'queued', builtins: ['read'] });
+    expect(current().parentHistory).toBeUndefined();
+    expect(current().inheritContext).toBe(false);
+    t.parent.setActiveToolsByName(['write', 'agent_run', 'wait']);
+    release.resolve();
+    expect(await t.result(queued.id)).toMatchObject({ result: 'done', builtins: ['read'], inheritContext: false });
+    expect(selected).toEqual(['read']);
+    expect(input).toBe('queued');
+  } finally { release.resolve(); }
 });
 
 it('shares the launch snapshot by parent alias with a child that starts after queueing', async () => {
@@ -1170,20 +1228,32 @@ it.each(['missing profile', 'different case', 'unavailable model', 'disallowed m
     expect(texts(await t.history(id))).toEqual(['first task', 'answer one', 'retry', 'answer two']);
   });
 
-it('does not keep a copy when the parent cannot record the running checkpoint', async () => {
+it.each([false, true])('preserves the running checkpoint error and tries to remove only the copy (cleanup fails: %s)', async failCleanup => {
   const t = await setup();
   const { id } = await t.agent();
   const file = t.saved().sessionFile!, dir = dirname(file), files = readdirSync(dir);
   await t.restart();
+  const warning = vi.spyOn(console, 'error').mockImplementation(() => {});
+  onTestFinished(() => warning.mockRestore());
   const sm = t.parent.sessionManager, save = sm.appendCustomEntry.bind(sm);
   const append = vi.spyOn(sm, 'appendCustomEntry').mockImplementation((type, data) => {
-    if (type === 'subagents:record' && (data as RecordData).status === 'running') throw Error('disk full');
+    const record = data as RecordData;
+    if (type === 'subagents:record' && record.status === 'running') {
+      if (failCleanup) {
+        // Make unlinking the private copy fail independently of the checkpoint write.
+        const copy = record.sessionFile!;
+        renameSync(copy, copy + '.moved');
+        mkdirSync(copy);
+      }
+      throw Error('disk full');
+    }
     return save(type, data);
   });
   try { expect(await t.agent('try', id)).toMatchObject({ state: 'error', error: 'disk full' }); }
   finally { append.mockRestore(); }
   expect(t.faux.state.callCount).toBe(1);
-  expect(readdirSync(dir)).toEqual(files);
+  if (failCleanup) expect(warning).toHaveBeenCalledWith(expect.any(String), expect.stringMatching(/cleanup.*directory/i));
+  else expect(readdirSync(dir)).toEqual(files);
   expect(t.saved().sessionFile).toBe(file);
   expect(await t.agent('retry', id)).toMatchObject({ result: 'answer two' });
 });

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { DEFAULT_MAX_BYTES, type ExtensionAPI, type ExtensionContext } from '@earendil-works/pi-coding-agent';
 import { renderMail } from './cards.ts';
+import { notify } from './notify.ts';
 import type { Inbox, Letter } from './mail.ts';
 
 const mail = 'bitter-pi:mail';
@@ -24,7 +25,7 @@ function batch(box: Inbox, senders?: Root['senders']) {
   return { items, content: lines.join('\n'), names: names?.some(Boolean) ? names : undefined };
 }
 
-type Root = { ctx: ExtensionContext; senders: WeakMap<Letter['source'], string>; moved(): boolean; drain?(): Promise<void> };
+type Root = { ctx: ExtensionContext; senders: WeakMap<Letter['source'], string>; moved(): boolean; drain?(signal?: AbortSignal): Promise<void> };
 // Keep Pi's queue policy. A single batch joins the next request, after all
 // tools (including callers of wait in Code Mode) have had first claim.
 export function delivery(pi: ExtensionAPI, inbox: () => Inbox | undefined, root?: Root) {
@@ -64,7 +65,7 @@ export function delivery(pi: ExtensionAPI, inbox: () => Inbox | undefined, root?
     } catch (error) {
       draft = undefined;
       paused = true;
-      root?.ctx.ui.notify(`Messages are still queued. Pi could not add them to the conversation: ${error}`, 'warning');
+      notify(root?.ctx, `Messages are still queued. Pi could not add them to the conversation: ${error}`);
     }
   }
   // message_end handlers run *before* persistence and may replace the message.
@@ -99,17 +100,20 @@ export function delivery(pi: ExtensionAPI, inbox: () => Inbox | undefined, root?
     if (dialogs > (watching ? 1 : 0)) return;
     const { ctx } = root;
     if (!ctx.isIdle()) {
-      if (!waiting && pi.getCommands?.().some(c => c.source === 'extension' && c.name === dispatch)) {
+      if (!waiting && pi.getCommands().some(c => c.source === 'extension' && c.name === dispatch)) {
         waiting = true;
         pi.sendUserMessage(`/${dispatch}`, { expandPromptTemplates: true });
       }
       return;
     }
     if (ctx.hasPendingMessages() || root.moved()) return;
-    if (ctx.ui?.getEditorText?.()) {
-      offEdit ??= ctx.ui.onTerminalInput?.(() => {
-        schedule();
-      });
+    try {
+      if (ctx.ui.getEditorText()) {
+        offEdit ??= ctx.ui.onTerminalInput(() => { schedule(); });
+        return;
+      }
+    } catch (error) {
+      notify(ctx, `Messages are still queued. Pi could not check for draft input: ${error}`);
       return;
     }
     send();
@@ -206,7 +210,7 @@ export function delivery(pi: ExtensionAPI, inbox: () => Inbox | undefined, root?
     if (ctx.mode === 'print' || ctx.mode === 'json') {
       // Desktop extensions may be later in Pi's serial agent_end handlers.
       pi.events.emit('bitter-pi:before-drain', ctx.signal);
-      await root.drain?.();
+      await root.drain?.(ctx.signal);
     }
     if (!ctx.signal?.aborted) send();
   });
@@ -218,6 +222,7 @@ export function delivery(pi: ExtensionAPI, inbox: () => Inbox | undefined, root?
     draft = undefined;
     schedule();
   });
-  pi.on('session_shutdown', reset);
+  // Processes resets root delivery before it closes the inbox, including on direct disposal.
+  if (!root) pi.on('session_shutdown', reset);
   return { propose, schedule, reset, monitor, confirm };
 }

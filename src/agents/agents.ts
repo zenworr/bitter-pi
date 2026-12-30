@@ -1,9 +1,11 @@
 import { randomUUID } from 'node:crypto';
-import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
+import { parseArgs, type ExtensionAPI, type ExtensionToolContext } from '@earendil-works/pi-coding-agent';
 import { captureHistory, historyFiles } from './history.ts';
-import { profiles, settings, select, choose } from './profiles.ts';
+import { profiles, settings, select, choose, permitted } from './profiles.ts';
 import { add } from '../shared/usage.ts';
-import { errorText, isLive, preview, Records, resumable, savesSession, summary, type Charge } from './records.ts';
+import { capturedBuiltins, executionSettings, terminalSelection } from '../shared/execution.ts';
+import type { ExecutionInputs, AgentSettings } from '../shared/inputs.ts';
+import { errorText, isLive, preview, Records, resumable, runningChildren, savesSession, summary, waiting, working, type Charge } from './records.ts';
 import { launchTurns, type Lineage, type ProgramCreator } from '../shared/children.ts';
 import { agentHistory, current, launch } from './controls.ts';
 import { attach, cancelTree, discard, finish, Inbox, resumeInbox } from '../shared/mail.ts';
@@ -11,6 +13,7 @@ import { delivery } from '../shared/delivery.ts';
 import type { Processes } from '../shared/processes.ts';
 import type { Target } from '../shared/wait.ts';
 import type { Args, Context, Job, Owner, Profile, ProgramOwner, RecordData } from './types.ts';
+import { notify } from '../shared/notify.ts';
 
 function root(j: Owner) {
   while (!j.program && j.owner) j = j.owner;
@@ -62,8 +65,8 @@ export class Agents {
   hub!: Processes;
   private active = new Set<Job>();
   cwd = process.cwd();
-  settings = settings(this.cwd, false);
-  registry = profiles(this.cwd, false);
+  settings: AgentSettings;
+  registry: ReadonlyMap<string, Profile>;
   jobs = new Map<string, Job>();
   records: Records;
   files = historyFiles();
@@ -75,15 +78,19 @@ export class Agents {
   private longBranch = false;
   private replyTurn?: ReturnType<typeof replyTurns>;
   private queue = new Map<Job, () => void>();
-  private closing = false;
+  unmount = () => {};
   private discovered = false;
   private cleanups = new Set<Promise<void>>();
   refresh = () => {};
   watch = () => {};
-  constructor(public pi: ExtensionAPI) { this.records = new Records(pi); }
+  constructor(public pi: ExtensionAPI, private inputs?: ExecutionInputs) {
+    this.settings = inputs?.settings ?? settings(this.cwd, false);
+    this.registry = inputs?.profiles ?? profiles(this.cwd, false);
+    this.records = new Records(pi, () => this.hub?.disposed);
+  }
 
   reload(ctx = this.ctx) {
-    this.registry = profiles(this.cwd, !!ctx?.isProjectTrusted());
+    if (!this.inputs) this.registry = profiles(this.cwd, !!ctx?.isProjectTrusted());
     return [...this.registry.values()];
   }
   *anchors() {
@@ -105,7 +112,7 @@ export class Agents {
   // A preceding session_tree handler can free slots after Pi moved the leaf
   // but before we know which queued acceptances survived.
   private admit() {
-    if (this.closing || !this.queue.size || this.hub.moved()) return;
+    if (this.hub.closed || !this.queue.size || this.hub.moved()) return;
     while (this.queue.size && this.slots < this.settings.maxConcurrent) this.queue.values().next().value!();
   }
   // Only live peers, never saved runs or agents hidden by a branch change.
@@ -197,7 +204,7 @@ export class Agents {
       const { status, ...data } = summary(r);
       return { ...peer, ...data, ...(state === 'running' && j?.progress), name: peer.name,
         controlled: inherited || undefined, pendingMessages: line?.box?.size,
-        runningChildren: j?.survivors && j.delegates.size,
+        runningChildren: j && runningChildren(j),
         notice: line?.notice ? 'pending' : j && !j.settled && r.notify ? 'enabled' : j?.notice };
     } };
   }
@@ -228,7 +235,7 @@ export class Agents {
   }
 
   private lifecycle(phase: 'start' | 'end', j: Job, parent: Lineage) {
-    if (this.records.disposed) return; // Direct SDK disposal invalidates Pi before cleanup.
+    if (this.hub.disposed) return; // Direct SDK disposal invalidates Pi before cleanup.
     this.pi.events.emit(`bitter-pi:agents:${phase}`, {
       sessionId: this.hub.root.id, id: j.id, invocation: j.invocation, state: j.status,
       parentId: parent.id, parentInvocation: parent.invocation,
@@ -236,8 +243,7 @@ export class Agents {
   }
   private hasWork() { return !!(this.active.size || this.settling); }
   private released(notice = false) {
-    // The hub can discard notices before our own SDK disposal callback.
-    if (this.closing || this.hub.root.box?.closed || this.publishingEnd) return;
+    if (this.hub.closed || this.publishingEnd) return;
     this.watch();
     // Execution can stop long before a parked notice is delivered. Signal
     // both the end of execution and the final notice drain, not every receipt.
@@ -245,9 +251,19 @@ export class Agents {
       this.pi.events.emit('bitter-pi:agents:idle', { sessionId: this.hub.root.id });
   }
 
-  spawn(caller: Context, a: Args, owner?: Owner, fromMenu = false) {
+  admitting = false;
+  spawn(caller: Context | ExtensionToolContext, a: Args, owner?: Owner, fromMenu = false) {
     const parent = this.hub.check(owner?.lineage ?? this.hub.root);
-    if (this.closing || owner?.settled || (!owner?.program && owner?.controller.signal.aborted))
+    let j: Job;
+    this.admitting = true;
+    try { j = this.accept(parent, caller, a, owner, fromMenu); }
+    finally { this.admitting = false; }
+    this.lifecycle('start', j, parent);
+    this.refresh();
+    return j;
+  }
+  private accept(parent: Lineage, caller: Context | ExtensionToolContext, a: Args, owner: Owner | undefined, fromMenu: boolean) {
+    if (owner?.settled || (!owner?.program && owner?.controller.signal.aborted))
       throw Error('Agent owner is no longer active.');
     // A program carries the creator's selected model, but its scripted prompt,
     // transcript and SDK session must never become the agent's parent context.
@@ -264,23 +280,20 @@ export class Agents {
     const other = old && !live && this.jobs.get(old.id);
     if (other && (!other.lineage.done || other.abandoned || retained(other))) throw Error('Agent is still active on another branch of this Pi session.');
     const opts = this.settings;
-    if (!this.discovered) {
+    if (!this.inputs && !this.discovered) {
       this.reload();
       this.discovered = true;
       queueMicrotask(() => { this.discovered = false; });
     }
-    const permitted = parent?.allowedSubagents;
     const type = old?.type ?? a.subagent_type;
     if (!type?.trim()) throw Error('A new agent requires subagent_type.');
     const p = select(this.registry, type);
     if (old && p.name !== old.type) throw Error(`Saved agent profile unavailable: ${old.type}`);
     const depth = (parent?.depth ?? 0) + 1;
-    if (owner && (!this.belowDepthLimit(parent.depth) || !permitted || (permitted !== 'all' && !permitted.some(name => {
-      try { return select(this.registry, name).name === p.name; } catch { return false; }
-    }))))
+    if (owner && (!this.belowDepthLimit(parent.depth) || !permitted(this.registry, parent.allowedSubagents)(p)))
       throw Error(`Nested agent not allowed: ${p.name}`);
     // A queued child can deadlock every slot behind its waiting parents.
-    if (live?.delegates.size && this.slots >= opts.maxConcurrent)
+    if (live && this.slots >= opts.maxConcurrent && waiting(live))
       throw Error('No free slot to resume this agent. Its children are still running under your control. No resume queued.');
     if (depth > 1 && this.slots >= opts.maxConcurrent) throw Error(`0 of ${opts.maxConcurrent} shared slots free. Nested launches do not queue. No agent started.`);
     if (live?.session) {
@@ -302,7 +315,17 @@ export class Agents {
     if (restore && model && p.model) choose(ctx, p, undefined, model);
     const thinking = p.thinking ?? a.thinking ?? (old ? live?.session?.thinkingLevel
       : creator?.thinking ?? ctx.thinkingLevel ?? this.pi.getThinkingLevel());
-    const inheritContext = live?.inheritContext ?? (!owner?.program && !old && (p.inheritContext ?? a.inherit_context ?? false));
+    // Snapshot the actual caller, not the root, before queueing. Programs have
+    // their own launch snapshot, and a menu has no ExtensionToolContext.
+    const parentSession = owner && !owner.program ? owner.session : undefined;
+    const active = creator ? ['codemode', ...creator.builtins] : parentSession?.getActiveToolNames() ?? this.pi.getActiveTools();
+    const cli = this.inputs ? { excludeTools: [...this.inputs.excludeTools] } : parseArgs(process.argv.slice(2));
+    const defaults = this.inputs ? undefined : this.pi.getSettings().defaultTools;
+    const { selected, deny, noTools } = terminalSelection(cli, defaults, p.disallowedTools);
+    const requested = p.tools ?? creator?.builtins ?? capturedBuiltins(active, 'tools' in caller ? caller.tools :
+      this.pi.getAllTools().filter(t => t.exposure === 'codemode' || t.exposure === 'deferred'));
+    const builtins = live?.session ? live.builtins : [...new Set(requested)].filter(name => selected(name, !!noTools));
+    const inheritContext = live?.inheritContext ?? (!owner?.program && !old && selected('history') && (p.inheritContext ?? a.inherit_context ?? false));
     const isolated = old ? !!(old.isolated || p.isolated) : p.isolated ?? !!a.isolated;
     const done = Promise.withResolvers<void>();
     const id = old?.id ?? randomUUID().slice(0, 17);
@@ -310,6 +333,8 @@ export class Agents {
     const invokedAt = Date.now();
     const j: Job = {
       id, type: p.name, profile: p, owner, interrupted: old?.interrupted,
+      builtins, previousBuiltins: old?.builtins, excludeTools: [...deny],
+      activeTools: active.filter(name => name === 'codemode' || builtins.includes(name)),
       parentId: old ? old.parentId : parent.id, parentInvocation: old ? old.parentInvocation : parent.invocation, invocation, invokedAt,
       createdAt: old ? old.createdAt : invokedAt, workDir: ctx.cwd, modelId: old?.modelId,
       handle: a.name?.trim() || old?.handle || p.name, notice: 'off',
@@ -338,10 +363,7 @@ export class Agents {
       }
     }
     const queued = this.slots >= opts.maxConcurrent;
-    if (!owner) {
-      this.records.save(j);
-      j.lineage.anchor = ctx.sessionManager.getLeafId();
-    }
+    if (!owner) this.records.checkpoint(j, ctx.sessionManager);
     this.attach(j, live);
     if (other) this.shutdown(other);
     this.jobs.set(j.id, j);
@@ -356,8 +378,9 @@ export class Agents {
       }).finally(() => {
         this.slots--;
         // Child sessions may outlive this invocation, not the owning session.
-        if (j.status === 'error' && !this.closing && !j.lineage.cancelled) {
-          if (j.delegates.size) j.survivors = new Set(j.delegates);
+        if (j.status === 'error' && !this.hub.closed && !j.lineage.cancelled) {
+          // An empty snapshot still transfers accounting links on warm resume.
+          if (j.delegates.size) j.survivors = new Set([...j.delegates].filter(working));
           const box = j.lineage.box;
           if (box && !box.closed) {
             if (resumable(j)) box.park();
@@ -367,7 +390,7 @@ export class Agents {
         if (!j.abandoned) this.detach(j);
         // A waiting caller can consume the notice inside finish(). Keep this
         // invocation active until then so idle cannot overtake its end.
-        if (j.notify && !this.closing && j.lineage.cancelled !== 'caller') {
+        if (j.notify && !this.hub.closed && j.lineage.cancelled !== 'caller') {
           // A running agent already keeps the session busy. Mail awaiting its
           // explicit resume must not keep an otherwise idle session busy.
           if (!j.owner || j.owner.program) this.pending.add(j);
@@ -394,8 +417,6 @@ export class Agents {
     };
     if (queued) this.queue.set(j, begin);
     else begin();
-    this.lifecycle('start', j, parent);
-    this.refresh();
     return j;
   }
   // Only after the launch checkpoint succeeds: attach this invocation and
@@ -438,7 +459,7 @@ export class Agents {
       if (!owner.survivors) break;
       if (!owner.owner && !owner.delegates.size && this.jobs.get(owner.id) === owner) {
         try { this.records.save(owner); }
-        catch (error) { this.ctx?.ui.notify('Could not confirm that final agent usage was saved: ' + errorText(error), 'warning'); }
+        catch (error) { notify(this.ctx, 'Could not confirm that final agent usage was saved: ' + errorText(error)); }
       }
       j = owner;
     }
@@ -463,8 +484,9 @@ export class Agents {
       const tool = !j.isolated && delegate && !j.profile.disallowedTools?.includes('agent_run') && launch(this, j);
       if (tool) customTools.push(tool);
       const parent = j.owner?.program ? this.pi : j.owner?.session ?? this.pi;
-      await run({ job: j, ctx, cwd: ctx.cwd, parentPrompt, rootEvents: this.pi.events,
-        resumeFile: reopen ? old?.sessionFile : undefined, settings: this.settings,
+      await run({ job: j, ctx, cwd: ctx.cwd, parentPrompt, rootEvents: this.pi.events, inputs: this.inputs,
+        piSettings: this.inputs && !j.session ? executionSettings(this.pi.getSettings()) : undefined,
+        resumeFile: reopen ? old?.sessionFile : undefined, persist: savesSession(j.profile, j.owner, this.settings),
         install: pi => {
           // A warm session keeps this hook and its tools, not its invocation or slot count.
           let announced = 0;
@@ -507,7 +529,7 @@ export class Agents {
     const report = () => {
       if (!charges.size) return;
       const warning = this.records.report(j, charges.values());
-      if (warning) this.ctx?.ui.notify(warning, 'warning');
+      if (warning) notify(this.ctx, warning);
       charges.clear();
     };
     report();
@@ -537,10 +559,10 @@ export class Agents {
         this.detach(j);
         const leaf = j.sessionLeaf;
         j.sessionLeaf = j.session?.sessionManager.getLeafId() ?? leaf;
-        // Descendants can report final usage after their parent was stopped.
-        if (this.jobs.get(j.id) === j && (children.length || leaf !== j.sessionLeaf))
+        // Descendants and failed setup can report costs without moving this session’s leaf.
+        if (this.jobs.get(j.id) === j && (children.length || leaf !== j.sessionLeaf || !j.session))
           this.records.save(j);
-      }).catch(e => this.ctx?.ui.notify(errorText(e), 'warning')).finally(() => { this.settling--; j.abandoned = undefined; this.released(); });
+      }).catch(e => notify(this.ctx, errorText(e))).finally(() => { this.settling--; j.abandoned = undefined; this.released(); });
     }
     this.records.save(j);
   }
@@ -575,19 +597,23 @@ export class Agents {
   status() {
     const running = this.hasWork();
     const box = this.hub?.root.box;
-    return { running, busy: !!(running || this.closing || box?.closed || this.pending.size || box?.first()) };
+    return { running, busy: !!(running || this.hub?.closed || this.pending.size || box?.first()) };
   }
   running() { return [...this.active]; }
   private headless() {
     for (const j of this.active) if (!root(j).program) return true;
     return false;
   }
-  async drain() {
+  async drain(signal?: AbortSignal) {
     const box = this.hub.root.box!;
-    while (!this.closing && !box.first() && this.headless()) {
+    while (!signal?.aborted && !this.hub.closed && !box.first() && this.headless()) {
       const next = Promise.withResolvers<void>();
-      box.changed = next.resolve;
+      // Pi waits for agent_end before shutdown can stop the children.
+      const wake = () => next.resolve();
+      box.changed = wake;
+      signal?.addEventListener('abort', wake);
       await next.promise;
+      signal?.removeEventListener('abort', wake);
       box.changed = undefined;
     }
   }
@@ -596,8 +622,9 @@ export class Agents {
       j.lineage.box.reject(j.lineage, 'unavailable');
       discard(j.lineage);
     }
-    if (!j.session) return;
-    const task = runner().then(r => r.shutdown(j.session)).finally(() => this.cleanups.delete(task));
+    // A closing program and the root can both join the last invocation.
+    if (!j.session || j.shutdown) return j.shutdown;
+    const task = j.shutdown = runner().then(r => r.shutdown(j.session)).finally(() => this.cleanups.delete(task));
     this.cleanups.add(task);
     return task;
   }
@@ -629,13 +656,14 @@ export class Agents {
     return next;
   }
   async close() {
-    if (this.closing) return;
-    this.closing = true;
-    this.hub?.root.box?.changed?.();
-    for (const j of this.running()) this.stop(j, 'session_end');
-    await Promise.all(this.running().map(j => j.done));
-    this.evict(true);
-    await Promise.all([...this.cleanups, this.files.reset()]);
-    this.pending.clear();
+    const running = this.running();
+    for (const j of running) this.stop(j, 'session_end');
+    try { this.unmount(); }
+    finally {
+      await Promise.all(running.map(j => j.done));
+      this.evict(true);
+      await Promise.all([...this.cleanups, this.files.reset()]);
+      this.pending.clear();
+    }
   }
 }

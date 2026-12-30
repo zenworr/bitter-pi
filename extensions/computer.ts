@@ -1,1 +1,1 @@
-export { default } from '../src/computer/index.ts';
+export { default, createComputer } from '../src/computer/index.ts';

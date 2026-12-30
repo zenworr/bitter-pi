@@ -517,7 +517,7 @@ test('resuming a delegate keeps its creator, not the invocation which asked it t
   assert.equal(first.result, 'Which format?');
   const follow = await f.run('agent_run', { resume: id, prompt: 'Both', description: 'Continue', notify: false });
   assert.deepEqual(follow, { id, invocation: 2, state: 'running', freeSlots: 9, slotLimit: 10, depth: 1, maxDepth: null,
-    profileUpdate: `${profileUpdate} (resumed with original instructions)` });
+    builtins: ['read'], profileUpdate: `${profileUpdate} (resumed with original instructions)` });
   const second = JSON.parse((await f.get(id)).result);
   assert.equal(second.result, 'Checked.');
   assert.equal(second.invocation, 2);

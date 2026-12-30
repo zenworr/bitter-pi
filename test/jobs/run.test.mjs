@@ -1,17 +1,16 @@
 import assert from "node:assert/strict";
 import { ChildProcess, spawnSync } from "node:child_process";
 import { readFile } from "node:fs/promises";
-import { createRequire } from "node:module";
+import { run } from "../../src/jobs/run.ts";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 
-const require = createRequire(import.meta.url);
-const runner = require.resolve("../../src/jobs/run.cjs");
+const runner = import.meta.resolve("../../src/jobs/run.ts");
 
-function start(command, cwd = process.cwd(), onChange = () => {}, input = false) {
+function start(command, cwd = process.cwd(), onChange = () => {}, input = false, launch = run) {
   const job = { state: "starting", bytes: 0, tail: Buffer.alloc(0) };
   const { promise: done, resolve } = Promise.withResolvers();
-  require(runner).run(job, command, cwd, undefined, () => onChange(job), resolve, {
+  launch(job, command, cwd, undefined, () => onChange(job), resolve, {
     write: () => true, async close() {},
   }, input);
   return { job, done };
@@ -26,7 +25,7 @@ test("failed spawn has no exit code or exit listener", async () => {
   assert.ok(job.error.includes(runner + ".missing"));
   assert.equal(job.exitCode, null);
   const invalid = {};
-  assert.throws(() => require(runner).run(invalid, "\0", process.cwd()), { code: "ERR_INVALID_ARG_VALUE" });
+  assert.throws(() => run(invalid, "\0", process.cwd()), { code: "ERR_INVALID_ARG_VALUE" });
   assert.equal(invalid.exitCode, null);
   assert.deepEqual(process.listeners("exit"), before);
 });
@@ -50,8 +49,8 @@ test("the exit hook protects the group through draining; cancellation still kill
 test("overlapping sessions share one exit hook across reloads and forget finished jobs", async (t) => {
   const before = process.listeners("exit");
   const first = start("exit 7");
-  delete require.cache[runner];
-  const second = start("exec sleep 10");
+  const reloaded = await import(runner + "?reload");
+  const second = start("exec sleep 10", undefined, undefined, false, reloaded.run);
   t.after(() => {
     second.job.stop?.("cancelled");
     return second.done;
@@ -132,8 +131,9 @@ test("clean host exit stops both the detached shell and its descendant", () => c
 test("clean host exit stops both processes after a partial Darwin group kill", () => checkExit(true));
 
 async function checkExit(partial) {
-  const host = spawnSync(process.execPath, ["--input-type=commonjs", "-e", `
-    require('./host.cjs').DEFAULT_MAX_BYTES = 1024;
+  const host = spawnSync(process.execPath, ["--input-type=module", "-e", `
+    import { run } from './run.ts';
+    import { writeSync } from 'node:fs';
     if (${partial}) {
       Object.defineProperty(process, 'platform', { value: 'darwin' });
       const kill = process.kill;
@@ -148,19 +148,23 @@ async function checkExit(partial) {
       };
     }
     const job = { bytes: 0, tail: Buffer.alloc(0) };
-    require('./run.cjs').run(job, 'sleep 10 & echo $$ $!; wait', process.cwd(), undefined,
+    writeSync(1, Date.now() + ' ');
+    run(job, 'sleep 10 & echo $$ $!; wait', process.cwd(), undefined,
       () => {}, () => process.exit(1), {
         write(chunk) {
-          require('node:fs').writeSync(1, chunk);
+          writeSync(1, chunk);
           if (chunk.includes(10)) process.exit(0);
           return true;
         },
         async close() {},
       });
-  `], { cwd: new URL("../../src/jobs/", import.meta.url), encoding: "utf8", timeout: 5000 });
-  assert.equal(host.status, 0, host.stderr);
-  assert.match(host.stdout, /^\d+ \d+\n$/);
-  const pids = host.stdout.trim().split(" ").map(Number);
+  `], { cwd: new URL("../../src/jobs/", import.meta.url), encoding: "utf8", timeout: 20000 });
+  assert.ifError(host.error);
+  assert.equal(host.status, 0, host.signal || host.stderr);
+  assert.match(host.stdout, /^\d+ \d+ \d+\n$/);
+  const [started, ...pids] = host.stdout.trim().split(" ").map(Number);
+  // Exclude Pi imports, but never let sleep expire and mask a missed kill.
+  assert.ok(Date.now() - started < 5000, "job host took over 5s to exit");
   for (const pid of pids) {
     for (let i = 0; i < 100 && !(await stopped(pid)); i++) await delay(10);
     if (!(await stopped(pid))) {

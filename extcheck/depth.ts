@@ -17,8 +17,9 @@ export default {
   files: () => ({
     'agent/subagents.json': JSON.stringify({ maxConcurrent: 3 }),
     'project/AGENTS.md': 'Example: <active_agent name="sample"/>',
+    // A reviewer inherits read from the lead; the orchestrator explicitly requests Bash as well.
     ...Object.fromEntries(roles.map((name, i) => [`agent/agents/${name}.md`,
-      `---\nprompt_mode: append\ntools: ${i === 2 ? 'read, bash' : 'read'}\nallowed_subagents: [${roles[i + 1] ?? name}]\n---\nPolicy for ${name}.`])),
+      `---\nprompt_mode: append\n${['tools: read\n', '', 'tools: read, bash\n'][i]}allowed_subagents: [${roles[i + 1] ?? name}]\n---\nPolicy for ${name}.`])),
     'agent/agents/other.md': '---\ntools: read\n---\nReview the assignment.',
   }),
   model({ agent, messages, tools, systemPrompt }, t) {
@@ -31,7 +32,9 @@ export default {
         for (const marker of ['Example: <active_agent name="sample"/>', '# Environment', 'Your final answer is returned'])
           t.check(systemPrompt.split(marker).length === 2, `expected ${marker} once`);
         deepStrictEqual(systemPrompt.match(/Policy for \w+\./g), roles.slice(0, depth).map(name => `Policy for ${name}.`));
-        t.check(tools.some(tool => tool.name === 'bash') === (depth === 3), 'wrong built-ins for depth');
+        const expected = depth === 3 ? ['bash', 'read'] : ['read'];
+        const builtins = tools.map(tool => tool.name).filter(name => ['bash', 'edit', 'find', 'grep', 'ls', 'read', 'write'].includes(name));
+        deepStrictEqual(builtins.sort(), expected, `wrong built-ins for ${roles[depth - 1]}: ${builtins}`);
       }
       const launch = tools.find(tool => tool.name === 'agent_run');
       if (depth === limit) t.check(!launch, 'explicit depth limit ignored');

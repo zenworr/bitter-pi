@@ -2,10 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { stripTerminalSequences, visibleWidth } from '@earendil-works/pi-tui';
-import '../../extensions/jobs.ts';
 import * as layout from '../../src/shared/activity.ts';
 const { activity } = layout;
-import { roster } from '../../src/jobs/roster.cjs';
+import { roster } from '../../src/jobs/roster.ts';
 
 function fixture() {
   const bus = new EventEmitter();
@@ -42,7 +41,7 @@ test('one process countdown, cached updates and frozen elapsed time while delive
   const { pi, screen, draw, state } = fixture();
   const job = { id: 'opaque-job', state: 'running', label: '\x1b[31m測試\x1b[0m\u202e\n👩‍💻',
     startedAt: 5000, deadlineAt: 100000, wake: 'enabled', file: '/tmp/PRIVATE', bytes: 42 };
-  const jobs = roster(pi, screen, layout);
+  const jobs = roster(pi, screen);
   t.after(() => { jobs.update([]); jobs.release(); });
   const update = () => jobs.update([job]);
   update();
@@ -81,7 +80,7 @@ for (const jobsFirst of [true, false]) test('one responsive roster, Jobs first: 
   const job = { id: 'opaque-job', state: 'running', label: 'Lint', startedAt: now, wake: 'enabled' };
   const ci = { id: 'ci', label: 'CI\ncheck', state: 'finished', startedAt: now - 5000, endedAt: now, wake: 'pending' };
   const agents = jobsFirst ? undefined : activity(pi, screen);
-  const jobs = roster(pi, screen, layout);
+  const jobs = roster(pi, screen);
   const panel = agents ?? activity(pi, screen);
   t.after(() => { jobs.update([]); panel.update('agents', []); jobs.release(); panel.release(); });
   const update = () => jobs.update([job, ci]);
@@ -119,7 +118,7 @@ for (const jobsFirst of [true, false]) test('one responsive roster, Jobs first: 
 
 test('only displayed rows are formatted; overflow counts include pending jobs', t => {
   const { pi, screen, state, draw } = fixture();
-  const jobs = roster(pi, screen, layout);
+  const jobs = roster(pi, screen);
   t.after(() => { jobs.update([]); jobs.release(); });
   const rows = Array.from({ length: 250 }, (_, i) => ({
     id: 'job_fa19bc98-0000-4000-8000-000000000000', state: 'finished', startedAt: 1000, endedAt: 5500, wake: 'pending',
@@ -138,7 +137,7 @@ test('only displayed rows are formatted; overflow counts include pending jobs', 
 
 test('controller sets count overflow without visiting hidden jobs or pending notices', t => {
   const { pi, screen, draw } = fixture();
-  const jobs = roster(pi, screen, layout);
+  const jobs = roster(pi, screen);
   t.after(() => { jobs.update([]); jobs.release(); });
   const hidden = { get state() { throw Error('hidden job visited'); } };
   const active = new Set(Array.from({ length: layout.maxRows }, (_, i) =>

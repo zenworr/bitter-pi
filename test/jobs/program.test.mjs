@@ -41,7 +41,7 @@ async function fixture(t, allowOfflineProvider = false) {
   const ctx = { cwd, trusted: true, model: faux.getModel(), modelRegistry: new ModelRegistry(runtime), tools: [] };
   const controller = new AbortController(), output = [], usage = [];
   const options = { ctx, signal: controller.signal, customTools: [], models: false,
-    bind() { assert.ok(isChild()); }, output: (...args) => output.push(args), usage: (...args) => usage.push(args) };
+    bind(api) { assert.ok(isChild(api)); }, output: (...args) => output.push(args), usage: (...args) => usage.push(args) };
   const run = (code, extra) => program({ ...options, code, ...extra });
   function extension(body) {
     writeFileSync(join(cwd, '.pi/extensions/job.js'), `export default function(pi) { ${body} }`);
@@ -56,7 +56,7 @@ test('credential-free, virtual and missing models: one stock call, isolated stor
     ctx.model = model;
     await run(`text([typeof models, load('unique') ?? 'empty']); store('unique', 'new');
       await tools.sleep({seconds: 0.001}); return { note: '/new', value: load('unique') };`, {
-      bind(api) { pi = api; assert.ok(isChild()); },
+      bind(api) { pi = api; assert.ok(isChild(api)); },
     });
     assert.throws(() => pi.getActiveTools(), /stale/);
     const [text, incomplete] = output.at(-1);
@@ -544,24 +544,46 @@ test('shutdown errors remain distinguishable from a script error', async t => {
   } }), { name: 'CleanupError', message: /fixture cleanup failed/ });
 });
 
-test('a stuck session_start has a bounded cancellation deadline and cannot run late', async t => {
-  const { ctx, run, output, controller } = await fixture(t);
-  ctx.tools = ['probe'];
-  const entered = Promise.withResolvers(), resume = Promise.withResolvers();
-  let calls = 0, closed = 0;
-  const work = run('return await tools.probe({})', {
-    customTools: [tool('probe', async () => { calls++; return result('bad'); })],
-    bind(pi) {
-      pi.on('session_start', () => { entered.resolve(); return resume.promise; });
-      pi.on('session_shutdown', () => { closed++; });
-    },
+// A cooperative acquisition may settle on either side of the caller's existing
+// deadline. Always shut down exactly once after it settles, never run the script.
+for (const hook of ['session_start', 'before_agent_start']) for (const late of [false, true]) {
+  test(`cancellation during ${hook} (past deadline: ${late})`, { timeout: 5000 }, async t => {
+    const { ctx, agent, run, output, controller, usage } = await fixture(t);
+    ctx.tools = ['probe'];
+    const entered = Promise.withResolvers(), resume = Promise.withResolvers(), closed = Promise.withResolvers();
+    const events = [];
+    function acquire(pi) {
+      const meter = n => pi.appendUsage({ kind: 'fixture', provider: 'fake', model: 'test', usage: tokens(n) });
+      pi.on(hook, async () => {
+        meter(7);
+        entered.resolve();
+        await resume.promise;
+        events.push('opened');
+        meter(3);
+      });
+      pi.on('session_shutdown', () => {
+        events.push('closed');
+        meter(9);
+        closed.resolve();
+      });
+    }
+    const inputs = { agentDir: agent, settings: { maxConcurrent: 1 }, excludeTools: [], builtins: () => [], childExtensions: [acquire] };
+    const work = run('return await tools.probe({})', { inputs,
+      customTools: [tool('probe', async () => { events.push('effect'); return result('bad'); })] });
+    await entered.promise;
+    controller.abort();
+    if (late) {
+      try {
+        await assert.rejects(work, { name: 'CleanupError', message: /final usage .*unconfirmed/i });
+        assert.deepEqual(events, []);
+      } finally { resume.resolve(); }
+    } else {
+      resume.resolve();
+      await assert.rejects(work, { name: 'AbortError' });
+    }
+    await closed.promise;
+    assert.deepEqual(events, ['opened', 'closed']);
+    assert.deepEqual(output, []);
+    assert.deepEqual(usage.map(([v]) => v.totalTokens), [late ? 7 : 19]);
   });
-  await entered.promise;
-  controller.abort();
-  try { await assert.rejects(work, { name: 'CleanupError' }); }
-  finally { resume.resolve(); }
-  await delay(10);
-  assert.equal(closed, 1);
-  assert.equal(calls, 0);
-  assert.deepEqual(output, []);
-});
+}

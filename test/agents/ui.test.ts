@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { type ExtensionAPI, Theme } from '@earendil-works/pi-coding-agent';
+import { createEventBus, type ExtensionAPI, Theme } from '@earendil-works/pi-coding-agent';
 import {
   type Component, getKeybindings, stripTerminalSequences, visibleWidth,
 } from '@earendil-works/pi-tui';
@@ -38,6 +38,7 @@ function setup(jobs: Job[] = [], mode: Context['mode'] = 'tui') {
   const hooks: Record<string, (event: unknown, ctx: Context) => unknown> = {};
   const commands: Record<string, { handler(args: string, ctx: Context): Promise<void> }> = {};
   const pi = {
+    events: createEventBus(),
     on: (name: string, hook: typeof hooks[string]) => { hooks[name] = hook; },
     registerCommand: (name: string, command: typeof commands[string]) => { commands[name] = command; },
   } as unknown as ExtensionAPI;
@@ -113,6 +114,19 @@ describe('Pi input and UI modes', () => {
     screen.editor.mockResolvedValueOnce('new goal');
     await menu('1.', 'Message');
     expect(app.steer).toHaveBeenCalledWith('job-1', 'new goal');
+  });
+
+  it('repaints unchanged work when a host rebinds after a failed RPC widget', () => {
+    const { screen, refresh, start, widgets } = setup([job()], 'rpc');
+    const diagnostics = vi.spyOn(console, 'error').mockImplementation(() => {});
+    screen.setWidget.mockImplementationOnce(() => { throw Error('offline'); });
+    refresh();
+    expect(diagnostics).toHaveBeenCalledWith('Agent display failed:', expect.any(Error));
+    expect(screen.setStatus).toHaveBeenLastCalledWith('subagents', undefined);
+    start();
+    refresh();
+    expect(screen.setStatus).toHaveBeenLastCalledWith('subagents', '1 agent active · /agents');
+    expect(widgets.get('subagents')).toEqual(['explore']);
   });
 
   it('includes the failure in the RPC run list without terminal escapes', async () => {
@@ -652,4 +666,20 @@ describe('read-only configuration dialogs', () => {
     expect(existsSync(join(ctx.cwd, '.pi'))).toBe(false);
     expect(existsSync(join(ctx.cwd, 'global'))).toBe(false);
   });
+});
+
+it('releases the shared clock even if mounting, clearing and removing a key listener all throw', () => {
+  vi.useFakeTimers();
+  const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+  const { screen, refresh, dispose, unsubscribe, app } = setup([job()]);
+  screen.setWidget.mockImplementation(() => { throw Error('display offline'); });
+  unsubscribe.mockImplementation(() => { throw Error('input offline'); });
+  refresh();
+  expect(vi.getTimerCount()).toBe(0);
+  expect(errors.mock.calls.flat().map(String).join('\n')).toMatch(/display offline.*\n.*\n.*input offline/);
+  app.list.mockClear();
+  refresh();
+  dispose();
+  expect(app.list).not.toHaveBeenCalled();
+  expect(unsubscribe).toHaveBeenCalledOnce();
 });

@@ -40,10 +40,10 @@ export function registerWorkers(pi: ExtensionAPI, effective?: { maxConcurrent: n
     if (policy.roots.delete(root)) update();
   }
   pi.on('session_start', (_, ctx) => {
-    const config = effective ?? settings(ctx.cwd, !!ctx.cwd && ctx.isProjectTrusted?.() === true);
+    const config = effective ?? settings(ctx.cwd, ctx.isProjectTrusted());
     policy.roots.set(root, config.maxConcurrent);
     offDispose?.();
-    offDispose = onDispose(pi, ctx.sessionManager?.getSessionId?.(), release);
+    offDispose = onDispose(pi, ctx.sessionManager.getSessionId(), release);
     update();
   });
   pi.on('session_shutdown', release);

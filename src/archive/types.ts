@@ -1,3 +1,23 @@
+/** Absolute paths. Omitted sources are not searched. */
+export type ArchiveSources = {
+  /** Private writable directory per owner, outside the stores. Cached text persists after disposal. */
+  cache: string;
+  /** Pi sessions directory; set flat to skip subdirectories. */
+  pi?: string;
+  flat?: boolean;
+  /** Claude Code projects directory. */
+  claude?: string;
+  /** Codex sessions directory. */
+  codex?: string;
+  /** OpenCode database file. */
+  opencode?: string;
+  /** Local exclusion rules. If configured, the file must exist and be valid. */
+  exclude?: string;
+  /** Reviewed JSONL import. Local exclusions do not filter it. */
+  peer?: string;
+};
+export type Roots = ArchiveSources & { host: string; optionalExclude?: boolean };
+
 // Fields consumed from the three JSONL formats. Tool payloads stay opaque.
 export type Block = {
   type: string; id?: string; text?: string; name?: string; content?: unknown;

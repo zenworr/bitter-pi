@@ -21,6 +21,7 @@ it('delivers mail posted during a child reply gate exactly once before completio
   const job = {
     id: 'child', type: 'audit', model: parentSession.model, controller: new AbortController(),
     profile: { name: 'audit', prompt: '', tools: ['read'], extensions: false, skills: false },
+    builtins: ['read'], excludeTools: [], activeTools: ['read'],
     lineage: { box }, delegates: new Set<Job>(), toolUses: 0, turns: 0,
   } as Job;
   onTestFinished(() => shutdown(job.session));

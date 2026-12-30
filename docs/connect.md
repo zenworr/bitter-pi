@@ -1,49 +1,65 @@
 # Use a desktop from a remote Pi session
 
-**Only connect to a host you trust.** Anyone who can reach a forwarded socket can use that tool while access is on, including other programs running under your remote account.
+Run Pi on a server and let an agent check a page in your signed-in browser or use an app on your desktop. Start `connect` **on the desktop**. It uses SSH to carry Browser and Computer requests from the Pi host back to you.
+
+**Only connect to an account and host you trust.** While access is on, any program that can reach a forwarded socket can use that tool, including other programs in the remote account. If access is already on, sharing starts as soon as SSH connects.
 
 ## Set up both machines
 
-- **Pi host** (where Pi runs): [Install Bitter Pi](../README.md#installation) with Browser, Computer or both enabled. You don’t need a graphical session there.
-- **Desktop** (where you browse or share screens): Set up [Bitter Browser](browser.md#installing-bitter-browser) or [Bitter Computer](computer.md#open-bitter-computer) in your graphical session. You need Node.js 24 or later, Git and OpenSSH 8.7 or later, but [not Pi](setup.md#without-pi-on-the-desktop).
+- **Pi host:** [Install Bitter Pi](../README.md#installation) with Browser, Computer or both enabled. You need a shell account with `sh` and an SSH server that allows remote Unix socket forwarding (`AllowStreamLocalForwarding`). You don’t need a graphical desktop there.
+- **Desktop:** In your graphical session, set up [Bitter Browser](browser.md#installing-bitter-browser) or [Bitter Computer](computer.md#open-bitter-computer). For `connect` you need Node.js 24 or later and OpenSSH 8.7 or later, but [not Pi](setup.md#without-pi-on-the-desktop).
 
 ## Connect from the desktop
 
-In a terminal on the desktop, run this command. Replace `HOST` with the SSH destination you normally use to reach the account running Pi, such as `dev` or `alex@dev`:
+In a desktop terminal, change to the [package directory](setup.md#without-pi-on-the-desktop). Replace `HOST` with the SSH destination for the account running Pi, such as `dev` or `alex@dev`.
 
 ```sh
-npx --allow-git=root github:zenworr/bitter-pi connect HOST
+node bin/bitter-pi.mjs connect HOST
 ```
 
-To forward just one tool, append `computer` or `browser`. From a checkout, you can [run `bitter-pi` with Node.js](setup.md#running-bitter-pi-commands) instead.
+This forwards **both tools**. If [the package command is on your `PATH`](setup.md#running-bitter-pi-commands), `bitter-pi connect HOST` does the same.
 
-**Leave the command running.** You can connect before turning on access. When you’re ready, use the switch on the desktop:
+To forward just one tool, append `browser` or `computer`. For example, to share only the browser with `alex@dev`:
 
-- **Bitter Browser popup:** Turn on **Browser access**.
-- **Bitter Computer:** Turn on **Desktop access**. On Linux, KDE or GNOME [may ask which screens to share](computer.md#turn-access-on-and-off) on the desktop, not on the Pi host.
+```sh
+node bin/bitter-pi.mjs connect alex@dev browser
+```
+
+Use your usual SSH login and host key checks. `connect` doesn’t change your SSH settings or open a TCP port.
+
+**Leave the command running.** Check its output. If it prints a command to start Pi, [run that command on the Pi host](#if-pi-cant-connect). Otherwise, Pi sessions using the default paths can connect without restarting.
+
+You can set up forwarding with access off. When you’re ready, turn on **Browser access** in the Bitter Browser popup or **Desktop access** in Bitter Computer. On Linux, KDE or GNOME [may ask which screens to share](computer.md#turn-access-on-and-off) on the desktop, not on the Pi host.
 
 ## Disconnect
 
-- **To stop remote forwarding**, press **Ctrl+C** in the desktop terminal running `connect`. This leaves both switches and local clients alone. If you force-kill only `connect`, SSH can keep running and an already connected client can keep its access.
-- **To disconnect everyone**, including local clients, turn off **Desktop access** in Bitter Computer or **Browser access** in the Bitter Browser popup for the tool you want to stop.
+- **Stop this SSH connection:** Press **Ctrl+C** in the desktop terminal running `connect`. Local programs keep their access and neither switch changes. If you force-kill only `connect`, SSH can keep running and an existing client may stay connected.
+- **Stop everyone using a tool, including local programs:** Turn off **Browser access** or **Desktop access** on the desktop. Forwarding can stay open, but no one can use that tool through it until you turn access back on.
+
+Disconnecting can’t undo a command that already reached the desktop.
 
 ## What Pi connects to
 
-The Pi host needs a shell account with `sh` and an SSH server that allows remote Unix socket forwarding (`AllowStreamLocalForwarding`). Use your usual SSH login and host key checks. The command doesn’t open a TCP port or change SSH settings.
-
-Each machine uses its own paths:
+Each desktop helper listens on a local Unix socket. Each machine uses its own paths:
 
 | Tool | Linux | macOS |
 | --- | --- | --- |
 | Computer | `$XDG_RUNTIME_DIR/bitter-computer/control.sock` | `~/Library/Caches/bitter-computer/control.sock` |
 | Browser | `$XDG_RUNTIME_DIR/bitter-browser/control.sock` | `~/Library/Caches/bitter-browser/control.sock` |
 
-On Linux, `/run/user/<uid>` is used if `XDG_RUNTIME_DIR` is unset or empty. The command always forwards the desktop helpers’ own sockets, even if `BITTER_COMPUTER_SOCKET` or `BITTER_BROWSER_SOCKET` is set on the desktop.
+On Linux, an empty or unset `XDG_RUNTIME_DIR` means `/run/user/<uid>`.
 
-On the Pi host, the command links each default path to a private forwarded socket. Pi sessions using those defaults can connect without restarting. If you set `BITTER_COMPUTER_SOCKET` or `BITTER_BROWSER_SOCKET` when starting Pi, that tool uses the specified path instead. While `connect` is running, don’t start Bitter Computer or turn on Bitter Browser in that account on the Pi host. Either can replace the link, so later connections reach the Pi host’s own desktop or browser instead.
+- **On the desktop**, `connect` always forwards the helpers’ own sockets, ignoring `BITTER_COMPUTER_SOCKET` and `BITTER_BROWSER_SOCKET`.
+- **On the Pi host**, `connect` tries to link each default path to a private socket for this SSH connection. If you set either environment variable when starting Pi, that tool uses your path instead. [Embedded applications](sdk.md#other-extensions) pass an absolute socket path to each tool’s factory.
+
+**While forwarding, don’t start Bitter Computer or turn on Bitter Browser in the same account on the Pi host.** Either can replace a link. Later requests could then reach the Pi host’s own desktop or browser.
 
 ## If Pi can’t connect
 
-- **Disconnected:** On the desktop, check that **Desktop access** in Bitter Computer or **Browser access** in the Bitter Browser popup is on. While access is off, SSH can accept a connection but find no helper listening. If a connection breaks during a command, the action may already have taken effect.
-- **Path already in use:** The command leaves existing paths alone, even sockets nothing is using. It also skips a tool’s default path if a desktop helper has left its lock file there, even when switched off. The `connect` command prints another command in the desktop terminal. Run that one in a terminal on the Pi host to start Pi with every requested tool pointed at this connection, even if you previously set a different socket. The paths last for this connection only.
-- **Network drop:** The server removes this connection’s links once it notices the disconnect. If you reconnect sooner, Pi can still reach the old desktop. The new connection won’t take over, even after the old link disappears. If `connect` printed a command for starting Pi, run it on the Pi host. Otherwise, wait until the old link is gone, press **Ctrl+C** in the desktop terminal and run `connect` again.
+**Pi reports a disconnect.** Check that `connect` is still running and that the tool’s access switch is on. SSH can accept connections while the desktop helper is off. If the connection broke during a command, check what happened before repeating it.
+
+**The default path is in use.** `connect` won’t replace an existing path, even an unused socket. It also skips a path if a helper left a lock file there, even with access off. Pi may still reach another desktop.
+
+Copy the startup command printed in the **desktop** terminal and run it on the **Pi host**. It points every requested tool at this connection, overriding any earlier socket settings. Those paths work only for this connection.
+
+**The network dropped.** The server removes the old links when it notices the disconnect. Until then, Pi may still reach the old desktop. A new connection won’t take over a busy path, even after the old link disappears. Use the printed startup command if available. Otherwise, wait until the old link is gone, press **Ctrl+C** on the desktop and run `connect` again.

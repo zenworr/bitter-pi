@@ -58,15 +58,15 @@ export async function run(args) {
   }
   const { SSH_CONNECTION, SSH_CLIENT, SSH_TTY } = process.env;
   const remote = `1. On the computer where you browse, run /browser in Pi.
-   Or use a terminal there (Node.js 24 or later and Git):
+   Or, with Node.js 24 or later, run this from the matching Bitter Pi package directory there:
 
-   npx --allow-git=root github:zenworr/bitter-pi browser
+   node bin/bitter-pi.mjs browser
 
 2. If Pi runs elsewhere, connect from the desktop.
    Replace HOST with the SSH destination for the account running Pi.
    If Browser access is on, that account can use your browser immediately.
 
-   npx --allow-git=root github:zenworr/bitter-pi connect HOST browser
+   node bin/bitter-pi.mjs connect HOST browser
 
    Leave this command running. Press Ctrl+C to disconnect.`;
   if (!custom && (SSH_CONNECTION || SSH_CLIENT || SSH_TTY)) return 'Nothing was set up on this machine.\n\n' + remote;

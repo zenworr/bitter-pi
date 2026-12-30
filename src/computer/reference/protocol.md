@@ -1,6 +1,12 @@
 # Bitter Computer protocol
 
-One JSON object per line over a Unix socket. The socket exists only while access is on.
+Use `ping` to check the connection, `capabilities` to see what the desktop allows, and `capture` to get an image and the coordinates for `input`. To inspect individual controls, see [Linux accessibility](#accessibility-on-linux) or [macOS accessibility](ax.md).
+
+In Pi, call `computer({ method, params?, file?, timeoutMs? })`. Pi handles `schema`, timeouts and files locally. With `file: true`, Pi saves trees as JSONL, captures as images and other results (including arrays) as JSON.
+
+## Connecting directly
+
+Send one JSON object per line over the Unix socket. The socket exists only while access is on.
 
 - Linux: `$XDG_RUNTIME_DIR/bitter-computer/control.sock`, using `/run/user/<uid>` if the variable is unset or empty.
 - macOS: `~/Library/Caches/bitter-computer/control.sock`
@@ -11,17 +17,17 @@ One JSON object per line over a Unix socket. The socket exists only while access
 | Reply | `{ id, result }` or `{ id, error: { message, ... } }`, possibly out of order. |
 | Event | `{ method, params }`, without an `id`. |
 
-The first request on a connection can include a top-level `client: { id, session?, name?, project?, host? }` for the live list. Use a random lowercase UUIDv4 per run, shared by its connections, and an optional random eight-character lowercase hex session alias. Labels are display hints, not credentials. Omit private details and paths.
+To identify a caller in the app’s connection list, include `client: { id, session?, name?, project?, host? }` at the top level of the first request. Use the same random lowercase UUIDv4 for `client.id` on all connections from one run. The optional `session` alias is eight random lowercase hexadecimal characters. These labels don’t authenticate the caller. Leave out private details and paths.
 
 A malformed request gets an error without an `id`, then the connection closes. Every connection closes when access is turned off or expires, or when the helper detects a locked screen, sleep or a lost system permission. Access can be enabled only at the desktop.
 
-In Pi, call `computer({ method, params?, file?, timeoutMs? })`. `schema`, `file`, `timeoutMs` and result files are Pi features, not socket messages. Saved trees use JSONL, captures use image files, and other values use JSON, including arrays.
+For example, send `{"id":1,"method":"ping"}`. The reply is `{"id":1,"result":"connected"}`. Match replies to requests by `id`, not by arrival order.
 
 ## General
 
 `ping` returns `"connected"`.
 
-`capabilities` returns:
+`capabilities` reports permissions and available devices without taking a screenshot or inspecting applications:
 
 ```ts
 {
@@ -38,11 +44,11 @@ In Pi, call `computer({ method, params?, file?, timeoutMs? })`. `schema`, `file`
 }
 ```
 
-It doesn’t capture the screen or inspect applications. On Linux, when input is available, `input.absoluteMotion` reports whether moves using a capture’s `view` are available. They require a shared pointer and screen and are unavailable on GNOME if any display is scaled.
+On Linux, check `input.absoluteMotion` before moving to a point in a screenshot. You need a shared pointer and screen. GNOME disables absolute moves if any display is scaled.
 
 ## cancel (socket only)
 
-When a `capture`, `atspi.tree` (Linux) or `ax.tree` (macOS) call times out or is aborted, Pi sends a best-effort request if the connection is still open, e.g. `{"id":8,"method":"cancel","params":{"id":7}}` to stop request 7. Pi doesn’t wait for the reply. Older helpers reply with an unknown-method error and may finish the read.
+Pi can cancel `capture`, `atspi.tree` (Linux) and `ax.tree` (macOS). For example, `{"id":8,"method":"cancel","params":{"id":7}}` asks the helper to stop request 7. After a timeout or abort, Pi sends this request if the connection is still open and doesn’t wait for the reply. Older helpers reply with an unknown-method error and may finish the read.
 
 The result is `true` if the helper requested cancellation of a pending capture or tree, otherwise `false`. A cancelled read gets no reply of its own. A reply already in flight can still arrive. Other methods and other connections are unaffected.
 
@@ -55,7 +61,7 @@ The result is `true` if the helper requested cancellation of a pending capture o
   format?: "png" | "jpeg" }
 ```
 
-Returns `{ data, mimeType, view }`, where `data` is base64. In Pi, the image arrives as an image block. With `file: true`, the result is `{ path, mimeType, view }` and `path` is the decoded image.
+The socket returns `{ data, mimeType, view }` with a base64-encoded image in `data`. Pi returns an image block, or `{ path, mimeType, view }` with `file: true`. The file contains the decoded image. Use `view` from this capture when you send [pointer input](#input).
 
 ```ts
 view = {
@@ -109,9 +115,11 @@ The example uses the Linux code for the left button.
 
 ### Delivery
 
-The whole batch is validated before the first event. The result is `{ submitted }`, the number of events handed to the operating system. It doesn’t confirm that an application reacted. If a batch fails partway, the error includes `submitted` and `uncertain`, which is `true` if the next event may also have been handed over.
+The helper checks the whole batch before sending the first event. `submitted` counts events passed to the operating system. It doesn’t tell you whether the application reacted. On a partial failure, the error includes `submitted` and `uncertain`. If `uncertain` is true, the next event may have gone through too.
 
-Buttons and keys left down belong to the connection. They stay down across batches. When the connection closes or a batch fails, the helper tries to release them. Both platforms reject a batch before sending it if another connection holds the same button or keycode. On macOS this includes the keycodes used for text (36 for Return, 48 for Tab and 0 for other characters). Each typed character taps its key, releasing it if the typing connection held it. Linux also checks for the same keysym. Keycodes and keysyms are separate: different codes can still operate the same physical key. On Plasma 6.8.4, typing a character outside the current keyboard layout also releases held keys. Closing the connection cancels undelivered events where possible. Nothing is replayed.
+Buttons and keys left down belong to the connection. They stay down across batches. When the connection closes or a batch fails, the helper tries to release them.
+
+Both platforms reject a batch before sending it if another connection holds the same button or keycode. On macOS this includes the keycodes used for text (36 for Return, 48 for Tab and 0 for other characters). Each typed character taps its key, releasing it if the typing connection held it. Linux also checks for the same keysym. Keycodes and keysyms are separate: different codes can still operate the same physical key. On Plasma 6.8.4, typing a character outside the current keyboard layout also releases held keys. Closing the connection cancels undelivered events where possible. Nothing is replayed.
 
 Pi uses one connection for input and another for everything else. If an input call times out or is cancelled, Pi closes the input connection. Other input calls waiting on it fail and may have been partly delivered.
 
@@ -140,7 +148,13 @@ If `capabilities.accessibility.IsEnabled` is false, KDE and Qt apps may be missi
 
 An error with `timedOut: true` means the application didn’t answer within 25 seconds. An action may still have run. If all basic reads of one object time out, the tree marks remaining objects from that application as not read under `errors["atspi.tree"]`. A single slow field doesn’t suppress other reads.
 
-Subscribed events arrive as `{ method: "atspi.event", params: { event, ref, detail1, detail2, data, properties? } }` until the connection closes. They can precede the subscription’s reply. Overlapping subscriptions each send the event. If registration stops on an error, `events` lists confirmed registrations, `unconfirmed` names the interrupted event, `handlerInstalled` says whether it already has a local signal handler and `notAttempted` lists the rest. An installed handler can still receive events.
+Events arrive as `{ method: "atspi.event", params: { event, ref, detail1, detail2, data, properties? } }` until the connection closes. An event can arrive before the subscription reply. Overlapping subscriptions each send a copy.
+
+If registration stops on an error, check the reply before subscribing again:
+
+- `events` lists confirmed registrations.
+- `unconfirmed` names the event being registered when the error occurred. If `handlerInstalled` is true, its local signal handler can still receive events.
+- `notAttempted` lists the remaining events.
 
 ## Accessibility on macOS
 

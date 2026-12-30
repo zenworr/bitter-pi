@@ -9,36 +9,46 @@ import { latest } from './lib/turn.ts';
 let worker = '', reviewer = '', delivered = false;
 export default {
   session: 0,
-  pi: { extensions: ['lib/visit.ts'] },
+  pi: { extensions: ['lib/visit.ts', 'lib/system-tools.ts'] },
   files: () => ({
     'agent/subagents.json': JSON.stringify({ maxConcurrent: 1 }),
     'agent/agents/worker.md': '---\ndescription: Code review\n---\nCheck the source.',
     'agent/agents/advisor.md': '---\ndescription: Design review\nisolated: true\n---\nReview the design.',
     'project/version': '42',
   }),
-  async model({ agent, messages }, t) {
+  async model({ agent, messages, tools }, t) {
     const last = latest(messages), text = contentText(last.content);
     if (agent) {
+      t.check(tools.some(tool => tool.name === 'read') && !tools.some(tool => tool.name === 'bash'),
+        'the worker did not keep its accepted built-ins');
       if (text === 'Check version') return t.call('read', { path: 'version' });
       if (last.toolName === 'read') await t.until('review');
       if (text.includes('Also check tests')) delivered = true;
       return 'Done';
     }
-    if (text === 'Start') return t.call('agent_run', { name: 'Backend', subagent_type: 'worker',
-      description: 'Inspect the API', prompt: 'Check version', notify: false });
+    if (text === 'Start') {
+      t.check(tools.find(tool => tool.name === 'agent_run')?.description.includes('Code review (built-ins: inherited'),
+        'the roster did not report inherited built-ins');
+      return t.call('agent_run', { name: 'Backend', subagent_type: 'worker',
+        description: 'Inspect the API', prompt: 'Check version', notify: false });
+    }
     if (text === 'Add review') return t.call('agent_run', { name: 'Design', subagent_type: 'advisor',
       description: 'Inspect the UI', prompt: 'Check layout', notify: false });
     if (text === 'Collect') return t.call('wait', { completionOf: [worker, reviewer] });
-    if (text === 'Recheck') return t.call('agent_run', { resume: worker, description: 'Second pass', prompt: 'Recheck', notify: false });
+    if (text === 'Recheck') {
+      t.check(!tools.some(tool => tool.name === 'read'), 'the caller still has read before warm resume');
+      return t.call('agent_run', { resume: worker, description: 'Second pass', prompt: 'Recheck', notify: false });
+    }
     if (last.toolName === 'agent_run') {
-      const { id, invocation, profileUpdate } = JSON.parse(text);
+      const { id, invocation, profileUpdate, builtins } = JSON.parse(text);
+      t.check(builtins?.join() === 'read', `wrong built-ins at acceptance: ${builtins}`);
       if (invocation === 2) return t.call('wait', { completionOf: id });
       if (!worker) {
         t.check(!profileUpdate, 'unchanged profile reported as edited');
         worker = id;
         return 'Backend launched';
       }
-      t.check(profileUpdate?.includes('built-ins: read; extensions: off') && !profileUpdate.includes('Review the design.'),
+      t.check(profileUpdate?.includes('pinned built-ins: read; extensions: off') && !profileUpdate.includes('Review the design.'),
         'queued launch did not report the edited profile entry');
       reviewer = id;
       return 'Review requested';
@@ -47,6 +57,7 @@ export default {
     return 'Collected';
   },
   async run(t) {
+    await t.prompt('/select-tools read agent_run wait');
     await t.prompt('Start');
     await t.arrived('review');
     writeFileSync(`${t.home}/agent/agents/advisor.md`, '---\ndescription: Design review\ntools: read\nisolated: true\n---\nReview the design.');
@@ -90,6 +101,8 @@ export default {
     t.signal('review');
     await t.prompt('Collect');
     t.check(delivered, 'message did not reach the named agent');
+    // A warm worker keeps the built-ins it accepted, even when the caller's selection changes.
+    await t.prompt('/select-tools agent_run wait');
     await t.prompt('Recheck');
     await t.sees(/↗ Backend · worker · Second pass .*run 2/);
   },

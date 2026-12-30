@@ -1,11 +1,10 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { fauxAssistantMessage, fauxProvider, fauxToolCall, getCurrentTools } from '@earendil-works/pi-ai';
 import { createAgentSession, DefaultResourceLoader, ModelRuntime, SessionManager, type AgentSession, type ToolDefinition } from '@earendil-works/pi-coding-agent';
 import { Type } from 'typebox';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { inChild } from '../../src/shared/children.ts';
 import { scope } from '../../src/agents/scope.ts';
 import type { ChildOptions, Profile } from '../../src/agents/types.ts';
 
@@ -67,15 +66,16 @@ async function open(profile: Partial<Profile> = {}, options: { trusted?: boolean
   const customTools = options.inject ? [custom] : [];
   const o = {
     ctx: { cwd, isProjectTrusted: () => options.trusted ?? true },
-    job: { profile: { name: 'tester', ...profile }, isolated: profile.isolated ?? false },
+    job: { profile: { name: 'tester', ...profile }, isolated: profile.isolated ?? false,
+      builtins: profile.tools ?? ['bash', 'edit', 'read', 'write'], excludeTools: profile.disallowedTools ?? [] },
     cwd, customTools, resetHistory, install: options.install,
   } as unknown as ChildOptions;
-  const { bind, narrow, ...config } = await inChild(() => scope(o, 'only child'));
+  const { bind, narrow, ...config } = await scope(o, 'only child');
   const faux = fauxProvider({ models: [{ id: 'test', contextWindow: 200_000 }] });
   const modelRuntime = await ModelRuntime.create({ refreshOnCreate: false, modelsPath: null });
   modelRuntime.registerNativeProvider(faux.provider);
   await modelRuntime.setRuntimeApiKey('faux', 'test');
-  const { session } = await createAgentSession({ ...config, modelRuntime, model: faux.getModel(), customTools,
+  const { session } = await createAgentSession({ ...config, modelRuntime, model: faux.getModel(),
     cwd, sessionManager: options.manager ?? SessionManager.inMemory(cwd) });
   sessions.push(session);
   bind(session);
@@ -97,7 +97,7 @@ async function open(profile: Partial<Profile> = {}, options: { trusted?: boolean
 it('separates omitted, empty, explicit and denied built-ins, including PowerShell and orchestration', async () => {
   file(join(agent, 'settings.json'), { defaultTools: ['+powershell'] });
   plugin('override', `add('agent_run'); add('processes'); add('send'); add('other');`);
-  expect((await open({ extensions: false })).active()).toEqual(['bash', 'edit', 'find', 'grep', 'ls', 'read', 'write']);
+  expect((await open({ extensions: false })).active()).toEqual(['bash', 'edit', 'read', 'write']);
   expect((await open({ tools: [] })).active()).toEqual(['other']);
   expect((await open({ tools: [], extensions: false })).active()).toEqual([]);
   const child = await open({ tools: ['read', 'edit', 'powershell'], disallowedTools: ['other', 'edit'] }, { inject: true });
@@ -382,3 +382,24 @@ it.each(['direct', 'codemode', 'deferred'])('gates real late MCP registrations (
   }
   expect(child.callable()).toEqual(['helper', 'mcp__server__echo']);
 }, 15_000);
+
+it('discovers both controllers through a symlink without installing either on the child, even on reload', async () => {
+  const alias = join(agent, 'linked');
+  symlinkSync(dirname(extension('jobs')), alias, 'junction');
+  file(join(agent, 'settings.json'), { extensions: ['agents.ts', 'jobs.ts'].map(name => join(alias, name)) });
+  const { loader } = await open({ tools: [] });
+  function check() {
+    const { extensions, errors } = loader.getExtensions();
+    expect(errors).toEqual([]);
+    const roots = extensions.filter(e => ['agents.ts', 'jobs.ts'].includes(basename(e.path)));
+    expect(roots).toHaveLength(2);
+    for (const root of roots) {
+      expect(root.tools.size).toBe(0);
+      expect(root.commands.size).toBe(0);
+      expect(root.handlers.size).toBe(0);
+    }
+  }
+  check();
+  await loader.reload();
+  check();
+});

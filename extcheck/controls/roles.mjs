@@ -8,14 +8,14 @@ export default [
   },
   {
     breaks: 'the launch receipt implies that queued work has already started',
-    file: 'src/shared/cards.cjs',
+    file: 'src/shared/cards.ts',
     from: "queued && 'queued at launch'",
     to: 'false',
     expect: /launch must show identity and initial queue state/,
   },
   {
     breaks: 'a narrow panel drops the role instead of secondary counters',
-    file: 'src/agents/roster.cjs',
+    file: 'src/agents/roster.ts',
     from: 'const roleSize = space >= 13',
     to: 'const roleSize = width >= 50 && space >= 13',
     expect: /lost profiles on a phone/,

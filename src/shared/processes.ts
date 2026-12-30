@@ -11,9 +11,10 @@ import { Type } from 'typebox';
 import { ours } from './loadout.ts';
 import { address } from './address.ts';
 import { ancestors } from './branch.ts';
-import { snapshots } from './snapshots.cjs';
+import { snapshots } from './snapshots.ts';
 import { Inbox, cancelTree, subtree } from './mail.ts';
 import { delivery } from './delivery.ts';
+import { notify } from './notify.ts';
 import { onDispose } from './session-close.ts';
 import { wait, type Target } from './wait.ts';
 import type { Lineage } from './children.ts';
@@ -24,6 +25,7 @@ import { transcriptCard } from './activity.ts';
 
 type Jobs = {
   readonly live: number;
+  close(): Promise<void>;
   expectsNotice(): boolean;
   target(id: string, who: Lineage): Target | undefined;
   rows(who: Lineage): Iterable<object>;
@@ -115,25 +117,26 @@ export class Processes {
   private checked?: { leaf: string | null; moved: boolean };
   private outer?: { entry: string; calls: Set<string>; nested?: Set<string> };
   private createdAt?: number;
-  private closed = false;
+  closed = false;
+  disposed = false;
   private readonly socket?: string;
 
-  constructor(pi: ExtensionAPI, ctx: ExtensionContext) {
+  constructor(pi: ExtensionAPI, ctx: ExtensionContext, externalInbox = true) {
     this.ctx = ctx;
     const sm = ctx.sessionManager;
     const id = sm.getSessionId();
     this.root = { id, depth: 0, anchor: null, box: new Inbox(), allowedSubagents: 'all' };
-    const time = sm.getHeader?.()?.timestamp;
+    const time = sm.getHeader()?.timestamp;
     if (time) this.createdAt = Date.parse(time);
     this.delivery = delivery(pi, () => this.root.box, {
       ctx,
       senders: this.senders,
       moved: () => this.moved(),
-      drain: () => this.agents?.drain() ?? Promise.resolve(),
+      drain: signal => this.agents?.drain(signal) ?? Promise.resolve(),
     });
-    const listener = address((from, input) => {
+    const listener = !externalInbox ? undefined : address((from, input) => {
       this.root.box!.post({ id: from, depth: 0, anchor: sm.getLeafId() }, { input });
-    }, error => ctx.ui.notify(`Other programs may not be able to send messages to this session: ${error}`, 'warning'));
+    }, error => notify(ctx, `Other programs may not be able to send messages to this session: ${error}`));
     this.socket = listener?.path;
     for (const tool of this.tools(() => this.root, this.files)) pi.registerTool(tool);
     // A completion addressed to the idle main session can start its next turn.
@@ -192,19 +195,36 @@ export class Processes {
     pi.on('agent_settled', () => this.files.reset());
     const offWork = this.provideWork(pi, ctx, () => this.root);
     const release = onDispose(pi, id, () => {
-      this.root.done = true; // Direct SDK disposal skips the shutdown drain.
+      // An end observer can dispose Pi during shutdown. Only direct disposal
+      // disconnects bound agent waits instead of draining them.
+      this.disposed = true;
+      if (this.closed) return;
+      this.root.done = true;
       void close().catch(console.error);
     });
-    const close = async () => {
-      if (this.closed) return;
-      this.closed = true;
+    const cleanup = async () => {
       offWork?.();
-      release();
       listener?.close();
       this.delivery.reset();
       this.root.box?.close();
       for (const check of this.moves) check();
-      await this.files.reset();
+      // Pi runs shutdown listeners serially. Stop both controllers and join
+      // their independent cleanup concurrently, regardless of load order.
+      const joined = await Promise.allSettled([this.agents?.close?.(), this.jobs?.close?.(), this.files.reset()]);
+      this.disposed = true;
+      release();
+      const failures = joined.flatMap(r => r.status === 'rejected' ? [r.reason] : []);
+      if (failures.length === 1) throw failures[0];
+      // Pi forwards the message, not AggregateError.errors, to onError.
+      if (failures.length) throw new AggregateError(failures, failures.map(String).join('; '));
+    };
+    const joining = Promise.withResolvers<void>();
+    const close = () => {
+      if (!this.closed) {
+        this.closed = true;
+        joining.resolve(cleanup());
+      }
+      return joining.promise;
     };
     pi.on('session_shutdown', close);
   }
@@ -253,9 +273,9 @@ export class Processes {
   }
   position(call: string) {
     const outer = this.outer;
-    return outer && (outer.calls.has(call) || outer.nested?.has(call)) ? outer.entry : (this.ctx.sessionManager.getLeafId?.() ?? null);
+    return outer && (outer.calls.has(call) || outer.nested?.has(call)) ? outer.entry : this.ctx.sessionManager.getLeafId();
   }
-  check(who: Lineage) {
+  check(who: Lineage | undefined) {
     if (this.closed || !who || who.done || who.cancelled || who.away || this.moved())
       throw Error('Process is no longer active on this branch.');
     return who;
@@ -265,11 +285,11 @@ export class Processes {
     return {
       id: this.root.id,
       parentId: null,
-      name: ctx.sessionManager.getSessionName?.(),
+      name: ctx.sessionManager.getSessionName(),
       kind: 'session',
       socket: this.socket,
       createdAt: this.createdAt,
-      state: ctx.isIdle?.() ? 'idle' : 'working',
+      state: ctx.isIdle() ? 'idle' : 'working',
       accepts: 'message',
       model: ctx.model && `${ctx.model.provider}/${ctx.model.id}`,
       thinking: ctx.thinkingLevel,
@@ -285,7 +305,7 @@ export class Processes {
     if (this.agents) yield* this.agents.rows(who);
     if (this.jobs) yield* this.jobs.rows(who);
   }
-  tools(current: () => Lineage, files: Pick<typeof this.files, 'write'>): ToolDefinition[] {
+  tools(current: () => Lineage | undefined, files: Pick<typeof this.files, 'write'>): ToolDefinition[] {
     const hub = this;
     const caller = () => hub.check(current());
     return [
@@ -346,7 +366,10 @@ export class Processes {
         },
       }),
       defineTool({
-        ...processCard('wait', id => nameOf(hub.lookup(id, current()))),
+        ...processCard('wait', id => {
+          const who = current();
+          return who && nameOf(hub.lookup(id, who));
+        }),
         name: 'wait',
         label: 'Wait',
         description:
@@ -444,7 +467,7 @@ export class Processes {
 
 // Extensions may be separately installed, reloaded or loaded in either order.
 // A Pi event bus can also be shared by multiple SDK sessions.
-export function join(pi: ExtensionAPI, ctx: ExtensionContext) {
+export function join(pi: ExtensionAPI, ctx: ExtensionContext, externalInbox = true) {
   const key = 'bitter-pi:processes';
   const manager = ctx.sessionManager;
   let found: Processes | undefined;
@@ -455,7 +478,7 @@ export function join(pi: ExtensionAPI, ctx: ExtensionContext) {
     },
   });
   if (found) return found;
-  const hub = new Processes(pi, ctx);
+  const hub = new Processes(pi, ctx, externalInbox);
   const off = pi.events.on(key, data => {
     const request = data as { manager: unknown; accept(hub: Processes): void };
     if (request.manager === manager) request.accept(hub);

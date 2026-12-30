@@ -1,14 +1,20 @@
 import { setImmediate } from 'node:timers/promises';
-import { AsyncLocalStorage } from 'node:async_hooks';
 import type { Inbox, Letter } from './mail.ts';
-import type { ExtensionContext, ToolDefinition } from '@earendil-works/pi-coding-agent';
+import { createEventBus, type ExtensionAPI, type ExtensionContext, type ToolDefinition } from '@earendil-works/pi-coding-agent';
 
-// A child loader can import a separate copy of either extension, even via a symlink.
-const key = Symbol.for('bitter-pi:child-loader');
-const child: AsyncLocalStorage<boolean> = Reflect.get(process, key) ?? new AsyncLocalStorage<boolean>();
-Reflect.set(process, key, child);
-export const inChild = <T>(fn: () => T) => child.run(true, fn);
-export const isChild = () => child.getStore() === true;
+// Each child owns its loader bus. Even separately imported controllers see
+// the same bus; an independent root opened by a child extension does not.
+const channel = 'bitter-pi:child-loader';
+export function childBus() {
+  const bus = createEventBus();
+  bus.on(channel, reply => { if (typeof reply === 'function') reply(); });
+  return bus;
+}
+export function isChild(pi: ExtensionAPI) {
+  let child = false;
+  pi.events.emit(channel, () => { child = true; });
+  return child;
+}
 
 // Stagger synchronous SDK setup and fork() over event-loop turns. A turn
 // ends at admission, not when the launched work finishes.
@@ -49,6 +55,7 @@ export interface Lineage {
 
 // Only immutable launch data crosses the program boundary, not the creator session.
 export interface ProgramCreator {
+  builtins: string[];
   prompt: string;
   thinking: ExtensionContext['thinkingLevel'];
   tools: Pick<ToolDefinition, 'name' | 'promptGuidelines'>[];

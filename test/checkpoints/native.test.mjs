@@ -94,14 +94,34 @@ test('Anthropic does not save a failed or unsigned compaction', async () => {
   assert.equal((await run([unsigned, delta('unsigned')])).result, undefined);
 });
 
-test('a partial cumulative delta corrects stale counts without clearing omitted or null fields', async () => {
-  const usage = { input: 5, output: 1, cacheRead: 11, cacheWrite: 20, cacheWrite1h: 2, totalTokens: 37, cost: {} };
-  const expected = { ...usage, input: 0, output: 7, totalTokens: 38, cost: {} };
+test('Checkpoints recovers the signed block and cumulative usage from Pi’s Anthropic stream', async () => {
+  const { streamSimple } = await import('@earendil-works/pi-ai/api/anthropic-messages');
+  const events = [
+    { type: 'message_start', message: { id: 'test', model: anthropic.id, usage: {
+      input_tokens: 5, output_tokens: 1, cache_read_input_tokens: 11, cache_creation_input_tokens: 20,
+      cache_creation: { ephemeral_1h_input_tokens: 2 },
+    } } },
+    start, delta('valid'), { type: 'content_block_stop', index: 0 },
+    { type: 'message_delta', delta: { stop_reason: 'compaction' },
+      usage: { input_tokens: 0, output_tokens: 7, cache_read_input_tokens: null } },
+    { type: 'message_stop' },
+  ];
+  const sse = events.map(event => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join('');
+  const ctx = {
+    sessionManager: { getSessionId: () => 'test' },
+    modelRegistry: {
+      streamSimple: (model, context, opts) => streamSimple(model, context, {
+        ...opts, apiKey: 'offline', fetch: async () => new Response(sse, { headers: { 'content-type': 'text/event-stream' } }),
+      }),
+    },
+  };
+  const charges = [];
+  const result = await compact({ getSettings: () => ({}) }, ctx, anthropic, [
+    { role: 'user', content: 'Summarize this.', timestamp: 0 },
+  ], null, 0, { signal: new AbortController().signal, appendUsage: entry => charges.push(entry.usage) });
+  assert.deepEqual(result.details.window.block, { ...shell, content: 'valid', encrypted_content: 'opaque' });
+  const expected = { input: 0, output: 7, cacheRead: 11, cacheWrite: 20, cacheWrite1h: 2, totalTokens: 38, cost: {} };
   calculateCost(anthropic, expected);
-  const { charges } = await run([start, delta('valid'), {
-    type: 'message_delta', delta: { stop_reason: 'compaction' },
-    usage: { input_tokens: 0, output_tokens: 7, cache_read_input_tokens: null },
-  }], usage);
   assert.deepEqual(charges, [expected]);
 });
 
@@ -124,7 +144,7 @@ test('only direct Anthropic adds compaction iterations to nonzero message usage'
   calculateCost(anthropic, base);
   const expected = { input: 30, output: 6, cacheRead: 150, cacheWrite: 30, cacheWrite1h: 10, totalTokens: 216, cost: {} };
   calculateCost(anthropic, expected);
-  // Pi 1.10 sees the compaction stop before applying the cumulative message delta.
+  // The parser returns message_start counts when the stop reason is compaction.
   const { charges, result } = await run(events, { ...base, input: 2, output: 1, totalTokens: 63 });
   assert.deepEqual(result.details.window.block, complete);
   assert.deepEqual(charges, [expected]);

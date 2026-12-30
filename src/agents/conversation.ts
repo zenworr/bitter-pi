@@ -9,7 +9,7 @@ import { walk } from '../shared/branch.ts';
 import { readSaved } from './history.ts';
 import { active } from './records.ts';
 import { builtins } from './profiles.ts';
-import { label, line, role } from './ui.ts';
+import { label, line, role } from './roster.ts';
 import type { Context, Job, RecordData } from './types.ts';
 
 type Run = RecordData & Partial<Pick<Job, 'session' | 'settled' | 'abandoned'>>;
@@ -198,12 +198,12 @@ export async function conversation(ctx: Context, job: Run, monitor?: (on: boolea
   const tip = () => !live && job.sessionLeaf ? manager?.getEntry(job.sessionLeaf) : manager?.getLeafEntry();
   let leaf = tip();
   if (!manager && sessionFile && sessionLeaf) {
-    if (ctx.mode === 'tui') ctx.ui.notify?.('Loading ' + name + '…', 'info');
+    if (ctx.mode === 'tui') ctx.ui.notify('Loading ' + name + '…', 'info');
     // A resumed child can have a newer tip, even on a different branch.
     manager = (await readSaved({ file: sessionFile, parent: ctx.sessionManager }, new AbortController().signal)).manager;
     leaf = manager.getEntry(sessionLeaf);
   }
-  if (ctx.mode !== 'tui' || !ctx.ui.custom) {
+  if (ctx.mode !== 'tui') {
     const parts: string[] = [];
     let size = 0;
     for (const item of snapshot(job, manager, leaf)) {
@@ -280,7 +280,7 @@ export async function conversation(ctx: Context, job: Run, monitor?: (on: boolea
             manager = job.session.sessionManager;
             newest = tip();
             // There need not be a widget clock. Redraw on completed messages, not token deltas.
-            if (live) off ??= job.session.subscribe?.(event => {
+            if (live) off ??= job.session.subscribe(event => {
               if (following && (event.type === 'message_end' || event.type === 'entry_appended' || event.type === 'compaction_end'))
                 tui.requestRender();
             });

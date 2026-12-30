@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { BigIntStats } from 'node:fs';
 import { lstat, open, rename, rm, type FileHandle } from 'node:fs/promises';
-import { privateDir } from '../shared/disk.cjs';
+import { privateDir } from '../shared/disk.ts';
 import { join, dirname } from 'node:path';
 import { setImmediate } from 'node:timers/promises';
 import { onSessionClose } from '../shared/session-close.ts';

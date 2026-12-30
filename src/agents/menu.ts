@@ -4,7 +4,9 @@ import { steeringSession } from './agents.ts';
 import { active, away, isLive, resumable, settling } from './records.ts';
 import { conversation } from './conversation.ts';
 import { duration, pick, settingsPaths, snapshot, statusLabel, type Choice, type Watch } from './menu-view.ts';
-import { label, line, role, type API } from './ui.ts';
+import { notify } from '../shared/notify.ts';
+import { label, line, role } from './roster.ts';
+import type { API } from './ui.ts';
 import type { Context, Profile, RecordData, Settings } from './types.ts';
 
 function summary(job: RecordData, settings: Settings) {
@@ -66,7 +68,7 @@ async function inspect(ctx: Context, app: API, job: RecordData, action: string) 
 
 function launch(ctx: Context, app: API, item: Profile | RecordData, message: string) {
   try { app.launch(ctx, item, message); }
-  catch (error) { ctx.ui.notify(line(String(error)), 'error'); }
+  catch (error) { notify(ctx, line(String(error)), 'error'); }
 }
 
 async function dialogs(ctx: Context, app: API): Promise<Choice | undefined> {
@@ -79,14 +81,15 @@ async function dialogs(ctx: Context, app: API): Promise<Choice | undefined> {
   if (!page || !options.includes(page)) return;
   if (page === 'Settings') {
     await ctx.ui.select('Current settings · read-only', [
-      ...Object.entries(app.settings).map(([key, value]) => line(`${key}: ${value}`)), ...settingsPaths(ctx).map(line),
+      ...Object.entries(app.settings).map(([key, value]) => line(`${key}: ${value}`)),
+      ...(app.externalSettings ? ['Supplied by host'] : settingsPaths(ctx).map(line)),
     ]);
     return;
   }
   const item = fleet.includes(page) ? jobs[fleet.indexOf(page)] : profiles[rows.indexOf(page)];
   const choices = actions(item);
   if ('status' in item) choices.splice(1, 0, 'Details & usage');
-  const title = 'status' in item ? summary(item, app.settings) : line(item.path ?? `${item.name} · built-in`);
+  const title = 'status' in item ? summary(item, app.settings) : line(item.path ?? `${item.name} · ${app.externalSettings ? 'host' : 'built-in'}`);
   const action = await ctx.ui.select(title, choices.length ? choices : ['Close']);
   if (action && choices.includes(action)) return { action, item };
 }

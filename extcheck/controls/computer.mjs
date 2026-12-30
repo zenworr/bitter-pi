@@ -9,18 +9,18 @@ export default [
   {
     breaks: 'input is sent again after its connection closes',
     file: 'src/computer/index.ts',
-    from: 'return await reply.promise;',
-    to: `return await reply.promise.catch(e => {
+    from: 'return connection.request(id, line, deadline);',
+    to: `return connection.request(id, line, deadline).catch(e => {
         if (method !== 'input' || signal?.aborted) throw e;
-        return (input?.closed ? connect(method) : input).request(id, line).promise;
+        return open(method).request(id, line, deadline);
       });`,
     expect: /each batch sent exactly once/,
   },
   {
     breaks: 'the event log hides a lost connection',
     file: 'src/computer/index.ts',
-    from: `() => record('{"method":"disconnect"}\\n')`,
-    to: '() => {}',
+    from: `if (!keys) record('{"method":"disconnect"}\\n');`,
+    to: '',
     expect: /log ends with the disconnect/,
   },
   {

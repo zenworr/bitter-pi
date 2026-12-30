@@ -1,4 +1,4 @@
-const file = 'src/shared/cards.cjs';
+const file = 'src/shared/cards.ts';
 export default [
   {
     breaks: 'wait shows the incoming reply before expansion',

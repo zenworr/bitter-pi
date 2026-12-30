@@ -1,5 +1,12 @@
 export default [
   {
+    breaks: 'an unpinned reviewer regains Bash instead of inheriting read from the lead',
+    file: 'src/shared/execution.ts',
+    from: 'return names.filter(name => active.includes(name)',
+    to: "return names.filter(name => name === 'bash' || active.includes(name)",
+    expect: /wrong built-ins for reviewer/,
+  },
+  {
     breaks: 'nested agents inherit the caller’s active identity',
     file: 'src/agents/scope.ts',
     from: 'opts.sections.bitter_agent = current;',
@@ -23,8 +30,8 @@ export default [
   {
     breaks: 'an unlisted profile can be launched by name',
     file: 'src/agents/agents.ts',
-    from: "permitted !== 'all' && !permitted.some",
-    to: 'false && !permitted.some',
+    from: '!permitted(this.registry, parent.allowedSubagents)(p)',
+    to: 'false',
     expect: /profile allowlist not enforced/,
   },
   {

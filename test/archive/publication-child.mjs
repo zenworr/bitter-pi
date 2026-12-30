@@ -1,13 +1,14 @@
 // Run the actual archive worker in a disposable process. Only this worker's fs
 // bindings are patched, and the pause is after the real data rename.
 import fs from 'node:fs';
+import { locations } from '../../src/archive/locations.mjs';
 import { syncBuiltinESMExports } from 'node:module';
 import { isMainThread, parentPort, Worker, workerData } from 'node:worker_threads';
 
 if (isMainThread && process.send) {
   const [work, pauseAt] = process.argv.slice(2);
   const worker = new Worker(new URL('../../src/archive/worker.mjs', import.meta.url), {
-    workerData: { work, pauseAt },
+    workerData: { work, pauseAt, roots: locations() },
     execArgv: pauseAt ? ['--import', import.meta.url] : [],
   });
   worker.once('message', (message) => process.send(message));

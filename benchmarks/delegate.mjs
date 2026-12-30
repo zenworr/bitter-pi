@@ -46,7 +46,6 @@ if (!process.permission) {
   const { contentText, fauxProvider, fauxAssistantMessage, fauxToolCall, InMemoryCredentialStore } = await import('@earendil-works/pi-ai');
   const { createAgentSession, DefaultResourceLoader, initTheme, ModelRuntime,
     SessionManager, SettingsManager, VERSION } = await import('@earendil-works/pi-coding-agent');
-  assert.equal(VERSION, '1.11.0');
   initTheme('dark');
   const modelRuntime = await ModelRuntime.create({ credentials: new InMemoryCredentialStore(),
     modelsPath: null, refreshOnCreate: false });
@@ -87,8 +86,10 @@ if (!process.permission) {
   async function batch(kind, width, previous) {
     const prompts = Array.from({ length: width }, () => 'task-' + String(++calls).padStart(3, '0'));
     const agent = session.getToolDefinition('agent_run');
-    // An explicitly supplied historical entry may predate the capacity contract.
-    const capacity = !process.argv[2] || scale || !!agent.outputSchema?.properties.freeSlots;
+    // An explicitly supplied historical entry may predate capacity or built-in receipts.
+    const current = !process.argv[2] || scale;
+    const capacity = current || !!agent.outputSchema?.properties.freeSlots;
+    const selection = current || !!agent.outputSchema?.properties.builtins;
     const invocation = previous ? 2 : 1;
     const arrivals = new Map(), gate = Promise.withResolvers();
     const timeout = setTimeout(() => { throw Error(`Only ${arrivals.size}/${width} reached faux`); }, scale ? 60000 : 10000);
@@ -130,6 +131,7 @@ if (!process.permission) {
     if (capacity) receipts.forEach((r, i) => assert.deepEqual(r, {
       id: r.id, invocation, state: i < maxConcurrent ? 'running' : 'queued',
       freeSlots: Math.max(0, maxConcurrent - i - 1), slotLimit: maxConcurrent, depth: 1, maxDepth: null,
+      ...(selection && { builtins: ['read', 'bash', 'edit', 'write'] }),
     }));
     clearTimeout(timeout);
     const entries = sessionManager.getEntries().slice(before);

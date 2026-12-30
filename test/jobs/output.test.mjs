@@ -3,7 +3,7 @@ import { rename, stat, writeFile } from 'node:fs/promises';
 import test from 'node:test';
 import { DEFAULT_MAX_BYTES } from '@earendil-works/pi-coding-agent';
 import { setup } from './harness.mjs';
-import { capResult } from '../../src/jobs/output.cjs';
+import { capResult } from '../../src/jobs/output.ts';
 
 const size = value => Buffer.byteLength(JSON.stringify(value));
 // What `wait` returns for one job.

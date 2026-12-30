@@ -42,6 +42,7 @@ it('keeps the parent open for a late background report', async () => {
   });
   expect(JSON.parse(run.results[0])).toEqual({
     id: expect.any(String), invocation: 1, state: 'running', freeSlots: 9, slotLimit: 10, depth: 1, maxDepth: null,
+    builtins: ['read', 'bash', 'edit', 'write'],
   });
   const notices = run.parentSession.messages.flatMap(m => m.role === 'custom' && m.customType === 'bitter-pi:mail'
     ? [JSON.parse(String(m.content))] : []);

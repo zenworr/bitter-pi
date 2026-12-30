@@ -1,7 +1,7 @@
 export default [
   {
     breaks: 'watching output holds a job notice until the panel closes',
-    file: 'src/jobs/inspect.cjs',
+    file: 'src/jobs/inspect.ts',
     from: 'c.monitor(on && !confirm);',
     to: 'c.monitor(false);',
     expect: /there was no reply within 4 seconds/,
@@ -15,7 +15,7 @@ export default [
   },
   {
     breaks: 'delivery ignores a question in front of the job view',
-    file: 'src/jobs/inspect.cjs',
+    file: 'src/jobs/inspect.ts',
     from: 'c.monitor(on && !confirm);',
     to: 'c.monitor(!confirm);',
     expect: /notice pending|a stacked question must hold idle delivery/,

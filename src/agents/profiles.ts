@@ -1,12 +1,13 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { getAgentDir, parseFrontmatter } from '@earendil-works/pi-coding-agent';
+import { builtins } from '../shared/execution.ts';
 import { flag } from '../shared/settings.ts';
 import type { AgentModel, Context, Profile } from './types.ts';
 
 export { settings } from '../shared/settings.ts';
 
-export const builtins = ['read', 'bash', 'edit', 'write', 'grep', 'find', 'ls'];
+export { builtins };
 const exact = (id: unknown): id is string => typeof id === 'string' && /^[^/\s*?,]+(?:\/[^/\s*?,]+)+$/.test(id);
 const fields = new Set(['name', 'description', 'enabled', 'model', 'thinking', 'tools', 'disallowed_tools', 'extensions',
   'skills', 'allowed_subagents', 'prompt_mode', 'persist_session', 'inherit_context', 'isolated']);
@@ -94,12 +95,34 @@ export function profiles(cwd: string, trusted: boolean): Map<string, Profile> {
   return registry;
 }
 
-export function select(registry: Map<string, Profile>, name: string): Profile {
-  const key = name.trim(), matches = registry.has(key) ? [key] : [...registry.keys()].filter(k => k.toLowerCase() === key.toLowerCase());
-  const profile = matches.length === 1 && key ? registry.get(matches[0]) : undefined;
-  if (profile && profile.enabled !== false) return profile;
+function match(registry: ReadonlyMap<string, Profile>, name: string) {
+  const key = name.trim();
+  if (!key) return;
+  let profile = registry.get(key);
+  if (!profile) {
+    const alias = key.toLowerCase();
+    for (const [candidate, value] of registry) {
+      if (candidate.toLowerCase() !== alias) continue;
+      if (profile) return; // Ambiguous even if one of the profiles is disabled.
+      profile = value;
+    }
+  }
+  return profile?.enabled === false ? undefined : profile;
+}
+
+// A case-insensitive alias is legal only when unambiguous. Advertise the
+// same profiles that nested launches may actually select.
+export function permitted(registry: ReadonlyMap<string, Profile>, allowed: Profile['allowedSubagents']) {
+  if (allowed === 'all') return () => true;
+  const selected = new Set(allowed?.map(name => match(registry, name)));
+  return (p: Profile) => selected.has(p);
+}
+
+export function select(registry: ReadonlyMap<string, Profile>, name: string): Profile {
+  const profile = match(registry, name);
+  if (profile) return profile;
   const available = [...registry.values()].filter(p => p.enabled !== false).map(p => p.name);
-  throw Error(`Unknown or disabled agent type: "${key}". Enabled profiles: ${available.join(', ') || '(none)'}.`);
+  throw Error(`Unknown or disabled agent type: "${name.trim()}". Enabled profiles: ${available.join(', ') || '(none)'}.`);
 }
 
 export function choose(ctx: Context, p: Profile, requested?: string, resume?: Pick<AgentModel, 'provider' | 'id'>): AgentModel | undefined {
@@ -111,19 +134,19 @@ export function choose(ctx: Context, p: Profile, requested?: string, resume?: Pi
   if (saved && input !== saved) throw Error(`Model not allowed: "${saved}". Profile pinned to "${input}".`);
   if (!exact(input)) throw Error(`Expected an exact provider/model ID: "${input}".`);
   const provider = input.slice(0, input.indexOf('/')), id = input.slice(provider.length + 1);
-  const available = ctx.modelRegistry.getAvailable?.();
-  const listed = available?.find(m => m.provider === provider && m.id === id);
+  const listed = ctx.modelRegistry.getAvailable().find(m => m.provider === provider && m.id === id);
   const found = ctx.modelRegistry.find(provider, id);
   if (!found || found.provider !== provider || found.id !== id || (allowed && found.api === 'pi-virtual') ||
-      ((available || allowed) && (!listed || listed.api !== found.api))) throw Error(`Model not found: "${input}".`);
+      !listed || listed.api !== found.api) throw Error(`Model not found: "${input}".`);
   return found;
 }
 
 export function roster(profiles: Profile[]) {
   return profiles.filter(p => p.enabled !== false).map(p => {
-    const tools = (p.tools ?? builtins).filter(t => !p.disallowedTools?.includes(t));
-    const names = builtins.every(t => tools.includes(t)) && !tools.includes('powershell') ? '*' : tools.join(',') || 'none';
-    const parts = [`built-ins: ${names}`];
+    const denied = p.disallowedTools?.filter(t => builtins.includes(t) || t === 'powershell');
+    const parts = [p.tools === undefined
+      ? `built-ins: inherited${denied?.length ? ' except ' + denied.join(',') : ''}`
+      : `pinned built-ins: ${p.tools.filter(t => !denied?.includes(t)).join(',') || 'none'}`];
     if (p.promptMode === 'append') parts.push('inherits project instructions');
     if (p.isolated || p.extensions === false) parts.push('extensions: off');
     if (Array.isArray(p.model)) parts.push(`exact models (default first): ${p.model.join(' | ')}`);

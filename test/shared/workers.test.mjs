@@ -59,7 +59,7 @@ test('independent extension loads share the maximum active base and one allowanc
 });
 
 test('rebind replaces the old claim and reads only valid, trusted project limits', t => {
-  const { root, user, project, cwd } = fixture(t);
+  const { root, user, project } = fixture(t);
   user(2);
   project(256);
   const session = root();
@@ -81,12 +81,6 @@ test('rebind replaces the old claim and reads only valid, trusted project limits
   session.start('next', true);
   assert.equal(process.env[variable], '3');
   session.stop();
-  const handlers = {};
-  registerWorkers({ on(name, fn) { handlers[name] = fn; } });
-  project(1);
-  handlers.session_start({}, { cwd }); // Minimal tool host, no trust or SDK lifecycle methods.
-  assert.equal(process.env[variable], '3');
-  handlers.session_shutdown();
   assert.equal(process.env[variable], undefined);
 });
 

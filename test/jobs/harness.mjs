@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { SessionManager, createEventBus } from '@earendil-works/pi-coding-agent';
 import jobs from '../../extensions/jobs.ts';
 import { listing } from '../shared/listing.mjs';
-import { REQUEST } from '../../src/jobs/status.cjs';
+import { REQUEST } from '../../src/jobs/status.ts';
 
 // Real Bash processes and session entries. Drive the extension lifecycle without
 // a model; hold automatic delivery while testing explicit readers.
@@ -15,11 +15,11 @@ export async function setup(t, overrides = {}) {
     sent = [];
   const manager = SessionManager.inMemory(cwd);
   const notices = [], targets = [];
-  const ctx = { cwd, hasUI: true, sessionManager: manager, isIdle: () => false, hasPendingMessages: () => false, ...overrides,
-    ui: { notify: message => notices.push(message), ...overrides.ui } };
+  const ctx = { cwd, hasUI: true, sessionManager: manager, isProjectTrusted: () => false, isIdle: () => false, hasPendingMessages: () => false, ...overrides,
+    ui: { getEditorText: () => '', notify: message => notices.push(message), ...overrides.ui } };
   const events = createEventBus();
   const pi = {
-    events,
+    events, getCommands: () => [], registerMessageRenderer() {},
     registerCommand(name, command) { commands.set(name, command); },
     registerTool: t => tools.set(t.name, t),
     sendMessage(m) {

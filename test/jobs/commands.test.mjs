@@ -30,5 +30,5 @@ for (const mode of ['print', 'json', 'rpc']) test('/jobs diagnostics in ' + mode
   await f.commands.get('jobs').handler('', f.ctx);
   const summary = 'No active background jobs in this conversation branch';
   assert.deepEqual(messages, mode === 'rpc' ? [[summary, 'info']] : []);
-  assert.deepEqual(stderr.mock.calls.map(c => c.arguments[0]), mode === 'rpc' ? [] : [summary + '\n']);
+  assert.deepEqual(stderr.mock.calls.map(c => c.arguments[0]), mode === 'rpc' ? [] : ['Bitter Pi: ' + summary + '\n']);
 });

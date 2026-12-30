@@ -6,9 +6,9 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { setImmediate } from 'node:timers/promises';
 import { InMemoryCredentialStore } from '@earendil-works/pi-ai';
-import { createAgentSession, createCodemodeExtension, DefaultResourceLoader, ModelRuntime,
+import { createAgentSession, createCodemodeExtension, createEventBus, DefaultResourceLoader, ModelRuntime,
   SessionManager, SettingsManager } from '@earendil-works/pi-coding-agent';
-import jobs from '../../extensions/jobs.ts';
+import jobs, { createJobCodemode } from '../../extensions/jobs.ts';
 import { cancelTree } from '../../src/shared/mail.ts';
 
 // No provider or credentials. Exercise Pi's actual callable set in each child.
@@ -20,10 +20,13 @@ async function open(t, mode = 'on', config = {}, extra = [], models = false, pat
   writeFileSync(join(cwd, 'subagents.json'), '{"maxConcurrent":1}');
   const settingsManager = SettingsManager.inMemory({ defaultTools: mode ? ['+codemode'] : undefined, cacheWarming: 'off' });
   const options = { cwd, agentDir: cwd, settingsManager };
-  const resourceLoader = new DefaultResourceLoader({ ...options, noExtensions: true, noSkills: true,
+  const events = createEventBus();
+  const driver = mode === 'builtin' ? { name: 'codemode', builtin: true, replaceable: true, factory: createCodemodeExtension() }
+    : mode === 'foreign' ? foreign : createJobCodemode({ mode: mode || 'on', models });
+  const resourceLoader = new DefaultResourceLoader({ ...options, eventBus: events, noExtensions: true, noSkills: true,
     noThemes: true, noContextFiles: true, noPromptTemplates: true,
-    additionalExtensionPaths: paths,
-    extensionFactories: [...(paths.length ? [] : [jobs]), mode === 'foreign' ? foreign : createCodemodeExtension({ mode: mode || 'on', models }), ...extra] });
+    additionalExtensionPaths: mode === 'builtin' ? ['builtin:codemode'] : paths,
+    extensionFactories: [...(paths.length ? [] : [jobs]), driver, ...extra] });
   await resourceLoader.reload();
   const modelRuntime = await ModelRuntime.create({ credentials: new InMemoryCredentialStore(), modelsPath: null, refreshOnCreate: false });
   const { session } = await createAgentSession({ ...options, modelRuntime, resourceLoader, sessionManager: SessionManager.inMemory(cwd), ...config });
@@ -32,6 +35,7 @@ async function open(t, mode = 'on', config = {}, extra = [], models = false, pat
   t.after(async () => {
     await session.extensionRunner.emit({ type: 'session_shutdown', reason: 'quit' });
     session.dispose();
+    await modelRuntime.dispose();
     rmSync(cwd, { force: true, recursive: true });
     assert.deepEqual(errors, []);
     assert.equal(process.env.PI_CODEMODE_MAX_WORKERS, undefined);
@@ -44,13 +48,24 @@ async function open(t, mode = 'on', config = {}, extra = [], models = false, pat
   const start = (code, options) => call('job_run', { code, ...options });
   const read = async job => (await call('wait', { completionOf: job.id, timeout_ms: 10000 })).results[0];
   const list = async () => jobRows(await call('processes', {})).filter(r => r.kind !== 'session');
-  return { cwd, session, call, start, read, list, modelRuntime };
+  // Observe the actual end event, not the process-wide worker setting. The
+  // wait tool may be unavailable while a branch change is in progress.
+  const ended = Promise.withResolvers();
+  events.on('bitter-pi:jobs:end', ended.resolve);
+  return { cwd, session, call, start, read, list, modelRuntime, events, firstEnd: ended.promise };
 }
 
 function foreign(pi) {
   pi.registerTool({ name: 'codemode', label: 'Coverage', description: 'Run JavaScript in a sandbox report',
     parameters: { type: 'object', properties: {} }, reachesTools: () => false, execute: async () => ({ content: [] }) });
 }
+
+test('the stock terminal built-in keeps Pi’s default model grant', async t => {
+  const { start, read } = await open(t, 'builtin');
+  const job = await read(await start('return typeof models'));
+  assert.equal(job.reason, 'completed', JSON.stringify(job));
+  assert.match(job.output, /object$/);
+});
 
 test('an active namesake cannot expose or start JavaScript jobs', async t => {
   const { session, start, list } = await open(t, 'foreign');
@@ -233,8 +248,7 @@ test('job deadlines interrupt sleeping programs and preserve the requested exit 
 });
 
 test('a cleanup error stays on the job without keeping maintenance busy after delivery', async t => {
-  let events;
-  const { cwd, session, start, read, list, call } = await open(t, 'on', {}, [pi => { events = pi.events; }]);
+  const { cwd, session, start, read, list, call, events } = await open(t);
   const busy = () => {
     let status;
     events.emit('bitter-pi:jobs:status', { sessionId: session.sessionManager.getSessionId(), respond: s => { status = s; } });
@@ -270,7 +284,7 @@ test('a cleanup error stays on the job without keeping maintenance busy after de
   assert.equal(busy(), false);
   const stderr = t.mock.method(process.stderr, 'write', () => true);
   await session.extensionRunner.emit({ type: 'session_shutdown', reason: 'quit' });
-  assert.deepEqual(stderr.mock.calls.map(c => c.arguments[0]), ['A job may still be running. Check the computer running Pi for commands the job started.\n']);
+  assert.deepEqual(stderr.mock.calls.map(c => c.arguments[0]), ['Bitter Pi: A job may still be running. Check the computer running Pi for commands the job started.\n']);
 });
 
 test('a branch change clears live JavaScript, pending workers, handles and logs', async t => {
@@ -340,12 +354,12 @@ for (const reason of ['completed', 'script_error', 'cleanup_error', 'cancelled']
   });
 
 test('parked usage failure does not interrupt branch cleanup or replay an append', async t => {
-  const { cwd, sm, session, start, read, attempts } = await failingMeter(t);
+  const { cwd, sm, session, start, read, attempts, firstEnd } = await failingMeter(t);
   const base = sm.appendCustomEntry('base', {}), anchor = sm.appendCustomEntry('anchor', {});
   const job = await start('return 42');
   await session.extensionRunner.emit({ type: 'session_before_tree', preparation: { oldLeafId: anchor } });
   sm.branch(base);
-  await t.waitFor(() => assert.equal(process.env.PI_CODEMODE_MAX_WORKERS, '2'));
+  assert.equal((await firstEnd).id, job.id);
   assert.deepEqual(attempts, []);
   await session.extensionRunner.emit({ type: 'session_tree', newLeafId: base });
   sm.appendCustomEntry('other', {});
@@ -361,8 +375,8 @@ test('parked usage failure does not interrupt branch cleanup or replay an append
   assert.ok(stderr.mock.calls[0].arguments[0].includes(job.id));
 });
 
-test('standalone and nested tool charges stay on the launch branch, including failed programs', async t => {
-  const { cwd, session, start, read } = await open(t);
+test('standalone and nested tool charges stay on the launch branch, including failed programs', { timeout: 10000 }, async t => {
+  const { cwd, session, start, read, firstEnd } = await open(t);
   const probe = join(cwd, 'measure.mjs');
   writeFileSync(probe, `export default pi => {
     const usage = {input:4,output:0,cacheRead:0,cacheWrite:0,totalTokens:4,cost:{input:1,output:0,cacheRead:0,cacheWrite:0,total:1}};
@@ -376,7 +390,7 @@ test('standalone and nested tool charges stay on the launch branch, including fa
   const j = await launch();
   await session.extensionRunner.emit({ type: 'session_before_tree', preparation: {oldLeafId:anchor} });
   sm.branch(sm.getEntry(anchor).parentId);
-  await t.waitFor(() => assert.equal(process.env.PI_CODEMODE_MAX_WORKERS, '2'));
+  assert.equal((await firstEnd).id, j.id);
   const charges = () => sm.getBranch().filter(e => e.type === 'usage');
   assert.deepEqual(charges(), []);
   sm.branch(anchor);
@@ -414,23 +428,31 @@ test('an unrelated connecting MCP server does not delay a short job', async t =>
 
 // The Agents SDK suite loads Agents first. Exercise the reverse order here.
 async function withAgents(t, extra = []) {
-  let events, fleet;
+  let fleet;
   const paths = ['jobs', 'agents'].map(name => join(import.meta.dirname, `../../extensions/${name}.ts`));
-  const sdk = await open(t, 'on', {}, [...extra, pi => { events = pi.events; }], false, paths);
-  events.emit('bitter-pi:processes', { manager: sdk.session.sessionManager, accept: hub => { fleet = hub.agents; } });
+  const sdk = await open(t, 'on', {}, extra, false, paths);
+  sdk.events.emit('bitter-pi:processes', { manager: sdk.session.sessionManager, accept: hub => { fleet = hub.agents; } });
   return { ...sdk, fleet };
 }
 
-test('nested programs carry only launch instructions and guidelines to the agent owner', async t => {
+test('nested programs preserve launch instructions, guidelines and effective built-ins for the agent owner', async t => {
   const guidelines = ['Creator guideline.'];
   const delegate = { name: 'probe', label: 'Probe', description: 'Fixture delegate', promptGuidelines: guidelines,
     parameters: { type: 'object', properties: {} }, execute: async () => ({ content: [] }) };
-  const { session, read, fleet } = await withAgents(t, [pi => pi.registerTool(delegate)]);
+  const { session, read, fleet } = await withAgents(t, [pi => {
+    pi.registerTool(delegate);
+    pi.registerTool({ ...delegate, name: 'find', exposure: 'model-only' });
+    pi.registerTool({ ...delegate, name: 'ls', exposure: 'codemode' });
+  }]);
+  session.setActiveToolsByName(['job_run', 'agent_run', 'codemode', 'read', 'find']);
   const owners = t.mock.method(fleet, 'program');
   const ctx = session.extensionRunner.createToolContext('launch');
   const tool = session.getToolDefinition('job_run');
-  const accepted = await tool.execute('launch', { code: "return await tools.job_run({code:'return 42'})" },
+  const code = `if (ALL_TOOLS.some(t => t.name === 'find')) throw Error('promoted model-only');
+    return await tools.job_run({code:'return 42'})`;
+  const accepted = await tool.execute('launch', { code },
     undefined, undefined, Object.create(ctx, { getSystemPrompt: { value: () => 'Creator only.' } }));
+  session.setActiveToolsByName(['job_run', 'agent_run', 'codemode', 'write']);
   guidelines[0] = 'Later guideline.';
   const outer = await read(accepted.structuredContent);
   const nested = await read(JSON.parse(outer.output.split('Output:\n')[1]));
@@ -440,7 +462,8 @@ test('nested programs carry only launch instructions and guidelines to the agent
   assert.equal(snapshots[0].prompt, 'Creator only.');
   assert.deepEqual(snapshots[0].tools.find(t => t.name === 'probe'), { name: 'probe', promptGuidelines: ['Creator guideline.'] });
   assert.ok(snapshots[0].tools.every(t => t.promptGuidelines?.length));
-  assert.equal(snapshots[1], snapshots[0]);
+  assert.deepEqual(snapshots[0].builtins, ['read', 'find', 'ls']);
+  assert.deepEqual(snapshots[1], snapshots[0]);
 });
 
 test('a failed program startup closes its agent owner; deselecting delegation creates none', async t => {
@@ -521,8 +544,7 @@ test('stopping a program withdraws unread child notices before the root can clai
 });
 
 for (const action of ['reload', 'return']) test(`metered calls settling during ${action} charge their branch once`, async t => {
-  let events;
-  const { session, start, modelRuntime, list, call } = await open(t, 'on', {}, [pi => { events = pi.events; }], true);
+  const { session, start, modelRuntime, list, call, events, firstEnd } = await open(t, 'on', {}, [], true);
   const entered = Promise.withResolvers(), release = Promise.withResolvers();
   modelRuntime.getModelOfType = (type, provider, id) => ({ type, provider, id });
   modelRuntime.classify = async () => {
@@ -556,7 +578,7 @@ for (const action of ['reload', 'return']) test(`metered calls settling during $
       assert.deepEqual(await list(), []);
     } finally { release.resolve(); }
   }
-  await t.waitFor(() => assert.equal(process.env.PI_CODEMODE_MAX_WORKERS, '2'));
+  assert.equal((await firstEnd).id, id);
   assert.deepEqual(charges(), [[id,6]]);
   assert.deepEqual(await list(), []);
 });

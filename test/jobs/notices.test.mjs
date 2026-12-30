@@ -5,8 +5,8 @@ import { tmpdir } from "node:os";
 import { Writable } from "node:stream";
 import assert from "node:assert/strict";
 import '../../extensions/jobs.ts';
-import { outputFiles } from "../../src/jobs/files.cjs";
-import { run } from "../../src/jobs/run.cjs";
+import { outputFiles } from "../../src/jobs/files.ts";
+import { run } from "../../src/jobs/run.ts";
 
 test("a job keeps running and finishing when its output file fails", async (t) => {
   // A real Writable that accepts the first chunk slowly (so the pipe is paused for backpressure), then fails

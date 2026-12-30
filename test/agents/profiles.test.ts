@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { choose, profiles, roster, select, settings } from '../../src/agents/profiles.ts';
+import { choose, permitted, profiles, roster, select, settings } from '../../src/agents/profiles.ts';
 import type { Context, Profile } from '../../src/agents/types.ts';
 
 let cwd: string;
@@ -119,6 +119,7 @@ describe('profile discovery and dispatch', () => {
     expect(roster([general])[0]).toContain('inherits project instructions');
     expect(general).toMatchObject({ name: 'general-purpose', allowedSubagents: 'all', promptMode: 'append' });
     expect(general.tools).toBeUndefined();
+    expect(roster([general])[0]).toContain('built-ins: inherited');
     expect(general.model).toBeUndefined();
     expect(load().get('general-purpose')).not.toBe(general);
     agent('description: local');
@@ -153,6 +154,21 @@ describe('profile discovery and dispatch', () => {
     expect(select(load(), 'general-purpose').allowedSubagents).toBeUndefined();
   });
 
+  it('matches delegation aliases only when unique and never skips an exact disabled name', () => {
+    agent('name: Audit', 'one');
+    const unique = load();
+    const profile = select(unique, 'AUDIT');
+    expect(permitted(unique, ['audit'])(profile)).toBe(true);
+    agent('name: audit\nenabled: false', 'two');
+    const both = load();
+    const enabled = select(both, 'Audit');
+    for (const name of ['audit', 'AUDIT']) {
+      expect(() => select(both, name)).toThrow('Unknown or disabled');
+      expect(permitted(both, [name])(enabled)).toBe(false);
+    }
+    expect(permitted(both, ['Audit'])(enabled)).toBe(true);
+  });
+
   it('reads built-ins, exact denials, delegation lists and explicit boolean pins', () => {
     const path = agent(`name: ' Code Reviewer '
 tools: [read, find, edit, ls]
@@ -178,6 +194,19 @@ isolated: false`);
     write('.pi/agents/review.md', 'No YAML');
     expect(load().get('review')?.tools).toBeUndefined();
     expect(load().get('review')).toMatchObject({ prompt: 'No YAML', promptMode: 'replace', skills: true, extensions: true });
+  });
+
+  it('distinguishes inherited built-ins from an empty pin and applies exact profile vetoes', () => {
+    const disallowedTools = ['bash', 'powershell', 'history'];
+    expect(roster([
+      { ...audit, disallowedTools },
+      { ...audit, tools: [], extensions: false },
+      { ...audit, tools: ['read', 'bash'], disallowedTools },
+    ])).toEqual([
+      '- audit: Check. Report. (built-ins: inherited except bash,powershell)',
+      '- audit: Check. Report. (pinned built-ins: none; extensions: off)',
+      '- audit: Check. Report. (pinned built-ins: read)',
+    ]);
   });
 
   it('keeps current and similarly named extension denials exact', () => {
@@ -232,10 +261,10 @@ tools: [read, write]
 disallowed_tools: [write]`);
     const profile = load().get('audit')!;
     expect(profile.model).toEqual(ids);
-    const suffix = '(built-ins: read; exact models (default first): local/org/fast | local/other:free)';
+    const suffix = '(pinned built-ins: read; exact models (default first): local/org/fast | local/other:free)';
     expect(roster([profile])[0]).toBe(`- audit: Check. Report. ${suffix}`);
     expect(roster([{ ...audit, model: ids[1], thinking: 'max', inheritContext: false, isolated: true }])[0])
-      .toBe('- audit: Check. Report. (built-ins: *; extensions: off; pinned: model=local/other:free, thinking=max, inherit_context=false, isolated=true)');
+      .toBe('- audit: Check. Report. (built-ins: inherited; extensions: off; pinned: model=local/other:free, thinking=max, inherit_context=false, isolated=true)');
   });
 
   it.each([
@@ -277,9 +306,6 @@ disallowed_tools: [write]`);
     expect(() => choose(ctx, p, undefined)).toThrow('not found');
     expect(() => choose(ctx, audit, ids[0])).toThrow('not found');
     expect(choose(ctx, p, ids[1])).toBe(other);
-    const noAvailability = context();
-    Object.assign(noAvailability.modelRegistry, { getAvailable: undefined });
-    expect(() => choose(noAvailability, p, ids[0])).toThrow('not found');
     for (const replacement of [mirror, { ...fast, api: 'pi-virtual' }]) {
       const swapped = context();
       Object.assign(swapped.modelRegistry, { find: () => replacement });

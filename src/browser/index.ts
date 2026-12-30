@@ -1,38 +1,25 @@
-import { addAbortListener } from 'node:events';
 import { closeSync, openSync, rmSync, writeFileSync } from 'node:fs';
-import { createConnection, type Socket } from 'node:net';
-import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { DEFAULT_MAX_BYTES, type ExtensionAPI } from '@earendil-works/pi-coding-agent';
+import { DEFAULT_MAX_BYTES, type ExtensionAPI, type ExtensionFactory } from '@earendil-works/pi-coding-agent';
 import { Type } from 'typebox';
+import { connect, type Replies, terminalSocket, cancelled } from '../shared/desktop-connection.ts';
 import { desktopRun } from '../shared/desktop-run.ts';
-import { privateDir } from '../shared/disk.cjs';
+import { privateDir } from '../shared/disk.ts';
 import { codeLoadout, ours } from '../shared/loadout.ts';
 import { monitorClient } from '../shared/monitor-client.ts';
 
-const runtime = process.platform === 'darwin'
-  ? join(homedir(), 'Library/Caches')
-  : process.env.XDG_RUNTIME_DIR || `/run/user/${process.getuid?.()}`;
 const reference = fileURLToPath(new URL('./reference/', import.meta.url));
-const schema = {
-  browser: join(reference, 'browser_protocol.json'),
-  javascript: join(reference, 'js_protocol.json'),
-  extensions: join(reference, 'chrome.d.ts'),
-  socket: process.env.BITTER_BROWSER_SOCKET || `${runtime}/bitter-browser/control.sock`,
-};
+const defaultSocket = terminalSocket('browser');
 
-const runEnded = 'The agent’s run ended. Commands may have run.';
-function cancelled(cause: unknown) {
-  const message = cause instanceof Error ? cause.message : String(cause);
-  return Object.assign(Error(message + '. Commands may have run.', { cause }), { name: 'AbortError' });
-}
+const uncertainty = 'Commands may have run.';
+const runEnded = `The agent’s run ended. ${uncertainty}`;
 
 export default function browser(pi: ExtensionAPI) {
   pi.registerCommand('browser', {
     description: 'Install or update Bitter Browser on this computer',
     async handler(args, ctx) {
-      if (!ctx.hasUI || ctx.mode !== 'tui') throw Error('On the desktop, run /browser in interactive Pi or npx --allow-git=root github:zenworr/bitter-pi browser in a terminal.');
+      if (!ctx.hasUI || ctx.mode !== 'tui') throw Error('On the desktop, run /browser in interactive Pi or run node bin/bitter-pi.mjs browser from the matching Bitter Pi package directory.');
       try {
         const { run } = await import('./setup.mjs');
         // The optional directory can contain spaces. Pi passes the raw command line.
@@ -44,34 +31,46 @@ export default function browser(pi: ExtensionAPI) {
       }
     },
   });
+  register(pi);
+}
 
-  let socket: Socket | undefined, dir: string | undefined, events: number | undefined;
+export function createBrowser(socket: string): ExtensionFactory {
+  if (typeof socket !== 'string' || !socket.startsWith('/')) throw Error('Expected an absolute browser socket path');
+  return pi => register(pi, socket);
+}
+
+function register(pi: ExtensionAPI, path?: string) {
+  const schema = {
+    browser: join(reference, 'browser_protocol.json'),
+    javascript: join(reference, 'js_protocol.json'),
+    extensions: join(reference, 'chrome.d.ts'),
+    socket: path ?? defaultSocket,
+  };
+  let socket: ReturnType<typeof connect<string | Buffer>> | undefined, dir: string | undefined, events: number | undefined;
   let sequence = 0, logName = 'events.jsonl';
   let recordingError: unknown;
   let connected: string | undefined; // Session ID once the open connection is announced.
-  const pending = new Map<number, PromiseWithResolvers<string | Buffer>>();
   const temp = (name: string) => join((dir ??= privateDir('browser')), name);
   function emit(data: { sessionId: string; connected: boolean; reason?: 'ended' | 'lost' }) {
     try {
       pi.events.emit('bitter-pi:browser:connection', data);
     } catch { /* SDK disposal invalidates Pi before cleanup. */ }
   }
-  function disconnect(error: unknown, reason: 'ended' | 'lost') {
+  function disconnected(reason: 'ended' | 'lost') {
     const sessionId = connected;
-    socket?.destroy();
     socket = connected = undefined;
     if (sessionId && events !== undefined) {
       try {
         record(events, '{"method":"debugger.onDisconnect"}\n');
       } catch { /* Report the recording failure on the next subscription. */ }
     }
-    for (const call of pending.values()) call.reject(error);
-    pending.clear();
     if (sessionId) emit({ sessionId, connected: false, reason });
   }
   const lifetime = desktopRun(pi, 'browser', endRun, cleanup);
   function endRun(signal?: AbortSignal) {
-    if (socket) disconnect(signal?.aborted ? cancelled(signal.reason) : Error(runEnded), 'ended');
+    if (!socket) return;
+    socket.close(signal?.aborted ? cancelled(signal.reason, uncertainty) : Error(runEnded));
+    disconnected('ended');
   }
   function cleanup(signal?: AbortSignal) {
     const fd = events, folder = dir;
@@ -96,7 +95,7 @@ export default function browser(pi: ExtensionAPI) {
     }
   }
   // Keep compact results and consecutive Chrome events in their original UTF-8 bytes.
-  function receive(data: Buffer) {
+  function receive(data: Buffer, pending: Replies<string | Buffer>) {
     let logged = 0;
     for (let start = 0, end; start < data.length; start = end + 1) {
       end = data.indexOf(10, start);
@@ -119,41 +118,27 @@ export default function browser(pi: ExtensionAPI) {
     }
     if (events !== undefined && data.length > logged) record(events, data.subarray(logged));
   }
-  function connect(sessionId: string) {
-    const s = socket = createConnection(schema.socket);
-    s.once('connect', () => {
+  function open(sessionId: string) {
+    const lost = 'Browser disconnected. Commands may have run. The user may have disconnected this agent or switched access off.';
+    const s = socket = connect(schema.socket, receive, lost, (e, established) => {
+      const code = (e as NodeJS.ErrnoException).code;
+      if (!established && path) {
+        e = Error(`Can’t connect to Bitter Browser at ${path} (${code}). On the desktop, check Browser access in the Bitter Browser extension.`, { cause: e });
+      } else if (!established && (code === 'ENOENT' || code === 'ECONNREFUSED')) {
+        e = Error('Can’t connect to Bitter Browser. On the desktop, open Bitter Browser from the browser’s extensions menu and check that Browser access is switched on. ' +
+          'If it isn’t installed, run /browser in Pi for setup steps. If Pi runs on another computer, check that bitter-pi connect is still running on the desktop.');
+      }
+      disconnected('lost');
+      return e;
+    });
+    s.socket.once('connect', () => {
       if (s !== socket) return;
       emit({ sessionId, connected: true });
       // A listener can abort the run. Report the end after every listener sees the start.
       if (s === socket) connected = sessionId;
       else emit({ sessionId, connected: false, reason: 'ended' });
     });
-    void listen(s);
-  }
-  async function listen(s: Socket) {
-    const tail: Buffer[] = [];
-    const lost = 'Browser disconnected. Commands may have run. The user may have disconnected this agent or switched access off.';
-    try {
-      for await (const chunk of s) {
-        if (s !== socket) return;
-        const end = chunk.lastIndexOf(10) + 1;
-        if (end) {
-          const lines = chunk.subarray(0, end);
-          receive(tail.length ? Buffer.concat([...tail, lines]) : lines);
-          tail.length = 0;
-        }
-        if (end < chunk.length) tail.push(chunk.subarray(end));
-      }
-      throw Error(lost);
-    } catch (e) {
-      if (s !== socket) return;
-      const code = (e as NodeJS.ErrnoException).code;
-      if (!connected && (code === 'ENOENT' || code === 'ECONNREFUSED')) {
-        e = Error('Can’t connect to Bitter Browser. On the desktop, open Bitter Browser from the browser’s extensions menu and check that Browser access is switched on. ' +
-          'If it isn’t installed, run /browser in Pi for setup steps. If Pi runs on another computer, check that bitter-pi connect is still running on the desktop.');
-      } else if (connected && s.errored === e && e instanceof Error) e = Error(lost + ' ' + e.message);
-      disconnect(e, 'lost');
-    }
+    return s;
   }
 
   const parameters = ours(Type.Object({
@@ -199,33 +184,21 @@ export default function browser(pi: ExtensionAPI) {
         if (client && Buffer.byteLength(payload) > 1024 * 1024 - 24)
           payload = JSON.stringify({ ...request, id, client: undefined }) + '\n';
         if (Buffer.byteLength(payload) > 1024 * 1024) throw Error('Browser request exceeds 1 MiB. Command not sent.');
-        const reply = Promise.withResolvers<string | Buffer>();
-        const timer = timeoutMs ? setTimeout(() => {
-          reply.reject(new DOMException(`No reply within ${timeoutMs} ms. The command may still be running.`, 'TimeoutError'));
-        }, timeoutMs).unref() : undefined;
-        const abort = signal && addAbortListener(signal, () => reply.reject(cancelled(signal.reason)));
-        pending.set(id, reply);
-        try {
-          if (method === 'debugger.events') {
-            if (recordingError) {
-              const error = recordingError;
-              recordingError = undefined;
-              logName = id + '.jsonl';
-              throw error;
-            }
-            events ??= openSync(temp(logName), 'wx', 0o400);
+        if (method === 'debugger.events') {
+          if (recordingError) {
+            const error = recordingError;
+            recordingError = undefined;
+            logName = id + '.jsonl';
+            throw error;
           }
-          if (!socket) connect(ctx.sessionManager.getSessionId());
-          socket!.write(payload);
-          raw = await reply.promise;
-        } finally {
-          clearTimeout(timer);
-          abort?.[Symbol.dispose]();
-          pending.delete(id);
+          events ??= openSync(temp(logName), 'wx', 0o400);
         }
+        const target = socket ?? open(ctx.sessionManager.getSessionId());
+        const deadline = { signal, timeoutMs, uncertainty, timeout: 'The command may still be running.' };
+        raw = await target.request(id, payload, deadline);
       }
       if (started !== lifetime.current) throw Error(runEnded);
-      if (signal?.aborted) throw cancelled(signal.reason);
+      if (signal?.aborted) throw cancelled(signal.reason, uncertainty);
       let output: { path: string } | undefined;
       if (method === 'debugger.events') {
         if (recordingError) throw recordingError;

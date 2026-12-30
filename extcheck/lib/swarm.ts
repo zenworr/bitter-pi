@@ -209,8 +209,12 @@ export function swarm({ leads, workers, heapMiB, ...options }: Options): Scenari
 
   return {
     ...options,
-    // Pi itself reads the branch at the start of every run, also after a typed prompt.
-    accept: [{ finding: 'src/shared/delivery.ts', why: 'Pi checks for compaction whenever a run starts, and a notice starts one' }],
+    // Two Pi branch reads per wake. Five measured wakes, plus three warmups
+    // and one cold resume outside the measurement. Don't accept extra walks.
+    accept: [10, 8].map(n => ({
+      finding: `: getBranch walks the whole branch, ${n} times in all`,
+      why: 'Pi checks for compaction whenever a run starts, and a notice starts one',
+    })),
     pi: {
       heapMiB,
       extensions: ['builtin:codemode'],

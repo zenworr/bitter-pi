@@ -2,15 +2,11 @@ export default [
   {
     breaks: 'clicks are sent again after a lost connection',
     file: 'src/browser/index.ts',
-    from: 'raw = await reply.promise;',
-    to: `raw = await reply.promise.catch(e => {
-            if (!/disconnected/.test(String(e))) throw e;
-            const retry = Promise.withResolvers<string | Buffer>();
-            pending.set(id, retry);
-            if (!socket) void listen(socket = createConnection(schema.socket));
-            socket.write(payload);
-            return retry.promise;
-          });`,
+    from: `raw = await target.request(id, payload, deadline);`,
+    to: `raw = await target.request(id, payload, deadline).catch(e => {
+          if (!/disconnected/.test(String(e))) throw e;
+          return open(ctx.sessionManager.getSessionId()).request(id, payload, deadline);
+        });`,
     expect: /no click replayed/,
   },
   {

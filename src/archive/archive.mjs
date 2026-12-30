@@ -17,42 +17,23 @@ import {
 import { crc32 } from 'node:zlib';
 import { hash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
-import { homedir, hostname } from 'node:os';
-import { join, sep } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { basename, join, sep } from 'node:path';
 import * as pi from './pi.mjs';
 import * as claude from './claude.mjs';
 import * as codex from './codex.mjs';
 import { sessions } from './opencode.mjs';
 
-/** @import { Entry, Row, Doc, Source, Input, Saved, Snapshot, Meta, Local, Combined, View, ExcludeRow } from './types.ts' */
-/** @typedef {ReturnType<typeof locations>} Roots */
+export { locations } from './locations.mjs';
+
+/** @import { Roots, Entry, Row, Doc, Source, Input, Saved, Snapshot, Meta, Local, Combined, View, ExcludeRow } from './types.ts' */
 
 const adapters = { pi, claude, codex };
-export function locations(home = homedir(), env = process.env) {
-  const data = env.XDG_DATA_HOME || join(home, '.local/share');
-  // Expand Pi's own variables as Pi does.
-  /** @param {string} path */
-  const expand = (path) => path === '~' || path.startsWith('~/') ? join(home, path.slice(1))
-    : path.startsWith('file://') ? fileURLToPath(path) : path;
-  const custom = env.PI_CODING_AGENT_SESSION_DIR;
-  return {
-    pi: custom ? expand(custom) : join(expand(env.PI_CODING_AGENT_DIR || join(home, '.pi/agent')), 'sessions'),
-    // Pi reads a custom session directory without descending into it.
-    flat: !!custom,
-    claude: join(env.CLAUDE_CONFIG_DIR || join(home, '.claude'), 'projects'),
-    codex: join(env.CODEX_HOME || join(home, '.codex'), 'sessions'),
-    opencode: join(data, 'opencode/opencode.db'),
-    exclude: join(env.XDG_CONFIG_HOME || join(home, '.config'), 'pi-global-memory/exclude.json'),
-    cache: join(env.XDG_CACHE_HOME || join(home, '.cache'), 'pi-global-memory'),
-    host: hostname(),
-  };
-}
 
 // Profiles can link to the same sessions. Cache the real location, so they share
 // entries and a link that moves can't reach the paths cached under its old target.
-/** @param {string} dir */
+/** @param {string | undefined} dir */
 function resolve(dir) {
+  if (!dir) return;
   try {
     return realpathSync(dir);
   } catch (e) {
@@ -100,7 +81,7 @@ function* lines(buffer, file, offset = 0, peerOutput) {
     // Most excluded sessions can be identified in the first few KiB.
     const length = Math.min(offset ? buffer.length : 8192, limit - offset);
     const n = length && readSync(fd, buffer, 0, length, offset);
-    if (!n && offset < limit) throw Error((peerOutput === undefined ? 'The file' : 'The file peer.jsonl') + ' was shortened while Archive was reading it. Retry.');
+    if (!n && offset < limit) throw Error((peerOutput === undefined ? 'The file' : 'The peer export') + ' was shortened while Archive was reading it. Retry.');
     offset += n;
     if (!n) {
       if (rest.length) {
@@ -137,7 +118,7 @@ function* lines(buffer, file, offset = 0, peerOutput) {
 // A rule that cannot match would silently export what it was meant to hide.
 /** @param {string} path @param {string} problem */
 const badRules = (path, problem) =>
-  Error(`exclude.json ${problem}. Correct ${path}, then retry.`);
+  Error(`${basename(path)} ${problem}. Correct ${path}, then retry.`);
 
 /** @param {unknown} rules @param {string} path @returns {{ sessions: string[]; labels: string[] }} */
 function checked(rules, path) {
@@ -154,15 +135,16 @@ function checked(rules, path) {
 }
 
 /** @param {Roots} roots @returns {{excluded: ExcludeRow; policy?: string}} */
-function exclusions({ exclude: path, host }) {
-  const before = path && stamp(path);
-  if (!before) return { excluded: () => false };
+function exclusions({ exclude: path, host, optionalExclude }) {
+  if (!path) return { excluded: () => false };
+  const before = stamp(path);
+  if (!before && optionalExclude) return { excluded: () => false };
   const fd = openSync(path, 'r');
   let rules;
   let policy;
   try {
     const data = readFileSync(fd, 'utf8');
-    if (stamp(fd) !== before) throw Error('exclude.json changed while Archive was reading it. Retry.');
+    if (stamp(fd) !== before) throw Error(`${basename(path)} changed while Archive was reading it. Retry.`);
     // An in-place policy edit can preserve both size and modification time.
     policy = hash('sha256', data);
     rules = JSON.parse(data);
@@ -612,11 +594,11 @@ export function refresh(roots, work, includePeer = false) {
 /** @param {Roots} roots @param {string} work @param {Local & Meta} index */
 function combinedView(roots, work, index) {
   const localPath = join(roots.cache, 'local.jsonl'),
-    peer = join(roots.cache, 'peer.jsonl');
+    peer = roots.peer;
   const path = join(roots.cache, 'global.jsonl'),
     temp = join(work, 'global.jsonl');
-  let other = stamp(peer);
-  if (!other) {
+  let other = peer && stamp(peer);
+  if (!peer || !other) {
     rmSync(path, { force: true });
     rmSync(path + '.meta', { force: true });
     return { path: localPath, count: index.count };
@@ -649,12 +631,12 @@ function combinedView(roots, work, index) {
           try {
             JSON.parse(utf8.decode(line));
           } catch {
-            throw Error(`Invalid JSON in peer.jsonl at row ${peerCount + 1}. Replace ${peer} with a new export from the other computer.`);
+            throw Error(`Invalid JSON in ${basename(peer)} at row ${peerCount + 1}. Replace ${peer} with a new export from the other computer.`);
           }
           peerCount++;
         }
       }
-      if (stamp(remote) !== other) throw Error('The file peer.jsonl changed while Archive was reading it. Retry.');
+      if (stamp(remote) !== other) throw Error(`The file ${basename(peer)} changed while Archive was reading it. Retry.`);
     } finally {
       closeSync(remote);
     }

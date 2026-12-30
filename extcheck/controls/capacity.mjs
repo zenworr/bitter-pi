@@ -50,7 +50,7 @@ export default [
   },
   {
     breaks: 'jobs have disappeared from the mixed reading',
-    file: 'src/jobs/controller.cjs',
+    file: 'src/jobs/controller.ts',
     from: 'get live() { return active.size; }',
     to: 'get live() { return 0; }',
     expect: /missing mixed jobs and agents at turn end/,

@@ -1,77 +1,89 @@
 # Agents
 
-The Agents extension lets Pi delegate work to subagents. Each subagent runs in a separate Pi session with its own conversation, model and tools. Subagents share the project filesystem with the main agent.
+Ask Pi to give part of a task to another agent while you keep working in the main conversation. For example:
+
+> Have a subagent review the unstaged changes for regressions. Give me the file and line for each finding. Don’t edit anything.
+
+Each subagent has its own Pi session, conversation, model and tools. **Terminal agents share project files.** In an [embedded application](sdk.md#agents-and-jobs), the host supplies the profiles and tools, including any file access.
 
 ## Usage
 
-Ask Pi to delegate a task, or open `/agents`, press Tab for **Profiles** and open a profile with Enter. Press Enter again on **Start agent** and describe the task.
+To start an agent yourself, open [`/agents`](../README.md#screenshots) and press Tab for **Profiles**. Press Enter on a profile, then on **Start agent**, and describe the task.
 
-A profile defines the agent’s instructions, model and available tools. If you haven’t created any profile files, the built-in `general-purpose` profile inherits the caller’s instructions and model. It doesn’t receive the caller’s conversation unless the caller shares it.
+With no [profile files](#profiles), Pi offers `general-purpose`. It inherits the caller’s instructions, model and built-in tools and can delegate further. Sharing the conversation is a [separate choice](#instructions-and-conversation-access), off by default.
 
-The main conversation stays available while subagents run. By default, Pi receives a notification when each one finishes. In fullscreen Pi, click a row marked ▸ to see its details. Ctrl+O expands or collapses all results and notices. If the answer was too long to include, open the run in `/agents`.
+By default, Pi gets a notice when the agent finishes. In fullscreen Pi, click a row marked ▸ for details. Ctrl+O expands or collapses all results and notices. If the answer didn’t fit, open the run in `/agents`.
 
 ### Managing subagents
 
-Open `/agents` to browse active and saved runs on the current branch. When the activity panel shows an agent and the prompt is empty, press Down (↓) to open the same menu.
+In `/agents`, Tab switches between **Runs** (live and saved), **Profiles** and **Settings**. When the activity panel shows an agent and the prompt is empty, ↓ opens the same menu.
 
-Tab switches between **Runs**, **Profiles** and **Settings**. Press Enter to open a run, select an action with ← or → and press Enter again to execute it. **Message** and **Stop** return to the run list. Esc goes back. You can inspect and stop nested runs and runs on other branches. **Message** and **Resume** are only available for top-level runs on this branch.
+Press Enter on a run, select an action with ← or → and press Enter again. **Message** and **Stop** return to the list. Esc goes back. You can inspect and stop nested runs and runs on other branches. You can only message or resume top-level runs on the current branch.
 
 | Action | Description |
 | --- | --- |
-| **Message** | Send instructions to a running agent. Only non-isolated agents can also receive messages while queued. |
-| **Stop** | Cancel the selected run and its descendants, leaving its parent and siblings alone. If the run failed, stop its remaining work and discard unread mail. |
+| **Message** | Send instructions to a running or queued agent. For an isolated agent, you can do this only while Pi streams a turn. |
+| **Stop** | Cancel the run and everything it started, leaving its parent and siblings alone. For a failed run, stop remaining work and discard unread mail. |
 | **Resume** | Continue a finished conversation with the same profile and model. |
-| **Conversation** or `c` | Read the conversation. Use ← and → to select a message or tool, Enter to open or close a tool, ↑ and ↓ to scroll and `c` to copy the selected preview. |
+| **Conversation** or `c` | Read messages, tool arguments and results. |
 | `v` | View a JSON snapshot. Pi shortens strings longer than 4,096 characters. |
 
-**Conversation** follows new messages as they finish. Each tool takes one line. A check mark (✓) means success. A failure (✗) includes a short reason when available. An ellipsis (…) means there’s no result yet. A question mark (?) means Pi can’t tell how the call ended.
+**Check what the agent did.** In **Conversation**, use ← and → to select a message or tool. Each tool takes one line. Look for ✓ (success), ✗ (failure, with a reason if known), … (no result yet) or ? (unknown outcome). Press Enter to open or close a tool, ↑ or ↓ to scroll and `c` to copy the selected preview. [History](context.md#history) can show more than the preview or copy.
 
-Press **Enter** on a tool to see its arguments and output. Opening a tool, scrolling or selecting an older message pauses the view, not the agent. Press **End** to catch up and follow new messages again. Previews and copies can be shortened. [History](context.md#history) can show more of a long result.
+The view follows messages as they finish. Opening a tool, scrolling or selecting an older message pauses the view, not the agent. Press End to catch up and follow again.
 
-The activity panel shows running (●) and queued (○) agents. A named agent’s profile appears beside its name, both here and in **Runs**. The launch message records whether it had to queue. On compact rows, `4↻ 7⚙ 48k 4%` means 4 turns, 7 tool calls, about 48,000 tokens and 4% of context used. `12m 14s` is the elapsed time. Time, turns, tool calls and tokens count from the most recent start or resume. The run details include lifetime totals.
+**Check a quiet agent.** Open the run and look at **Activity** and **Last progress**. Pi counts updates such as streamed model output that don’t appear in the conversation yet. A model request, a tool call or a wait for another agent can all look quiet. Silence alone doesn’t mean the agent is stuck.
 
-Open a running agent to see **Activity** and **Last progress**. A long model request, a tool call and a wait for another agent can all look quiet in the conversation. Pi shows when it last saw an update, including streamed output. A quiet interval alone doesn’t tell you whether the agent is stuck.
+**Read the activity panel.** ● means running and ○ means queued. The launch message records whether a run had to queue. Named agents also show their profile here and in **Runs**. On a compact row, `4↻ 7⚙ 48k 4%` means 4 turns, 7 tool calls, about 48,000 tokens and 4% of context used. `12m 14s` is elapsed time. Time, turns, calls and tokens count from the latest start or resume. Open the run for lifetime totals.
 
 ### When an agent fails
 
-When a run ends in error, for example because the provider refused a request or the model ran out of context, the agent releases its slot. **Its subagents keep working.** They can still change files and incur charges. A normal finish is different: the agent waits for its subagents before finishing.
+**A failed agent’s workers can keep changing files and incurring charges.** Normally an agent waits for its subagents before finishing. On error, for example if a provider refuses a request or the model runs out of context, the agent releases its slot without waiting.
 
-In `/agents`, open the failed run to check **Live subagents** and **Pending mail**. You can:
+In `/agents`, open the failed run and check **Live subagents** and **Pending mail**.
 
-- **Resume** a top-level agent with a follow-up. It gets its unread mail, including any results sent while it was away, and regains control of its subagents. If its team is still running and all slots are full, the resume is refused rather than queued. You can try again when a slot opens.
-- **Stop** the whole team from the failed run, or open one worker and stop only its part of the work. Stopping the team discards unread instructions. It doesn’t erase the original error or undo changes already made.
+- **Resume** a top-level agent with a follow-up if it has a conversation to continue. It gets its unread messages and notices and takes back control of its workers. If they’re still running, the agent needs a free slot immediately. Pi won’t queue the resume. Try again when a slot opens.
+- **Stop** the failed run to cancel the remaining team and discard unread mail. To stop just one worker and its descendants, open that worker instead. Neither action erases the original error or undoes changes already made.
 
-Pi doesn’t restart a failed agent when a message arrives. Pending mail and control of the team stay in memory only. Quitting, switching sessions or running `/reload` stops the work and clears that mail. [How agents supervise a failed team](coordination.md#supervising-a-team)
+Messages don’t restart the agent. Pending mail and [temporary control of its team](coordination.md#supervising-a-team) last only in memory. Quitting, switching sessions or running `/reload` stops the work and clears that mail.
 
 ### Sessions and branches
 
-Compaction leaves subagents running. If you use `/tree` to branch from a message written before a subagent started, it can still change files in the same project but can’t send messages to the new branch. `/agents` lists running and queued agents on other branches separately. The model’s access stays on its own branch.
+Compaction leaves subagents running. A `/tree` move back before a launch has different effects:
 
-If an agent is still queued on another branch when a slot opens, it stops instead of starting there.
+- **Running:** The agent can still change shared files but can’t message the new branch. `/agents` lists live runs on other branches separately. The model’s coordination tools see only its own branch.
+- **Queued:** If the agent is still on another branch when a slot opens, Pi stops it instead of starting it.
+- **Finished on another branch:** `/agents` marks a top-level result **not saved**. Return to the original branch before quitting or reloading to record it there.
 
-When a top-level run finishes on another branch, `/agents` marks its result **not saved**. Return to the original branch before quitting or reloading to record it there. If only a running or queued record remains after restart, `/agents` shows **Outcome unknown** and `wait` reports `state: "unknown"`. The worker may have finished. History and Resume still check the recorded conversation; a later answer in the subagent’s file may be inaccessible from that branch.
+After a restart, **Outcome unknown** in `/agents` or `state: "unknown"` in `wait` means only a running or queued record remains. The agent may have finished. History and Resume still check the recorded conversation, but a later answer in the agent’s file may not be accessible from this branch.
 
-With `pi --no-session`, subagent conversations stay in memory even if a profile sets `persist_session: true`. You can resume a memory-only subagent until you reload extensions or end the main session.
+#### What you can resume
 
-Top-level results recorded in the saved main session survive a restart even if you don’t save the subagent conversations. You can inspect or resume a saved subagent even after several forks. Keep the subagent’s session file at the recorded position and the session files linking those forks. The original profile must still be available and allow the model you resume with.
+A saved main session keeps recorded top-level **results** even when you don’t save the subagent’s **conversation**. To inspect or resume it after restarting, keep the subagent’s file at the recorded position and the session files linking any forks. To resume, the original profile must still exist and allow the chosen model.
 
-A **warm resume** continues a conversation still in memory. It keeps the original instructions even if you edited the profile. It appends to the same file if there is one. If you [disable saving](#profiles) for an agent that already has a session file, start a new agent or run `/reload` in Pi before resuming the old one. Reloading stops running subagents and jobs and clears job logs. If you return to an earlier branch of the main session, you can still see the earlier result, but you can’t resume from that point if the subagent has already advanced in the same file.
+With `pi --no-session`, conversations stay in memory even if a profile sets `persist_session: true`. You can resume them until you reload extensions or end the main session.
 
-A **cold resume** reopens a saved conversation after Pi has dropped it from memory, reloaded extensions or restarted. With saving enabled, each cold resume creates one additional file containing a full copy of the saved conversation. With saving disabled, the copy stays in memory. Either way, Pi keeps the original so another branch can resume from the original position.
+- **Warm resume** continues in memory with the original instructions and built-ins. Changing profile permissions can require a new launch. Pi appends to the same file if there is one. An earlier branch can still show an earlier result, but you can’t resume from that point if the file has advanced.
+- **Cold resume** reopens a saved conversation after Pi drops it from memory, reloads or restarts. Pi selects built-ins again from the current profile and caller. It copies the full conversation into a new file each time, or into memory if saving is off. The original remains available to other branches.
+
+If you [turn off saving](#profiles) for an agent that already has a file, start a new agent or run `/reload` before resuming the old top-level agent. Reloading stops running subagents and jobs and clears job logs. Nested agents can’t resume after reload.
 
 ## Tool reference
 
 ### `agent_run`
 
-Starts or resumes a subagent and returns a receipt immediately, even when queued. Use `id` for follow-ups. Names are display labels and can repeat.
+Start a new agent with `subagent_type` or continue one you started with `resume`. This [Code Mode](setup.md#enabling-code-mode) example uses the built-in profile. If you have custom profiles, substitute an enabled profile name.
 
-```json
-{ "id": "…", "invocation": 1, "state": "running", "freeSlots": 2, "slotLimit": 10, "depth": 1, "maxDepth": null }
+```js
+const agent = await tools.agent_run({
+  subagent_type: "general-purpose",
+  description: "Review unstaged changes",
+  prompt: "Review git diff for regressions. Report file names and line numbers. Don’t edit files."
+})
+return await tools.wait({ completionOf: agent.id })
 ```
 
-`state` is `running` or `queued`. `freeSlots` counts shared subagent slots **after** acceptance. It’s a snapshot, not a reservation. `depth` belongs to the launched agent. The main agent is at depth 0 and takes no slot. `maxDepth` is `null` if there’s no depth limit. Otherwise it’s the effective limit (1 for either setting 0 or 1). A profile can forbid delegation at any depth.
-
-An agent with `agent_run` gets its depth and a fresh slot count when it actually starts or resumes. [`processes()`](coordination.md#processes) reports current capacity and the caller’s depth.
+To keep working instead of waiting, replace the last line with `return agent.id`. Use the ID for follow-ups. Names are display labels and can repeat.
 
 | Parameter | Description |
 | --- | --- |
@@ -81,38 +93,37 @@ An agent with `agent_run` gets its depth and a fresh slot count when it actually
 | `resume` | Finished agent’s ID instead of `subagent_type`. Keeps the conversation and profile. Omit `model` or `thinking` to keep that setting. |
 | `name` | Optional display name. |
 | `model`, `thinking` | Provider/model ID and reasoning effort. Profile restrictions take precedence. |
-| `inherit_context` | Share a snapshot of the caller’s conversation. Default: `false`. |
-| `isolated` | Use built-in tools only, without extensions, skills, delegation or peer messaging. Default: `false`. |
+| `inherit_context` | New agents only. Share a [conversation snapshot](#instructions-and-conversation-access). Default: `false`. |
+| `isolated` | New agents only. Built-ins only, without extensions, skills, delegation or peer messaging. Files stay shared. Default: `false`. |
 | `notify` | Send a completion notice. Default: `true`. |
 
-On both warm and cold resumes, you can change `model`, `thinking` or both unless the profile pins them. Switching models may lose the prompt cache or require an extra request to convert an encrypted checkpoint to text.
+On a [warm or cold resume](#what-you-can-resume), you can change `model`, `thinking` or both within the profile’s limits. Switching models may lose the prompt cache or require an extra request to convert an encrypted checkpoint to text.
 
-The first run has `invocation: 1`. Resuming increments `invocation` and keeps the same ID. After a failure, a warm resume also keeps [unread messages](coordination.md#send). After an explicit stop, it starts with an empty inbox.
+#### Reading the launch receipt
+
+Pi returns a receipt immediately, even for queued work. Acceptance doesn’t guarantee startup succeeded.
+
+```json
+{ "id": "…", "invocation": 1, "state": "running", "builtins": ["read"], "freeSlots": 2, "slotLimit": 10, "depth": 1, "maxDepth": null }
+```
+
+- **Which run?** `state` is `running` or `queued`. Resuming keeps the ID and increments `invocation` from 1. A warm resume after failure keeps [unread messages](coordination.md#send). After an explicit stop the inbox starts empty.
+- **Which tools?** `builtins` lists built-in tools selected at acceptance, not extensions. If reopening a saved agent changes the selection, `previousBuiltins` shows the earlier selection when known.
+- **How much room?** `freeSlots` counts shared slots left **after** acceptance. It doesn’t reserve them. The main agent is at depth 0 and takes no slot. `depth` belongs to the new run. `maxDepth` is the effective limit (1 for either setting 0 or 1), or `null` for no limit. Profiles can restrict delegation further.
+
+An agent with `agent_run` gets its depth and a fresh slot count when it starts or resumes. [`processes()`](coordination.md#processes) reports current capacity and the caller’s depth. See [Settings](#settings) for which launches queue when slots run out.
 
 ### Results and transcripts
 
-`result` is the final answer. If a message starts another turn after the agent has answered, `earlierAnswers` contains the preceding complete answers from this invocation, oldest first. They remain available even if the last turn fails. An empty final answer is an error. On interruption, `partial: true` marks any unfinished output.
+If a notice would exceed 4 KiB, Pi omits the answer text and sets `truncated: true`. Use `wait({ completionOf: id })` for the result. Check `state` on both notices and results.
 
-Notices and results use `state`. Notices over 4 KiB omit the answer text and set `truncated: true`.
+`result` is the final answer. A message can start another turn after the agent has answered. In that case `earlierAnswers` lists this run’s previous complete answers, oldest first, even if the last turn failed. An empty final answer is an error. `partial: true` flags incomplete work.
 
-This [Code Mode](setup.md#enabling-code-mode) example uses the built-in profile. If you have custom profiles, substitute one of their names.
-
-```js
-const agent = await tools.agent_run({
-  subagent_type: "general-purpose",
-  description: "Review unstaged changes",
-  prompt: "Review git diff for regressions. Report file names and line numbers."
-})
-return await tools.wait({ completionOf: agent.id })
-```
-
-To continue without waiting, replace the last line with `return agent.id`. Completion notices omit long answers. Retrieve the full answer later with `wait({ completionOf: id })`. Use `history({ id })` to inspect the [transcript](context.md#history), including tool calls and results. Agents provides this form of `history` even without the History extension.
-
-See [Coordination](coordination.md) for messaging, waiting on multiple tasks, cancellation and result lookup.
+To check the evidence behind an answer, use `history({ id })` for the [transcript](context.md#history), including tool calls and results. Agents provides this form of `history` even without the History extension. See [Coordination](coordination.md) for messaging, collecting several results and cancelling work.
 
 ## Profiles
 
-Creating your first profile file replaces the built-in `general-purpose` profile, even if the new profile is disabled. Profiles are Markdown files with YAML front matter. The file name sets the profile name unless `name` overrides it. The body supplies the agent’s instructions.
+To add a reviewer to `/agents`, save this Markdown file. Put options in the YAML header and instructions in the body. **Creating your first profile replaces `general-purpose`**, even if the profile is disabled.
 
 `~/.pi/agent/agents/reviewer.md`:
 
@@ -126,50 +137,55 @@ skills: false
 Review the specified files for correctness. Include a file and line number for each finding.
 ```
 
-Pi loads profiles in this order. The last definition of a name wins, even if it’s invalid or disabled.
+The filename sets the name unless `name` overrides it. Pi reads these directories in order. The last definition of a name wins, even if invalid or disabled.
 
 1. `~/.pi/agent/agents/`
 2. `.agents/agents/` in trusted projects
 3. `.pi/agents/` in trusted projects
 
-An unknown field disables the profile. Set `enabled: false` to disable one explicitly. Profile edits apply to new launches. If the profile entry differs from the one listed by `agent_run`, the receipt includes the updated entry as `profileUpdate`. It describes the profile, not the final tool selection or the model that responded. Run `/reload` after active agents and jobs finish to refresh the profile list Pi sees or apply settings changes.
+Set `enabled: false` to disable a profile. An unknown field also disables it.
+
+Pi reads profiles at launch. If the entry differs from the one `agent_run` advertised, `profileUpdate` in the receipt shows the updated entry. It describes the profile, not the final tool selection or the model that answered. To refresh the advertised list or apply settings changes, run `/reload` after active agents and jobs finish.
 
 ### Model selection
 
-- For new agents, omit `model` to inherit the caller’s model unless the launch specifies another one.
+- Leave `model` out of the profile to let the caller choose. New agents then default to the caller’s model.
 - Set `model` to one exact `provider/model-id` to pin it. A list lets the caller choose among those IDs and defaults to the first. Lists require concrete models, not `pi-virtual` routes. To use a route, pin it directly or inherit it.
 - Set `thinking` to pin the reasoning effort: `off`, `minimal`, `low`, `medium`, `high`, `xhigh` or `max`. Pi adjusts unsupported levels to the model’s capabilities.
 
 ### Instructions and conversation access
 
-The profile body replaces the parent’s instructions, including project instructions such as `AGENTS.md`, by default. Profiles with `prompt_mode: append` keep those instructions and append the body. `agent_run` marks these profiles with `inherits project instructions`.
+**Project instructions.** A custom profile’s body replaces the parent’s instructions by default (`prompt_mode: replace`), including project instructions such as `AGENTS.md`. Set `prompt_mode: append` to keep those instructions and add the body. `agent_run` marks these profiles with `inherits project instructions`.
 
-With `inherit_context: true` and `history` allowed, a subagent can read a snapshot of the parent’s conversation at launch. Agents launched through JavaScript jobs inherit instructions and reasoning effort from the job’s creator at launch, subject to the same profile settings. Jobs have no conversation to share.
+**Conversation.** Set `inherit_context: true` at launch to share a snapshot, provided `history` is allowed. The profile can pin `inherit_context` and `isolated`. Resuming doesn’t refresh the snapshot.
 
-- A non-isolated agent calls `history({ id: "parent" })` without needing `processes`. The `parentId` from its own [process listing](coordination.md#processes) row works too. This access lasts while the session remains in memory, not after Pi reopens it from disk.
-- An isolated agent receives only the active conversation text and summaries, without tool calls or results. This can include the text of an Anthropic checkpoint. For an encrypted OpenAI checkpoint, the agent sees a placeholder, not the encrypted contents.
-
-Set `isolated` and `inherit_context` when launching a new agent. Resuming ignores both arguments. Profiles can pin either setting. **Isolation does not restrict filesystem access.**
+- A non-isolated agent can request the snapshot with `history({ id: "parent" })`. It doesn’t need `processes`, but the `parentId` in its [process listing](coordination.md#processes) works too. The snapshot isn’t in the prompt. Access ends when Pi drops the session from memory.
+- An isolated agent gets active conversation text and summaries in its prompt, without tool calls or results. This can include the text of an Anthropic checkpoint. An encrypted OpenAI checkpoint appears as a placeholder.
+- A JavaScript job has no conversation to share, even if a profile pins `inherit_context`. Agents it launches can inherit instructions and reasoning effort from the job’s creator as of launch, subject to the same profile settings.
 
 ### Tools and delegation
 
 | Field | Effect |
 | --- | --- |
-| `tools` | Built-in tools as a list or comma-separated string. Default: `read`, `bash`, `edit`, `write`, `grep`, `find`, `ls`. |
+| `tools` | Built-in tools as a list or comma-separated string. Omit to inherit the caller’s active built-ins. Use `[]` for none. |
 | `extensions`, `skills` | Set either to `false` to disable it. Extensions can add tools beyond the `tools` list. |
 | `disallowed_tools` | Exclude tools by exact name, including extension tools. Wildcards and retired tool names disable the profile. Excluding `wait` disables it for both agents and jobs. |
 | `allowed_subagents` | Allow delegation to named profiles, such as `[reviewer]`, or `all`. Custom profiles can’t delegate by default. |
 | `persist_session` | Save the conversation to disk. Defaults to `rememberAgents` for agents launched directly by the main session and `false` for all others. |
 
-`tools: []` removes only built-in tools. Non-isolated agents retain peer communication by default even with `extensions: false`.
+**`tools` isn’t a sandbox.** A terminal worker with `tools: [read]` can still run Bash through Jobs if it has `job_run`. Use `disallowed_tools` to exclude an extension tool by name. Non-isolated agents keep peer communication by default even with `extensions: false`.
 
-A replacement list such as `--tools read,edit,agent_run,wait` overrides matching `defaultTools` exclusions for subagents too. Profile restrictions and `--exclude-tools` still apply.
+If an agent has [Browser](browser.md#access-and-privacy) or [Computer](computer.md#access-and-privacy) and you’ve enabled access, it can check a change in your actual browser or desktop. Agents using the same helper share that environment. Starting another agent doesn’t create a separate browser profile or desktop.
 
-Pi’s `--exclude-tools` option accepts patterns. For example, `--exclude-tools 'job_*'` excludes `job_run` but leaves the shared `processes`, `send`, `wait` and `stop` tools available.
+A profile can request tools the caller didn’t select. For example, a lead without `bash` can delegate to a builder that pins `bash` if the host offers it. Explicit exclusions still apply. See [what changed for unpinned profiles](setup.md#upgrading-agent-profiles).
+
+In the terminal, `--tools read,edit,agent_run,wait` replaces the selection and overrides matching `defaultTools` exclusions for subagents too. Profile restrictions and `--exclude-tools` still apply. `--exclude-tools` accepts patterns: `--exclude-tools 'job_*'` excludes `job_run` but leaves `processes`, `send`, `wait` and `stop` available.
+
+Pi keeps the accepted profile and built-in selection while an agent queues. It still applies the child’s configuration when the session opens. `/reload` stops queued agents rather than reissuing their requests.
 
 ## Settings
 
-Set defaults in `~/.pi/agent/subagents.json`. Trusted projects can override individual settings in `.pi/subagents.json`.
+In the terminal, set defaults in `~/.pi/agent/subagents.json`. Trusted projects can override individual settings in `.pi/subagents.json`.
 
 | Setting | Default | Description |
 | --- | --- | --- |
@@ -181,7 +197,7 @@ Set defaults in `~/.pi/agent/subagents.json`. Trusted projects can override indi
 | `showModel` | `false` | Show the model and reasoning effort. |
 | `showCost` | `false` | Show estimated cost. |
 
-Waiting agents retain their slots. When all slots are full, launches by the main session or its JavaScript jobs queue. Launches by subagents or their jobs fail immediately. A [resume with an active team](#when-an-agent-fails) also needs a free slot immediately.
+**When all slots are full**, launches from the main session or its JavaScript jobs queue. Launches from subagents or their jobs fail immediately. Waiting agents keep their slots, so a queued worker could otherwise wait forever for its parent to free a slot. A [resume with an active team](#when-an-agent-fails) also needs a free slot immediately.
 
 In print and JSON modes, Pi waits for outstanding subagents without a deadline and can answer their questions while waiting. Jobs and their subagents don’t keep Pi open.
 
@@ -189,11 +205,11 @@ In print and JSON modes, Pi waits for outstanding subagents without a deadline a
 
 In `processes()` results, `ownUsage` covers the agent alone and `usage` includes its delegates. Both totals include resumed runs. `toolUses` counts the agent’s own calls. These counters remain available with `reportUsage: false`.
 
-If Pi can’t confirm that it saved a charge to the parent session, the result and state don’t change, but the session totals may be incomplete. Interactive Pi shows a warning. Print and JSON modes don’t include that warning in the result.
+If Pi can’t confirm that it saved a charge to the parent session, the result and state don’t change, but the session totals may be incomplete. Interactive Pi shows a warning. In print and JSON modes, check stderr for warnings.
 
 ## Integration
 
-Subagents share the parent’s configured providers and virtual model routes. Pi gives extensions access to the model registry but not to the runtime that the SDK needs to start a child session. The [Agents extension](../src/agents/runner.ts) reads one private field, `ModelRegistry.runtime`. If that runtime isn’t available, the subagent fails to start rather than switching providers or credentials.
+Terminal subagents share the parent’s configured providers and virtual model routes. Pi gives extensions access to the model registry but not to the runtime that the SDK needs to start a child session. The [Agents extension](https://github.com/zenworr/bitter-pi/blob/main/src/agents/runner.ts) reads one private field, `ModelRegistry.runtime`. If that runtime isn’t available, the subagent fails to start rather than switching providers or credentials. [SDK hosts](sdk.md#agents-and-jobs) supply the model runtime directly.
 
 When embedding Pi, bind [`commandContextActions.waitForIdle`](jobs.md#integration) to `() => session.waitForIdle()`. Otherwise, a cancelled `/tree` move can delay messages until the next turn.
 
@@ -213,7 +229,9 @@ pi.events.on('bitter-pi:children:root-only', exclude => {
 });
 ```
 
-Call `exclude` synchronously with a fixed absolute path to a `.js` or `.ts` file directly inside the user extensions directory. The exclusion matches that exact path, not a pattern, and applies before Pi imports the extension. Use the discovered path, not a symlink target. This does not filter packages, built-ins, project extensions or directory entries such as `display/index.ts`. It doesn't change settings on disk or unload an existing session. Do not derive exclusions from model input.
+Call `exclude` synchronously, before Pi imports the extension. Use the exact absolute path Pi discovered, not a pattern or symlink target. Choose a fixed path, never one from model input.
+
+Only `.js` and `.ts` files directly inside the user extensions directory qualify. Packages, built-ins, project extensions and entries such as `display/index.ts` aren’t affected. The exclusion doesn’t change settings on disk or unload existing sessions.
 
 ## Attribution
 

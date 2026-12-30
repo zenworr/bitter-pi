@@ -1,14 +1,20 @@
 # macOS accessibility (AX)
 
-Used when `capabilities.accessibility.api` is `"ax"`. Methods are functions from [AXUIElement.h](https://developer.apple.com/documentation/applicationservices/axuielement_h), plus three that start with `ax.`.
+When `capabilities.accessibility.api` is `"ax"`, use `ax.applications` to find an app, `ax.tree` to inspect its controls and `ax.subscribe` to follow changes. For individual controls, call the [AXUIElement functions](https://developer.apple.com/documentation/applicationservices/axuielement_h) below by name.
 
-An element is a `ref`: an opaque string that works only on the connection that returned it. Pi closes its connections when a run ends, and each agent has its own.
+Each element has a `ref` that works only on the connection that returned it. Pass the string back unchanged. Another agent needs its own reference, as do you after Pi closes the connection at the end of a run.
 
 ## Native functions
 
-`params` is `{ ref?, args? }`. `args` holds the input parameters after the element, in C order. The result is the function’s output parameter, or `null` if it has none.
+Pass `{ ref, args }` in `params`. Put the arguments after the element in `args`, in the order Apple documents them. Omit `args` if there are none. The result is the function’s output parameter, or `null` if it has none.
 
-Without a `ref`, `AXUIElementCopyAttributeValue` reads `AXFocusedApplication` or `AXFocusedUIElement` from the frontmost app, or `AXRole` and `AXRoleDescription` from the system-wide element. `AXUIElementCopyElementAtPosition` asks the app that owns the frontmost window at that point. Focus can differ in nonactivating panels. You can also omit `ref` for attribute names, action names and `AXUIElementGetPid`. Other calls, including bulk reads, require a `ref`.
+You can omit `ref` on a few calls:
+
+- `AXUIElementCopyAttributeValue` reads `AXFocusedApplication` or `AXFocusedUIElement` from the frontmost app, or `AXRole` and `AXRoleDescription` from the system-wide element.
+- `AXUIElementCopyElementAtPosition` asks the app that owns the frontmost window at that point. A panel can be on top without taking focus.
+- `AXUIElementCopyAttributeNames`, `AXUIElementCopyActionNames` and `AXUIElementGetPid` also accept calls without a reference.
+
+All other calls, including bulk reads, require a `ref`.
 
 Bitter Computer lists itself and can identify its own refs by PID, but refuses to query or control its own interface through AX. macOS can deadlock on those calls.
 
@@ -74,7 +80,11 @@ Strings, numbers, booleans, arrays and `null` are plain JSON. Other values are a
 - `actions: true` adds the names of its actions.
 - An element that appears again is listed without its children.
 
-`ax.subscribe` takes `{ ref, notifications }`, for example `notifications: ["AXFocusedUIElementChanged"]`. `ref` is an application or one of its elements; there is no desktop-wide subscription. It returns `{ notifications, errors? }` with those registered and any that failed, or an error if none could be registered. If all registrations fail or a native deadline interrupts registration, the error includes `notifications`, `errors`, `unconfirmed` (names with `kAXErrorCannotComplete`, which may still have registered) and `notAttempted`. Events arrive as `{ method: "ax.event", params: { notification, ref, info? } }` until the connection closes. In Pi, the result includes the `path` to the live JSONL file.
+`ax.subscribe` takes `{ ref, notifications }`, for example `notifications: ["AXFocusedUIElementChanged"]`. Use a reference to one app or one of its elements. There’s no desktop-wide subscription.
+
+- The reply `{ notifications, errors? }` lists registered notifications and any failures.
+- If none succeeded or a native deadline interrupted registration, the error includes `notifications`, `errors`, `unconfirmed` and `notAttempted`. A name in `unconfirmed` may still be registered: macOS returned `kAXErrorCannotComplete` before confirming it.
+- Events arrive as `{ method: "ax.event", params: { notification, ref, info? } }` until the connection closes. In Pi, the result includes the `path` to the live JSONL file.
 
 ## Errors
 

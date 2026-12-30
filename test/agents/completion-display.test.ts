@@ -1,4 +1,4 @@
-import { type ExtensionAPI, type MessageRenderer, type MessageRenderOptions, Theme } from '@earendil-works/pi-coding-agent';
+import { createEventBus, type ExtensionAPI, type MessageRenderer, type MessageRenderOptions, Theme } from '@earendil-works/pi-coding-agent';
 import { stripTerminalSequences, visibleWidth } from '@earendil-works/pi-tui';
 import { expect, it, vi } from 'vitest';
 import agents from '../../src/agents/index.ts';
@@ -12,7 +12,7 @@ const theme = new Theme(
   '256color'
 );
 const registerMessageRenderer = vi.fn<(name: string, render: MessageRenderer) => void>();
-agents({ on: vi.fn(), registerCommand: vi.fn(), registerTool: vi.fn(), registerMessageRenderer } as unknown as ExtensionAPI);
+agents({ events: createEventBus(), on: vi.fn(), registerCommand: vi.fn(), registerTool: vi.fn(), registerMessageRenderer } as unknown as ExtensionAPI);
 const render = registerMessageRenderer.mock.calls.find(([name]) => name === noticeType)![1];
 
 it('lists interrupted tasks in one row and expands to the recovery details', () => {

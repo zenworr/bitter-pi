@@ -1,8 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import '../../extensions/jobs.ts';
-import { render } from '../../src/jobs/notices.cjs';
-import { appendTail } from '../../src/jobs/output.cjs';
+import { render } from '../../src/jobs/notices.ts';
+import { appendTail } from '../../src/jobs/output.ts';
 import { delivery } from '../../src/shared/delivery.ts';
 import { Inbox } from '../../src/shared/mail.ts';
 

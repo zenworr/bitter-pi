@@ -2,9 +2,11 @@ import { join } from 'node:path';
 import { CONFIG_DIR_NAME, getAgentDir } from '@earendil-works/pi-coding-agent';
 import { getSelectPageIndex, isKeyRelease, matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi } from '@earendil-works/pi-tui';
 import { cell, elapsed, hints, money, short } from '../shared/activity.ts';
-import { active, away, isLive, summary } from './records.ts';
-import { label, line, role, type API } from './ui.ts';
-import type { Context, Job, Profile, RecordData, Settings } from './types.ts';
+import { active, away, isLive, runningChildren, summary } from './records.ts';
+import { notify } from '../shared/notify.ts';
+import { label, line, role } from './roster.ts';
+import type { API } from './ui.ts';
+import type { Context, Job, Profile, RecordData } from './types.ts';
 
 type Item = RecordData | Profile;
 type Theme = Context['ui']['theme'];
@@ -68,7 +70,7 @@ const mark = {
 // serialize a snapshot on request, never while rendering the fleet.
 export function snapshot(job: RecordData) {
   const { sessionFile, result, earlierAnswers, error } = job;
-  const run = isLive(job) ? { pendingMessages: job.lineage?.box?.size, runningChildren: job.survivors && job.delegates.size, turns: job.turns, runTokens: job.runTokens, runTools: job.runTools } : undefined;
+  const run = isLive(job) ? { pendingMessages: job.lineage?.box?.size, runningChildren: runningChildren(job), turns: job.turns, runTokens: job.runTokens, runTools: job.runTools } : undefined;
   return JSON.stringify({ ...summary(job, false), ...run, ...activity(job), sessionFile, error, result, earlierAnswers },
     (_, v) => typeof v === 'string' && v.length > 4096 ? v.slice(0, 4096) + '…' : v, 2);
 }
@@ -85,7 +87,7 @@ function format(value: unknown): string {
   return clean(String(value));
 }
 
-function details(ctx: Context, item: Item | undefined, settings: Settings, width: number, theme: Theme, now: number) {
+function details(ctx: Context, item: Item | undefined, app: API, width: number, theme: Theme, now: number) {
   const rows: string[] = [];
   const size = Math.min(item ? 14 : 25, Math.floor(width * 0.48));
   function field(key: string, value: unknown) {
@@ -97,22 +99,26 @@ function details(ctx: Context, item: Item | undefined, settings: Settings, width
   }
   if (!item) {
     rows.push(theme.bold('Current settings') + theme.fg('dim', ' · read-only'));
-    for (const [k, v] of Object.entries(settings)) field(k, v ?? 'No limit');
-    const paths = settingsPaths(ctx);
-    rows.push(theme.bold('Settings files'), theme.fg('muted', (paths.length > 1
-      ? 'Set defaults in the first file. Use the second file to override them for this project.'
-      : 'Create or change this file to set defaults.')
-      + ' Run /reload in Pi to apply changes when no agents or jobs are running.'));
-    for (const path of paths) rows.push(theme.fg('muted', clean(path)));
+    for (const [k, v] of Object.entries(app.settings)) field(k, v ?? 'No limit');
+    if (app.externalSettings) rows.push(theme.fg('muted', 'Supplied by host'));
+    else {
+      const paths = settingsPaths(ctx);
+      rows.push(theme.bold('Settings files'), theme.fg('muted', (paths.length > 1
+        ? 'Set defaults in the first file. Use the second file to override them for this project.'
+        : 'Create or change this file to set defaults.')
+        + ' Run /reload in Pi to apply changes when no agents or jobs are running.'));
+      for (const path of paths) rows.push(theme.fg('muted', clean(path)));
+    }
   } else if (!('status' in item)) {
     const { name, description, prompt, path, enabled, ...fields } = item;
     rows.push(theme.fg('text', clean(description)));
     field('Status', enabled === false ? 'disabled' : 'enabled');
-    field('Source', path ?? 'built-in');
+    field('Source', path ?? (app.externalSettings ? 'host' : 'built-in'));
     if (item.isolated) rows.push(theme.fg('muted', 'No delegation or peer messages. Files are still shared.'));
+    if (enabled !== false && !item.tools) field('tools (built-in)', 'inherited');
     for (const [k, v] of Object.entries(fields)) {
       const off = item.isolated && (k === 'extensions' || k === 'skills' || (k === 'allowedSubagents' && v != null));
-      field(k === 'tools' ? 'tools (built-in)' : k.replace(/[A-Z]/g, c => '_' + c.toLowerCase()), off ? 'off (isolated)' : v);
+      field(k === 'tools' ? 'tools (built-in) · pinned' : k.replace(/[A-Z]/g, c => '_' + c.toLowerCase()), off ? 'off (isolated)' : v);
       if (k === 'tools' && item.tools && !item.isolated && item.extensions !== false)
         rows.push(theme.fg('muted', 'Extensions can add tools beyond this list.'));
     }
@@ -138,7 +144,8 @@ function details(ctx: Context, item: Item | undefined, settings: Settings, width
     }
     if (isLive(j)) {
       if (j.lineage?.box?.size) field('Pending mail', j.lineage.box.size);
-      if (j.status === 'error' && j.delegates?.size) field('Live subagents', j.delegates.size);
+      const active = runningChildren(j);
+      if (active) field('Live subagents', active);
     }
     field(progress ? 'Last error' : 'Error', j.error);
     const reason = j.stopReason ?? (j.status === 'aborted' ? j.limit : undefined);
@@ -155,6 +162,7 @@ function details(ctx: Context, item: Item | undefined, settings: Settings, width
     }
     field('Model', isLive(j) && j.model ? [j.model.provider, j.model.id].filter(Boolean).join('/') : j.modelId);
     field('Thinking', j.thinking);
+    field('Built-ins', j.builtins);
     field('All tool calls', j.toolUses);
     const own = j.ownUsage, total = j.usage;
     if (own || total) {
@@ -209,7 +217,7 @@ export function pick(ctx: Context, app: API, actions: (item: Item) => string[],
     async function view(job: RecordData) {
       viewing = true;
       try { await conversation(ctx, job, app.monitor); }
-      catch (error) { ctx.ui.notify(clean(String(error)), 'error'); }
+      catch (error) { notify(ctx, clean(String(error)), 'error'); }
       finally { viewing = false; }
     }
     function invalidate() { frame = body = undefined; cache.clear(); }
@@ -314,7 +322,7 @@ export function pick(ctx: Context, app: API, actions: (item: Item) => string[],
         help = 'Esc back';
       } else if (item || tab === 2) {
         page = clamp(h - 10, 18) || 1;
-        body ??= raw ? wrapTextWithAnsi(raw, Math.max(2, width)) : details(ctx, item, app.settings, width, theme, now);
+        body ??= raw ? wrapTextWithAnsi(raw, Math.max(2, width)) : details(ctx, item, app, width, theme, now);
         maxScroll = Math.max(0, body.length - page);
         scroll = clamp(scroll, maxScroll);
         rows.push(...body.slice(scroll, scroll + page));
@@ -370,7 +378,7 @@ export function pick(ctx: Context, app: API, actions: (item: Item) => string[],
             try {
               profiles = app.profiles().toSorted((a, b) => Number(a.enabled === false) - Number(b.enabled === false)
                 || a.name.localeCompare(b.name));
-            } catch (error) { profiles = []; ctx.ui.notify(clean(String(error)), 'error'); }
+            } catch (error) { profiles = []; notify(ctx, clean(String(error)), 'error'); }
           }
           scroll = 0; body = undefined;
         }

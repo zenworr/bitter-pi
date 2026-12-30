@@ -2,8 +2,8 @@ export default [
   {
     breaks: 'a usage warning becomes a worker error',
     file: 'src/agents/agents.ts',
-    from: "if (warning) this.ctx?.ui.notify(warning, 'warning');",
-    to: "if (warning) { this.ctx?.ui.notify(warning, 'warning'); j.error = warning; }",
+    from: "if (warning) notify(this.ctx, warning);",
+    to: "if (warning) { notify(this.ctx, warning); j.error = warning; }",
     expect: /usage warning spoiled the answer/,
   },
   {

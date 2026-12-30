@@ -2,18 +2,22 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { contentText, createAssistantMessageEventStream, fauxAssistantMessage, fauxToolCall, InMemoryCredentialStore,
   type ToolResultMessage, type Usage } from '@earendil-works/pi-ai';
 import {
-  type AgentSession, type CodemodeToolDetails, type ExtensionAPI, type ExtensionToolContext,
+  type AgentSession, type CodemodeToolDetails, type ExtensionAPI, type ExtensionFactory, type ExtensionToolContext,
   ModelRuntime, ModelRegistry, type ToolDefinition,
-  createAgentSession, createCodemodeExtension, createMcpExtension, createToolSearchExtension,
-  DefaultResourceLoader, getAgentDir, parseArgs, SessionManager, SettingsManager,
+  createAgentSession, createMcpExtension, createToolSearchExtension,
+  DefaultResourceLoader, SessionManager, SettingsManager,
 } from '@earendil-works/pi-coding-agent';
 import { Type } from 'typebox';
+import { createJobCodemode } from './codemode.ts';
 import { add } from '../shared/usage.ts';
-import { inChild } from '../shared/children.ts';
 import { setMonitorName } from '../shared/monitor-client.ts';
-import { childSettings } from '../shared/settings.ts';
+import { childResources } from '../shared/settings.ts';
+import { resolveBuiltins } from '../shared/execution.ts';
+import type { JobInputs } from '../shared/inputs.ts';
 
-interface Options {
+export interface Options {
+  inputs?: JobInputs;
+  piSettings?: Pick<ReturnType<ExtensionAPI['getSettings']>, 'images' | 'codemode'>;
   ctx: Pick<ExtensionToolContext, 'cwd' | 'model' | 'modelRegistry'> & { trusted: boolean; tools: readonly string[] };
   code: string;
   rootEvents?: ExtensionAPI['events'];
@@ -44,17 +48,22 @@ function sleep(stop: AbortSignal): ToolDefinition {
 
 const resources = ['list_mcp_resources', 'list_mcp_resource_templates', 'read_mcp_resource'];
 
+// A host may also supply Code Mode for its model sessions. Jobs own the one
+// scripted invocation (metering and teardown); duplicate registrations fail load.
+function jobExtension(factory: ExtensionFactory): ExtensionFactory {
+  return pi => factory({ ...pi, registerTool(tool) {
+    if (tool.name !== 'codemode') pi.registerTool(tool);
+  } });
+}
+
 // Snapshot the callable set before the first await. The creator may be gone by
 // the time the child connects; never execute a tool through the old context.
-function launch({ ctx, rootEvents, models, customTools, bind, signal, pending = [], excludeTools = [], start, finish }: Options,
-  registry: () => ModelRegistry) {
+function launch(opts: Options, registry: () => ModelRegistry) {
+  const { inputs, ctx, models, customTools, bind, signal, pending = [], excludeTools = [], start, finish } = opts;
   const { cwd, model } = ctx;
-  const agentDir = getAgentDir();
-  const cli = parseArgs(process.argv.slice(2));
-  const settingsManager = childSettings(cwd, agentDir, ctx.trusted, cli.noExtensions ? undefined : rootEvents);
+  const { loader, cli } = childResources(opts, ctx.trusted);
+  const { agentDir, settingsManager, disabledBuiltinExtensions } = loader;
   const settings = settingsManager.getSettings();
-  const disabledBuiltinExtensions = (cli.extensions ?? []).flatMap(path =>
-    path.startsWith('-builtin:') ? [path.slice('-builtin:'.length)] : []);
   const callable = new Set(ctx.tools);
   let tools = [...callable].filter(name => !name.includes('*') && !/^[+-]/.test(name) && name !== 'sleep');
   // Use Pi's resolved selection, not the defaultTools modifiers it supersedes.
@@ -72,13 +81,14 @@ function launch({ ctx, rootEvents, models, customTools, bind, signal, pending = 
   const servers = pending.length || tools.some(serverTool);
   if (!servers) deny.push('mcp__*');
   if (!tools.some(serverTool)) deny.push(...resources.filter(name => !callable.has(name)));
-  if (cli.noMcp || (!servers && !resources.some(name => callable.has(name)))) disabledBuiltinExtensions.push('mcp');
+  if (!servers && !resources.some(name => callable.has(name))) disabledBuiltinExtensions.push('mcp');
 
   // Give only the scripted Code Mode call access to the metered models. Other
   // tools and lifecycle hooks get the child registry, not the parent's providers.
   function codemode(pi: ExtensionAPI) {
-    return createCodemodeExtension({ models })({ ...pi, registerTool(tool) {
-      pi.registerTool({ ...tool, async execute(id, args, abort, update, context) {
+    return createJobCodemode({ models })({ ...pi, registerTool(tool) {
+      pi.registerTool({ ...tool, async execute(id, args, abort, _update, context) {
+        signal.throwIfAborted();
         const script = models ? Object.create(context, { modelRegistry: { value: registry() } }) : context;
         start?.();
         try { return await tool.execute(id, args, abort, undefined, script); }
@@ -92,26 +102,27 @@ function launch({ ctx, rootEvents, models, customTools, bind, signal, pending = 
     pi.on('tool_call', () => { signal.throwIfAborted(); });
   }
   const resourceLoader = new DefaultResourceLoader({
-    cwd, agentDir, settingsManager, systemPrompt: '', appendSystemPrompt: [],
-    noContextFiles: true, noPromptTemplates: true, noThemes: true, noSkills: true,
-    noExtensions: cli.noExtensions, disabledBuiltinExtensions,
-    additionalExtensionPaths: cli.extensions?.filter(path => path.startsWith('builtin:')),
+    ...loader,
+    additionalExtensionPaths: inputs ? ['builtin:codemode'] : cli.extensions?.filter(path => path.startsWith('builtin:')),
     extensionFactories: [
       { name: 'codemode', builtin: true, factory: codemode },
-      { name: 'tool-search', builtin: true, replaceable: true, factory: createToolSearchExtension() },
-      { name: 'mcp', builtin: true, replaceable: true, factory: createMcpExtension() },
+      ...(inputs ? inputs.childExtensions.map(jobExtension) : [
+        { name: 'tool-search', builtin: true, replaceable: true, factory: createToolSearchExtension() },
+        { name: 'mcp', builtin: true, replaceable: true, factory: createMcpExtension() },
+      ]),
       { name: 'job-scope', hidden: true, factory: gate },
     ],
   });
-  // The loader needs the original global and trusted-project resource paths.
+  // The terminal loader needs the original global and trusted-project resource paths.
   // The session gets a private copy, so child changes cannot persist.
   const local = SettingsManager.inMemory({ ...settings, cacheWarming: 'off',
     compaction: { ...settings.compaction, enabled: false }, retry: { ...settings.retry, enabled: false },
-  }, { projectTrusted: ctx.trusted });
+  }, { projectTrusted: settingsManager.isProjectTrusted() });
+  const resolved = resolveBuiltins(inputs, cwd, tools, deny);
   return {
     cwd, agentDir, model, settingsManager: local, resourceLoader,
-    sessionManager: SessionManager.inMemory(cwd), tools: [...tools, 'codemode', 'sleep'], excludeTools: deny,
-    customTools: [...customTools.filter(t => callable.has(t.name) && t.name !== 'codemode'), sleep(signal)],
+    sessionManager: SessionManager.inMemory(cwd), tools: [...tools, 'codemode', 'sleep'], excludeTools: resolved.excludeTools,
+    customTools: [...resolved.customTools, ...customTools.filter(t => callable.has(t.name) && t.name !== 'codemode'), sleep(signal)],
   };
 }
 
@@ -137,7 +148,7 @@ function report(result: ToolResultMessage, { output, signal }: Options, observer
   if (result.isError) throw Error(text.slice(-2048) || 'Code Mode failed without an error message.');
 }
 
-async function drive(session: AgentSession, { signal, code }: Options) {
+async function drive(session: AgentSession, { signal, code }: Options, ready: () => void) {
   const { agent, extensionRunner } = session;
   const call = fauxToolCall('codemode', { code });
   const id = call.id;
@@ -204,6 +215,7 @@ async function drive(session: AgentSession, { signal, code }: Options) {
     },
   });
   signal.throwIfAborted();
+  if (failure) throw Error(failure);
   // In particular, Pi's MCP extension waits for direct servers here. Indirect
   // servers use Code Mode's pending namespaces instead. Never prompt with code.
   const prompt = 'Execute the assigned JavaScript job.';
@@ -218,6 +230,7 @@ async function drive(session: AgentSession, { signal, code }: Options) {
   const driver = session.getAllTools().find(t => t.name === 'codemode');
   if (driver?.sourceInfo.path !== 'builtin:codemode' || !session.getActiveToolNames().includes('codemode'))
     throw Error('Code Mode is unavailable in this job.');
+  ready();
   await agent.prompt(prompt);
   // Code Mode can finish an aborted turn with partial output. Validate it
   // as usual and let report log it before propagating cancellation.
@@ -242,7 +255,7 @@ async function close(child: AgentSession, drained?: Promise<void>) {
   try {
     const shutdown = child.extensionRunner.emit({ type: 'session_shutdown', reason: 'quit' });
     await Promise.race([Promise.all([shutdown, drained]), new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new CleanupError('The JavaScript job did not finish cleaning up within 2 seconds.')), 2000);
+      timer = setTimeout(() => reject(new CleanupError('The JavaScript job did not finish cleaning up within 2 seconds. Final usage is unconfirmed.')), 2000);
     })]);
     if (error) throw error;
   } finally { clearTimeout(timer); child.dispose(); }
@@ -256,7 +269,7 @@ export async function program(opts: Options): Promise<void> {
   const deadline = Promise.withResolvers<never>();
   function stop() {
     child?.agent.abort();
-    timer = setTimeout(() => deadline.reject(new CleanupError('The JavaScript job did not stop within 1 second.')), 1000);
+    timer = setTimeout(() => deadline.reject(new CleanupError('The JavaScript job did not stop within 1 second. Cleanup and final usage are unconfirmed.')), 1000);
   }
   // Pi aborts outstanding nested calls when the worker exits, but does not
   // await their cleanup. Track them independently of its bounded call record.
@@ -281,11 +294,11 @@ export async function program(opts: Options): Promise<void> {
       return result;
     }).finally(ended);
   }
-  let modelRuntime: ModelRuntime;
+  let modelRuntime: ModelRuntime | undefined;
   const config = launch(opts, () => {
     // Use real receivers on both sides: the child owns the facade, while
     // catalog reads and metered requests use the creator's live registry.
-    const registry = new ModelRegistry(modelRuntime);
+    const registry = new ModelRegistry(modelRuntime!);
     registry.getModelsOfType = source.getModelsOfType.bind(source);
     registry.getAvailableOfType = source.getAvailableOfType.bind(source);
     registry.getModelOfType = source.getModelOfType.bind(source);
@@ -301,15 +314,17 @@ export async function program(opts: Options): Promise<void> {
     };
     return registry;
   });
+  let starting = true;
   async function run() {
-    await inChild(() => config.resourceLoader.reload());
+    signal.throwIfAborted();
+    await config.resourceLoader.reload();
     signal.throwIfAborted();
     const [error] = config.resourceLoader.getExtensions().errors;
     if (error) throw Error(`Could not load extension ${error.path} for this job: ${error.error}`);
     modelRuntime = await ModelRuntime.create({ credentials: new InMemoryCredentialStore(),
       modelsPath: null, refreshOnCreate: false, signal });
     signal.throwIfAborted();
-    const { session } = await inChild(() => createAgentSession({ ...config, modelRuntime }));
+    const { session } = await createAgentSession({ ...config, modelRuntime });
     if (signal.aborted) { session.dispose(); signal.throwIfAborted(); }
     child = session;
     // Pi resolves provider-authenticated MCP requests at call time.
@@ -328,18 +343,32 @@ export async function program(opts: Options): Promise<void> {
       }
     });
     setMonitorName(session.sessionManager, 'Job');
-    return drive(session, opts);
+    return drive(session, opts, () => { starting = false; });
+  }
+  async function cleanup() {
+    try { if (child) await close(child, drained?.promise); }
+    finally { await modelRuntime?.dispose(); }
   }
   signal.addEventListener('abort', stop, { once: true });
+  let primary: unknown;
+  const work = run().finally(() => { starting = false; });
   try {
-    const { result, observerFailure } = await Promise.race([run(), deadline.promise]);
+    const { result, observerFailure } = await Promise.race([work, deadline.promise]);
     report(result, opts, observerFailure);
-  } finally {
+  } catch (error) { primary = error; throw error; } finally {
     signal.removeEventListener('abort', stop);
     clearTimeout(timer);
     if (outstanding) drained = Promise.withResolvers<void>();
     try {
-      if (child) await close(child, drained?.promise);
+      // A pending session creation or startup hook still owns the runtime.
+      // On deadline, let acquisition settle before the one cleanup; abort
+      // checks prevent a late scripted turn.
+      if (starting) void work.then(cleanup, cleanup).catch(console.error);
+      else await cleanup();
+    } catch (failure) {
+      if (primary === undefined) throw failure;
+      const detail = (e: unknown) => (e instanceof Error ? e.message : String(e)).slice(-180);
+      throw new CleanupError(`${detail(primary)}; cleanup: ${detail(failure)}`, { cause: new AggregateError([primary, failure]) });
     } finally {
       for (const record of charges.values()) usage(...record);
       charges.clear();

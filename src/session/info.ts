@@ -2,8 +2,7 @@ import { SettingsManager, type ExtensionAPI, type ExtensionContext, type Session
 import type { Usage } from '@earendil-works/pi-ai';
 import { Type } from 'typebox';
 import { ours } from '../shared/loadout.ts';
-import { sessionCards } from '../shared/activity.ts';
-const { sessionCard } = sessionCards();
+import { sessionCard } from './cards.ts';
 
 const number = Type.Union([Type.Number(), Type.Null()]);
 const string = Type.Union([Type.String(), Type.Null()]);

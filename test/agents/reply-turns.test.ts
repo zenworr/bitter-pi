@@ -88,14 +88,16 @@ it('leaves a missing SDK continuation callback alone', async () => {
 it('shares FIFO reply turns only among TUI children whose fleet can overflow one turn', async () => {
   const { cwd, profile } = project();
   profile('reader');
-  const app = new Agents({ events: createEventBus(), appendEntry() {} } as unknown as ExtensionAPI);
+  const parent = SessionManager.inMemory(cwd);
+  const app = new Agents({ events: createEventBus(), appendEntry: parent.appendCustomEntry.bind(parent),
+    getSettings: () => ({}), getActiveTools: () => [], getAllTools: () => [] } as unknown as ExtensionAPI);
   app.cwd = cwd;
   const root = { id: 'main', depth: 0, anchor: null };
   app.hub = { root, check: () => root, tools: () => [] } as unknown as Agents['hub'];
   const spy = vi.spyOn(runner, 'run').mockResolvedValue(undefined);
   async function start(mode: string, limit: number) {
     app.settings.maxConcurrent = limit;
-    app.ctx = { cwd, mode, thinkingLevel: 'off', sessionManager: SessionManager.inMemory(cwd),
+    app.ctx = { cwd, mode, thinkingLevel: 'off', sessionManager: parent,
       isProjectTrusted: () => true } as unknown as Context;
     await app.spawn(app.ctx, { subagent_type: 'reader', description: 'read', prompt: 'read', notify: false }).done;
     return spy.mock.lastCall![2].reply;

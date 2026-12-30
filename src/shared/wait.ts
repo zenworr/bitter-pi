@@ -1,7 +1,7 @@
 import { setImmediate } from 'node:timers/promises';
 import type { Lineage } from './children.ts';
 import { recipient, withdraw, type Message } from './mail.ts';
-import { later, cancel } from '../jobs/timer.cjs';
+import { later, cancel } from './timer.ts';
 
 export interface Target {
   line?: Lineage; // absent for a saved result

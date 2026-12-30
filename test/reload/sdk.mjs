@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { createInterface } from 'node:readline';
-import { createEventBus, DefaultResourceLoader, SettingsManager } from '@earendil-works/pi-coding-agent';
+import { createEventBus, DefaultResourceLoader, SessionManager, SettingsManager } from '@earendil-works/pi-coding-agent';
+import { getKeybindings } from '@earendil-works/pi-tui';
 import { status } from './probe.mjs';
 
 const eventBus = createEventBus();
@@ -16,14 +17,14 @@ for await (const _ of createInterface({ input: process.stdin })) {
   const { extensions, errors, runtime } = loader.getExtensions();
   assert.deepEqual(errors, []);
   const [jobs] = extensions;
-  const sessionManager = { getSessionId: () => 'sdk' };
-  for (const start of jobs.handlers.get('session_start')) await start({}, { sessionManager });
+  const sessionManager = SessionManager.inMemory();
+  for (const start of jobs.handlers.get('session_start')) await start({}, { cwd: process.cwd(), isProjectTrusted: () => false, sessionManager });
   // Exercise the inspector on both sides, not just registration of /jobs.
   let inspector;
   await jobs.commands.get('jobs').handler('', {
     mode: 'tui', sessionManager,
     ui: { custom(build) {
-      const view = build({ requestRender() {} }, { fg: (_, text) => text, bold: text => text });
+      const view = build({ terminal: { rows: 24 }, requestRender() {} }, { fg: (_, text) => text, bold: text => text }, getKeybindings());
       inspector = view.render(100).slice(-2);
       view.dispose();
     } },

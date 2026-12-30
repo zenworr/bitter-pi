@@ -1,8 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
-import "../../extensions/jobs.ts";
-import { inspect } from "../../src/jobs/inspect.cjs";
+import { getKeybindings, stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
+import { inspect } from "../../src/jobs/inspect.ts";
 
 const job = (id, fields) => ({ id, label: id, startedAt: 1000, bytes: 0, state: "running", wake: "off", ...fields });
 const keys = { left: "tui.editor.cursorLeft", right: "tui.editor.cursorRight", enter: "tui.select.confirm", esc: "tui.select.cancel", home: "tui.editor.cursorLineStart", end: "tui.editor.cursorLineEnd" };
@@ -16,7 +15,7 @@ async function fixture(...items) {
   const ctx = {
     sessionManager: { getSessionId: () => "test" },
     ui: { custom(fn) {
-      view = fn({ terminal, requestRender: () => calls.paints++ }, theme, { matches: (s, k) => s === k }, () => calls.done++);
+      view = fn({ terminal, requestRender: () => calls.paints++ }, theme, { getKeys: id => getKeybindings().getKeys(id), matches: (s, k) => s === k }, () => calls.done++);
       view.focused = true;
     } },
   };

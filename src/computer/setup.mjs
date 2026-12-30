@@ -23,15 +23,15 @@ Use a Mac with macOS 14 or later, or a Linux desktop running KDE Plasma
 or GNOME on Wayland with system Python 3.13 or later.
 
 1. On the desktop you want to control, run /computer in Pi.
-   Or use a terminal there (Node.js 24 or later and Git):
+   Or, with Node.js 24 or later, run this from the matching Bitter Pi package directory there:
 
-   npx --allow-git=root github:zenworr/bitter-pi computer
+   node bin/bitter-pi.mjs computer
 
 2. If Pi runs elsewhere, connect from the desktop.
    Replace HOST with the SSH destination for the account running Pi.
    If Desktop access is on, that account can use your desktop immediately.
 
-   npx --allow-git=root github:zenworr/bitter-pi connect HOST computer
+   node bin/bitter-pi.mjs connect HOST computer
 
    Leave this command running. Press Ctrl+C to disconnect.`;
   }

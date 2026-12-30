@@ -104,7 +104,7 @@ test('both visible custom message forms retain only their text in detailed trans
   ]);
   assert.deepEqual(strip(sm.getEntries().flatMap(e => project(e, 'session'))), rows);
   assert.deepEqual(strip(sm.getEntries().flatMap(e => project(e, 'prose'))), [rows[0]]);
-  // Pi 1.11 won't create this edit via appendContextEdit; simulate a saved chain.
+  // Pi won't create this edit via appendContextEdit; simulate a saved chain.
   const edit = { type: 'context_edit', id: 'edit', parentId: correction, targetId: correction, replacement: null };
   sm.getLeafEntry = () => edit;
   assert.deepEqual((await read()).rows, rows.slice(0, 2));
@@ -123,7 +123,7 @@ test('a branch summary survives compaction but not an explicit edit', async t =>
   assert.doesNotMatch(raw, /abandoned work/);
   assert.deepEqual(strip(project(sm.getEntry(id), 'session')), [rows[1]]);
   assert.deepEqual(project(sm.getEntry(id), 'prose'), []);
-  // Pi 1.11 won't create this edit via appendContextEdit; simulate a saved chain.
+  // Pi won't create this edit via appendContextEdit; simulate a saved chain.
   const edit = { type: 'context_edit', id: 'edit', parentId: sm.getLeafId(), targetId: id, replacement: null };
   sm.getLeafEntry = () => edit;
   assert.deepEqual((await read()).rows.map(r => r.role), ['user', 'compaction']);

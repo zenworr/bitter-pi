@@ -255,8 +255,14 @@ def run(home, scale, label, package, heap, *, fresh=False):
 
 def pack(root, dest):
     dest.mkdir()
-    tar = subprocess.check_output(['npm','pack','--silent','--ignore-scripts','--pack-destination',dest],cwd=root,text=True).strip()
-    subprocess.run(['tar','xf',dest/tar],cwd=dest,check=True)
+    # Measure what users install. A release run can reuse the exact verified tarball.
+    if artifact := os.environ.get('BITTER_PI_TARBALL'):
+        tar = Path(artifact).resolve()
+    else:
+        subprocess.run(['npm', 'run', '--silent', 'pack:release', '--', '--silent', '--pack-destination', dest],
+                       cwd=root, stdout=sys.stderr, check=True)
+        tar, = dest.glob('*.tgz')
+    subprocess.run(['tar', 'xf', tar], cwd=dest, check=True)
     return dest/'package'
 
 

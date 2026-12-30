@@ -6,6 +6,7 @@ import type { Scenario } from 'pi-extcheck';
 // Keep one slot occupied until the queued worker actually starts. Only the
 // lead can free the second slot, so queuing its nested launch would deadlock.
 const task = (prompt: string) => ({ prompt, description: prompt, subagent_type: 'lead', notify: false });
+const builtins = ['read', 'bash', 'edit', 'write'];
 let blocker = '', lead = '', session = '', queued = '', checked = false;
 
 export default {
@@ -58,7 +59,7 @@ export default {
     if (turn <= 4) {
       const { id, ...receipt } = result;
       deepStrictEqual(receipt, { invocation: 1, state: turn === 4 ? 'queued' : 'running', freeSlots: turn === 2 ? 1 : 0,
-        slotLimit: 2, depth: 1, maxDepth: 2 }, 'wrong launch capacity or queue state');
+        slotLimit: 2, depth: 1, maxDepth: 2, builtins }, 'wrong launch capacity or queue state');
       if (turn === 2) { blocker = id; return t.call('agent_run', task('Lead')); }
       if (turn === 3) { lead = id; return t.call('agent_run', task('Queued')); }
       t.check(reading?.includes(' • running 2 agents (+1 queued) • '), 'queued work not distinguished in the reading');
@@ -84,7 +85,7 @@ export default {
         const { results: [row] } = await tools.wait({ completionOf: run.id });
         return [freeSlots, depth, run, row.result];` });
     }
-    deepStrictEqual(result, [2, 0, { id: lead, invocation: 2, state: 'running', freeSlots: 1, slotLimit: 2, depth: 1, maxDepth: 2 }, 'Switched'],
+    deepStrictEqual(result, [2, 0, { id: lead, invocation: 2, state: 'running', freeSlots: 1, slotLimit: 2, depth: 1, maxDepth: 2, builtins }, 'Switched'],
       'wrong free count, receipt or result after warm switch');
     t.check(reading && !/running|queued/.test(reading), 'finished work still in the latest reading');
     checked = true;

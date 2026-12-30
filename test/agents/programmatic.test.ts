@@ -218,6 +218,110 @@ it('omits isolated edit guidance when the CLI limits the child to read', async (
   expect(content).not.toContain('oldText');
 });
 
+it('reports CLI vetoes before queue admission, without exposing excluded history later', async () => {
+  const { direct, faux, sessionManager, profile } = await setup({ maxConcurrent: 1 });
+  profile('editor', 'tools: read, edit');
+  sessionManager.appendMessage({ role: 'user', content: 'PRIVATE', timestamp: 0 });
+  const argv = process.argv;
+  onTestFinished(() => { process.argv = argv; });
+  const busy = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  let input = '', selected: string[] = [];
+  faux.setResponses([
+    async () => { busy.resolve(); await release.promise; return reply('done'); },
+    ctx => { input = firstUserText(ctx); selected = tools(ctx); return reply('checked'); },
+  ]);
+  await direct('agent_run', { ...task, notify: false });
+  try {
+    await busy.promise;
+    process.argv = [process.execPath, 'pi', '--exclude-tools', 'e*it,hist*'];
+    const queued = await direct('agent_run', { ...task, subagent_type: 'editor', inherit_context: true, isolated: true, notify: false });
+    const receipt = queued.structuredContent as { id: string };
+    expect(receipt).toMatchObject({ state: 'queued', builtins: ['read'], profileUpdate: expect.stringContaining('pinned built-ins: read,edit') });
+    const pending = await direct('wait', { completionOf: receipt.id, timeout_ms: 0 });
+    expect(pending.structuredContent).toMatchObject({ results: [{ state: 'queued', inheritContext: false, builtins: ['read'] }] });
+    process.argv = argv;
+    release.resolve();
+    const finished = await direct('wait', { completionOf: receipt.id });
+    expect(finished.structuredContent).toMatchObject({ results: [{ result: 'checked', inheritContext: false, builtins: ['read'] }] });
+    expect(input).toBe(task.prompt);
+    expect(selected).toEqual(['read']);
+  } finally { release.resolve(); }
+});
+
+it('advertises only the delegation profile the lead can actually launch', async () => {
+  const { session, profile, faux } = await setup();
+  profile('lead', 'extensions: false\nallowed_subagents: [Reader]');
+  profile('one', 'name: Reader\nextensions: false');
+  profile('two', 'name: reader\nextensions: false');
+  let roster = '', rejected = '';
+  faux.setResponses([
+    ctx => {
+      roster = getCurrentTools(ctx.messages).find(t => t.name === 'agent_run')!.description;
+      return callTool('agent_run', { ...task, subagent_type: 'reader', notify: false });
+    },
+    ctx => { rejected = toolResults(ctx)[0]; return reply('checked'); },
+  ]);
+  expect(await runAgent(session, { ...task, subagent_type: 'lead' })).toMatchObject({ result: 'checked' });
+  expect(rejected).toContain('Nested agent not allowed: reader');
+  expect(roster).toContain('- Reader: one');
+  expect(roster).not.toContain('- reader: two');
+});
+
+it('child defaults on disk can narrow queued access without reselecting the accepted profile', async () => {
+  const { direct, faux, profile, agentDir, sessionManager } = await setup({ maxConcurrent: 1 });
+  profile('editor', 'tools: read');
+  sessionManager.appendMessage({ role: 'user', content: 'PRIVATE', timestamp: 0 });
+  const busy = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  let input = '', selected: string[] = [];
+  faux.setResponses([
+    async () => { busy.resolve(); await release.promise; return reply('done'); },
+    ctx => { input = firstUserText(ctx); selected = tools(ctx); return reply('checked'); },
+  ]);
+  await direct('agent_run', { ...task, notify: false });
+  try {
+    await busy.promise;
+    const queued = await direct('agent_run', { ...task, subagent_type: 'editor', inherit_context: true, isolated: true, notify: false });
+    const receipt = queued.structuredContent as { id: string };
+    expect(receipt).toMatchObject({ state: 'queued', builtins: ['read'] });
+    const pending = await direct('wait', { completionOf: receipt.id, timeout_ms: 0 });
+    expect(pending.structuredContent).toMatchObject({ results: [{ state: 'queued', inheritContext: true }] });
+    // An external edit without /reload. The child opens its own settings, not a new profile.
+    profile('editor', 'tools: edit');
+    writeFileSync(agentDir + '/settings.json', JSON.stringify({ defaultTools: ['-read', '-history', '+edit'] }));
+    release.resolve();
+    const finished = await direct('wait', { completionOf: receipt.id });
+    expect(finished.structuredContent).toMatchObject({ results: [{ result: 'checked', inheritContext: false, builtins: ['read'] }] });
+    expect(input).toBe(task.prompt);
+    expect(selected).toEqual([]);
+  } finally { release.resolve(); }
+});
+
+it('Pi reload stops both running and queued agents instead of restarting them', async () => {
+  const { direct, faux, session } = await setup({ maxConcurrent: 1 });
+  const busy = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  faux.setResponses([
+    async (_, options) => {
+      options!.signal!.addEventListener('abort', () => release.resolve(), { once: true });
+      busy.resolve();
+      await release.promise;
+      return reply('interrupted');
+    },
+    reply('unexpected'),
+  ]);
+  try {
+    const first = await direct('agent_run', { ...task, notify: false });
+    await busy.promise;
+    const second = await direct('agent_run', { ...task, notify: false });
+    expect(second.structuredContent).toMatchObject({ state: 'queued' });
+    await session.reload();
+    const rows = listing((await direct('processes')).structuredContent).filter(r => r.kind === 'agent');
+    expect(rows).toMatchObject([first, second].map(r => ({
+      id: (r.structuredContent as { id: string }).id, state: 'stopped', stopReason: 'session_end', saved: true,
+    })));
+    expect(faux.state.callCount).toBe(1);
+  } finally { release.resolve(); }
+});
+
 it('keeps late parent policy when a queued append worker starts after settlement', async () => {
   const { direct, faux, session } = await setup({ maxConcurrent: 1 }, true);
   session.extensionRunner.setUIContext(undefined, 'rpc'); // End the parent turn without draining workers.
@@ -337,7 +441,7 @@ it('waits in requested order, preserves duplicate labels and rejects invalid sel
   );
   expect(jobs[0].id).not.toBe(jobs[1].id);
   for (const [i, job] of jobs.entries()) expect(job).toEqual({
-    id: expect.any(String), invocation: 1, state: 'running', freeSlots: 1 - i, slotLimit: 2, depth: 1, maxDepth: null,
+    id: expect.any(String), invocation: 1, state: 'running', freeSlots: 1 - i, slotLimit: 2, depth: 1, maxDepth: null, builtins: ['read'],
   });
   expect(rows).toMatchObject([
     { id: jobs[1].id, state: 'completed', name: 'Lead', result: 'checked right' },
@@ -399,7 +503,7 @@ it('sends during a request, cancels queued work before inference and lists witho
   const jobs = await Promise.all([1, 2].map(() => direct('agent_run', { ...task, notify: false })));
   for (const [i, job] of jobs.entries()) {
     expect(job.structuredContent).toEqual({
-      id: expect.any(String), invocation: 1, state: i ? 'queued' : 'running', freeSlots: 0, slotLimit: 1, depth: 1, maxDepth: null,
+      id: expect.any(String), invocation: 1, state: i ? 'queued' : 'running', freeSlots: 0, slotLimit: 1, depth: 1, maxDepth: null, builtins: ['read'],
     });
     expect(job.content).toEqual([{ type: 'text', text: JSON.stringify(job.structuredContent) }]);
   }

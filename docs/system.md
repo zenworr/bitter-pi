@@ -1,35 +1,43 @@
 # System prompt
 
-The System extension replaces Pi’s default system prompt. It describes the available tools and leaves decisions about delegation, tool use and context management to the model.
+Use System to tell the model what it can do without prescribing how to organize the work. It replaces Pi’s default system prompt but keeps project instructions, skills and guidance from other extensions. It doesn’t grant access to any tools.
 
-System explains [the reading after each turn](context.md#what-the-model-sees-after-each-turn) when Session provides it. It also tells the model when automatic compaction starts and how many recent tokens Pi aims to keep. For example:
-
-> Pi automatically compacts above 255,616 tokens. Compaction summarizes older messages while keeping approximately 20,000 tokens of recent messages verbatim.
-
-The numbers follow Pi’s settings, including per-model overrides. A model or compaction setting change updates the next request. If a virtual model chooses a destination for each request, the prompt gives the reserve to subtract from the destination’s window instead of assuming a fixed window.
-
-A subagent with its own profile and Session enabled gets the explanation and its own compaction settings, not the parent’s instructions. A personal `SYSTEM.md` or an explicit prompt override in the main session still takes precedence over System.
-
-System keeps project instructions, skills and guidance from other extensions. If the tool set changes during a run, Pi updates the tool declarations on the next model request. System updates the prompt’s tool summary and instructions only when the next run starts. Until then, the prompt may still mention removed tools or omit instructions for tools loaded by `tool_search`.
-
-The prompt explains how the available tools fit together. For example, a completion notice is a message the agent receives once. The result remains available by ID. The `wait` tool explains how to retrieve either one.
-
-Argument descriptions explain the consequences of a choice. On `agent_run`, the profile determines whether the worker receives project instructions. `inherit_context` controls [conversation sharing](agents.md#instructions-and-conversation-access) separately. On `job_run`, the `code` argument explains that any agents the program launches stop when it exits. These details remain available with System disabled.
+For example, the model learns that a completion notice is read once and may omit the result. It can keep working and retrieve the result later by ID, as often as it needs. The [`wait` tool](coordination.md#wait) explains how to get either one.
 
 ## Configuration
 
-Put instruction files in `~/.pi/agent/` for all sessions or in `.pi/` for a trusted project. If both directories contain a file with the same name, Pi uses the project file.
+To add a project rule and keep Bitter Pi’s prompt, put it in `.pi/APPEND_SYSTEM.md` in a trusted project. To try it for one session, start Pi with the rule on the command line:
 
-| Effect | File | Command line |
+```sh
+pi --append-system-prompt "Run the integration tests against the local database only."
+```
+
+Use `~/.pi/agent/` for personal instructions across projects. If both directories contain a file with the same name, Pi uses the project file.
+
+| What you want | File | Command line |
 | --- | --- | --- |
-| Append instructions | `APPEND_SYSTEM.md` | `pi --append-system-prompt "…"` |
-| Use your own system prompt | `SYSTEM.md` | `pi --system-prompt "…"` |
+| Add instructions | `APPEND_SYSTEM.md` | `pi --append-system-prompt "…"` |
+| Replace the prompt | `SYSTEM.md` | `pi --system-prompt "…"` |
 
-To keep Pi’s default prompt, run `pi config` in a terminal, disable `extensions/system.ts` and start a new Pi session.
+**Your own prompt takes precedence.** If you supply `SYSTEM.md` or an explicit prompt override, System leaves the main session’s prompt alone. To keep Pi’s default instead, run `pi config` in a terminal, disable `extensions/system.ts` and start a new session.
+
+### What changes during a run
+
+**Context limits.** System tells the model when Pi will compact the conversation and how much recent text it aims to keep. With Session enabled, it also explains [the reading after each turn](context.md#what-the-model-sees-after-each-turn). For example:
+
+> Pi automatically compacts above 255,616 tokens. Compaction summarizes older messages while keeping approximately 20,000 tokens of recent messages verbatim.
+
+The numbers come from Pi’s settings, including per-model overrides. Changing models or compaction settings updates the next request. If a virtual model routes each request separately, System gives the reserve to subtract from the destination model’s window instead of assuming a fixed window.
+
+**Tools.** Pi updates the tool declarations on the next model request. System refreshes its tool summary and instructions at the start of the next run. Until then, the prompt can still mention a removed tool or lack instructions for one loaded by `tool_search`.
+
+**Subagents.** A subagent whose profile replaces the parent’s instructions gets its own compaction settings and the reading explanation when Session is enabled. The [profile](agents.md#instructions-and-conversation-access) determines whether the agent inherits project instructions. The `inherit_context` argument separately controls whether the parent shares its conversation.
+
+Tool descriptions still explain these choices when System is off. For instance, `job_run` explains under `code` that agents launched by a JavaScript job stop when the program exits.
 
 ## Comparing the prompts
 
-Excerpts from Pi 1.11.0 with Code Mode and the other Bitter Pi extensions enabled. Both configurations expose the same tools.
+These excerpts show what Pi sends with Code Mode and the other Bitter Pi extensions enabled. Only the prompt changes. Both configurations give the model the same tools.
 
 | Pi’s original system prompt | Bitter Pi’s system prompt |
 | --- | --- |
@@ -38,4 +46,4 @@ Excerpts from Pi 1.11.0 with Code Mode and the other Bitter Pi extensions enable
 | — | You can inspect and control the user’s browser when access is enabled. |
 | — | You can inspect and control the user’s desktop when access is enabled. |
 
-The [request size benchmark](../benchmarks/README.md#request-size) measures how much context the prompt and tool definitions use.
+The [request size benchmark](https://github.com/zenworr/bitter-pi/blob/main/benchmarks/README.md#request-size) measures how much context the prompt and tool definitions use.

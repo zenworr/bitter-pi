@@ -3,7 +3,7 @@ import type { Lineage, ProgramCreator } from '../shared/children.ts';
 
 export interface Caller {
   pi?: ExtensionAPI; line?: Lineage;
-  lists?: ReturnType<typeof import('../shared/snapshots.cjs').snapshots>;
+  lists?: ReturnType<typeof import('../shared/snapshots.ts').snapshots>;
   program?: { tools: string[]; pending: string[]; modelRegistry: ModelRegistry; creator?: ProgramCreator };
 }
 
@@ -57,7 +57,6 @@ export interface JobProcess extends JobOutput {
   error?: string;
 }
 
-export type Timer = { t?: NodeJS.Timeout; cancelled: boolean };
 export interface OutputStream {
   write(chunk: Buffer): boolean;
   onDrain(resume: () => void): void;

@@ -4,20 +4,17 @@ import { dirname, join } from 'node:path';
 import { clampThinkingLevel, contentText, type Usage } from '@earendil-works/pi-ai';
 import { calculateContextTokens, createAgentSession, SessionManager, type AgentSession, type AgentSessionEvent, type ModelRegistry, type ModelRuntime } from '@earendil-works/pi-coding-agent';
 import { choose } from './profiles.ts';
-import { savesSession } from './records.ts';
+import { errorText, waiting } from './records.ts';
 import { matchesSavedLeaf, readSaved } from './history.ts';
 import { inherited } from './prompt.ts';
 import { scope } from './scope.ts';
 import { ancestors } from '../shared/branch.ts';
-import { inChild } from '../shared/children.ts';
 import { setMonitorName } from '../shared/monitor-client.ts';
 import type { ChildOptions, Job, Progress } from './types.ts';
-
-const closed = new WeakSet<AgentSession>();
+import { notify } from '../shared/notify.ts';
 
 export async function shutdown(session?: AgentSession) {
-  if (!session || closed.has(session)) return;
-  closed.add(session);
+  if (!session) return;
   let timer: NodeJS.Timeout | undefined;
   try {
     await Promise.race([session.extensionRunner.emit({ type: 'session_shutdown', reason: 'quit' }),
@@ -26,10 +23,10 @@ export async function shutdown(session?: AgentSession) {
   finally { clearTimeout(timer); session.dispose(); }
 }
 
-async function sessions({ ctx, job, settings, resumeFile, cwd }: ChildOptions) {
+async function sessions({ ctx, job, persist, resumeFile, cwd }: ChildOptions) {
   const parentSession = ctx.sessionManager.getSessionFile();
   // Without a saved parent, Pi would list a child as a standalone conversation.
-  const location = parentSession && savesSession(job.profile, job.owner, settings) && join(dirname(parentSession), ctx.sessionManager.getSessionId());
+  const location = parentSession && persist && join(dirname(parentSession), ctx.sessionManager.getSessionId());
   if (!resumeFile)
     return { manager: location ? SessionManager.create(cwd, location, { parentSession }) : SessionManager.inMemory(cwd) };
   // Never open the original for writing: other branches may still use it.
@@ -114,12 +111,50 @@ async function unavailable(): Promise<never> {
   throw Error('Session navigation and reload are unavailable in subagents.');
 }
 
-async function open(o: ChildOptions, hooks: Hooks) {
-  const { ctx, job, cwd, resumeFile, customTools } = o;
+// Pi reports hook errors but continues binding the other extensions. A later
+// session_start must not dispatch a turn or a summary before setup succeeds.
+async function bindExtensions(session: AgentSession, ctx: ChildOptions['ctx'], signal: AbortSignal, sdk: boolean) {
+  const { prompt, compact, sendCustomMessage } = session;
+  let binding = sdk, failure: string | undefined;
+  function stop() {
+    if (binding) failure ??= 'An extension stopped the agent during startup.';
+    else void session.abort();
+  }
+  async function premature(): Promise<never> {
+    failure ??= 'An extension requested a turn or compaction before the agent finished starting.';
+    throw Error(failure);
+  }
+  if (sdk) {
+    session.prompt = session.compact = premature;
+    session.sendCustomMessage = async (message, options) => {
+      if (options?.triggerTurn && options.deliverAs !== 'nextTurn') return premature();
+      await sendCustomMessage.call(session, message, options);
+    };
+  }
+  await session.bindExtensions({
+    abortHandler: sdk ? stop : undefined, shutdownHandler: sdk ? stop : undefined,
+    onError(e) {
+      if (binding && e.event !== 'session_shutdown') failure ??= `Could not bind extension ${e.extensionPath} (${e.event}) for this agent: ${e.error}`;
+      else notify(ctx, e.error);
+    },
+    // Commands must be able to wait through later settlement listeners and their deferred turns.
+    commandContextActions: {
+      waitForIdle: session.waitForIdle.bind(session),
+      newSession: unavailable, fork: unavailable, navigateTree: unavailable, switchSession: unavailable, reload: unavailable,
+    },
+  });
+  if (failure) throw Error(failure);
+  signal.throwIfAborted();
+  binding = false;
+  if (sdk) Object.assign(session, { prompt, compact, sendCustomMessage });
+}
+
+async function open(o: ChildOptions, hooks: RunHooks) {
+  const { ctx, job, cwd, resumeFile, inputs } = o;
   const { signal } = job.controller;
   const { bind, narrow, ...loader } = await scope(o);
   signal.throwIfAborted();
-  const modelRuntime = parentRuntime(ctx.modelRegistry);
+  const modelRuntime = inputs?.modelRuntime ?? parentRuntime(ctx.modelRegistry);
   const model = job.model;
   const { manager, source } = await sessions(o);
   signal.throwIfAborted();
@@ -136,9 +171,10 @@ async function open(o: ChildOptions, hooks: Hooks) {
       manager.setSessionFile(file);
     }
     const appended = additions(manager);
-    const created = await createAgentSession({ ...loader, customTools, modelRuntime,
+    const created = await createAgentSession({ ...loader, modelRuntime,
       cwd, sessionManager: manager, model, thinkingLevel: job.thinking });
     session = created.session;
+    hooks.meter = meter(job, session, hooks.usage, appended);
     if (signal.aborted || created.modelFallbackMessage)
       throw Error(created.modelFallbackMessage || 'Agent stopped before startup.');
     // SDK overrides don't update an existing transcript. Record the selection
@@ -146,24 +182,18 @@ async function open(o: ChildOptions, hooks: Hooks) {
     if (resumeFile && model) manager.appendModelChange(model.provider, model.id);
     if (resumeFile && (model || job.thinking)) manager.appendThinkingLevelChange(session.thinkingLevel);
     bind(session);
-    if (!resumeFile) session.setSessionName(`subagent-${job.type}#${job.id.slice(0, 8)}`);
-    await session.bindExtensions({
-      onError: e => ctx.ui.notify(e.error, 'warning'),
-      // Commands must be able to wait through later settlement listeners and their deferred turns.
-      commandContextActions: {
-        waitForIdle: session.waitForIdle.bind(session),
-        newSession: unavailable, fork: unavailable, navigateTree: unavailable, switchSession: unavailable, reload: unavailable,
-      },
-    });
-    signal.throwIfAborted();
+    if (!resumeFile) manager.appendSessionInfo(`subagent-${job.type}#${job.id.slice(0, 8)}`);
+    await bindExtensions(session, ctx, signal, !!inputs);
     narrow(session);
     ready(job, session, hooks);
-    return { session, appended };
+    return session;
   } catch (error) {
     job.session = undefined;
     job.sessionFile = resumeFile;
-    try { await shutdown(session); }
-    finally { if (copy) await rm(copy, { force: true }); }
+    // A failed cleanup must not replace the cause of the refused startup.
+    const warn = (failure: unknown) => notify(ctx, `Cleanup after failed agent startup: ${errorText(failure)}`);
+    await shutdown(session).catch(warn);
+    if (copy) await rm(copy, { force: true }).catch(warn);
     throw error;
   }
 }
@@ -256,12 +286,6 @@ function guardRequests(session: AgentSession, job: Job, reply: Hooks['reply']) {
   };
 }
 
-// A logically finished delegate can remain attached for late accounting only.
-function waiting(job: Job) {
-  for (const child of job.delegates) if (!child.lineage.done || waiting(child)) return true;
-  return false;
-}
-
 // A wrapper such as Code Mode is active again once its last nested call returns.
 // Report one active leaf, preferring work over waits when both run in parallel.
 function track(job: Job) {
@@ -310,12 +334,36 @@ function track(job: Job) {
   return { trackEvent, phase };
 }
 
-async function drive(o: ChildOptions, task: string, hooks: Hooks) {
+type RunHooks = Hooks & { meter(): void };
+
+function meter(job: Job, session: AgentSession, charge: Hooks['usage'], appended = additions(session.sessionManager)) {
+  return () => {
+    const entries = appended();
+    if (!entries) return;
+    for (const entry of entries) {
+      const message = entry.type === 'message' ? entry.message : undefined;
+      const value = message?.role === 'assistant' || message?.role === 'toolResult' ? message.usage
+        : 'usage' in entry ? entry.usage : undefined;
+      if (!value) continue;
+      const tokens = calculateContextTokens(value);
+      if (Number.isSafeInteger(tokens) && tokens > 0) job.runTokens = (job.runTokens ?? 0) + tokens;
+      const usage = value.totalTokens === tokens ? value : { ...value, totalTokens: tokens };
+      if (entry.type === 'usage') charge(usage, entry.provider, entry.model);
+      else if (message?.role === 'assistant') charge(usage, message.provider, message.responseModel ?? message.model);
+      else {
+        // Tool results and summaries carry no model identity in Pi's session format.
+        const model = session.model ?? job.model!;
+        charge(usage, model.provider, model.id);
+      }
+    }
+  };
+}
+
+async function drive(o: ChildOptions, task: string, hooks: RunHooks) {
   const { job } = o, { signal } = job.controller;
   signal.throwIfAborted();
   const fresh = !job.session;
-  const { session, appended } = job.session ? { session: job.session, appended: additions(job.session.sessionManager) }
-    : await inChild(() => open(o, hooks));
+  const session = job.session ?? await open(o, hooks);
   // A resume can rename an agent while its extensions stay loaded.
   setMonitorName(session.sessionManager, job.handle ?? job.type);
   if (!fresh) {
@@ -328,32 +376,12 @@ async function drive(o: ChildOptions, task: string, hooks: Hooks) {
   let delta = '', progress = '';
   let answer: string | undefined;
   let selected = session.model, physical = selected;
-  function meter() {
-    const entries = appended();
-    if (!entries) return;
-    for (const entry of entries) {
-      const message = entry.type === 'message' ? entry.message : undefined;
-      const value = message?.role === 'assistant' || message?.role === 'toolResult' ? message.usage
-        : 'usage' in entry ? entry.usage : undefined;
-      if (!value) continue;
-      const tokens = calculateContextTokens(value);
-      if (Number.isSafeInteger(tokens) && tokens > 0) job.runTokens = (job.runTokens ?? 0) + tokens;
-      const usage = value.totalTokens === tokens ? value : { ...value, totalTokens: tokens };
-      if (entry.type === 'usage') hooks.usage(usage, entry.provider, entry.model);
-      else if (message?.role === 'assistant') hooks.usage(usage, message.provider, message.responseModel ?? message.model);
-      else {
-        // Tool results and summaries carry no model identity in Pi's session format.
-        const model = session.model ?? job.model!;
-        hooks.usage(usage, model.provider, model.id);
-      }
-    }
-  }
   const { trackEvent, phase } = track(job);
   const off = session.subscribe(e => {
     if (job.abandoned) return;
     trackEvent(e);
     if (e.type !== 'message_update') {
-      meter();
+      hooks.meter();
       if (selected !== session.model) {
         selected = session.model;
         job.contextPercent = undefined;
@@ -438,8 +466,6 @@ async function drive(o: ChildOptions, task: string, hooks: Hooks) {
     }
   } finally {
     off();
-    // The logical stop freezes the answer, not the cost of a late tool result.
-    meter();
     if (!job.abandoned && !job.result) partial();
     if (signal.aborted || job.error) session.clearQueue();
     signal.removeEventListener('abort', onAbort);
@@ -459,11 +485,18 @@ export async function run(o: ChildOptions, task: string, hooks: Hooks) {
     timer = setTimeout(deadline.resolve, 5000).unref();
   }
   signal.addEventListener('abort', stop, { once: true });
+  // Setup can fail after extensions record usage. Open installs the cursor
+  // before binding, after any historical entries have been copied.
+  const active = { ...hooks, meter: j.session ? meter(j, j.session, hooks.usage) : () => {} };
   let finished = false;
-  const work = drive(o, task, hooks).finally(() => { finished = true; });
+  const work = drive(o, task, active).finally(() => { finished = true; active.meter(); });
   try {
     await Promise.race([work, deadline.promise]);
-    if (!finished) j.abandoned = work.catch(() => {});
+    if (!finished) {
+      j.abandoned = work.catch(() => {});
+      // Report what is already committed; work drains the same cursor on settlement.
+      active.meter();
+    }
   } finally {
     signal.removeEventListener('abort', stop);
     clearTimeout(timer);

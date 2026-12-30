@@ -1,7 +1,7 @@
 export default [
   {
     breaks: 'a job notice loses user attribution',
-    file: 'src/jobs/notices.cjs',
+    file: 'src/jobs/notices.ts',
     from: '100)), reason, stopReason, exitCode',
     to: '100)), reason, exitCode',
     expect: /missing user stop in completion notice/,

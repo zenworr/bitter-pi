@@ -16,7 +16,7 @@ export default [
   {
     breaks: 'a full pool queues the lead and leaves its workers without a supervisor',
     file: 'src/agents/agents.ts',
-    from: 'if (live?.delegates.size && this.slots >= opts.maxConcurrent)',
+    from: 'if (live && this.slots >= opts.maxConcurrent && waiting(live))',
     to: 'if (false)',
     expect: /a full pool queued the failed lead/,
   },
@@ -37,8 +37,8 @@ export default [
   {
     breaks: 'the lead gets no notice of a worker its supervisor stopped',
     file: 'src/agents/agents.ts',
-    from: "if (j.notify && !this.closing && j.lineage.cancelled !== 'caller') {",
-    to: "if (j.notify && !this.closing && !['caller', 'supervisor'].includes(j.lineage.cancelled!)) {",
+    from: "if (j.notify && !this.hub.closed && j.lineage.cancelled !== 'caller') {",
+    to: "if (j.notify && !this.hub.closed && !['caller', 'supervisor'].includes(j.lineage.cancelled!)) {",
     expect: /resumed lead did not learn who stopped its worker/,
   },
 ];

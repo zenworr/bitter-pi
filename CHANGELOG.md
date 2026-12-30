@@ -1,5 +1,23 @@
 # Changelog
 
+## [4.0.0]
+
+### Before upgrading
+
+- **Update Pi first.** Bitter Pi supports the latest stable Pi release. The terminal and Node SDK now use [the same npm package](README.md#installation). In the terminal, run `pi install npm:bitter-pi`. If you already use Git, [switch sources](docs/setup.md#switching-from-git) rather than loading both copies.
+- **Check profiles without `tools`.** New agents inherit the caller’s built-ins instead of requesting all seven. [Keep the previous selection](docs/setup.md#upgrading-agent-profiles) for workers that need it.
+
+### Embedding Pi
+
+- [Load individual extensions in a Node application](docs/sdk.md). You can supply agent profiles and skills, choose an archive and desktop per conversation, and run JavaScript jobs. Local Bash jobs, including stdin, require an explicit grant in the SDK.
+- To give JavaScript jobs the same `models` setting as Code Mode, use [`createJobCodemode`](docs/sdk.md#agents-and-jobs). Jobs no longer infer model access from tool descriptions.
+
+### Running agents
+
+- Interrupting a print or JSON turn now returns without waiting for delegates. They can keep working until you stop them or close the session. Closing the session can now stop them even after an interruption.
+- A display error no longer hides a successful launch. Simultaneous launches and resumes respect the slot limit and keep the correct invocation numbers.
+- If a lead fails, its caller can still collect results from surviving workers. A pending usage report no longer gives that caller access to a worker’s already finished answer.
+
 ## [3.1.0]
 
 ### Delegation and coordination
@@ -15,7 +33,7 @@
 - When only some accessibility subscriptions succeed, Computer reports what the helper could confirm and keeps the original error and any available event log.
 - The model can find the exact Browser and Computer tool descriptions in Code Mode even with a same-named MCP server. The direct tools point to local references for detailed arguments.
 
-[Update Bitter Pi and the helpers you use](docs/setup.md#updating) · [Benchmarks and stress tests](benchmarks/README.md)
+[Update Bitter Pi and the helpers you use](docs/setup.md#updating) · [Benchmarks and stress tests](https://github.com/zenworr/bitter-pi/blob/main/benchmarks/README.md)
 
 ## [3.0.0]
 
@@ -47,7 +65,7 @@
 ### Following and steering work
 
 - The live panel and `/agents` show each named agent’s profile. In **Conversation**, tool calls and results share one line. Press Enter to inspect a tool and End to follow the agent again.
-- Pi checks for terminal input more often when starting a group of agents. In a long saved conversation, it still groups more starts together to avoid repeatedly scanning the history for the footer. [Measurements](benchmarks/README.md#typing-during-a-run)
+- Pi checks for terminal input more often when starting a group of agents. In a long saved conversation, it still groups more starts together to avoid repeatedly scanning the history for the footer. [Measurements](https://github.com/zenworr/bitter-pi/blob/main/benchmarks/README.md#typing-during-a-run)
 - Click a ▸ result or notification in fullscreen Pi to open just that row. Launches identify queued agents, waits say what they’re waiting for, and grouped notices name a single failed check when it fits. In `/jobs`, press `i` to check a long job label before stopping it.
 - Press Enter to redirect the main agent during a direct `wait`, even when it’s waiting for a particular result or has set a timeout. The work keeps running. Watching `/jobs` or `/agents` no longer holds up the next reply.
 - Stopping a task in `/jobs` or `/agents` tells its caller who stopped it. A requested completion notice still arrives once unless the caller collects the result first. You can stop one nested helper and its descendants without stopping its siblings.
@@ -102,7 +120,7 @@
 - Calling `store_keys` directly now shows the saved keys and their sizes. System recognizes Bitter Pi tools across separate installations and no longer repeats Pi’s documentation index.
 - Other Pi extensions can [subscribe to events](docs/events.md) from every Bitter Pi extension, check activity by session and keep themselves out of delegated sessions.
 - Archive reuses its index when two profiles link to the same sessions directory. Switching between them no longer re-reads every saved conversation.
-- [Performance scenarios](extcheck/README.md) exercise the extensions in a real Pi terminal with scripted model replies.
+- [Performance scenarios](https://github.com/zenworr/bitter-pi/blob/main/extcheck/README.md) exercise the extensions in a real Pi terminal with scripted model replies.
 
 ## [1.5.2]
 
@@ -145,7 +163,7 @@
 - History can reuse an export after edits to newer messages. Archive uses less memory for large exports and detects changes to exclusions even when the file size and timestamp stay the same. Store no longer copies the entire branch to list keys.
 - Browser batches event writes and can save large replies without decoding and re-encoding them. Cancelling a run stops recording even when another listener intercepts the abort event.
 - The Checkpoints extension avoids repeated history scans and cancels a request if it can’t restore a required encrypted checkpoint.
-- [CI](.github/workflows/ci.yml) checks the locked and latest Pi versions, verifies SDK usage and tests [terminal performance](benchmarks/README.md#what-ci-checks). Daily failures open a single tracking issue.
+- [CI](https://github.com/zenworr/bitter-pi/blob/main/.github/workflows/ci.yml) checks the locked and latest Pi versions, verifies SDK usage and tests [terminal performance](https://github.com/zenworr/bitter-pi/blob/main/benchmarks/README.md#what-ci-checks). Daily failures open a single tracking issue.
 
 ## [1.1.2]
 

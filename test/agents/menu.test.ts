@@ -26,7 +26,7 @@ afterEach(() => {
 });
 function job(id: string, fields: Partial<Job> = {}) {
   return { id, type: 'worker', handle: id, startedAt: 0, turns: 2, description: 'Find things', status: 'running',
-    done: Promise.resolve(), lineage: {}, delegates: new Set(), toolUses: 3, runTools: 2, runTokens: 1200, ...fields } as Job;
+    done: Promise.resolve(), lineage: {}, delegates: new Set(), builtins: ['read'], toolUses: 3, runTools: 2, runTokens: 1200, ...fields } as Job;
 }
 function setup(jobs: Job[], profiles: Profile[] = [], ticking = true, saved: RecordData[] = []) {
   const cwd = mkdtempSync(join(tmpdir(), '.menu-test-'));
@@ -47,7 +47,7 @@ function setup(jobs: Job[], profiles: Profile[] = [], ticking = true, saved: Rec
   const ctx = { cwd, sessionManager: SessionManager.inMemory(), mode: 'tui', hasUI: true, isProjectTrusted: () => false, ui } as unknown as Context;
   const records = new Records({} as ExtensionAPI);
   for (const r of saved) records.saved.set(r.id, r);
-  const app = { ticking: () => ticking, settings: settings(cwd, false), profiles: vi.fn(() => profiles), list: vi.fn(() => jobs),
+  const app = { externalSettings: false, ticking: () => ticking, settings: settings(cwd, false), profiles: vi.fn(() => profiles), list: vi.fn(() => jobs),
     withSaved: vi.fn((live: Job[]) => records.withSaved(live)),
     steer: vi.fn(() => true), launch: vi.fn(), stop: vi.fn(() => true) };
   let update: ((jobs: RecordData[]) => void) | undefined;
@@ -84,6 +84,7 @@ describe('/agents', () => {
     expect(tui.requestRender).not.toHaveBeenCalled();
     key(down, enter);
     expect(text()).not.toContain('Stop reason');
+    expect(text()).toMatch(/Built-ins +\[read\]/);
     Object.assign(first, { status: 'aborted', completedAt: 60000, limit: 'time', sessionFile: 'unread', settled: false });
     refresh();
     expect(text()).toContain('◷ timed out');
@@ -486,7 +487,7 @@ describe('/agents', () => {
     tui.requestRender.mockClear();
     const sm = SessionManager.inMemory();
     sm.appendMessage({ role: 'user', content: 'started', timestamp: 1 });
-    run.session = { sessionManager: sm } as Job['session'];
+    run.session = { sessionManager: sm, subscribe: () => () => {} } as Job['session'];
     refresh();
     expect(tui.requestRender).toHaveBeenCalledOnce();
     expect(text()).toContain('started');
@@ -536,11 +537,19 @@ describe('/agents', () => {
     await done;
   });
 
+  it('shows inheritance when a profile omits tools', async () => {
+    const { text, key, done } = setup([], [{ name: 'worker', description: 'Work', prompt: '' }]);
+    key(tab, enter);
+    expect(text()).toContain('tools (built-in)\ninherited');
+    key(esc, esc);
+    await done;
+  });
+
   it('shows profile fields with their YAML names and values', async () => {
     const { text, key, done } = setup([], [{ name: 'worker', description: 'Work', prompt: '', promptMode: 'append',
       inheritContext: false, persistSession: true, tools: ['read', 'bash'], disallowedTools: ['wait'], allowedSubagents: [] }]);
     key(tab, enter, down);
-    expect(text()).toMatch(/prompt_mode +append\ninherit_context\nfalse\npersist_session\ntrue\ntools \(built-in\)\n\[read, bash\]\nExtensions can add tools beyond this list\.\ndisallowed_tools\n\[wait\]\nallowed_subagents\n\[\]/);
+    expect(text()).toMatch(/prompt_mode +append\ninherit_context\nfalse\npersist_session\ntrue\ntools \(built-in\) · pinned\n\[read, bash\]\nExtensions can add tools beyond this list\.\ndisallowed_tools\n\[wait\]\nallowed_subagents\n\[\]/);
     key(esc, esc);
     await done;
   });
@@ -552,6 +561,20 @@ describe('/agents', () => {
     resume.key(enter, right, enter);
     await resume.done;
     expect(resume.app.launch).toHaveBeenCalledWith(resume.ctx, saved, 'continue');
+  });
+
+  it('identifies host profiles and settings without consulting terminal paths', async () => {
+    const { ctx, text, key, app, done } = setup([], [{ name: 'worker', description: 'Work', prompt: '' }]);
+    app.externalSettings = true;
+    ctx.isProjectTrusted = () => { throw Error('unexpected project lookup'); };
+    key(tab, enter);
+    expect(text()).toMatch(/Source +host/);
+    key(esc, tab);
+    expect(text()).toMatch(/maxConcurrent +10/);
+    expect(text()).toContain('Supplied by host');
+    expect(text()).not.toMatch(/subagents\.json|\/reload/);
+    key(esc);
+    await done;
   });
 
   it('shows effective settings and only trusted paths, ignoring Enter without editing', async () => {

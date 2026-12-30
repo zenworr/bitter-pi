@@ -106,7 +106,7 @@ function projectTools(registry: ToolInfo[], messages: Messages, all = messages, 
     if (active && !active.has(t.name)) return [];
     const live = registered.get(t.name);
     if (!live) return [];
-    // Pi 1.10's registry omits constrainedSampling and loadout descriptions.
+    // getAllTools() omits constrainedSampling and returns pre-loadout descriptions.
     // Rebuilding an unchanged declaration changes the provider's cache key.
     // Only refresh a stale schema (e.g. /compact before the first turn after reload).
     if (active && JSON.stringify(t.parameters) !== JSON.stringify(live.parameters)) return [toToolDeclaration(live)];
@@ -408,7 +408,7 @@ export default function checkpoints(pi: ExtensionAPI) {
     }
   }
 
-  // Pi 1.10 exposes the live selection, not the physical target, on ordinary requests.
+  // before_provider_request supplies only the payload. ctx.model is the live selection, not the bound target.
   let turnRoute: string | undefined;
   let preparedLeaf: string | null = null;
   function routeChanged(ctx: ExtensionContext) {

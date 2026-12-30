@@ -1,3 +1,4 @@
+import { sessionTotals } from './history-passes.ts';
 import { answerAndCollect, sendSensors, startFleet } from './fleet.mjs';
 import { latest } from './turn.ts';
 // The whole suite at once: subagents, Bash jobs with open pipes, a JavaScript job, history,
@@ -196,7 +197,7 @@ export function workload({ heapMiB, ...options }: Options): Scenario {
 
   return {
     ...options,
-    accept: [{ finding: 'src/session/info.ts', why: 'the agent asked for the session totals once, through the session tool' }],
+    accept: sessionTotals('the agent asked for the session totals once, through the session tool'),
     session: 'lib/session.mjs',
     pi: { settings: { defaultTools: ['+codemode'] }, extensions: ['builtin:codemode'], heapMiB },
     files: count => ({

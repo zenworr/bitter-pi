@@ -1,3 +1,4 @@
+import { sessionTotals } from './history-passes.ts';
 import { latest } from './turn.ts';
 import { createHash } from 'node:crypto';
 import { readFileSync, statSync, writeFileSync } from 'node:fs';
@@ -86,7 +87,7 @@ export function compactions({ measured: MEASURED, typed: TYPED, heapMiB: limitMi
       env: { OPENAI_API_KEY: 'offline-fixture' },
       settings: { cacheWarming: 'off', compaction: { enabled: false, keepRecentTokens: KEEP } },
     },
-    accept: [{ finding: 'src/session/info.ts', why: 'the model asked for the session totals once, after reopening' }],
+    accept: sessionTotals('the model asked for the session totals once, after reopening'),
     model: () => { throw Error('native compaction must not use another model'); },
     run: [
       async t => {

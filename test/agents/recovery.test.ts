@@ -129,12 +129,12 @@ it('settles the child and admits queued work if its failed parent’s final usag
     if (type === 'subagents:record' && (data as { id: string }).id === lead.id) throw Error('disk full');
     return append(type, data);
   });
-  const warning = vi.spyOn(parent.extensionRunner.createContext().ui, 'notify');
+  const warning = vi.spyOn(console, 'error').mockImplementation(() => {});
   onTestFinished(() => { save.mockRestore(); warning.mockRestore(); });
   release.resolve('finished');
   expect(await collect(parent, child.id, 5000)).toMatchObject({ result: 'finished' });
   expect(await collect(parent, queued.id, 5000)).toMatchObject({ result: 'admitted' });
-  expect(warning).toHaveBeenCalledWith(expect.stringContaining('disk full'), 'warning');
+  expect(warning).toHaveBeenCalledWith(expect.any(String), expect.stringContaining('disk full'));
   holder.resolve('done');
   await collect(parent, busy.id);
 });

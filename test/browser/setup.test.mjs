@@ -92,7 +92,7 @@ test('SSH points to the desktop without changing a local profile unless explicit
   const s = sandbox(t, 'linux'), root = s.profile('chromium');
   const ssh = { SSH_CONNECTION: 'ssh' };
   const before = files(s.home);
-  assert.match((await s.setup([], ssh)).text, /Browser access is on.*immediately.*connect HOST browser/s);
+  assert.match((await s.setup([], ssh)).text, /Browser access is on.*immediately.*node bin\/bitter-pi\.mjs connect HOST browser/s);
   assert.deepEqual(files(s.home), before);
   await s.setup(['--dir', root], ssh);
   registered(root, s);

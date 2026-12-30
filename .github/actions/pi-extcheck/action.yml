@@ -7,7 +7,7 @@ runs:
       with:
         persist-credentials: false
         repository: zenworr/pi-extcheck
-        ref: 4ea49dd4e7eb2fb1b296bdc3b211851f0746a95f # v0.2.1
+        ref: 179ee2924c3483ec7abaaa557ac6759b9972b3e7 # SDK and terminal drivers
         path: pi-extcheck
     - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
       with:
@@ -24,3 +24,14 @@ runs:
         echo "$GITHUB_WORKSPACE/pi-extcheck" >> "$GITHUB_PATH"
         echo "PI_CLI=$GITHUB_WORKSPACE/node_modules/.bin/pi" >> "$GITHUB_ENV"
         echo 'TMPDIR=/var/tmp' >> "$GITHUB_ENV"
+    # Mutations edit the original source. All other checks load the shipped entries.
+    - if: github.job != 'controls'
+      shell: bash
+      working-directory: bitter-pi
+      run: |
+        dest=$(mktemp -d)
+        npm run pack:release -- --silent --pack-destination "$dest"
+        mkdir -p ../compiled/test
+        tar xzf "$dest"/*.tgz -C ../compiled --strip-components=1
+        cp -R extcheck ../compiled/
+        cp -R test/events ../compiled/test/

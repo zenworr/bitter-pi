@@ -11,8 +11,9 @@ test('the bundled Pi CLI loads the packed suite without a build or node_modules'
   const root = resolve(import.meta.dirname, '../..');
   const cwd = realpathSync(mkdtempSync(join(tmpdir(), 'bitter-pack-')));
   t.after(() => rmSync(cwd, { force: true, recursive: true }));
-  const tarball = execFileSync('npm', ['pack', '--silent', '--ignore-scripts', '--pack-destination', cwd],
-    { cwd: root, encoding: 'utf8' }).trim();
+  const archive = process.env.BITTER_PI_TARBALL;
+  const tarball = archive ? resolve(archive) : execFileSync('npm',
+    ['pack', '--silent', '--ignore-scripts', '--pack-destination', cwd], { cwd: root, encoding: 'utf8' }).trim();
   execFileSync('tar', ['xzf', tarball], { cwd });
   const source = join(cwd, 'package');
   assert.deepEqual(pkg.dependencies ?? {}, {});

@@ -6,7 +6,7 @@ import { captureHistory } from './history.ts';
 import { registerHistory } from '../shared/history-tool.ts';
 import { processCard } from '../shared/cards.ts';
 import type { Args, Owner } from './types.ts';
-import { roster } from './profiles.ts';
+import { permitted, roster } from './profiles.ts';
 import { isLive } from './records.ts';
 
 const field = (description: string) => Type.String({ description });
@@ -21,7 +21,7 @@ function description(app: Agents, owner?: Owner) {
     `${maxConcurrent} shared subagent slot${maxConcurrent === 1 ? '' : 's'}; waiting agents keep theirs. ${queue} ${depth}\n` +
     (owner?.program ? 'This program has no conversation to share, even if a profile pins inherit_context. Queued and running subagents stop when this program ends.\n' : '') +
     'On failure its workers keep running. You can collect their results or stop them until the agent resumes with its unread messages.\n' +
-    'Profiles are read at launch. Pinned settings override arguments. Extensions can add tools. Project instructions are shared only where marked:';
+    'Profiles are read at launch. Pins override arguments. Unpinned built-ins inherit from you. Host limits apply. Extensions can add tools. Project instructions are shared only where marked:';
 }
 
 // A child keeps its tool definitions across live resumes, not its old invocation.
@@ -54,10 +54,7 @@ export function agentHistory(pi: ExtensionAPI, ctx: ExtensionContext, app: Agent
   });
 }
 export function launch(app: Agents, initial?: Owner): ToolDefinition {
-  const allowed = initial?.lineage.allowedSubagents;
-  const shown = roster([...app.registry.values()].filter(
-    p => !allowed || allowed === 'all' || allowed.some(n => n.toLowerCase() === p.name.toLowerCase())
-  ));
+  const shown = roster([...app.registry.values()].filter(permitted(app.registry, initial ? initial.lineage.allowedSubagents : 'all')));
   return defineTool({
     ...(!initial && processCard('agent_run')),
     name: 'agent_run',
@@ -65,6 +62,8 @@ export function launch(app: Agents, initial?: Owner): ToolDefinition {
     description: [description(app, initial), ...shown].join('\n'),
     outputSchema: Type.Object({
       id: Type.String(), invocation: Type.Integer(), state: Type.Union([Type.Literal('running'), Type.Literal('queued')]),
+      builtins: Type.Array(Type.String(), { description: 'Built-ins selected at acceptance, excluding extensions.' }),
+      previousBuiltins: Type.Optional(Type.Array(Type.String(), { description: 'Prior selection if changed on resume.' })),
       profileUpdate: Type.Optional(field('Current profile entry if different from the one listed.')),
       freeSlots: Type.Integer(), slotLimit: Type.Integer(), depth: Type.Integer(), maxDepth: Type.Union([Type.Integer(), Type.Null()]),
     }),
@@ -83,7 +82,7 @@ export function launch(app: Agents, initial?: Owner): ToolDefinition {
         notify: bool('Default true. Send you a completion notice.'),
         resume: Type.Optional(
           field(
-            'ID of a finished agent you started. Continues its conversation as a new run. Omit model or thinking to keep it. In memory, original instructions survive profile edits. Reopening from disk loses parent history access.'
+            'ID of a finished agent you started. Continues its conversation as a new run. Omit model or thinking to keep it. In memory, original instructions and built-ins survive. Reopening from disk reselects built-ins and loses parent history access.'
           )
         ),
         isolated: bool('Disable messaging, delegation, extensions and skills. Built-in tools only. Files stay shared' +
@@ -97,6 +96,9 @@ export function launch(app: Agents, initial?: Owner): ToolDefinition {
       { additionalProperties: false }
     )),
     async execute(_, args, signal, _update, ctx) {
+      // Pi invokes policy and entry_appended listeners synchronously. A reentrant
+      // request must observe the first launch's committed ownership and slots.
+      if (app.admitting) await Promise.resolve();
       signal?.throwIfAborted();
       if (args.thinking !== undefined && !['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'].includes(args.thinking))
         throw Error('Invalid thinking level.');
@@ -105,7 +107,10 @@ export function launch(app: Agents, initial?: Owner): ToolDefinition {
       const state = j.startedAt === undefined ? 'queued' : 'running';
       // Compare only what we advertised. Never echo the profile body or claim a model has answered.
       const [entry] = roster([j.profile]);
+      const previous = j.previousBuiltins;
+      const changed = previous && (previous.length !== j.builtins.length || previous.some(name => !j.builtins.includes(name)));
       const structuredContent = { id: j.id, invocation: j.invocation, state, ...app.capacity(j.lineage),
+        builtins: [...j.builtins], ...(changed && { previousBuiltins: [...previous] }),
         ...(!shown.includes(entry) && { profileUpdate: j.invocation > 1 && j.session ? `${entry} (resumed with original instructions)` : entry }) };
       // Resumes need not supply either label. Keep the resolved identity for display and replay only.
       const details = { name: j.handle?.slice(0, 256), profile: j.type.slice(0, 256) };

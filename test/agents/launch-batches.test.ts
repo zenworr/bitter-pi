@@ -11,10 +11,12 @@ vi.mock('../../src/agents/runner.ts', () => ({ run() { starts++; } }));
 it.each([0, 50_000])('yields between TUI launch groups on a branch with %i saved entries', async size => {
   const { cwd, profile } = project();
   profile('reader');
-  const app = new Agents({ events: createEventBus(), appendEntry() {} } as unknown as ExtensionAPI);
+  const parent = SessionManager.inMemory(cwd);
+  const app = new Agents({ events: createEventBus(), appendEntry: parent.appendCustomEntry.bind(parent),
+    getSettings: () => ({}), getActiveTools: () => [], getAllTools: () => [] } as unknown as ExtensionAPI);
   app.cwd = cwd;
   app.settings.maxConcurrent = 300;
-  const ctx = { cwd, mode: 'tui', thinkingLevel: 'off', sessionManager: SessionManager.inMemory(cwd),
+  const ctx = { cwd, mode: 'tui', thinkingLevel: 'off', sessionManager: parent,
     isProjectTrusted: () => true } as unknown as Context;
   app.restore(ctx, Array(size).fill({ type: 'label' }));
   const root = { id: 'main', depth: 0, anchor: null };

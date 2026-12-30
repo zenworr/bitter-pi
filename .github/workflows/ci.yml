@@ -32,8 +32,16 @@ jobs:
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
         run: node benchmarks/prefix-summary.mjs "$BASE" | tee -a "$GITHUB_STEP_SUMMARY"
-      - name: Check locked Pi
-        run: npm run check
+      - name: Check the lockfile targets the latest stable Pi
+        run: |
+          installed=$(node -p "require('./node_modules/@earendil-works/pi-coding-agent/package.json').version")
+          latest=$(npm view @earendil-works/pi-coding-agent@latest version)
+          echo "Installed Pi $installed; latest stable Pi $latest"
+          test "$installed" = "$latest"
+      - run: npm run check
+      - run: npm run e2e:jobs
+        if: github.event_name == 'schedule'
+        timeout-minutes: 6
       - run: node --test test/shared/connect-live.mjs
         timeout-minutes: 2
       - run: python3 -W error test/browser/host.py
@@ -45,25 +53,6 @@ jobs:
       - run: node benchmarks/work.mjs --smoke
       - run: node benchmarks/browser.mjs --smoke
       - run: node benchmarks/delegate.mjs
-
-  latest:
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
-        with:
-          node-version: 24
-      - run: npm ci --ignore-scripts
-      - name: Check latest Pi
-        run: |
-          npm install --ignore-scripts --no-save @earendil-works/pi-{agent-core,ai,coding-agent,tui}@latest
-          node --input-type=module -e "import { VERSION } from '@earendil-works/pi-coding-agent'; console.log('Testing Pi', VERSION)"
-          npm run check
-      - run: npm run e2e:jobs
-        timeout-minutes: 6
 
   performance:
     runs-on: ubuntu-latest
@@ -106,8 +95,11 @@ jobs:
         run: |
           names=$(node bitter-pi/extcheck/slow.mjs)
           echo "names=$names" >> "$GITHUB_OUTPUT"
-      - name: Check all scenarios not marked slow
-        working-directory: bitter-pi
+      - name: Prove embedded session scenarios on the compiled package
+        working-directory: compiled
+        run: pi-extcheck . --pi "$PI_CLI" --driver sdk --prove
+      - name: Check all terminal scenarios not marked slow
+        working-directory: compiled
         run: |
           ulimit -Sn 16384
           pi-extcheck . --pi "$PI_CLI" --prove
@@ -147,7 +139,7 @@ jobs:
           persist-credentials: false
           path: bitter-pi
       - uses: ./bitter-pi/.github/actions/pi-extcheck
-      - working-directory: bitter-pi
+      - working-directory: compiled
         env:
           SCENARIO: ${{ matrix.scenario }}
         run: |
@@ -158,7 +150,7 @@ jobs:
 
   # Only this job may write an issue. It executes no checkout or dependency code.
   alert:
-    needs: [check, latest, performance, scenarios, controls, slow-scenarios]
+    needs: [check, performance, scenarios, controls, slow-scenarios]
     if: github.event_name == 'schedule' && failure()
     runs-on: ubuntu-latest
     permissions:
@@ -197,6 +189,15 @@ jobs:
         with:
           node-version: 24
       - run: npm ci --ignore-scripts
+      - name: Build one release candidate for the native, terminal and SDK checks
+        id: package
+        if: runner.os != 'Windows'
+        run: |
+          dest=$(mktemp -d)
+          npm run pack:release -- --silent --pack-destination "$dest"
+          set -- "$dest"/*.tgz
+          test "$#" = 1 && test -f "$1"
+          echo "path=$1" >> "$GITHUB_OUTPUT"
       - name: Computer on Linux (packaged helper, private buses and synthetic frames)
         if: runner.os == 'Linux'
         timeout-minutes: 8
@@ -219,6 +220,8 @@ jobs:
       - name: Computer on macOS (user installation and startup with access off)
         if: runner.os == 'macOS'
         timeout-minutes: 12
+        env:
+          BITTER_PI_TARBALL: ${{ steps.package.outputs.path }}
         run: node test/computer/setup-macos-live.mjs --smoke
       - name: Computer on macOS (universal ZIP and startup with access off)
         if: runner.os == 'macOS' && github.event_name == 'workflow_dispatch'
@@ -250,19 +253,26 @@ jobs:
       - name: Jobs RPC and TUI with the bundled Pi CLI
         timeout-minutes: 6
         if: runner.os != 'Windows'
+        env:
+          BITTER_PI_TARBALL: ${{ steps.package.outputs.path }}
         run: PI_CLI="$PWD/node_modules/.bin/pi" npm run e2e:jobs
+      - name: Verify npm updates and the packed SDK in a clean consumer
+        if: ${{ !cancelled() && steps.package.outcome == 'success' && runner.os != 'Windows' }}
+        timeout-minutes: 8
+        env:
+          BITTER_PI_TARBALL: ${{ steps.package.outputs.path }}
+        run: npm run test:pack
       - if: runner.os == 'Windows'
         run: npm run test:agents
 
   # Give the updater one stable result for all required checks.
   integration:
-    needs: [check, latest, platform, performance, scenarios, controls, slow-scenarios]
+    needs: [check, platform, performance, scenarios, controls, slow-scenarios]
     if: ${{ !cancelled() && github.event_name != 'schedule' }}
     runs-on: ubuntu-latest
     steps:
       - run: |
           test "${{ needs.check.result }}" = success
-          test "${{ needs.latest.result }}" = success
           test "${{ needs.platform.result }}" = success
           test "${{ needs.performance.result }}" = success
           test "${{ needs.scenarios.result }}" = success

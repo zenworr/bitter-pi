@@ -43,7 +43,11 @@ function capabilities(pi: ExtensionAPI, options: Options, child: boolean) {
   if (code) parts.push('Code Mode runs JavaScript in a sandbox. Scripts can call tools concurrently, filter results before returning them and store values across calls on this branch.');
   const work = [];
   if (has('agent_run')) work.push('Subagents are separate Pi sessions on the same filesystem. Each starts its own conversation. Sharing yours is off by default, independent of project instructions.');
-  if (has('job_run')) work.push(`Background jobs run ${code ? 'Bash commands or JavaScript programs' : 'Bash commands'}.`);
+  if (has('job_run')) {
+    const schema = tools.get('job_run')!.parameters as { properties: Record<string, unknown> };
+    if (schema.properties.command) work.push(`Background jobs run ${code ? 'Bash commands or JavaScript programs' : 'Bash commands'}.`);
+    else if (code) work.push('Background jobs run JavaScript programs.');
+  }
   if (work.length) parts.push(work.join(' ') + ' A launch returns an ID immediately, so you can keep working.');
 
   const coordination = [];

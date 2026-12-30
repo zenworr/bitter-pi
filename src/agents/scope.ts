@@ -1,21 +1,15 @@
 import {
   type AgentSession, type ExtensionAPI, type ResourceLoader, createExtensionRuntime, DefaultResourceLoader,
-  createCodemodeExtension, createMcpExtension, createToolSearchExtension, getAgentDir, parseArgs,
+  createCodemodeExtension, createMcpExtension, createToolSearchExtension,
 } from '@earendil-works/pi-coding-agent';
 import type { ChildOptions } from './types.ts';
 import { identity, prompt, scopedRules } from './prompt.ts';
-import { builtins } from './profiles.ts';
+import { resolveBuiltins, terminalSelection } from '../shared/execution.ts';
 import { onSessionClose } from '../shared/session-close.ts';
-import { childSettings } from '../shared/settings.ts';
+import { childResources } from '../shared/settings.ts';
 import { describe, introduction } from '../system/index.ts';
 
 const reserved = ['agent_run', 'processes', 'send', 'wait', 'stop'];
-
-// Pi's CLI patterns treat only * as special. Isolated handoffs have no tool registry.
-function matches(name: string, pattern: string) {
-  if (!pattern.includes('*')) return name === pattern;
-  return new RegExp(`^${pattern.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replaceAll('*', '.*')}$`).test(name);
-}
 
 // DefaultResourceLoader resolves packages even when all discovery is disabled.
 // An isolated child needs only its prompt and its own unbound extension runtime.
@@ -33,38 +27,16 @@ function isolatedLoader(systemPrompt: string): ResourceLoader {
 }
 
 export async function scope(o: ChildOptions, systemPrompt = prompt(o)) {
-  const { ctx, job: { profile, isolated }, resetHistory } = o;
-  const cli = parseArgs(process.argv.slice(2));
-  const agentDir = getAgentDir();
-  const disabled = isolated || profile.extensions === false || cli.noExtensions;
-  const settingsManager = childSettings(ctx.cwd, agentDir, ctx.isProjectTrusted(), disabled ? undefined : o.rootEvents);
-  const noSkills = isolated || profile.skills === false || cli.noSkills;
-  const disabledBuiltinExtensions = (cli.extensions ?? []).flatMap(entry =>
-    entry.startsWith('-builtin:') ? [entry.slice('-builtin:'.length)] : []);
-  if (cli.noMcp) disabledBuiltinExtensions.push('mcp');
+  const { ctx, inputs, job: { profile, isolated, builtins: requested }, resetHistory } = o;
+  const { loader, cli, disabled } = childResources(o, !inputs && ctx.isProjectTrusted(), !isolated && profile.extensions !== false);
+  const { agentDir, settingsManager } = loader;
+  const noSkills = !!inputs || profile.skills === false || cli.noSkills;
+  const skills = profile.skills === false ? undefined : inputs?.skills;
 
   // Exclude from Pi's registry, not just the initial declarations: late registrations,
   // tool search, Code Mode and ctx.executeTool must all respect the same vetoes.
-  const deny = new Set<string>();
-  const defaults = settingsManager.getSettings().defaultTools ?? [];
-  const noTools = cli.noTools ? 'all' as const : cli.noBuiltinTools ? 'builtin' as const : undefined;
-  const allowlist = cli.tools?.some(entry => /^[+-]/.test(entry)) ? undefined : cli.tools;
-  for (const entry of [...defaults, ...(cli.tools ?? [])]) {
-    if (entry.startsWith('-')) deny.add(entry.slice(1));
-    if (entry.startsWith('+')) deny.delete(entry.slice(1));
-  }
-  // A replacement --tools selection overrides matching default negatives, not explicit vetoes.
-  if (allowlist) for (const name of deny) {
-    if (allowlist.some(pattern => matches(name, pattern))) deny.delete(name);
-  }
-  for (const name of profile.disallowedTools ?? []) deny.add(name);
-  for (const name of cli.excludeTools ?? []) deny.add(name);
-  // --no-tools and --no-builtin-tools change the starting selection, not the final one.
-  function selected(name: string, off = cli.noTools) {
-    for (const pattern of deny) if (matches(name, pattern)) return false;
-    if (allowlist) return allowlist.some(pattern => matches(name, pattern));
-    return !off || cli.tools?.includes(`+${name}`);
-  }
+  const { deny, selected, noTools } = terminalSelection(cli, settingsManager.getSettings().defaultTools,
+    o.job.excludeTools);
   if (o.job.parentHistory && !selected('history')) {
     o.job.parentHistory = undefined;
     o.job.inheritContext = false;
@@ -72,9 +44,7 @@ export async function scope(o: ChildOptions, systemPrompt = prompt(o)) {
   const injected = isolated ? [] : o.customTools.map(tool => tool.name);
   if (!isolated && (o.job.parentHistory || injected.includes('agent_run'))) injected.push('history');
   for (const name of reserved) if (!injected.includes(name)) deny.add(name);
-  const requested = profile.tools ?? builtins;
-  for (const name of [...builtins, 'powershell'])
-    if (!requested.includes(name) || (cli.noBuiltinTools && !selected(name, true))) deny.add(name);
+  const { customTools, excludeTools } = resolveBuiltins(inputs, o.cwd, requested, [...deny]);
   const local = disabled ? [...requested, ...injected].filter(name => selected(name)) : undefined;
   if (local) systemPrompt = scopedRules(systemPrompt, o.parentTools, local);
 
@@ -104,15 +74,14 @@ export async function scope(o: ChildOptions, systemPrompt = prompt(o)) {
     });
   }
   const resourceLoader = isolated ? isolatedLoader(`${systemPrompt}\n\n${current}`) : new DefaultResourceLoader({
-    cwd: ctx.cwd, agentDir, settingsManager,
-    systemPrompt: '', systemPromptOverride: () => systemPrompt, appendSystemPrompt: [],
-    noContextFiles: true, noPromptTemplates: true, noThemes: true, noSkills,
-    skillsOverride: noSkills ? () => ({ skills: [], diagnostics: [] }) : undefined,
-    noExtensions: disabled, disabledBuiltinExtensions,
+    ...loader, systemPromptOverride: () => systemPrompt, noSkills,
+    skillsOverride: noSkills ? () => ({ skills: skills ? structuredClone([...skills]) : [], diagnostics: [] }) : undefined,
     extensionFactories: [
-      { name: 'codemode', builtin: true, replaceable: true, factory: createCodemodeExtension() },
-      { name: 'tool-search', builtin: true, replaceable: true, factory: createToolSearchExtension() },
-      { name: 'mcp', builtin: true, replaceable: true, factory: createMcpExtension() },
+      ...(inputs ? disabled ? [] : inputs.childExtensions : [
+        { name: 'codemode', builtin: true, replaceable: true, factory: createCodemodeExtension() },
+        { name: 'tool-search', builtin: true, replaceable: true, factory: createToolSearchExtension() },
+        { name: 'mcp', builtin: true, replaceable: true, factory: createMcpExtension() },
+      ]),
       { name: 'child-scope', hidden: true, factory: gate },
       { name: 'child-identity', hidden: true, factory: identify },
     ],
@@ -126,16 +95,27 @@ export async function scope(o: ChildOptions, systemPrompt = prompt(o)) {
     },
   });
   await resourceLoader.reload();
+  const [error] = resourceLoader.getExtensions().errors;
+  if (inputs && error) throw Error(`Could not load extension ${error.path} for this agent: ${error.error}`);
   // Parked child sessions must never spend tokens warming a cache. Don't use
   // the setter: that would persist this child-only limit to the user's settings.
   const warming = settingsManager.getCacheWarmingMode.bind(settingsManager);
   settingsManager.getCacheWarmingMode = () => warming() === 'off' ? 'off' : 'streaming';
+  // Preserve explicit opt-ins without declaring indirect operations. SDK
+  // built-ins arrive as custom definitions, so Pi won't enable opt-ins itself.
+  const modifiers = customTools.filter(t => t.defaultActive === false && o.job.activeTools.includes(t.name) &&
+    (!t.exposure || t.exposure === 'direct' || t.exposure === 'model-only')).map(t => `+${t.name}`);
+  if (inputs && !disabled && o.job.activeTools.includes('codemode')) modifiers.push('+codemode');
   return {
-    resourceLoader, settingsManager, excludeTools: [...deny],
-    noTools, tools: cli.tools ?? local,
+    agentDir, resourceLoader, settingsManager, excludeTools,
+    customTools: [...customTools, ...o.customTools],
+    // SDK definitions activate on registration according to their exposure. A
+    // positive list would promote indirect operations or hide them altogether.
+    noTools: inputs ? 'builtin' as const : noTools,
+    tools: inputs ? (modifiers.length ? modifiers : undefined) : cli.tools ?? local,
     bind(child: AgentSession) { session = child; },
     narrow(child: AgentSession) {
-      if (noTools || (disabled && !cli.tools)) return;
+      if (inputs || noTools || (disabled && !cli.tools)) return;
       const active = new Set(child.getActiveToolNames());
       // Only add requested built-ins, never reactivate an extension's hidden tools.
       const missing = requested.filter(name => {

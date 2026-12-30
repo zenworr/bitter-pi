@@ -6,7 +6,7 @@ Optional PI_CLI=/path/to/pi uses an installed Pi instead of the dev dependency.
 import fcntl, os, pty, re, select, signal, struct, subprocess, tempfile, termios, time
 from pathlib import Path
 
-from pi_fixture import jobs_cli
+from pi_fixture import JOBS_INDEX, jobs_cli
 
 ANSI = re.compile(rb"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[()][A-Z0-9]|\x1b[=>]")
 
@@ -83,7 +83,7 @@ export default (pi) => {
             until("No background jobs in this conversation branch", m)
             send(ESC, 0.4)
             # /reload picks up changed package code (no stale ESM cache).
-            src = home / "pkg/src/jobs/index.cjs"
+            src = home / "pkg" / JOBS_INDEX
             src.write_text(src.read_text().replace('View background jobs, read their output or stop them', 'Jobs RELOADED-MARKER'))
             m = command("/reload")
             until("TUI-READY:reload", m)

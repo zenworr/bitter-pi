@@ -1,9 +1,8 @@
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from '@earendil-works/pi-coding-agent';
 import { Type } from 'typebox';
 import { ours } from '../shared/loadout.ts';
-import { sessionCards } from '../shared/activity.ts';
+import { compactCard } from './cards.ts';
 import { onSessionClose } from '../shared/session-close.ts';
-const { compactCard } = sessionCards();
 
 // Only the model can request this boundary. A nested tool cannot terminate the
 // enclosing script, and termination is only honored for an entire tool batch.

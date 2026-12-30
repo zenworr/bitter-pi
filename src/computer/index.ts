@@ -1,27 +1,18 @@
-import { addAbortListener } from 'node:events';
 import { closeSync, existsSync, openSync, rmSync, writeFileSync } from 'node:fs';
-import { createConnection, type Socket } from 'node:net';
-import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { JsonValue } from '@earendil-works/pi-ai';
-import { DEFAULT_MAX_BYTES, type ExtensionAPI, type ExtensionContext } from '@earendil-works/pi-coding-agent';
+import { DEFAULT_MAX_BYTES, type ExtensionAPI, type ExtensionContext, type ExtensionFactory } from '@earendil-works/pi-coding-agent';
 import { Type } from 'typebox';
+import { connect, type Replies, terminalSocket } from '../shared/desktop-connection.ts';
 import { desktopRun } from '../shared/desktop-run.ts';
-import { privateDir } from '../shared/disk.cjs';
+import { privateDir } from '../shared/disk.ts';
 import { codeLoadout, ours } from '../shared/loadout.ts';
 import { monitorClient } from '../shared/monitor-client.ts';
 import { onSessionClose } from '../shared/session-close.ts';
 
-const runtime = process.platform === 'darwin'
-  ? join(homedir(), 'Library/Caches')
-  : process.env.XDG_RUNTIME_DIR || `/run/user/${process.getuid?.()}`;
 const reference = fileURLToPath(new URL('./reference/', import.meta.url));
-const schema = {
-  protocol: join(reference, 'protocol.md'),
-  accessibility: { 'at-spi2': join(reference, 'atspi'), ax: join(reference, 'ax.md') },
-  socket: process.env.BITTER_COMPUTER_SOCKET || `${runtime}/bitter-computer/control.sock`,
-};
+const defaultSocket = terminalSocket('computer');
 
 type Capture = { data: string; mimeType: string; view: JsonValue };
 type Reply = { id?: number; result?: JsonValue; error?: string | { message: string }; method?: string };
@@ -44,92 +35,7 @@ function failure(error: string | { message: string }) {
 const runEnded = 'The agent’s run ended. Requests may have taken effect.';
 const disconnected = 'Computer disconnected. Requests may have taken effect. The user may have disconnected this agent or switched access off.';
 
-class Connection {
-  private socket: Socket;
-  private onEvents: (lines: Buffer[]) => void;
-  private onLost: () => void;
-  private pending = new Map<number, PromiseWithResolvers<JsonValue>>();
-  private connected = false;
-  closed = false;
-
-  constructor(onEvents: (lines: Buffer[]) => void, onLost: () => void) {
-    this.onEvents = onEvents;
-    this.onLost = onLost;
-    this.socket = createConnection(schema.socket, () => { this.connected = true; });
-    void this.listen();
-  }
-
-  request(id: number, line: string) {
-    const reply = Promise.withResolvers<JsonValue>();
-    this.pending.set(id, reply);
-    this.socket.write(line);
-    return reply;
-  }
-
-  cancel(id: number, target: number) {
-    // No pending entry: ignore replies, including unknown-method errors from older helpers.
-    this.socket.write(JSON.stringify({ id, method: 'cancel', params: { id: target } }) + '\n');
-  }
-
-  forget(id: number) { this.pending.delete(id); }
-
-  close(reason: unknown) {
-    if (this.closed) return;
-    this.closed = true;
-    this.socket.destroy();
-    for (const reply of this.pending.values()) reply.reject(reason);
-    this.pending.clear();
-  }
-
-  private receive(data: Buffer) {
-    const events: Buffer[] = [];
-    try {
-      for (let start = 0, end; start < data.length; start = end) {
-        end = data.indexOf(10, start) + 1;
-        const line = data.subarray(start, end);
-        const { id, error, result, method }: Reply = JSON.parse(line.toString());
-        if (method) events.push(line);
-        else if (id == null) throw failure(error ?? 'Invalid reply');
-        else if (error) this.pending.get(id)?.reject(failure(error));
-        else this.pending.get(id)?.resolve(result ?? null);
-      }
-    } finally {
-      // Record complete events before callers resume, even if a later frame was invalid.
-      if (events.length) this.onEvents(events);
-    }
-  }
-
-  private async listen() {
-    const tail: Buffer[] = [];
-    try {
-      for await (const chunk of this.socket) {
-        if (this.closed) return;
-        const end = chunk.lastIndexOf(10) + 1;
-        if (end) {
-          const lines = chunk.subarray(0, end);
-          this.receive(tail.length ? Buffer.concat([...tail, lines]) : lines);
-          tail.length = 0;
-        }
-        if (end < chunk.length) tail.push(chunk.subarray(end));
-      }
-      throw Error(disconnected);
-    } catch (e) {
-      if (this.closed) return;
-      // A forwarded socket can accept a connection while access is off, then fail the write.
-      // Keep the original message for malformed replies and event file errors.
-      let reason = !this.connected
-        ? Error(`Can’t connect to Bitter Computer (${(e as NodeJS.ErrnoException).code}). On the desktop, open Bitter Computer and check that Desktop access is switched on. ` +
-          'If it isn’t installed, run /computer in Pi for setup steps. If Pi runs on another computer, check that bitter-pi connect is still running on the desktop.')
-        : this.socket.errored === e ? Error(`${disconnected} ${(e as Error).message}`) : e;
-      if (this.connected) {
-        try { this.onLost(); } catch (writeError) {
-          if (reason !== writeError) reason = Error(`${reason} ${writeError}`);
-        }
-      }
-      this.close(reason);
-    }
-  }
-}
+type Connection = ReturnType<typeof connect<JsonValue>>;
 
 // A reload loads this module again while setup keeps running, so the process holds the guard.
 const setupKey = Symbol.for('bitter-pi:computer:setup');
@@ -138,14 +44,13 @@ export default function computer(pi: ExtensionAPI) {
   // Setup can outlive the session that started it. Its UI must not be used after that.
   let session = new AbortController();
   onSessionClose(pi, () => {
-    offCheckpoint?.();
     session.abort();
     session = new AbortController();
   });
   pi.registerCommand('computer', {
     description: 'Install, open or uninstall Bitter Computer on this computer',
     async handler(args, ctx) {
-      if (!ctx.hasUI || ctx.mode !== 'tui') throw Error('On the desktop, run /computer in interactive Pi or npx --allow-git=root github:zenworr/bitter-pi computer in a terminal.');
+      if (!ctx.hasUI || ctx.mode !== 'tui') throw Error('On the desktop, run /computer in interactive Pi or run node bin/bitter-pi.mjs computer from the matching Bitter Pi package directory.');
       if (Reflect.get(process, setupKey)) {
         ctx.ui.notify('Bitter Computer setup is still running. Try the same command when it finishes.', 'info');
         return;
@@ -176,7 +81,20 @@ export default function computer(pi: ExtensionAPI) {
       await Promise.race([finished, building.promise]);
     },
   });
+  register(pi);
+}
 
+export function createComputer(socket: string): ExtensionFactory {
+  if (typeof socket !== 'string' || !socket.startsWith('/')) throw Error('Expected an absolute computer socket path');
+  return pi => register(pi, socket);
+}
+
+function register(pi: ExtensionAPI, path?: string) {
+  const schema = {
+    protocol: join(reference, 'protocol.md'),
+    accessibility: { 'at-spi2': join(reference, 'atspi'), ax: join(reference, 'ax.md') },
+    socket: path ?? defaultSocket,
+  };
   let shared: Connection | undefined, input: Connection | undefined;
   let dir: string | undefined, events: { fd: number; path: string; error?: Error } | undefined;
   let sequence = 0;
@@ -237,44 +155,65 @@ export default function computer(pi: ExtensionAPI) {
   const offCheckpoint = pi.events?.on?.('bitter-pi:before-checkpoint', signal => {
     if (signal && signal === lifetime.current.signal) releaseInput();
   });
+  onSessionClose(pi, () => { offCheckpoint?.(); });
 
-  function connect(method: string) {
-    // Closing the input connection cancels undelivered input and releases what it holds,
-    // so it must not carry reads or event subscriptions.
-    if (method === 'input') return input = new Connection(() => {}, () => {});
-    return shared = new Connection(lines => record(Buffer.concat(lines)), () => record('{"method":"disconnect"}\n'));
+  function receive(data: Buffer, pending: Replies<JsonValue>, keys: boolean) {
+    const events: Buffer[] = [];
+    try {
+      for (let start = 0, end; start < data.length; start = end) {
+        end = data.indexOf(10, start) + 1;
+        const line = data.subarray(start, end);
+        const { id, error, result, method }: Reply = JSON.parse(line.toString());
+        if (method) events.push(line);
+        else if (id == null) throw failure(error ?? 'Invalid reply');
+        else if (error) pending.get(id)?.reject(failure(error));
+        else pending.get(id)?.resolve(result ?? null);
+      }
+    } finally {
+      // Record complete events before callers resume, even if a later frame was invalid.
+      if (!keys && events.length) record(Buffer.concat(events));
+    }
   }
 
-  async function send(ctx: ExtensionContext, method: string, params: object | undefined, timeoutMs: number, signal?: AbortSignal) {
+  function open(method: string) {
+    // Input gets its own socket. Closing it releases held keys without ending observations.
+    const keys = method === 'input';
+    const connection = connect<JsonValue>(schema.socket, (data, pending) => receive(data, pending, keys), disconnected, (e, connected) => {
+      if (!connected) {
+        const code = (e as NodeJS.ErrnoException).code;
+        return path
+          ? Error(`Can’t connect to Bitter Computer at ${path} (${code}). On the desktop, check Desktop access in Bitter Computer.`, { cause: e })
+          : Error(`Can’t connect to Bitter Computer (${code}). On the desktop, open Bitter Computer and check that Desktop access is switched on. ` +
+            'If it isn’t installed, run /computer in Pi for setup steps. If Pi runs on another computer, check that bitter-pi connect is still running on the desktop.');
+      }
+      if (!keys) record('{"method":"disconnect"}\n');
+      return e;
+    });
+    if (keys) input = connection;
+    else shared = connection;
+    return connection;
+  }
+
+  function send(ctx: ExtensionContext, method: string, params: object | undefined, timeoutMs: number, signal?: AbortSignal) {
     const id = ++sequence;
     let target = method === 'input' ? input : shared;
     if (target?.closed) target = undefined;
     const run = lifetime.current;
     const client = target ? undefined : monitorClient(ctx, run.signal ?? run);
     const line = JSON.stringify({ id, method, params, client }) + '\n';
-    target ??= connect(method);
-    const reply = target.request(id, line);
-    const stop = (reason: unknown) => {
-      reply.reject(reason);
-      if (method === 'input') target.close(Error('Pi closed the agent’s mouse and keyboard connection. Some input may have been delivered or may still reach the desktop.'));
-      else if (!target.closed && (method === 'capture' || method === 'atspi.tree' || method === 'ax.tree')) target.cancel(++sequence, id);
+    const connection = target ?? open(method);
+    const release = 'Pi closed the agent’s mouse and keyboard connection. Some input may have been delivered or may still reach the desktop.';
+    const deadline = {
+      signal, timeoutMs, uncertainty: 'Requests may have taken effect.',
+      timeout: method === 'input' ? release : 'The request may still take effect.',
+      interrupt() {
+        if (method === 'input') connection.close(Error(release));
+        // Ignore responses, including unknown-method errors from older helpers.
+        else if (!connection.closed && (method === 'capture' || method === 'atspi.tree' || method === 'ax.tree'))
+          connection.socket.write(JSON.stringify({ id: ++sequence, method: 'cancel', params: { id } }) + '\n');
+      },
     };
-    const timer = timeoutMs ? setTimeout(() => stop(new DOMException(
-      `No reply within ${timeoutMs} ms. ` + (method === 'input'
-        ? 'Pi closed the agent’s mouse and keyboard connection. Some input may have been delivered or may still reach the desktop.'
-        : 'The request may still take effect.'), 'TimeoutError')), timeoutMs).unref() : undefined;
-    const abort = signal && addAbortListener(signal, () => {
-      const cause = signal.reason;
-      const message = cause instanceof Error ? cause.message : String(cause);
-      stop(Object.assign(Error(message + '. Requests may have taken effect.', { cause }), { name: 'AbortError' }));
-    });
-    try {
-      return await reply.promise;
-    } finally {
-      clearTimeout(timer);
-      abort?.[Symbol.dispose]();
-      target.forget(id);
-    }
+    return connection.request(id, line, deadline);
   }
 
   function save(name: string, data: string | Buffer, result = data.toString()) {

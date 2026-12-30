@@ -58,7 +58,7 @@ function inspect({ agent, systemPrompt, tools }: Request, t: Tools) {
   const nested = code ? ['store_keys', 'browser', 'computer'] : ['store_keys'];
   const direct = own.filter(name => !nested.includes(name));
   if (agent) {
-    const allowed = [...builtin, 'find', 'grep', 'ls', 'codemode', ...own], needed = [...provides.agents, ...loaded.includes('jobs') ? ['job_run'] : []];
+    const allowed = [...builtin, 'codemode', ...own], needed = [...builtin, ...provides.agents, ...loaded.includes('jobs') ? ['job_run'] : []];
     t.check(names.every(name => allowed.includes(name)) && needed.every(name => names.includes(name)), `${loaded}: a child received ${names}`);
     return;
   }

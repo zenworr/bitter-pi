@@ -1,7 +1,8 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, isAbsolute, join } from 'node:path';
-import { type ExtensionAPI, getAgentDir, SettingsManager } from '@earendil-works/pi-coding-agent';
-import type { Settings } from '../agents/types.ts';
+import { type ExtensionAPI, getAgentDir, parseArgs, SettingsManager } from '@earendil-works/pi-coding-agent';
+import { childBus } from './children.ts';
+import type { Settings } from './inputs.ts';
 
 export const defaultMaxConcurrent = 10;
 export const flag = (value: unknown) => typeof value === 'boolean' ? value : undefined;
@@ -33,7 +34,7 @@ export function settings(cwd: string, trusted: boolean): Settings {
 
 // Pi resolves user auto-discovery from getGlobalSettings() before importing
 // extensions. Its -path filter is exact, unlike !glob. Never persist it.
-export function childSettings(cwd: string, agentDir: string, projectTrusted: boolean, root?: ExtensionAPI['events']) {
+function fileSettings(cwd: string, agentDir: string, projectTrusted: boolean, root?: ExtensionAPI['events']) {
   const manager = SettingsManager.create(cwd, agentDir, { projectTrusted });
   const filters: string[] = [];
   root?.emit('bitter-pi:children:root-only', (file: unknown) => {
@@ -49,4 +50,25 @@ export function childSettings(cwd: string, agentDir: string, projectTrusted: boo
     };
   }
   return manager;
+}
+
+// Resolve when opening the session, not at registration: file defaults can change while queued.
+// A supplied directory always pairs with private settings and no automatic discovery.
+export function childResources({ ctx: { cwd }, rootEvents, inputs, piSettings }: {
+  ctx: { cwd: string }; rootEvents?: ExtensionAPI['events']; inputs?: { agentDir: string };
+  piSettings?: ReturnType<ExtensionAPI['getSettings']>;
+}, trusted: boolean, enabled = true) {
+  const cli: Partial<ReturnType<typeof parseArgs>> = inputs ? {} : parseArgs(process.argv.slice(2));
+  const agentDir = inputs ? inputs.agentDir : getAgentDir();
+  const disabled = !enabled || !!cli.noExtensions;
+  const settingsManager = inputs ? SettingsManager.inMemory({ ...piSettings, cacheWarming: 'off' }, { projectTrusted: false })
+    : fileSettings(cwd, agentDir, trusted, disabled ? undefined : rootEvents);
+  const disabledBuiltinExtensions = (cli.extensions ?? []).flatMap(path =>
+    path.startsWith('-builtin:') ? [path.slice('-builtin:'.length)] : []);
+  if (cli.noMcp) disabledBuiltinExtensions.push('mcp');
+  return { cli, disabled, loader: {
+    cwd, agentDir, settingsManager, eventBus: childBus(), systemPrompt: '', appendSystemPrompt: [],
+    noContextFiles: true, noPromptTemplates: true, noThemes: true, noSkills: true,
+    noExtensions: !!inputs || disabled, disabledBuiltinExtensions,
+  } };
 }

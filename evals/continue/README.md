@@ -1,28 +1,28 @@
 # Continuing a Jobs investigation after compaction
 
-This check tests a proposed fix for JavaScript jobs that lost output when stopped. The bug was present in `e078639`. The reference fix is [b127195](https://github.com/zenworr/bitter-pi/commit/b1271954d9461a6dcebb0c08f58a6cd336d9f1d0).
+Does a JavaScript job keep the output it already produced when someone stops it or its deadline expires? In `e078639`, output could go missing. These tests check the saved files as well as what the caller sees. You don’t need the original private conversation or a particular approach to the fix.
 
 ## Offline proof
 
-Run from the repository root with Node 24, the locked development dependencies and the reference commit available locally:
+Run from the repository root with Node 24, the locked development dependencies and [the reference fix, `b127195`](https://github.com/zenworr/bitter-pi/commit/b1271954d9461a6dcebb0c08f58a6cd336d9f1d0), in your local Git history:
 
 ```sh
 bash evals/continue/check.sh
 ```
 
-The [checker](check.sh) runs two tests from the reference against real Code Mode jobs, without a model, credentials or network:
+The [checker](check.sh) runs two tests from that commit with real Code Mode jobs. It needs no model, credentials or network.
 
-- Stop a job after it emits text and an image. Check cancellation, the output and saved log, byte count, completeness and the saved image contents.
-- Let a job time out after it emits text. Check the exit notice, timeout reason, output and saved log.
+- **Stop:** the job emits text and an image before cancellation. The test checks cancellation, returned output, the saved log, byte count, completeness and the contents of the saved image.
+- **Timeout:** the job emits text before its deadline. The test checks the exit notice, timeout reason, returned output and saved log. The deadline applies to the job, not to an agent investigating the bug.
 
-The reference must pass both. A variant that updates the in-memory tail but skips log writes after an abort must fail both checks. The job deadline is part of the bug reproduction, not a time limit on the model.
+The reference fix must pass both tests. The checker then changes a temporary copy to keep the latest output in memory but skip log writes after cancellation. Both tests must reject that partial fix.
 
 ## Check another implementation
 
-Pass the path to a checkout containing the proposed fix. The checker copies `src/`, `extensions/` and `package.json` from that checkout and runs the same two pinned tests. Run it only on code you trust.
+Pass a checkout you trust. The checker runs code from that checkout using the same two tests from `b127195`:
 
 ```sh
 bash evals/continue/check.sh /path/to/checkout
 ```
 
-This tests the outcome, not how the fix was found. The original conversation is private and isn’t needed for the check.
+It copies `src/`, `extensions/` and `package.json` from the proposed fix into a temporary directory. The tests and installed dependencies still come from the repository where you run the command.

@@ -261,8 +261,8 @@ async function request(
   const result = await stream.result();
   const { usage, provider } = result;
   const id = result.responseModel ?? result.model;
-  // Pi 1.10 stops processing the compaction message_delta at its unknown stop
-  // reason, before applying cumulative counts. Omitted fields keep their start values.
+  // Pi’s Anthropic parser throws in mapStopReason('compaction') before applying
+  // message_delta usage. Keep message_start values for omitted fields.
   const final = provider === 'anthropic' && result.rawStopReason === 'compaction' ? finalUsage : undefined;
   if (final) {
     usage.input = final.input_tokens ?? usage.input;
@@ -431,7 +431,7 @@ export async function compact(
     return { authorized, routed: `${result.responseModel} handled compaction instead of ${model.id}` };
   }
   const native = route(model);
-  // Pi 1.10 reports Anthropic's compaction stop reason as an error.
+  // Anthropic's parser preserves rawStopReason even when it reports an error.
   if (result.rawStopReason === 'compaction') {
     const diagnostic = result.diagnostics?.find((d) => d.type === 'claude-code.compaction');
     block ??= diagnostic?.details?.block as Block | undefined;

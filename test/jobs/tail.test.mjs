@@ -4,8 +4,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import '../../extensions/jobs.ts';
-import { appendTail, readOutput, TAIL_BYTES } from '../../src/jobs/output.cjs';
+import { appendTail, readOutput, TAIL_BYTES } from '../../src/jobs/output.ts';
 
 const job = () => ({ bytes: 0, tail: Buffer.alloc(0), incomplete: false });
 

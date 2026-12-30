@@ -1,7 +1,7 @@
 import { DEFAULT_MAX_BYTES, type CodemodeStoreEntryData, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { onSessionClose } from "../src/shared/session-close.ts";
-import { snapshots } from "../src/shared/snapshots.cjs";
+import { snapshots } from "../src/shared/snapshots.ts";
 
 export default function (pi: ExtensionAPI) {
   const files = snapshots('store');

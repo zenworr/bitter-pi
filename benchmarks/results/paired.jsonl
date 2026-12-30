@@ -1,0 +1,12 @@
+{"pair":1,"heat":"cold","first":"baseline","baseline":800.76,"compiled":496.06,"deltaMs":-304.7}
+{"pair":1,"heat":"warm","first":"baseline","baseline":328.55,"compiled":319.03,"deltaMs":-9.52}
+{"pair":2,"heat":"cold","first":"compiled","compiled":494.15,"baseline":796.66,"deltaMs":-302.51}
+{"pair":2,"heat":"warm","first":"compiled","compiled":318.52,"baseline":328.53,"deltaMs":-10.01}
+{"pair":3,"heat":"cold","first":"baseline","baseline":800.43,"compiled":494.81,"deltaMs":-305.62}
+{"pair":3,"heat":"warm","first":"baseline","baseline":319.91,"compiled":315.75,"deltaMs":-4.16}
+{"pair":4,"heat":"cold","first":"compiled","compiled":494.97,"baseline":802.01,"deltaMs":-307.04}
+{"pair":4,"heat":"warm","first":"compiled","compiled":319.95,"baseline":325.14,"deltaMs":-5.19}
+{"pair":5,"heat":"cold","first":"baseline","baseline":798.93,"compiled":493.22,"deltaMs":-305.71}
+{"pair":5,"heat":"warm","first":"baseline","baseline":323.34,"compiled":317.39,"deltaMs":-5.95}
+{"pair":6,"heat":"cold","first":"compiled","compiled":490.08,"baseline":794.36,"deltaMs":-304.28}
+{"pair":6,"heat":"warm","first":"compiled","compiled":318.43,"baseline":321.32,"deltaMs":-2.89}

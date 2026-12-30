@@ -1,12 +1,11 @@
-import { createRequire } from 'node:module';
-import { inChild } from '../../src/shared/children.ts';
+import { childBus } from '../../src/shared/children.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, statSync } from 'node:fs';
 import { cleanupSessionResources } from '@earendil-works/pi-ai';
 import { setup } from './harness.mjs';
 import { listing } from '../shared/listing.mjs';
-import { CHANGED, REQUEST } from '../../src/jobs/status.cjs';
+import { CHANGED, REQUEST } from '../../src/jobs/status.ts';
 
 for (const onMount of [true, false]) test('widget failure cannot destroy jobs or prevent cleanup: mount=' + onMount, async t => {
   let called = false;
@@ -102,19 +101,13 @@ test('private snapshots expire together at settlement without affecting logs, br
   await assert.rejects(f.call('processes', {}, f.cwd, AbortSignal.abort()), /abort/i);
 });
 
-test('child loads leave the root graph alone, without preventing a later root or reload', async () => {
-  const load = createRequire(import.meta.url);
-  const graph = () => load('../../src/jobs/index.cjs');
-  const first = graph();
-  const { default: child } = await inChild(() => import('../../extensions/jobs.ts?child'));
-  inChild(() => child({}));
-  assert.equal(graph(), first);
+test('a child load does not install Jobs or prevent a later root or reload', async () => {
+  const { default: child } = await import('../../extensions/jobs.ts?child');
+  child({ events: childBus() });
   const tools = [];
-  const pi = { on() {}, events: { on() {} }, registerCommand() {}, registerTool(t) { tools.push(t); } };
+  const pi = { on() {}, events: { on() {}, emit() {} }, registerCommand() {}, registerTool(t) { tools.push(t); } };
   child(pi);
-  assert.equal(tools[0].name, 'job_run');
-  const second = graph();
-  assert.notEqual(second, first);
-  await import('../../extensions/jobs.ts?reload');
-  assert.notEqual(graph(), second);
+  const { default: reload } = await import('../../extensions/jobs.ts?reload');
+  reload(pi);
+  assert.deepEqual(tools.map(t => t.name), ['job_run', 'job_run']);
 });
