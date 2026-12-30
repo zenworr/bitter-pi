@@ -2,7 +2,7 @@
 
 Add Bitter Pi tools to an existing Pi `AgentSession` by passing extension factories to its resource loader. Your application chooses the model, tools and data for each conversation. Pi runs the conversation. Bitter Pi manages the agents and jobs it starts. You don’t need a terminal, subprocess or second agent loop.
 
-Start with [one tool](#one-conversation-no-coding-tools), [add workers and background jobs](#agents-and-jobs) or [connect an archive, browser or desktop](#other-extensions). For interactive Pi, [install the terminal extensions](../README.md#installation) instead.
+Start with [one tool](#one-conversation-no-coding-tools), [add workers and background jobs](#agents-and-jobs) or [connect an archive, browser or desktop](#other-extensions). For the Pi CLI, [install the npm package with `pi install`](../README.md#pi-cli).
 
 ## Install
 
@@ -24,7 +24,7 @@ mkdir -p artifacts
 npm run pack:release -- --pack-destination artifacts
 ```
 
-Replace `bitter-pi` in the install command with the path to the resulting `.tgz`. For terminal use, [extract and install that tarball](../README.md#installation). Don’t use plain `npm pack` or install the Git checkout as a Node dependency: Node won’t load the TypeScript entries from `node_modules`.
+Replace `bitter-pi` in the install command with the path to the resulting `.tgz`. For terminal use, [extract and install that tarball](setup.md#installing-from-a-checkout). Don’t use plain `npm pack` or install the Git checkout as a Node dependency: Node won’t load the TypeScript entries from `node_modules`.
 
 ## One conversation, no coding tools
 

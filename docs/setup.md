@@ -1,8 +1,31 @@
 # Setup and maintenance
 
-[Install Bitter Pi in the terminal](../README.md#installation) or [use it in a Node application](sdk.md). In the terminal you can [choose extensions](#loading-selected-extensions), [enable JavaScript](#enabling-code-mode) and [connect a browser or desktop](#desktop-setup) independently.
+[Install Bitter Pi in the Pi CLI](../README.md#pi-cli) or [use the Pi SDK](sdk.md). In the Pi CLI you can [choose extensions](#loading-selected-extensions), [enable JavaScript](#enabling-code-mode) and [connect a browser or desktop](#desktop-setup) independently.
 
 Already installed? [Update in place](#updating), [switch from Git to npm](#switching-from-git) or [remove Bitter Pi](#removing).
+
+## Trying Bitter Pi without installing it
+
+```sh
+pi -e npm:bitter-pi
+```
+
+Subagents and JavaScript jobs load extensions from the Pi CLI settings. They don’t inherit `-e`. If a session uses [encrypted checkpoints](context.md#switching-models), load Checkpoints again when you reopen it.
+
+## Installing from a checkout
+
+From the repository root, build the npm package and extract it to a new directory:
+
+```sh
+npm ci --ignore-scripts
+out=$(mktemp -d)
+npm run pack:release -- --pack-destination "$out"
+mkdir "$HOME/bitter-pi-local"
+tar -xzf "$out"/*.tgz -C "$HOME/bitter-pi-local" --strip-components=1
+pi install "$HOME/bitter-pi-local"
+```
+
+The Pi CLI loads that directory in place. Keep it until you remove the package. For the Pi SDK, [install the tarball in your application](sdk.md#install) instead.
 
 ## Loading selected extensions
 
@@ -66,13 +89,13 @@ After Browser setup, [load the extension](browser.md#installing-bitter-browser).
 
 Use `npx bitter-pi@VERSION` followed by `computer`, `browser` or `connect`. If `bitter-pi` is on your `PATH`, you can run it directly. Add `--help` after a command to see its options.
 
-For a local build, copy the [extracted package](../README.md#installation) to the desktop or use a matching source checkout. In that directory, run `node bin/bitter-pi.mjs computer` or `node bin/bitter-pi.mjs browser`.
+For a local build, copy the [extracted package](#installing-from-a-checkout) to the desktop or use a matching source checkout. In that directory, run `node bin/bitter-pi.mjs computer` or `node bin/bitter-pi.mjs browser`.
 
 ## Switching from Git
 
 **Keep only one copy enabled.** Pi treats Git, local directories and npm as different sources. Updating a Git install keeps you on Git. Running `pi install npm:bitter-pi` alongside it can load the same tools twice.
 
-1. Let agents and jobs finish, save any logs you need and quit Pi. Update Pi to the latest stable release. If you want a local build instead of npm, [build and extract it](../README.md#installation) before you remove anything.
+1. Let agents and jobs finish, save any logs you need and quit Pi. Update Pi to the latest stable release. If you want a local build instead of npm, [build and extract it](#installing-from-a-checkout) before you remove anything.
 2. Run `pi list` and note the source and whether you installed it for one project. For a project, add `--local` to the `pi remove` and `pi install` commands below.
 3. Save the Bitter Pi entries and extension filters in `~/.pi/agent/settings.json` and any project `.pi/settings.json`. To go back to this exact revision later, run `git -C /path/from/pi-list rev-parse HEAD` and save the commit ID.
 4. Remove the source shown by `pi list`, for example `pi remove git:github.com/zenworr/bitter-pi`. Remove any separate extension paths or `-e` flags in launch scripts that point to the old copy.
@@ -136,7 +159,7 @@ Check [agent profiles](#upgrading-agent-profiles) first. Coming from [2.x](#upgr
 2. Update that source. Keep separate checkouts on the same version.
    - **npm:** Run `pi update npm:bitter-pi`. Pi checks unpinned installs for updates. An exact version stays pinned.
    - **Git:** To stay on Git, run `pi update` **with the source**, for example `pi update git:github.com/zenworr/bitter-pi` for an unpinned install. To use the compiled package, [switch sources](#switching-from-git) instead.
-   - **Local build:** [Build and extract](../README.md#installation) into a fresh directory, then change the Bitter Pi `source` in settings to that path. Pi doesn’t update local directories.
+   - **Local build:** [Build and extract](#installing-from-a-checkout) into a fresh directory, then change the Bitter Pi `source` in settings to that path. Pi doesn’t update local directories.
 3. Restart Pi. Don’t use `/reload` to switch versions.
 4. Update the helpers you use on the desktop:
    - **[Bitter Computer](computer.md#updating-and-removing):** Choose **Quit** in the app, then run `/computer` in Pi on the desktop.
