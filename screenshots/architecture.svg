@@ -1,0 +1,115 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="546" viewBox="0 0 640 546" role="img" aria-labelledby="title desc">
+  <title id="title">Two ways to use Bitter Pi</title>
+  <desc id="desc">The Pi terminal and embedded apps using Pi’s Node.js SDK can each load any of ten extensions: Agents, Jobs, History, Archive, Session, Checkpoints, Store, System, Browser and Computer. Pi provides the runtime. Bitter Pi adds no second agent loop.</desc>
+  <style>
+    text { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Arial, sans-serif; font-size: 23px; fill: #0c332a }
+    .heading { font-size: 26px; font-weight: 700; letter-spacing: -.5px }
+    .note { font-size: 21px; fill: #315a51 }
+    .host { fill: #f3f8f6; stroke: #b7cec7; stroke-width: 1.5 }
+    .line { fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round }
+    .wire { stroke: #40846f; stroke-width: 3 }
+    .icon { stroke: #12644e }
+    .extensions text { fill: #faf9ea; font-weight: 600 }
+    .extensions .line { stroke: #bafb81 }
+    @media (prefers-color-scheme: dark) {
+      .host { fill: #172826; stroke: #42625a }
+      .hosts text { fill: #f3f8f6 }
+      .hosts .note { fill: #bfd4cf }
+      .icon, .wire { stroke: #87cdb2 }
+    }
+  </style>
+
+  <!-- Two hosts, one set of extensions. -->
+  <path class="line wire" d="M155 84v8q0 10 10 10h310q10 0 10-10v-8M320 102v20m-7-7 7 7 7-7M320 423v32m-7-7 7 7 7-7"/>
+  <g class="hosts">
+    <rect class="host" x="1" y="1" width="309" height="83" rx="16"/>
+    <rect class="host" x="330" y="1" width="309" height="83" rx="16"/>
+    <g class="line icon" transform="translate(27 25) scale(1.5)">
+      <rect x="1" y="3" width="23" height="18" rx="3"/>
+      <path d="m6 8 4 4-4 4m7 0h5"/>
+    </g>
+    <text class="heading" x="83" y="37">Pi terminal</text>
+    <text class="note" x="83" y="64">Local settings</text>
+    <path class="line icon" transform="translate(353 25) scale(1.5)" d="m6 6-6 6 6 6m14-12 6 6-6 6M16 2l-6 20"/>
+    <text class="heading" x="410" y="37">Embedded apps</text>
+    <text class="note" x="410" y="64">Pi’s Node.js SDK</text>
+  </g>
+
+  <rect x="1" y="128" width="638" height="295" rx="18" fill="#0c332a" stroke="#35715c" stroke-width="1.5"/>
+  <!-- Lemon from the Bitter Pi wordmark. -->
+  <g transform="translate(62 165) scale(.58)">
+  <path d="M-40 -9C-24 -26 -7 -28 12 -28 C25 -28 36 -21 38 -12 Q40 -8 46 -7 Q51 -6 48 0 C36 19 20 29 -6 29 C-25 29 -32 23 -35 15 L-49 15 L-43 7 H-27 Q-22 7 -20 2 H-56 L-51 -5 H-31Q-28 -5 -25 -9Z" fill="#ffdf35"/>
+  <path d="M3 -32Q-5 -47 -33 -43Q-23 -29 3 -32" fill="#bafb81"/>
+  <g transform="translate(14 -1) skewX(-15)">
+  <rect x="-13.3" y="-9" width="5.2" height="11.8" rx="0.65" fill="#0c332a"/>
+  <rect x="8.1" y="-9" width="5.2" height="11.8" rx="0.65" fill="#0c332a"/>
+  <path d="M-9 6L-3 9H1L9 5V10L2 14H-4L-9 11Z" fill="#0c332a"/>
+  <rect x="-25.5" y="5.4" width="11" height="5.2" rx="0" fill="#ff593f"/>
+  </g>
+  </g>
+  <text class="heading" x="106" y="170" style="fill:#ffdf35;font-size:30px">Bitter Pi</text>
+  <text x="605" y="169" text-anchor="end" style="fill:#e2f6d8">10 independent extensions</text>
+  <path stroke="#427263" d="M32 191h576M320 209v195"/>
+  <g class="extensions">
+    <g transform="translate(50 209)">
+      <g class="line">
+        <circle cx="9" cy="7" r="4"/>
+        <path d="M1 22v-2a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v2M17 3a4 4 0 0 1 0 8m2 4q5 1 5 7"/>
+      </g>
+      <text x="44" y="20">Agents</text>
+    </g>
+    <g transform="translate(360 209)">
+      <path class="line" d="M3 5h4m-6 7h5m-3 7h4M9 10a7 7 0 1 1 0 4m7-5v4l3 1"/>
+      <text x="44" y="20">Jobs</text>
+    </g>
+    <g transform="translate(50 252)">
+      <path class="line" d="M2 4v6h6M2 10a10 10 0 1 1 2 9m9-12v6l4 2"/>
+      <text x="44" y="20">History</text>
+    </g>
+    <g transform="translate(360 252)">
+      <g class="line">
+        <rect x="1" y="3" width="22" height="5" rx="1"/>
+        <path d="M3 8v11q0 2 2 2h14q2 0 2-2V8m-12 5h6"/>
+      </g>
+      <text x="44" y="20">Archive</text>
+    </g>
+    <g transform="translate(50 295)">
+      <path class="line" d="M2 6q0-3 3-3h14q3 0 3 3v9q0 3-3 3H9l-7 4Zm4 5h3l2-4 3 7 2-3h2"/>
+      <text x="44" y="20">Session</text>
+    </g>
+    <g transform="translate(360 295)">
+      <path class="line" d="M4 22V5q0-3 3-3h10q3 0 3 3v17l-8-5Zm5-13 2 2 4-4"/>
+      <text x="44" y="20">Checkpoints</text>
+    </g>
+    <g transform="translate(50 338)">
+      <g class="line">
+        <ellipse cx="12" cy="5.5" rx="9" ry="3.5"/>
+        <path d="M3 6v13a9 3.5 0 0 0 18 0V6M3 12a9 3.5 0 0 0 18 0"/>
+      </g>
+      <text x="44" y="20">Store</text>
+    </g>
+    <g transform="translate(360 338)">
+      <path class="line" d="M2 5h20M2 12h20M2 19h20M7 2v6m12 1v6M5 16v6"/>
+      <text x="44" y="20">System</text>
+    </g>
+    <g transform="translate(50 381)">
+      <g class="line">
+        <rect x="1" y="3" width="22" height="18" rx="3"/>
+        <path d="M1 9h22M5 6h.1M9 6h.1"/>
+      </g>
+      <text x="44" y="20">Browser</text>
+    </g>
+    <g transform="translate(360 381)">
+      <g class="line">
+        <rect x="1" y="2" width="22" height="15" rx="2"/>
+        <path d="M12 17v5m-5 0h10"/>
+      </g>
+      <text x="44" y="20">Computer</text>
+    </g>
+  </g>
+
+  <rect x="1" y="461" width="638" height="84" rx="16" fill="#dbf8c5" stroke="#98ca89" stroke-width="1.5"/>
+  <path class="line" stroke="#12644e" transform="translate(39 483) scale(1.65)" d="M22 4v6h-6m6 0A10 10 0 0 0 3 7m-1 13v-6h6m-6 0a10 10 0 0 0 19 3"/>
+  <text class="heading" x="104" y="498">Pi runs the agent loop</text>
+  <text class="note" x="104" y="526">Sessions · Model calls · Tools · Compaction</text>
+</svg>

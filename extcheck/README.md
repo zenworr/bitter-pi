@@ -17,7 +17,7 @@ mkdir "$work/bitter-pi"
 git archive HEAD | tar -x -C "$work/bitter-pi"
 cd "$work"
 git clone https://github.com/zenworr/pi-extcheck.git
-git -C pi-extcheck checkout 179ee2924c3483ec7abaaa557ac6759b9972b3e7 # SDK and terminal drivers
+git -C pi-extcheck checkout c506db9375eeea20084345c074b92aaf3bbdb018 # v0.3.0
 cp bitter-pi/package.json bitter-pi/package-lock.json .
 npm ci --ignore-scripts
 export PATH="$PWD/pi-extcheck:$PWD/node_modules/.bin:$PATH"
@@ -236,8 +236,12 @@ pi-extcheck ../compiled --pi "$PI_CLI" --prove
 
 ## In CI
 
-Pull requests and pushes to `main` run the standard check, the regular terminal and [SDK scenarios](sdk/README.md) with `--prove`, and all controls.
+Implementation changes run the standard package check, all regular terminal scenarios and all [SDK scenarios](sdk/README.md) against the compiled release. Eight runners share the terminal scenarios. Each runs one scenario at a time so they don’t compete for resources during measurements.
 
-The scenarios load the compiled release. The controls deliberately break the source, where each edit has a stable target. Two runners split the control groups (`--part long` and `--part rest`); each runs its checks serially.
+CI checks that every mutation still applies to the source. Change a regular scenario or its control and CI also runs that scenario’s `--prove` checks and its regression controls. SDK scenarios always run with `--prove`.
 
-Daily and manual runs also check each slow scenario on its own runner, without `--prove`. A failure in one doesn’t cancel the others. An inconclusive check fails CI. Mark a scenario `slow: true` to put it in the daily and manual group. CI pins the checker’s revision in [`action.yml`](../.github/actions/pi-extcheck/action.yml).
+Daily and full manual checks run all regular proofs and controls. One failure doesn’t cancel other scenarios. An inconclusive check fails CI.
+
+Mark a scenario `slow: true` to run it only on the [dedicated benchmark host](../benchmarks/README.md#release-qualification), without `--prove`. Even a direct edit to a slow scenario doesn’t launch it on GitHub. Run it on the benchmark host when editing it and run the entire group before publication.
+
+See the [selection rules](../.github/ci.mjs), [runner groups](shard.mjs) and [pinned checker revision](../.github/actions/pi-extcheck/action.yml).

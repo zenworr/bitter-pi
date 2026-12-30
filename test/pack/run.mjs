@@ -46,7 +46,14 @@ try {
     env: { ...env, BITTER_PI_TARBALL: join(cwd, archive) }, stdio: 'inherit',
   });
   cpSync('test/pack/consumer.mts', join(cwd, 'consumer.mts'));
-  run('node', resolve('node_modules/typescript/bin/tsc'), '--strict', '--module', 'NodeNext', '--target', 'ES2024', 'consumer.mts');
+  const examples = [...readFileSync('docs/sdk.md', 'utf8').matchAll(/^```ts\n([\s\S]*?)^```/gm)];
+  assert.ok(examples.length, 'Expected TypeScript examples in docs/sdk.md');
+  const files = examples.map(([, code], i) => {
+    const file = `example-${i}.mts`;
+    writeFileSync(join(cwd, file), code);
+    return file;
+  });
+  run('node', resolve('node_modules/typescript/bin/tsc'), '--strict', '--module', 'NodeNext', '--target', 'ES2024', 'consumer.mts', ...files);
   run('node', '--no-experimental-strip-types', 'consumer.mjs');
   for (const path of ['test/sdk', 'test/shared/listing.mjs', 'test/computer/devices.mjs',
     'test/computer/scoped.test.mjs', 'test/archive/scoped.test.mjs']) {

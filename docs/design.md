@@ -12,7 +12,9 @@ Bitter Pi is designed for frontier models that can plan and adjust as they work.
 
 ## One set of extensions
 
-In the terminal and in an [application embedding Pi](sdk.md), Pi runs the conversation, calls tools and saves the session. The terminal discovers profiles, settings and local resources. An application can supply its own. Both can load just the extensions they need.
+The Pi terminal and [applications using Pi’s Node.js SDK](sdk.md) load the same extension code. The terminal discovers local settings, profiles and resources. An application passes extension factories to Pi’s resource loader and supplies the inputs each extension needs. For example, it can load Jobs without defining any agent profiles.
+
+Pi owns the agent loop in both cases. It calls the model, dispatches tools, manages the conversation and handles compaction. Bitter Pi coordinates the work it starts, while the host decides which requests to accept and what each conversation can access.
 
 [Agents](agents.md) runs separate Pi conversations you can resume. [Jobs](jobs.md) runs shell commands and JavaScript programs. Either provides the same [coordination tools](coordination.md). On Unix, the terminal extensions open a private [session socket](coordination.md#session-socket) for messages even before you launch any work.
 

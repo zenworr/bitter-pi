@@ -1,12 +1,22 @@
 name: CI
+run-name: ${{ github.event_name == 'workflow_dispatch' && !inputs.latest && 'Full hosted checks' || github.event.pull_request.title || github.event.head_commit.message || 'CI' }}
 
 on:
   push:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      latest:
+        description: Test only the latest change instead of running all hosted checks
+        type: boolean
+        default: false
   schedule:
     - cron: '43 5 * * *'
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -15,46 +25,106 @@ env:
   PI_OFFLINE: '1'
 
 jobs:
+  plan:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      jobs: ${{ steps.select.outputs.jobs }}
+      mode: ${{ steps.select.outputs.mode }}
+      changed: ${{ steps.select.outputs.changed }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24
+      - run: python3 .github/links.py
+      - run: node .github/ci.test.mjs && node extcheck/controls.mjs --check
+      - name: Look for successful manual hosted checks of this exact commit today
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          since=$(date -u -d '24 hours ago' +%FT%TZ)
+          url="repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&event=workflow_dispatch&status=success"
+          if run=$(gh api "$url" --jq ".workflow_runs[] | select(.display_title == \"Full hosted checks\" and .created_at >= \"$since\") | .html_url") && [ -n "$run" ]; then
+            echo "Already checked: $run" >> "$GITHUB_STEP_SUMMARY"
+            echo QUALIFIED=true >> "$GITHUB_ENV"
+          fi
+      - name: Select checks
+        id: select
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before || (inputs.latest && 'HEAD^') || '' }}
+        run: node .github/ci.mjs
+
   check:
+    needs: plan
+    if: fromJSON(needs.plan.outputs.jobs).check
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: ${{ fromJSON(needs.plan.outputs.jobs).check }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 2 # Include the PR base's published benchmarks.
+          fetch-depth: 2
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: 24
-      - run: npm ci --ignore-scripts
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - if: matrix.suite != 'smoke'
+        run: npm run test:${{ matrix.suite }}
       - name: Compare initial context with Code Mode on and off
+        if: matrix.suite == 'smoke'
         shell: bash
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
         run: node benchmarks/prefix-summary.mjs "$BASE" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Check the lockfile targets the latest stable Pi
+        if: matrix.suite == 'smoke'
         run: |
           installed=$(node -p "require('./node_modules/@earendil-works/pi-coding-agent/package.json').version")
           latest=$(npm view @earendil-works/pi-coding-agent@latest version)
           echo "Installed Pi $installed; latest stable Pi $latest"
           test "$installed" = "$latest"
-      - run: npm run check
+      - run: npm run typecheck && npm run eval
+        if: matrix.suite == 'smoke'
       - run: npm run e2e:jobs
-        if: github.event_name == 'schedule'
+        if: matrix.suite == 'core' && github.event_name == 'schedule'
         timeout-minutes: 6
       - run: node --test test/shared/connect-live.mjs
+        if: matrix.suite == 'smoke'
         timeout-minutes: 2
       - run: python3 -W error test/browser/host.py
+        if: matrix.suite == 'smoke'
         timeout-minutes: 2
       - name: Browser helper on Python 3.9.6
+        if: matrix.suite == 'smoke'
         timeout-minutes: 2
         run: docker run --rm -v "$PWD:/repo:ro" -w /repo python:3.9.6-slim python -W error test/browser/host.py
       - run: npm run bench
+        if: matrix.suite == 'smoke'
       - run: node benchmarks/work.mjs --smoke
+        if: matrix.suite == 'smoke'
       - run: node benchmarks/browser.mjs --smoke
+        if: matrix.suite == 'smoke'
       - run: node benchmarks/delegate.mjs
+        if: matrix.suite == 'smoke'
 
   performance:
+    needs: plan
+    if: fromJSON(needs.plan.outputs.jobs).performance
+    strategy:
+      fail-fast: false
+      matrix:
+        size: ${{ fromJSON(needs.plan.outputs.jobs).performance }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -64,73 +134,27 @@ jobs:
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: 24
-      - run: npm ci --ignore-scripts
-      - name: Check terminal budget decisions
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - if: matrix.size == 'normal'
         run: python3 -B benchmarks/processes/test_terminal.py
-      - name: Compare against stock Pi and stress the full suite
+      - name: Check terminal budgets
+        env:
+          SIZE: ${{ matrix.size }}
         run: |
-          command -v rg || { sudo apt-get update && sudo apt-get install -y ripgrep; }
+          bash .github/ripgrep.sh
           ulimit -Sn 16384
           export TMPDIR="$RUNNER_TEMP"
-          npm run bench:terminal -- compare --heap-mib 8192 --check
-          npm run bench:terminal -- stress --check
-          node benchmarks/prefix.mjs --stress
-          node benchmarks/browser.mjs
+          npm run bench:terminal -- compare --size "$SIZE" --heap-mib 8192 --check
 
-  scenarios:
-    # Newer hosted images deny the user namespaces that pi-extcheck needs. This one retires on
-    # 17 April 2027: https://github.com/actions/runner-images/issues/14254
-    runs-on: ubuntu-22.04
-    timeout-minutes: 40
-    outputs:
-      slow: ${{ steps.slow.outputs.names }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          path: bitter-pi
-      - uses: ./bitter-pi/.github/actions/pi-extcheck
-      - name: List the slow scenarios
-        id: slow
-        run: |
-          names=$(node bitter-pi/extcheck/slow.mjs)
-          echo "names=$names" >> "$GITHUB_OUTPUT"
-      - name: Prove embedded session scenarios on the compiled package
-        working-directory: compiled
-        run: pi-extcheck . --pi "$PI_CLI" --driver sdk --prove
-      - name: Check all terminal scenarios not marked slow
-        working-directory: compiled
-        run: |
-          ulimit -Sn 16384
-          pi-extcheck . --pi "$PI_CLI" --prove
-
-  controls:
+  # This image allows the user namespaces needed by pi-extcheck. It retires
+  # 17 April 2027: https://github.com/actions/runner-images/issues/14254
+  extcheck:
+    needs: plan
+    if: fromJSON(needs.plan.outputs.jobs).extcheck
     strategy:
       fail-fast: false
       matrix:
-        part: [long, rest]
-    runs-on: ubuntu-22.04
-    timeout-minutes: 40
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          path: bitter-pi
-      - uses: ./bitter-pi/.github/actions/pi-extcheck
-      - name: Check that the scenarios notice known regressions
-        working-directory: bitter-pi
-        run: |
-          ulimit -Sn 16384
-          node extcheck/controls.mjs --part "${{ matrix.part }}"
-
-  # Daily or by hand. A failed scenario doesn't stop the others.
-  slow-scenarios:
-    needs: scenarios
-    if: ${{ !cancelled() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
-    strategy:
-      fail-fast: false
-      matrix:
-        scenario: ${{ fromJSON(needs.scenarios.outputs.slow) }}
+        include: ${{ fromJSON(needs.plan.outputs.jobs).extcheck }}
     runs-on: ubuntu-22.04
     timeout-minutes: 45
     steps:
@@ -139,43 +163,35 @@ jobs:
           persist-credentials: false
           path: bitter-pi
       - uses: ./bitter-pi/.github/actions/pi-extcheck
-      - working-directory: compiled
+        with:
+          suite: ${{ matrix.suite }}
+      - name: Check the release or exercise regression controls on source
         env:
-          SCENARIO: ${{ matrix.scenario }}
+          SUITE: ${{ matrix.suite }}
+          PART: ${{ matrix.part }}
+          MODE: ${{ needs.plan.outputs.mode }}
+          CHANGED: ${{ join(fromJSON(needs.plan.outputs.changed), fromJSON('"\n"')) }}
         run: |
-          free -h
-          df -h /var/tmp
           ulimit -Sn 16384
-          pi-extcheck . --pi "$PI_CLI" --scenario "$SCENARIO"
-
-  # Only this job may write an issue. It executes no checkout or dependency code.
-  alert:
-    needs: [check, performance, scenarios, controls, slow-scenarios]
-    if: github.event_name == 'schedule' && failure()
-    runs-on: ubuntu-latest
-    permissions:
-      issues: write
-    steps:
-      - name: Report a broken daily check once
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: |
-          title='Daily Pi compatibility or performance check failed'
-          open=$(gh issue list --state open --search "in:title \"$title\"" --json number --jq length)
-          if [ "$open" = 0 ]; then
-            gh issue create --title "$title" --body "Review the failed checks at $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID. Close this issue after the daily checks pass again."
-          fi
+          case "$SUITE" in
+            sdk) cd compiled; pi-extcheck . --pi "$PI_CLI" --driver sdk --prove ;;
+            controls|scenarios)
+              cd bitter-pi
+              flags=()
+              if [ "$MODE" != full ]; then flags=(--changed)
+              elif [ "$SUITE" = scenarios ]; then flags=(--prove); fi
+              node extcheck/shard.mjs "$SUITE" "$PART" "${flags[@]}" ;;
+            *) exit 1 ;;
+          esac
 
   platform:
-    if: github.event_name != 'schedule'
+    name: platform (${{ matrix.os }}, ${{ matrix.suite }})
+    needs: plan
+    if: fromJSON(needs.plan.outputs.jobs).platform
     strategy:
       fail-fast: false
       matrix:
-        # Hosted ARM capacity can expire before a single step runs. Keep Intel on PRs;
-        # require both Macs on main and on the full manual release check.
-        os: [ubuntu-latest, macos-26, macos-26-intel, windows-latest]
-        exclude: ${{ fromJSON(github.event_name == 'pull_request' && '[{"os":"macos-26"}]' || '[]') }}
+        include: ${{ fromJSON(needs.plan.outputs.jobs).platform }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 32
     # POSIX job control is not available on native Windows.
@@ -188,10 +204,11 @@ jobs:
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: 24
-      - run: npm ci --ignore-scripts
-      - name: Build one release candidate for the native, terminal and SDK checks
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+        if: ${{ !matrix.native || runner.os != 'Linux' }}
+      - name: Build the release candidate
         id: package
-        if: runner.os != 'Windows'
+        if: matrix.pack || matrix.jobs || (matrix.native && runner.os == 'macOS')
         run: |
           dest=$(mktemp -d)
           npm run pack:release -- --silent --pack-destination "$dest"
@@ -199,7 +216,7 @@ jobs:
           test "$#" = 1 && test -f "$1"
           echo "path=$1" >> "$GITHUB_OUTPUT"
       - name: Computer on Linux (packaged helper, private buses and synthetic frames)
-        if: runner.os == 'Linux'
+        if: matrix.native && runner.os == 'Linux'
         timeout-minutes: 8
         run: |
           git archive HEAD computer/kde src/browser/extension/icons src/browser/extension/bitter-pi.svg src/computer/reference licenses/at-spi2-core.txt LICENSE package.json |
@@ -214,22 +231,22 @@ jobs:
       # Split native checks so the last started phase
       # is visible even if a hosted runner disappears before uploading logs.
       - name: Computer on macOS (native tests)
-        if: runner.os == 'macOS'
+        if: matrix.native && runner.os == 'macOS'
         timeout-minutes: 12
         run: make -C computer/macos check
       - name: Computer on macOS (user installation and startup with access off)
-        if: runner.os == 'macOS'
+        if: matrix.native && runner.os == 'macOS'
         timeout-minutes: 12
         env:
           BITTER_PI_TARBALL: ${{ steps.package.outputs.path }}
         run: node test/computer/setup-macos-live.mjs --smoke
       - name: Computer on macOS (universal ZIP and startup with access off)
-        if: runner.os == 'macOS' && github.event_name == 'workflow_dispatch'
+        if: matrix.native && runner.os == 'macOS' && needs.plan.outputs.mode == 'full'
         timeout-minutes: 12
         run: make -C computer/macos smoke
       - name: Browser with Chrome for Testing
         timeout-minutes: 6
-        if: runner.os == 'macOS'
+        if: matrix.browser
         run: |
           if [ "$(uname -m)" = arm64 ]; then
             platform=mac-arm64
@@ -244,20 +261,20 @@ jobs:
           unzip -q "$archive" -d "$RUNNER_TEMP"
           node test/browser/live.mjs "$RUNNER_TEMP/chrome-$platform/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"
       - name: Browser helper on macOS
-        if: runner.os == 'macOS'
+        if: matrix.browser
         timeout-minutes: 2
         run: /usr/bin/python3 -W error test/browser/host.py
       - name: Check all extensions on macOS
-        if: runner.os == 'macOS'
+        if: matrix.tests
         run: npm run check
       - name: Jobs RPC and TUI with the bundled Pi CLI
         timeout-minutes: 6
-        if: runner.os != 'Windows'
+        if: matrix.jobs
         env:
           BITTER_PI_TARBALL: ${{ steps.package.outputs.path }}
         run: PI_CLI="$PWD/node_modules/.bin/pi" npm run e2e:jobs
       - name: Verify npm updates and the packed SDK in a clean consumer
-        if: ${{ !cancelled() && steps.package.outcome == 'success' && runner.os != 'Windows' }}
+        if: ${{ !cancelled() && steps.package.outcome == 'success' && matrix.pack }}
         timeout-minutes: 8
         env:
           BITTER_PI_TARBALL: ${{ steps.package.outputs.path }}
@@ -265,18 +282,39 @@ jobs:
       - if: runner.os == 'Windows'
         run: npm run test:agents
 
-  # Give the updater one stable result for all required checks.
+  # Keep a single required status. A missing job is fine only if it wasn't selected.
   integration:
-    needs: [check, platform, performance, scenarios, controls, slow-scenarios]
-    if: ${{ !cancelled() && github.event_name != 'schedule' }}
+    needs: [plan, platform, check, performance, extcheck]
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     steps:
-      - run: |
-          test "${{ needs.check.result }}" = success
-          test "${{ needs.platform.result }}" = success
-          test "${{ needs.performance.result }}" = success
-          test "${{ needs.scenarios.result }}" = success
-          test "${{ needs.controls.result }}" = success
-          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
-            test "${{ needs.slow-scenarios.result }}" = success
+      - env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          python3 - <<'PY'
+          import os, json
+          results = json.loads(os.environ['RESULTS'])
+          if results['plan']['result'] != 'success': raise SystemExit('Could not select checks')
+          for job in json.loads(results['plan']['outputs']['jobs']):
+              status = results[job]['result']
+              if status != 'success': raise SystemExit(f'{job}: {status}')
+          PY
+
+  # Only this job may write an issue. It executes no checkout or dependency code.
+  alert:
+    needs: integration
+    if: github.event_name == 'schedule' && failure()
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - name: Report a broken daily check once
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          title='Daily Pi compatibility or performance check failed'
+          open=$(gh issue list --state open --search "in:title \"$title\"" --json number --jq length)
+          if [ "$open" = 0 ]; then
+            gh issue create --title "$title" --body "Review the failed checks at $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID. Close this issue after the daily checks pass again."
           fi

@@ -1,13 +1,62 @@
 """Exercise the CI gate without launching Pi or building large sessions."""
-import io, unittest
-from contextlib import redirect_stderr
-from terminal import gate
+import io, json, unittest
+from contextlib import redirect_stderr, redirect_stdout
+from unittest.mock import patch
+from terminal import ROOT, gate, main
 
 
 def launch(ms):
     paint = {op: {'median': 1} for op in ('type', 'edit', 'scroll', 'resize')}
     return dict(startupMs=ms, cpuMs=500, peakMiB=150, count=0, replyMs=15, changeMs=20,
                 paintMs={'initial': paint, 'after': paint})
+
+
+class TerminalCLI(unittest.TestCase):
+    def compare(self, *args):
+        def sample(home, scale, label, package, heap, *, fresh):
+            return dict(launch(500), fixture={}, scale=scale, profile=label, fresh=fresh, heap=heap)
+
+        with (patch('sys.argv', ['terminal.py', 'compare', '--heap-mib', '8192', *args]),
+              patch('terminal.shutil.disk_usage') as disk, patch('terminal.pack', return_value=ROOT),
+              patch('terminal.subprocess.check_output', return_value='node'),
+              patch('terminal.Path.read_text', return_value='{"version":"test"}'),
+              patch('terminal.run', sample), redirect_stdout(io.StringIO()) as rows,
+              redirect_stderr(io.StringIO()) as log):
+            disk.return_value.free = 20*1024**3
+            main()
+        return [json.loads(line) for line in rows.getvalue().splitlines()], log.getvalue()
+
+    def test_selected_sizes_reproduce_full_checked_comparison(self):
+        combined, logs = [], []
+        for size in ('normal', 'big', 'huge'):
+            with self.subTest(size=size):
+                rows, log = self.compare('--check', '--size', size)
+                self.assertIn(f'{size} startup:', log)
+                self.assertEqual({(r['scale'], r['heap']) for r in rows}, {(size, 8192)})
+                cold = [] if size == 'huge' else [1, 1, 2, 2]
+                self.assertEqual([r['coldRun'] for r in rows if r['fresh']], cold)
+                self.assertEqual([r['run'] for r in rows if not r['fresh']], [1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6])
+                order = ['stock', 'bitter', 'bitter', 'stock']
+                self.assertEqual([r['profile'] for r in rows], order * (4 if cold else 3))
+                combined.extend(rows)
+                logs.append(log)
+        self.assertEqual(self.compare('--check'), (combined, ''.join(logs)))
+
+    def test_unchecked_size_skips_extra_cold_pairs(self):
+        rows, log = self.compare('--size', 'normal')
+        self.assertEqual(len(rows), 12)
+        self.assertFalse(any(row['fresh'] for row in rows))
+        self.assertEqual(log, '')
+
+    def test_invalid_size_arguments(self):
+        for workload, size, message in [('smoke', 'normal', '--size needs compare'),
+                                        ('stress', 'huge', '--size needs compare'),
+                                        ('compare', 'small', 'invalid choice')]:
+            with (self.subTest(workload=workload), patch('sys.argv', ['terminal.py', workload, '--size', size]),
+                  redirect_stderr(io.StringIO()) as log, self.assertRaises(SystemExit) as error):
+                main()
+            self.assertEqual(error.exception.code, 2)
+            self.assertIn(message, log.getvalue())
 
 
 class TerminalBudget(unittest.TestCase):

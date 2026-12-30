@@ -1,7 +1,6 @@
 // Do the scenarios notice the regressions they were written for? Each control breaks one line in a
 // copy of the package. Its scenario must then fail for the expected reason.
-//   node extcheck/controls.mjs [--check] [SCENARIO... | --part long|rest]
-import assert from 'node:assert/strict';
+//   node extcheck/controls.mjs [--check] [SCENARIO...]
 import { spawnSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -15,15 +14,7 @@ const TIMEOUT_MS = 600_000;
 const known = readdirSync(join(root, 'extcheck/controls')).map(file => file.replace(/\.mjs$/, ''));
 const checkOnly = process.argv[2] === '--check';
 const selected = process.argv.slice(checkOnly ? 3 : 2);
-let names = selected.length ? selected : known;
-if (selected[0] === '--part') {
-  // These four accounted for about half of hosted control time. New groups go in the other half.
-  const long = ['compactions', 'store-history', 'swarm', 'system-growth'];
-  const rest = known.filter(name => !long.includes(name));
-  assert.deepEqual([...long, ...rest].sort(), known.toSorted(), 'CI must run every control group exactly once');
-  if (selected.length !== 2 || !['long', 'rest'].includes(selected[1])) throw Error('Expected --part long or --part rest');
-  names = selected[1] === 'long' ? long : rest;
-}
+const names = selected.length ? selected : known;
 if (!names.length) throw Error('No controls found');
 const unknown = names.filter(name => !known.includes(name));
 if (unknown.length) throw Error(`No controls for ${unknown.join(', ')}. There are: ${known.join(', ')}`);

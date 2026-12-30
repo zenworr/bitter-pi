@@ -70,7 +70,7 @@ make -C computer/macos zip
 - `make -C computer/macos smoke` opens the packaged app, checks it starts **Off** without a socket or saved access file, then quits it.
 - `node test/computer/setup-macos-live.mjs --smoke` opens the updated app before uninstalling it. It checks startup with access **Off** and quits the app. It refuses to open the app if Bitter Computer is running or the account has saved access.
 
-Hosted macOS 26 checks run the offline tests and installation and startup check on Intel for pull requests and on Intel and Apple Silicon for main. The full manual CI run also tests ZIP packaging and startup on both. None of these checks turn on Desktop access or install a downloaded copy.
+Changes to Bitter Computer run offline tests, installation and startup on Intel macOS 26. Daily and full manual CI runs test these steps and the universal ZIP on Intel (macOS 26) and Apple silicon (macOS 15). None of these checks turn on Desktop access or install a downloaded copy.
 
 **One live installation:** On an Intel Mac running macOS Sequoia, the first build and install took 4 min 36 s. A separate clean build took 2 min 40 s. The first screenshot succeeded, but an [extra macOS dialog](../../docs/computer.md#macos-asks-about-the-private-window-picker) took focus until the owner chose **Allow**. This doesn’t cover the ZIP, Apple Silicon or macOS 27.
 

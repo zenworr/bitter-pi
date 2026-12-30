@@ -153,23 +153,29 @@ test('loading and schema open no connection', async t => {
   assert.deepEqual(readdirSync(cwd), ['socket']);
 });
 
-test('an input timeout closes only the input connection and never replays', async t => {
+test('an input timeout closes only the input connection and never replays', { timeout: 10000 }, async t => {
+  const received = Promise.withResolvers();
   let release;
   const { call, connections, requests, used } = await client(t, (request, { reply }) => {
     if (request.method === 'atspi.tree') release = () => reply(['tree']);
     else if (request.method === 'ping') reply('connected');
     else if (request.params.events.length === 2) reply({ submitted: 2 });
+    else if (request.params.events.length === 3) received.resolve();
   });
   const tree = call('atspi.tree');
   await call('ping');
+  // Exercise timeout after delivery, even if opening the socket takes longer than 50 ms.
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const slow = call('input', { params: { events: [1] }, timeoutMs: 50 });
   const queued = call('input', { params: { events: [1, 2, 3] } });
   const failures = Promise.all([
     assert.rejects(slow, { name: 'TimeoutError', message: 'No reply within 50 ms. Pi closed the agent’s mouse and keyboard connection. Some input may have been delivered or may still reach the desktop.' }),
     assert.rejects(queued, { message: 'Pi closed the agent’s mouse and keyboard connection. Some input may have been delivered or may still reach the desktop.' }),
   ]);
-  while (connections.length < 2) await new Promise(setImmediate);
-  await Promise.all([failures, once(connections[1], 'close')]);
+  await received.promise;
+  const closed = once(connections[1], 'close');
+  t.mock.timers.tick(50);
+  await Promise.all([failures, closed]);
   assert.deepEqual(await call('input', { params: { events: [1, 2] } }), { submitted: 2 });
   release();
   assert.deepEqual(await tree, ['tree']);

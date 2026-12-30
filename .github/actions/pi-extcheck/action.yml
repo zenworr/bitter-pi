@@ -1,5 +1,9 @@
 name: Set up pi-extcheck
 description: Install the checker and the locked Pi beside this package, which must be checked out in bitter-pi/.
+inputs:
+  suite:
+    description: Only regression controls run directly against the source.
+    required: true
 runs:
   using: composite
   steps:
@@ -7,7 +11,7 @@ runs:
       with:
         persist-credentials: false
         repository: zenworr/pi-extcheck
-        ref: 179ee2924c3483ec7abaaa557ac6759b9972b3e7 # SDK and terminal drivers
+        ref: c506db9375eeea20084345c074b92aaf3bbdb018 # v0.3.0
         path: pi-extcheck
     - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
       with:
@@ -19,13 +23,13 @@ runs:
     - shell: bash
       run: |
         cp bitter-pi/package.json bitter-pi/package-lock.json .
-        npm ci --ignore-scripts
-        test -x /usr/bin/rg || { sudo apt-get update && sudo apt-get install -y ripgrep; }
+        npm ci --ignore-scripts --no-audit --no-fund
+        bash bitter-pi/.github/ripgrep.sh
         echo "$GITHUB_WORKSPACE/pi-extcheck" >> "$GITHUB_PATH"
         echo "PI_CLI=$GITHUB_WORKSPACE/node_modules/.bin/pi" >> "$GITHUB_ENV"
         echo 'TMPDIR=/var/tmp' >> "$GITHUB_ENV"
     # Mutations edit the original source. All other checks load the shipped entries.
-    - if: github.job != 'controls'
+    - if: inputs.suite != 'controls'
       shell: bash
       working-directory: bitter-pi
       run: |

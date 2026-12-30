@@ -168,7 +168,7 @@ python3 -B benchmarks/processes/test_terminal.py
 npm run --silent bench:terminal -- smoke
 ```
 
-`compare` runs stock Pi and the compiled package. `stress` needs Bitter Pi. Add `--check` to enforce the [CI limits](#what-ci-checks).
+`compare` runs stock Pi and the compiled package. Add `--size normal`, `--size big` or `--size huge` to run a single size with the same samples and limits. `stress` needs Bitter Pi. Add `--check` to enforce the [CI limits](#what-ci-checks).
 
 ```sh
 npm run --silent bench:terminal -- compare > compare.jsonl
@@ -237,4 +237,21 @@ The [workflow](../.github/workflows/ci.yml) tests the source and the compiled te
 
 For normal and big sessions, CI alternates launch order across three pairs of cold starts. It warns if Bitter Pi adds more than one second at the median and fails above 1.1 seconds. Any cold start in these pairs above 35 seconds fails. The [stress test](processes/terminal.py) separately checks completion, responsiveness, memory and cleanup.
 
-Pull requests test Intel macOS. Pushes to `main` and manual runs also require Apple silicon. Daily and manual runs add all ten slow scenarios on separate runners. Before publication, require a successful manual `integration` result on the release commit.
+Implementation changes run normal and big comparisons in parallel. Each comparison keeps stock Pi and Bitter Pi on the same runner. The [selection rules](../.github/ci.mjs) also run platform checks for affected components, using Intel for routine Mac checks. Prose and screenshot changes need only local link checks; SDK examples compile against the installed package.
+
+Daily and full manual checks run all [regular scenarios, proofs and controls](../extcheck/README.md#in-ci) and the Linux and macOS matrix. Changes to CI, packaging or dependencies also trigger these checks. None of these runs start the extreme workloads.
+
+### Release qualification
+
+Require both results on the **same commit** before publishing:
+
+1. Run GitHub CI with the latest-change option off. Require a green `integration` result. A push of that commit to `main` within 24 hours reuses the successful hosted checks.
+2. On a quiet Linux benchmark machine, run the [dedicated checks](qualify.sh) from a clean checkout. Use the [pinned pi-extcheck](../extcheck/README.md#run-a-terminal-check) on `PATH`, Node.js 24 and a disk-backed `TMPDIR` with at least 10 GiB free. Only run reviewed code here. GitHub has no access to the machine.
+
+```sh
+git rev-parse HEAD
+npm ci --ignore-scripts
+bash benchmarks/qualify.sh
+```
+
+The script builds one package, prints its digest and runs the 4 GB comparison, 1,000-agent stress test, checkpoint and browser stress tests, then all ten [slow scenarios](../extcheck/README.md#slow-scenarios) including the 5,600-agent soak. They run one at a time. Save the output with the commit ID. A failure or inconclusive result blocks publication.

@@ -1,10 +1,14 @@
 # <img src="https://raw.githubusercontent.com/zenworr/bitter-pi/main/src/browser/extension/bitter-pi.svg" alt="Bitter Pi" width="360">
 
-Bitter Pi adds ten independent extensions to [Pi](https://pi.dev). Run teams of agents, start background jobs, search past conversations and let agents use your browser and desktop. Choose the extensions you want in the terminal or [embed them in a Node.js application](docs/sdk.md).
+Bitter Pi is a set of **ten independent extensions** for the [Pi](https://pi.dev) terminal and apps that embed Pi through its Node.js SDK. Give your agents the tools to work in teams, run background jobs, search past conversations or use your browser and desktop.
 
-[Installation](#installation) · [Extensions](#extensions) · [Screenshots](#screenshots) · [Documentation](#documentation) · [Philosophy](PHILOSOPHY.md)
+[Install in the terminal](#pi-terminal) · [Embed in an app](docs/sdk.md) · [Extensions](#extensions) · [Screenshots](#screenshots) · [Documentation](#documentation)
 
-![The /agents view showing running, queued and finished tasks, including two nested agents](https://raw.githubusercontent.com/zenworr/bitter-pi/main/screenshots/agents.png)
+<p align="center">
+  <img src="https://raw.githubusercontent.com/zenworr/bitter-pi/main/screenshots/architecture.svg" width="640" alt="The Pi terminal and apps using Pi’s Node.js SDK load the same Bitter Pi extensions: Agents, Jobs, History, Archive, Session, Checkpoints, Store, System, Browser and Computer. Pi runs the agent loop, including model calls, tool dispatch and compaction.">
+</p>
+
+Load just what you need. A chat app can use [Session alone](docs/sdk.md#one-conversation-no-coding-tools) to let its assistant check context and usage without giving it file or shell access. Add [Jobs](docs/sdk.md#agents-and-jobs) to run tasks in the background. Either way, **Pi runs the agent loop**. Bitter Pi doesn’t add a second one.
 
 ## Why Bitter Pi?
 
@@ -18,9 +22,15 @@ We recommend **GPT-6.3 Astra at a minimum**. Bitter Pi relies on the model to co
 
 ## Installation
 
-You need the **latest stable [Pi](https://pi.dev)** and Node.js 24 or later. If you already use the Git version, [switch sources](docs/setup.md#switching-from-git) to avoid loading both copies.
+Both setups require the **latest stable [Pi](https://pi.dev)** and Node.js 24 or later.
 
-In a terminal, run:
+### Node.js application
+
+[Install Bitter Pi alongside the Pi SDK](docs/sdk.md#install) and pass the extension factories you want to Pi’s resource loader. No terminal setup is required.
+
+### Pi terminal
+
+If you already use the Git version, [switch sources](docs/setup.md#switching-from-git) to avoid loading both copies. Otherwise, run:
 
 ```sh
 pi install npm:bitter-pi
@@ -28,7 +38,7 @@ pi install npm:bitter-pi
 
 <a id="loading-selected-extensions"></a>
 
-Pi loads all ten extensions by default. To [choose a subset](docs/setup.md#loading-selected-extensions), run `pi config` before starting Pi.
+The terminal loads all ten extensions by default. To [choose a subset](docs/setup.md#loading-selected-extensions), run `pi config` before starting Pi.
 
 **Before your first session:** Archive can read saved conversations across projects. [Exclude private conversations](docs/archive.md#exclusions) or disable Archive. Browser and Computer require you to [turn on access separately](#desktop-setup).
 
@@ -69,11 +79,13 @@ Pi loads that directory in place. Keep it where you installed it. For a Node.js 
 
 ## Quick start
 
-Ask Pi to try a task in your project:
+With Agents and Jobs enabled in the Pi terminal, try this in your project:
 
 > Run the test suite in the background. While it runs, have two agents review the latest change independently. Ask them to compare their findings, then check whether the tests cover the issues they found.
 
 Open `/agents` to follow a conversation or `/jobs` to watch the test output. You can keep talking to Pi while they work. Closing Pi, switching sessions or using `/reload` stops the work and clears job logs.
+
+![The /agents view showing running, queued and finished tasks, including two nested agents](https://raw.githubusercontent.com/zenworr/bitter-pi/main/screenshots/agents.png)
 
 ## Extensions
 

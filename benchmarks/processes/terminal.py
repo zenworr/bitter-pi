@@ -353,9 +353,12 @@ def gate(scale, runs, cold=None):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('workload', choices=['compare', *LOADS])
+    parser.add_argument('--size', choices=SESSIONS, help='compare only this session size (default: all sizes)')
     parser.add_argument('--heap-mib', type=int, help='set Node old space in MiB (default: Node setting for compare, 8192 for stress)')
     parser.add_argument('--check', action='store_true', help='enforce timing and memory budgets')
     args = parser.parse_args()
+    if args.size and args.workload != 'compare':
+        parser.error('--size needs compare')
     if args.heap_mib is None and args.workload == 'stress':
         args.heap_mib = 8192
     if args.heap_mib is not None and args.heap_mib < 1:
@@ -372,9 +375,11 @@ def main():
         versions = dict(node=subprocess.check_output(['node','-v'],text=True).strip(),
                         pi=json.loads((ROOT/'node_modules/@earendil-works/pi-coding-agent/package.json').read_text())['version'],
                         bitter=json.loads((packages['bitter']/'package.json').read_text())['version'])
+        scales = [args.workload]
         if args.workload == 'compare':
             packages = {'stock':None, **packages}
-        for scale in SESSIONS if args.workload == 'compare' else [args.workload]:
+            scales = [args.size] if args.size else SESSIONS
+        for scale in scales:
             runs = {k:[] for k in packages}
             cold = {k:[] for k in packages}
             count = {'smoke':1, 'stress':3, 'compare':6}[args.workload]
