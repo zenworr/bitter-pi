@@ -1,91 +1,47 @@
 # Bitter Pi philosophy
 
-## § 1 Build for better models
+Bitter Pi takes its name from Rich Sutton’s [The Bitter Lesson](http://www.incompleteideas.net/IncIdeas/BitterLesson.html). Our bet is that future frontier models will be better than we are at deciding how to divide a task, what to remember and how to check their work. We want those improvements to pay off the day you switch models, without waiting for a new release of Bitter Pi.
 
-**(1) Trust the agent's judgment.** Give it a clear goal, the capabilities to act and the situational awareness to choose well. Leave the strategy to the agent.
+## § 1 What belongs in Bitter Pi
 
-**(2)** Build capabilities that grow more useful as the model improves. Don't turn the limitations of today's models into permanent restrictions on tomorrow's.
+**(1)** Pi knows which branch of a conversation is active. The agent already knows how to search a file with `rg` or `jq`. Bitter Pi’s contribution is to make that branch available as a file. A custom search tool would make us guess which questions the agent will want to ask.
 
-**(3)** Apply this test to our software and to these principles: **If a more capable agent found a better way to achieve the same goal within its authority, would we let it?**
+**(2)** Code Mode already saves and retrieves values by key. After compaction, the model may have forgotten the keys. [Store](docs/context.md#store) lists the keys and the size of each entry. If Pi adds that operation, we can retire Store.
 
-## § 2 Who decides?
+**(3)** Pi runs the agent loop. The Pi CLI and applications built with the [Pi SDK](docs/sdk.md) use the same extensions. The Pi CLI can discover local resources; an application can supply its own. Each extension is optional. An application can run background jobs without adopting our system prompt or giving the agent access to anyone’s saved conversations.
 
-**(1) The person** sets the goal, grants access, sets constraints and can take control back at any time.
+## § 2 Parallel work
 
-**(2) The agent** chooses how to pursue the goal within those constraints. That includes deciding when to change course and how to recover from failure.
+**(1)** With [Agents](docs/agents.md), each subagent has a separate conversation. A parent can inspect its subagents’ transcripts, and peers can message each other directly. The parent shouldn’t have to relay every question or fit the whole team’s work into one context window. Sharing the parent’s own conversation is a separate choice.
 
-**(3) Bitter Pi** supplies the capabilities, carries out the requested operations faithfully and reports what happened.
+**(2)** The agent can use [Jobs](docs/jobs.md) to run Bash commands in the background. We wanted the same freedom for work that needs Pi tools. A background Code Mode program can call those tools, launch subagents and collect their results without a round trip to the model for every step.
 
-**(4)** Honor the person's decisions promptly and within their intended scope. Don't turn a guess about their intent into a requirement for further intervention.
+**(3)** Both extensions use the same [coordination tools](docs/coordination.md). A completion notice can wake an idle conversation. The result remains available by ID, so the agent can decide when to read it. Receiving a hundred notices shouldn’t mean putting a hundred full results into context.
 
-## § 3 Respect the boundaries of responsibility
+## § 3 Conversation history as memory
 
-**(1)** Before imposing a restriction, establish who has the authority to set it. Respect policies enforced elsewhere without duplicating or extending them.
+**(1)** A saved preference can go stale the moment you change your mind. The original conversation remains an accurate record of what you asked for at the time. We’d rather let the agent trace a decision through subsequent corrections than rely on an earlier model to predict which details would matter today.
 
-**(2)** An error is evidence, not a new policy. The failure of an operation does not, by itself, mean the task must stop.
+**(2)** [History](docs/context.md#history) follows the current branch, including messages and tool results from before compaction. [Archive](docs/archive.md) crosses session, project and application boundaries. A decision made in Claude Code can matter in the Pi CLI months later. Both return files so the agent can search the record without sending the whole thing to a model.
 
-## § 4 Make the environment observable
+## § 4 What the model sees
 
-**(1)** Making a fact available isn't the same as making the agent aware of it. If the agent needs a fact to know when to reconsider its approach, provide it without waiting to be asked.
+**(1)** [System](docs/system.md) describes the available tools and how Pi handles context. It leaves out advice about how to organize the work. Whether Code Mode can run calls concurrently is a fact about the environment. Whether two particular calls should run concurrently depends on the task.
 
-**(2) Put facts where they can inform a decision.** Provide stable context up front, report relevant changes concisely and keep details available on demand.
+**(2)** [Session](docs/context.md#session) gives the model a short reading after each turn. It can see how long the tools took, how much context their results used and how much work is still running without spending another turn asking. Detailed usage and cost are available on demand. Knowing when Pi will compact and what it will keep lets the model decide whether to request compaction earlier.
 
-**(3)** Make constraints visible before a choice and consequences visible afterward. Make clear when an observation was made and what it applies to.
+**(3)** With [Checkpoints](docs/context.md#checkpoints), we prefer the provider’s native compaction when available. A provider may be able to preserve model state that a summarizer reading the visible transcript never receives. The trade-off is portability: another model may need a text summary. Either way, the agent can consult History for the original exchange.
 
-**(4)** Before adding a rule to prevent a mistake, ask what the agent couldn't see when it made the decision.
+## § 5 Checking the result where you use it
 
-## § 5 Build capabilities, not workflows
+**(1)** A fresh browser profile can behave differently from the one where you’re signed in. [Browser](docs/browser.md) connects to your existing Chromium profile and exposes the Chrome DevTools Protocol. [Computer](docs/computer.md) gives the agent access to native accessibility APIs, screenshots and input. The agent can compare what an application reports with what actually appears on your screen. Keeping the native interfaces available lets it investigate behavior we never anticipated when writing the extensions.
 
-**(1)** Give the agent direct access to the capabilities it is authorized to use. Don't narrow them to the uses we can anticipate.
+**(2)** You grant access where you can see its effects, even when the agent runs elsewhere. Bitter Browser and Bitter Computer each have a switch and a timer. One switch per application means you can disconnect everyone at once, but you can’t grant access to just one agent. While access is on, any program running under your operating system account can use it. The same applies to a remote account if you [forward access over SSH](docs/connect.md).
 
-**(2)** Reuse what already works. When the agent lacks an operation, supply that operation rather than prescribing how to complete the whole task.
+## § 6 What counts as fast
 
-**(3)** Design capabilities the agent can combine freely. A new strategy shouldn't require a change to Bitter Pi.
+**(1)** We want a single session to handle hundreds or thousands of agents and jobs over its lifetime. The test is whether you can still type, follow a conversation and stop work promptly as results arrive, and whether starting the next job gets slower as the session grows.
 
-## § 6 Subtract before repairing
+**(2)** Finding out what’s happening should be quick, too. The Pi CLI shows which agents are active and what roles they have. When you follow a subagent’s conversation, a long tool result takes one line until you open it. You can see the next thing the agent did without scrolling past a log.
 
-**(1)** Preserve useful behavior, not the machinery that happens to provide it. Before repairing a mechanism, ask what anyone would lose by removing it.
-
-**(2)** Consider which valid strategies a proposed restriction would rule out. A more capable agent may recognize opportunities we missed.
-
-**(3)** Judge simplicity across the whole system. Weigh the work a convenience saves against the complexity it adds for everyone who must understand, use or maintain it.
-
-## § 7 Give an accurate account of what happened
-
-**(1)** Distinguish what was requested, what was attempted, what took effect and what remains unknown. Lack of confirmation is not proof that nothing happened.
-
-**(2)** Preserve the evidence behind a result, including partial outcomes, original errors and subsequent corrections. Summarize without cutting off access to the underlying facts.
-
-**(3) Describe, don't steer.** Give the agent enough information to choose its next action without choosing for it.
-
-## § 8 Make it effortless for the person
-
-**(1)** Take routine work off the person's hands without taking away control. Make progress, choices and consequences easy to understand. Make consent explicit and easy to withdraw.
-
-**(2)** Keep interactions responsive from first use through peak demand. Judge performance by the interruptions people experience, not just by averages. Unused capabilities should cost as little as possible.
-
-## § 9 How to review a change
-
-**(1) Start with a real task.** What was the caller trying to accomplish? What did Bitter Pi prevent, conceal, misreport or decide on the caller's behalf?
-
-**(2) Establish the baseline first.** Determine what happens without Bitter Pi and isolate the effect of the behavior under review. The baseline is evidence, not a specification.
-
-**(3) Apply settled decisions consistently.** Before reopening a question, explain what's changed and why it could change the answer.
-
-**(4)** Distinguish a missing capability from one the agent couldn't discover or chose not to use. A poor attempt alone justifies neither a new feature nor a new restriction.
-
-**(5)** Reproducing a problem establishes that it can happen. It doesn't establish that its consequences justify the cost of a fix.
-
-**(6)** Verify the complete outcome from the caller's perspective. Improving one part can make the whole experience worse. Compare like work under like conditions. Say what was observed, what was simulated and what remains unknown.
-
-**(7) A review can end with “leave it alone.”** There is no quota of problems to find.
-
-## § 10 Take responsibility for the outcome
-
-**(1)** The freedom to choose an approach comes with responsibility for the result. Work through obstacles within your authority. If the plan stops serving the goal, change the plan.
-
-**(2)** Protect the person's attention. Resolve what you can by investigating the facts and applying settled decisions. Involve the person when progress requires their judgment, permission or participation.
-
-**(3)** When you delegate, share the goal, context and constraints. Leave the approach to the agent doing the work. You remain responsible for the whole result.
-
-**(4)** Before declaring success, verify that the person can achieve what they set out to do. Be clear about what remains unfinished or uncertain.
+**(3)** A tool can return in milliseconds and still slow down the rest of the session by filling the context window. That’s why we [measure](https://github.com/zenworr/bitter-pi/blob/main/benchmarks/README.md) how much text reaches the model, including the cost of describing tools it may never call.
