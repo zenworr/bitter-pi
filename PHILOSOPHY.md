@@ -1,47 +1,53 @@
 # Bitter Pi philosophy
 
-Bitter Pi takes its name from Rich Sutton’s [The Bitter Lesson](http://www.incompleteideas.net/IncIdeas/BitterLesson.html). Our bet is that future frontier models will be better than we are at deciding how to divide a task, what to remember and how to check their work. We want those improvements to pay off the day you switch models, without waiting for a new release of Bitter Pi.
+Bitter Pi takes its name from Rich Sutton's [The Bitter Lesson](http://www.incompleteideas.net/IncIdeas/BitterLesson.html). Our bet is that future frontier models will be better than we are at deciding how to divide a task, what to remember and how to check their work. We want those improvements to pay off the day you switch models, without waiting for a new release of Bitter Pi.
 
-## § 1 What belongs in Bitter Pi
+So we try not to build our own strategies into the extensions. We'd rather give the agent more it can do and more it can see, then let it work out the rest.
 
-**(1)** Pi knows which branch of a conversation is active. The agent already knows how to search a file with `rg` or `jq`. Bitter Pi’s contribution is to make that branch available as a file. A custom search tool would make us guess which questions the agent will want to ask.
+## Add what's missing, then get out of the way
 
-**(2)** Code Mode already saves and retrieves values by key. After compaction, the model may have forgotten the keys. [Store](docs/context.md#store) lists the keys and the size of each entry. If Pi adds that operation, we can retire Store.
+Pi already runs the agent loop, and the agent already knows how to use a shell. An extension has to offer something neither of them can. Bash can run a test in the background, for example, but it can't wake an idle conversation when the test finishes.
 
-**(3)** Pi runs the agent loop. The Pi CLI and applications built with the [Pi SDK](docs/sdk.md) use the same extensions. The Pi CLI can discover local resources; an application can supply its own. Each extension is optional. An application can run background jobs without adopting our system prompt or giving the agent access to anyone’s saved conversations.
+Where the agent already has good tools, we give it something to use them on. Transcripts and process listings arrive as files because `rg` and `jq` can answer questions we'd never have thought to build a search tool for.
 
-## § 2 Parallel work
+[System](docs/system.md) applies the same idea to the prompt. It tells the model what's possible and leaves out our advice on how to work. Advice written for today's model is likely to hold back the next one.
 
-**(1)** With [Agents](docs/agents.md), each subagent has a separate conversation. A parent can inspect its subagents’ transcripts, and peers can message each other directly. The parent shouldn’t have to relay every question or fit the whole team’s work into one context window. Sharing the parent’s own conversation is a separate choice.
+You can load each extension on its own, so you don't have to agree with all of this to use some of it. We're also happy to delete things. [Store](docs/context.md#store) fills a small gap in Pi's Code Mode, and if Pi fills it first, Store can go.
 
-**(2)** The agent can use [Jobs](docs/jobs.md) to run Bash commands in the background. We wanted the same freedom for work that needs Pi tools. A background Code Mode program can call those tools, launch subagents and collect their results without a round trip to the model for every step.
+## Let the agent run anything in the background
 
-**(3)** Both extensions use the same [coordination tools](docs/coordination.md). A completion notice can wake an idle conversation. The result remains available by ID, so the agent can decide when to read it. Receiving a hundred notices shouldn’t mean putting a hundred full results into context.
+A test suite, a dev server, a benchmark, a reminder to itself an hour from now: if the agent can run it, it should be able to run it in the background and get on with something else.
 
-## § 3 Conversation history as memory
+That includes whole programs. With [Jobs](docs/jobs.md), a background script can call Pi tools, launch subagents and act on what they find without going back to the model at every step. We don't have a list of approved uses. The best ones will probably be things we didn't think of.
 
-**(1)** A saved preference can go stale the moment you change your mind. The original conversation remains an accurate record of what you asked for at the time. We’d rather let the agent trace a decision through subsequent corrections than rely on an earlier model to predict which details would matter today.
+[Agents](docs/agents.md) doesn't come with a prescribed team structure either. Subagents can delegate further and message their peers directly, so the parent doesn't have to relay every question. A parent can open the full transcript of any subagent it launched and see how it reached an answer. It can also share its own conversation when it launches one. We want as few barriers to collaboration as we can manage.
 
-**(2)** [History](docs/context.md#history) follows the current branch, including messages and tool results from before compaction. [Archive](docs/archive.md) crosses session, project and application boundaries. A decision made in Claude Code can matter in the Pi CLI months later. Both return files so the agent can search the record without sending the whole thing to a model.
+We're aiming for hundreds or thousands of agents and jobs in one session, with you still able to type, follow along and stop any of it. Typing does slow down when a lot of results arrive at once, and we [publish those measurements](https://github.com/zenworr/bitter-pi/blob/main/benchmarks/README.md#stress-tests) too.
 
-## § 4 What the model sees
+## The record is the memory
 
-**(1)** [System](docs/system.md) describes the available tools and how Pi handles context. It leaves out advice about how to organize the work. Whether Code Mode can run calls concurrently is a fact about the environment. Whether two particular calls should run concurrently depends on the task.
+We don't build agent memory. Most memory systems ask a model to decide today what will matter in six months, then trust that note after everything around it has changed.
 
-**(2)** [Session](docs/context.md#session) gives the model a short reading after each turn. It can see how long the tools took, how much context their results used and how much work is still running without spending another turn asking. Detailed usage and cost are available on demand. Knowing when Pi will compact and what it will keep lets the model decide whether to request compaction earlier.
+What actually happened doesn't go out of date. You may have changed your mind three times, but the conversation shows all three, in order. So we give the agent the conversation. [History](docs/context.md#history) reaches back past compaction on the current branch. [Archive](docs/archive.md) reaches across projects, and into Claude Code, Codex and OpenCode too. You don't lose your past decisions by changing tools.
 
-**(3)** With [Checkpoints](docs/context.md#checkpoints), we prefer the provider’s native compaction when available. A provider may be able to preserve model state that a summarizer reading the visible transcript never receives. The trade-off is portability: another model may need a text summary. Either way, the agent can consult History for the original exchange.
+This does ask more of the agent. It has to go looking, and follow the chronology to find out which decision still stands. We expect models to keep getting better at that. A detail that a summary left out isn't coming back.
 
-## § 5 Checking the result where you use it
+## An agent should know its own situation
 
-**(1)** A fresh browser profile can behave differently from the one where you’re signed in. [Browser](docs/browser.md) connects to your existing Chromium profile and exposes the Chrome DevTools Protocol. [Computer](docs/computer.md) gives the agent access to native accessibility APIs, screenshots and input. The agent can compare what an application reports with what actually appears on your screen. Keeping the native interfaces available lets it investigate behavior we never anticipated when writing the extensions.
+We can't expect an agent to manage its time and context if it can't see either. After each turn, [Session](docs/context.md#session) tells it the time, how full its context is, how much the last tools added and what's still running. It can look up what the work has cost whenever it wants to know.
 
-**(2)** You grant access where you can see its effects, even when the agent runs elsewhere. Bitter Browser and Bitter Computer each have a switch and a timer. One switch per application means you can disconnect everyone at once, but you can’t grant access to just one agent. While access is on, any program running under your operating system account can use it. The same applies to a remote account if you [forward access over SSH](docs/connect.md).
+It can act on that, too. An agent that has just finished a long investigation may know that now is a good time to compact. It can ask for that itself instead of waiting to hit a limit halfway through the next step.
 
-## § 6 What counts as fast
+When it does compact, we prefer the provider's own method. A provider may be able to draw on reasoning that it never exposes to clients, which no outside summarizer can do. That's the bet behind [Checkpoints](docs/context.md#checkpoints). The cost is portability: another model may need a text summary instead. The original messages are still in History either way.
 
-**(1)** We want a single session to handle hundreds or thousands of agents and jobs over its lifetime. The test is whether you can still type, follow a conversation and stop work promptly as results arrive, and whether starting the next job gets slower as the session grows.
+Context is also why we care about the size of everything we send. A tool that returns in milliseconds can still slow the agent down by filling its window with text it didn't need.
 
-**(2)** Finding out what’s happening should be quick, too. The Pi CLI shows which agents are active and what roles they have. When you follow a subagent’s conversation, a long tool result takes one line until you open it. You can see the next thing the agent did without scrolling past a log.
+## Let it use your real browser and desktop
 
-**(3)** A tool can return in milliseconds and still slow down the rest of the session by filling the context window. That’s why we [measure](https://github.com/zenworr/bitter-pi/blob/main/benchmarks/README.md) how much text reaches the model, including the cost of describing tools it may never call.
+An agent that can check its own work can find its own mistakes. For a lot of software, that means opening it and looking.
+
+A separate automation browser isn't signed in to your accounts, and many sites block it. [Browser](docs/browser.md) uses the Chromium profile you already have. [Computer](docs/computer.md) does the same for your desktop. We keep them close to the native interfaces, including the Chrome DevTools Protocol, rather than offering a short menu of actions we thought an agent might need. When something odd happens, it can investigate with the same protocol a developer's tools would use.
+
+That's a lot of power, so you control it on the machine you're sharing: one switch for the browser, one for the desktop, each with a timer. There are no access rules to configure in Pi.
+
+The simplicity has a real cost. While a switch is on, any program running under your account can use that access, not just Pi. We chose it anyway, because a switch you understand and can reach is one you'll actually use.
