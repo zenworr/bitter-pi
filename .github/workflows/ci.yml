@@ -299,22 +299,3 @@ jobs:
               status = results[job]['result']
               if status != 'success': raise SystemExit(f'{job}: {status}')
           PY
-
-  # Only this job may write an issue. It executes no checkout or dependency code.
-  alert:
-    needs: integration
-    if: github.event_name == 'schedule' && failure()
-    runs-on: ubuntu-latest
-    permissions:
-      issues: write
-    steps:
-      - name: Report a broken daily check once
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: |
-          title='Daily Pi compatibility or performance check failed'
-          open=$(gh issue list --state open --search "in:title \"$title\"" --json number --jq length)
-          if [ "$open" = 0 ]; then
-            gh issue create --title "$title" --body "Review the failed checks at $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID. Close this issue after the daily checks pass again."
-          fi
