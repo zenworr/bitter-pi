@@ -145,6 +145,19 @@ it('uses parent trust for project settings, extension and skill discovery', asyn
   expect(denied.loader.getSkills().skills).toEqual([]);
 });
 
+it('applies CLI flags before session_start only for extensions loaded by the agent', async () => {
+  plugin('target', `
+    pi.registerFlag('target', { type: 'string', default: 'local' });
+    pi.registerFlag('mark', { type: 'boolean', default: false });
+    pi.on('session_start', () => add(pi.getFlag('target') + '_' + pi.getFlag('mark')));`);
+  process.argv.push('--target=staging', '--mark', '--parent-only=ignored');
+  const child = await open({ tools: [] });
+  expect(child.active()).toEqual(['staging_true']);
+  expect(child.session.extensionRunner.getFlagValues().has('parent-only')).toBe(false);
+  const disabled = await open({ extensions: false });
+  expect(disabled.session.extensionRunner.getFlagValues().has('target')).toBe(false);
+});
+
 it('does not repopulate disabled skills at resources_discover', async () => {
   const skill = file(join(cwd, 'extra.md'), '---\nname: extra\ndescription: from extension\n---\nextra');
   plugin('extra', `pi.on('resources_discover', () => ({ skillPaths: [${JSON.stringify(skill)}] }));`);

@@ -22,7 +22,7 @@ function root(j: Owner) {
 // A failed run can still own the only cancellation path to a background job.
 function retained(j: Job) {
   const { box, children } = j.lineage;
-  return j.delegates.size || box?.queued.size || (box?.parked && children?.size);
+  return j.delegates.size || box?.queued.size || box?.corrections?.length || (box?.parked && children?.size);
 }
 
 // One loader per extension generation. No child runtime on sessions that never delegate.
@@ -573,7 +573,7 @@ export class Agents {
       if (!session) return false;
       // Isolated sessions have no input hooks or skills. Queue literal input before cancellation can intervene.
       session.agent.steer({ role: 'user', content: [{ type: 'text', text: message }], timestamp: Date.now() });
-    } else if (j.lineage.box && !j.lineage.box.closed) j.lineage.box.post(this.hub.root, { input: message });
+    } else if (j.lineage.box && !j.lineage.box.closed) j.lineage.box.correct(message, this.hub.root.box);
     else return false;
     return true;
   }

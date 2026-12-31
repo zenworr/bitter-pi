@@ -16,8 +16,8 @@ export default [
   {
     breaks: 'a checkpoint on an earlier branch permits resuming a changed conversation',
     file: 'src/agents/runner.ts',
-    from: 'job.interrupted && owner === parentSession',
-    to: 'owner === parentSession',
+    from: 'job.interrupted ? parentSession : undefined',
+    to: 'parentSession',
     expect: /resume accepted a changed transcript/,
   },
   {
@@ -26,5 +26,19 @@ export default [
     from: 'j.lineage === self || !this.records.here(j)',
     to: 'j.lineage === self',
     expect: /reading counted a worker from another branch/,
+  },
+  {
+    breaks: 'History discards progress past an interrupted checkpoint',
+    file: 'src/agents/history.ts',
+    from: "policy === 'interrupted' ? parent.getSessionFile() : undefined",
+    to: 'undefined',
+    expect: /lost interrupted worker progress/,
+  },
+  {
+    breaks: 'Conversation hides saved progress after an interrupted run',
+    file: 'src/agents/conversation.ts',
+    from: "savedPolicy(job) === 'interrupted'",
+    to: 'false',
+    expect: /Conversation lost interrupted worker progress/,
   },
 ];

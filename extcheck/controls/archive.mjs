@@ -20,4 +20,11 @@ export default [
     to: '',
     expect: /missing visible correction/,
   },
+  {
+    breaks: 'omitted model changes break the path to the approved proposal',
+    file: 'src/archive/pi.mjs',
+    from: 'if (e.id) tails.set(e.id, tail);',
+    to: "if (e.id && e.type !== 'model_change') tails.set(e.id, tail);",
+    expect: /missing visible correction or branch link/,
+  },
 ];

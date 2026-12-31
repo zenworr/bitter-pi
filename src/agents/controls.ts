@@ -2,7 +2,7 @@ import { defineTool, type ExtensionAPI, type ExtensionContext, type ToolDefiniti
 import { Type } from 'typebox';
 import { ours } from '../shared/loadout.ts';
 import type { Agents } from './agents.ts';
-import { captureHistory } from './history.ts';
+import { captureHistory, savedPolicy } from './history.ts';
 import { registerHistory } from '../shared/history-tool.ts';
 import { processCard } from '../shared/cards.ts';
 import type { Args, Owner } from './types.ts';
@@ -45,6 +45,7 @@ export function agentHistory(pi: ExtensionAPI, ctx: ExtensionContext, app: Agent
           {
             file: record.sessionFile,
             leafId: record.sessionLeaf,
+            policy: savedPolicy(record),
             parent: owner?.program ? app.ctx!.sessionManager : context.sessionManager,
           },
           signal

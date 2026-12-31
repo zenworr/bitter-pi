@@ -59,7 +59,9 @@ export class Inbox {
   private readers = new Map<string | undefined, Map<() => void, number>>();
   private order = 0;
   readonly interruptible = new Set<() => void>();
-  steering?: () => boolean;
+  directWaits?: Set<string>;
+  // Menu input shares the inbox lifetime, not the queues that wait() can read.
+  corrections?: { text: string; timestamp: number; replyTo?: Inbox }[];
   wake?: (pending: boolean) => void;
   occupied?: () => void;
   private visible = false;
@@ -67,7 +69,15 @@ export class Inbox {
   changed?: () => void;
   closed = false;
   parked = false;
-  get size() { return this.pending; }
+  get size() { return this.pending + (this.corrections?.length ?? 0); }
+
+  // The main session checks Pi's own steering queue instead.
+  steering() { return !!this.corrections?.length; }
+  correct(text: string, replyTo?: Inbox) {
+    (this.corrections ??= []).push({ text, timestamp: Date.now(), replyTo });
+    for (const interrupt of this.interruptible) interrupt();
+    this.changed?.();
+  }
 
   listen(id: string | undefined, read: () => void) {
     let group = this.readers.get(id);
@@ -157,6 +167,9 @@ export class Inbox {
   }
   // Tell only the original sender. Neither the message nor an approval is replayed.
   reject(line: Lineage, reason: 'stopped' | 'unavailable') {
+    for (const { timestamp, replyTo } of this.corrections ?? [])
+      if (replyTo && !replyTo.closed) replyTo.post(line, { undelivered: { timestamp, reason } });
+    this.corrections = undefined;
     for (const item of this.queued) {
       if (item.message.input === undefined) continue;
       this.remove(item, false);
@@ -189,6 +202,7 @@ export class Inbox {
       else this.remove(item, false);
     }
     this.pending = 0;
+    this.corrections = undefined;
     this.queued.clear();
     this.bySender.clear();
     for (const group of this.readers.values()) for (const read of group.keys()) read();

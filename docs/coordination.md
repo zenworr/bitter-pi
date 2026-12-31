@@ -150,9 +150,11 @@ Two states need extra care:
 
 ### Steering during a wait
 
-You can redirect the main agent while it waits. Press Enter to send a correction, or use `steer` over RPC. This ends a direct `wait`, but the work continues and the agent can still collect the result. Esc interrupts the wait without sending anything. A follow-up stays queued.
+To redirect the main agent, press Enter to send a correction or use `steer` over RPC. To redirect a [subagent](agents.md#managing-subagents), choose **Message** in `/agents`. Both interrupt a direct `wait` in the selected conversation, but the work continues and the agent can still collect the result. An ordinary `send` doesn’t interrupt a wait for results.
 
-A Code Mode script is different, because interrupting it could lose results it has already collected. Instead, a timed wait for **any message** returns `{ event: "interrupted" }` if it would block while a correction is pending. The script can then return what it has:
+In the main session, Esc interrupts the wait without sending anything. A follow-up stays queued.
+
+A Code Mode script is different, because interrupting it could lose results it has already collected. A subagent gets your correction once its script returns. In the main session, a timed wait for **any message** returns `{ event: "interrupted" }` if it would block while a correction is pending. The script can then return what it has:
 
 ```js
 const messages = []
@@ -164,7 +166,7 @@ while (messages.length < 5) {
 return { messages }
 ```
 
-Pi reads the correction once the script returns. In scripts:
+Pi reads the correction once the script returns. In main-session scripts:
 
 - Another timed wait for any message can return `interrupted` again. A ready message or a zero-timeout check still returns immediately.
 - `tools.wait()` **without arguments** ends with an error.

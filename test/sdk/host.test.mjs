@@ -3,7 +3,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { getCurrentSystemPrompt } from '@earendil-works/pi-ai';
-import { loadSkills } from '@earendil-works/pi-coding-agent';
+import { createCodemodeExtension, loadSkills } from '@earendil-works/pi-coding-agent';
 import { call, entry, launch, open, workspace } from './fixture.mjs';
 
 const { createJobs } = await entry('jobs');
@@ -55,6 +55,23 @@ function tool(name, answer) {
   return { name, description: name, label: name, parameters: { type: 'object', properties: { path: { type: 'string' } } },
     async execute(_, args) { return { content: [{ type: 'text', text: answer(args) }], details: {} }; } };
 }
+
+test('SDK jobs and agents ignore host command-line flags matching their extension flags', async t => {
+  const previous = process.argv;
+  t.after(() => { process.argv = previous; });
+  process.argv = ['node', 'host', '--target', 'host'];
+  const seen = [], codemode = createCodemodeExtension({ models: false });
+  const { session } = await open(t, { cwd: workspace(), codemode: true, extensions: [codemode],
+    childExtensions: [codemode, pi => {
+      pi.registerFlag('target', { type: 'string', default: 'child' });
+      pi.on('session_start', () => { seen.push(pi.getFlag('target')); });
+    }], respond: () => 'done' });
+  assert.equal(await leaf(session, 'leaf'), 'done');
+  const { id } = await invoke(session, 'job_run', { code: 'return 42' });
+  const { results: [job] } = await invoke(session, 'wait', { completionOf: id, timeout_ms: 10000 });
+  assert.equal(job.reason, 'completed', JSON.stringify(job));
+  assert.deepEqual(seen, ['child', 'child']);
+});
 
 test('two roots share cwd without sharing skills, readers or late tools; veto, profile, menu, reload and close', async t => {
   const cwd = workspace();

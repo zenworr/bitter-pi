@@ -157,7 +157,9 @@ The job gets the tools its caller could use at launch, along with the project’
 
 Pi runs the script as a Code Mode call: it validates arguments and runs hooks installed **in the job’s session**. Hooks installed only in the parent don’t run there.
 
-The job loads extensions and can open its own MCP connections. A call can wait for its server to connect. If a server needs fresh approval, the call fails rather than prompting in the main conversation. In a Pi SDK application, the main session’s tool list alone may not restrict [servers that are still connecting](sdk.md#mcp-servers-that-are-still-connecting).
+In the Pi CLI, JavaScript jobs and subagents apply the extension flags you passed at startup, but only for flags their own extensions register. They don’t copy the parent’s live extension state.
+
+The job can open its own MCP connections. A call can wait for its server to connect. If a server needs fresh approval, the call fails rather than prompting in the main conversation. In a Pi SDK application, the main session’s tool list alone may not restrict [servers that are still connecting](sdk.md#mcp-servers-that-are-still-connecting).
 
 ### Delegation
 

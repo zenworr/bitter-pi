@@ -388,6 +388,21 @@ test('bare SDK calls cannot publish a file after cleanup', async t => {
   assert(!existsSync(resolve(cwd, 'bitter-pi')));
 });
 
+test('a provider error retires calls but keeps the socket under abort control', async t => {
+  const { hooks, run, socket, log, call } = await transport(t);
+  const { signal } = new AbortController();
+  signal.removeEventListener = () => hooks.agent_end({ messages: [{ role: 'assistant', stopReason: 'error' }] });
+  const pending = call('tabs.get', {}, 'a', signal);
+  socket.write('{"id":2,"result":true}\n');
+  await assert.rejects(pending, /run ended.*Commands may have run/);
+  await assert.rejects(call('schema'), /Command not sent/);
+  assert.equal(readFileSync(log, 'utf8'), '');
+  const closed = once(socket, 'close', { signal: AbortSignal.timeout(3000) });
+  run.abort();
+  assert(!existsSync(log));
+  await closed;
+});
+
 test('an earlier run abort cannot clean up the new run', async t => {
   const { hooks, run, call } = await transport(t, 'ping');
   hooks.agent_end();

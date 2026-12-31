@@ -13,4 +13,11 @@ export default [
     to: 'return false;',
     expect: /worker transcript unavailable/,
   },
+  {
+    breaks: 'a later continuation makes the earlier completed transcript unreadable',
+    file: 'src/agents/history.ts',
+    from: "if (policy === 'completed' && leafId)",
+    to: 'if (false)',
+    expect: /worker transcript unavailable/,
+  },
 ];

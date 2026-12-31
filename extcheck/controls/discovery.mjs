@@ -20,4 +20,18 @@ export default [
     to: 'false',
     expect: /missing nested result at the root: [^]*tools\.agent_run does not exist/,
   },
+  {
+    breaks: 'JavaScript jobs start with default flags instead of CLI overrides',
+    file: 'src/jobs/program.ts',
+    from: 'applyFlags(session.extensionRunner);',
+    to: '',
+    expect: /child lost CLI flag overrides/,
+  },
+  {
+    breaks: 'subagents start with default flags instead of CLI overrides',
+    file: 'src/agents/scope.ts',
+    from: 'applyFlags(child.extensionRunner);',
+    to: '',
+    expect: /child lost CLI flag overrides/,
+  },
 ];

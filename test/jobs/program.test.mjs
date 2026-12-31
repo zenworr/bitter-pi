@@ -78,6 +78,29 @@ test('--no-extensions keeps explicitly selected builtin:codemode but does not en
   assert.match(output[0][0], /42$/);
 });
 
+test('job tools see CLI extension flags at startup and execution, including empty strings and boolean presence', async t => {
+  const { ctx, run, output, extension } = await fixture(t);
+  extension(`
+    pi.registerFlag('target', { type: 'string', default: 'local' });
+    pi.registerFlag('mark', { type: 'boolean', default: false });
+    const flags = () => [pi.getFlag('target'), pi.getFlag('mark')];
+    let started;
+    pi.on('session_start', () => { started = flags(); });
+    pi.registerTool({ name: 'probe', label: 'probe', description: 'probe', parameters: { type: 'object', properties: {} },
+      async execute() { return { content: [{ type: 'text', text: JSON.stringify([started, flags()]) }], details: {} }; } });`);
+  ctx.tools = ['probe'];
+  for (const [args, expected] of [
+    [[], ['local', false]],
+    [['--target', 'staging', '--mark=false'], ['staging', true]],
+    [['--target='], ['', false]],
+  ]) {
+    process.argv = [process.execPath, 'pi', ...args];
+    await run('return await tools.probe({})');
+    const [text] = output.at(-1);
+    assert.ok(text.endsWith(JSON.stringify([expected, expected])), text);
+  }
+});
+
 test('provider and virtual model registrations in a job never replace parent handlers', async t => {
   const { ctx, runtime, run } = await fixture(t, true);
   const router = { provider: 'fixture', id: 'router', name: 'parent', route() { throw Error('parent route'); } };

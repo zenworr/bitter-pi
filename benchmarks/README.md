@@ -4,7 +4,7 @@ These benchmarks measure what Bitter Pi adds to Pi: startup time, typing delays,
 
 **How long until you can type?** In a small conversation, the terminal was ready in 354 ms with stock Pi and 496 ms with all ten extensions. Reopening took 286 and 319 ms. Once open, both typically showed six typed characters in under a millisecond.
 
-**Can you keep typing while agents work?** Mostly. With 1,000 agents and 240 jobs, the typical delay was 5 ms, but the longest pause was **1.81 seconds**. The delay dropped below 1 ms once the work finished. This test raises the agent limit from 10 to 1,000. It doesn’t tell you how many agents your machine or provider can handle.
+**Can you keep typing while agents work?** With 1,000 agents and 240 jobs, the terminal fell a full 100 ms behind on **at least half the scheduled edit cycles**. A separate pi-extcheck run recorded a **1.81-second block**. We raised the agent limit from 10 to 1,000 for these tests. They don’t tell you how many agents your machine or provider can handle.
 
 **How much context does it use?** With Code Mode on, all ten extensions add an estimated **2,321 tokens** to the first request.
 
@@ -63,11 +63,15 @@ With Code Mode on, the model calls Browser and Computer through JavaScript inste
 
 ### 1,000 subagents and 240 jobs
 
-This [terminal test](processes/terminal.mjs) runs in a 4.12 GB session with `maxConcurrent` at 1,000 and an 8 GiB old-space limit for Node. All [three runs](results/stress.jsonl) finished. The median time from pressing Enter to the first edit after the work finished was **16.25 seconds**. Peak resident memory was **5.41 GiB**.
+This [terminal test](processes/terminal.py) runs in a 4.12 GB session with `maxConcurrent` at 1,000 and an 8 GiB old-space limit for Node. All [three runs](results/stress.jsonl) finished. The median time from pressing Enter to the first edit after the work finished was **16.25 seconds**. Peak resident memory was **5.41 GiB**.
 
-Typing slowed most when results arrived together:
+The test schedules an edit cycle every 100 ms. Each cycle types six characters, corrects the last one and sometimes scrolls or resizes the terminal. For every scheduled time, the test measures how long until the next cycle finishes. If one cycle spans several deadlines, they all count. The test doesn’t replay missed edits.
 
-| Phase | Typing delay (range of run medians) | Longest screen wait |
+Across three runs, the test recorded 484 deadlines but completed only 241 cycles. For **at least 243 of those deadlines**, the next cycle finished 100 ms or more late. Median lateness ranged from **101 to 103 ms** per run and the 95th percentile from **724 to 755 ms**. These figures measure whole cycles, not keystroke latency or dropped input.
+
+Individual screen updates were often much faster. Typing slowed most when results arrived together:
+
+| Phase | Six characters on screen (range of run medians) | Longest screen wait |
 | --- | ---: | ---: |
 | Before launch | 0.70–0.76 ms | 20 ms |
 | Launch | 1.09–1.21 ms | 525 ms |
@@ -79,7 +83,9 @@ The test also checks messages, file edits and cleanup. Of the 240 jobs, 239 run 
 
 ### Typing during a run
 
-These tests edit and scroll in the chat while the work is running. Each row is one timed round at the largest size. Look at the longest block as well as the typical delay: even a passing run can leave you waiting for more than a second. The Browser and Computer rows use simulated helpers.
+These are separate pi-extcheck runs, one timed round per workload at the largest size. “Typical” is the median time for edits and corrections to appear, or the median scroll time if that’s higher. The Browser and Computer rows use simulated helpers.
+
+With 1,000 agents, the **5.21 ms** figure was the scroll median. The edit median was **1.08 ms**. Neither tells you how often the terminal fell behind. The longest block across the whole test window was **1.81 seconds**, not the time for a single keystroke to appear.
 
 | Workload | Typical delay | Longest block | Typical after work |
 | --- | ---: | ---: | ---: |

@@ -32,6 +32,8 @@ Press Enter on a run to open it, choose an action with ← or → and press Ente
 | **Conversation** or `c` | Shows messages, tool arguments and results. |
 | `v` | Shows a JSON snapshot. Strings longer than 4,096 characters are shortened. |
 
+**Message** adds your instructions to the agent’s conversation as user input, not as mail another tool can read. It [interrupts a direct `wait`](coordination.md#steering-during-a-wait) without stopping the work. If the agent is running a Code Mode script, it gets your instructions after the script returns.
+
 You can inspect and stop any run, including nested runs and runs on other branches. You can message or resume only top-level runs on the current branch.
 
 ![Details for the walking agent, showing the active tool, last progress, pending mail and usage](https://raw.githubusercontent.com/zenworr/bitter-pi/main/screenshots/agent-details.png)
@@ -73,7 +75,7 @@ Subagents keep running through compaction. Going back with `/tree` to a point be
 - **A queued agent** is stopped rather than started if a slot opens while you’re on another branch.
 - **A top-level agent that finished on another branch** is marked **not saved**. Return to that branch before you quit or reload to record its result.
 
-After a restart, **Outcome unknown** in `/agents` (or `state: "unknown"` from `wait`) means Pi has a record of the run but not of how it ended. The agent may have finished. You can still open History or resume the recorded conversation, but a later answer in the agent’s file may not be reachable from this branch.
+After a restart, **Outcome unknown** in `/agents` (or `state: "unknown"` from `wait`) means Pi recorded the launch but not how it ended. The agent may have finished. Open **Conversation** or check [History](context.md#which-conversations-it-can-read) before repeating the work. If the run had started, the original parent session can recover progress saved after its last record of the run. A fork can’t recover that extra progress.
 
 #### What you can resume
 
@@ -83,7 +85,7 @@ You can resume a finished top-level agent if it has a conversation to continue. 
 
 **A cold resume reopens the saved file.** This happens once Pi has dropped the conversation from memory, including after a reload or restart. It needs:
 
-- the subagent’s file, still at the recorded position, and the session files linking any forks
+- the subagent’s file at the recorded position (or with recoverable progress after an interruption), and the session files linking any forks
 - the original profile, still allowing the chosen model
 
 Pi chooses the built-in tools again from the current profile and caller. It copies the full conversation into a new file each time, or into memory if saving is off, so other branches keep the original.
@@ -93,7 +95,7 @@ Pi chooses the built-in tools again from the current profile and caller. It copi
 Some cases don’t work:
 
 - **Nested agents** can’t be resumed after a reload.
-- **Older branches** can still show an earlier result, but you can’t resume from it once the file has moved on.
+- **Older branches** can still show a completed run’s result and transcript, but you can’t resume from that point once the file has moved on.
 - **If you [turn off saving](#tools-and-delegation)** for an agent that already has a file, start a new agent, or run `/reload` before resuming the old top-level one. Reloading stops running work and clears job logs.
 
 The main session keeps recorded top-level **results** even if you don’t save the subagent’s **conversation**.

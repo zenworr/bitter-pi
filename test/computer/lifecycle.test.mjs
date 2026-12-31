@@ -55,6 +55,10 @@ test('desktop clients in real Pi runs', async t => {
     ['print', [browser, computer]],
     ['json', [computer, browser]],
     ['retry', [browser, computer]],
+    ['abort during retry', [browser, computer]],
+    ['cancel retry', [browser, computer]],
+    ['retry disabled', [browser, computer]],
+    ['overflow', [browser, computer]],
   ]) await t.test(`${mode}: ${extensions.map(e => e.name).join(', ')}`, { timeout: 10000 }, async t => {
     const tools = extensions.filter(e => e !== session).map(e => e.name);
     const sockets = [], files = [], observations = [], errors = [];
@@ -80,7 +84,9 @@ test('desktop clients in real Pi runs', async t => {
     // In mid-loop mode, summarizing the previous task drops below threshold.
     // Keep the cut before the recent prompt even with long tool result paths.
     const keepRecentTokens = mode === 'threshold' ? 8500 : mode === 'mid-loop' ? 1000 : 256;
-    const settingsManager = SettingsManager.inMemory({ cacheWarming: 'off', retry: { enabled: mode === 'retry', baseDelayMs: 1 },
+    const backoff = mode === 'abort during retry' || mode === 'cancel retry';
+    const settingsManager = SettingsManager.inMemory({ cacheWarming: 'off',
+      retry: { enabled: mode === 'retry' || backoff, baseDelayMs: backoff ? 30000 : 1 },
       compaction: { enabled: true, reserveTokens: contextWindow - 9000, keepRecentTokens } });
     const headless = mode === 'print' || mode === 'json';
     let agents;
@@ -202,27 +208,59 @@ test('desktop clients in real Pi runs', async t => {
       assert.deepEqual(files.slice(3), [files[0], files[2]], 'Both subscriptions must reuse their event files');
       return;
     }
-    if (mode === 'retry') {
+    if (mode === 'overflow') {
+      faux.setResponses([
+        reply(start, { stopReason: 'toolUse' }),
+        () => reply('', { stopReason: 'error', errorMessage: 'context_length_exceeded: maximum context length' }),
+        () => { observe('summary'); return reply('Synthetic summary'); },
+        () => { observe('continuation'); return reply('Finished'); },
+      ]);
+      await agent.prompt('Fixture');
+      observe('settled');
+      assert.deepEqual(errors, []);
+      // Our observer runs before Browser's compaction hook, but neither
+      // connection should survive into summarization or the continuation.
+      assert.deepEqual(observations, [
+        ['overflow', 1, 2], ['before compact', 1, 2], ['summary', 0, 2], ['continuation', 0, 2], ['settled', 0, 0],
+      ]);
+      return;
+    }
+    if (mode === 'retry' || backoff || mode === 'retry disabled') {
       const subscribe = () => call('computer', { method: 'atspi.subscribe', params: { events: ['object:state-changed:focused'] } });
       const logs = () => [files[0], files[2]].map(path => readFileSync(path, 'utf8'));
-      const ended = ['{"method":"debugger.onDisconnect"}\n', '{"method":"disconnect"}\n'];
+      const logsAfterError = ['', '{"method":"disconnect"}\n'];
       faux.setResponses([
         reply([...start, subscribe()], { stopReason: 'toolUse' }),
         () => reply('', { stopReason: 'error', errorMessage: '529 overloaded_error: Overloaded' }),
         () => {
           observe('retry');
           assert.deepEqual(JSON.parse(readFileSync(files[1])), { submitted: 1 });
-          assert.deepEqual(logs(), ended);
+          assert.deepEqual(logs(), logsAfterError);
           return reply([call('browser', requests.browser), subscribe()], { stopReason: 'toolUse' });
         },
-        () => { observe('subscribed again'); assert.deepEqual(logs(), ended); return reply('Done'); },
+        () => { observe('subscribed again'); assert.deepEqual(logs(), logsAfterError); return reply('Done'); },
       ]);
+      if (backoff) agent.subscribe(event => {
+        // Pi emits auto_retry_start before installing the backoff controller.
+        if (event.type === 'auto_retry_start') setImmediate(() => {
+          assert(agent.isRetrying);
+          observe('backoff');
+          if (mode === 'cancel retry') agent.abortRetry();
+          else void agent.abort();
+        });
+      });
       await agent.prompt('Fixture');
       observe('settled');
-      assert.equal(agent.agent.state.messages.at(-1).content[0].text, 'Done', agent.agent.state.errorMessage);
       assert.deepEqual(errors, []);
-      assert.deepEqual(observations, [['retry', 0, 3], ['subscribed again', 2, 5], ['settled', 0, 0]]);
-      assert.deepEqual(files.slice(3), [files[0], files[2]], 'New subscriptions continue the same event files');
+      if (mode !== 'retry') {
+        assert.deepEqual(observations, [...(backoff ? [['backoff', 1, 3]] : []), ['settled', 0, 0]]);
+        assert.equal(sockets.length, 3);
+        return;
+      }
+      assert.equal(agent.agent.state.messages.at(-1).content[0]?.text, 'Done', agent.agent.state.errorMessage);
+      assert.equal(sockets.length, 4, 'Only the Computer subscription should reconnect');
+      assert.deepEqual(observations, [['retry', 1, 3], ['subscribed again', 2, 5], ['settled', 0, 0]]);
+      assert.deepEqual(files.slice(3), [files[0], files[2]], 'Both subscriptions continue the same event files');
       return;
     }
     const compact = mode === 'manual' || mode === 'threshold';

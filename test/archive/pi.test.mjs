@@ -82,6 +82,7 @@ test('Pi exports prose in storage order across branches with raw parent links an
     {
       id: 'a:3',
       parentId: 'u',
+      visibleParentId: 'a:2',
       timestamp: header.timestamp,
       role: 'toolCall',
       tool: 'demo',
@@ -90,10 +91,11 @@ test('Pi exports prose in storage order across branches with raw parent links an
       arguments: args,
       argumentsError: 'malformed',
     },
-    prose[2],
+    { ...prose[2], visibleParentId: 'a:3' },
     {
       id: 'r',
       parentId: 'a',
+      visibleParentId: 'a:4',
       timestamp: header.timestamp,
       role: 'toolResult',
       tool: 'demo',

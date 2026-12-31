@@ -27,4 +27,18 @@ export default [
     to: "result.resolve({ event: 'timeout' });",
     expect: /wrong events for consecutive inbox waits/,
   },
+  {
+    breaks: 'a script can consume human instructions as ordinary mail',
+    file: 'src/agents/agents.ts',
+    from: 'j.lineage.box.correct(message, this.hub.root.box)',
+    to: 'j.lineage.box.post(this.hub.root, { input: message })',
+    expect: /script consumed the menu correction|missing queued user instruction/,
+  },
+  {
+    breaks: 'the lead cannot hear a human correction until its worker finishes',
+    file: 'src/shared/processes.ts',
+    from: 'who.box?.directWaits?.has(call)',
+    to: 'false',
+    expect: /lead did not receive user input during its direct wait/,
+  },
 ];

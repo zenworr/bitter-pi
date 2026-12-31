@@ -5,9 +5,10 @@ import { transcript } from "../shared/transcript.ts";
 import { CURRENT_SESSION_VERSION, type ExtensionContext, type FileEntry, type SessionEntry, SessionManager } from "@earendil-works/pi-coding-agent";
 import { setImmediate } from "node:timers/promises";
 import { walk } from "../shared/branch.ts";
+import type { RecordData } from './types.ts';
 
 type Manager = ExtensionContext["sessionManager"];
-type Saved = { file: string; leafId: string; parent: Manager };
+type Saved = { file: string; leafId: string; parent: Manager; policy?: 'completed' | 'interrupted' };
 export type HistoryAnchor<M extends Manager = Manager> = { manager: M; leaf: SessionEntry | undefined; session: string };
 
 // Capture before queueing. A later /tree or another turn cannot expand this grant.
@@ -15,13 +16,20 @@ export function captureHistory<M extends Manager>(manager: M): HistoryAnchor<M> 
   return { manager, leaf: manager.getLeafEntry(), session: manager.getSessionId() };
 }
 
-// Idle cache warming can append usage after the parent records completion.
-export function matchesSavedLeaf({ manager, leaf }: HistoryAnchor, leafId: string): boolean {
-  while (leaf && leaf.id !== leafId) {
-    if (leaf.type !== "usage" || leaf.kind !== "cache_warm" || !leaf.parentId) return false;
-    leaf = manager.getEntry(leaf.parentId);
+export function savedPolicy(record: RecordData): Saved['policy'] {
+  if (record.status === 'completed') return 'completed';
+  if (record.status === 'unknown' && record.interrupted) return 'interrupted';
+}
+
+// Only idle cache warming may follow the saved leaf, except when the original
+// parent (not a fork) recovers work written after an interrupted checkpoint.
+export function matchesSavedLeaf({ manager, leaf }: HistoryAnchor, leafId: string, interruptedParent?: string): boolean {
+  const recover = interruptedParent && interruptedParent === manager.getHeader()?.parentSession;
+  for (const entry of walk(manager, leaf)) {
+    if (entry.id === leafId) return true;
+    if (!recover && (entry.type !== 'usage' || entry.kind !== 'cache_warm')) break;
   }
-  return leaf?.id === leafId;
+  return false;
 }
 
 // A fork copies the worker record, not its transcript. Follow only the session
@@ -46,7 +54,7 @@ async function forkedFrom(path: string | undefined, owner: string, signal: Abort
 
 // SessionManager.open can rewrite empty or legacy files. Load read-only, without
 // blocking on the entire file or accepting a later run's branch as this one's.
-export async function readSaved({ file, leafId, parent }: Omit<Saved, 'leafId'> & { leafId?: string }, signal: AbortSignal): Promise<HistoryAnchor<SessionManager>> {
+export async function readSaved({ file, leafId, parent, policy }: Omit<Saved, 'leafId'> & { leafId?: string }, signal: AbortSignal): Promise<HistoryAnchor<SessionManager>> {
   try {
     const entries: FileEntry[] = [];
     // Decode per line so one wide character doesn't widen the whole chunk.
@@ -84,7 +92,10 @@ export async function readSaved({ file, leafId, parent }: Omit<Saved, 'leafId'> 
         ids.add(entry.id);
       }
       const history = captureHistory(SessionManager.inMemory(header.cwd, undefined, entries));
-      if (history.leaf && (leafId === undefined || matchesSavedLeaf(history, leafId))) return history;
+      // A warm resume appends to the same file. Export only the completed run's branch.
+      if (policy === 'completed' && leafId) history.leaf = history.manager.getEntry(leafId);
+      const recoveryParent = policy === 'interrupted' ? parent.getSessionFile() : undefined;
+      if (history.leaf && (leafId === undefined || matchesSavedLeaf(history, leafId, recoveryParent))) return history;
     }
   } catch (error) {
     signal.throwIfAborted();

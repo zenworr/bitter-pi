@@ -202,7 +202,7 @@ export function delivery(pi: ExtensionAPI, inbox: () => Inbox | undefined, root?
     } else return;
     // Never leave a draft behind queued human input. RPC abort can keep
     // the rest of the steering queue for the next run.
-    if (!cut && !paused && !ctx.signal?.aborted && !ctx.hasPendingMessages()) send();
+    if (!cut && !paused && !ctx.signal?.aborted && !ctx.hasPendingMessages() && !inbox()?.corrections?.length) send();
   });
   pi.on('agent_end', async (_, ctx) => {
     confirm(ctx);

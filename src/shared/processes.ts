@@ -375,7 +375,7 @@ export class Processes {
         description:
           'Consume one message or completion notice from any sender, not user input. Agents get uncollected messages automatically in conversation.\n' +
           'With completionOf, wait for results instead. Messages do not interrupt this wait. Collection clears your pending notices but keeps results.\n' +
-          'Events: ready (not necessarily success), timeout, closed (sender inactive). User corrections interrupt direct waits in the main session. In scripts, waits by ID can stay blocked; timed waits for any message can return "interrupted".',
+          'Events: ready (not necessarily success), timeout, closed (sender inactive). User corrections interrupt direct waits. Script waits by ID can stay blocked; in the main session, timed waits for any message can return "interrupted".',
         parameters: ours(Type.Object(
           {
             messageFrom: Type.Optional(
@@ -435,7 +435,8 @@ export class Processes {
           const pending = who === hub.root && !args.completionOf && who.box?.first(args.messageFrom);
           // Direct waits report steering as an error; timed inbox reads in scripts return an event.
           // Execution events preserve even empty parent IDs, unlike tool_call.
-          const direct = who === hub.root && hub.outer?.calls.has(call) && !hub.outer.nested?.has(call);
+          const direct = who === hub.root ? hub.outer?.calls.has(call) && !hub.outer.nested?.has(call)
+            : who.box?.directWaits?.has(call);
           const received = await wait(who, args, id => hub.lookup(id, who), hub.moves, signal, direct);
           if (received.message?.input !== undefined && who === hub.root) {
             const sender = pending ? hub.senders.get(pending.source) : nameOf(hub.lookup(received.message.from, who));

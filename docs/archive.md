@@ -42,6 +42,14 @@ If two sessions have the same key, for example because two Pi projects use the s
 - **OpenCode:** Interrupted replies have `stopReason: "aborted"` when OpenCode recorded the interruption.
 - **Codex:** Archive reads only `sessions/`. If you archive a conversation in Codex, it moves to `archived_sessions/` and disappears from local searches. Copies you’ve already imported don’t change.
 
+To see which proposal a Pi reply belongs to, open `archive({ session })`. The previous line can be on another branch. `parentId` names the original parent entry. If the preceding visible row has a different ID, for example because Archive omitted an entry or split a reply into blocks, `visibleParentId` overrides that link. To walk back along the branch, match this `jq` result to a row’s `id` and repeat:
+
+```jq
+if has("visibleParentId") then .visibleParentId else .parentId end
+```
+
+Stop at `null` (no visible predecessor was found). Don’t use `//` to fall back to `parentId`: an explicit `null` overrides it. The cross-session search file keeps only the original links.
+
 Archive skips subagent conversations it recognizes: Pi child sessions named `subagent-…` or `name#` followed by eight hexadecimal digits, and OpenCode child sessions with titles ending in `(@name subagent)`. Renamed ones can still appear, so review an export before you share it.
 
 ## Exclusions

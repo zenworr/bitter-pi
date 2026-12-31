@@ -201,6 +201,20 @@ it("accepts only idle cache warm usage descending from the saved leaf and retain
   await expect(history(leafId)).rejects.toThrow("unavailable");
 });
 
+it('can read a completed sibling leaf but cannot use it to recover an interrupted run', async () => {
+  const { file } = await savedChild();
+  const parent = SessionManager.create(dirname(file), dirname(file));
+  const child = SessionManager.inMemory(dirname(file), { parentSession: parent.getSessionFile() });
+  const root = user(child, 'base'), leafId = user(child, 'saved');
+  child.branch(root);
+  user(child, 'different');
+  await writeFile(file, [child.getHeader(), ...child.getEntries()].map(e => JSON.stringify(e)).join('\n'));
+  const source = { file, parent, leafId };
+  expect((await run({ ...source, policy: 'completed' })).rows.map(row => row.text)).toEqual(['base', 'saved']);
+  await expect(run({ ...source, policy: 'completed', leafId: 'missing' })).rejects.toThrow('unavailable');
+  await expect(run({ ...source, policy: 'interrupted' })).rejects.toThrow('unavailable');
+});
+
 it("rejects stale live snapshots on branch change and edits", async () => {
   const sm = SessionManager.inMemory();
   const root = user(sm, "root");

@@ -123,6 +123,32 @@ test('only a single Pi session includes compaction boundaries, without checkpoin
   ]);
 });
 
+test('Pi detail follows the approved branch across hidden metadata and late edits without another pass', (t) => {
+  const { file, view } = fixture(t);
+  const plan = (id) => ({ type: 'message', id, parentId: 'u', message: { role: 'assistant', content: [
+    { type: 'text', text: 'Plan' }, { type: 'thinking' }, { type: 'text', text: id },
+  ] } });
+  let prose;
+  for (const size of [0, 600000]) {
+    for (const parentId of ['a', 'b']) {
+      writeFileSync(file, lines(header, message('u', 'Choose'), plan('a'), plan('b'),
+        { type: 'model_change', id: 'm', parentId, provider: 'demo', modelId: 'private' },
+        { ...message('old', 'private' + 'x'.repeat(size)), parentId: 'm' },
+        { ...message('yes', 'Approved'), parentId: 'old' },
+        { type: 'context_edit', id: 'e', parentId: 'yes', targetId: 'old' }));
+      const search = view().rows;
+      prose ??= search;
+      assert.deepEqual(search, prose);
+      assert(search.every(r => !Object.hasOwn(r, 'visibleParentId')));
+      const { rows } = checkReads(t, file, () => view('local:pi:one'), size ? 2 : 1);
+      assert(!JSON.stringify(rows).includes('private'));
+      assert.deepEqual(rows.map(({ visibleParentId, ...row }) => row), search);
+      assert.equal(rows.at(-1).visibleParentId, parentId + ':3');
+      assert.equal(rows.find(r => r.id === parentId + ':3').visibleParentId, parentId + ':1');
+    }
+  }
+});
+
 test('peer count includes an unterminated last row but not an empty file', (t) => {
   const { roots, view } = fixture(t);
   const peer = join(roots.cache, 'peer.jsonl');
@@ -288,6 +314,7 @@ test('escaped fork renames, UTF-8 edits and block positions survive both views',
   assert.deepEqual(view().rows.map((r) => [r.id, r.parentId, r.text]), [['line:4:3', 'π', text]]);
   const full = view(session).rows;
   assert.deepEqual(full.map((r) => r.id), ['line:4:2', 'line:4:3']);
+  assert.deepEqual(full.map((r) => r.visibleParentId), [null, 'line:4:2']);
   assert.deepEqual(full[0].arguments, { text });
   assert.equal(full[0].callId, call.id);
   writeFileSync(roots.exclude, JSON.stringify({ labels: ['公開'] }));

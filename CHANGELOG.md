@@ -1,5 +1,13 @@
 # Changelog
 
+## [4.1.0]
+
+- **Agents:** Instructions you send from `/agents` reach the subagent as user input. A script can’t consume them as mail. If the subagent is waiting directly for a result, it can read your correction without stopping the work.
+- **Agents and Jobs:** Subagents and JavaScript jobs now use the Pi CLI flags you passed to extensions they load. A tool configured for a remote machine no longer falls back to its local default because the child missed the flag.
+- **Browser:** When Pi retries a provider request, the debugger stays connected. Emulation settings and event subscriptions survive the retry. Computer still releases held keys and mouse buttons.
+- **History:** Returning to an earlier branch lets you read the worker’s report as it was before a follow-up. After an interrupted run, the original parent session can inspect saved progress in History and `/agents` without resuming the worker.
+- **Archive:** Detailed Pi exports now include `visibleParentId` when omitted entries or a message split into several rows would otherwise break the link to the previous visible row on that branch.
+
 ## [4.0.0]
 
 ### Before upgrading

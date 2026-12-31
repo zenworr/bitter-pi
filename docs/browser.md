@@ -145,7 +145,7 @@ return log
 
 The reply identifies the target and gives the `path` to a live JSONL file. That file collects events from child sessions and from every other subscription on this connection. `accessRemainingMs` is the time left when the reply was prepared. `null` means unlimited, and a missing field means unknown (an older extension). Access can end sooner.
 
-**To check for gaps**, look for `debugger.onDetach` (the target detached) and `debugger.onDisconnect` (the connection broke or closed for a retry). Pi doesn’t replay missed events or restore subscriptions. If it can’t write an event or a disconnect marker, the next subscription reports the error and a later one starts a new file.
+**To check for gaps**, look for `debugger.onDetach` (the target detached) and `debugger.onDisconnect` (the connection closed). Pi doesn’t replay missed events or restore subscriptions. If it can’t write an event or a disconnect marker, the next subscription reports the error and a later one starts a new file.
 
 ### How long connections and files last
 
@@ -153,8 +153,8 @@ Pi connects when the agent first uses the browser and keeps the connection acros
 
 | When | What happens |
 | --- | --- |
-| Automatic compaction between turns | Pi keeps the connection, subscriptions and files. |
-| Automatic retry or end-of-run compaction | Pi closes the connection first. Debugger settings and child sessions may be lost. Files survive retries. Pi reconnects on demand, but recording needs a new `debugger.events` call. |
+| Pi retries a provider request or compacts between turns | Pi keeps the connection, debugger settings, subscriptions and files. Recording continues during the retry delay while access is on. |
+| End-of-run compaction, including context overflow recovery | Pi closes the connection before summarizing. Debugger settings and child sessions may be lost. Files survive the retry. Pi reconnects on demand, but recording needs a new `debugger.events` call. |
 | The run finishes or you cancel it | Pi closes the connection and deletes Browser’s result and event files. This doesn’t erase chat history, job logs or Code Mode’s separate copies of displayed images and long text. |
 
 In print and JSON modes, Browser stops recording before Bitter Pi waits for subagents. A third-party extension that loads earlier can delay that, because Pi runs extension callbacks in load order.

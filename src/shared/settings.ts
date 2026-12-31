@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, isAbsolute, join } from 'node:path';
-import { type ExtensionAPI, getAgentDir, parseArgs, SettingsManager } from '@earendil-works/pi-coding-agent';
+import { type ExtensionAPI, type ExtensionRunner, getAgentDir, parseArgs, SettingsManager } from '@earendil-works/pi-coding-agent';
 import { childBus } from './children.ts';
 import type { Settings } from './inputs.ts';
 
@@ -66,7 +66,18 @@ export function childResources({ ctx: { cwd }, rootEvents, inputs, piSettings }:
   const disabledBuiltinExtensions = (cli.extensions ?? []).flatMap(path =>
     path.startsWith('-builtin:') ? [path.slice('-builtin:'.length)] : []);
   if (cli.noMcp) disabledBuiltinExtensions.push('mcp');
-  return { cli, disabled, loader: {
+  // Pi reserves unknownFlags for extensions. Match only this child's registrations
+  // before session_start; even --flag=false means true for a boolean flag.
+  function applyFlags(runner: ExtensionRunner) {
+    if (!cli.unknownFlags?.size) return;
+    for (const [name, flag] of runner.getFlags()) {
+      const value = cli.unknownFlags.get(name);
+      if (value === undefined) continue;
+      if (flag.type === 'boolean') runner.setFlagValue(name, true);
+      else if (typeof value === 'string') runner.setFlagValue(name, value);
+    }
+  }
+  return { cli, disabled, applyFlags, loader: {
     cwd, agentDir, settingsManager, eventBus: childBus(), systemPrompt: '', appendSystemPrompt: [],
     noContextFiles: true, noPromptTemplates: true, noThemes: true, noSkills: true,
     noExtensions: !!inputs || disabled, disabledBuiltinExtensions,

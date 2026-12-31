@@ -50,7 +50,7 @@ export async function wait(
   const result = Promise.withResolvers<Result>();
   const bare = !Object.keys(args).length;
   const timedInbox = !targets && messageFrom === undefined && timeout_ms !== undefined && timeout_ms > 0;
-  const interruptible = direct || bare || timedInbox;
+  const interruptible = direct || (!caller.parent && (bare || timedInbox));
   let settled = false, drainingAgents = false;
   let unlisten: (() => void) | undefined;
   const abort = (error: unknown) => {
@@ -76,7 +76,7 @@ export async function wait(
       result.resolve({ event: ready ? 'ready' : 'timeout', results: targets.map(t => t.view(true)) });
       return;
     }
-    if (bare && box!.steering?.()) return interrupt();
+    if (bare && interruptible && box!.steering?.()) return interrupt();
     const item = bound?.away ? undefined : box!.first(messageFrom);
     // A user-stopped sender may still owe this inbox a final notice.
     const closed = messageFrom !== undefined && (!bound || bound.away || bound.done ||

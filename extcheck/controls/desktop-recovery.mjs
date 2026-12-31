@@ -20,4 +20,11 @@ export default [
     to: 'false',
     expect: /save failure lost result size, tab ID or input count/,
   },
+  {
+    breaks: 'a provider retry drops Browser subscriptions',
+    file: 'src/shared/desktop-run.ts',
+    from: "last.stopReason === 'error'",
+    to: 'false',
+    expect: /retry lost Browser subscription/,
+  },
 ];

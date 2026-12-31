@@ -31,6 +31,10 @@ Filtering by role keeps the search from finding itself.
 | `history({ id })` | The transcript of a [subagent](agents.md#results-and-transcripts) the caller started. Temporarily supervising another agent’s workers doesn’t give access to theirs. |
 | `history({ id: "parent" })` | For a non-isolated subagent, the parent’s conversation as of launch, if the parent [chose to share it](agents.md#instructions-and-conversation-access). Off by default. |
 
+If you return to a branch where a subagent completed its task, its saved transcript ends at that run, even if you later resumed it elsewhere. Reading the earlier transcript doesn’t mean you can [resume from it](agents.md#what-you-can-resume).
+
+After an interruption, `history({ id })` can show work the subagent saved even if the parent never recorded an outcome. Only the original parent can recover that progress, not a fork. The outcome can still be **unknown**.
+
 To search other sessions, use [Archive](archive.md). In the Pi CLI, `PI_SESSION_FILE` in Pi’s Bash tool also points to the raw file of a saved session. Unlike History, it includes every branch and the checkpoint data.
 
 ### Reading the transcript

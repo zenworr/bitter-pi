@@ -43,9 +43,10 @@ test('Bitter Browser: toolbar → native helper → Pi → page', { timeout: 180
   const extension = `${root}/.local/share/bitter-browser/extension`, profile = `${root}/test profile`;
   Object.assign(process.env, { HOME: root, XDG_RUNTIME_DIR: root, XDG_CACHE_HOME: root, XDG_CONFIG_HOME: root });
   delete process.env.BITTER_BROWSER_SOCKET;
-  let child, cleanup, tool, setup;
+  let child, tool, setup;
+  const hooks = {};
   t.after(async () => {
-    cleanup?.();
+    hooks.agent_settled?.();
     if (child?.pid && child.exitCode === null && !child.signalCode) {
       child.kill('SIGKILL');
       await once(child, 'exit');
@@ -57,7 +58,7 @@ test('Bitter Browser: toolbar → native helper → Pi → page', { timeout: 180
   const connections = [];
   browser({
     registerCommand(name, command) { if (name === 'browser') setup = command.handler; },
-    on(name, fn) { if (name === 'agent_settled') cleanup = fn; },
+    on(name, fn) { hooks[name] = fn; },
     registerTool(def) { tool = def; },
     events: { emit(name, event) { if (name === 'bitter-pi:browser:connection') connections.push(event.connected); } },
   });
@@ -216,9 +217,23 @@ test('Bitter Browser: toolbar → native helper → Pi → page', { timeout: 180
   await until('monitor hidden', async () => !(await monitor()));
   await until('debugger detach', async () => (await attached()) === 0);
   await assert.rejects(call('ping'), /disconnected|connect|ECONNRESET|EPIPE/i);
+  hooks.agent_settled();
   console.log('Enabling without a deadline');
   await ui(`document.getElementById('duration').value = '-1'; document.getElementById('access').click()`);
   await state('On until you turn it off');
+
+  console.log('Checking that a provider retry preserves print emulation without an event subscription');
+  hooks.agent_start({}, new AbortController());
+  const printing = async () => (await call('Runtime.evaluate', { tabId, params: { expression: `matchMedia('print').matches` } })).result.value;
+  assert.equal(await printing(), false);
+  await call('Emulation.setEmulatedMedia', { tabId, params: { media: 'print' } });
+  assert.equal(await printing(), true);
+  hooks.agent_end({ messages: [{ role: 'assistant', stopReason: 'error', errorMessage: '529 overloaded_error' }] });
+  hooks.agent_start({}, new AbortController());
+  assert.equal(await printing(), true);
+  hooks.agent_end({ messages: [{ role: 'assistant', stopReason: 'stop' }] });
+  hooks.agent_settled();
+  await until('debugger detach after retry', async () => (await attached()) === 0);
   await ui(`document.getElementById('access').click()`);
   await state('Off');
   console.log('Closing Chrome');

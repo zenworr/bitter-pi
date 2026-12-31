@@ -34,11 +34,7 @@ async function sessions({ ctx, job, persist, resumeFile, cwd }: ChildOptions) {
   if (!stat?.isFile() || !stat.size) throw Error('Saved agent conversation is missing or empty. Start a new agent.');
   const saved = await readSaved({ file: resumeFile, parent: ctx.sessionManager }, job.controller.signal);
   const { manager: old } = saved;
-  const owner = old.getHeader()?.parentSession;
-  // A fork can end at an old running checkpoint. Only the original parent
-  // can recover progress written past an interrupted record.
-  if (job.sessionLeaf && !matchesSavedLeaf(saved, job.sessionLeaf) &&
-      !(job.interrupted && owner === parentSession && old.getBranch().some(e => e.id === job.sessionLeaf)))
+  if (job.sessionLeaf && !matchesSavedLeaf(saved, job.sessionLeaf, job.interrupted ? parentSession : undefined))
     throw Error('Saved agent conversation changed and cannot be resumed from this point. Start a new agent.');
   if (!job.model) checkSavedModel(ctx, job, old);
   // Keep the agent ID, not the Pi session ID: disposal of the old session
@@ -376,10 +372,34 @@ async function drive(o: ChildOptions, task: string, hooks: RunHooks) {
   let delta = '', progress = '';
   let answer: string | undefined;
   let selected = session.model, physical = selected;
+  // Only steer at a successful turn boundary. Pi would otherwise continue
+  // after a provider failure instead of leaving unread input for warm resume.
+  let unconfirmed: (() => void) | undefined;
+  const missing = 'Could not confirm delivery of /agents input. It is still queued for resume.';
+  function correct(idle = false) {
+    const next = box?.corrections?.[0];
+    if (!next || unconfirmed || signal.aborted) return;
+    const input = { role: 'user' as const, content: next.text, timestamp: next.timestamp };
+    // Agent listeners run in order. AgentSession has now applied extension
+    // replacements and committed the message; session.subscribe runs too soon.
+    unconfirmed = session.agent.subscribe(e => {
+      if (e.type !== 'message_end' || e.message.role !== 'user' || (!idle && e.message !== input)) return;
+      const leaf = session.sessionManager.getLeafEntry();
+      if (leaf?.type !== 'message' || leaf.message !== e.message || contentText(e.message.content) !== next.text)
+        throw Error(missing);
+      box?.corrections?.shift();
+      unconfirmed?.();
+      unconfirmed = undefined;
+    });
+    if (idle) return session.prompt(next.text, { expandPromptTemplates: false });
+    session.agent.steer(input);
+  }
   const { trackEvent, phase } = track(job);
   const off = session.subscribe(e => {
     if (job.abandoned) return;
     trackEvent(e);
+    if (e.type === 'agent_start' || (e.type === 'turn_end' && !job.error)) correct();
+    if (e.type === 'tool_execution_end') box?.directWaits?.delete(e.toolCallId);
     if (e.type !== 'message_update') {
       hooks.meter();
       if (selected !== session.model) {
@@ -388,6 +408,10 @@ async function drive(o: ChildOptions, task: string, hooks: RunHooks) {
       }
     }
     if (e.type === 'tool_execution_start') {
+      if (box && e.toolName === 'wait') {
+        if (e.parentToolCallId === undefined) (box.directWaits ??= new Set()).add(e.toolCallId);
+        else box.directWaits?.delete(e.toolCallId);
+      }
       job.toolUses++; job.runTools = (job.runTools ?? 0) + 1; job.lastTool = e.toolName;
     }
     if (e.type === 'turn_start') {
@@ -447,6 +471,11 @@ async function drive(o: ChildOptions, task: string, hooks: RunHooks) {
     // An agent remains an address while its delegates settle. Mail, including
     // a question from a child, can resume the conversation before they finish.
     while (box && !signal.aborted && !job.error) {
+      if (unconfirmed) throw Error(missing);
+      if (box.corrections?.length) {
+        await correct(true);
+        continue;
+      }
       const message = job.delivery?.propose();
       if (message) {
         await session.sendCustomMessage(message, { triggerTurn: true });
@@ -466,8 +495,9 @@ async function drive(o: ChildOptions, task: string, hooks: RunHooks) {
     }
   } finally {
     off();
+    unconfirmed?.();
     if (!job.abandoned && !job.result) partial();
-    if (signal.aborted || job.error) session.clearQueue();
+    if (signal.aborted || job.error || unconfirmed) session.clearQueue();
     signal.removeEventListener('abort', onAbort);
     // Stop taking input as soon as the last successful turn ends. On error
     // the manager keeps the inbox for a later invocation of this agent.

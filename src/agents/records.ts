@@ -77,6 +77,7 @@ export class Records {
   private deferred = new Map<Job, RecordData>();
   private charges = new Map<string, Charge[]>();
   private lost = new Set<string>();
+  private recoverable = new Map<string, RecordData>();
   moving = () => false;
   constructor(private pi: ExtensionAPI, private disposed = () => false) {}
 
@@ -114,8 +115,9 @@ export class Records {
         if (d?.lostWork) for (const { id } of [d, ...(d.others ?? [])]) this.lost.delete(id);
       }
     }
-    // Only the last checkpoint in the session file can represent an interrupted
-    // write. An earlier branch must not grant access to a later child's leaf.
+    // Recovery requires the file's last record for this agent to be on the
+    // startup branch. /tree can revisit that record but never grant a new one.
+    if (!path) this.recoverable.clear();
     const latest = new Map<string, RecordData>();
     if (!path && checkpoints.size) for (const e of ctx.sessionManager.getEntries()) {
       if (e.type !== 'custom' || e.customType !== recordType) continue;
@@ -124,9 +126,10 @@ export class Records {
     }
     for (const id of checkpoints) {
       const r = this.saved.get(id)!;
-      const interrupted = latest.get(id) === r;
-      if (!interrupted) this.lost.delete(id);
-      this.saved.set(id, { ...r, status: 'unknown', interrupted });
+      if (latest.get(id) !== r) this.lost.delete(id);
+      // A queued resume still names the previous file, before validation.
+      else if (r.status === 'running') this.recoverable.set(id, r);
+      this.saved.set(id, { ...r, status: 'unknown', interrupted: this.recoverable.get(id) === r });
     }
     if (!path) return;
     for (const [j, data] of this.deferred) if (!j.anchor || path.has(j.anchor)) {
@@ -175,6 +178,7 @@ export class Records {
       if (e?.type !== 'custom' || e.parentId !== before || e.data !== data)
         throw Error('Launch record not on the active branch.');
       j.lineage.anchor = e.id;
+      this.recoverable.delete(j.id);
       this.lost.delete(j.id);
       this.saved.set(j.id, data);
     } catch (error) {

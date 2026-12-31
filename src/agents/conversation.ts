@@ -6,7 +6,7 @@ import type { ToolCall } from '@earendil-works/pi-ai';
 import { isKeyRelease, matchesKey, stripTerminalSequences, truncateToWidth, visibleWidth, wrapTextWithAnsi } from '@earendil-works/pi-tui';
 import { hints } from '../shared/activity.ts';
 import { walk } from '../shared/branch.ts';
-import { readSaved } from './history.ts';
+import { matchesSavedLeaf, readSaved, savedPolicy } from './history.ts';
 import { active } from './records.ts';
 import { builtins } from './profiles.ts';
 import { label, line, role } from './roster.ts';
@@ -199,9 +199,11 @@ export async function conversation(ctx: Context, job: Run, monitor?: (on: boolea
   let leaf = tip();
   if (!manager && sessionFile && sessionLeaf) {
     if (ctx.mode === 'tui') ctx.ui.notify('Loading ' + name + '…', 'info');
-    // A resumed child can have a newer tip, even on a different branch.
-    manager = (await readSaved({ file: sessionFile, parent: ctx.sessionManager }, new AbortController().signal)).manager;
-    leaf = manager.getEntry(sessionLeaf);
+    const saved = await readSaved({ file: sessionFile, parent: ctx.sessionManager }, new AbortController().signal);
+    manager = saved.manager;
+    // Only interrupted recovery can follow the tip instead of the recorded snapshot.
+    leaf = savedPolicy(job) === 'interrupted' && matchesSavedLeaf(saved, sessionLeaf, ctx.sessionManager.getSessionFile())
+      ? saved.leaf : manager.getEntry(sessionLeaf);
   }
   if (ctx.mode !== 'tui') {
     const parts: string[] = [];

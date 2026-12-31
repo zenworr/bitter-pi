@@ -61,7 +61,7 @@ function jobExtension(factory: ExtensionFactory): ExtensionFactory {
 function launch(opts: Options, registry: () => ModelRegistry) {
   const { inputs, ctx, models, customTools, bind, signal, pending = [], excludeTools = [], start, finish } = opts;
   const { cwd, model } = ctx;
-  const { loader, cli } = childResources(opts, ctx.trusted);
+  const { loader, cli, applyFlags } = childResources(opts, ctx.trusted);
   const { agentDir, settingsManager, disabledBuiltinExtensions } = loader;
   const settings = settingsManager.getSettings();
   const callable = new Set(ctx.tools);
@@ -120,7 +120,7 @@ function launch(opts: Options, registry: () => ModelRegistry) {
   }, { projectTrusted: settingsManager.isProjectTrusted() });
   const resolved = resolveBuiltins(inputs, cwd, tools, deny);
   return {
-    cwd, agentDir, model, settingsManager: local, resourceLoader,
+    applyFlags, cwd, agentDir, model, settingsManager: local, resourceLoader,
     sessionManager: SessionManager.inMemory(cwd), tools: [...tools, 'codemode', 'sleep'], excludeTools: resolved.excludeTools,
     customTools: [...resolved.customTools, ...customTools.filter(t => callable.has(t.name) && t.name !== 'codemode'), sleep(signal)],
   };
@@ -295,7 +295,7 @@ export async function program(opts: Options): Promise<void> {
     }).finally(ended);
   }
   let modelRuntime: ModelRuntime | undefined;
-  const config = launch(opts, () => {
+  const { applyFlags, ...config } = launch(opts, () => {
     // Use real receivers on both sides: the child owns the facade, while
     // catalog reads and metered requests use the creator's live registry.
     const registry = new ModelRegistry(modelRuntime!);
@@ -327,6 +327,7 @@ export async function program(opts: Options): Promise<void> {
     const { session } = await createAgentSession({ ...config, modelRuntime });
     if (signal.aborted) { session.dispose(); signal.throwIfAborted(); }
     child = session;
+    applyFlags(session.extensionRunner);
     // Pi resolves provider-authenticated MCP requests at call time.
     session.extensionRunner.getModelRegistry().getApiKeyForProvider = source.getApiKeyForProvider.bind(source);
     session.subscribe(event => {

@@ -15,11 +15,15 @@ const fixture = (name: string, register = '') => `
 
 export default {
   session: 0,
-  pi: { extensions: ['builtin:codemode'], settings: { defaultTools: ['+codemode'] } },
+  pi: { extensions: ['builtin:codemode'], settings: { defaultTools: ['+codemode'] },
+    flags: { 'display-only': true, 'fixture-target': 'staging', 'fixture-mark': 'false' } },
   files: () => ({
-    'agent/extensions/display.ts': fixture('D'),
+    'agent/extensions/display.ts': fixture('D', `pi.registerFlag('display-only', { type: 'boolean' });`),
     'agent/extensions/neighbor.ts': fixture('N', `
+      pi.registerFlag('fixture-target', { type: 'string', default: 'local' });
+      pi.registerFlag('fixture-mark', { type: 'boolean', default: false });
       pi.on('session_start', (_, ctx) => {
+        appendFileSync('flags', JSON.stringify([pi.getFlag('fixture-target'), pi.getFlag('fixture-mark')]) + '\\n');
         if (ctx.mode !== 'tui') return;
         pi.events.on('bitter-pi:children:root-only', exclude => exclude(process.env.PI_CODING_AGENT_DIR + '/extensions/display.ts'));
       });`),
@@ -56,5 +60,8 @@ export default {
     deepStrictEqual(loads(), 'DDNNNNN');
     await t.prompt('Repeat');
     deepStrictEqual(loads(), 'DDNNNNNNNN');
+    // Pi treats even --fixture-mark false as presence of a boolean flag.
+    const flags = readFileSync(`${t.project}/flags`, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+    deepStrictEqual(flags, Array(8).fill(['staging', true]), 'child lost CLI flag overrides');
   },
 } satisfies Scenario;

@@ -28,7 +28,7 @@ function isolatedLoader(systemPrompt: string): ResourceLoader {
 
 export async function scope(o: ChildOptions, systemPrompt = prompt(o)) {
   const { ctx, inputs, job: { profile, isolated, builtins: requested }, resetHistory } = o;
-  const { loader, cli, disabled } = childResources(o, !inputs && ctx.isProjectTrusted(), !isolated && profile.extensions !== false);
+  const { loader, cli, disabled, applyFlags } = childResources(o, !inputs && ctx.isProjectTrusted(), !isolated && profile.extensions !== false);
   const { agentDir, settingsManager } = loader;
   const noSkills = !!inputs || profile.skills === false || cli.noSkills;
   const skills = profile.skills === false ? undefined : inputs?.skills;
@@ -113,7 +113,10 @@ export async function scope(o: ChildOptions, systemPrompt = prompt(o)) {
     // positive list would promote indirect operations or hide them altogether.
     noTools: inputs ? 'builtin' as const : noTools,
     tools: inputs ? (modifiers.length ? modifiers : undefined) : cli.tools ?? local,
-    bind(child: AgentSession) { session = child; },
+    bind(child: AgentSession) {
+      session = child;
+      applyFlags(child.extensionRunner);
+    },
     narrow(child: AgentSession) {
       if (inputs || noTools || (disabled && !cli.tools)) return;
       const active = new Set(child.getActiveToolNames());

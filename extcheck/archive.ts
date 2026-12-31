@@ -92,19 +92,26 @@ export default {
     const question = { ...pi, id: 'q', role: 'user', text: 'Which file?' };
     const answer = { ...pi, id: 'a:1', role: 'assistant', text: 'Résumé' };
     const replacement = { ...pi, id: 'new', role: 'user', text: 'Updated note' };
+    const draft = { ...pi, id: 'd', parentId: 'q', role: 'assistant', text: 'Use draft.md' };
+    const final = { ...pi, id: 'f', parentId: 'q', role: 'assistant', text: 'Use final.md' };
+    const first = { ...pi, id: 'yes1', parentId: 'm1', role: 'user', text: 'Approved' };
+    const second = { ...pi, id: 'yes2', parentId: 'm2', role: 'user', text: 'Approved' };
     if (turn === 3 || turn === 6) {
+      const parent = turn === 3 ? {} : { visibleParentId: null };
       assert.deepEqual(rows, [...(turn === 3 ? [question] : []), answer,
-        { ...pi, id: 'a:2', role: 'toolCall', tool: 'read', callId: 'c', arguments: { path: 'note.md' } },
+        { ...pi, id: 'a:2', visibleParentId: 'a:1', role: 'toolCall', tool: 'read', callId: 'c', arguments: { path: 'note.md' } },
         { ...pi, id: 'r', role: 'toolResult', tool: 'read', callId: 'c', text: 'Draft' },
         { ...pi, id: 'update', role: 'custom', text: 'Use staging instead' },
         { ...pi, id: 'cut', role: 'compaction', method: 'text', tokensBefore: 300 },
+        { ...draft, ...parent }, { ...final, ...parent },
+        { ...first, visibleParentId: 'd' }, { ...second, visibleParentId: 'f' },
         ...(turn === 6 ? [replacement] : []),
-      ], 'unexpected Pi detail or missing visible correction');
+      ], 'unexpected Pi detail or missing visible correction or branch link');
       return t.call('archive', { session: turn === 3 ? `${host}:pi:locked` : peer.session }, { mayFail: true });
     }
     // Compare whole rows, independent of source enumeration order. The refresh
     // must retract the edited text even though the row count hasn't changed.
-    const expected = [peer, answer, turn === 2 ? question : replacement,
+    const expected = [peer, answer, draft, final, first, second, turn === 2 ? question : replacement,
       ...replies,
       ...prose,
       { timestamp, session: `${host}:codex:log`, source: 'codex', id: 'd', role: 'assistant', text: 'Codex answer' },
@@ -146,7 +153,14 @@ export default {
         nestedCalls: { complete: true, calls: [{ id: 'c/1', name: 'read', arguments: { path: 'private' }, status: 'ok' }] } } },
       { type: 'message', id: 'update', message: { role: 'custom', display: true, content: 'Use staging instead' } },
       { type: 'message', id: 'hidden', message: { role: 'custom', display: false, content: 'Hidden note' } },
-      { type: 'compaction', id: 'cut', tokensBefore: 300, summary: 'Hidden checkpoint' }));
+      { type: 'compaction', id: 'cut', tokensBefore: 300, summary: 'Hidden checkpoint' },
+      // Same approvals, different branches. Only the omitted model changes link them to the proposals.
+      { type: 'message', id: 'd', parentId: 'q', message: { role: 'assistant', content: 'Use draft.md' } },
+      { type: 'message', id: 'f', parentId: 'q', message: { role: 'assistant', content: 'Use final.md' } },
+      { type: 'model_change', id: 'm1', parentId: 'd', provider: 'demo', modelId: 'one' },
+      { ...user('yes1', 'Approved'), parentId: 'm1' },
+      { type: 'model_change', id: 'm2', parentId: 'f', provider: 'demo', modelId: 'two' },
+      { ...user('yes2', 'Approved'), parentId: 'm2' }));
     writeFileSync(`${dir}/private.jsonl`, lines(header('locked'), user('x', 'Label excluded'),
       { type: 'session_info', name: '  Private  ' }));
     await t.prompt('Check the saved notes.');

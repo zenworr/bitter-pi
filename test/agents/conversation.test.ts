@@ -22,13 +22,13 @@ const theme = new Theme({ accent: 12, text: 15, muted: 7, dim: 8, thinkingXhigh:
 const user = (sm: SessionManager, content: string) => sm.appendMessage({ role: 'user', content, timestamp: 1 });
 const live = (sm: SessionManager) => ({ sessionManager: sm, subscribe: () => () => {} }) as Job['session'];
 
-async function open(fields: Partial<Job>, mode: Context['mode'] = 'tui') {
+async function open(fields: Partial<Job>, mode: Context['mode'] = 'tui', sessionManager = SessionManager.inMemory()) {
   const job = ('done' in fields ? fields : { type: 'worker', status: fields.session ? 'running' : 'completed', ...fields }) as Job;
   const tui = { terminal: { rows: 40 }, requestRender: vi.fn() };
   let component: Component & { dispose?(): void };
   const done = vi.fn(), editor = vi.fn();
   const custom = vi.fn(factory => { component = factory(tui, theme, getKeybindings(), done); });
-  const ctx = { mode, hasUI: true, sessionManager: SessionManager.inMemory(), ui: { custom, editor, notify: vi.fn() } } as unknown as Context;
+  const ctx = { mode, hasUI: true, sessionManager, ui: { custom, editor, notify: vi.fn() } } as unknown as Context;
   await conversation(ctx, job);
   const frame = (width = 90) => component.render(width);
   const text = (width?: number) => frame(width).map(stripTerminalSequences).join('\n');
@@ -79,6 +79,28 @@ it('pins the saved leaf, resolves the last branch-local edit and keeps pre-compa
     expect(stale.text()).toContain('cached answer');
     expect(stale.text()).not.toContain('SECRET');
   }
+});
+
+it('shows interrupted progress only to the original parent at a checkpoint on the saved branch', async () => {
+  const { cwd, sessionDir } = project();
+  const parent = SessionManager.create(cwd, sessionDir);
+  parent.appendMessage(fauxAssistantMessage('parent'));
+  const fork = SessionManager.forkFrom(parent.getSessionFile()!, cwd, sessionDir);
+  const child = SessionManager.create(cwd, sessionDir, { parentSession: parent.getSessionFile() });
+  const sessionLeaf = user(child, 'checkpoint');
+  child.appendMessage(fauxAssistantMessage('saved progress'));
+  const record = { status: 'unknown', interrupted: true, sessionFile: child.getSessionFile(), sessionLeaf } as const;
+  const view = await open(record, 'tui', parent);
+  expect(view.text()).toMatch(/checkpoint[\s\S]*saved progress/);
+  for (const pinned of [await open(record, 'tui', fork), await open({ ...record, interrupted: false }, 'tui', parent)]) {
+    expect(pinned.text()).toContain('checkpoint');
+    expect(pinned.text()).not.toContain('saved progress');
+  }
+  child.resetLeaf();
+  child.appendMessage(fauxAssistantMessage('other branch'));
+  const sibling = await open(record, 'tui', parent);
+  expect(sibling.text()).toContain('checkpoint');
+  expect(sibling.text()).not.toContain('other branch');
 });
 
 function output(sm: SessionManager, toolCallId: string, text: string, isError = false, toolName = 'bash') {

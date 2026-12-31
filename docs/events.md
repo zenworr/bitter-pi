@@ -160,7 +160,7 @@ To identify a saved checkpoint, use the `id` from this event. Pi’s `session_co
 
 `browser:connection` tells you whether Pi is connected to the Bitter Browser helper, not whether a command succeeded. Failed connection attempts send nothing. When `connected` is false, check `reason`:
 
-- `ended`: Pi closed the connection at run end, before an automatic retry, on cancellation or when the session closed. The task may still be in progress.
+- `ended`: Pi closed the connection at run end, before end-of-run compaction, on cancellation or when the session closed. A provider retry alone doesn’t close it.
 - `lost`: The connection dropped unexpectedly. The next command can reconnect in the same run.
 
 ### Computer

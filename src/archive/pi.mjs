@@ -69,10 +69,27 @@ export function* rows(entries, full = false, edited) {
     if (info.child) return;
     edited = info.edited;
   }
+  // Pi appends parents first. Keep only the last visible row ID on each path.
+  /** @type {Map<string, string | null> | undefined} */
+  const tails = full ? new Map() : undefined;
   let line = 0;
   for (const e of entries) {
     line++;
-    if (!e || (e.id && edited.has(e.id))) continue;
-    yield* project(e, full, line);
+    if (!e || e.type === 'session') continue;
+    const hidden = e.id && edited.has(e.id);
+    if (!tails) {
+      if (!hidden) yield* project(e, false, line);
+      continue;
+    }
+    // Omitted entries inherit their parent's tail; multiple blocks form a chain.
+    let tail = e.parentId ? tails.get(e.parentId) ?? null : null;
+    if (!hidden) {
+      for (const row of project(e, true, line)) {
+        if (tail !== (e.parentId ?? null)) row.visibleParentId = tail;
+        tail = row.id;
+        yield row;
+      }
+    }
+    if (e.id) tails.set(e.id, tail);
   }
 }

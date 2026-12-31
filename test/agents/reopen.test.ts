@@ -714,17 +714,29 @@ it('scopes live and cold ID lookups to the dispatch branch', async () => {
   expect(await t.agent('another')).toMatchObject({name:'review'});
 });
 
-it('returns the earlier branch result by ID, never the later live continuation', async () => {
+it('pins the earlier transcript across warm resume, navigation, restart and fork without allowing stale resume', async () => {
   const t = await setup();
   const { id } = await t.agent();
-  const checkpoint = t.parent.sessionManager.getLeafId()!;
+  const checkpoint = t.parent.sessionManager.getLeafId()!, file = t.saved().sessionFile;
+  const fork = SessionManager.forkFrom(t.parent.sessionFile!, t.cwd, t.sessionDir);
   user(t.parent.sessionManager, 'dispatch follow-up');
   expect(await t.agent('follow-up', id)).toMatchObject({ result: 'answer two' });
-  await t.parent.navigateTree(checkpoint);
-  for (const ref of [id]) {
-    await expect(t.history(ref)).rejects.toThrow('unavailable');
-    expect(await t.result(ref), ref).toMatchObject({ id, result: 'answer one', saved: true });
+  expect(t.saved().sessionFile).toBe(file);
+  const later = t.parent.sessionManager.getLeafId()!;
+  for (const restart of [false, true]) {
+    if (restart) await t.restart();
+    await t.parent.navigateTree(checkpoint);
+    expect(await t.result(id)).toMatchObject({ id, result: 'answer one', saved: true });
+    const path = await t.history(id);
+    expect(texts(path)).toEqual(['first task', 'answer one']);
+    await t.parent.navigateTree(later);
+    expect(existsSync(path)).toBe(false);
+    expect(texts(await t.history(id))).toEqual(['first task', 'answer one', 'follow-up', 'answer two']);
   }
+  await t.restart(fork);
+  expect(texts(await t.history(id))).toEqual(['first task', 'answer one']);
+  expect(await t.agent('refuse', id)).toMatchObject({ state: 'error', error: expect.stringMatching(/conversation changed/) });
+  expect(t.faux.state.callCount).toBe(2);
 });
 
 it('cold resumes two branches from the same saved answer without crossing their histories', async () => {
@@ -936,29 +948,69 @@ it('rejects a matching record and leaf copied to an unrelated parent rather than
   expect(read(file)).toBe(original);
 });
 
-it('recovers an isolated running child past its checkpoint without granting stale history or delegation', async () => {
+// Keep the real child file but simulate losing the rest of the parent's writes.
+function interruptAt(file: string, status: 'running' | 'queued') {
+  const lines = read(file).trimEnd().split('\n');
+  const end = lines.findLastIndex(line => {
+    const e = JSON.parse(line);
+    return e.customType === 'subagents:record' && e.data.status === status;
+  });
+  expect(end).toBeGreaterThan(0);
+  writeFileSync(file, lines.slice(0, end + 1).join('\n') + '\n');
+}
+
+it('recovers an isolated running child past its checkpoint only for the original parent', async () => {
   const t = await setup();
+  const root = t.parent.sessionManager.getLeafId()!;
   t.profile('audit', 'tools: read\nextensions: false\nallowed_subagents: all');
   const { id } = await t.agent('before crash', undefined, { isolated: true });
   const checkpoint = t.records().find(r => r.status === 'running')!;
   const child = SessionManager.open(checkpoint.sessionFile!);
   expect(child.getLeafId()).not.toBe(checkpoint.sessionLeaf);
   expect(child.getBranch().map(e => e.id)).toContain(checkpoint.sessionLeaf);
-  // Simulate losing only the parent's completion write; keep the child's real on-disk progress.
   const file = t.parent.sessionFile!;
-  const lines = read(file).trimEnd().split('\n');
-  const end = lines.findIndex(line => JSON.parse(line).data?.status === 'running');
-  expect(end).toBeGreaterThan(0);
-  writeFileSync(file, lines.slice(0, end + 1).join('\n') + '\n');
-  await t.restart();
-  expect(await t.result(id)).toMatchObject({ saved: true, state: 'unknown' });
+  interruptAt(file, 'running');
+  await t.restart(SessionManager.forkFrom(file, t.cwd, t.sessionDir));
   await expect(t.history(id)).rejects.toThrow('unavailable');
+  expect(await t.agent('refuse', id)).toMatchObject({ state: 'error', error: expect.stringMatching(/conversation changed/) });
+  expect(t.faux.state.callCount).toBe(1);
+
+  await t.restart(SessionManager.open(file, t.sessionDir));
+  const running = t.parent.sessionManager.getLeafId()!;
+  expect(await t.result(id)).toMatchObject({ saved: true, state: 'unknown' });
+  const path = await t.history(id);
+  expect(texts(path)).toEqual(['before crash', 'answer one']);
+  await t.parent.navigateTree(root);
+  expect(existsSync(path)).toBe(false);
+  await expect(t.history(id)).rejects.toThrow('unavailable');
+  await t.parent.navigateTree(running);
+  expect(texts(await t.history(id))).toEqual(['before crash', 'answer one']);
   let available: string[] = [];
   t.faux.setResponses([ctx => { available = tools(ctx); return fauxAssistantMessage('recovered'); }]);
   const resumed = await t.agent('continue', id);
   expect(resumed, resumed.error).toMatchObject({ id, result: 'recovered' });
   expect(available).toEqual(['read']);
   expect(texts(await t.history(id))).toEqual(['before crash', 'answer one', 'continue', 'recovered']);
+  await t.parent.navigateTree(running);
+  await expect(t.history(id)).rejects.toThrow('unavailable');
+});
+
+it('does not recover later work through the queued receipt of an unvalidated resume', async () => {
+  const t = await setup();
+  const { id } = await t.agent();
+  const base = t.parent.sessionManager.getLeafId()!;
+  expect(await t.agent('follow-up', id)).toMatchObject({ result: 'answer two' });
+  await t.restart();
+  await t.parent.navigateTree(base);
+  const refused = { state: 'error', error: expect.stringMatching(/conversation changed/) };
+  expect(await t.agent('stale resume', id)).toMatchObject(refused);
+  // Lose the refusal: the queued record still points at answer one's file and leaf.
+  interruptAt(t.parent.sessionFile!, 'queued');
+  await t.restart();
+  expect(await t.result(id)).toMatchObject({ saved: true, state: 'unknown' });
+  await expect(t.history(id)).rejects.toThrow('unavailable');
+  expect(await t.agent('retry', id)).toMatchObject(refused);
+  expect(t.faux.state.callCount).toBe(2);
 });
 
 it('keeps the original parent grant by alias on live resume, but cannot regrant it on cold resume', async () => {
@@ -1148,7 +1200,8 @@ it.each(['deleted', 'empty', 'truncated', 'malformed message', 'advanced leaf'])
     if (damage === 'advanced leaf') user(SessionManager.open(file), 'unrelated continuation');
     const bytes = () => existsSync(file) ? read(file) : undefined;
     const damaged = bytes();
-    await expect(t.history(id)).rejects.toThrow('unavailable');
+    if (damage === 'advanced leaf') expect(texts(await t.history(id))).toEqual(['first task', 'answer one']);
+    else await expect(t.history(id)).rejects.toThrow('unavailable');
     const refused = await t.agent('refuse', id);
     expect.soft(t.faux.state.callCount).toBe(1);
     expect.soft(bytes() === damaged, 'resume mutated the damaged child file').toBe(true);

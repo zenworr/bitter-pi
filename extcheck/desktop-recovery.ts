@@ -1,4 +1,4 @@
-// A retry ends the connections (including held input), not the files they produced.
+// A retry keeps Browser recording but releases Computer input. Both keep their files.
 import { once } from 'node:events';
 import { existsSync, readFileSync } from 'node:fs';
 import { createServer } from 'node:net';
@@ -10,6 +10,7 @@ const env = { BITTER_BROWSER_SOCKET: 'browser.sock', BITTER_COMPUTER_SOCKET: 'co
 const page = { result: { type: 'string', value: 'x'.repeat(60_000) } };
 const tree = [{ name: 'fixture' }];
 const navigation = { tabId: 1, method: 'Page.frameNavigated', params: {} };
+const loaded = { tabId: 1, method: 'Page.loadEventFired', params: { timestamp: 1 } };
 const change = { method: 'atspi.event', params: { event: 'object:children-changed:add' } };
 const line = (value: unknown) => JSON.stringify(value) + '\n';
 const inputs: number[] = [];
@@ -17,7 +18,7 @@ let requests = 0, paths: string[] = [], history = '', reading = '';
 
 function peer() {
   return createServer(socket => {
-    let held = false;
+    let held = false, listening = false;
     createInterface({ input: socket }).on('line', text => {
       const { id, method, params } = JSON.parse(text);
       requests++;
@@ -30,8 +31,11 @@ function peer() {
       } else if (method === 'Runtime.evaluate') result = page;
       else if (method === 'tabs.create') result = { id: 78434 };
       else if (method === 'atspi.tree') result = tree;
-      else if (method === 'debugger.events') socket.write(line(navigation));
       else if (method === 'atspi.subscribe') socket.write(line(change));
+      else if (method === 'debugger.events') {
+        listening = true;
+        socket.write(line(navigation));
+      } else if (method === 'Page.reload' && listening) socket.write(line(loaded));
       socket.write(line({ id, result }));
     });
   });
@@ -61,16 +65,22 @@ export default {
       t.check(files.length === 5 && files.every((p, i) => p === paths[i] && existsSync(p)), 'retry lost result files');
       const [saved, browser, computer, nodes, branch] = files.map(p => readFileSync(p, 'utf8'));
       t.check(saved === JSON.stringify(page) && nodes === line(tree[0]), 'wrong desktop results');
-      t.check(browser === line(navigation) + (turn === 3 ? line({ method: 'debugger.onDisconnect' }) : '') &&
-        computer === line(change) + (turn === 3 ? line({ method: 'disconnect' }) : ''), 'missing subscription event or retry boundary');
+      t.check(browser === line(navigation), 'retry lost Browser subscription');
+      t.check(computer === line(change) + (turn === 3 ? line({ method: 'disconnect' }) : ''), 'missing Computer event or retry boundary');
       if (turn === 2) {
         history = branch;
         return t.fail('529 overloaded_error: Overloaded');
       }
       t.check(history && branch === history, 'history changed across retry');
-      return t.call('computer', { method: 'input', params: { events: [{ type: 'key', keycode: 31 }] } });
+      return [
+        t.call('browser', { method: 'Page.reload', tabId: 1 }),
+        t.call('computer', { method: 'input', params: { events: [{ type: 'key', keycode: 31 }] } }),
+      ];
     }
-    if (turn === 4) return 'Retry checked.';
+    if (turn === 4) {
+      t.check(readFileSync(paths[1], 'utf8') === line(navigation) + line(loaded), 'retry lost Browser subscription');
+      return 'Retry checked.';
+    }
     if (turn === 5) {
       process.env.XDG_CACHE_HOME = `${t.project}/notdir`;
       return [
@@ -93,9 +103,9 @@ export default {
       await Promise.all(peers.map(server => once(server, 'listening')));
       await t.prompt('Observe the desktop and hold a key.');
       t.check(paths.length === 5 && !paths.some(existsSync), 'files must expire after settlement');
-      t.check(requests === 6 && inputs.join() === '29,31', 'retry replayed a request or kept the key held');
+      t.check(requests === 7 && inputs.join() === '29,31', 'retry replayed a request or kept the key held');
       await t.prompt('Save the results.');
-      t.check(requests === 9 && inputs.join() === '29,31,272', 'replayed action after save failure');
+      t.check(requests === 10 && inputs.join() === '29,31,272', 'replayed action after save failure');
     } finally {
       if (cache === undefined) delete process.env.XDG_CACHE_HOME;
       else process.env.XDG_CACHE_HOME = cache;
