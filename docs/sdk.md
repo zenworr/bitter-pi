@@ -1,12 +1,17 @@
-# Use Bitter Pi in a Node application
+# Pi SDK
 
-Add Bitter Pi tools to an existing Pi `AgentSession` by passing extension factories to its resource loader. Your application chooses the model, tools and data for each conversation. Pi runs the conversation. Bitter Pi manages the agents and jobs it starts. You don’t need a terminal, subprocess or second agent loop.
+You can use Bitter Pi in any Node.js application built with the [Pi SDK](https://pi.dev/docs/latest/sdk). Each extension is a factory that you pass to the resource loader of a Pi `AgentSession`. Your application chooses the model, tools and data for each conversation, and Pi runs it. You don’t need a terminal, a subprocess or a second agent loop.
 
-Start with [one tool](#one-conversation-no-coding-tools), [add workers and background jobs](#agents-and-jobs) or [connect an archive, browser or desktop](#other-extensions). For the Pi CLI, [install the npm package with `pi install`](../README.md#pi-cli).
+- [One conversation, no coding tools](#one-conversation-no-coding-tools): a complete function you can start from
+- [Agents and Jobs](#agents-and-jobs): subagents and background work
+- [Other extensions](#other-extensions): conversation archives, browsers and desktops
+- [When a prompt finishes](#when-does-a-prompt-finish) and [shutting down](#interruption-and-shutdown): what to know before production
+
+For the Pi CLI, [install Bitter Pi with `pi install`](../README.md#pi-cli) instead.
 
 ## Install
 
-Use Node.js 24 or later and the latest stable Pi release. In your application directory, install Bitter Pi alongside the Pi SDK. Keep all Pi packages on the same release:
+You need Node.js 24 or later and the latest stable Pi release. Install Bitter Pi alongside the Pi SDK, with all Pi packages on the same release:
 
 ```sh
 npm install bitter-pi \
@@ -14,9 +19,9 @@ npm install bitter-pi \
   @earendil-works/pi-agent-core@latest @earendil-works/pi-tui@latest typebox@1.3.27
 ```
 
-Bitter Pi includes JavaScript and types and uses your application’s copy of Pi.
+Bitter Pi includes compiled JavaScript and types, and uses your application’s copy of Pi.
 
-**To test a source revision**, run these commands from a pinned Bitter Pi checkout:
+**To test a source revision**, build a tarball from a Bitter Pi checkout:
 
 ```sh
 npm ci --ignore-scripts
@@ -24,13 +29,11 @@ mkdir -p artifacts
 npm run pack:release -- --pack-destination artifacts
 ```
 
-Replace `bitter-pi` in the install command with the path to the resulting `.tgz`. For terminal use, [extract and install that tarball](setup.md#installing-from-a-checkout). Don’t use plain `npm pack` or install the Git checkout as a Node dependency: Node won’t load the TypeScript entries from `node_modules`.
+Then use the path to the resulting `.tgz` instead of `bitter-pi` in the install command. Plain `npm pack` and installing the Git checkout as a dependency don’t work, because Node.js won’t load TypeScript from `node_modules`.
 
 ## One conversation, no coding tools
 
-Call `ask` with a prompt, an empty private directory, a model and a configured Pi `ModelRuntime`. It returns the text of one complete reply. The model can check its context and usage with [`session`](context.md), but can’t read files or run commands.
-
-The example checks the active model and tools before sending the prompt. **Tool selection doesn’t disable extension hooks.** Session still adds context and timing information after each turn. Leave an extension out of `extensionFactories` if you don’t want its hooks.
+This function sends one prompt and returns the text of the complete reply. The model can check its context and usage with [`session`](context.md#session), but it can’t read files or run commands. Pass it an empty private directory, a model and a configured Pi `ModelRuntime`.
 
 ```ts
 import { createAgentSessionRuntime, createAgentSessionFromServices, DefaultResourceLoader,
@@ -73,19 +76,19 @@ export async function ask(input: string, dir: string, model: Model<any>, modelRu
 }
 ```
 
-For a longer conversation, bind once and send prompts one at a time on that session. Run independent conversations concurrently in separate sessions. Dispose the shared model runtime after the last session that uses it closes.
+It checks the active model and tools before it sends the prompt. **Choosing tools doesn’t turn off an extension’s hooks.** Here, Session still adds its reading after each turn. If you don’t want an extension’s hooks, leave it out of `extensionFactories`.
+
+For a longer conversation, bind once and send prompts one at a time on that session. Separate conversations can run concurrently in separate sessions. Dispose the shared model runtime after the last session that uses it closes.
 
 ### Give the model access to result files
 
-[History](context.md#history), [Archive](archive.md) and [`processes`](coordination.md#processes) return paths and counts. To check a tool result in a transcript or search past conversations, the model needs a reader that can open those files before they expire. Loading the extension alone doesn’t grant read access. You can provide Bash, a reader limited to the exported files, or just let the model use the metadata.
+[History](context.md#history), [Archive](archive.md) and [`processes`](coordination.md#processes) return the path to a file, not its contents. Loading the extension doesn’t give the model a way to open it. You can provide Bash, or a reader limited to those files, or let the model work with the metadata alone. Files expire when the run ends.
 
-Use a dedicated home, cache and temporary directory for the service. [Job logs](jobs.md#tool-reference) and exports can live under `$XDG_CACHE_HOME/bitter-pi` or `~/.cache/bitter-pi`, outside `agentDir`. Pi can inspect directories under `HOME` even with skills off. Keep unrelated provider keys out of the environment: Pi can discover them even with an in-memory credential store. Directory settings choose where files go. They don’t isolate processes.
+**If your service handles several users, give it a dedicated home, cache and temporary directory.** Job logs and exports go in `$XDG_CACHE_HOME/bitter-pi` or `~/.cache/bitter-pi`, outside `agentDir`. Pi can inspect directories under `HOME` even with skills off, and it can discover provider keys in the environment even with an in-memory credential store, so keep unrelated ones out. Directory settings choose where files go. They don’t isolate processes.
 
 ## Agents and Jobs
 
-This example lets the main conversation delegate to a `worker` and run JavaScript jobs. The team shares four agent slots with no depth limit. Neither the main conversation nor its workers get local file or shell tools.
-
-In `ask` above, call `const options = delegation(agentDir, modelRuntime)` before creating the loader. Use `extensionFactories: options.extensionFactories` instead of `[sessionTools]`. In `createAgentSessionFromServices`, replace `tools` and `excludeTools` with `...options.selection`. Update the active-tool check to match your selection.
+This example lets the main conversation delegate to a `worker` and run JavaScript jobs. Up to four agents run at once, and there’s no depth limit. Neither the main conversation nor its workers get local file or shell tools.
 
 ```ts
 import type { ModelRuntime } from '@earendil-works/pi-coding-agent'
@@ -113,30 +116,53 @@ export function delegation(agentDir: string, modelRuntime: ModelRuntime) {
 }
 ```
 
-You can load either extension independently. When using both, pass the same `ExecutionInputs` to both factories. Register `createAgents` and `createJobs` only in the main session (the **root**). Use fresh inputs for each root. To change permissions, create a new root rather than editing a live configuration.
+To use it in `ask` above:
+
+1. Call `const options = delegation(agentDir, modelRuntime)` before you create the loader.
+2. Pass `extensionFactories: options.extensionFactories` instead of `[sessionTools]`.
+3. In `createAgentSessionFromServices`, replace `tools` and `excludeTools` with `...options.selection`.
+4. Update the check on active tools to match.
+
+You can load Agents or Jobs without the other. If you use both, give them the same `ExecutionInputs`. Register `createAgents` and `createJobs` only in the main session, called the **root** below, and use fresh inputs for each root. To change permissions, create a new root rather than editing a live configuration.
 
 ### Choose what workers can use
 
-- **Built-in tools:** Supply implementations in `builtins(cwd)`, for example `cwd => [createReadToolDefinition(cwd)]` from Pi. Configure the root separately. A worker inherits the caller’s built-ins unless its [profile](agents.md#tools-and-delegation) names a selection. Naming a tool doesn’t bypass Pi’s visibility rules or activate an opt-in tool. If the application hasn’t supplied a requested implementation, setup fails rather than falling back to local files. To rule out a tool for all descendants, use `inputs.excludeTools`. Leaving it off the root’s selection isn’t enough.
-- **Skills:** SDK agents don’t load personal skills. Supply Pi `Skill` descriptors in `inputs.skills`. For example, call `loadSkills({ cwd, agentDir, skillPaths: [file], includeDefaults: false })`, check the diagnostics and pass the returned skills. Bitter Pi copies the descriptors, not the files. Pi advertises eligible skills to workers with `read` or `bash` selected. Make sure that implementation can read the named paths. Configure the root’s skills separately.
-- **Isolation:** Isolated workers and profiles with `skills: false` receive no skill list. `extensions: false` alone doesn’t disable skills. Hiding a skill doesn’t remove instructions already shared or restrict what a tool can read.
-- **Extensions:** Give `childExtensions` factories that can run independently in each worker or job. Don’t reuse a parent’s connection or session callbacks. Open connections in `session_start` and release them in `session_shutdown`. If a factory fails to load, none of the factories may get a shutdown event. Wait for successful startup before requesting a turn or compaction.
+**Built-in tools.** Supply implementations in `builtins(cwd)`, for example `cwd => [createReadToolDefinition(cwd)]` from Pi, and configure the root separately. A worker inherits the caller’s built-ins unless its [profile](agents.md#tools-and-delegation) names its own.
+
+- Naming a tool doesn’t bypass Pi’s visibility rules or activate an opt-in tool.
+- If a profile names a tool you haven’t supplied, setup fails rather than falling back to local files.
+- To rule out a tool for every descendant, use `inputs.excludeTools`. Leaving it off the root’s selection isn’t enough.
+
+**Skills.** Agents in a Pi SDK application don’t load personal skills. Supply Pi `Skill` descriptors in `inputs.skills`. For example, call `loadSkills({ cwd, agentDir, skillPaths: [file], includeDefaults: false })`, check the diagnostics and pass on the skills it returns.
+
+- Bitter Pi copies the descriptors, not the files. Pi advertises them to workers with `read` or `bash` selected, so make sure that tool can open the paths they name.
+- Isolated workers and profiles with `skills: false` get no skill list. `extensions: false` alone doesn’t disable skills.
+- Hiding a skill doesn’t remove instructions you’ve already shared or restrict what a tool can read.
+- Configure the root’s skills separately.
+
+**Extensions.** Put factories in `childExtensions` that can run independently in each worker or job. Don’t reuse a parent’s connection or session callbacks. Open connections in `session_start` and release them in `session_shutdown`. If a factory fails to load, none of them may get a shutdown event. Wait for successful startup before you request a turn or compaction.
 
 ### Choose what scripts can use
 
-Use `+codemode` to add scripting to the existing selection. Selecting only `codemode` can remove the tools the script needs. A JavaScript job starts with the caller’s callable tools at launch, with an exception for [MCP servers still connecting](#mcp-servers-that-are-still-connecting). It runs in its own session without the caller’s conversation. [Code Mode workers](jobs.md#code-mode-workers) are shared across the Node process.
+Use `+codemode` to add scripting to the tools you’ve already selected. Selecting only `codemode` can remove the tools a script needs.
 
-`createJobCodemode` passes Pi’s `models` option to jobs (default `true`). In the example, `models: false` removes the Code Mode `models` API from both the caller and its jobs. It doesn’t block delegation or other tools. With Pi’s plain `createCodemodeExtension` or another driver that doesn’t declare this setting to Bitter Pi, SDK jobs don’t get the API even if the caller has it.
+A JavaScript job starts with the tools its caller could use at launch, with one exception for [MCP servers that are still connecting](#mcp-servers-that-are-still-connecting). It runs in its own session without the caller’s conversation. [Code Mode workers](jobs.md#code-mode-workers) are shared across the Node.js process.
+
+`createJobCodemode` passes Pi’s `models` option on to jobs (default `true`). In the example, `models: false` removes the Code Mode `models` API from both the caller and its jobs. It doesn’t block delegation or other tools. If you use Pi’s plain `createCodemodeExtension`, or another driver that doesn’t declare this setting to Bitter Pi, jobs don’t get the API even if the caller has it.
 
 ### Settings and messages
 
-Agents use the application’s Pi settings for model requests, including retries, compaction, images and Code Mode. JavaScript jobs use the image and Code Mode settings but don’t retry or compact their scripted turn. The optional Agents display settings default to `widgetMode: 'off'`, `showModel: false` and `showCost: false`. Capture stderr for warnings such as a failure to record usage.
+**Pi settings.** Agents use your application’s settings for model requests, including retries, compaction, images and Code Mode. JavaScript jobs use the image and Code Mode settings but don’t retry or compact their scripted turn.
 
-Neither factory reads terminal profile files or opens a session inbox socket. Agents and jobs can use `send` within the conversation tree. Your application controls outside messages. The SDK doesn’t provide a separate way to take over nested agents.
+**Agents settings.** `widgetMode` defaults to `'off'`, and `showModel` and `showCost` to `false`. Warnings, such as a failure to record usage, go to stderr, so capture it.
+
+**Profiles and messages.** Neither factory reads the Pi CLI’s profile files or opens a session socket. Agents and jobs can use `send` within the conversation tree, and your application controls messages from outside. The Pi SDK has no separate way to take over nested agents.
 
 ### Jobs alone and local Bash
 
-To run [Bash jobs](jobs.md#bash-input) without Agents or Code Mode, pass `JobInputs` to `createJobs` from `bitter-pi/jobs`. You don’t need profiles or a model runtime for this factory. **Setting `localBash`, even to `{}`, lets anyone with `job_run` execute local commands** without Pi’s `bash` tool. It isn’t a sandbox.
+To run [Bash jobs](jobs.md#bash-input) without Agents or Code Mode, use `createJobs` by itself. It doesn’t need profiles or a model runtime.
+
+**Setting `localBash`, even to `{}`, lets anyone with `job_run` execute local commands**, whether or not they have Pi’s `bash` tool. It isn’t a sandbox.
 
 ```ts
 import { createJobs } from 'bitter-pi/jobs'
@@ -149,35 +175,45 @@ export function shellJobs(agentDir: string) {
 }
 ```
 
-Bash runs in the caller’s working directory with the environment supplied at registration, not a copy of the host environment. It starts with `--noprofile --norc` so personal startup files don’t change `PATH`. Jobs stream output to their logs and report the process exit status. To send input later with `send`, start the job with `stdin: true`.
+Bash runs in the caller’s working directory with only the environment you supply here, not a copy of the host’s. It starts with `--noprofile --norc` so personal startup files can’t change `PATH`. Output streams to the job’s log, and the result includes the exit status. To send input later, start the job with `stdin: true`.
 
-`maxConcurrent` contributes to Code Mode worker capacity. **It doesn’t limit the number of jobs.** Omit `localBash` to allow only JavaScript jobs. Then `job_run` requires Code Mode. Scripts can still call any other shell tool you supply.
+`maxConcurrent` counts toward Code Mode worker capacity. **It doesn’t limit the number of jobs.**
+
+To allow only JavaScript jobs, omit `localBash`. `job_run` then needs Code Mode. Scripts can still call any other shell tool you supply.
 
 ### MCP servers that are still connecting
 
-**Selecting only `mcp__lab__view` at the root can still leave `mcp__lab__echo` callable in a job.** If the job starts before Pi knows the tool names, it gets the pending server name and can connect separately. Agents also register their own factories independently of the root’s tool list.
+A job can end up with more MCP tools than its caller. If it starts before Pi knows a server’s tool names, it gets the server’s name instead and can connect separately. **So selecting only `mcp__lab__view` at the root can still leave `mcp__lab__echo` callable in a job.** Agents also register their own factories independently of the root’s tool list.
 
-To allow only `view`, configure the server in the child factory with `exposure: 'hidden'` and `toolExposure: { view: 'direct' }`. Set exclusions in `inputs.excludeTools` as well as on the root. Listing and reading MCP resources are separate operations. Check permission again before the transport sends a request.
+To allow only `view`:
+
+- Configure the server in the child factory with `exposure: 'hidden'` and `toolExposure: { view: 'direct' }`.
+- Set exclusions in `inputs.excludeTools` as well as on the root.
+- Remember that listing and reading MCP resources are separate operations.
+- Check permission again before the transport sends a request.
 
 ## Other extensions
 
 | Import | What to supply |
 | --- | --- |
-| `createArchive` from `bitter-pi/archive` | [Explicit sources and a private persistent cache](archive.md#embedded-archive). For example, `createArchive({ pi: sessionsDir, flat: true, cache: archiveCache })`. Provide a way to consume the result file before the run ends. |
-| `createBrowser` from `bitter-pi/browser` | `createBrowser(browserSocket)`, with the absolute path to the Browser helper’s Unix socket. |
-| `createComputer` from `bitter-pi/computer` | `createComputer(computerSocket)`, with the absolute path to the Computer helper’s Unix socket. |
-| Default exports from `bitter-pi/history`, `bitter-pi/store` | The current Pi session supplies the conversation and committed store keys. Store lists keys; Code Mode saves values. |
-| Default exports from `bitter-pi/checkpoints`, `bitter-pi/system` | Keep Checkpoints loaded when reopening a conversation that uses it. Choose System if you want Bitter Pi’s prompt instead of writing your own. |
+| `createArchive` from `bitter-pi/archive` | [Explicit sources and a private persistent cache](archive.md#embedded-archive). For example, `createArchive({ pi: sessionsDir, flat: true, cache: archiveCache })`. Provide a way to read the result file before the run ends. |
+| `createBrowser` from `bitter-pi/browser` | `createBrowser(browserSocket)`, with the absolute path to the Bitter Browser helper’s Unix socket. |
+| `createComputer` from `bitter-pi/computer` | `createComputer(computerSocket)`, with the absolute path to Bitter Computer’s Unix socket. |
+| Default exports from `bitter-pi/session`, `bitter-pi/history` and `bitter-pi/store` | Nothing. They use the current Pi session. Store lists keys; Code Mode saves the values. |
+| Default export from `bitter-pi/checkpoints` | Nothing. Keep it loaded when you reopen a conversation that used it. |
+| Default export from `bitter-pi/system` | Nothing. Use it if you want Bitter Pi’s prompt instead of writing your own. |
 
-To verify a change in a real browser or native app, [set up the helper](setup.md#desktop-setup) and turn on access on the desktop. Use `ping` to check the connection without reading tabs or taking a screenshot. A socket path selects the helper. It doesn’t install it, grant access or give two sessions separate keyboards. The person at the desktop can turn access off.
+**For a real browser or desktop**, [set up the helper](setup.md#desktop-setup) and turn on access there. A socket path selects a helper. It doesn’t install it, grant access or give two sessions separate keyboards, and the person at the desktop can turn access off at any time. Use `ping` to check the connection without reading tabs or taking a screenshot.
 
 ## When does a prompt finish?
 
-**To wait for delegates**, keep the default binding (print mode). In print and JSON modes, `session.prompt()` can still be waiting for agents after the main model has answered. Neither mode waits for detached jobs.
+It depends on how you bind extensions.
 
-**To return the main answer while workers run**, replace the default binding with `await session.bindExtensions({ mode: 'rpc', onError })`. Keep the session open. Subscribe to session events for later replies: a completion notice can wake the conversation and trigger another model request. With `notify: false`, the caller can collect the result with `wait`. Your application can also observe starts and completions through [extension events](events.md).
+**To wait for subagents**, keep the default binding (print mode). In print and JSON modes, `session.prompt()` can still be waiting for them after the main model has answered. Neither mode waits for detached jobs.
 
-A resolved prompt doesn’t prove that a tool succeeded. Check its result. If you enable `compact`, provide Pi’s command context actions, including `waitForIdle`, and check the continuation too.
+**To return the main answer while subagents keep working**, bind with `await session.bindExtensions({ mode: 'rpc', onError })` instead and keep the session open. Subscribe to session events for later replies, because a completion notice can wake the conversation and trigger another model request. With `notify: false`, the caller collects the result with `wait`. Your application can also follow starts and finishes through [extension events](events.md).
+
+A resolved prompt doesn’t mean that a tool succeeded, so check its result. If you enable `compact`, provide Pi’s command context actions, including `waitForIdle`, and [check the continuation](context.md#resuming-in-a-pi-sdk-application) too.
 
 ## Interruption and shutdown
 
@@ -186,12 +222,12 @@ A resolved prompt doesn’t prove that a tool succeeded. Check its result. If yo
 | Interrupt the current turn | Call `await session.abort()`. Background work can continue. |
 | Stop an agent or job | Call `stop` with its ID. A stop receipt doesn’t prove that cleanup finished. |
 | Replace a request immediately | Start a new session and deliver only the new answer. Keep the old receipt and account for usage. Interrupting a request can’t undo a write already sent. |
-| Close a conversation | Stop accepting requests, block new provider calls and side effects, then cancel and await pending startup, input and authentication work. Call `await runtime.dispose()` to interrupt active work. Await outstanding prompts separately. |
+| Close a conversation | Stop accepting requests and block new provider calls and side effects. Cancel and await pending startup, input and authentication work. Then call `await runtime.dispose()` to interrupt active work, and await outstanding prompts separately. |
 
-Track your application’s pending operations even when Pi appears idle: an input hook may still be waiting. A direct `session.dispose()` can skip asynchronous shutdown hooks.
+**Pi can look idle while your application isn’t.** An input hook may still be waiting, for example, so track your own pending operations. Calling `session.dispose()` directly can skip asynchronous shutdown hooks.
 
-**Cleanup can outlast cancellation.** If you stop a JavaScript job during extension startup, the script won’t start later. Shutdown still waits for startup to settle, even after the caller receives a cleanup error. If a hook never finishes opening a connection, cleanup isn’t guaranteed.
+**Cleanup can outlast cancellation.** If you stop a JavaScript job while its extensions are starting, the script won’t run later. Shutdown still waits for startup to settle, even after the caller gets a cleanup error. If a hook never finishes opening a connection, cleanup isn’t guaranteed.
 
-**Record usage and session changes before a worker finishes.** Its parent records the result and where to resume at completion. The worker can stay open for another request. Reporting usage only at `session_shutdown` can leave it out of the parent’s records. Appending session entries then can prevent a saved worker from reopening. Use shutdown to release resources.
+**Record usage and session changes before a worker finishes.** Its parent records the result, and where to resume, at completion. If you report usage only at `session_shutdown`, it can be missing from the parent’s records, because the worker can stay open for another request. Appending session entries that late can prevent a saved worker from reopening. Use shutdown only to release resources.
 
-Your application must authorize each operation when it runs, track charges and handle recovery. Session’s estimates can miss usage reported after cancellation. An in-memory Pi session doesn’t preserve operations across restarts.
+**Some things remain your application’s job:** authorizing each operation when it runs, tracking charges and handling recovery. Session’s estimates can miss usage reported after cancellation, and an in-memory Pi session doesn’t survive a restart.

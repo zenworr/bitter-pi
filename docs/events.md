@@ -1,10 +1,15 @@
 # Extension events
 
-Use Pi’s `pi.events` to [warn when a worker fails](#quick-start), [display background activity](#checking-for-activity) or [track a reply across compaction](#compaction-and-checkpoints). Your extension doesn’t need to import Bitter Pi.
+Bitter Pi’s extensions announce what they’re doing on Pi’s event bus, `pi.events`. Your own extension can use this to show background activity, react when a subagent fails or follow a reply across compaction. You don’t need to import Bitter Pi.
+
+- [Show a warning when a subagent fails](#quick-start)
+- [Check whether anything is still running](#checking-for-activity)
+- [Notifications](#notifications) and [requests](#requests): the full reference
+- [Calling tools from another extension](#calling-tools-from-another-extension)
 
 ## Quick start
 
-To show a warning whenever a subagent fails, save this as `~/.pi/agent/extensions/agent-failures.ts`. Let agents and jobs finish and save any logs you need before running `/reload`. Reloading stops the work and clears job logs.
+This extension shows a warning whenever a subagent fails. Save it as `~/.pi/agent/extensions/agent-failures.ts`:
 
 ```ts
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
@@ -25,11 +30,11 @@ export default function (pi: ExtensionAPI) {
 }
 ```
 
+Run `/reload` to load it. Reloading stops agents and jobs and clears job logs, so let them finish first.
+
 ## Checking for activity
 
-To show “Background work” in the status bar, ask Agents and Jobs whether they’re busy, then check again when activity changes. Pi doesn’t replay earlier events, so counting starts and finishes alone can miss work already underway.
-
-Subscribe to [notifications](#notifications) with `pi.events.on`. To ask for [current status](#requests), pass a `respond` callback to `pi.events.emit`. Bitter Pi calls it before `emit` returns. This example treats a missing reply as inactive:
+Pi doesn’t replay earlier events, so an extension that only counts starts and finishes can miss work that was already underway. Instead, ask for the current status and ask again whenever something changes. This one shows “Background work” in the status bar:
 
 ```ts
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
@@ -62,11 +67,13 @@ export default function (pi: ExtensionAPI) {
 }
 ```
 
+It uses both parts of the API. You subscribe to [notifications](#notifications) with `pi.events.on`. To [ask a question](#requests), you emit a request with a `respond` callback, and Bitter Pi calls it before `emit` returns. If nothing answers, the extension isn’t loaded, and the example treats that as inactive.
+
 `busy` doesn’t cover the main conversation or a pending `compact` request. Before maintenance such as a reload, also check that `ctx.isIdle()` is true and that `session:status` doesn’t report `continuing: true`.
 
 ## Notifications
 
-Every notification includes `sessionId`. Compare it with the session you’re tracking, especially if several sessions [share a bus](#subagents-and-shared-buses). Only loaded extensions send events. The table shows the full names to pass to `pi.events.on`. The sections below omit the `bitter-pi:` prefix.
+Use the full name from this table with `pi.events.on`. The sections below leave out the `bitter-pi:` prefix. Only loaded extensions send events. Every notification includes `sessionId`. Compare it with the session you’re tracking, especially if several sessions [share a bus](#subagents-and-shared-buses).
 
 | Channel | Sent when | Other fields |
 | --- | --- | --- |
@@ -87,21 +94,21 @@ Every notification includes `sessionId`. Compare it with the session you’re tr
 
 ### Agents
 
-To count agent runs, count `agents:start` events. Each accepted launch or resume sends one, with `state: "queued"` or `"running"`. A queued agent doesn’t send another start when it begins. Rejected launches send nothing.
+Each accepted launch or resume sends one `agents:start`, with `state: "queued"` or `"running"`. A queued agent doesn’t send another when it begins, and rejected launches send nothing.
 
-To match a finish to a start, use `id` and `invocation` while the run is live. `id` is the ID from `agent_run`. A resume keeps that ID and increments `invocation`. Don’t use the pair as a permanent key: resuming the same agent on two branches can produce the same number twice.
+Each run also sends one `agents:end`, with `state: "completed"`, `"error"` or `"stopped"`. It comes after Pi posts any completion notice or the caller collects the result. Cancelling a queued run sends one too. **An error ends that run, not the [work it delegated](agents.md#when-an-agent-fails).** Its workers can finish after the parent resumes.
 
-`agents:end` reports `state: "completed"`, `"error"` or `"stopped"` once per run, after Pi posts any completion notice or the caller collects the result. Cancelling a queued run also produces an end event. **An error ends that run, not the [work it delegated](agents.md#when-an-agent-fails).** Workers can finish after the parent resumes.
+**To match an end to a start**, use `id` and `invocation` while the run is live. A resume keeps the `id` and increments `invocation`. Don’t use the pair as a permanent key: resuming the same agent on two branches can produce the same number twice.
 
-To follow a team, use `parentId`. It identifies the main session, job or agent that launched this run. For an agent parent, `parentInvocation` identifies its run at launch. Both events keep those details even if the parent resumes in between. The main session receives events for nested agents and agents launched by JavaScript jobs too.
+**To follow a team**, use `parentId`. It identifies the main session, job or agent that launched the run. If that was an agent, `parentInvocation` identifies its run at launch. Both events carry the same values even if the parent resumes in between. The main session gets events for nested agents and agents launched by JavaScript jobs too.
 
-`agents:idle` means no agents are queued, running or cleaning up after cancellation. If completion notices are pending, it fires again when the last one clears. Before reloading, [check for other activity](#checking-for-activity).
+**`agents:idle`** means no agents are queued, running or cleaning up after cancellation. If completion notices are still pending, it fires again when the last one clears. It doesn’t cover jobs, so [check for other activity](#checking-for-activity) before you reload.
 
 ### Jobs
 
-To count jobs, use `jobs:start` and `jobs:end`. Each accepted job sends one start with `kind: "bash"` or `"javascript"`. Rejected launches send nothing. Jobs started by agents and other jobs count too. A job can finish after its parent.
+Each accepted job sends one `jobs:start`, with `kind: "bash"` or `"javascript"`. Jobs started by agents and other jobs count too. Rejected launches send nothing. A job can finish after its parent.
 
-`jobs:end` reports the result once, even if the completion notice is pending. Check `reason` before interpreting `exitCode` or `signal`. Both fields are always present, can be `null` and are both `null` for JavaScript.
+`jobs:end` reports the result once, even if the completion notice is pending. Check `reason` before you interpret `exitCode` or `signal`. Both fields are always present but can be `null`, and always are for JavaScript.
 
 | `reason` | Meaning |
 | --- | --- |
@@ -112,11 +119,11 @@ To count jobs, use `jobs:start` and `jobs:end`. Each accepted job sends one star
 | `start_error` | The job couldn’t start. |
 | `cleanup_error` | Pi couldn’t confirm cleanup of the Bash process group or JavaScript session. |
 
-To refresh a display, use `jobs:changed`. It carries the same fields as [`jobs:status`](#requests). Pi can combine several changes into one update or send identical updates in succession.
+`jobs:changed` is for refreshing a display. It carries the same fields as [`jobs:status`](#requests). Pi can combine several changes into one update or send identical updates in a row.
 
 ### Exports and listings
 
-These events fire once per successful call, just before the tool returns. Failed and cancelled calls send nothing.
+These fire once for each successful call, just before the tool returns. Failed and cancelled calls send nothing.
 
 | Channel | `source` | `count` |
 | --- | --- | --- |
@@ -128,39 +135,37 @@ These events fire once per successful call, just before the tool returns. Failed
 
 ### Compaction and checkpoints
 
-To track a model’s [`compact`](context.md#session) request, listen for `session:continuation`. For manual `/compact` or automatic compaction, use Pi’s `session_compact` instead.
+**When the agent calls [`compact`](context.md#compaction)**, listen for `session:continuation`. For `/compact` and automatic compaction, use Pi’s own `session_compact` instead.
 
 | `outcome` | What happened |
 | --- | --- |
 | `success`, `error` | Pi resumes the conversation with the result of the compaction attempt. |
 | `cancelled` | Pi won’t start a separate continuation. The user or another extension may have cancelled compaction, the user may have switched branches or sessions, or queued input may have replaced the continuation. |
 
-**A cancelled continuation doesn’t mean the summary failed.** When input is already queued, Pi can deliver it first and still compact at the end of the run. Switching sessions during compaction can leave you without a final event. Stop tracking the request on `session_shutdown` too.
+**`cancelled` doesn’t mean the summary failed.** If input is already queued, Pi can deliver it first and still compact at the end of the run. Switching sessions during compaction can leave you without a final event, so stop tracking the request on `session_shutdown` too.
 
-When `compact` starts a separate continuation, Pi fires `agent_settled` before the resumed run starts and again after it finishes. To report completion once for this pair of runs:
+**To tell when the work is really done**, keep in mind that Pi fires `agent_settled` twice around a separate continuation: once before the resumed run starts and again after it finishes. To report completion once:
 
 1. Remember when `agent_settled` fires, and forget it on `agent_start`.
 2. On both `agent_settled` and `session:continuation`, request [`session:status`](#requests).
 3. The work is finished when the run has settled and `continuing` is false.
 
-A replacement prompt can start a separate run after cancellation. A cancelled compaction may not cause a second `agent_settled`. Don’t use `ctx.isIdle()` for this check: it can still be false when `cancelled` arrives.
+After a cancellation, a replacement prompt can start a separate run, or there may be no second `agent_settled` at all. Don’t use `ctx.isIdle()` for this check, because it can still be false when `cancelled` arrives.
 
-**To identify a saved checkpoint**, use `id` from `checkpoints:changed`. Pi’s `session_compact` finds the first entry with matching summary text. Encrypted checkpoints share a placeholder, so `compactionEntry.id` can point to an earlier one.
+**`checkpoints:changed`** has two states. `saved` means Pi committed a native [checkpoint](context.md#checkpoints). `summarized` means it saved a readable summary of an encrypted OpenAI checkpoint, which takes a separate model request. Ordinary Pi summaries and failed or cancelled attempts send nothing.
 
-`state: "saved"` means Pi committed a native [checkpoint](context.md#checkpoints). `state: "summarized"` means Pi saved a readable summary of an encrypted OpenAI checkpoint, which takes a separate model request. Ordinary Pi summaries and failed or cancelled attempts send nothing.
+To identify a saved checkpoint, use the `id` from this event. Pi’s `session_compact` finds the first entry with matching summary text, and encrypted checkpoints share a placeholder, so `compactionEntry.id` can point to an earlier one.
 
 ### Browser
 
-Use `browser:connection` to show whether Pi is connected to the Bitter Browser helper. `connected: true` doesn’t tell you whether a command succeeded. Failed connection attempts send nothing.
-
-When `connected` is false, check `reason`:
+`browser:connection` tells you whether Pi is connected to the Bitter Browser helper, not whether a command succeeded. Failed connection attempts send nothing. When `connected` is false, check `reason`:
 
 - `ended`: Pi closed the connection at run end, before an automatic retry, on cancellation or when the session closed. The task may still be in progress.
 - `lost`: The connection dropped unexpectedly. The next command can reconnect in the same run.
 
 ### Computer
 
-Use `computer:used` to count tool calls by `action` and `outcome`. Pi sends one event after the call settles and before the tool returns. Invalid arguments rejected by Pi, unrelated desktop activity, connections and cleanup send nothing.
+`computer:used` fires once for each `computer` call, after it settles and before the tool returns. Arguments that Pi rejects as invalid, unrelated desktop activity, connections and cleanup send nothing.
 
 - `action`: `schema`, `ping`, `capabilities`, `capture`, `input`, `accessibility`, `subscribe` or `unknown`.
 - `outcome`: `ok`, `error`, `timeout` or `cancelled`. A timeout doesn’t prove the action had no effect.
@@ -169,11 +174,11 @@ The event contains no typed text, coordinates, window titles or screenshots.
 
 ### System
 
-`system:prepared` fires on the first run after System loads, then only when its decision changes. `policy` is `apply` when System supplies its prompt, or `skip` when a custom prompt was already set. Another extension can still replace the prompt afterwards. Use Pi’s `ctx.getSystemPrompt()` to read the actual prompt.
+`system:prepared` fires on the first run after System loads, then only when its decision changes. `policy` is `apply` when System supplies its prompt, or `skip` when a custom prompt was already set. Another extension can still replace the prompt afterward. To read the actual prompt, use Pi’s `ctx.getSystemPrompt()`.
 
 ## Requests
 
-To query one session, pass its `sessionId` and a `respond` function as in the [activity example](#checking-for-activity). **Don’t wait for a missing reply.** The extension may be absent, not yet started or listening for a different session ID.
+Pass the `sessionId` you’re interested in and a `respond` function, as in the [activity example](#checking-for-activity). **Don’t wait for a missing reply.** The extension may be absent, not yet started or listening for a different session ID.
 
 | Channel | Send | Receive |
 | --- | --- | --- |
@@ -183,26 +188,34 @@ To query one session, pass its `sessionId` and a `respond` function as in the [a
 | `bitter-pi:system:policy` | A callback | `callback(policy)` |
 
 - **`running`** means work is executing, queued (agents) or still cleaning up. This includes jobs that are stopping after you moved to another branch.
-- **`busy`** also covers pending notices, messages waiting for the main session and shutdown. Agent notices for the main session waiting on another branch count too. Mail waiting for an explicit agent resume doesn’t keep the session busy. A `cleanup_error` alone doesn’t keep a session busy.
+- **`busy`** also covers pending notices, messages waiting for the main session and shutdown. Agent notices for the main session waiting on another branch count too. Mail waiting for an explicit agent resume doesn’t keep the session busy. Neither does a `cleanup_error` alone.
 - **`visibleCount`** is the number of jobs to display, including finished jobs with pending notices. It’s zero when Pi’s activity panel already shows them.
 - **`continuing`** is true from an accepted `compact` request until its `session:continuation` event or shutdown.
 
-**A callback alone can receive several replies.** Every session on the bus with the relevant extension answers `system:policy` or the callback form of `agents:status`. The latter returns `{ running, busy }` without a session ID.
+`system:policy` returns System’s general instructions and the paths to Pi’s documentation, even when a custom prompt is in use. It doesn’t include tool descriptions, the user’s instructions or project instructions.
 
-`system:policy` returns System’s general instructions and the paths to Pi’s documentation. It doesn’t include tool descriptions, your instructions or project instructions, and it replies even when a custom prompt is in use.
+**A callback on its own can receive several replies.** Every session on the bus with the relevant extension answers `system:policy`. You can also send `agents:status` just a callback, and each session returns `{ running, busy }` without a session ID.
 
 ### Keeping an extension out of subagents
 
-To keep Pi from loading a user extension in child sessions, answer Bitter Pi’s `bitter-pi:children:root-only` request. The exclusion applies to all sessions on that bus. See [Root-only extensions](agents.md#root-only-extensions) for the file rules. In an embedded app, choose the [child factories](sdk.md#agents-and-jobs) instead.
+To keep Pi from loading a user extension in child sessions, answer Bitter Pi’s `bitter-pi:children:root-only` request. The exclusion applies to all sessions on that bus. See [Root-only extensions](agents.md#root-only-extensions) for an example and the file rules. In a Pi SDK application, choose the [child factories](sdk.md#choose-what-workers-can-use) instead.
 
 ## Subagents and shared buses
 
-To see every launch in a team, subscribe in the main session. Each main session, subagent and JavaScript job normally has its own bus:
+Each main session, subagent and JavaScript job normally has its own bus:
 
-- **Agent and job events** go to the main session’s bus, however deeply the work is nested. `sessionId` is the main session’s ID.
-- **All other events** stay on the bus of the session where they happened. For example, a subagent’s `history` call isn’t visible to an extension in the main session.
+- **Agent and job events** go to the main session’s bus, however deeply the work is nested. `sessionId` is the main session’s ID. To see every launch in a team, subscribe there.
+- **All other events** stay on the bus of the session where they happened. For example, an extension in the main session doesn’t see a subagent’s `history` call.
 
-If you embed Pi and give several sessions the same bus, give each session a distinct ID and compare `sessionId` before acting on an event.
+If your Pi SDK application gives several sessions the same bus, give each session a distinct ID and compare `sessionId` before you act on an event.
+
+## Calling tools from another extension
+
+If your extension calls a Bitter Pi tool with `ctx.executeTool()`, **await the call before your own tool returns, and pass through the caller’s cancellation signal.** Otherwise a call you start in one run can take effect in the next.
+
+For example, a hook can hold up a Browser or Computer call until another run has started. By the time the call reaches its `tool_call` handler, Pi exposes the new run’s signal there, and the original run ending normally doesn’t abort its own. Passing an unrelated signal can also stop an explicit abort from reaching the call.
+
+This isn’t specific to Bitter Pi: nested calls to Pi’s built-in `read` behave the same way. Direct calls aren’t affected. In our tests, Pi’s Code Mode cancelled pending calls when a script ended or was aborted.
 
 ## Reloads and shutdown
 
@@ -212,19 +225,19 @@ If you embed Pi and give several sessions the same bus, give each session a dist
 
 ## Handling failures
 
-Keep listeners short. Pi calls them synchronously, so a slow listener delays the work it’s observing. Pi doesn’t wait for returned promises. If a listener throws or rejects, Pi reports an extension error. The tool and other listeners carry on.
+**Keep listeners short.** Pi calls them synchronously, so a slow listener delays the work it’s observing. Pi doesn’t wait for returned promises.
 
-A failed listener for a documented notification won’t fail a JavaScript job. A listener error on another channel or a Pi hook error in the job can fail it.
+If a listener throws or rejects, Pi reports an extension error. The tool and other listeners carry on, and a failed listener for a documented notification won’t fail a JavaScript job. A listener error on another channel, or a Pi hook error in the job, can.
 
-A notification can’t prevent or change the action it reports. To intercept a tool call, use Pi’s own `tool_call` event. For the start, end and errors of every tool call, use `tool_execution_start` and `tool_execution_end`.
+**Notifications can’t prevent or change what they report.** To intercept a tool call, use Pi’s own `tool_call` event. For the start, end and errors of every tool call, use `tool_execution_start` and `tool_execution_end`.
 
-Ignore fields and values you don’t recognize, because later versions can add more.
+**Ignore fields and values you don’t recognize**, because later versions can add more.
 
 ## Privacy
 
-Notifications contain IDs, counts, states and exit details. They never contain prompts, messages, agent names, job labels, commands, output, file paths, URLs, stored keys or error text. IDs can still link events to a saved session, so take care when sending them elsewhere.
+Notifications contain IDs, counts, states and exit details. They never contain prompts, messages, agent names, job labels, commands, output, file paths, URLs, stored keys or error text. IDs can still link events to a saved session, so take care if you send them elsewhere. `system:policy` is a request, not a notification, and its reply contains local paths to Pi’s documentation.
 
-Pi delivers these events only to extensions in the same process. Bitter Pi doesn’t log them or send them over the network. Extensions run with your full permissions, so the bus isn’t a security boundary. `system:policy` is a request, not a notification, and its reply contains local paths to Pi’s documentation.
+Pi delivers these events only to extensions in the same process. Bitter Pi doesn’t log them or send them over the network. Extensions run with your full permissions, so the bus isn’t a security boundary.
 
 ## Internal channels
 

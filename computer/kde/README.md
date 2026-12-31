@@ -1,34 +1,34 @@
 # Bitter Computer for Linux
 
-Share a screen, let an agent type or click, or let it use controls in your open apps. Bitter Computer runs as your user on KDE Plasma or GNOME under Wayland. You choose when to share in the app and what to share in your desktop’s own dialog. Most testing has been on Plasma.
+Bitter Computer lets an agent see your screen, use the pointer and keyboard, and operate the controls in your open apps. It runs as your user on KDE Plasma or GNOME under Wayland. You turn access on in the app, and choose what to share in your desktop’s own dialog. Most testing has been on Plasma.
 
-See [Computer](../../docs/computer.md) for Pi examples and [Connect](../../docs/connect.md) if Pi runs elsewhere.
+This page covers the Linux app. See [Computer](../../docs/computer.md) for how agents use it, and [Connecting a remote Pi session](../../docs/connect.md) if Pi runs elsewhere.
 
 ## Install and open
 
-Run **`/computer`** in interactive Pi on the desktop you want to share. Without Pi there, use Node.js 24 or later in the [matching package directory](../../docs/setup.md#without-pi-on-the-desktop):
+In the Pi CLI on the desktop you want to share, run `/computer`. If the Pi CLI isn’t installed there, run this in a terminal with Node.js 24 or later:
 
 ```sh
-node bin/bitter-pi.mjs computer
+npx bitter-pi@latest computer
 ```
 
-Or, with Git and Node.js 24 or later, run the current GitHub version directly:
+To match a pinned version or use a local build, see [Running `bitter-pi` commands](../../docs/setup.md#running-bitter-pi-commands). With Git installed, you can also run the current GitHub version:
 
 ```sh
 npx --allow-git=root github:zenworr/bitter-pi computer
 ```
 
-Setup copies the [app files](AppDir) to `~/.local/share/bitter-computer/AppDir` by default, then opens Bitter Computer. You don’t need root, a build or an AppImage. A new installation starts with **Desktop access** off.
+Setup copies the [app files](AppDir) to `~/.local/share/bitter-computer/AppDir` by default and opens Bitter Computer. You don’t need root, a build or an AppImage. A new installation starts with **Desktop access** off.
 
-If software is missing, check the terminal or Pi for the setup message. Setup checks before installing or updating and again if the app fails to open. On Debian, Ubuntu, Fedora, Arch, openSUSE and related distributions, it suggests an install command.
+If software is missing, setup says so in the terminal or in Pi. On Debian, Ubuntu, Fedora, Arch, openSUSE and related distributions, it also suggests an install command. The full list is under [Requirements](#requirements).
 
-To update after [updating Bitter Pi](../../docs/computer.md#updating-and-removing), choose **Quit** in Bitter Computer, then repeat your setup command. Turn access off first if you don’t want sharing to resume.
+**To update**, [update Bitter Pi](../../docs/computer.md#updating), choose **Quit** in Bitter Computer and run your setup command again. If you don’t want sharing to resume, turn access off first.
 
 ## Access and privacy
 
-**Any program that can reach Bitter Computer’s socket can use what you share.** This includes programs on another computer if you forward the socket over SSH. Screenshots and app data sent to a model may leave this computer and stay in chat history.
+**Any program that can reach Bitter Computer’s socket can use what you share.** That includes programs on another computer if you forward the socket over SSH. Screenshots and app data sent to a model may leave this computer and stay in chat history.
 
-Choose a duration and turn on **Desktop access**. If KDE or GNOME asks what to share, choose there. Programs can connect once you share a screen, the pointer or the keyboard.
+To start sharing, choose a duration and turn on **Desktop access**. If KDE or GNOME asks what to share, choose there. Programs can connect once you share a screen, the pointer or the keyboard.
 
 | What you allow | What an agent can do |
 | --- | --- |
@@ -36,15 +36,17 @@ Choose a duration and turn on **Desktop access**. If KDE or GNOME asks what to s
 | Pointer or keyboard | Click or type in windows on **any screen**, even one you didn’t share. |
 | Accessibility | Read text and use controls in apps, including background apps. This can work even if you refuse pointer and keyboard access. |
 
-**Missing controls in KDE or other Qt apps?** Choose **Enable accessibility** if offered. It turns on accessibility for the whole desktop, even after sharing stops. You can do this before sharing. It doesn’t start a screen reader or turn on **Desktop access**.
+**If controls are missing in KDE or other Qt apps**, choose **Enable accessibility** if it’s offered. This turns on accessibility for the whole desktop, even after sharing stops. It doesn’t start a screen reader or turn on **Desktop access**, so you can do it before you share.
 
-**See who’s connected.** The app lists each agent’s latest activity. Hover over a name for session and run labels and request counts. Names aren’t verified. Older clients may appear as **Unknown client**. The app keeps no history of this list.
+**To change screens or input permissions**, turn **Desktop access** off and on again. Quitting and reopening isn’t enough, because the desktop can restore your previous choice without asking.
 
-**Stop one agent or everyone.** Choose **Disconnect** to close an agent’s current connections. It can reconnect. Turn off **Desktop access** to disconnect everyone. Access also ends when time runs out, you stop sharing in KDE or GNOME, or you decline the sharing dialog. The app releases held keys and buttons where possible. It can’t undo actions already sent.
+**To stop sharing**, turn off **Desktop access**. This disconnects everyone. Sharing also ends when time runs out, when you stop it in KDE or GNOME, or if you decline the sharing dialog. The app releases held keys and buttons where possible, but it can’t undo actions already sent.
 
-If the app warns that it couldn’t remove the saved access setting, quit and delete the file it names before reopening it. Otherwise access may turn on again.
+**To see who’s connected**, look at the list in the app. It shows each agent’s latest activity. Hover over a name for session and run labels and request counts. Names aren’t verified, older clients may appear as **Unknown client**, and the app keeps no history. **Disconnect** closes one agent’s current connections, but it can reconnect.
 
-**Change screens or input permissions.** Turn **Desktop access** off and on to request a new sharing session. Quitting and reopening alone can restore the previous choice without asking. No socket command grants or extends access, but an agent that can already click on your desktop can click in Bitter Computer too.
+No socket command grants or extends access. But an agent that can already click on your desktop can click in Bitter Computer too.
+
+If the app warns that it couldn’t remove the saved access setting, quit and delete the file it names before you reopen it. Otherwise access may turn on again.
 
 ## Closing, locking and sleep
 
@@ -57,13 +59,13 @@ If the app warns that it couldn’t remove the saved access setting, quit and de
 
 ## Scaled displays on GNOME
 
-If any display is scaled, agents can’t move the pointer to a position in a screenshot because GNOME can put it in the wrong place. If you share the pointer, agents can still move it relative to its current position. Scaling doesn’t affect keyboard access. Check `input.absoluteMotion` in the `capabilities` reply for the reason.
+If any display is scaled, agents can’t move the pointer to a position in a screenshot, because GNOME can put it in the wrong place. They can still move it relative to where it is, if you share the pointer, and scaling doesn’t affect the keyboard. `input.absoluteMotion` in the `capabilities` reply gives the reason.
 
 **Quit and reopen Bitter Computer after changing the scale in GNOME’s settings.** GNOME 48.7 with GTK 4.18.6 can miss the change. Agents may then stay connected with outdated screen positions, screenshots can fail, and moving to a screenshot position can stay blocked even at 100%.
 
 ## Requirements
 
-Use your distribution’s packages for these components. Neither Bitter Pi nor the AppImage bundles them:
+Install these from your distribution’s packages. Neither Bitter Pi nor the AppImage includes them:
 
 - A Wayland session with xdg-desktop-portal, including its host app Registry, and a backend with RemoteDesktop and ScreenCast
 - `/usr/bin/python3` 3.13 or later with PyGObject 3.50 or later
@@ -91,7 +93,9 @@ Each screenshot opens a new PipeWire stream. Up to two capture processes stay re
 
 ## Remove the app
 
-Choose **Quit** in Bitter Computer. Then run `/computer uninstall` in Pi on that desktop, or append `uninstall` to the `node` or `npx` command above. This removes the installed app and its saved access setting. It also removes the launcher entry and icon, unless another copy such as an AppImage has replaced them. Software from your distribution stays installed.
+Choose **Quit** in Bitter Computer. Then run `/computer uninstall` in the Pi CLI on that desktop, or add `uninstall` to the `npx` command you used to install it.
+
+This removes the app and its saved access setting. It also removes the launcher entry and icon, unless another copy such as an AppImage has replaced them. Software from your distribution stays installed.
 
 If you used the AppImage, quit it and delete it yourself. Also delete the launcher entry, its icon and the `bitter-computer` folder that contains `grant`.
 

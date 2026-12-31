@@ -1,18 +1,20 @@
 # Archive
 
-Ask Pi to find a decision from another project or check which tests ran in an earlier session. Archive lets the agent search user and assistant messages saved by Pi, Claude Code, Codex and OpenCode. On the original machine it can also inspect the tool calls and results. For Pi, Archive covers all saved branches. Use [History](context.md#history) for just the current branch.
-
-## Privacy
-
-**[Exclude private sessions](#exclusions) before the first export.** Even a search for one issue can create a [local cache](#data-locations) of conversations across projects. Text the agent reads can go to your current model provider, even if you used another provider for the original conversation.
-
-To disable Archive, omit `extensions/archive.ts` from your [extension selection](../README.md#loading-selected-extensions). This doesn’t delete the cache or prevent other tools with file access from reading saved conversations.
-
-## Searching conversations
+Archive lets the agent search your saved conversations across projects, from Pi, Claude Code, Codex and OpenCode. Ask it to find out why you made a decision months ago, or which tests actually ran:
 
 > Find the discussion where we decided how to handle BUG-482. What did we agree to, and which tests did we actually run?
 
-`archive()` exports a file, not search results. The agent can search that file locally and return only the matches it needs. For example, this [Code Mode](setup.md#enabling-code-mode) script uses Bash and `jq` to find the issue in user messages:
+It reads the original messages rather than notes about them. For Pi, it covers every saved branch. To search only the current branch, use [History](context.md#history).
+
+## Privacy
+
+**[Exclude private sessions](#exclusions) before the first export.** Even a search for one issue can copy messages from other projects into a [cache on your machine](#data-locations). Text the agent reads can go to your current model provider, even if the original conversation used another one.
+
+To turn Archive off, disable it in [`pi config`](setup.md#loading-selected-extensions). This doesn’t delete the cache, and a tool that can read files can still open the applications’ own session files.
+
+## Searching conversations
+
+`archive()` returns a file, not search results. The agent searches it locally and returns only the matches it needs. For example, with [Code Mode](setup.md#enabling-code-mode), Bash and `jq`:
 
 ```js
 const { path } = await tools.archive()
@@ -22,27 +24,29 @@ return await tools.bash({
 })
 ```
 
-To check the test output, use `archive({ session: "laptop:pi:abc" })`, replacing `laptop:pi:abc` with the match’s **full `session` field** (`host:source:id`). The row’s `id` identifies a record, not the conversation.
+To see the test output, the agent opens the full conversation with `archive({ session: "laptop:pi:abc" })`, using the match’s **`session` field** (`host:source:id`). The row’s `id` identifies a single record, not the conversation.
 
 | Call | What the file contains |
 | --- | --- |
 | `archive()` | User and assistant text across sessions, with `session`, `source`, `timestamp`, `role` and `cwd` when available. Includes [imported messages](#importing-conversations-from-another-machine). |
-| `archive({ session })` | One session on its original machine, including tool calls, results and Pi compaction markers. Imported messages alone can’t supply these details. |
+| `archive({ session })` | One session, including tool calls, results and Pi compaction markers. Works only on the machine where the session was saved, because imports don’t contain these details. |
 
-Both calls return `{ path, count }`. `path` points to a read-only JSONL file, one JSON object per line. `count` is the number of rows, not conversations. Read the file during the same run. The path survives automatic retries but expires when the run ends, the session tree changes or the session closes.
+Both return `{ path, count }`. The file is read-only JSONL, one JSON object per line, and `count` is the number of rows. Read it during the same run. It survives automatic retries but expires when the run ends, the session tree changes or the session closes.
 
-If two visible sessions share a key, `archive()` includes both. `archive({ session })` reports the ambiguity instead of picking one. This can happen when two Pi projects use the same custom ID.
+If two sessions have the same key, for example because two Pi projects use the same custom ID, `archive()` includes both. `archive({ session })` reports the ambiguity instead of picking one.
 
 ### Reading a match
 
-- **Pi:** Both exports keep text from before compaction. If a context edit discarded or replaced an entry on *any* branch, both omit the original entry. Partial replies include `stopReason`. Only the single-session file includes empty failed or interrupted turns, recorded errors, branch summaries and visible extension messages. For recorded calls *inside* a tool such as Code Mode, use [History](context.md#history) on the relevant branch.
-- **Claude Code:** Archive uses each message’s own `cwd`, falling back to the first record’s directory when available. The same rule applies to tool calls and results.
-- **OpenCode:** Both exports mark interrupted reply text with `stopReason: "aborted"` when OpenCode recorded the interruption.
-- **Codex:** Moving a conversation to `archived_sessions/` with Codex’s own Archive command removes it from local searches. Archive reads only `sessions/`. Previously imported copies don’t change.
+- **Pi:** Text from before compaction is included. If a context edit discarded or replaced an entry on *any* branch, the original is left out. Partial replies include `stopReason`. Only the single-session file includes empty failed or interrupted turns, recorded errors, branch summaries and visible extension messages. For calls made *inside* another tool, such as Code Mode, use [History](context.md#history) on that branch.
+- **Claude Code:** `cwd` comes from each message or tool record, or from the first record’s directory if it’s missing.
+- **OpenCode:** Interrupted replies have `stopReason: "aborted"` when OpenCode recorded the interruption.
+- **Codex:** Archive reads only `sessions/`. If you archive a conversation in Codex, it moves to `archived_sessions/` and disappears from local searches. Copies you’ve already imported don’t change.
+
+Archive skips subagent conversations it recognizes: Pi child sessions named `subagent-…` or `name#` followed by eight hexadecimal digits, and OpenCode child sessions with titles ending in `(@name subagent)`. Renamed ones can still appear, so review an export before you share it.
 
 ## Exclusions
 
-To exclude Pi session `abc` and any Pi session or OpenCode conversation named `private`, create `~/.config/pi-global-memory/exclude.json` (or `$XDG_CONFIG_HOME/pi-global-memory/exclude.json` if set):
+Put your rules in `~/.config/pi-global-memory/exclude.json`, or `$XDG_CONFIG_HOME/pi-global-memory/exclude.json` if that’s set. This example excludes one Pi session, one Codex session, and any Pi or OpenCode conversation named `private`:
 
 ```json
 {
@@ -51,12 +55,12 @@ To exclude Pi session `abc` and any Pi session or OpenCode conversation named `p
 }
 ```
 
-Replace `codex:SESSION_ID` with the Codex session to exclude, or remove that entry. Both lists are optional. If present, each must be an array of strings. Invalid rules stop the export.
+- **`sessions`** takes `source:id`, where the source is `pi`, `codex`, `claude` or `opencode`. You can also use the full `host:source:id` from a local export, but it has to match this machine’s name and stops working if you rename it.
+- **`labels`** matches the whole Pi session name or OpenCode title, ignoring case and surrounding spaces. For untitled sessions, or ones you might rename, use an ID.
 
-- **`sessions`** takes `source:id` or the full `host:source:id` from a local export. Use `pi`, `codex`, `claude` or `opencode` as the source. A host name must match this machine. For example, `laptop:pi:abc` stops matching if you rename the machine. `pi:abc` still matches if you move the session and copy the rule.
-- **`labels`** matches the entire Pi session name or OpenCode title, ignoring case and surrounding whitespace. Use IDs for untitled sessions or ones you might rename.
+Both lists are optional. If a rule is invalid, the export stops rather than ignoring it.
 
-**Find an ID without exporting anything:** run `/session` for the current Pi session. For a [saved JSONL file](#data-locations), check the first record:
+**To find an ID without exporting anything**, run `/session` for the current Pi session. For a [saved JSONL file](#data-locations), look at the first record:
 
 | Application | Session ID |
 | --- | --- |
@@ -64,13 +68,15 @@ Replace `codex:SESSION_ID` with the Codex session to exclude, or remove that ent
 | Claude Code | `sessionId`, otherwise the filename without `.jsonl` |
 | Codex | `payload.id` or `payload.session_id` in `session_meta`, otherwise the filename without `.jsonl` |
 
-Changes apply to the next export, not existing copies. Run `archive()` to refresh the cache. Rules don’t affect [History](context.md#history) or imported messages. Forks have their own IDs and can contain copies of excluded text. Exclude them separately.
+**What exclusions don’t cover:**
 
-Archive skips recognized subagents, including Pi child sessions named `subagent-…` or `name#` followed by eight hexadecimal digits, and OpenCode child sessions with titles ending in `(@name subagent)`. Review exports before sharing them. Renamed or unrecognized sessions can still appear.
+- **Existing copies.** Rules apply to the next export. Run `archive()` to refresh the cache.
+- **Forks.** They have their own IDs and can contain the text you excluded. Exclude them separately.
+- **[History](context.md#history) and imported messages.**
 
 ## Data locations
 
-In the terminal, Archive reads these locations:
+Archive reads these locations in the Pi CLI:
 
 | Application | Default location | Override |
 | --- | --- | --- |
@@ -79,31 +85,32 @@ In the terminal, Archive reads these locations:
 | Claude Code | `~/.claude/projects/` | `$CLAUDE_CONFIG_DIR/projects/` |
 | OpenCode | `~/.local/share/opencode/opencode.db` | `$XDG_DATA_HOME/opencode/opencode.db` |
 
-**Missing Pi conversations?** Archive doesn’t detect `--session-dir` or the `sessionDir` setting. Set `PI_CODING_AGENT_SESSION_DIR` to the same directory. It replaces the default store, and Archive reads only JSONL files directly inside it, not subdirectories.
+**If Pi conversations are missing**, check whether you use `--session-dir` or the `sessionDir` setting. Archive doesn’t detect either. Set `PI_CODING_AGENT_SESSION_DIR` to the same directory. It replaces the default location, and Archive then reads only the JSONL files directly inside it, not subdirectories.
 
-**Cached text persists after export paths expire.** Look in `~/.cache/pi-global-memory/` or `$XDG_CACHE_HOME/pi-global-memory/` if set. `local.jsonl` holds local messages. If you import `peer.jsonl`, `global.jsonl` holds the combined messages. Remove `peer.jsonl` and run `archive()` successfully to delete `global.jsonl`.
+**Cached text stays on disk after an export expires.** It’s in `~/.cache/pi-global-memory/`, or `$XDG_CACHE_HOME/pi-global-memory/` if that’s set. `local.jsonl` holds this machine’s messages. If you import a `peer.jsonl`, `global.jsonl` holds both combined. To delete `global.jsonl`, remove `peer.jsonl` and run `archive()` successfully.
 
-Use absolute paths for `XDG_CONFIG_HOME` and `XDG_CACHE_HOME`. With relative paths, changing directories can bypass your exclusions or leave cached conversations in a project. Interactive Pi warns but still runs Archive.
+Use absolute paths for `XDG_CONFIG_HOME` and `XDG_CACHE_HOME`. With a relative path, changing directories can bypass your exclusions or leave cached conversations in a project. The Pi CLI warns you but still runs Archive.
 
 ## Importing conversations from another machine
 
-Copy a reviewed snapshot to search another machine’s messages. **Only the source machine’s exclusions apply.** The receiving machine reads one `peer.jsonl` file without filtering it. It doesn’t sync changes or fetch tool results.
+To search conversations from a second machine, copy a snapshot of its messages. It doesn’t sync, and it leaves out tool results. **Only the source machine’s exclusions apply**, so review the file before you send it.
 
-1. On the source machine, run this from a Bitter Pi checkout with Node.js installed. A fresh private cache keeps ordinary searches from replacing the file between review and transfer.
+1. On the source machine, run this from a Bitter Pi checkout with Node.js installed:
 
    ```sh
    transfer=$(mktemp -d) && XDG_CACHE_HOME="$transfer" node src/archive/export.mjs
    ```
 
-   To omit an application, point its data directory at an empty directory for that command, for example by adding `CODEX_HOME=/path/to/empty` before `node`.
-2. Review `"$transfer/pi-global-memory/local.jsonl"`. It includes message text and metadata such as host, timestamps and working directories, but no detailed tool records.
-3. Transfer that exact file over a trusted channel to a private temporary file in the receiving [cache directory](#data-locations). Create the directory if needed. Rename the file to `peer.jsonl` once the transfer finishes, then delete the temporary transfer cache on the source machine.
+   The separate cache keeps an ordinary search from replacing the file while you review it. To leave out an application, point its data directory at an empty one for this command, for example by adding `CODEX_HOME=/path/to/empty` before `node`.
+2. Review `"$transfer/pi-global-memory/local.jsonl"`. It contains message text and metadata such as the host, timestamps and working directories.
+3. Copy that file over a trusted channel to a private temporary file in the receiving machine’s [cache directory](#data-locations). Create the directory if it doesn’t exist. Once the transfer finishes, rename the file to `peer.jsonl`.
+4. Delete the temporary cache on the source machine.
 
-The next `archive()` call includes the snapshot. If you later delete or exclude a session, regenerate the source file and replace or remove any copies.
+The next `archive()` call includes the snapshot. Archive reads one `peer.jsonl` and doesn’t filter it. If you later delete or exclude a session on the source, make a new snapshot and replace or remove every copy.
 
 ## Embedded Archive
 
-In an [SDK session](sdk.md), choose whose conversations the agent can search. For example, to include only one user’s Pi sessions, register this extension factory:
+In a [Pi SDK application](sdk.md), you choose whose conversations the agent can search. This factory includes only one user’s Pi sessions:
 
 ```ts
 import { createArchive } from 'bitter-pi/archive'
@@ -116,8 +123,6 @@ const archive = createArchive({
 })
 ```
 
-Use absolute paths. Give each owner a **private writable `cache` directory outside the sources**. The host must also provide a way to search the returned file before the run ends. Disposing the session doesn’t erase cached text. The factory selects sources, not filesystem permissions. An unrestricted reader can still open another owner’s cache.
-
 | Option | What to supply |
 | --- | --- |
 | `pi` | Sessions directory. Set `flat: true` to skip subdirectories. |
@@ -126,5 +131,8 @@ Use absolute paths. Give each owner a **private writable `cache` directory outsi
 | `opencode` | Database file. |
 | `exclude` | Local [rules file](#exclusions). If specified, a missing or invalid file stops the export. Omit for no rules. |
 | `peer` | A reviewed [JSONL import](#importing-conversations-from-another-machine). Local exclusions don’t apply. |
+| `cache` | A **private writable directory outside the sources**, one for each owner. Disposing the session doesn’t erase the text in it. |
 
-Omitted stores are absent from both search and detail. The factory doesn’t use Pi’s `agentDir` or the terminal defaults. Create a new factory to change the paths.
+Use absolute paths. A source you leave out can’t be searched or opened. The factory ignores Pi’s `agentDir` and the Pi CLI defaults. To change the paths, create a new factory.
+
+**The factory chooses sources. It doesn’t restrict file access.** The model needs [a way to search the returned file](sdk.md#give-the-model-access-to-result-files) before the run ends, but an unrestricted reader could open another owner’s cache.

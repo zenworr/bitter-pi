@@ -1,8 +1,10 @@
 # <img src="https://raw.githubusercontent.com/zenworr/bitter-pi/main/src/browser/extension/bitter-pi.svg" alt="Bitter Pi" width="360">
 
-Bitter Pi is a set of ten independent extensions for the [Pi CLI](https://pi.dev/docs/latest/usage) and the [Pi SDK](https://pi.dev/docs/latest/sdk). Agents can delegate work, run background jobs, search past conversations, manage context and control a browser or desktop.
+Bitter Pi is a set of ten extensions for the [Pi CLI](https://pi.dev/docs/latest/usage) and the [Pi SDK](https://pi.dev/docs/latest/sdk). They let an agent run subagents and background jobs, search past conversations, manage its own context, and use your browser and desktop.
 
-[Pi CLI](#pi-cli) · [Pi SDK](#pi-sdk) · [Extensions](#extensions) · [Screenshots](#screenshots) · [Philosophy](PHILOSOPHY.md)
+It’s built for future frontier models: the extensions give the agent capabilities and leave the strategy to the model. The recommended minimum today is **GPT-6.3 Astra**. Smaller models may need more direction from you.
+
+[Installation](#installation) · [Extensions](#extensions) · [Browser and desktop](#browser-and-desktop-access) · [Screenshots](#screenshots) · [Philosophy](PHILOSOPHY.md)
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/zenworr/bitter-pi/main/screenshots/architecture.svg" width="640" alt="The Pi CLI and Node.js applications using the Pi SDK load the same Bitter Pi extensions. Pi runs the agent loop.">
@@ -10,7 +12,7 @@ Bitter Pi is a set of ten independent extensions for the [Pi CLI](https://pi.dev
 
 ## Installation
 
-Bitter Pi supports the latest stable release of [Pi](https://pi.dev) and requires Node.js 24 or later. It’s designed for frontier models that can coordinate subagents and manage their own context. Minimum recommended model: **GPT-6.3 Astra**.
+You need Node.js 24 or later and the latest stable release of [Pi](https://pi.dev).
 
 ### Pi CLI
 
@@ -20,17 +22,17 @@ pi install npm:bitter-pi
 
 <a id="loading-selected-extensions"></a>
 
-The Pi CLI enables all ten extensions by default. Run `pi config` to [select extensions](docs/setup.md#loading-selected-extensions) before starting a session. If you installed Bitter Pi from Git, [switch to npm](docs/setup.md#switching-from-git) to avoid loading it twice.
+This enables all ten extensions. Run `pi config` to [choose which ones to load](docs/setup.md#loading-selected-extensions). If you installed Bitter Pi from Git before, [switch to npm](docs/setup.md#switching-from-git) so you don’t load it twice.
 
-**Archive can read conversations from other projects.** [Exclude private sessions](docs/archive.md#exclusions) before the first export, or disable Archive in `pi config`.
+**Check what Archive can read.** It lets the agent search saved conversations from all your projects, including those from Claude Code, Codex and OpenCode. You can [exclude private sessions](docs/archive.md#exclusions) or turn Archive off.
 
-Start the Pi CLI with `pi`. To let the agent run JavaScript jobs and call tools from JavaScript, enable [Code Mode](docs/setup.md#enabling-code-mode) with `pi --tools +codemode`.
+Start the Pi CLI with `pi`, or use `pi --tools +codemode` to let the agent call tools from JavaScript and run JavaScript jobs. You can also [enable Code Mode by default](docs/setup.md#enabling-code-mode).
 
-Example prompt:
+Try a prompt like this:
 
 > Run the tests in the background. Have two subagents review the latest commit independently, then compare their findings with the test results.
 
-Open `/agents` to follow a subagent’s conversation or `/jobs` to watch the test output. Quitting the Pi CLI, switching sessions or running `/reload` stops active work and clears job logs.
+Open `/agents` to follow a subagent’s conversation or `/jobs` to watch the test output. Agents and jobs belong to the session: quitting the Pi CLI, switching sessions or running `/reload` stops them and clears the job logs.
 
 ![Running and queued subagents in the Pi CLI](https://raw.githubusercontent.com/zenworr/bitter-pi/main/screenshots/agents.png)
 
@@ -42,7 +44,7 @@ In a Node.js application that already uses the [Pi SDK](docs/sdk.md#install):
 npm install bitter-pi
 ```
 
-To add Session and History to an existing application, pass their factories to the Pi SDK’s `DefaultResourceLoader`:
+Each extension has its own import. To add Session and History, pass them to the Pi SDK’s `DefaultResourceLoader`:
 
 ```ts
 import { DefaultResourceLoader, getAgentDir } from '@earendil-works/pi-coding-agent'
@@ -58,42 +60,50 @@ const resourceLoader = new DefaultResourceLoader({
 await resourceLoader.reload()
 ```
 
-Pass `resourceLoader` to `createAgentSession`. The Pi SDK guide includes examples of [a session without coding tools](docs/sdk.md#one-conversation-no-coding-tools) and [subagents with background jobs](docs/sdk.md#agents-and-jobs).
+Then pass `resourceLoader` to `createAgentSession`. The [Pi SDK guide](docs/sdk.md) has complete examples, including [a session without coding tools](docs/sdk.md#one-conversation-no-coding-tools) and [subagents with background jobs](docs/sdk.md#agents-and-jobs).
 
 ## Extensions
 
-| Extension | What it does |
+You can load any of these on its own.
+
+| Extension | What it adds |
 | --- | --- |
-| [Agents](docs/agents.md) | Runs subagents in separate conversations. Each can use a different model and tool set, delegate work and message other agents directly. |
-| [Jobs](docs/jobs.md) | Runs Bash commands and Code Mode programs in the background. The agent can send input, read output and request a completion notice. |
-| [History](docs/context.md#history) | Exports the current conversation branch as JSONL for use with `rg` or `jq`. The file includes original messages and tool results even after compaction. |
-| [Archive](docs/archive.md) | Exports the original messages from saved Pi, Claude Code, Codex and OpenCode conversations across projects. |
-| [Session](docs/context.md#session) | Reports context usage, elapsed time and active work after each turn. The agent can check estimated costs or request compaction to free up context. |
-| [Checkpoints](docs/context.md#checkpoints) | Uses the model provider’s native compaction API on supported OpenAI and Anthropic models. Keep it enabled to reopen [encrypted OpenAI checkpoints](docs/context.md#switching-models). |
-| [Store](docs/context.md#store) | Adds `store_keys()` to Code Mode so the agent can list saved values by name and size without loading them. |
-| [System](docs/system.md) | Replaces the default system prompt with a description of available tools that leaves the choice of strategy to the model. |
-| [Browser](docs/browser.md) | Controls tabs and windows in an existing Chromium profile and exposes the Chrome DevTools Protocol. |
-| [Computer](docs/computer.md) | Reads native controls through AT-SPI or macOS Accessibility, captures screenshots and sends keyboard and pointer input. |
+| [Agents](docs/agents.md) | Subagents with their own conversation, model and tools. They can delegate further and message each other directly. |
+| [Jobs](docs/jobs.md) | Bash commands and JavaScript programs that run in the background and can notify the agent when they finish. |
+| [History](docs/context.md#history) | The current conversation as a file, including messages and tool results from before compaction. The agent can search it with `rg` or `jq`. |
+| [Archive](docs/archive.md) | Saved Pi, Claude Code, Codex and OpenCode conversations from all your projects, also as a file. |
+| [Session](docs/context.md#session) | A short reading after each turn: context used, time and active work. The agent can also check costs and request compaction. |
+| [Checkpoints](docs/context.md#checkpoints) | Compaction through the model provider’s own API on supported OpenAI and Anthropic models. |
+| [Store](docs/context.md#store) | `store_keys()` in Code Mode, which lists the names and sizes of values saved by earlier scripts without loading them. |
+| [System](docs/system.md) | A system prompt that describes what the agent can do without telling it how to work. |
+| [Browser](docs/browser.md) | Your existing Chromium profile, controlled through the Chrome DevTools Protocol. |
+| [Computer](docs/computer.md) | Your desktop on Linux or macOS: screenshots, keyboard, pointer and accessibility controls. |
+
+If you use OpenAI models with Checkpoints, keep it enabled. Pi needs it to [reopen sessions with encrypted checkpoints](docs/context.md#switching-models).
 
 ## Browser and desktop access
 
-Bitter Browser and Bitter Computer each have an access switch and a timer. Both are off by default. Run the setup commands in the Pi CLI on the machine you want the agent to control.
+The agent can work in the browser where you’re already signed in, and in the apps on your desktop. Each has a switch and a timer on the machine being shared. Both start off.
 
-| Pi CLI command | Setup | Supported systems |
+| | Browser | Desktop |
 | --- | --- | --- |
-| [`/browser`](docs/browser.md#installing-bitter-browser) | Load **Bitter Browser** from the directory shown in the Pi CLI. Turn on **Browser access** in the browser extension. | Chrome, Chromium, Brave or Edge on Linux or macOS |
-| [`/computer`](docs/computer.md#open-bitter-computer) | The Pi CLI installs and opens **Bitter Computer**. Grant the requested system permissions and turn on **Desktop access**. | KDE Plasma or GNOME on Wayland, or macOS 14+ |
+| **Set up** | Run [`/browser`](docs/browser.md#installing-bitter-browser) in the Pi CLI, then load the **Bitter Browser** extension from the folder it prints | Run [`/computer`](docs/computer.md#open-bitter-computer) in the Pi CLI to install and open **Bitter Computer** |
+| **Turn on** | **Browser access** in the Bitter Browser popup | **Desktop access** in Bitter Computer |
+| **Works with** | Chrome, Chromium, Brave or Edge on Linux or macOS | KDE Plasma or GNOME on Wayland, or macOS 14+ |
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/zenworr/bitter-pi/main/screenshots/browser.png" width="380" alt="Bitter Browser popup showing three connected agents and the Browser access switch">
   <img src="https://raw.githubusercontent.com/zenworr/bitter-pi/main/screenshots/computer.png" width="380" alt="Bitter Computer on Linux with two connected agents, one shared screen and accessibility off">
 </p>
 
-**Any program running under your operating system account can use Bitter Browser or Bitter Computer while its access switch is on.** The same applies to the remote account if you [forward access over SSH](docs/connect.md). Turn off the corresponding switch to disconnect all clients.
+Before you turn a switch on, know what it shares:
 
-Browser access covers the entire profile. On Linux, choosing a screen limits what the agent can capture, but it can still click and type on other screens. Your model provider may receive page contents, screenshots and text from saved conversations.
+- **Any program running under your operating system account can use it**, not just Pi. If you [forward access over SSH](docs/connect.md), so can programs in the remote account. Turning the switch off disconnects everyone.
+- **Browser access covers the whole profile**, not one tab.
+- **On Linux, choosing a screen limits screenshots, not input.** The agent can still click and type on your other screens if you allow input.
+- **Your model provider can receive what the agent sees**, including page contents and screenshots.
 
-[Setup without the Pi CLI](docs/setup.md#without-pi-on-the-desktop) · [Browser permissions](docs/browser.md#access-and-privacy) · [Desktop permissions](docs/computer.md#access-and-privacy)
+Read more about [browser](docs/browser.md#access-and-privacy) and [desktop](docs/computer.md#access-and-privacy) permissions. If Pi runs on a server, you can [connect your desktop to it](docs/connect.md). The desktop itself [doesn’t need the Pi CLI](docs/setup.md#without-pi-on-the-desktop).
 
 ## Screenshots
 
@@ -145,9 +155,15 @@ Browser access covers the entire profile. On Linux, choosing a screen limits wha
 
 ## Updating and removing
 
-[Update](docs/setup.md#updating) or [remove](docs/setup.md#removing) Bitter Pi and its desktop helpers separately. Removing Bitter Pi from the Pi CLI doesn’t revoke browser or desktop access.
+See [Updating](docs/setup.md#updating) and [Removing](docs/setup.md#removing). Bitter Browser and Bitter Computer are installed separately, so removing Bitter Pi from the Pi CLI doesn’t remove them or turn off access.
 
-[Build from source](docs/setup.md#installing-from-a-checkout) · [Extension events](docs/events.md) · [Design](docs/design.md) · [Benchmarks](https://github.com/zenworr/bitter-pi/blob/main/benchmarks/README.md) · [Changelog](CHANGELOG.md)
+## More documentation
+
+- [Setup](docs/setup.md): choosing extensions, Code Mode, updates and upgrade notes
+- [Coordination](docs/coordination.md): the tools shared by agents and jobs
+- [Pi SDK](docs/sdk.md) and [extension events](docs/events.md): for application and extension developers
+- [Benchmarks](https://github.com/zenworr/bitter-pi/blob/main/benchmarks/README.md): startup time, typing delays, memory and context use
+- [Changelog](CHANGELOG.md)
 
 ## License
 
