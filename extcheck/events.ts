@@ -131,7 +131,8 @@ export default {
     checkHistory(0);
 
     await t.prompt('Compact now. ' + 'Recent evidence. '.repeat(100));
-    deepStrictEqual(take(t.project), ['session:continuation success']);
+    deepStrictEqual(take(t.project), ['workflow:start', 'workflow:end', 'session:continuation success'],
+      'compact must release the workflow before reporting its outcome');
 
     await t.prompt('Leave running');
     await t.arrived('reloaded');
@@ -180,7 +181,10 @@ function take(project: string) {
     const name = event.replace('bitter-pi:', '');
     if (name === 'jobs:changed') continue;
     if (/:(start|end)$/.test(name)) {
-      deepStrictEqual(data.parentId, root);
+      if (name.startsWith('workflow:')) {
+        deepStrictEqual(Object.keys(data).sort(), ['id', 'sessionId']);
+        deepStrictEqual(typeof data.id === 'string' && data.id.length > 0, true, 'missing workflow ID');
+      } else deepStrictEqual(data.parentId, root);
       if (name.endsWith('start')) {
         deepStrictEqual(ids.has(data.id), false);
         ids.set(data.id, name);

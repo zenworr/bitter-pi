@@ -1,5 +1,19 @@
 export default [
   {
+    breaks: 'compact ends a different workflow from the one it started',
+    file: 'src/session/compact.ts',
+    from: "pi.events.emit('bitter-pi:workflow:end', { sessionId, id });",
+    to: "pi.events.emit('bitter-pi:workflow:end', { sessionId, id: randomUUID() });",
+    expect: /an end without its start/,
+  },
+  {
+    breaks: 'compact never releases the workflow',
+    file: 'src/session/compact.ts',
+    from: "pi.events.emit('bitter-pi:workflow:end', { sessionId, id });",
+    to: '',
+    expect: /compact must release the workflow/,
+  },
+  {
     breaks: 'System reports every turn, not just a changed decision',
     file: 'extensions/system.ts',
     from: 'if (policy === last) return;',

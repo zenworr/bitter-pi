@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from '@earendil-works/pi-coding-agent';
 import { Type } from 'typebox';
 import { ours } from '../shared/loadout.ts';
@@ -28,13 +29,15 @@ const usable = (result?: Result | null): result is Result => !!result && (!resul
 export function registerCompact(pi: ExtensionAPI) {
   const dispatch = 'bitter-session-continue';
   const available = () => pi.getCommands().some(c => c.source === 'extension' && c.name === dispatch);
-  let pending: { result?: Result | null; sent?: boolean; retained?: Result; input?: 'queued' | 'delivered' } | undefined;
+  let pending: { id: string; result?: Result | null; sent?: boolean; retained?: Result; input?: 'queued' | 'delivered' } | undefined;
   // The queued command may still arrive after a newer prompt ended the request.
   let queued = false;
   let sessionId: string | undefined;
   function end(outcome: Result['outcome'] | 'cancelled' = 'cancelled') {
     if (!pending) return;
+    const { id } = pending;
     pending = undefined; // A status query from a listener must already see the end.
+    pi.events.emit('bitter-pi:workflow:end', { sessionId, id });
     pi.events.emit('bitter-pi:session:continuation', { sessionId, outcome });
   }
   const off = pi.events.on('bitter-pi:session:status', data => {
@@ -56,6 +59,7 @@ export function registerCompact(pi: ExtensionAPI) {
   let chain: (PromiseWithResolvers<void> & { ctx: ExtensionCommandContext; idle?: Promise<void> }) | undefined;
   pi.on('agent_start', () => { if (chain) chain.idle = chain.ctx.waitForIdle(); });
   function finish() { chain?.resolve(chain.idle); chain = undefined; }
+  // Shutdown resets both sides independently, regardless of listener order.
   onSessionClose(pi, () => { off(); offRetained(); sessionId = pending = undefined; chain?.resolve(); chain = undefined; });
   pi.registerTool({
     ...compactCard,
@@ -70,7 +74,8 @@ export function registerCompact(pi: ExtensionAPI) {
       if (!available()) throw new Error(`Compaction did not start: /${dispatch} is missing or used by another extension. If two extensions provide this command, use pi config in a terminal to disable one before starting Pi again.`);
       end(); // A new compact from the queued turn replaces the earlier request.
       queued = false;
-      pending = ctx.hasPendingMessages() ? { input: 'queued' } : {};
+      pending = { id: randomUUID(), input: ctx.hasPendingMessages() ? 'queued' : undefined };
+      pi.events.emit('bitter-pi:workflow:start', { sessionId, id: pending.id });
       return { content: [{ type: 'text', text: 'Compaction requested at the end of this run.' }], details: {}, terminate: true };
     },
   });

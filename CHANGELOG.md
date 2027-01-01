@@ -1,5 +1,9 @@
 # Changelog
 
+## [4.2.0]
+
+- **Session:** Extensions can now [follow work across agent runs](docs/events.md#following-work-across-runs) with `bitter-pi:workflow:start` and `bitter-pi:workflow:end`. A notifier can wait for the agent’s reply instead of announcing completion while `compact` is still running.
+
 ## [4.1.0]
 
 - **Agents:** Instructions you send from `/agents` reach the subagent as user input. A script can’t consume them as mail. If the subagent is waiting directly for a result, it can read your correction without stopping the work.

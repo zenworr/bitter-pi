@@ -133,6 +133,8 @@ test('disposing a same-ID peer leaves a live session’s work, requests and even
   const job = await live.run('job_run', { command: `until test -f '${cwd}/release'; do sleep .02; done; exit 7` });
   const { path } = await live.run('history');
   // A standalone compact call, accepted but not yet settled.
+  const workflows = [];
+  for (const phase of ['start', 'end']) live.eventBus.on(`bitter-pi:workflow:${phase}`, () => workflows.push(phase));
   sm.appendMessage(reply([fauxToolCall('compact', {}, { id: 'compact' })], { stopReason: 'toolUse' }));
   await live.run('compact', {}, 'compact');
   assert.deepEqual(live.status('session'), [{ continuing: true }]);
@@ -167,6 +169,7 @@ test('disposing a same-ID peer leaves a live session’s work, requests and even
   await t.waitFor(() => assert.ok(!existsSync(outputFile) && !existsSync(path)));
   for (const name of ['session', 'agents', 'jobs']) assert.deepEqual(live.status(name), []);
   assert.deepEqual(ends(last.id), []);
+  assert.deepEqual(workflows, ['start'], 'disposal is silent, including disposal of a same-ID peer');
   assert.equal(process.env.PI_CODEMODE_MAX_WORKERS, undefined);
   assert.deepEqual(errors, []);
 });

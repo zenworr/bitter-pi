@@ -86,6 +86,8 @@ Use the full name from this table with `pi.events.on`. The sections below leave 
 | [`bitter-pi:archive:exported`](#exports-and-listings) | `archive` exported conversations | `source`, `count` |
 | [`bitter-pi:history:exported`](#exports-and-listings) | `history` exported a transcript | `source`, `count` |
 | [`bitter-pi:store:listed`](#exports-and-listings) | `store_keys` listed saved keys | `count` |
+| [`bitter-pi:workflow:start`](#following-work-across-runs) | Work may continue after the current run settles | `id` |
+| [`bitter-pi:workflow:end`](#following-work-across-runs) | The next run has taken over or the wait is over | `id` |
 | [`bitter-pi:session:continuation`](#compaction-and-checkpoints) | A `compact` request finishes or is dropped | `outcome` |
 | [`bitter-pi:checkpoints:changed`](#compaction-and-checkpoints) | A checkpoint or its readable summary is saved | `id`, `state` |
 | [`bitter-pi:browser:connection`](#browser) | The browser connection opens or closes | `connected`, `reason?` |
@@ -133,6 +135,14 @@ These fire once for each successful call, just before the tool returns. Failed a
 
 `store:listed` reports a listing, not a change. Saving or loading a value sends nothing.
 
+### Following work across runs
+
+If you show a “Done” notification, don’t send it between an agent’s `compact` call and its next reply. Pi can report `agent_settled` while Session is still preparing the next run.
+
+Listen for `workflow:start` and `workflow:end` from session startup. Both carry `{ sessionId, id }`. For each session, add the opaque string `id` to a set on start and remove it on end. **An end releases the wait. It doesn’t mean the agent has finished or succeeded.** Check for completion on both `agent_settled` and `workflow:end`: the agent must have settled since its last `agent_start` and the set must be empty. Clear the set on `session_shutdown` or SDK disposal. Session drops outstanding workflows without sending an end when it shuts down.
+
+Session sends a start as soon as it accepts `compact`, before `agent_end`. It sends the matching end once the resumed turn takes over or the request is cancelled or replaced. Each accepted request gets a new ID. Rejected calls, `/compact` and automatic compaction alone don’t start workflows. Events aren’t replayed. If you subscribe late, use [`session:status`](#requests) to check for a pending `compact` request.
+
 ### Compaction and checkpoints
 
 **When the agent calls [`compact`](context.md#compaction)**, listen for `session:continuation`. For `/compact` and automatic compaction, use Pi’s own `session_compact` instead.
@@ -144,13 +154,7 @@ These fire once for each successful call, just before the tool returns. Failed a
 
 **`cancelled` doesn’t mean the summary failed.** If input is already queued, Pi can deliver it first and still compact at the end of the run. Switching sessions during compaction can leave you without a final event, so stop tracking the request on `session_shutdown` too.
 
-**To tell when the work is really done**, keep in mind that Pi fires `agent_settled` twice around a separate continuation: once before the resumed run starts and again after it finishes. To report completion once:
-
-1. Remember when `agent_settled` fires, and forget it on `agent_start`.
-2. On both `agent_settled` and `session:continuation`, request [`session:status`](#requests).
-3. The work is finished when the run has settled and `continuing` is false.
-
-After a cancellation, a replacement prompt can start a separate run, or there may be no second `agent_settled` at all. Don’t use `ctx.isIdle()` for this check, because it can still be false when `cancelled` arrives.
+For a completion notification, [follow the workflow](#following-work-across-runs). After a cancellation there may be no second `agent_settled`. Don’t rely on `ctx.isIdle()` alone: it can still be false when `cancelled` arrives.
 
 **`checkpoints:changed`** has two states. `saved` means Pi committed a native [checkpoint](context.md#checkpoints). `summarized` means it saved a readable summary of an encrypted OpenAI checkpoint, which takes a separate model request. Ordinary Pi summaries and failed or cancelled attempts send nothing.
 

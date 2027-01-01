@@ -91,7 +91,7 @@ Pass a name from the first column to `--scenario`. Each name links to the test. 
 | --- | --- |
 | [`lifecycle`](lifecycle.ts) | Track nested agents with notices off. Check the lead’s slot count and each worker’s launch depth. Match start and end events to run IDs and check idle status. After `/reload`, resume the same agent with notices on, simulate a provider failure and check that the pending notice wakes the parent exactly once. |
 | [`activity`](activity.ts) | Compare job change events with live status queries while a real Bash job runs, finishes with a pending notice and wakes its idle parent. Verify the last text-only turn keeps its original job count and the next drops it. Check the warning after Bash accepts part of a write and closes the pipe. |
-| [`events`](events.ts) | Follow public events through ordinary turns, compaction, reload with work in progress and restart. |
+| [`events`](events.ts) | Follow public events through ordinary turns, a `compact` workflow with matching start and end IDs, reload with work in progress and restart. |
 | [`events-load`](events-load.ts) | Match start and end events to task IDs, count Store listings and check idle status through bursts of up to 60 jobs and six agents. |
 | [`session`](session.ts) | Account for a sibling branch, direct and delegated usage, one `compact` continuation and a cold restart. Match compaction facts with `session()` and check the arithmetic, timing and stability of a single reading after parallel tools. |
 

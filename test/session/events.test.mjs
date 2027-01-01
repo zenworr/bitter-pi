@@ -38,13 +38,31 @@ function consumer(log) {
 }
 // Extension load order decides which agent_settled handler runs first.
 async function fixture(t, options = {}) {
-  const early = [], late = [];
+  const early = [], late = [], workflows = [], order = [];
+  function track(pi) {
+    for (const phase of ['start', 'end']) pi.events.on(`bitter-pi:workflow:${phase}`, data => {
+      const replies = [];
+      pi.events.emit(STATUS, { sessionId: data.sessionId, respond: s => replies.push(s.continuing) });
+      assert.deepEqual(replies, [phase === 'start'], 'status must reflect the workflow event immediately');
+      workflows.push({ phase, data });
+      order.push(phase);
+    });
+    for (const hook of ['agent_start', 'agent_end', 'agent_settled']) pi.on(hook, () => { order.push(hook); });
+  }
   let bus;
   const f = await compactFixture(t, {
-    ...options, before: [consumer(early)], after: [consumer(late), pi => { bus = pi.events; }],
+    ...options, before: [track, consumer(early)], after: [consumer(late), pi => { bus = pi.events; }],
   });
   return Object.assign(f, {
-    early, late,
+    early, late, order, workflows,
+    checkWorkflows(count) {
+      const sessionId = f.session.sessionManager.getSessionId();
+      const ids = workflows.filter(e => e.phase === 'start').map(e => e.data.id);
+      assert.equal(ids.length, count);
+      assert.equal(new Set(ids).size, count);
+      for (const id of ids) assert.ok(typeof id === 'string' && id.length > 0);
+      assert.deepEqual(workflows, ids.flatMap(id => ['start', 'end'].map(phase => ({ phase, data: { sessionId, id } }))));
+    },
     send: request => bus.emit(STATUS, request),
     query(sessionId = f.session.sessionManager.getSessionId()) {
       const replies = [];
@@ -68,6 +86,7 @@ test('ordinary runs and rejected calls emit nothing', async t => {
   assert.deepEqual(f.outcomes(), both('done'));
   await f.session.compact();
   assert.deepEqual(f.outcomes(), both('done'), 'a manual /compact is not a continuation');
+  f.checkWorkflows(0);
 });
 
 for (const checkpoints of [false, true]) {
@@ -77,6 +96,9 @@ for (const checkpoints of [false, true]) {
     await f.run();
     for (const log of [f.early, f.late]) assert.deepEqual(log, ['settled', 'success', 'settled', 'done']);
     assert.deepEqual(seen, [[true]], 'still continuing while compaction runs');
+    f.checkWorkflows(1);
+    assert.deepEqual(f.order, ['agent_start', 'start', 'agent_end', 'agent_settled',
+      'agent_start', 'end', 'agent_end', 'agent_settled']);
     assert.deepEqual(f.query(), [false]);
   });
 }
@@ -85,12 +107,14 @@ test('failed compaction still continues, without exposing the error', async t =>
   const f = await fixture(t, { fail: true });
   await f.run();
   assert.deepEqual(f.outcomes(), both('error', 'done'));
+  f.checkWorkflows(1);
 });
 
 test('consecutive requests each end once', async t => {
   const f = await fixture(t, { replies: [batch(compact()), batch(compact())] });
   await f.run();
   assert.deepEqual(f.outcomes(), both('success', 'error', 'done'));
+  f.checkWorkflows(2);
 });
 
 test('cancelling the summary finishes the run although no later agent_settled arrives', async t => {
@@ -98,6 +122,7 @@ test('cancelling the summary finishes the run although no later agent_settled ar
   await f.run();
   for (const log of [f.early, f.late]) assert.equal(log.filter(x => x === 'settled').length, 1);
   assert.deepEqual(f.outcomes(), both('cancelled', 'done'));
+  f.checkWorkflows(1);
 });
 
 test('aborting before settlement is cancelled', async t => {
@@ -107,6 +132,7 @@ test('aborting before settlement is cancelled', async t => {
   await f.run();
   await aborted;
   assert.deepEqual(f.outcomes(), both('cancelled', 'done'));
+  f.checkWorkflows(1);
 });
 
 test('steering supersedes the request as cancelled, and the steered run finishes once', async t => {
@@ -117,6 +143,7 @@ test('steering supersedes the request as cancelled, and the steered run finishes
   await sent;
   assert.equal(f.continuations.length, 0);
   assert.deepEqual(f.outcomes(), both('cancelled', 'done'));
+  f.checkWorkflows(1);
 });
 
 for (const action of ['navigate', 'prompt']) {
@@ -130,6 +157,7 @@ for (const action of ['navigate', 'prompt']) {
     });
     await f.run();
     await pending;
+    f.checkWorkflows(1);
     assert.deepEqual(f.query(), [false]);
     for (const log of f.outcomes()) {
       assert.equal(log.filter(x => x === 'cancelled').length, 1);
@@ -144,6 +172,7 @@ test('a provider error worded like success is still an error', async t => {
   await f.run();
   assert(f.events.filter(e => e.type === 'compaction_start').every(e => e.reason === 'threshold'));
   assert.deepEqual(f.outcomes(), both('error', 'done'));
+  f.checkWorkflows(1);
 });
 
 test('switching away and back keeps exactly one responder', async t => {
@@ -158,6 +187,7 @@ test('switching away and back keeps exactly one responder', async t => {
   f.replies.push(batch(compact()));
   await f.run();
   assert.deepEqual(f.outcomes(), both('success', 'done'));
+  f.checkWorkflows(2);
 });
 
 test('replacing the session mid-summary emits nothing afterwards and rebinds to the new ID', async t => {
@@ -169,7 +199,8 @@ test('replacing the session mid-summary emits nothing afterwards and rebinds to 
   const old = f.session.sessionManager.getSessionId();
   await f.run();
   await replacement;
-  assert.deepEqual(f.outcomes(), both(), 'shutdown is silent');
+  assert.deepEqual(f.outcomes(), both(), 'no continuation on shutdown');
+  assert.deepEqual(f.workflows.map(e => [e.phase, e.data.sessionId]), [['start', old]], 'shutdown drops the workflow silently');
   assert.deepEqual(f.query(old), []);
   assert.deepEqual(f.query(), [false]);
   f.clear();
@@ -188,4 +219,5 @@ test('reload leaves one responder; foreign and malformed queries get no answer',
   f.replies.push(batch(compact()));
   await f.run(task);
   assert.deepEqual(f.outcomes(), both('success', 'done'), 'no duplicates from the old instance');
+  f.checkWorkflows(1);
 });

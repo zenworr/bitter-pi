@@ -17,8 +17,8 @@ export default [
   {
     breaks: 'the follow-up cancels the requested cut',
     file: 'src/session/compact.ts',
-    from: "pending = ctx.hasPendingMessages() ? { input: 'queued' } : {};",
-    to: 'pending = {};',
+    from: "input: ctx.hasPendingMessages() ? 'queued' : undefined",
+    to: 'input: undefined',
     expect: /expected one cut at settlement/,
   },
   {

@@ -8,7 +8,7 @@ const channels = [
   'agents:start', 'agents:end', 'agents:idle',
   'jobs:start', 'jobs:end', 'jobs:changed',
   'archive:exported', 'history:exported', 'store:listed',
-  'session:continuation', 'checkpoints:changed',
+  'workflow:start', 'workflow:end', 'session:continuation', 'checkpoints:changed',
   'browser:connection', 'computer:used', 'system:prepared',
 ];
 
