@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { parseArgs, type ExtensionAPI, type ExtensionToolContext } from '@earendil-works/pi-coding-agent';
 import { captureHistory, historyFiles } from './history.ts';
-import { profiles, settings, select, choose, permitted } from './profiles.ts';
+import { profiles, settings, select, choose, permitted, UnlistedModel } from './profiles.ts';
 import { add } from '../shared/usage.ts';
 import { capturedBuiltins, executionSettings, terminalSelection } from '../shared/execution.ts';
 import type { ExecutionInputs, AgentSettings } from '../shared/inputs.ts';
@@ -12,7 +12,7 @@ import { attach, cancelTree, discard, finish, Inbox, resumeInbox } from '../shar
 import { delivery } from '../shared/delivery.ts';
 import type { Processes } from '../shared/processes.ts';
 import type { Target } from '../shared/wait.ts';
-import type { Args, Context, Job, Owner, Profile, ProgramOwner, RecordData } from './types.ts';
+import type { AgentModel, Args, Context, Job, Owner, Profile, ProgramOwner, RecordData } from './types.ts';
 import { notify } from '../shared/notify.ts';
 
 function root(j: Owner) {
@@ -252,17 +252,30 @@ export class Agents {
   }
 
   admitting = false;
-  spawn(caller: Context | ExtensionToolContext, a: Args, owner?: Owner, fromMenu = false) {
+  launch(caller: Context, a: Args, owner?: Owner, signal?: AbortSignal, fromMenu = false) {
+    try { return this.spawn(caller, a, owner, fromMenu); }
+    catch (error) {
+      if (!(error instanceof UnlistedModel)) throw error;
+      // Nothing has been accepted yet. Revalidate ownership, capacity and
+      // profile together after the await, outside the admission lock.
+      return runner().then(async r => {
+        const checked = await r.recheck(error, signal, this.inputs?.modelRuntime);
+        signal?.throwIfAborted();
+        return this.spawn(caller, a, owner, fromMenu, checked);
+      });
+    }
+  }
+  spawn(caller: Context | ExtensionToolContext, a: Args, owner?: Owner, fromMenu = false, checked?: AgentModel) {
     const parent = this.hub.check(owner?.lineage ?? this.hub.root);
     let j: Job;
     this.admitting = true;
-    try { j = this.accept(parent, caller, a, owner, fromMenu); }
+    try { j = this.accept(parent, caller, a, owner, fromMenu, checked); }
     finally { this.admitting = false; }
     this.lifecycle('start', j, parent);
     this.refresh();
     return j;
   }
-  private accept(parent: Lineage, caller: Context | ExtensionToolContext, a: Args, owner: Owner | undefined, fromMenu: boolean) {
+  private accept(parent: Lineage, caller: Context | ExtensionToolContext, a: Args, owner: Owner | undefined, fromMenu: boolean, checked?: AgentModel) {
     if (owner?.settled || (!owner?.program && owner?.controller.signal.aborted))
       throw Error('Agent owner is no longer active.');
     // A program carries the creator's selected model, but its scripted prompt,
@@ -311,8 +324,8 @@ export class Agents {
     // A cold resume restores omitted choices from the child transcript, not the
     // parent's possibly stale record. Validate explicit requests before accepting.
     const restore = old && a.model === undefined;
-    const model = restore ? live?.session?.model : choose(selection, p, a.model);
-    if (restore && model && p.model) choose(ctx, p, undefined, model);
+    const model = restore ? live?.session?.model : choose(selection, p, a.model, undefined, checked);
+    if (restore && model && p.model) choose(ctx, p, undefined, model, checked);
     const thinking = p.thinking ?? a.thinking ?? (old ? live?.session?.thinkingLevel
       : creator?.thinking ?? ctx.thinkingLevel ?? this.pi.getThinkingLevel());
     // Snapshot the actual caller, not the root, before queueing. Programs have

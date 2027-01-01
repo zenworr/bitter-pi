@@ -303,15 +303,16 @@ disallowed_tools: [write]`);
       expect(() => choose(context(), p, request)).toThrow('not allowed');
     }
     const ctx = context([mirror, other]);
-    expect(() => choose(ctx, p, undefined)).toThrow('not found');
-    expect(() => choose(ctx, audit, ids[0])).toThrow('not found');
+    expect(() => choose(ctx, p, undefined)).toThrow('not available');
+    expect(() => choose(ctx, audit, ids[0])).toThrow('not available');
     expect(choose(ctx, p, ids[1])).toBe(other);
     for (const replacement of [mirror, { ...fast, api: 'pi-virtual' }]) {
       const swapped = context();
       Object.assign(swapped.modelRegistry, { find: () => replacement });
-      expect(() => choose(swapped, p, ids[0])).toThrow('not found');
-      expect(() => choose(swapped, audit, ids[0])).toThrow('not found');
-      expect(() => choose(swapped, { ...audit, model: ids[0] }, undefined)).toThrow('not found');
+      const error = replacement === mirror ? 'not found' : 'API mismatch';
+      expect(() => choose(swapped, p, ids[0])).toThrow(replacement === mirror ? error : 'not allowed');
+      expect(() => choose(swapped, audit, ids[0])).toThrow(error);
+      expect(() => choose(swapped, { ...audit, model: ids[0] }, undefined)).toThrow(error);
     }
   });
 

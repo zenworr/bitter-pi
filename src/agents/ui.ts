@@ -17,7 +17,7 @@ export type API = {
   withSaved(live: Job[]): RecordData[];
   stop(run: Job): boolean;
   steer(id: string, message: string): boolean;
-  launch(ctx: Context, profile: Profile | RecordData, message: string): void;
+  launch(ctx: Context, profile: Profile | RecordData, message: string): void | Promise<void>;
 };
 
 type Entry = ReturnType<typeof entry>;

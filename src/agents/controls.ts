@@ -103,7 +103,8 @@ export function launch(app: Agents, initial?: Owner): ToolDefinition {
       signal?.throwIfAborted();
       if (args.thinking !== undefined && !['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'].includes(args.thinking))
         throw Error('Invalid thinking level.');
-      const j = app.spawn(ctx, args as Args, current(app, initial));
+      const launch = app.launch(ctx, args as Args, current(app, initial), signal);
+      const j = launch instanceof Promise ? await launch : launch;
       // A synchronous start listener can already have changed status to stopped.
       const state = j.startedAt === undefined ? 'queued' : 'running';
       // Compare only what we advertised. Never echo the profile body or claim a model has answered.

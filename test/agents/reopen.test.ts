@@ -9,7 +9,7 @@ import { Agents } from '../../src/agents/agents.ts';
 import agents from '../../src/agents/index.ts';
 import jobs from '../../extensions/jobs.ts';
 import type { Job, RecordData } from '../../src/agents/types.ts';
-import { listing, project, tools, toolResults, collect, runAgent, start } from './helpers/print-mode-runner.ts';
+import { execute, listing, project, tools, toolResults, collect, runAgent, start } from './helpers/print-mode-runner.ts';
 
 const read = (file: string) => readFileSync(file, 'utf8');
 const texts = (file: string) => read(file).trim().split('\n').map(line => JSON.parse(line).text);
@@ -78,6 +78,53 @@ async function setup(settings = {}, before?: (pi: ExtensionAPI) => void, after?:
   faux.setResponses(['answer one', 'answer two', 'answer three'].map(text => fauxAssistantMessage(text)));
   return {agent,result,history,rows, restart, records, saved, charges, configure, faux, cwd, sessionDir, profile, call, get parent() { return parent; } };
 }
+
+it('rechecks only a known, unlisted model on launch, warm resume and reopening', async () => {
+  const t = await setup();
+  const rt = t.parent.modelRuntime;
+  let online = false, allowed = false;
+  await rt.removeRuntimeApiKey('faux');
+  rt.registerNativeProvider({ ...t.faux.provider,
+    auth: { apiKey: { ...t.faux.provider.auth!.apiKey!, check: async () => online ? { type: 'oauth', source: 'test' } : undefined } },
+    filterModels: models => models.filter(m => allowed || m.id !== 'reviewer') });
+  await rt.refresh({ allowNetwork: false });
+  expect(rt.hasConfiguredAuth('faux')).toBe(false);
+  const lookup = vi.spyOn(rt, 'getAvailable');
+  const args = { subagent_type: 'audit', prompt: 'check', description: 'check' };
+  await expect(start(t.parent, args)).rejects.toThrow(/not available.*faux\/reviewer/);
+  online = true; // Sign-in recovered but the provider still filters out the reviewer.
+  await expect(start(t.parent, args)).rejects.toThrow(/not available.*faux\/reviewer/);
+  expect(t.records()).toEqual([]);
+  expect(t.faux.state.callCount).toBe(0);
+  allowed = true;
+  const { id } = await t.agent();
+  expect(await t.agent('warm', id)).toMatchObject({ result: 'answer two', model: 'faux/reviewer' });
+  await t.restart();
+  expect(await t.agent('cold', id)).toMatchObject({ result: 'answer three', model: 'faux/reviewer' });
+  expect(lookup.mock.calls.map(([provider]) => provider)).toEqual(Array(5).fill('faux'));
+  await rt.refresh({ allowNetwork: false });
+  t.faux.setResponses([fauxAssistantMessage('cached')]);
+  expect(await t.agent()).toMatchObject({ result: 'cached' });
+  expect(lookup).toHaveBeenCalledTimes(5);
+});
+
+it('does not admit an agent after cancellation during a live model check', async () => {
+  const t = await setup();
+  const rt = t.parent.modelRuntime;
+  rt.registerNativeProvider({ ...t.faux.provider, filterModels: models => models.filter(m => m.id !== 'reviewer') });
+  await rt.refresh({ allowNetwork: false });
+  const controller = new AbortController();
+  vi.spyOn(rt, 'getAvailable').mockImplementationOnce(async (provider, options) => {
+    expect(provider).toBe('faux');
+    expect(options?.signal).toBe(controller.signal);
+    controller.abort();
+    return [t.faux.getModel('reviewer')];
+  });
+  await expect(execute(t.parent, 'agent_run', { subagent_type: 'audit', prompt: 'check', description: 'check' },
+    controller.signal)).rejects.toMatchObject({ name: 'AbortError' });
+  expect(t.records()).toEqual([]);
+  expect(t.faux.state.callCount).toBe(0);
+});
 
 function trackJobs() {
   const spawn = vi.spyOn(Agents.prototype, 'spawn');

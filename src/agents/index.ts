@@ -29,10 +29,10 @@ function register(pi: ExtensionAPI, inputs?: ExecutionInputs) {
     profiles: () => app.reload(),
     monitor: open => app.hub.delivery.monitor(open),
     stop: run => app.jobs.get(run.id) === run && app.stop(run, 'user'), steer: (id, message) => app.steer(app.jobs.get(id), message),
-    launch(ctx, item, prompt) {
+    async launch(ctx, item, prompt) {
       const target = 'status' in item ? { resume: item.id, description: item.handle ?? item.type }
         : { subagent_type: item.name, description: item.name };
-      app.spawn(ctx, { ...target, prompt }, undefined, true);
+      await app.launch(ctx, { ...target, prompt }, undefined, ctx.signal, true);
     },
   });
   app.refresh = panel.schedule;

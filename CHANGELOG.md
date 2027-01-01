@@ -1,5 +1,9 @@
 # Changelog
 
+## [4.2.1]
+
+- **Agents:** A temporary provider failure could leave a subagent stuck with “Model not found” even after access returned. If Pi knows the model specified by the profile or launch request but doesn’t list it as available, Agents now checks that provider once before accepting or rejecting the model.
+
 ## [4.2.0]
 
 - **Session:** Extensions can now [follow work across agent runs](docs/events.md#following-work-across-runs) with `bitter-pi:workflow:start` and `bitter-pi:workflow:end`. A notifier can wait for the agent’s reply instead of announcing completion while `compact` is still running.

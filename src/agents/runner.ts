@@ -3,7 +3,7 @@ import { mkdir, open as openFile, rm } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { clampThinkingLevel, contentText, type Usage } from '@earendil-works/pi-ai';
 import { calculateContextTokens, createAgentSession, SessionManager, type AgentSession, type AgentSessionEvent, type ModelRegistry, type ModelRuntime } from '@earendil-works/pi-coding-agent';
-import { choose } from './profiles.ts';
+import { choose, UnlistedModel } from './profiles.ts';
 import { errorText, waiting } from './records.ts';
 import { matchesSavedLeaf, readSaved } from './history.ts';
 import { inherited } from './prompt.ts';
@@ -23,7 +23,7 @@ export async function shutdown(session?: AgentSession) {
   finally { clearTimeout(timer); session.dispose(); }
 }
 
-async function sessions({ ctx, job, persist, resumeFile, cwd }: ChildOptions) {
+async function sessions({ ctx, job, persist, resumeFile, cwd }: ChildOptions, runtime: ModelRuntime) {
   const parentSession = ctx.sessionManager.getSessionFile();
   // Without a saved parent, Pi would list a child as a standalone conversation.
   const location = parentSession && persist && join(dirname(parentSession), ctx.sessionManager.getSessionId());
@@ -36,14 +36,14 @@ async function sessions({ ctx, job, persist, resumeFile, cwd }: ChildOptions) {
   const { manager: old } = saved;
   if (job.sessionLeaf && !matchesSavedLeaf(saved, job.sessionLeaf, job.interrupted ? parentSession : undefined))
     throw Error('Saved agent conversation changed and cannot be resumed from this point. Start a new agent.');
-  if (!job.model) checkSavedModel(ctx, job, old);
+  if (!job.model) await checkSavedModel(ctx, job, old, runtime);
   // Keep the agent ID, not the Pi session ID: disposal of the old session
   // must not close providers or transcripts belonging to the copy.
   if (!location) return { manager: SessionManager.inMemory(old.getCwd(), undefined, old.getEntries()) };
   return { manager: SessionManager.create(old.getCwd(), location, { parentSession }), source: old };
 }
 
-function checkSavedModel(ctx: ChildOptions['ctx'], job: Job, old: SessionManager) {
+async function checkSavedModel(ctx: ChildOptions['ctx'], job: Job, old: SessionManager, runtime: ModelRuntime) {
   // The parent checkpoint can predate a model switch. Pi restores the latest
   // response unless a virtual model routed it or a later change superseded it.
   let selected: { provider: string; id: string } | undefined;
@@ -58,7 +58,12 @@ function checkSavedModel(ctx: ChildOptions['ctx'], job: Job, old: SessionManager
   }
   if (job.profile.model) {
     if (!selected) throw Error('Cannot tell which model the saved agent used. Start a new agent.');
-    job.model = choose(ctx, job.profile, undefined, selected);
+    try { job.model = choose(ctx, job.profile, undefined, selected); }
+    catch (error) {
+      if (!(error instanceof UnlistedModel)) throw error;
+      const checked = await recheck(error, job.controller.signal, runtime);
+      job.model = choose(ctx, job.profile, undefined, selected, checked);
+    }
   } else if (selected) {
     const model = ctx.modelRegistry.find(selected.provider, selected.id);
     if (!model || !ctx.modelRegistry.hasConfiguredAuth(model))
@@ -85,6 +90,18 @@ function parentRuntime(registry: ModelRegistry) {
       typeof runtime.hasConfiguredAuth !== 'function' || typeof runtime.getAuth !== 'function')
     throw Error('Cannot start agents: this version of Pi has a missing or incompatible model runtime.');
   return runtime;
+}
+
+// Pi's availability snapshot can outlive a failed provider check. Ask only
+// that provider, using the same chat-model filter as the snapshot.
+export async function recheck(miss: UnlistedModel, signal?: AbortSignal, runtime = parentRuntime(miss.registry)) {
+  const { provider, id, api } = miss.model;
+  const available = await runtime.getAvailable(provider, { signal });
+  signal?.throwIfAborted();
+  const listed = available.find(m => m.provider === provider && m.id === id);
+  if (!listed) throw miss;
+  if (listed.api !== api) throw Error(`Model API mismatch: "${provider}/${id}".`);
+  return listed;
 }
 
 function ready(job: Job, session: AgentSession, hooks: Hooks) {
@@ -151,8 +168,8 @@ async function open(o: ChildOptions, hooks: RunHooks) {
   const { bind, narrow, ...loader } = await scope(o);
   signal.throwIfAborted();
   const modelRuntime = inputs?.modelRuntime ?? parentRuntime(ctx.modelRegistry);
-  const model = job.model;
-  const { manager, source } = await sessions(o);
+  const override = job.model;
+  const { manager, source } = await sessions(o, modelRuntime);
   signal.throwIfAborted();
   let copy: string | undefined, session: AgentSession | undefined;
   try {
@@ -167,16 +184,18 @@ async function open(o: ChildOptions, hooks: RunHooks) {
       manager.setSessionFile(file);
     }
     const appended = additions(manager);
+    // A validated saved model can be available even when Pi's cached auth
+    // would send automatic restoration to a different provider.
     const created = await createAgentSession({ ...loader, modelRuntime,
-      cwd, sessionManager: manager, model, thinkingLevel: job.thinking });
+      cwd, sessionManager: manager, model: job.model, thinkingLevel: job.thinking });
     session = created.session;
     hooks.meter = meter(job, session, hooks.usage, appended);
     if (signal.aborted || created.modelFallbackMessage)
       throw Error(created.modelFallbackMessage || 'Agent stopped before startup.');
     // SDK overrides don't update an existing transcript. Record the selection
     // on the copy before binding, including any effort clamped by the new model.
-    if (resumeFile && model) manager.appendModelChange(model.provider, model.id);
-    if (resumeFile && (model || job.thinking)) manager.appendThinkingLevelChange(session.thinkingLevel);
+    if (resumeFile && override) manager.appendModelChange(override.provider, override.id);
+    if (resumeFile && (override || job.thinking)) manager.appendThinkingLevelChange(session.thinkingLevel);
     bind(session);
     if (!resumeFile) manager.appendSessionInfo(`subagent-${job.type}#${job.id.slice(0, 8)}`);
     await bindExtensions(session, ctx, signal, !!inputs);

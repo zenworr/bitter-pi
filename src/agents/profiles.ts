@@ -125,19 +125,29 @@ export function select(registry: ReadonlyMap<string, Profile>, name: string): Pr
   throw Error(`Unknown or disabled agent type: "${name.trim()}". Enabled profiles: ${available.join(', ') || '(none)'}.`);
 }
 
-export function choose(ctx: Context, p: Profile, requested?: string, resume?: Pick<AgentModel, 'provider' | 'id'>): AgentModel | undefined {
+export class UnlistedModel extends Error {
+  constructor(readonly registry: Context['modelRegistry'], readonly model: AgentModel) {
+    super(`Model not available: "${model.provider}/${model.id}". Check provider sign-in and model access.`);
+  }
+}
+
+export function choose(ctx: Context, p: Profile, requested?: string, resume?: Pick<AgentModel, 'provider' | 'id'>,
+    checked?: AgentModel): AgentModel | undefined {
   const allowed = Array.isArray(p.model) ? p.model : undefined;
   const saved = resume && `${resume.provider}/${resume.id}`;
   const input = typeof p.model === 'string' ? p.model : saved ?? requested ?? allowed?.[0];
   if (allowed && (!input || !allowed.includes(input))) throw Error(`Model not allowed: "${input}". Allowed: ${allowed.join(', ')}.`);
+  if (checked && input !== `${checked.provider}/${checked.id}`) throw Error('Agent model changed during the availability check.');
   if (input === undefined) return ctx.model;
   if (saved && input !== saved) throw Error(`Model not allowed: "${saved}". Profile pinned to "${input}".`);
   if (!exact(input)) throw Error(`Expected an exact provider/model ID: "${input}".`);
   const provider = input.slice(0, input.indexOf('/')), id = input.slice(provider.length + 1);
-  const listed = ctx.modelRegistry.getAvailable().find(m => m.provider === provider && m.id === id);
   const found = ctx.modelRegistry.find(provider, id);
-  if (!found || found.provider !== provider || found.id !== id || (allowed && found.api === 'pi-virtual') ||
-      !listed || listed.api !== found.api) throw Error(`Model not found: "${input}".`);
+  if (!found || found.provider !== provider || found.id !== id) throw Error(`Model not found: "${input}".`);
+  if (allowed && found.api === 'pi-virtual') throw Error(`Virtual model not allowed in a model list: "${input}".`);
+  const listed = checked ?? ctx.modelRegistry.getAvailable().find(m => m.provider === provider && m.id === id);
+  if (!listed) throw new UnlistedModel(ctx.modelRegistry, found);
+  if (listed.api !== found.api) throw Error(`Model API mismatch: "${input}".`);
   return found;
 }
 

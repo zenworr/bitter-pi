@@ -61,13 +61,13 @@ async function inspect(ctx: Context, app: API, job: RecordData, action: string) 
     const message = (await ctx.ui.editor(`${action} ${name}`))?.trim();
     if (!message) return;
     if (!available()) return ctx.ui.notify(changed);
-    if (action === 'Resume') launch(ctx, app, job, message);
+    if (action === 'Resume') await launch(ctx, app, job, message);
     else ctx.ui.notify(app.steer(job.id, message) ? `Message sent to ${name}` : 'Message not sent. This agent cannot receive messages right now. Check its status in /agents.');
   }
 }
 
-function launch(ctx: Context, app: API, item: Profile | RecordData, message: string) {
-  try { app.launch(ctx, item, message); }
+async function launch(ctx: Context, app: API, item: Profile | RecordData, message: string) {
+  try { await app.launch(ctx, item, message); }
   catch (error) { notify(ctx, line(String(error)), 'error'); }
 }
 
@@ -102,7 +102,7 @@ export async function menu(ctx: Context, app: API, watch?: Watch) {
     const { action, item } = choice;
     if (!('status' in item)) {
       const message = (await ctx.ui.editor(`Task for ${line(item.name)}`))?.trim();
-      if (message) launch(ctx, app, item, message);
+      if (message) await launch(ctx, app, item, message);
       return;
     }
     await inspect(ctx, app, item, action);
