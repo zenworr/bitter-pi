@@ -242,6 +242,6 @@ CI checks that every mutation still applies to the source. Change a regular scen
 
 Daily and full manual checks run all regular proofs and controls. One failure doesn’t cancel other scenarios. An inconclusive check fails CI.
 
-Mark a scenario `slow: true` to run it only on the [dedicated benchmark host](../benchmarks/README.md#release-qualification), without `--prove`. Even a direct edit to a slow scenario doesn’t launch it on GitHub. Run it on the benchmark host when editing it and run the entire group before publication.
+Mark a scenario `slow: true` to run it only on the dedicated benchmark host, without `--prove`. GitHub skips slow scenarios even when you edit them. Run any slow scenario you edit on the benchmark host. Run the entire group for [releases that could affect performance or stability at scale](../benchmarks/README.md#release-qualification).
 
 See the [selection rules](../.github/ci.mjs), [runner groups](shard.mjs) and [pinned checker revision](../.github/actions/pi-extcheck/action.yml).

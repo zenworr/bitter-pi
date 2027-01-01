@@ -249,10 +249,14 @@ Daily and full manual checks run all [regular scenarios, proofs and controls](..
 
 ### Release qualification
 
-Require both results on the **same commit** before publishing:
+Choose checks based on what changed **since the last release**, not the version number or the size of the diff.
 
-1. Run GitHub CI with the latest-change option off. Require a green `integration` result. A push of that commit to `main` within 24 hours reuses the successful hosted checks.
-2. On a quiet Linux benchmark machine, run the [dedicated checks](qualify.sh) from a clean checkout. Use the [pinned pi-extcheck](../extcheck/README.md#run-a-terminal-check) on `PATH`, Node.js 24 and a disk-backed `TMPDIR` with at least 10 GiB free. Only run reviewed code here. GitHub has no access to the machine.
+- **Isolated fixes:** Reproduce the problem, verify the fix and run the relevant pi-extcheck scenarios against the packed release. Require a green `integration` result from normal GitHub CI.
+- **Changes that could affect performance or stability at scale:** Also run full hosted CI (leave the latest-change option off) and the [dedicated suite](qualify.sh). This includes changes to scheduling, concurrency, resource lifetimes, shared runtime architecture or work repeated on every turn, tool call or redraw.
+
+Run the required checks on the release commit. Do not publish while a required check is failing or inconclusive. A push to `main` within 24 hours reuses successful full hosted checks for that commit.
+
+Run the dedicated suite from a clean checkout on a quiet Linux benchmark machine. Use the [pinned pi-extcheck](../extcheck/README.md#run-a-terminal-check) on `PATH`, Node.js 24 and a disk-backed `TMPDIR` with at least 10 GiB free. Only run reviewed code here. GitHub has no access to the machine.
 
 ```sh
 git rev-parse HEAD
@@ -260,4 +264,4 @@ npm ci --ignore-scripts
 bash benchmarks/qualify.sh
 ```
 
-The script builds one package, prints its digest and runs the 4 GB comparison, 1,000-agent stress test, checkpoint and browser stress tests, then all ten [slow scenarios](../extcheck/README.md#slow-scenarios) including the 5,600-agent soak. They run one at a time. Save the output with the commit ID. A failure or inconclusive result blocks publication.
+The script builds one package, prints its digest and runs the 4 GB comparison, 1,000-agent stress test, checkpoint and browser stress tests, then all ten [slow scenarios](../extcheck/README.md#slow-scenarios) including the 5,600-agent soak. They run one at a time. Save the output with the commit ID.
